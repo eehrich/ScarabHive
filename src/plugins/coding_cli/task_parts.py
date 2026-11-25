@@ -41,6 +41,10 @@ _MAX_LISTING_ITEMS = 40
 TTL_S = 6 * 3600
 
 _SECTION = re.compile(r"(?m)^## [^\n]*$")
+#: The heading llm_coding_cli's render puts above each message of a conversation (``## <role>``). A task that has
+#: them is split only there: a ``## `` heading inside a message (the system prompt's, the request's) is text of
+#: that message, and the head (the instructions) and the last message stay whole.
+_ROLE_SECTION = re.compile(r"(?m)^## (?:system|developer|user|assistant|tool|function)[ \t]*$")
 
 
 def format_ranges(numbers: Iterable[int]) -> str:
@@ -151,6 +155,11 @@ class TaskParts:
             "text": text,
         }
 
+    def unread_chunks(self) -> list[tuple[str, str]]:
+        """The parts not read yet, as (title, text): a resume that outsources anew takes them along."""
+        with self._lock:
+            return [chunk for i, chunk in enumerate(self.chunks, start=1) if i not in self._read]
+
     def unread_list(self) -> list[int]:
         with self._lock:
             return [i for i in range(1, self.total + 1) if i not in self._read]
@@ -184,8 +193,10 @@ class TaskParts:
 
 
 def _sections(task: str) -> list[str]:
-    """Split ``task`` at Markdown ``## `` headings; index 0 is everything before the first heading."""
-    starts = [0] + [m.start() for m in _SECTION.finditer(task) if m.start() > 0]
+    """Split ``task`` at its messages' ``## <role>`` headings when it is a rendered conversation, else at every
+    Markdown ``## `` heading; index 0 is everything before the first one."""
+    pattern = _ROLE_SECTION if _ROLE_SECTION.search(task) else _SECTION
+    starts = [0] + [m.start() for m in pattern.finditer(task) if m.start() > 0]
     return [task[a:b] for a, b in zip(starts, starts[1:] + [len(task)])]
 
 
@@ -197,10 +208,19 @@ def _max_inline_chars(max_tokens: int, note: str) -> int:
     return max(0, limit)
 
 
-def _build_section_outsource(sections: list[str], out_idx: set[int], mcp_tool_name: str) -> tuple[str, list[tuple[str, str]]]:
-    chunks: list[tuple[str, str]] = []
+def _carried_listing(carried: list[tuple[str, str]]) -> list[str]:
+    """The notice's line for the parts an earlier run left unread (numbered first)."""
+    if not carried:
+        return []
+    span = "part 1" if len(carried) == 1 else f"parts 1-{len(carried)}"
+    return [f"- not read yet, from the earlier task: {span}"]
+
+
+def _build_section_outsource(sections: list[str], out_idx: set[int], mcp_tool_name: str,
+                             carried: list[tuple[str, str]] = ()) -> tuple[str, list[tuple[str, str]]]:
+    chunks: list[tuple[str, str]] = list(carried)
     kept: list[str] = []
-    listing: list[str] = []
+    listing: list[str] = _carried_listing(chunks)
     for i, text in enumerate(sections):
         if i not in out_idx:
             kept.append(text)
@@ -214,7 +234,8 @@ def _build_section_outsource(sections: list[str], out_idx: set[int], mcp_tool_na
         kept.append(f"## {title}\n\n[Outsourced, {len(text)} characters -- read {span} with {mcp_tool_name}.]\n\n")
     total = len(chunks)
     header = (
-        f"**This task is too long for one message.** {len(out_idx)} section(s) are outsourced in {total} part(s) "
+        f"**This task is too long for one message.** {len(out_idx)} section(s) are outsourced"
+        f"{' beside parts the earlier task left unread' if carried else ''}; {total} part(s) in all "
         f"(parts 1 to {total}). Read ALL parts 1 to {total} with `{mcp_tool_name}` (parameter `part`: 1..{total}) "
         f"before answering -- they are part of your task. You may call `{mcp_tool_name}` for multiple parts in parallel."
     )
@@ -222,7 +243,9 @@ def _build_section_outsource(sections: list[str], out_idx: set[int], mcp_tool_na
         notice = header + "\n" + "\n".join(listing) + "\n\n"
     else:
         notice = header + " See the inline placeholders below for each section's part numbers.\n\n"
-    return notice + "".join(kept), chunks
+    # After the head (the instructions, never outsourced), not before it: runs whose part counts differ still
+    # share the head as a cached prefix.
+    return kept[0] + notice + "".join(kept[1:]), chunks
 
 
 def _cut_head(text: str, budget: int) -> int:
@@ -248,16 +271,21 @@ def _cut_tail(text: str, budget: int, min_start: int) -> int:
     return raw_start
 
 
-def _build_slice_outsource(task: str, limit: int, mcp_tool_name: str) -> Optional[tuple[str, list[tuple[str, str]]]]:
+def _build_slice_outsource(task: str, limit: int, mcp_tool_name: str,
+                           carried: list[tuple[str, str]] = ()) -> Optional[tuple[str, list[tuple[str, str]]]]:
     """Fallback when section-level outsourcing cannot fit: keep head + tail, outsource the middle (or whole task)."""
     # Reserve space for the notice + inline placeholder with a generous margin for part counts and lengths.
     middle_notice_template = (
-        "**This task is too long for one message.** Part of it ({chars} characters) is outsourced in {total} part(s) "
-        "(parts 1 to {total}). Read ALL parts 1 to {total} with `{tool}` (parameter `part`: 1..{total}) before "
-        "answering -- it is part of your task. You may call `{tool}` for multiple parts in parallel.\n\n"
+        "\n\n**This task is too long for one message.** Part of it ({chars} characters) is outsourced"
+        "{carried}; {total} part(s) in all (parts 1 to {total}). Read ALL parts 1 to {total} with `{tool}` "
+        "(parameter `part`: 1..{total}) before answering -- it is part of your task. You may call `{tool}` for "
+        "multiple parts in parallel.\n\n"
     )
+    carried_span = "part 1 holds" if len(carried) == 1 else f"parts 1-{len(carried)} hold"
+    carried_text = f", and {carried_span} what the earlier task left unread" if carried else ""
     placeholder_template = "\n\n[Outsourced, {chars} characters -- read parts 1-{total} with {tool}.]\n\n"
-    sample_overhead = len(middle_notice_template.format(chars=len(task), total=99_999, tool=mcp_tool_name)) + len(
+    sample_overhead = len(middle_notice_template.format(chars=len(task), total=99_999, tool=mcp_tool_name,
+                                                        carried=carried_text)) + len(
         placeholder_template.format(chars=len(task), total=99_999, tool=mcp_tool_name)
     )
     available = limit - sample_overhead
@@ -266,23 +294,29 @@ def _build_slice_outsource(task: str, limit: int, mcp_tool_name: str) -> Optiona
         tail_start = _cut_tail(task, available - head_end, head_end + 1)
         if head_end < tail_start:
             head, middle, tail = task[:head_end], task[head_end:tail_start], task[tail_start:]
-            chunks = _chunked("task", middle)
-            if chunks:
+            own = _chunked("task", middle)
+            if own:
+                chunks = [*carried, *own]
                 total = len(chunks)
-                span = "part 1" if total == 1 else f"parts 1-{total}"
-                notice = middle_notice_template.format(chars=len(middle), total=total, tool=mcp_tool_name)
+                first = len(carried) + 1
+                span = f"part {first}" if total == first else f"parts {first}-{total}"
+                notice = middle_notice_template.format(chars=len(middle), total=total, tool=mcp_tool_name,
+                                                       carried=carried_text)
                 placeholder = f"\n\n[Outsourced, {len(middle)} characters -- read {span} with {mcp_tool_name}.]\n\n"
-                inline = notice + head + placeholder + tail
+                # After the head, as in the section build: the head stays a shared prefix.
+                inline = head + notice + placeholder + tail
                 if len(inline) <= limit:
                     return inline, chunks
     # Tiny budget that fits only the notice: outsource the entire task.
-    chunks = _chunked("task", task)
-    if not chunks:
+    own = _chunked("task", task)
+    if not own:
         return None
+    chunks = [*carried, *own]
     total = len(chunks)
     whole = (
-        f"**This task is too long for one message.** The complete task ({len(task)} characters) is outsourced in "
-        f"{total} part(s) (parts 1 to {total}). Read ALL parts 1 to {total} with `{mcp_tool_name}` "
+        f"**This task is too long for one message.** The complete task ({len(task)} characters) is outsourced"
+        f"{carried_text}; {total} part(s) in all (parts 1 to {total}). Read ALL parts 1 to {total} with "
+        f"`{mcp_tool_name}` "
         f"(parameter `part`: 1..{total}) before answering. You may call `{mcp_tool_name}` for multiple parts in parallel."
     )
     return (whole, chunks) if len(whole) <= limit else None
@@ -295,17 +329,24 @@ def outsource(
     note: str,
     tool_name: str = TASK_TOOL_NAME,
     mcp_tool_name: str = f"mcp_gateway_{TASK_TOOL_NAME}",
+    carried: Iterable[tuple[str, str]] = (),
 ) -> Optional[tuple[str, TaskParts]]:
     """Shrink ``task`` so ``estimate_content_tokens(note + inline_task) <= max_tokens``, moving removed text
     losslessly into a ``TaskParts`` instance.
 
     Returns ``(inline_task, parts)``, or ``None`` if ``max_tokens`` cannot even fit ``note`` plus the minimal notice.
     Strategy:
-    1. Split at Markdown ``## `` headings, protecting the opening head (e.g. instructions) and final section
-       (e.g. the latest request), and outsource the largest middle sections first until the message fits.
+    1. Split at the messages of a rendered conversation (``## <role>``), else at Markdown ``## `` headings,
+       protecting the opening head (the instructions) and the final section (the last message), and outsource the
+       largest middle sections first until the message fits.
     2. If that still does not fit (no headings, huge head/tail, or too many tiny sections), keep head and tail
        within the budget and outsource the middle (or the whole task if the budget is tiny).
+
+    ``carried``: parts an earlier run of the conversation left unread (TaskParts.unread_chunks). They are numbered
+    first and named in the notice: the new parts replace the earlier ones on the run's tool, and nothing of them
+    may be lost.
     """
+    carried = list(carried)
     if not task:
         return None
     limit = _max_inline_chars(max_tokens, note)
@@ -327,7 +368,7 @@ def outsource(
                     pos += 1
                     out_idx.add(idx)
                     est_size -= len(sections[idx]) - (110 + len(mcp_tool_name))
-                inline, chunks = _build_section_outsource(sections, out_idx, mcp_tool_name)
+                inline, chunks = _build_section_outsource(sections, out_idx, mcp_tool_name, carried)
                 if estimate_content_tokens(note + inline) <= max_tokens:
                     return inline, TaskParts(chunks, tool_name=tool_name)
                 if pos >= len(eligible):
@@ -337,7 +378,7 @@ def outsource(
                 pos += 1
                 out_idx.add(idx)
                 est_size -= len(sections[idx]) - (110 + len(mcp_tool_name))
-    sliced = _build_slice_outsource(task, limit, mcp_tool_name)
+    sliced = _build_slice_outsource(task, limit, mcp_tool_name, carried)
     if sliced is None:
         return None
     inline, chunks = sliced
@@ -358,7 +399,10 @@ def _sweep_locked() -> None:
 
 
 def keep(run_id: str, parts: TaskParts) -> None:
+    """Hold ``parts`` for ``run_id`` -- TTL_S from now: a resume that takes over an earlier run's parts must not
+    lose them mid-run to the age of the run that made them."""
     with _store_lock:
+        parts.created = time.monotonic()
         _sweep_locked()
         _store[run_id] = parts
 

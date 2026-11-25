@@ -126,11 +126,11 @@ def test_outsource_handles_unstructured_and_degenerate_tasks_losslessly(kind):
     # Verify exact bytes of the middle slice (or whole outsourced sections) are preserved.
     body = "".join(parts.read(i)["text"] for i in range(1, parts.total + 1))
     if kind == "single_line_no_newlines":
-        assert inline.find("START:") >= 0 and inline.endswith(":END")
-        head_start = inline.index("START:")
+        # head, then the notice (after it: the head stays a shared prefix), then the placeholder and the tail
+        assert inline.startswith("START:") and inline.endswith(":END")
         placeholder = re.search(r"\n\n\[Outsourced, \d+ characters -- read parts 1-\d+ with [^\]]+\]\n\n", inline)
         assert placeholder is not None
-        head = inline[head_start:placeholder.start()]
+        head = inline[:inline.index("\n\n**This task is too long for one message.**")]
         tail = inline[placeholder.end():]
         assert head + body + tail == task
     elif kind == "huge_head":
@@ -245,6 +245,24 @@ async def test_agy_run_that_skips_outsourced_parts_fails_and_resume_finishes_rea
     assert task_parts.get(first["run_id"]) is None and task_parts.get(second["run_id"]) is None
 
 
+async def test_a_resume_with_an_oversized_task_takes_the_parts_its_run_left_unread_along(repo, log, live_gateway):
+    """Its new parts replace the earlier ones on the run's tool: the part the first run did not read comes first,
+    readable, and the run is not done until it is read."""
+    server = make_agy(repo, max_task_chars=1_000_000, max_task_tokens=2_000)
+    task, _ = _big_conversation("READ_PARTS 1")  # reads all parts except the last one
+    first, _ = await call(server, "run_task", task=task)
+    total = first["outsourced_parts"]
+    left = task_parts.get(first["run_id"]).chunks[total - 1][1]
+
+    again, again_big = _big_conversation("READ_PARTS")
+    second, _ = await call(server, "run_task", task=again, resume=first["run_id"])
+
+    assert second["state"] == "done", second
+    texts = [p["text"] for p in log()["gateway_reads"]["parts"]]
+    assert texts[0] == left, "the part the first run left unread was lost"
+    assert "".join(texts[1:]) == again_big
+
+
 async def test_silent_denial_with_unread_parts_keeps_done_for_refusal_resume(repo, log, live_gateway):
     """When agy stops empty on a refused shell command before finishing its reads, state stays 'done' so
     llm_coding_cli's refusal-resume handles it, while TaskParts stays attached for the resume."""
@@ -308,3 +326,51 @@ async def test_disabled_workdir_gateway_does_not_fall_back_to_another_gateway(re
     refused, _ = await call(server, "run_task", task=task, pin=PIN)
     assert refused["status"] == "error" and refused["code"] == server_module.CODE_TASK
     assert not (data_root / "worktrees").exists()
+
+
+def test_headings_inside_a_message_do_not_split_a_rendered_conversation():
+    """Only the messages' ``## <role>`` headings cut: a ``## `` heading in the system prompt or in the last message
+    is text of that message, which stays inline whole -- the run must not get its instructions or its request only
+    through the tool."""
+    rules = "# Instructions\n\nYou review code.\n\n## Rules\n\n" + "Rule: never guess.\n" * 300 + "\n"
+    latest = "## user\n\nPlease fix it.\n\n## Details\n\n" + "detail line\n" * 300 + "\n## Final question\n\nWhat broke?"
+    big_tool = "## tool\n\n" + ("tool output line 0123456789\n" * 900) + "\n"
+    task = rules + "## user\n\nLook.\n\n" + big_tool + "## assistant\n\nChecking.\n\n" + latest
+    note = cli.agy_note(task_tool="read_task_part")
+
+    inline, parts = task_parts.outsource(task, max_tokens=6_000, note=note)
+
+    assert rules in inline, "the system prompt's own heading split it"
+    assert latest in inline, "the last message's own headings split it"
+    assert "".join(parts.read(i)["text"] for i in range(1, parts.total + 1)) == big_tool
+    # the notice follows the head: runs whose part counts differ share the instructions as a cached prefix
+    assert inline.startswith(rules)
+
+
+def test_parts_an_earlier_run_left_unread_come_first_and_stay_readable():
+    """A resume that outsources anew replaces the earlier parts on the run's tool: the unread ones go along."""
+    earlier = task_parts.TaskParts([("old a", "OLD-A"), ("old b", "OLD-B"), ("old c", "OLD-C")])
+    earlier.read(2)
+    task = "# Instructions\n\nGo on.\n\n" + "## tool\n\n" + "new line 0123456789\n" * 900 + "\n## user\n\nNext."
+    note = cli.agy_note(task_tool="read_task_part")
+
+    inline, parts = task_parts.outsource(task, max_tokens=2_000, note=note, carried=earlier.unread_chunks())
+
+    assert [parts.read(i)["text"] for i in (1, 2)] == ["OLD-A", "OLD-C"]
+    assert "not read yet, from the earlier task: parts 1-2" in inline
+    # the new task's outsourced section follows them, whole
+    assert "".join(parts.read(i)["text"] for i in range(3, parts.total + 1)) == (
+        "## tool\n\n" + "new line 0123456789\n" * 900 + "\n")
+    assert parts.unread_count() == 0
+
+
+def test_keeping_parts_for_a_resume_starts_their_time_anew(monkeypatch):
+    """The TTL counts from the run that holds them: a resume of an old run must not lose them mid-run."""
+    task_parts.clear_store()
+    parts = task_parts.TaskParts([("t", "x")])
+    parts.created -= task_parts.TTL_S + 60          # made long ago, by the earlier run
+    task_parts.keep("resume1", parts)
+    try:
+        assert task_parts.get("resume1") is parts
+    finally:
+        task_parts.clear_store()

@@ -1395,7 +1395,10 @@ class CodingCliServer(SchemaBasedToolServer):
                 if self.outsource_long_task:
                     gw_instance, gw_url = await self._task_gateway(active_gateway, configured_gateway)
                     if gw_instance and gw_url:
-                        candidate_tool = _pick_task_tool_name([*(runner_tools or ()), *eager])
+                        # A resume whose earlier run left parts unread keeps their tool, and takes them along: the
+                        # new parts replace the earlier ones on it.
+                        candidate_tool = (inherited.tool_name if inherited is not None
+                                          else _pick_task_tool_name([*(runner_tools or ()), *eager]))
                         final_note = cli.agy_note(runner_tools, eager, task_tool=candidate_tool)
                         outsourced = task_parts.outsource(
                             task,
@@ -1403,6 +1406,7 @@ class CodingCliServer(SchemaBasedToolServer):
                             note=final_note,
                             tool_name=candidate_tool,
                             mcp_tool_name=f"mcp_{cli.GATEWAY_SERVER}_{candidate_tool}",
+                            carried=inherited.unread_chunks() if inherited is not None else (),
                         )
                         if outsourced is not None:
                             inline_task, run_parts = outsourced
@@ -1430,6 +1434,7 @@ class CodingCliServer(SchemaBasedToolServer):
                             note=note_with_task,
                             tool_name=inherited.tool_name,
                             mcp_tool_name=f"mcp_{cli.GATEWAY_SERVER}_{inherited.tool_name}",
+                            carried=inherited.unread_chunks(),
                         )
                         if outsourced is not None:
                             inline_task, run_parts = outsourced
@@ -2034,7 +2039,8 @@ class CodingCliServer(SchemaBasedToolServer):
         if self.agy:
             # Before the task, the same for every run in the workdir with the same tools: the cached prefix stays
             # one. A pin that leaves a tool out (eager names the grant's tools under the run's bindings) changes it,
-            # as it changes the tool declarations ahead of it.
+            # as it changes the tool declarations ahead of it -- and so does an outsourced task's part tool: such a
+            # run shares its prefix only with others that have one (task_parts puts its notice after the head).
             note = cli.agy_note(gateway["tools"] if gateway and token else None,
                                 eager if gateway and token else (),
                                 task_tool=task_tool_name if local_tools and token else "")

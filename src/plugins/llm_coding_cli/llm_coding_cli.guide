@@ -67,7 +67,10 @@ rights: its allowlist, its approval questions, its files. They are not kept
 in the agent's history -- the answer is.
 @{bullet}agy takes about 55,000 tokens directly in one message; longer
 conversations (up to @{tt}max_task_chars@{utt}) are outsourced automatically
-into numbered parts that agy reads via @{tt}mcp_gateway_read_task_part@{utt}.
+into numbered parts that agy reads via @{tt}mcp_gateway_read_task_part@{utt}:
+whole messages, the largest first; the instructions and the last message
+stay in the message. Parts a run left unread go along when its resume is
+outsourced anew.
 Subsequent turns of the same session resume the conversation and send only the
 newly added messages. The shipped profiles set @{tt}context_window: 200000@{utt}.
 @{bullet}No streaming: the answer arrives when the run ends.
