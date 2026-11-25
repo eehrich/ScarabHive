@@ -702,6 +702,50 @@ async def test_an_end_the_run_events_refused_is_said_again_at_the_next_sweep(rep
     assert not other._file(run_id, "view").exists()
 
 
+async def test_agy_parallel_tool_calls_group_under_their_model_turn(parent, tmp_path):
+    """agy emits an agent_response (DONE) before each batch of parallel tool calls.
+    LiveRun groups all tool calls after one agent_response under a single step, even
+    across incremental feed() polls, and opens no empty trailing step on the final answer."""
+    raw = [
+        {"event": "step_update", "step_update": {"conversation_id": "c1", "step_index": 1, "state": "DONE",
+                                                 "step_type": "agent_response"}},
+        {"event": "step_update", "step_update": {"conversation_id": "c1", "step_index": 2, "state": "ACTIVE",
+                                                 "step_type": "tool", "tool_name": "read_file",
+                                                 "tool_info": {"parameters": {"Path": str(tmp_path / "a.c")}}}},
+        {"event": "step_update", "step_update": {"conversation_id": "c1", "step_index": 2, "state": "DONE",
+                                                 "step_type": "tool", "tool_name": "read_file",
+                                                 "tool_info": {"output": "10 lines"}}},
+        {"event": "step_update", "step_update": {"conversation_id": "c1", "step_index": 3, "state": "ACTIVE",
+                                                 "step_type": "tool", "tool_name": "read_file",
+                                                 "tool_info": {"parameters": {"Path": str(tmp_path / "b.c")}}}},
+        {"event": "step_update", "step_update": {"conversation_id": "c1", "step_index": 3, "state": "DONE",
+                                                 "step_type": "tool", "tool_name": "read_file",
+                                                 "tool_info": {"output": "20 lines"}}},
+        {"event": "step_update", "step_update": {"conversation_id": "c1", "step_index": 4, "state": "DONE",
+                                                 "step_type": "agent_response"}},
+        {"event": "step_update", "step_update": {"conversation_id": "c1", "step_index": 5, "state": "ACTIVE",
+                                                 "step_type": "tool", "tool_name": "edit_file",
+                                                 "tool_info": {"parameters": {"Path": str(tmp_path / "a.c")}}}},
+        {"event": "step_update", "step_update": {"conversation_id": "c1", "step_index": 5, "state": "DONE",
+                                                 "step_type": "tool", "tool_name": "edit_file",
+                                                 "tool_info": {"output": "ok"}}},
+        {"event": "step_update", "step_update": {"conversation_id": "c1", "step_index": 6, "state": "DONE",
+                                                 "step_type": "agent_response"}},
+    ]
+    translated = [ev for r in raw if (ev := cli._from_agy(r)) is not None]
+    view = await LiveRun.open("run1_018", "fix scroller", tmp_path, label="Antigravity")
+    # Split across two incremental feeds mid-turn to verify _turn persists across polls.
+    await view.feed(translated[:3])
+    await view.feed(translated[3:])
+    await view.close({"state": "done", "result": "fixed"})
+
+    events = [e["event"] for e in _envelopes(parent)]
+    tool_calls = [(e["step"], e["action"]) for e in events if e["type"] == "tool_call"]
+    assert tool_calls == [(1, "read_file"), (1, "read_file"), (2, "edit_file")]
+    thinking_steps = [e["step"] for e in events if e["type"] == "thinking" and "assistant" not in e]
+    assert thinking_steps == [1, 2], "final agent_response without tools must not open an empty step 3"
+
+
 def test_a_lease_a_live_process_holds_or_is_writing_is_left_alone(repo):  # noqa: F811
     server = make_server(repo)
     lease = server._file("abc123abc123", "view-ended")

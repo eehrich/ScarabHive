@@ -357,14 +357,22 @@ def _from_agy(event: dict) -> Optional[dict]:
                                        for d in denied if isinstance(d, dict)],
                 "structured_output": result.get("structured_output"), "usage": result.get("usage")}
     step = event.get("step_update")
-    if kind != "step_update" or not isinstance(step, dict) or step.get("step_type") != "tool":
+    if kind != "step_update" or not isinstance(step, dict):
+        return None
+    stype = step.get("step_type")
+    call = f"{step.get('conversation_id')}-{step.get('step_index')}"
+    if stype == "agent_response" and step.get("state") == "DONE":
+        # One model turn precedes each batch of tool calls in agy's stream:
+        # LiveRun groups the following tool calls under this turn id instead of
+        # opening a separate step for every parallel tool call.
+        return {"type": "turn", "id": call}
+    if stype != "tool":
         return None
     info = step.get("tool_info") if isinstance(step.get("tool_info"), dict) else {}
-    call = f"{step.get('conversation_id')}-{step.get('step_index')}"
     if step.get("state") == "ACTIVE":
         params = info.get("parameters") if isinstance(info.get("parameters"), dict) else {}
         args = {_AGY_ARGS.get(k, k): v for k, v in params.items()}
-        return {"type": "assistant", "message": {"id": call, "content": [
+        return {"type": "assistant", "message": {"content": [
             {"type": "tool_use", "id": call, "name": step.get("tool_name"), "input": args}]}}
     if step.get("state") in ("DONE", "ERROR"):
         return {"type": "user", "message": {"content": [

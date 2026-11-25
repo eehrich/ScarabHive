@@ -37,6 +37,7 @@ from typing import Any, Optional
 from agent_system import app_state
 from agent_system.run_events import END_TRIES, INTERRUPTED, RunReporter
 from agent_system.utils.id import short_id
+from agent_system.utils.tree_hierarchy import parse_request_id_hierarchy
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +50,10 @@ SOURCE = "background"
 TASK_SUMMARY = 200
 #: A sub-session's steps are written within this many seconds of the result that brought them.
 SAVE_S = 2.0
+#: Bounds for persisted status_lines on each step (same caps as status_forwarding.keep_line).
+MAX_STEP_LINES = 200
+MAX_LINE_CHARS = 300
+_FINAL_PHASES = frozenset({"end", "error"})
 
 Cancel = Callable[[], Awaitable[Any]]
 
@@ -135,6 +140,7 @@ class BackgroundRun:
         self._on_cancel = on_cancel
         self._messages: list[dict[str, Any]] = [_message("user", task, request_id=run_id)]
         self._step: Optional[dict[str, Any]] = None
+        self._open_lines: dict[str, dict[str, Any]] = {}
         self._closed = False      # ended: nothing more is kept
         self._detached = False    # let go of without an end: steps are no longer kept, an end still is (close)
         self._entry: dict[str, Any] = {}
@@ -245,13 +251,38 @@ class BackgroundRun:
                     "name": str(event.get("action") or "tool"),
                     "arguments": json.dumps(event.get("params"), ensure_ascii=False, default=str)}})
                 step.setdefault("tool_request_ids", {})[call_id] = call_id
+                if call_id and label:
+                    step_lines = step.setdefault("status_lines", [])
+                    if len(step_lines) < MAX_STEP_LINES:
+                        hierarchy = parse_request_id_hierarchy(call_id)
+                        status_line: dict[str, Any] = {
+                            "request_id": call_id,
+                            "server": self.agent,
+                            "message": str(label)[:MAX_LINE_CHARS],
+                            "phase": "start",
+                            "timestamp": _now(),
+                            "tree": {
+                                "parent_id": hierarchy.get("parent_id"),
+                                "depth_level": hierarchy.get("depth", 0),
+                            },
+                        }
+                        step_lines.append(status_line)
+                        self._open_lines[call_id] = status_line
                 await self._reporter.step(label or str(event.get("action") or "tool"))
                 self._save_soon()     # a call that takes long is in its sub-session while it runs
             elif kind == "tool_result":
+                call_id = str(event.get("request_id") or "")
                 result = event.get("result")
                 self._messages.append(_message(
                     "tool", result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str),
-                    tool_call_id=str(event.get("request_id") or ""), name=str(event.get("action") or "tool")))
+                    tool_call_id=call_id, name=str(event.get("action") or "tool")))
+                line = self._open_lines.pop(call_id, None)
+                if line is not None:
+                    failed = isinstance(result, dict) and bool(result.get("is_error"))
+                    line["phase"] = "error" if failed else "end"
+                    line["timestamp"] = _now()
+                    if label:
+                        line["message"] = str(label)[:MAX_LINE_CHARS]
                 self._save_soon()
         except Exception:  # noqa: BLE001 - see the module docstring
             logger.exception("background run %s: an event was not kept", self.run_id)
@@ -297,6 +328,16 @@ class BackgroundRun:
         if _RUNS.get(self.session_id) is self:
             del _RUNS[self.session_id]
         try:
+            # Close any still-open status_lines across self._messages (covers both live
+            # self._open_lines and persisted start-phase lines settled later via ended()).
+            now = _now()
+            for msg in self._messages:
+                for line in msg.get("status_lines") or ():
+                    if isinstance(line, dict) and line.get("phase") not in _FINAL_PHASES:
+                        line["phase"] = "error"
+                        line["message"] = f"{line.get('message') or ''}: no result, the run ended"[:MAX_LINE_CHARS]
+                        line["timestamp"] = now
+            self._open_lines.clear()
             last = self._messages[-1]
             # not twice: an end taken over from a process that died over it may have written the answer already
             if state == "done" and answer and not (last.get("role") == "assistant" and last.get("content") == answer
@@ -341,7 +382,7 @@ class BackgroundRun:
         manager = self._service.session_manager
         async with self._lock():
             data = await manager.load_session(self.user_id, self.session_id)
-            data["messages"] = [dict(message) for message in self._messages]
+            data["messages"] = copy.deepcopy(self._messages)
             await manager.save_session(data)
         if self._entry and not self._parent_listed:
             await self._list_in_parent()

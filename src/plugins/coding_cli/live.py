@@ -83,6 +83,7 @@ class LiveRun:
         self.background = background
         self._step = 0
         self._message: Optional[str] = None
+        self._turn: Optional[str] = None
         self._names: list[str] = []
         self._calls = 0
         self._open: dict[str, tuple[str, str, str]] = {}   # tool_use id -> (request id, tool, line)
@@ -173,7 +174,9 @@ class LiveRun:
         for event in events:                         # one that breaks costs itself, not the rest
             try:
                 kind = event.get("type")
-                if kind == "assistant":
+                if kind == "turn":
+                    self._turn = str(event.get("id") or "") or None
+                elif kind == "assistant":
                     await self._assistant(cli.message(event), cli.content(event))
                 elif kind == "user":
                     await self._results(cli.content(event))
@@ -182,8 +185,12 @@ class LiveRun:
 
     async def _assistant(self, message: dict, content: list) -> None:
         # Claude Code sends one event per content block of a model turn, all
-        # with that turn's message id: a new id is a new step.
+        # with that turn's message id: a new id is a new step. agy emits a turn
+        # marker before each batch of tool calls; those carry no message id of
+        # their own and inherit the active turn id.
         message_id = message.get("id")
+        if message_id is None and self._turn is not None:
+            message_id = self._turn
         if message_id is None or message_id != self._message:
             self._message, self._step, self._names = message_id, self._step + 1, []
             await self._say({"type": "thinking", "step": self._step})
@@ -226,11 +233,12 @@ class LiveRun:
             request_id, name, line = opened
             text = _result_text(block.get("content"))
             failed = bool(block.get("is_error"))
+            outcome = _first_line(text) or ("failed" if failed else "no output")
+            end_line = f"{line}: {outcome}"[:CAP_LINE]
             await self._say({"type": "tool_result", "request_id": request_id, "action": name,
                              "result": {"is_error": True, "content": _capped(text)} if failed
-                             else {"content": _capped(text)}})
-            outcome = _first_line(text) or ("failed" if failed else "no output")
-            await publish_status(self.agent, f"{line}: {outcome}"[:CAP_LINE], request_id=request_id,
+                             else {"content": _capped(text)}}, end_line)
+            await publish_status(self.agent, end_line, request_id=request_id,
                                  phase=StatusPhase.ERROR if failed else StatusPhase.END)
 
     def detach(self) -> None:

@@ -2529,6 +2529,12 @@
     const section = stepOf(blk, stepNo);
     if (!section) return;
     if (thinking) thinkingOf(section).textContent = thinking;
+    const chose = calls.map((tc) => (tc.function || {}).name).filter(Boolean);
+    const note = section.querySelector('.step-note');
+    if (note && chose.length && chose.length >= Number(note.dataset.count || 0)) {
+      note.dataset.count = String(chose.length);
+      note.textContent = `· ${chose.slice(0, 3).join(', ')}${chose.length > 3 ? ` +${chose.length - 3}` : ''}`;
+    }
     // The lines another line of the step may stand under. Not one said under the run's own id (a coding CLI as
     // the model says its run so): the run is its lines' container, live too (addStatusEvent).
     const own = (blk && blk.depthLevel) || 0;
@@ -2539,7 +2545,12 @@
     const was = blk.openStep;
     blk.openStep = stepNo;
     try {
-      lines.forEach((line) => replayLine(blk, line, kept));
+      const seen = new Map();
+      lines.forEach((line) => {
+        const nth = seen.get(line.request_id) || 0;
+        seen.set(line.request_id, nth + 1);
+        replayLine(blk, line, kept, nth);
+      });
       calls.forEach((tc) => {
         const fn = tc.function || {};
         const answer = resultFor.get(tc.id);
@@ -2570,9 +2581,37 @@
    * `kept`: the ids of the step's lines another may stand under; a line whose parent is
    * none of them (the run itself) stands on its own.
    */
-  function replayLine(view, line, kept) {
+  function replayLine(view, line, kept, nth = 0) {
     const container = statusBodyFor(view);
     if (!container) return;
+    // A background run re-read as it goes (rereadBackground) replays steps whose rows are
+    // already on screen: update the nth matching row in place rather than stacking a second
+    // one (preserving multiple same-step lines that share a request_id), and never roll a
+    // finished live row back to a stale start still on disk.
+    const matches = line.request_id ? container.querySelectorAll(
+      `:scope > .operation-progress:not(.virtual-parent)[data-request-id="${CSS.escape(line.request_id)}"]`) : [];
+    const existing = matches[nth] || null;
+    if (existing) {
+      const done = existing.classList.contains('completed') || existing.classList.contains('error');
+      const finalPhase = line.phase === 'end' || line.phase === 'error';
+      if (done && !finalPhase) return;
+      const msg = existing.querySelector(':scope > .progress-line .progress-message');
+      const time = existing.querySelector(':scope > .progress-line .progress-time');
+      const icon = existing.querySelector(':scope > .progress-line .progress-icon');
+      if (msg && line.message) setProgressMessage(msg, line.message);
+      if (time && line.timestamp) time.textContent = formatTime(line.timestamp);
+      if (finalPhase) {
+        if (icon) icon.innerHTML = line.phase === 'error' ? '<div class="error-mark">✕</div>' : '<div class="checkmark">✓</div>';
+        existing.classList.remove(line.phase === 'error' ? 'completed' : 'error', 'unfinished');
+        existing.classList.add(line.phase === 'error' ? 'error' : 'completed');
+        const openNote = existing.querySelector(':scope > .progress-line .progress-open-note');
+        if (openNote) openNote.remove();
+        const question = existing.querySelector(':scope > .question-actions');
+        if (question) question.remove();
+        if (existing.dataset.operation) activeOperations.delete(existing.dataset.operation);
+      }
+      return;
+    }
     const tree = line.tree || {};
     replaying = true;
     let row;
@@ -2597,10 +2636,14 @@
     return result.status === 'error' || result.is_error === true || (!('status' in result) && Boolean(result.error));
   }
 
-  /** How a call read back without a status line ended, in front of its name. */
+  /** How a call read back without a status line ended, in front of its name.
+   * Only marks a loose detail block that replayStep actually opened -- never creates a
+   * second row under an existing .operation-progress row (e.g. a live run taken over or
+   * a background run re-read while its live status rows are already on screen). */
   function markLooseCall(blk, data, failed) {
-    const body = looseDetailBlock(blk, data.action, data.request_id);
-    const block = body && body.parentElement;
+    const host = statusBodyFor(blk);
+    const key = data.request_id || data.action;
+    const block = host && key && host.querySelector(`:scope > .tool-detail[data-key="${CSS.escape(key)}"]`);
     if (!block || block.querySelector(':scope > .tool-detail-mark')) return;
     const mark = document.createElement('span');
     mark.className = 'tool-detail-mark';
@@ -4037,8 +4080,12 @@
           const section = data.step ? stepOf(view, data.step) : null;
           endThinking(section);
           if (section && chose.length) {
-            section.querySelector('.step-note').textContent =
-              `· ${chose.slice(0, 3).join(', ')}${chose.length > 3 ? ` +${chose.length - 3}` : ''}`;
+            const note = section.querySelector('.step-note');
+            if (note) {
+              note.dataset.count = String(chose.length);
+              note.textContent =
+                `· ${chose.slice(0, 3).join(', ')}${chose.length > 3 ? ` +${chose.length - 3}` : ''}`;
+            }
           }
         } else if (data.step && !data.content) {
           // This marker, and only this one, opens a call's section: it is sent before
@@ -4132,7 +4179,11 @@
     const anchor = callAt(envelope.run_id) || callAt(envelope.spawned_by)
       || (retried && retried.parentElement) || statusBodyFor(owner);
     if (!anchor) return null;
-    return makeSubRun(owner, anchor, envelope.run_id, envelope.depth_level || 0, envelope.agent);
+    const view = makeSubRun(owner, anchor, envelope.run_id, envelope.depth_level || 0, envelope.agent);
+    // Live sub-run driven by SSE sub_run envelopes: showBackgroundRuns must not re-read its
+    // sub-session on top of the live stream while the turn that started it is still streaming.
+    view.live = true;
+    return view;
   }
 
   /** A sub-run's box in `anchor`, with its own view, registered with the run that started it. */
@@ -4688,6 +4739,7 @@
       case 'end':
         // Its stream is over. Without an answer before it, it did not finish its work.
         view.openStep = null;
+        view.live = false;
         markSubRun(view, 'unfinished');
         endThinking(view.steps);
         break;

@@ -189,8 +189,9 @@
 .tool-diff > span { display: block; }
 .tool-diff-del { color: var(--danger); background: var(--danger-subtle); }
 .tool-diff-add { color: var(--ok); background: var(--ok-subtle); }
-/* A call that opened no status scope has no line to click and brings one of its own. */
-.tool-detail { padding-left: var(--space-5); }
+/* A call that opened no status scope has no line to click and brings one of its own.
+   Aligned with a depth-0 .operation-progress row (.tree-indicator 16px + gap --space-2). */
+.tool-detail { padding-left: calc(16px + var(--space-2)); }
 .tool-detail-name {
   cursor: pointer; font: 400 var(--text-xs)/1.6 var(--font-mono); color: var(--text-muted);
 }
@@ -224,7 +225,7 @@
    cross would call it a failure. It is simply nobody's business any more. */
 .open-mark { color: var(--text-muted); font-weight: 600; }
 /* how a call read back without a status line ended, in front of its name */
-.tool-detail-mark { display: inline-block; width: 14px; margin-right: var(--space-1); text-align: center; }
+.tool-detail-mark { display: inline-block; width: 16px; margin-right: var(--space-2); text-align: center; }
 .tool-detail-mark > div { display: inline; }
 .operation-progress.unfinished .progress-message { color: var(--text-muted); }
 .progress-open-note { color: var(--text-muted); font-style: italic; flex: none; }

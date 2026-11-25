@@ -462,3 +462,65 @@ async def test_a_run_begun_again_to_be_ended_is_tried_as_its_end_is(sessions, st
     monkeypatch.setattr(restarted, "append", append)
     assert await _end(run, parent, state="done", answer="Fixed.") is True
     assert refused and restarted.run(run.session_id)["state"] == "done"
+
+
+async def test_status_lines_are_kept_updated_and_closed_on_step_messages(sessions, store):
+    """Tool calls record status_lines on their step message so reload / post-turn reread
+    shows the real status row instead of a bare loose tool-detail fallback, and both
+    close() and ended() close any persisted start-phase lines."""
+    manager, parent = sessions
+    run, _ = await _opened(manager, parent)
+    await run.event({"type": "thinking", "step": 1})
+    await run.event(
+        {"type": "tool_call", "request_id": "r1_003_sub_abc123_001", "action": "read_file",
+         "step": 1, "params": {"path": "a.c"}},
+        label="read_file a.c",
+    )
+    await run.event(
+        {"type": "tool_result", "request_id": "r1_003_sub_abc123_001", "action": "read_file",
+         "result": {"content": "10 lines"}},
+        label="read_file a.c: 10 lines",
+    )
+    await run.event(
+        {"type": "tool_call", "request_id": "r1_003_sub_abc123_002", "action": "run_cmd",
+         "step": 1, "params": {"command": "make"}},
+        label="run_cmd make",
+    )
+    await run.event(
+        {"type": "tool_result", "request_id": "r1_003_sub_abc123_002", "action": "run_cmd",
+         "result": {"is_error": True, "content": "exit 1"}},
+        label="run_cmd make: exit 1",
+    )
+    await run.event(
+        {"type": "tool_call", "request_id": "r1_003_sub_abc123_003", "action": "edit_file",
+         "step": 1, "params": {"path": "b.c"}},
+        label="edit_file b.c",
+    )
+    await run.close("failed", reason="killed mid-call")
+    kept = await manager.load_session(USER, run.session_id)
+    step = kept["messages"][1]
+    assert [(l["request_id"], l["server"], l["phase"], l["message"]) for l in step["status_lines"]] == [
+        ("r1_003_sub_abc123_001", "claude_code", "end", "read_file a.c: 10 lines"),
+        ("r1_003_sub_abc123_002", "claude_code", "error", "run_cmd make: exit 1"),
+        ("r1_003_sub_abc123_003", "claude_code", "error", "edit_file b.c: no result, the run ended"),
+    ]
+    assert step["status_lines"][0]["tree"] == {"parent_id": "r1_003_sub_abc123", "depth_level": 3}
+
+    # Settled later via BackgroundRun.ended() after detach mid-tool-call: persisted start line is closed.
+    run2, _ = await _opened(manager, parent)
+    await run2.event({"type": "thinking", "step": 1})
+    await run2.event(
+        {"type": "tool_call", "request_id": "r1_003_sub_abc123_004", "action": "read_file",
+         "step": 1, "params": {"path": "c.c"}},
+        label="read_file c.c",
+    )
+    await asyncio.sleep(0.2)
+    run2.detach()
+    assert await BackgroundRun.ended(
+        system_config=AUTH_ON, parent=parent, user_id=USER, run_id=run2.run_id,
+        agent="claude_code", task="fix the parser", session_id=run2.session_id,
+        state="failed", reason="process died",
+    ) is True
+    kept2 = await manager.load_session(USER, run2.session_id)
+    assert kept2["messages"][1]["status_lines"][0]["phase"] == "error"
+    assert kept2["messages"][1]["status_lines"][0]["message"] == "read_file c.c: no result, the run ended"
