@@ -94,36 +94,65 @@ llm_system:
       provider: claude_code
       model: claude_code_llm/opus
       context_window: 200000
+      capabilities:
+        image_input: true
+        streaming: false
     claude-code-sonnet:
       provider: claude_code
       model: claude_code_llm/sonnet
       context_window: 200000
+      capabilities:
+        image_input: true
+        streaming: false
     claude-code-haiku:
       provider: claude_code
       model: claude_code_llm/haiku
       context_window: 200000
+      capabilities:
+        image_input: true
+        streaming: false
     # Tasks over agy's 55,000-token single-message bound are outsourced via coding_cli's read_task_part gateway tool;
     # later turns of the same session resume the conversation with only the newly added messages.
     agy-gemini-flash:
       provider: antigravity
       model: agy_llm/gemini-3.8-flash-medium
       context_window: 200000
+      capabilities:
+        image_input: true
+        audio_input: true
+        streaming: false
     agy-gemini-hydrogen:
       provider: antigravity
       model: agy_llm/gemini-4-hydrogen-medium
       context_window: 200000
+      capabilities:
+        image_input: true
+        audio_input: true
+        streaming: false
     agy-gemini-argon:
       provider: antigravity
       model: agy_llm/gemini-4-argon-medium
       context_window: 200000
+      capabilities:
+        image_input: true
+        audio_input: true
+        streaming: false
     agy-gemini-carbon:
       provider: antigravity
       model: agy_llm/gemini-4-carbon-medium
       context_window: 200000
+      capabilities:
+        image_input: true
+        audio_input: true
+        streaming: false
     agy-gemini-neon:
       provider: antigravity
       model: agy_llm/gemini-4-neon-medium
       context_window: 200000
+      capabilities:
+        image_input: true
+        audio_input: true
+        streaming: false
 
   profiles:
     claude-code-opus:

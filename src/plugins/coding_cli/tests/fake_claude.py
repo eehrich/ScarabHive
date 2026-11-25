@@ -36,13 +36,17 @@ def main():
     task = sys.stdin.buffer.read().decode("utf-8")
     argv = sys.argv[1:]
     blocks = None
+    images = []
     if "--input-format" in argv and argv[argv.index("--input-format") + 1] == "stream-json":
-        # One user message whose text blocks together are the script.
-        blocks = [b["text"] for b in json.loads(task)["message"]["content"]]
+        # One user message whose text blocks together are the script; image blocks are logged separately.
+        content = json.loads(task)["message"]["content"]
+        blocks = [b["text"] for b in content if b.get("type") == "text"]
+        images = [b for b in content if b.get("type") == "image"]
         task = "".join(blocks)
     if os.environ.get("FAKE_CLAUDE_LOG"):
         Path(os.environ["FAKE_CLAUDE_LOG"]).write_text(json.dumps(
-            {"argv": argv, "env": sorted(os.environ), "task": task, "blocks": blocks, "cwd": os.getcwd()}),
+            {"argv": argv, "env": sorted(os.environ), "task": task, "blocks": blocks, "images": images,
+             "cwd": os.getcwd()}),
             encoding="utf-8")
     session = argv[argv.index("--resume") + 1] if "--resume" in argv else str(uuid.uuid4())
     emit({"type": "system", "subtype": "init", "session_id": session, "cwd": os.getcwd(),

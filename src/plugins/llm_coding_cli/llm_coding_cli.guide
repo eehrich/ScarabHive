@@ -243,9 +243,14 @@ CLI: @{tt}mcp__gateway__<tool>@{utt} in Claude Code,
 @{tt}mcp_gateway_<tool>@{utt} in agy, each with its description and
 parameters. Without one it has the tools of its workdir's fixed gateway, or
 none.
-A part of a message that is not text (an image) is named, not passed:
-@{tt}[image_url not passed on]@{utt}. A resumed run gets only the blocks of
-the messages added since its last call.
+Images in messages or tool results are passed to both Claude Code (as native
+stream-json image blocks) and agy (staged temporarily inside its worktree for
+@{tt}read_file@{utt}, removed before commit); audio is passed to agy the same
+way. Tool-returned images are also forwarded as MCP @{tt}ImageContent@{utt}
+through the gateway. Unsupported media (such as video, or audio on Claude Code)
+is named, not passed: @{tt}[audio not passed on]@{utt}. So is an image over 5 MB,
+the most the Anthropic API takes, on its way to Claude Code. A resumed run gets only
+the blocks and media of the messages added since its last call.
 
 @{h2}Token and cache effect
 
@@ -321,6 +326,6 @@ own, which coding_cli does not remove -- one per conversation, not per call:
 its workdir is a small repository of its own; clear its worktrees now and
 then (coding_cli guide). Claude Code's runs work in the instance's room and
 leave none.
-@{bullet}Images and other parts that are not text are named, not passed.
+@{bullet}Audio is supported on agy only; video and other non-image/non-audio parts are named, not passed.
 @{bullet}No streaming: the answer arrives when the run ends.
 @endnode

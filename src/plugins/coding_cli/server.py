@@ -20,6 +20,7 @@ does another instance take the run over, found by its periodic sweep.
 from __future__ import annotations
 
 import asyncio
+import base64
 import collections
 import concurrent.futures
 import contextlib
@@ -27,6 +28,7 @@ import contextvars
 import functools
 import glob
 import hashlib
+import io
 import json
 import logging
 import os
@@ -237,6 +239,89 @@ def _pick_task_tool_name(existing: Sequence[str]) -> str:
     """Pick a bare MCP tool name for reading outsourced task parts that does not collide with the run's other tools."""
     taken = set(existing)
     return task_parts.TASK_TOOL_FALLBACK_NAME if task_parts.TASK_TOOL_NAME in taken else task_parts.TASK_TOOL_NAME
+
+
+def _convert_image_to_png(raw: bytes) -> Optional[bytes]:
+    """Convert a non-Anthropic image format (e.g. BMP, TIFF) to PNG if Pillow is available."""
+    try:
+        from PIL import Image
+        with Image.open(io.BytesIO(raw)) as img:
+            buf = io.BytesIO()
+            img.save(buf, format="PNG")
+            return buf.getvalue()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _prepare_media(task: str, raw_media: Any, *, agy: bool,
+                   media_id: str) -> tuple[str, list[tuple[str, bytes]], list[dict[str, str]]]:
+    """Validate internal ``_media`` items and rewrite task placeholders for the target CLI.
+
+    Returns ``(updated_task, agy_files, claude_images)``.
+    """
+    if not isinstance(raw_media, list) or not raw_media:
+        return task, [], []
+    from agent_system.utils.multimodal_tool_content import attach_limit_mb
+
+    agy_files: list[tuple[str, bytes]] = []
+    claude_images: list[dict[str, str]] = []
+    replacements: list[tuple[str, str]] = []
+    for index, item in enumerate(raw_media, start=1):
+        if not isinstance(item, dict):
+            continue
+        kind = str(item.get("kind") or "").lower()
+        if kind not in ("image", "audio"):
+            continue
+        item_id = str(item.get("id") or index)
+        placeholder = f"<<MEDIA:{item_id}>>"
+        mime_type = str(item.get("mime_type") or "").lower().split(";", 1)[0].strip()
+        data = item.get("data")
+        name = str(item.get("name") or "")
+        if not mime_type or not isinstance(data, str) or not data:
+            replacements.append((placeholder, f"[{kind} not passed on]"))
+            continue
+        try:
+            raw = base64.b64decode(data)
+        except Exception:  # noqa: BLE001
+            replacements.append((placeholder, f"[{kind} could not be decoded]"))
+            continue
+        if len(raw) > attach_limit_mb(kind) * 1024 * 1024:
+            replacements.append((placeholder, f"[{kind} exceeds size limit]"))
+            continue
+        if agy:
+            filename = cli.agy_media_filename(len(agy_files) + 1, mime_type, name)
+            rel_path = f"{cli.AGY_MEDIA_DIR}/{media_id}/{filename}"
+            agy_files.append((filename, raw))
+            verb = "view it" if kind == "image" else "listen to it"
+            replacements.append((placeholder, f"[Attached {kind}: {rel_path} -- {verb} with read_file]"))
+        else:
+            if kind != "image":
+                replacements.append((placeholder, f"[{kind} not passed on]"))
+                continue
+            if mime_type == "image/jpg":
+                mime_type = "image/jpeg"
+            if mime_type not in cli.CLAUDE_IMAGE_MIMES:
+                converted = _convert_image_to_png(raw)
+                if converted is None:
+                    replacements.append((placeholder, "[image format not supported]"))
+                    continue
+                raw = converted
+                mime_type = "image/png"
+            if len(raw) > cli.CLAUDE_IMAGE_MAX_BYTES:
+                replacements.append((placeholder, "[image exceeds size limit]"))
+                continue
+            claude_images.append({"media_type": mime_type, "data": base64.b64encode(raw).decode("ascii")})
+            label = f" ({name})" if name else ""
+            replacements.append((placeholder, f"[Attached image #{len(claude_images)}{label}]"))
+    extra_notes: list[str] = []
+    for placeholder, note in replacements:
+        if placeholder in task:
+            task = task.replace(placeholder, note)
+        else:
+            extra_notes.append(note)
+    if extra_notes:
+        task = f"{task}\n\n" + "\n".join(extra_notes)
+    return task, agy_files, claude_images
 
 
 def _revoke(run_id: str) -> None:
@@ -1289,6 +1374,9 @@ class CodingCliServer(SchemaBasedToolServer):
             except Exception:  # noqa: BLE001 - the run goes on with lazy tools; the gateway says itself what is wrong
                 logger.warning("coding_cli %s: the gateway's tool names were not found, its tools stay lazy",
                                self.name, exc_info=True)
+        media_id = secrets.token_hex(6) if (self.agy and params.get("_media")) else ""
+        task, agy_files, claude_images = _prepare_media(task, params.get("_media"), agy=self.agy, media_id=media_id)
+        media_dir = f"{cli.AGY_MEDIA_DIR}/{media_id}" if agy_files else ""
         inline_task = task
         run_parts: Optional[task_parts.TaskParts] = None
         task_tool_name = ""
@@ -1409,7 +1497,7 @@ class CodingCliServer(SchemaBasedToolServer):
                 if gateway and mode != "plan" and gateway_url and not gateway.get("runner") else None, eager, spec,
                 model=model, effort=effort, with_caller=params.get("_background", True) is False,
                 inline_task=inline_task, run_parts=run_parts, task_tool_name=task_tool_name,
-                task_gateway=task_gateway))
+                task_gateway=task_gateway, media_dir=media_dir, agy_files=agy_files, claude_images=claude_images))
             try:
                 try:
                     record = await asyncio.shield(prepare)
@@ -1760,7 +1848,9 @@ class CodingCliServer(SchemaBasedToolServer):
                  spec: Optional[dict] = None, *, model: Optional[str] = None,
                  effort: Optional[str] = None, with_caller: bool = False,
                  inline_task: Optional[str] = None, run_parts: Optional[task_parts.TaskParts] = None,
-                 task_tool_name: str = "", task_gateway: Optional[str] = None) -> dict:
+                 task_tool_name: str = "", task_gateway: Optional[str] = None,
+                 media_dir: str = "", agy_files: Sequence[tuple[str, bytes]] = (),
+                 claude_images: Sequence[dict[str, str]] = ()) -> dict:
         """Worktree, command line and record, then the process (sync, off the loop). `spec`: the workdir as
         run_task found it -- its gateway as this run gets it (a caller's tools by name, the agent that runs
         them). `model`, `effort`: this call's, else the instance's. `with_caller`: the run is its caller's model
@@ -1793,7 +1883,8 @@ class CodingCliServer(SchemaBasedToolServer):
                                asked_run_s, asked_utilization, pin, request_id or run_id, gateway_url, session_vars,
                                eager, spec, model=model, effort=effort, with_caller=with_caller,
                                inline_task=inline_task, run_parts=run_parts, task_tool_name=task_tool_name,
-                               task_gateway=task_gateway)
+                               task_gateway=task_gateway, media_dir=media_dir, agy_files=agy_files,
+                               claude_images=claude_images)
         except BaseException:
             issued = run_id in _GRANTS
             _revoke(run_id)
@@ -1801,6 +1892,9 @@ class CodingCliServer(SchemaBasedToolServer):
             if self.agy and issued:     # only the file written here: one the branch carries is the user's
                 with contextlib.suppress(OSError):
                     cli.agy_gateway(worktree, "", None)
+            if self.agy and media_dir:
+                with contextlib.suppress(OSError):
+                    cli.agy_remove_media(worktree, media_dir)
             # Answered "not started": no MCP file is left (a url may hold a key in its path), and for a fresh
             # run no worktree or branch that no answer names.
             with contextlib.suppress(OSError):
@@ -1817,7 +1911,9 @@ class CodingCliServer(SchemaBasedToolServer):
                spec: Optional[dict] = None, *, model: Optional[str] = None,
                effort: Optional[str] = None, with_caller: bool = False,
                inline_task: Optional[str] = None, run_parts: Optional[task_parts.TaskParts] = None,
-               task_tool_name: str = "", task_gateway: Optional[str] = None) -> dict:
+               task_tool_name: str = "", task_gateway: Optional[str] = None,
+               media_dir: str = "", agy_files: Sequence[tuple[str, bytes]] = (),
+               claude_images: Sequence[dict[str, str]] = ()) -> dict:
         spec = spec if spec is not None else self._live_workdirs()[workdir]
         resume = prior["claude_session"] if prior else ""
         asked_model, asked_effort = model, effort
@@ -1901,6 +1997,8 @@ class CodingCliServer(SchemaBasedToolServer):
                 if task_tool_name and local_tools and task_tool_name not in agy_eager:
                     agy_eager.append(task_tool_name)
                 cli.agy_gateway(worktree, url, token, agy_eager)
+            if media_dir and agy_files:
+                cli.agy_write_media(worktree, media_dir, agy_files)
             cmd = cli.build_agy_command(self.command, mode=mode, model=model, effort=effort,
                                         resume=resume, json_schema=schema)
         else:
@@ -1911,7 +2009,7 @@ class CodingCliServer(SchemaBasedToolServer):
                                     model=model, effort=effort,
                                     resume=resume, rules=rules if rules.is_file() else None, json_schema=schema,
                                     web=spec["web"], web_with_shell=self.web_with_shell,
-                                    files=not room)
+                                    files=not room, stream_input=bool(claude_images))
         record = {"run_id": run_id, "instance_name": self.name, "cli": self.cli,
                   "max_run_s": max_run_s, "asked_run_s": asked_run_s,
                   "asked_utilization": asked_utilization,
@@ -1926,6 +2024,7 @@ class CodingCliServer(SchemaBasedToolServer):
                   "prior": prior["run_id"] if prior else None, "state": "running", "started_at": time.time(),
                   "room": room, "resumes": resume or None,
                   "pin": pin, "gateway": gw_instance if token else None,
+                  "media_dir": media_dir or None,
                   "outsourced_parts": run_parts.total if run_parts is not None else None,
                   # Read at the end, by whichever instance finalizes: the starting one's bound.
                   "max_result_chars": self.max_result_chars,
@@ -1940,8 +2039,9 @@ class CodingCliServer(SchemaBasedToolServer):
                                 eager if gateway and token else (),
                                 task_tool=task_tool_name if local_tools and token else "")
             stdin = cli.agy_input(note + (inline_task if inline_task is not None else task))
-        elif room:
-            stdin = cli.claude_input(self._task_blocks(workdir, task, prior is None))
+        elif room or claude_images:
+            blocks = self._task_blocks(workdir, task, prior is None) if room else [task]
+            stdin = cli.claude_input(blocks, images=claude_images)
         else:
             stdin = task
         self._file(run_id, "task").write_bytes(stdin.encode("utf-8"))
@@ -2272,8 +2372,16 @@ class CodingCliServer(SchemaBasedToolServer):
             # Its token is not committed, and a resume would not start on it (agy_unsafe).
             with contextlib.suppress(OSError):
                 cli.agy_gateway(Path(record["worktree"]), "", None)
+        media_dir = str(record.get("media_dir") or "")
+        if record.get("cli") == "antigravity" and media_dir and record.get("worktree"):
+            with contextlib.suppress(OSError):
+                cli.agy_remove_media(Path(record["worktree"]), media_dir)
         leftover = (record.get("cli") == "antigravity" and record.get("gateway") and record.get("worktree")
                     and (Path(record["worktree"]) / cli.AGY_ROOTS[0] / "mcp_config.json").exists())
+        # Any run's, not only this one's: a folder an earlier run of the worktree could not remove would go on the
+        # branch with a resume's commit (git add -A).
+        media_leftover = bool(record.get("cli") == "antigravity" and record.get("worktree")
+                              and (Path(record["worktree"]) / cli.AGY_MEDIA_DIR).exists())
         try:
             found = cli.outcome(cli.events(self._file(run_id, "jsonl")))
             result = found["result"] if isinstance(found["result"], dict) else None
@@ -2291,6 +2399,8 @@ class CodingCliServer(SchemaBasedToolServer):
             if leftover:
                 # Its token is dead, but the branch would carry the file -- and no resume would start on it.
                 notes.append("not committed: the gateway's MCP file could not be removed from the worktree")
+            elif media_leftover:
+                notes.append("not committed: temporary media files could not be removed from the worktree")
             elif record.get("mode") == "edit" and worktree and worktree.is_dir():
                 try:
                     record["commit"] = cli.commit_all(worktree, git_dir, f"coding_cli {run_id}: {_first_line(record)}")

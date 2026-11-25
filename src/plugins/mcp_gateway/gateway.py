@@ -111,21 +111,22 @@ class Gateway:
 
     async def call_tool(self, grant: Grant, name: str, arguments: Optional[dict[str, Any]]) -> types.CallToolResult:
         started, failed = time.monotonic(), True
+        extra: list[types.ContentBlock] = []
         try:
-            text, failed = await self._call(grant, name, dict(arguments or {}))
+            text, extra, failed = await self._call(grant, name, dict(arguments or {}))
         finally:  # a call that raises is a call too
             logger.info("mcp_gateway %s: grant %s %s %s in %d ms", self.name, grant.key, name,
                         "error" if failed else "ok", (time.monotonic() - started) * 1000)
-        return types.CallToolResult(content=[types.TextContent(type="text", text=text)], is_error=failed)
+        return types.CallToolResult(content=[types.TextContent(type="text", text=text), *extra], is_error=failed)
 
     async def _call_local(self, grant: Grant, name: str, local: LocalTool,
-                          arguments: dict[str, Any]) -> tuple[str, bool]:
+                          arguments: dict[str, Any]) -> tuple[str, list[types.ContentBlock], bool]:
         """Answer a run-scoped local tool directly, without dispatching through a runner agent."""
         if grant.ended or grant.cancel.is_cancelled or time.monotonic() >= grant.expires_at:
-            return f"{name}: the run's token was revoked or expired; the call was stopped.", True
+            return f"{name}: the run's token was revoked or expired; the call was stopped.", [], True
         problem = _schema_problem(name, local.parameters, arguments)
         if problem:
-            return problem, True
+            return problem, [], True
         grant.next_request_id()
         grant.loop = asyncio.get_running_loop()
         try:
@@ -133,30 +134,31 @@ class Gateway:
             if inspect.isawaitable(outcome):
                 outcome = await outcome
         except Exception as exc:  # noqa: BLE001 -- a local tool's failure is an error answer, never a 500
-            return f"{name}: {exc}", True
+            return f"{name}: {exc}", [], True
         text = json.dumps(outcome, ensure_ascii=False, default=str)
         if len(text) > self.max_result_chars:
             return (f"{name}: the result has {len(text)} characters, more than the {self.max_result_chars} this "
-                    "gateway hands on. Ask for less (fewer ids, a line range, a narrower query)."), True
+                    "gateway hands on. Ask for less (fewer ids, a line range, a narrower query)."), [], True
         failed = isinstance(outcome, dict) and (outcome.get("status") == "error"
                                                 or (outcome.get("error") and outcome.get("status") is None))
-        return text, bool(failed)
+        return text, [], bool(failed)
 
-    async def _call(self, grant: Grant, name: str, arguments: dict[str, Any]) -> tuple[str, bool]:
-        """(the answer's text, whether it is an error)."""
+    async def _call(self, grant: Grant, name: str,
+                    arguments: dict[str, Any]) -> tuple[str, list[types.ContentBlock], bool]:
+        """(the answer's text, extra multimodal MCP content blocks, whether it is an error)."""
         local = grant.local_tools.get(name)
         if local is not None:
             return await self._call_local(grant, name, local, arguments)
         if not grant.tools:
-            return f"Unknown tool {name!r}: call one from tools/list.", True
+            return f"Unknown tool {name!r}: call one from tools/list.", [], True
         from agent_system.servers.agent.components.tool_execution import ToolDispatchError
 
         runner = self.runner(grant)
         if runner is None:
-            return f"The gateway's runner agent {self.runner_agent!r} is not available.", True
+            return f"The gateway's runner agent {self.runner_agent!r} is not available.", [], True
         visible = await self.visible(grant, runner)
         if name not in visible:
-            return f"Unknown tool {name!r}: call one from tools/list.", True
+            return f"Unknown tool {name!r}: call one from tools/list.", [], True
         from agent_system.servers.agent.components.tool_bindings import hold
 
         _description, parameters, bound = visible[name]
@@ -164,10 +166,10 @@ class Gateway:
                                  set(parameters.get("properties") or {}))
         problem = problem or grants.refusal(grant, name, complete) or _schema_problem(name, parameters, complete)
         if problem:
-            return problem, True
+            return problem, [], True
         problem = self._seed(grant, runner)
         if problem:
-            return f"{name}: {problem}", True
+            return f"{name}: {problem}", [], True
         # The hooks see the call as the model asked for it: the bound values go in after them, in dispatch_tool_call.
         arguments = {key: value for key, value in arguments.items() if key not in bound}
         from agent_system.core.request_context import (current_run_session, current_run_user, current_tool_bindings,
@@ -202,18 +204,22 @@ class Gateway:
         if not call.done():
             call.cancel()
             await asyncio.wait({call})
-            return f"{name}: the run's token was revoked or expired; the call was stopped.", True
+            return f"{name}: the run's token was revoked or expired; the call was stopped.", [], True
         try:
             result = call.result()
         except ToolDispatchError as error:
-            return str(error), True
+            return str(error), [], True
+        extra: list[types.ContentBlock] = []
+        if isinstance(result, dict) and "_multimodal_content" in result:
+            result = dict(result)
+            extra = _mcp_image_blocks(result, name)
         text = json.dumps(result, ensure_ascii=False, default=str)
         if len(text) > self.max_result_chars:
             return (f"{name}: the result has {len(text)} characters, more than the {self.max_result_chars} this "
-                    "gateway hands on. Ask for less (fewer ids, a line range, a narrower query)."), True
+                    "gateway hands on. Ask for less (fewer ids, a line range, a narrower query)."), [], True
         failed = isinstance(result, dict) and (result.get("status") == "error"
                                                or (result.get("error") and result.get("status") is None))
-        return text, bool(failed)
+        return text, extra, bool(failed)
 
     def _seed(self, grant: Grant, runner: Any) -> Optional[str]:
         """The issuing run's session vars (a project's id) set for the grant's session in the runner, before its first
@@ -273,6 +279,40 @@ class Gateway:
             if not keys:
                 del self._holders[holder]
                 tracker.clear_session_template_vars(holder[1])
+
+
+#: The largest image handed on as an ImageContent block.
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+
+
+def _mcp_image_blocks(result: dict[str, Any], tool_name: str) -> list[types.ContentBlock]:
+    """Take the image items of a tool result's ``_multimodal_content`` out as MCP ``ImageContent`` blocks.
+
+    Both Claude Code and Antigravity consume MCP ``ImageContent`` from tool results (measured on agy:
+    MCP ``AudioContent`` is ignored). What does not go as a block -- audio, an image that cannot be read --
+    stays described in the JSON result, as it was before: taken out, the CLI would not learn it was there.
+    """
+    from agent_system.servers.agent.components.tool_call_contract import pop_multimodal_content
+    from agent_system.utils.multimodal_tool_content import EncodedMultimodalContent, encode_multimodal_item
+
+    raw = result.get("_multimodal_content")
+    raw_items = raw if isinstance(raw, list) else [raw]
+    items = pop_multimodal_content(result, tool_name) or []
+    blocks: list[types.ContentBlock] = []
+    kept = []
+    for item in items:
+        encoded = encode_multimodal_item(item) if getattr(item, "type", None) == "image" else None
+        # Over the largest image the Anthropic API takes (a Claude Code run would fail on it): described instead.
+        if isinstance(encoded, EncodedMultimodalContent) and len(encoded.data) * 3 // 4 <= MAX_IMAGE_BYTES:
+            blocks.append(types.ImageContent(type="image", data=encoded.data, mime_type=encoded.mime_type))
+        else:
+            kept.append(item)
+    if kept:
+        # as the tool gave them, for the paths and descriptions it wrote
+        kept_paths = {str(getattr(item, "path", "")) for item in kept}
+        result["_multimodal_content"] = [item for item in raw_items
+                                         if isinstance(item, dict) and str(item.get("path", "")) in kept_paths]
+    return blocks
 
 
 def _schema_problem(name: str, parameters: dict[str, Any], arguments: dict[str, Any]) -> Optional[str]:

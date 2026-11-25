@@ -1010,3 +1010,54 @@ class TestLocalTools:
         assert grants.available() == "mcp_gateway_custom"
         monkeypatch.setattr(grants, "_serving", {"mcp_gateway_custom", "mcp_gateway_llm"})
         assert grants.available() == "mcp_gateway_llm"
+
+
+async def test_tool_multimodal_images_are_forwarded_as_mcp_image_content(gateway, tmp_path, monkeypatch):
+    """A tool result carrying ``_multimodal_content`` emits MCP ImageContent for images, taken out of the JSON text
+    without mutating the tool's dict; a non-image item is no ImageContent and stays described in the text."""
+    import base64
+    from mcp import types
+
+    app, _ = gateway
+    img = tmp_path / "pixel.png"
+    png_bytes = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+    )
+    img.write_bytes(png_bytes)
+    wav = tmp_path / "tone.wav"
+    wav.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt ")
+
+    raw_result = {
+        "status": "success",
+        "note": "captured",
+        "_multimodal_content": [
+            {"type": "image", "path": str(img), "mime_type": "image/png", "description": "red pixel"},
+            {"type": "audio", "path": str(wav), "mime_type": "audio/wav", "description": "beep"},
+        ],
+    }
+
+    runner = app_state.registry.get("mcp_gateway_runner")
+
+    async def fake_dispatch(name, arguments, **kwargs):
+        return raw_result
+
+    monkeypatch.setattr(runner, "dispatch_tool_call", fake_dispatch)
+    token = issue(tools=["store_echo"])
+    async with session_of(app, token) as session:
+        res = await session.call_tool("store_echo", {"project_id": 1, "text": "pic"})
+    assert res.is_error is False
+    assert len(res.content) == 2
+    assert isinstance(res.content[0], types.TextContent)
+    assert '"captured"' in res.content[0].text
+    assert "beep" in res.content[0].text and "red pixel" not in res.content[0].text, res.content[0].text
+    assert isinstance(res.content[1], types.ImageContent)
+    assert res.content[1].mime_type == "image/png"
+    assert base64.b64decode(res.content[1].data) == png_bytes
+    assert "_multimodal_content" in raw_result, "the tool's own dict must not be mutated"
+    # over the largest image the Anthropic API takes it stays described: a Claude Code run would fail on it
+    from plugins.mcp_gateway import gateway as gateway_module
+
+    monkeypatch.setattr(gateway_module, "MAX_IMAGE_BYTES", len(png_bytes) - 1)
+    async with session_of(app, token) as session:
+        res = await session.call_tool("store_echo", {"project_id": 1, "text": "pic"})
+    assert len(res.content) == 1 and "red pixel" in res.content[0].text, res.content

@@ -145,6 +145,21 @@ class TestCalls:
         # Its own answer is the CLI's last turn already: only what came after it.
         assert resumed["task"] == render(more[3:]) and "You write." not in resumed["task"]
 
+    async def test_a_conversation_whose_tool_image_file_is_gone_still_resumes(self, instance, tmp_path):
+        """The fingerprint takes a tool result's file by its description, not read again: a screenshot removed
+        since would otherwise start the whole conversation afresh."""
+        shot = tmp_path / "shot.png"
+        shot.write_bytes(b"\x89PNG\r\n\x1a\nnot really")
+        first = MESSAGES + [{"role": "tool", "content": "captured", "tool_call_id": "c1", "multimodal_content": [
+            {"type": "image", "path": str(shot), "mime_type": "image/png", "description": "the screen"}]}]
+        server = instance(done("first"), done("second"))
+        llm = client()
+        await llm.chat_tools(first, [])
+        shot.unlink()
+        more = first + [{"role": "assistant", "content": "first"}, {"role": "user", "content": "Again."}]
+        await llm.chat_tools(more, [])
+        assert server.calls[1][1].get("resume") == "r1", server.calls[1][1]
+
     @pytest.mark.parametrize("second", [
         [{"role": "system", "content": "Summarize."}, {"role": "user", "content": "Tool result B."}],   # a hook's call
         [{"role": "system", "content": "Summarize."}, {"role": "user", "content": "A."},
@@ -852,3 +867,88 @@ def test_every_shipped_model_entry_names_a_model_its_instance_runs():
         if cli_model and cli_model not in runs:
             refused.append(f"{name}: {instance} does not run {cli_model}")
     assert not refused, refused
+
+
+def test_shipped_model_capabilities_advertise_image_and_audio_support():
+    from pathlib import Path
+
+    from agent_system.utils import yaml_io
+
+    shipped = yaml_io.safe_load((Path(__file__).parents[1] / "agents" / "llm_coding_cli.yaml").read_text(encoding="utf-8"))
+    for name, entry in shipped["llm_system"]["models"].items():
+        caps = entry.get("capabilities") or {}
+        if entry["provider"] == "claude_code":
+            assert caps.get("image_input") is True, name
+            assert not caps.get("audio_input"), name
+        elif entry["provider"] == "antigravity":
+            assert caps.get("image_input") is True, name
+            assert caps.get("audio_input") is True, name
+
+
+def test_render_with_media_extracts_images_audio_and_tool_multimodal_and_fingerprints_bytes(tmp_path):
+    import base64
+    from plugins.llm_coding_cli.client import _fingerprint, render_with_media
+
+    png1 = base64.b64encode(b"\x89PNG\r\n\x1a\n1").decode("ascii")
+    png2 = base64.b64encode(b"\x89PNG\r\n\x1a\n2").decode("ascii")
+    wav1 = base64.b64encode(b"RIFF\x24\x00\x00\x00WAVEfmt ").decode("ascii")
+    tool_img = tmp_path / "snap.png"
+    tool_img.write_bytes(b"\x89PNG\r\n\x1a\nT")
+
+    msgs = [
+        {"role": "user", "content": [
+            {"type": "text", "text": "Inspect"},
+            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{png1}"}},
+            {"type": "input_audio", "input_audio": {"data": wav1, "format": "wav"}},
+        ]},
+        {"role": "tool", "content": "tool done", "multimodal_content": [
+            {"type": "image", "path": str(tool_img), "mime_type": "image/png", "description": "snap"},
+        ]},
+    ]
+    # Antigravity: both images and audio
+    text_agy, media_agy = render_with_media(msgs, allow_images=True, allow_audio=True)
+    assert "<<MEDIA:1>>" in text_agy and "<<MEDIA:2>>" in text_agy and "<<MEDIA:3>>" in text_agy
+    assert [m["kind"] for m in media_agy] == ["image", "audio", "image"]
+    # Claude Code: images only, audio stays marked not passed on
+    text_cc, media_cc = render_with_media(msgs, allow_images=True, allow_audio=False)
+    assert "<<MEDIA:1>>" in text_cc and "[input_audio not passed on]" in text_cc and "<<MEDIA:2>>" in text_cc
+    assert [m["kind"] for m in media_cc] == ["image", "image"]
+    # Different image bytes produce a different conversation fingerprint
+    other = [
+        {"role": "user", "content": [
+            {"type": "text", "text": "Inspect"},
+            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{png2}"}},
+            {"type": "input_audio", "input_audio": {"data": wav1, "format": "wav"}},
+        ]},
+        msgs[1],
+    ]
+    assert _fingerprint(msgs) != _fingerprint(other)
+
+
+async def test_client_passes_media_and_sanitizes_pre_request_notice(instance):
+    import base64
+
+    png_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\nIMG").decode("ascii")
+    wav_b64 = base64.b64encode(b"RIFF\x24\x00\x00\x00WAVEfmt ").decode("ascii")
+    server = instance(done("red and beep"), cli="antigravity")
+    seen_pre = []
+
+    async def pre(info):
+        seen_pre.append(info)
+
+    llm = client("antigravity")
+    llm._on_pre_llm_request = pre
+    msgs = [
+        {"role": "user", "content": [
+            {"type": "text", "text": "What is this?"},
+            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{png_b64}"}},
+            {"type": "input_audio", "input_audio": {"data": wav_b64, "format": "wav"}},
+        ]},
+    ]
+    ans = await llm.chat_tools(msgs, [])
+    assert ans["assistant"]["content"] == "red and beep"
+    _, params = server.calls[0]
+    assert len(params["_media"]) == 2
+    assert [m["kind"] for m in params["_media"]] == ["image", "audio"]
+    # Pre-request debugger notice replaces raw base64 with a size placeholder.
+    assert seen_pre[0]["payload"]["_media"][0]["data"].endswith("b64 chars>")

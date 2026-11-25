@@ -11,14 +11,17 @@ next link answers instead.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import errno
 import hashlib
+import json
 import logging
 import re
 import socket
 import time
 from collections import OrderedDict
+from pathlib import Path
 from typing import Any, Sequence
 
 from agent_system.llm.models import LLMClient, LLMConnectionError, LLMQuotaExhaustedError, LLMServerError
@@ -27,6 +30,8 @@ logger = logging.getLogger(__name__)
 
 #: provider name -> the coding_cli `cli` it must find on the instance.
 CLI_OF = {"claude_code": "claude", "antigravity": "antigravity"}
+#: provider name -> (supports_images, supports_audio) for media passed on to coding_cli.
+MEDIA_OF = {"claude_code": (True, False), "antigravity": (True, True)}
 #: The CLI runs a later call of their session may go on with: (instance, the entry's model and effort, user,
 #: session) -> its last runs, newest last, each (run id, how many messages it was given, their fingerprint, the
 #: fingerprint of its answer). In this process, not one client's: a continued sub-agent is built anew, with clients
@@ -68,8 +73,43 @@ def _field(message: Any, name: str) -> Any:
     return message.get(name) if isinstance(message, dict) else getattr(message, name, None)
 
 
+def _extract_media_part(part: Any) -> tuple[str, bytes, str, str] | None:
+    """Extract ``(kind, raw_bytes, mime_type, name)`` from an inline image/audio content part, or None."""
+    from agent_system.utils.multimodal_tool_content import extract_inline_media
+
+    kind = str(_field(part, "type") or "").lower()
+    if kind == "input_audio":
+        ia = _field(part, "input_audio")
+        if isinstance(ia, dict) and isinstance(ia.get("data"), str) and ia["data"]:
+            fmt = str(ia.get("format") or "wav").lower().lstrip(".")
+            mime = {"wav": "audio/wav", "mp3": "audio/mpeg", "ogg": "audio/ogg",
+                    "flac": "audio/flac", "m4a": "audio/mp4"}.get(fmt, f"audio/{fmt}")
+            try:
+                return "audio", base64.b64decode(ia["data"]), mime, str(_field(part, "name") or "")
+            except ValueError:
+                return None
+    try:
+        raw, mime, name = extract_inline_media(part)
+    except ValueError:
+        return None
+    if raw is None:
+        return None
+    mime_low = (mime or "").lower()
+    if mime_low.startswith("image/") or kind in ("image", "image_url"):
+        return "image", raw, mime_low or "image/png", str(name or "")
+    if mime_low.startswith("audio/") or kind in ("audio", "audio_url", "input_audio"):
+        return "audio", raw, mime_low or "audio/wav", str(name or "")
+    return None
+
+
 def _text(content: Any) -> str:
     """A message's content as text; parts that are not text are named, not dropped without a word."""
+    return _text_with_media(content, [], allow_images=False, allow_audio=False)
+
+
+def _text_with_media(content: Any, media: list[dict[str, Any]], *,
+                     allow_images: bool, allow_audio: bool) -> str:
+    """Render message content to text, collecting supported inline media into ``media`` with placeholders."""
     if content is None:
         return ""
     if isinstance(content, str):
@@ -78,19 +118,38 @@ def _text(content: Any) -> str:
         parts = []
         for part in content:
             kind = _field(part, "type")
-            parts.append(str(_field(part, "text") or "") if kind == "text" else f"[{kind or 'part'} not passed on]")
+            if kind == "text":
+                parts.append(str(_field(part, "text") or ""))
+                continue
+            extracted = _extract_media_part(part) if (allow_images or allow_audio) else None
+            if extracted is not None:
+                media_kind, raw, mime_type, name = extracted
+                if (media_kind == "image" and allow_images) or (media_kind == "audio" and allow_audio):
+                    item_id = str(len(media) + 1)
+                    media.append({
+                        "id": item_id,
+                        "kind": media_kind,
+                        "mime_type": mime_type,
+                        "data": base64.b64encode(raw).decode("ascii"),
+                        "name": name,
+                    })
+                    parts.append(f"<<MEDIA:{item_id}>>")
+                    continue
+            parts.append(f"[{kind or 'part'} not passed on]")
         return "\n".join(p for p in parts if p)
     return str(content)
 
 
-def render(messages: list[Any]) -> str:
-    """The messages as one task text, in their order: the system prompt first, every message after it under its
-    role -- hook insertions included, as the API would have read them. Tool calls an earlier link made are shown as
-    what they were; the CLI calls its tools itself."""
-    blocks = []
+def render_with_media(messages: list[Any], *, allow_images: bool = False,
+                      allow_audio: bool = False) -> tuple[str, list[dict[str, Any]]]:
+    """Render messages as one task text plus a list of extracted media items for coding_cli's ``_media``."""
+    from agent_system.utils.multimodal_tool_content import EncodedMultimodalContent, encode_multimodal_item
+
+    blocks: list[str] = []
+    media: list[dict[str, Any]] = []
     for message in messages:
         role = str(_field(message, "role") or "user")
-        text = _text(_field(message, "content"))
+        text = _text_with_media(_field(message, "content"), media, allow_images=allow_images, allow_audio=allow_audio)
         if role == "system":
             blocks.append(f"# Instructions\n\n{text}")
             continue
@@ -98,13 +157,50 @@ def render(messages: list[Any]) -> str:
         for call in calls:
             function = _field(call, "function") or {}
             text += f"\n[called {_field(function, 'name')} with {_field(function, 'arguments')}]"
+        mm_items = _field(message, "multimodal_content") or []
+        for item in mm_items:
+            item_type = str(_field(item, "type") or "").lower()
+            if (item_type == "image" and allow_images) or (item_type == "audio" and allow_audio):
+                encoded = encode_multimodal_item(item)
+                if isinstance(encoded, EncodedMultimodalContent):
+                    item_id = str(len(media) + 1)
+                    path_str = str(_field(item, "path") or "")
+                    media.append({
+                        "id": item_id,
+                        "kind": item_type,
+                        "mime_type": encoded.mime_type,
+                        "data": encoded.data,
+                        "name": Path(path_str).name if path_str else "",
+                    })
+                    desc = f" ({encoded.description})" if encoded.description else ""
+                    text += f"\n<<MEDIA:{item_id}>>{desc}"
+                    continue
+            if item_type:
+                text += f"\n[{item_type} not passed on]"
         if text.strip():
             blocks.append(f"## {role}\n\n{text.strip()}")
-    return "\n\n".join(blocks)
+    return "\n\n".join(blocks), media
+
+
+def render(messages: list[Any]) -> str:
+    """The messages as one task text, in their order: the system prompt first, every message after it under its
+    role -- hook insertions included, as the API would have read them. Tool calls an earlier link made are shown as
+    what they were; the CLI calls its tools itself."""
+    return render_with_media(messages, allow_images=False, allow_audio=False)[0]
 
 
 def _fingerprint(messages: list[Any]) -> str:
-    return hashlib.sha256(render(messages).encode("utf-8", "replace")).hexdigest()
+    """The messages' text and every part that is not text, as they stand in the messages: a tool result's file by
+    its description (path, hash), not read again -- a file gone since must not make a conversation another one, and
+    a call must not read every image of the history anew."""
+    h = hashlib.sha256(render(messages).encode("utf-8", "replace"))
+    for message in messages:
+        content = _field(message, "content")
+        parts = [p for p in content if _field(p, "type") != "text"] if isinstance(content, list) else []
+        for part in [*parts, *(_field(message, "multimodal_content") or [])]:
+            plain = part.model_dump() if hasattr(part, "model_dump") else part
+            h.update(b"\0" + json.dumps(plain, sort_keys=True, default=str).encode("utf-8", "replace"))
+    return h.hexdigest()
 
 
 def _digest(text: str) -> str:
@@ -225,9 +321,13 @@ class CodingCliClient(LLMClient):
             # The CLI's tool calls belong to the agent's session (a store's owner); there is none to give them.
             raise self._fail("no agent run around the call (request, user and session are needed)")
         server = self._server()
-        fresh = {"task": render(messages)}
+        allow_images, allow_audio = MEDIA_OF.get(self.provider, (False, False))
+        fresh_task, fresh_media = render_with_media(messages, allow_images=allow_images, allow_audio=allow_audio)
+        fresh: dict[str, Any] = {"task": fresh_task}
+        if fresh_media:
+            fresh["_media"] = fresh_media
         key = (self.instance, self.cli_model, self.effort or "", user, session)
-        args = self._going_on(messages, key) or fresh
+        args = self._going_on(messages, key, allow_images=allow_images, allow_audio=allow_audio) or fresh
         # The tools of this call, by name: a workdir that hands its caller's tools on (gateway caller) gives the
         # run exactly these -- what the agent would have sent an API model. Another workdir passes them over.
         args["_tools"] = _tool_names(tools)
@@ -263,6 +363,8 @@ class CodingCliClient(LLMClient):
                     await self._post(answer, f"resume refused: {answer.get('error')}", started)
                     args = {**args, **fresh}
                     args.pop("resume")
+                    if "_media" not in fresh:
+                        args.pop("_media", None)
                     started = time.monotonic()
                     await self._pre(args)
                     posted = False
@@ -295,6 +397,7 @@ class CodingCliClient(LLMClient):
                     spent.append(_usage(answer))
                     args = {**args, "task": REFUSED_NOTE.format(denied=", ".join(denied)),
                             "resume": answer["run_id"]}
+                    args.pop("_media", None)
                     answer = None           # answered: a notice from here on is the resume's
                     started = time.monotonic()
                     await self._pre(args)
@@ -314,6 +417,7 @@ class CodingCliClient(LLMClient):
                     spent.append(_usage(answer))
                     args = {**args, "task": UNREAD_NOTE.format(parts=missing, total=total, tool=task_tool),
                             "resume": answer["run_id"]}
+                    args.pop("_media", None)
                     answer = None
                     started = time.monotonic()
                     await self._pre(args)
@@ -353,8 +457,18 @@ class CodingCliClient(LLMClient):
                 "usage": _summed(*spent, _usage(answer)), "finish_reason": "stop"}
 
     async def _pre(self, args: dict) -> None:
+        payload = args
+        if isinstance(args.get("_media"), list):
+            payload = {
+                **args,
+                "_media": [
+                    {k: (f"<{len(v)} b64 chars>" if k == "data" and isinstance(v, str) else v) for k, v in item.items()}
+                    if isinstance(item, dict) else item
+                    for item in args["_media"]
+                ],
+            }
         await self._notify_pre_request({"provider": self.provider, "model": self.model, "url": self.base_url,
-                                        "payload": args, "is_streaming": False,
+                                        "payload": payload, "is_streaming": False,
                                         "timestamp_ms": int(time.time() * 1000)})
 
     async def _post(self, answer: Any, error: str | None, started: float) -> None:
@@ -367,7 +481,8 @@ class CodingCliClient(LLMClient):
             "routing": {"selected": f"{self.provider}:{self.instance}"}})
 
     @staticmethod
-    def _going_on(messages: list[Any], key: tuple[str, ...]) -> dict | None:
+    def _going_on(messages: list[Any], key: tuple[str, ...], *,
+                  allow_images: bool = False, allow_audio: bool = False) -> dict | None:
         """The task that resumes a run of this session which these messages go on from -- the longest such
         conversation --, or None: a history compacted since, another conversation (a hook's own call), nothing new
         start a run of their own, or the CLI would answer another conversation."""
@@ -379,8 +494,13 @@ class CodingCliClient(LLMClient):
             if (_field(added[0], "role") == "assistant" and not _field(added[0], "tool_calls")
                     and _digest(_text(_field(added[0], "content"))) == answered):
                 added = added[1:]
-            task = render(added)
-            return {"task": task, "resume": run_id} if task.strip() else None
+            task, added_media = render_with_media(added, allow_images=allow_images, allow_audio=allow_audio)
+            if not task.strip():
+                return None
+            out: dict[str, Any] = {"task": task, "resume": run_id}
+            if added_media:
+                out["_media"] = added_media
+            return out
         return None
 
     def _server(self) -> Any:

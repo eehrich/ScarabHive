@@ -526,3 +526,88 @@ async def test_claude_code_takes_a_task_agy_would_refuse(repo, log):  # noqa: F8
     assert server.max_task_tokens is None
     result, _ = await call(server, "run_task", task="WRITE b.txt hello\n" + "x" * 300_000)
     assert result["state"] == "done", result
+
+
+async def test_agy_stages_image_and_audio_in_worktree_and_removes_them_before_commit(repo, log):
+    """_media attachments for agy are staged under .coding_cli_media/<id>/, referenced via read_file in the task,
+    and removed before git commit so they never land on the branch."""
+    import base64
+
+    png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+    wav_b64 = base64.b64encode(b"RIFF\x24\x00\x00\x00WAVEfmt ").decode("ascii")
+    server = make_agy(repo)
+    result, _ = await call(
+        server, "run_task",
+        task="WRITE out.txt ok\nImage: <<MEDIA:1>>\nAudio: <<MEDIA:2>>",
+        _media=[
+            {"id": "1", "kind": "image", "mime_type": "image/png", "data": png_b64, "name": "shot.png"},
+            {"id": "2", "kind": "audio", "mime_type": "audio/wav", "data": wav_b64, "name": "clip.wav"},
+        ],
+    )
+    assert result["state"] == "done", result
+    sent = log()
+    assert ".coding_cli_media/" in sent["task"] and "01_shot.png" in sent["task"] and "02_clip.wav" in sent["task"]
+    assert "view it with read_file" in sent["task"] and "listen to it with read_file" in sent["task"]
+    staged = {path.rsplit("/", 1)[1]: bytes.fromhex(data) for path, data in sent["media"].items()}
+    assert staged == {"01_shot.png": base64.b64decode(png_b64), "02_clip.wav": base64.b64decode(wav_b64)}, staged
+    record, = server._records()
+    worktree = Path(record["worktree"])
+    assert not (worktree / ".coding_cli_media").exists(), "staged media must be removed at finalize"
+    committed_files = git(repo, "show", "--name-only", "--pretty=format:", record["branch"]).splitlines()
+    assert not any(".coding_cli_media" in f for f in committed_files), committed_files
+
+
+async def test_a_media_folder_left_in_the_worktree_keeps_a_resume_from_committing(repo, log):
+    """One an earlier run could not remove would go on the branch with the next commit (git add -A)."""
+    server = make_agy(repo)
+    first, _ = await call(server, "run_task", task="WRITE a.txt one")
+    record, = server._records()
+    stale = Path(record["worktree"]) / ".coding_cli_media" / "old"
+    stale.mkdir(parents=True)
+    (stale / "01_x.png").write_bytes(b"x")
+    second, _ = await call(server, "run_task", task="WRITE b.txt two", resume=first["run_id"])
+    assert "temporary media files could not be removed" in str(second), second
+    branch = next(r for r in server._records() if r["run_id"] == second["run_id"])["branch"]
+    files = git(repo, "ls-tree", "-r", "--name-only", branch).splitlines()
+    assert not any(".coding_cli_media" in f for f in files), files
+
+
+@pytest.mark.parametrize("room", [False, True])
+async def test_claude_code_sends_media_images_as_stream_json_blocks_and_skips_audio(repo, log, room):
+    """Claude Code receives _media images as native Anthropic base64 image blocks via --input-format stream-json
+    in both worktree and room mode; audio is noted as not passed on."""
+    import base64
+    from test_plugin_coding_cli_server import make_server
+
+    png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+    wav_b64 = base64.b64encode(b"RIFF\x24\x00\x00\x00WAVEfmt ").decode("ascii")
+    server = make_server(repo)
+    if room:
+        server.workdirs["repo"]["files"] = False
+    result, _ = await call(
+        server, "run_task",
+        task="WRITE out.txt ok\n<<MEDIA:1>>\n<<MEDIA:2>>",
+        _media=[
+            {"id": "1", "kind": "image", "mime_type": "image/png", "data": png_b64, "name": "pic.png"},
+            {"id": "2", "kind": "audio", "mime_type": "audio/wav", "data": wav_b64, "name": "snd.wav"},
+        ],
+    )
+    assert result["state"] == "done", result
+    sent = log()
+    assert "--input-format" in sent["argv"] and sent["argv"][sent["argv"].index("--input-format") + 1] == "stream-json"
+    assert "[Attached image #1 (pic.png)]" in sent["task"]
+    assert "[audio not passed on]" in sent["task"]
+    assert len(sent["images"]) == 1
+    assert sent["images"][0]["source"] == {"type": "base64", "media_type": "image/png", "data": png_b64}
+
+
+async def test_an_image_over_the_api_limit_is_named_not_sent_to_claude_code(repo, log):
+    """The Anthropic API refuses an image over 5 MB: sent, it would fail the whole run."""
+    import base64
+    from test_plugin_coding_cli_server import make_server
+
+    big = base64.b64encode(b"\0" * (cli.CLAUDE_IMAGE_MAX_BYTES + 1)).decode("ascii")
+    result, _ = await call(make_server(repo), "run_task", task="WRITE out.txt ok\n<<MEDIA:1>>",
+                           _media=[{"id": "1", "kind": "image", "mime_type": "image/png", "data": big}])
+    assert result["state"] == "done", result
+    assert "[image exceeds size limit]" in log()["task"] and not log()["images"]

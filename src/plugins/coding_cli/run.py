@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import mimetypes
 import os
 import re
 import shutil
@@ -103,7 +104,8 @@ def secret_rules() -> list[str]:
 def build_command(exe: list[str], *, mode: str, mcp_config: Path, allowed_commands: Iterable[str] = (),
                   mcp_servers: Optional[Mapping[str, Iterable[str]]] = None, model: str = "", resume: str = "",
                   rules: Optional[Path] = None, json_schema: Optional[dict] = None, web: bool = False,
-                  effort: str = "", web_with_shell: bool = False, files: bool = True) -> list[str]:
+                  effort: str = "", web_with_shell: bool = False, files: bool = True,
+                  stream_input: bool = False) -> list[str]:
     """The whole command line. The task goes in on stdin, so nothing the model
     wrote becomes an argument but json_schema; resume is a session id this
     plugin read, mcp_servers the operator's names, each with the tools its
@@ -111,13 +113,14 @@ def build_command(exe: list[str], *, mode: str, mcp_config: Path, allowed_comman
     get no shell: a page can tell the model what to do, and a file it wrote and an allowed command
     would run it -- unless the operator accepts that (web_with_shell, the instance's setting). What the
     worktree shows can still leave in a URL WebFetch calls. files=False: a run in a room (claude_input) gets no
-    file tool and no shell -- others work in the same folder -- and takes its task as stream-json."""
+    file tool and no shell -- others work in the same folder -- and takes its task as stream-json.
+    stream_input=True: also send stdin as stream-json (e.g. when attaching image blocks to a worktree run)."""
     file_tools = (PLAN_TOOLS if mode == "plan" else EDIT_TOOLS) if files else ()
     tools = [*file_tools, *(WEB_TOOLS if web else ())]
     cmd = [*exe, "-p", "--output-format", "stream-json", "--verbose", "--restricted",
            "--strict-mcp-config", "--mcp-config", str(mcp_config),
            "--permission-mode", "plan" if mode == "plan" else "acceptEdits"]
-    if not files:
+    if not files or stream_input:
         cmd += ["--input-format", "stream-json"]
     commands = ([c for c in allowed_commands if c] if files and mode != "plan" and (web_with_shell or not web)
                 else [])
@@ -204,6 +207,31 @@ AGY_NO_UPDATER = "AGY_CLI_DISABLE_AUTO_UPDATE"
 AGY_LAST_CHECK = "last_check.timestamp"
 # Claude Code's own variables: its login token goes to no other program.
 CLAUDE_ONLY_ENV = frozenset({"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"})
+# Image MIME types accepted natively by Claude Code's stream-json Anthropic image blocks.
+CLAUDE_IMAGE_MIMES = frozenset({"image/jpeg", "image/png", "image/gif", "image/webp"})
+# The largest image the Anthropic API takes: a larger one would fail the whole run, so it is named instead.
+CLAUDE_IMAGE_MAX_BYTES = 5 * 1024 * 1024
+# Temporary directory inside an agy worktree for attached images/audio; removed before commit.
+AGY_MEDIA_DIR = ".coding_cli_media"
+_MEDIA_EXTENSIONS = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/gif": ".gif",
+    "image/webp": ".webp",
+    "image/bmp": ".bmp",
+    "image/tiff": ".tiff",
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/mpeg": ".mp3",
+    "audio/mp3": ".mp3",
+    "audio/ogg": ".ogg",
+    "audio/flac": ".flac",
+    "audio/mp4": ".m4a",
+    "audio/x-m4a": ".m4a",
+    "audio/aac": ".aac",
+    "audio/webm": ".webm",
+}
 
 
 def claude_login_unwritable(env: Mapping[str, str]) -> list[str]:
@@ -332,9 +360,10 @@ def agy_note(tools: Optional[Iterable[str]] = None, eager: Sequence[str] = (), t
             "You have no shell: a command is refused, so look at folders and files with these tools too.\n\n")
 
 
-def claude_input(blocks: Sequence[str]) -> str:
+def claude_input(blocks: Sequence[str], images: Sequence[Mapping[str, str]] = ()) -> str:
     """The task as the one stdin message of Claude Code's stream-json input, a text block for each part -- for a run
-    without files, in its workdir's room. Measured 2026-11-06 on 2.1.x, each against the subscription:
+    without files, in its workdir's room, or any run with attached image blocks. Measured 2026-11-06 on 2.1.x, each
+    against the subscription:
     - Claude Code writes the working directory and the git status (branch, commits, files) into its system prompt,
       ahead of the task: the same task in another folder, on another branch or after a commit read only Claude
       Code's own part from the cache. A run in a worktree of its own shares no prefix with any other; a room is the
@@ -342,8 +371,56 @@ def claude_input(blocks: Sequence[str]) -> str:
       --restricted leaves --settings unread.
     - The API caches at a block's end: a task that begins with a whole earlier task reads it back only when that
       part is a block of its own. The same text as one block was written anew, plain stdin text matched no block."""
-    content = [{"type": "text", "text": block} for block in blocks if block]
+    content: list[dict[str, Any]] = [{"type": "text", "text": block} for block in blocks if block]
+    for image in images:
+        media_type, data = str(image.get("media_type") or ""), str(image.get("data") or "")
+        if media_type and data:
+            content.append({"type": "image", "source": {"type": "base64", "media_type": media_type, "data": data}})
     return json.dumps({"type": "user", "message": {"role": "user", "content": content}}, ensure_ascii=False) + "\n"
+
+
+def agy_media_filename(index: int, mime_type: str, name: str = "") -> str:
+    """Safe filename for a media attachment staged inside an agy worktree."""
+    base_mime = mime_type.lower().split(";", 1)[0].strip()
+    ext = _MEDIA_EXTENSIONS.get(base_mime)
+    if not ext:
+        guessed = mimetypes.guess_extension(base_mime) or ""
+        ext = guessed if re.fullmatch(r"\.[A-Za-z0-9]{1,8}", guessed) else ".bin"
+    raw_stem = Path(name).stem if name else ""
+    stem = re.sub(r"[^A-Za-z0-9_-]+", "_", raw_stem).strip("_")[:40] or "media"
+    return f"{index:02d}_{stem}{ext}"
+
+
+def agy_write_media(worktree: Path, media_dir: str, files: Sequence[tuple[str, bytes]]) -> Path:
+    """Write staged media attachments into ``worktree / media_dir`` for agy's ``read_file`` tool."""
+    if not media_dir.startswith(f"{AGY_MEDIA_DIR}/"):
+        raise ValueError(f"unexpected media_dir: {media_dir!r}")
+    root = worktree.resolve()
+    target = (worktree / media_dir).resolve()
+    target.relative_to(root)
+    target.mkdir(parents=True, exist_ok=True)
+    for filename, payload in files:
+        dest = (target / Path(filename).name).resolve()
+        dest.relative_to(target)
+        dest.write_bytes(payload)
+    return target
+
+
+def agy_remove_media(worktree: Path, media_dir: str) -> None:
+    """Remove a run's staged media folder (and the empty ``.coding_cli_media`` parent) before commit."""
+    if not media_dir.startswith(f"{AGY_MEDIA_DIR}/"):
+        return
+    root = worktree.resolve()
+    target = (worktree / media_dir).resolve()
+    try:
+        target.relative_to(root)
+    except ValueError:
+        return
+    if target.exists():
+        shutil.rmtree(target)
+    parent = worktree / AGY_MEDIA_DIR
+    with contextlib.suppress(OSError):
+        parent.rmdir()
 
 
 def agy_input(task: str) -> str:

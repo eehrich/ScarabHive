@@ -92,7 +92,10 @@ def main():
             {"argv": argv, "env": sorted(os.environ), "task": task, "cwd": os.getcwd(),
              "home": os.environ.get("HOME"), "userprofile": os.environ.get("USERPROFILE"),
              "mcp_config": mcp.read_text(encoding="utf-8") if mcp.is_file() else None,
-             "gateway_reads": gateway_reads}), encoding="utf-8")
+             "gateway_reads": gateway_reads,
+             # the media staged for the run, as it finds them: path under the workdir -> bytes (hex)
+             "media": {p.relative_to(Path.cwd()).as_posix(): p.read_bytes().hex()
+                       for p in sorted(Path.cwd().glob(".coding_cli_media/*/*"))}}), encoding="utf-8")
     conversation = argv[argv.index("--conversation") + 1] if "--conversation" in argv else str(uuid.uuid4())
     emit({"event": "init", "conversation_id": conversation, "init": {
         "model": argv[argv.index("--model") + 1] if "--model" in argv else "gemini-3.8-flash-medium",

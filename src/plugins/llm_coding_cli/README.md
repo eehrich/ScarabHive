@@ -34,4 +34,5 @@ the gaps -- is the plugin's guide, `llm_coding_cli.guide`, in the Help panel.
   so a conversation's common start is read from the subscription's cache.
 - **Known gaps**: the CLI's tool calls are not in the agent's history, step budget or loop detection; agy tasks over
   ~55,000 tokens are loaded in chunks via the gateway (`mcp_gateway_read_task_part`), and its web search runs beside
-  the agent's tools (`with_web`); images are named, not passed; no streaming.
+  the agent's tools (`with_web`); images are passed to both Claude Code and agy, audio to agy only (video is named,
+  not passed); no streaming.
