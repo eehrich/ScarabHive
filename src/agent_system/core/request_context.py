@@ -17,30 +17,57 @@ use it without upward imports (``servers/agent`` previously imported
 """
 from __future__ import annotations
 
-from contextvars import ContextVar
+from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
+
+_RUN_VALUES: list[ContextVar] = []
+
+
+def run_value(var: ContextVar) -> ContextVar:
+    """Mark ``var`` as a value of the run this code runs in (its user, its wake depth, the LLM profile it was switched
+    to): a call made for the run from outside its context -- a tool a CLI the run started calls through the MCP gateway
+    -- is made with what the run holds (run_values, run_context). A module marks its own var where it defines it, and
+    nothing that carries a run's values has to know it; a value of one call (its status scope) is not one."""
+    _RUN_VALUES.append(var)
+    return var
+
+
+def run_values() -> tuple[tuple[ContextVar, Any], ...]:
+    """What the run this code runs in holds, of every var marked run_value."""
+    return tuple((var, var.get()) for var in _RUN_VALUES)
+
+
+def run_context(values: Iterable[tuple[ContextVar, Any]]) -> Context:
+    """A copy of the current context holding ``values`` (run_values, the later of two for one var)."""
+    context = copy_context()
+    for var, value in values:
+        context.run(var.set, value)
+    return context
+
 
 #: The user of the run this code runs in: set where a run begins, next to
 #: current_request_id (Agent, a stategraph run). A call that reaches the hooks
 #: without an agent -- a decision, TTS -- reads its owner here first
 #: (llm/hook_notify.py): its run's id may be one nobody registered (a
 #: stategraph run's own id).
-current_run_user: ContextVar[Optional[str]] = ContextVar("current_run_user", default=None)
+current_run_user: ContextVar[Optional[str]] = run_value(ContextVar("current_run_user", default=None))
 #: The session of the agent run this code runs in, set and reset beside
 #: current_run_user. A model call that is not an API request but a run of its
 #: own (a coding CLI as an LLM, plugins/llm_coding_cli) hands it to that run:
 #: the tools the run calls belong to the agent's session, as the agent's own
 #: calls do. None outside an agent run.
-current_run_session: ContextVar[Optional[str]] = ContextVar("current_run_session", default=None)
+current_run_session: ContextVar[Optional[str]] = run_value(ContextVar("current_run_session", default=None))
 #: The agent of that run, set and reset beside current_run_session: such a model call hands the session's
 #: template vars (a record's id) on to the tools its run calls through the gateway (plugins/coding_cli).
+#: Not a value of the run (run_value): a call through the gateway is dispatched by the grant's runner, which need not be
+#: this agent -- what reads it there would take this agent's tools for the runner's.
 current_run_agent: ContextVar[Optional[Any]] = ContextVar("current_run_agent", default=None)
 #: The tool bindings of the agent run this code runs in ({tool pattern: {parameter: value}},
 #: servers/agent/components/tool_bindings.py), set and reset beside current_run_session -- None for a run
 #: without, so a sub-agent's run never takes over its caller's. The run's tool calls are held to them, and so
 #: are those of a model call that is a run of its own (llm_coding_cli hands them on).
-current_tool_bindings: ContextVar[Optional[dict]] = ContextVar("current_tool_bindings", default=None)
+current_tool_bindings: ContextVar[Optional[dict]] = run_value(ContextVar("current_tool_bindings", default=None))
 
 
 @dataclass(frozen=True)

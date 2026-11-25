@@ -37,8 +37,11 @@ from __future__ import annotations
 import contextvars
 from typing import Optional
 
-_caller_profile: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
-    "caller_llm_profile", default=None)
+from ..core.request_context import run_value
+
+#: A value of the run (run_value): a sub-agent a CLI the run started spawns through the MCP gateway sees it too.
+_caller_profile: contextvars.ContextVar[Optional[str]] = run_value(contextvars.ContextVar(
+    "caller_llm_profile", default=None))
 
 
 def caller_llm_profile() -> Optional[str]:

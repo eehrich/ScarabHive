@@ -22,6 +22,7 @@ import psutil
 from ... import own_console
 from ...config import settings as config_settings
 from ...paths import PROJECT_ROOT
+from ..request_context import run_value
 
 if os.name == "nt":
     import ctypes
@@ -71,8 +72,9 @@ def _own_start() -> float:
 
 #: The depth of a run woken inside this process (api/woken_runs.py), and of every task it starts: its tool calls,
 #: sub-agents and the work they leave running inherit the context, so a ring for that work is judged at the depth
-#: of the run it came from. A woken PROCESS carries its depth in HIVE_WAKE_DEPTH instead.
-_WOKEN_DEPTH: ContextVar[int] = ContextVar("hive_woken_depth", default=0)
+#: of the run it came from -- through the MCP gateway too, a value of the run (run_value). A woken PROCESS carries
+#: its depth in HIVE_WAKE_DEPTH instead.
+_WOKEN_DEPTH: ContextVar[int] = run_value(ContextVar("hive_woken_depth", default=0))
 
 
 def woken_at(depth: int) -> None:

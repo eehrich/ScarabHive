@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Iterator, Optional
 
 from agent_system.core.cancellation import CancellationToken
+from agent_system.core.request_context import run_values
 from agent_system.servers.agent.components.tool_bindings import form_problem
 
 #: Gateway instances serving now (an enabled plugin adds its name): a grant for one that does not serve is refused.
@@ -57,6 +58,9 @@ class Grant:
     #: started the run, for a CLI that answers as its model (llm_coding_cli). Its own allowlist is the ceiling then,
     #: its hooks see the calls, and the session is its own -- nothing is seeded. In memory, as the grant is.
     runner: Any = field(default=None, repr=False)
+    #: What the issuing run holds (request_context.run_values: its wake depth, the LLM profile it hands its tools,
+    #: ...): the run's calls through the gateway are made with it, as its own calls are.
+    run_values: tuple = field(default=(), repr=False)
     _on_end: list[Callable[[], None]] = field(default_factory=list, repr=False)
     #: The loop its calls wait in (set by the first call): a revoke from another thread wakes it there.
     loop: Optional[asyncio.AbstractEventLoop] = field(default=None, repr=False)
@@ -84,7 +88,10 @@ def issue(user_id: str, tools: list[str], *, request_id: str, pinned: Optional[d
     (not enabled, or not started in this process).
 
     ``runner``: the agent that runs the grant's calls -- the caller itself, whose tools the run then has
-    (Grant.runner); None: the gateway's runner agent."""
+    (Grant.runner); None: the gateway's runner agent.
+
+    Issued in the context of the run it is for: the grant takes along what the run holds (Grant.run_values) -- a
+    caller in a thread of its own runs there in a copy of that context (contextvars.copy_context().run)."""
     if not isinstance(user_id, str) or not user_id.strip():
         raise ValueError("user_id: the account the run's calls are made for")
     if not isinstance(tools, (list, tuple)) or not tools or not all(isinstance(t, str) and t for t in tools):
@@ -120,7 +127,8 @@ def issue(user_id: str, tools: list[str], *, request_id: str, pinned: Optional[d
     grant = Grant(gateway=gateway, user_id=user_id, tools=tuple(tools), request_id=request_id, pinned=pinned,
                   allowed={p: {path: list(v) for path, v in rules.items()} for p, rules in allowed.items()},
                   session_id=session_id, expires_at=time.monotonic() + ttl_s, key=digest[:12],
-                  cancel=CancellationToken(request_id), session_vars=dict(session_vars or {}), runner=runner)
+                  cancel=CancellationToken(request_id), session_vars=dict(session_vars or {}), runner=runner,
+                  run_values=run_values())
     with _lock:  # under the lock that a stop takes: a grant cannot slip in beside a stopping gateway
         if gateway not in _serving:
             raise LookupError(f"mcp gateway {gateway!r} does not serve in this process (plugin not enabled?)")

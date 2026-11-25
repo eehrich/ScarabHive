@@ -217,9 +217,12 @@ async def _handle_events(
                 reconnect_payload["last_status"] = existing_job.last_status_message
             yield f"data: {json.dumps(reconnect_payload, ensure_ascii=False)}\n\n"
 
-            async with aclosing(_sse_lines(ctx, existing_job, reconnect_agent, cursor)) as lines:
-                async for line in lines:
-                    yield line
+            try:
+                async with aclosing(_sse_lines(ctx, existing_job, reconnect_agent, cursor)) as lines:
+                    async for line in lines:
+                        yield line
+            finally:
+                _release_with(existing_job, request_id)  # registered again above
 
         return sse_response(
             reconnect_event_stream(),
@@ -375,16 +378,24 @@ async def _handle_events(
                 # Whatever became of the save: skipped, the session stayed held.
                 let_go(selected_agent, held, user_id)
 
-                # Cleanup: release ownership only if job is done (a running
-                # job's stream may reconnect and must keep its mapping)
-                if job.status != JobStatus.RUNNING:
-                    release_request_user_tree(request_id)
+                # The ownership entry goes with the job: a stream that leaves a
+                # running one (its client gone) leaves the entry for a reconnect
+                # meanwhile, and the job's end lets go of it.
+                _release_with(job, request_id)
 
     return sse_response(
         event_stream(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+def _release_with(job: Any, request_id: str) -> None:
+    """Let go of the ownership entry of a job's request: now if the job is over, else at its end."""
+    if job.task.done():
+        release_request_user_tree(request_id)
+    else:
+        job.task.add_done_callback(lambda _task: release_request_user_tree(request_id))
 
 
 @router.get("/events")

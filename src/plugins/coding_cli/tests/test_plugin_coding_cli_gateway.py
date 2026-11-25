@@ -93,6 +93,25 @@ async def test_a_grant_carries_the_template_vars_of_the_callers_session(repo, lo
         await call(server, "cancel_run", run_id=started["run_id"])
 
 
+async def test_a_grant_takes_along_what_the_calling_run_holds(repo, log, gateway):
+    """The grant is issued in a thread of its own (the run's start): what the run holds -- its wake depth, here --
+    goes with it, or a sub-agent the CLI starts through the gateway would be judged as one of an unwoken run."""
+    from agent_system.core.session_presence.process import _WOKEN_DEPTH
+
+    server = make_server(repo, workdirs=with_gateway(repo), wait_s=0.2)
+    reset = _WOKEN_DEPTH.set(3)
+    try:
+        started, _ = await call(server, "run_task", task="SLEEP 30", pin=PIN)
+    finally:
+        _WOKEN_DEPTH.reset(reset)
+    try:
+        env = psutil.Process(server._load(started["run_id"])["pid"]).environ()
+        grant = grants.lookup("mcp_gateway", env["CODING_CLI_MCP_0"].removeprefix("Bearer "))
+        assert dict(grant.run_values)[_WOKEN_DEPTH] == 3
+    finally:
+        await call(server, "cancel_run", run_id=started["run_id"])
+
+
 @pytest.mark.parametrize("workdir_gateway, pin, said", [
     (True, None, "must fix probe_*: scope_id"),
     (True, {"probe_edit": {"scope_id": 7}}, "must fix probe_*: scope_id"),

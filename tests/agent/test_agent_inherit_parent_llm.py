@@ -116,6 +116,44 @@ async def _run_parent(parent, switched_to=None):
                                                llm_override=override, llm_profile_info_override=info)]
 
 
+class _RunOfItsOwn(_Scripted):
+    """A model that is a run of its own (a coding CLI as an LLM): not streamed, and it makes the run's tool calls
+    itself -- a sub-agent one of them starts takes the profile it sees."""
+
+    def __init__(self, model, answered, seen):
+        super().__init__(model, answered)
+        self.seen = seen
+
+    def supports_streaming(self):
+        return False
+
+    async def chat_tools(self, messages, tools, cancellation_token=None, status_scope=None, **_):
+        self.seen.append(caller_llm_profile())
+        self.answered.append(self.model)
+        return {"assistant": {"role": "assistant", "content": f"done on {self.model}"}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("switched_to", ["picked", None])
+async def test_a_model_that_calls_tools_itself_sees_the_profile_the_run_hands_its_tools(monkeypatch, switched_to):
+    """As a tool call the loop makes does: the run's switch, or none on its own configuration -- never what its
+    caller handed the run."""
+    from agent_system.llm.caller_llm import _caller_profile
+
+    answered, seen = [], []
+    monkeypatch.setattr(llm_registry, "build_client",
+                        lambda spec, ssl_verify=None, **_: _RunOfItsOwn(spec.model, answered, seen))
+    parent = Agent("parent", CONFIG, ToolServerConfig(type="agent", enabled=True, agent_config=AgentConfig(
+        max_steps=3, llm_profile="own")), ToolServerRegistry(), llm=_RunOfItsOwn("own-model", answered, seen))
+    token = _caller_profile.set("from above")
+    try:
+        await _run_parent(parent, switched_to=switched_to)
+    finally:
+        _caller_profile.reset(token)
+    assert answered == [f"{switched_to or 'own'}-model"], "fixture: the run did not answer on its model"
+    assert seen == [switched_to]
+
+
 @pytest.mark.asyncio
 async def test_a_child_that_asks_runs_on_the_model_its_caller_was_switched_to(answered):
     child, _ = _agent("child", answered, inherit=True)

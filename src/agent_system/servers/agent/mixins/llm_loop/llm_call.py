@@ -19,6 +19,7 @@ import logging
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Iterable, List, Optional
 
 from .....core.cancellation import CancellationToken
+from .....llm.caller_llm import context_for_tool
 from .....llm.models import ChatMessage, LLMClient, abandon_report
 from .....llm.structured_output import ResponseFormat
 from .....tools.status import StatusScope
@@ -273,15 +274,18 @@ async def _polled_call(
     wire_format: Dict[str, Any],
     timeouts: Any,
     heartbeat_interval_seconds: float,
+    hand_down: Optional[str] = None,
 ):
     """The non-streaming path: the call runs as a task, polled every 100ms for status events."""
-    # Create task for LLM call
+    # Create task for LLM call -- in a context holding the profile the run hands its tools: a model that is a run of
+    # its own (a coding CLI, plugins/llm_coding_cli) makes the run's tool calls itself, and a sub-agent one of them
+    # starts follows the run's switch as it would from a tool call the loop makes (llm/caller_llm.py).
     llm_task = asyncio.create_task(llm.chat_tools(
         messages, tools_schema,
         cancellation_token=cancellation_token,
         status_scope=status_scope,
         **wire_format,
-    ))
+    ), context=context_for_tool(hand_down))
 
     # Poll for status events while waiting
     # For batch mode: The batch queue manager has its own timeout (max_wait_hours in llm.yaml)
@@ -372,6 +376,7 @@ class LLMCallMixin:
         watch_reasoning: bool = True,
         on_reasoning_progress=None,
         response_format: Optional[ResponseFormat] = None,
+        hand_down: Optional[str] = None,
     ):
         """Call LLM with streaming support and interleaved status events.
 
@@ -392,6 +397,8 @@ class LLMCallMixin:
             response_format: The structured output to put on the wire, only ever one the LLM said it
                 takes. Handed on only when set: a call without one is the call it always was, and a
                 client that never wired the keyword is never given it.
+            hand_down: The LLM profile the run hands its tools (_profile_to_hand_down), for what a
+                non-streaming model starts itself (a coding CLI's tool calls).
 
         Yields:
             - {"type": "thinking_delta", "step": int, "delta": str, "accumulated": str}
@@ -412,7 +419,7 @@ class LLMCallMixin:
             call = _polled_call(
                 llm, messages, tools_schema, cancellation_token, step, yield_pending_status_fn,
                 status_scope, wire_format,
-                self.timeouts, self.system_config.status.llm_heartbeat_interval)
+                self.timeouts, self.system_config.status.llm_heartbeat_interval, hand_down)
         # Closed with this generator, as the one frame it was: a stream left early is
         # closed at once (see _streamed_call), not when GC finds the path.
         async with contextlib.aclosing(call) as events:

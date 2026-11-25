@@ -134,27 +134,23 @@ class Gateway:
             return f"{name}: {problem}", True
         # The hooks see the call as the model asked for it: the bound values go in after them, in dispatch_tool_call.
         arguments = {key: value for key, value in arguments.items() if key not in bound}
-        from agent_system.core.request_context import current_run_session, current_run_user, current_tool_bindings
+        from agent_system.core.request_context import (current_run_session, current_run_user, current_tool_bindings,
+                                                        run_context)
         from agent_system.tools.status import current_request_id
 
         request_id = grant.next_request_id()
         grant.loop = asyncio.get_running_loop()
-        # Whose call this is, for what the tool does without an agent at hand (a status without an id, an LLM call
-        # reported through the hooks): a run of an agent sets them, and the task copies them at its creation --
-        # the bindings among them, which dispatch_tool_call holds the call to. The session too: the run's own
-        # call would be made in it, and a sub-agent the call starts is told below that run's turn
-        # (core/turn_runs.py), as one its own call starts.
-        reset = (current_request_id.set(request_id), current_run_user.set(grant.user_id),
-                 current_tool_bindings.set(grant.pinned or None), current_run_session.set(grant.session_id or None))
-        try:
-            call = asyncio.ensure_future(runner.dispatch_tool_call(
-                name, arguments, session_id=grant.session_id, user_id=grant.user_id, request_id=request_id,
-                hook_source=MODEL_SOURCE if grant.runner is not None else SOURCE, cancellation_token=grant.cancel))
-        finally:
-            current_request_id.reset(reset[0])
-            current_run_user.reset(reset[1])
-            current_tool_bindings.reset(reset[2])
-            current_run_session.reset(reset[3])
+        # The call is the issuing run's: made with what that run holds (a sub-agent it starts is judged at the run's
+        # wake depth, inherits the LLM profile the run hands its tools, is told below the run's turn --
+        # core/turn_runs.py), and with the grant's own over it: the call's request id, the account, the session and
+        # the bindings dispatch_tool_call holds the call to -- what the gateway checked the call against.
+        context = run_context((*grant.run_values, (current_request_id, request_id), (current_run_user, grant.user_id),
+                               (current_tool_bindings, grant.pinned or None),
+                               (current_run_session, grant.session_id or None)))
+        call = asyncio.get_running_loop().create_task(runner.dispatch_tool_call(
+            name, arguments, session_id=grant.session_id, user_id=grant.user_id, request_id=request_id,
+            hook_source=MODEL_SOURCE if grant.runner is not None else SOURCE, cancellation_token=grant.cancel),
+            context=context)
         # The tool does not watch the grant's cancellation token (dispatch hands it to the hooks only): a revoked
         # grant, or one whose time runs out while the call runs, stops the call here, as a client that goes away
         # does.

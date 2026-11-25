@@ -84,6 +84,31 @@ async def test_the_runs_own_stream_counts_as_a_reader_while_it_is_open(tmp_path,
     assert job.sse_client_count == 0, "the closed stream is still counted"
 
 
+async def _left_during_a_send(app, headers, method, query, body):
+    """Drive /events over raw ASGI; the client goes in the middle of the third send of the body."""
+    sent, gone, asked = [], asyncio.Event(), []
+
+    async def receive():
+        if not asked:
+            asked.append(True)
+            return {"type": "http.request", "body": body, "more_body": False}
+        await gone.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        if message["type"] == "http.response.body":
+            sent.append(message)
+            if len(sent) == 3:
+                gone.set()
+                await asyncio.sleep(0.05)   # a slow socket: the cancel lands in here
+
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method,
+             "scheme": "http", "path": "/events", "raw_path": b"/events", "query_string": query.encode(),
+             "root_path": "", "server": ("test", 80), "client": ("127.0.0.1", 1234), "headers": headers}
+    await asyncio.wait_for(app(scope, receive, send), 10)
+    assert len(sent) >= 3, "fixture: the client left before the stream said anything"
+
+
 async def test_a_stream_its_client_left_during_a_send_stops_counting_at_once(tmp_path, monkeypatch):
     # Starlette cancels the response of a client that went, but never closes its generator:
     # caught in the middle of a send, the generator waited at its yield for the garbage
@@ -107,27 +132,7 @@ async def test_a_stream_its_client_left_during_a_send_stops_counting_at_once(tmp
     request_id = f"left{uuid.uuid4().hex[:10]}"
 
     async def left_during_a_send(method, query, body):
-        sent, gone, asked = [], asyncio.Event(), []
-
-        async def receive():
-            if not asked:
-                asked.append(True)
-                return {"type": "http.request", "body": body, "more_body": False}
-            await gone.wait()
-            return {"type": "http.disconnect"}
-
-        async def send(message):
-            if message["type"] == "http.response.body":
-                sent.append(message)
-                if len(sent) == 3:
-                    gone.set()
-                    await asyncio.sleep(0.05)   # a slow socket: the cancel lands in here
-
-        scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method,
-                 "scheme": "http", "path": "/events", "raw_path": b"/events", "query_string": query.encode(),
-                 "root_path": "", "server": ("test", 80), "client": ("127.0.0.1", 1234), "headers": headers}
-        await asyncio.wait_for(app(scope, receive, send), 10)
-        assert len(sent) >= 3, "fixture: the client left before the stream said anything"
+        await _left_during_a_send(app, headers, method, query, body)
 
     manager = get_background_job_manager()
     gc.disable()
@@ -141,6 +146,42 @@ async def test_a_stream_its_client_left_during_a_send_stops_counting_at_once(tmp
     finally:
         gc.enable()
         go.set()
+
+
+async def test_a_run_its_client_left_keeps_its_owner_until_it_ends(tmp_path, monkeypatch):
+    """The stream that leaves a running job leaves its ownership entry for a reconnect -- and the job's end lets go
+    of it, as it does of a reconnect's, which registers it again: nothing else would."""
+    from agent_system import app as app_mod
+    from agent_system.core.request_context import request_user_map
+
+    monkeypatch.setenv("AGENT_SESSION_STORAGE_PATH", str(tmp_path))
+    app = app_mod.build_app()
+    go = asyncio.Event()
+
+    async def run_events(self, task, request_id=None, *args, **kwargs):
+        yield {"type": "start", "request_id": request_id, "session_id": None}
+        for n in range(3):
+            yield {"type": "status", "message": f"step {n}"}
+        await go.wait()
+        yield {"type": "end", "request_id": request_id}
+
+    monkeypatch.setattr(Agent, "run_events", run_events)
+    headers = [(b"host", b"test"), (b"content-type", b"application/json")]
+    headers += [(name.lower().encode(), value.encode()) for name, value in _admin_headers().items()]
+    request_id = f"left{uuid.uuid4().hex[:10]}"
+    try:
+        await _left_during_a_send(app, headers, "POST", "", json.dumps({"task": "work", "request_id": request_id}).encode())
+        await _left_during_a_send(app, headers, "GET", f"task=&request_id={request_id}&catch_up=skip&seen=0", b"")
+        job = await get_background_job_manager().get_job(request_id)
+        assert job is not None and job.status.value == "running", "fixture: the run is not going on"
+        assert request_id in request_user_map, "a running job's owner went with its stream"
+    finally:
+        go.set()
+    await asyncio.wait_for(job.task, 10)
+    await asyncio.sleep(0)  # its done callbacks
+    assert request_id not in request_user_map, "the job ended and its owner entry stayed"
+    await _left_during_a_send(app, headers, "GET", f"task=&request_id={request_id}", b"")
+    assert request_id not in request_user_map, "a reconnect to the ended job left its entry behind"
 
 
 async def test_a_reconnect_reads_on_from_the_events_its_session_load_already_showed(tmp_path, monkeypatch):

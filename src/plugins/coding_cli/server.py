@@ -23,6 +23,7 @@ import asyncio
 import collections
 import concurrent.futures
 import contextlib
+import contextvars
 import functools
 import glob
 import hashlib
@@ -1340,8 +1341,9 @@ class CodingCliServer(SchemaBasedToolServer):
             self._starting.add(run_id)
             started = False
             # A plain executor future, not a task: a sweep that cancels every
-            # task at the loop's end does not reach it.
-            prepare = asyncio.get_running_loop().run_in_executor(None, functools.partial(
+            # task at the loop's end does not reach it. In a copy of this context, as asyncio.to_thread runs a
+            # call: the run's grant takes along what the calling run holds (grants.issue).
+            prepare = asyncio.get_running_loop().run_in_executor(None, contextvars.copy_context().run, functools.partial(
                 self._prepare, run_id, task, mode, workdir, prior, user_id, session_id, schema, asked_run_s,
                 utilization, pin or None, str(params.get("_request_id") or run_id), gateway_url,
                 # a grant its caller runs works in the caller's own session: nothing to bring along

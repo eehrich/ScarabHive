@@ -58,11 +58,14 @@ class _Store(ToolServer):
                                                   "parameters": {"type": "object"}}}]
 
     async def _record(self, name, params):
-        from agent_system.core.request_context import current_run_session, current_run_user
+        from agent_system.core.request_context import current_run_agent, current_run_session, current_run_user
+        from agent_system.core.session_presence.process import wake_depth
+        from agent_system.llm.caller_llm import caller_llm_profile
         from agent_system.tools.status import current_request_id
 
         self.received.append((name, {**params, "ctx": (current_request_id.get(), current_run_user.get(),
-                                                       current_run_session.get())}))
+                                                       current_run_session.get()),
+                                     "run": (wake_depth(), caller_llm_profile(), current_run_agent.get())}))
         return {"status": "ok", "project_id": params.get("project_id"), "text": params.get("text")}
 
     async def store_batch(self, params):
@@ -255,6 +258,28 @@ class TestCalls:
         # the run's context variables: what a tool reports without an agent is the run's, and a sub-agent it
         # starts is told below the run's turn (its session)
         assert (first["ctx"], second["ctx"]) == (("run7_mcp001", "ada", "sess-1"), ("run7_mcp002", "ada", "sess-1"))
+
+    async def test_a_call_is_made_with_what_the_issuing_run_holds_under_the_grants_own(self, gateway):
+        """A sub-agent the call starts is judged at the run's wake depth and runs on the profile the run hands its
+        tools, as one the run's own call starts; account, session and request id stay the grant's. The run's agent
+        does not come along: the grant's runner dispatches the call, and its tools are not that agent's."""
+        from agent_system.core.request_context import current_run_agent, current_run_user
+        from agent_system.core.session_presence.process import woken_at
+        from agent_system.llm.caller_llm import context_for_tool
+
+        app, store = gateway
+
+        def issued_in_a_woken_run():
+            woken_at(2)
+            current_run_user.set("eve")
+            current_run_agent.set(object())
+            return issue(session_id="sess-1")
+
+        token = context_for_tool("big").run(issued_in_a_woken_run)
+        await call(app, token, "store_echo", {"project_id": 3})
+        ((_, received),) = store.received
+        assert received["run"] == (2, "big", None)
+        assert received["ctx"] == ("run7_mcp001", "ada", "sess-1")
 
     async def test_a_pinned_value_is_set_and_another_one_refused(self, gateway):
         app, store = gateway

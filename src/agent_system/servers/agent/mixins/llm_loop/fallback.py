@@ -368,6 +368,7 @@ class FallbackMixin:
                                        if self._hook_manager.wants_llm_progress()
                                        else None),
                 response_format=st.wire_format,
+                hand_down=self._profile_to_hand_down(run.llm_override),
             )) as events:
             async for event in events:
                 event_type = event.get("type")
