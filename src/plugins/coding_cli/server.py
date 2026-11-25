@@ -56,6 +56,7 @@ from plugins.mcp_client.auth import build_auth_headers
 from plugins.mcp_client.connection import _SSE_ALIASES, _STREAMABLE_HTTP_ALIASES
 
 from . import run as cli
+from . import task_parts
 from .live import LiveRun, agent_name
 
 if TYPE_CHECKING:
@@ -230,6 +231,12 @@ def _untrusted(content: Any) -> dict:
 _GRANTS: dict[str, str] = {}
 # What a grant holds beyond the run's limit: the run's end (commit, finalize) still reads nothing through it.
 GRANT_SLACK_S = 300.0
+
+
+def _pick_task_tool_name(existing: Sequence[str]) -> str:
+    """Pick a bare MCP tool name for reading outsourced task parts that does not collide with the run's other tools."""
+    taken = set(existing)
+    return task_parts.TASK_TOOL_FALLBACK_NAME if task_parts.TASK_TOOL_NAME in taken else task_parts.TASK_TOOL_NAME
 
 
 def _revoke(run_id: str) -> None:
@@ -654,6 +661,9 @@ class CodingCliServer(SchemaBasedToolServer):
                                            MAX_TASK_CHARS_CAP) or MAX_TASK_CHARS)
         self.max_task_tokens = int(_bounded(getattr(server_config, "max_task_tokens", None), AGY_MAX_TASK_TOKENS,
                                             1_000, AGY_MAX_TASK_TOKENS) or AGY_MAX_TASK_TOKENS) if self.agy else None
+        # When an agy task exceeds max_task_tokens and an MCP gateway serves, outsource the excess into run-scoped
+        # parts read through the gateway instead of refusing the run.
+        self.outsource_long_task = getattr(server_config, "outsource_long_task", True) is not False if self.agy else False
         self.max_output_chars = int(_bounded(getattr(server_config, "max_output_chars", None), CAP_RESULT, 1_000,
                                              100_000) or CAP_RESULT)
         # The final report's bound: a caller that takes it as the answer itself (an LLM provider) needs more.
@@ -1258,6 +1268,7 @@ class CodingCliServer(SchemaBasedToolServer):
         if problem:
             return await self._fail(status, f"resume: {problem}, which run {prior['run_id']} did not -- start a new "
                                             "run" if prior else problem, **({"code": CODE_RESUME} if prior else {}))
+        configured_gateway = gateway["instance"] if gateway else None
         if gateway and gateway["caller"] and mode != "plan":
             # The caller's own tools, by name: what the agent that made this call may call itself, narrowed to
             # what the call names (_tools: the tools of the model call this run answers) and the workdir's patterns.
@@ -1278,17 +1289,65 @@ class CodingCliServer(SchemaBasedToolServer):
             except Exception:  # noqa: BLE001 - the run goes on with lazy tools; the gateway says itself what is wrong
                 logger.warning("coding_cli %s: the gateway's tool names were not found, its tools stay lazy",
                                self.name, exc_info=True)
-        if self.agy:
+        inline_task = task
+        run_parts: Optional[task_parts.TaskParts] = None
+        task_tool_name = ""
+        task_gateway: Optional[str] = None
+        gateway_url = ""
+        if self.agy and self.max_task_tokens is not None:
             from agent_system.llm.token_utils import estimate_content_tokens
 
+            max_task_tokens = self.max_task_tokens
+            runner_tools = gateway["tools"] if gateway and mode != "plan" else None
+            active_gateway = gateway if mode != "plan" else None
             # As agy reads it: the note before the task included (_start).
-            tokens = estimate_content_tokens(cli.agy_note(gateway["tools"] if gateway and mode != "plan" else None,
-                                                          eager) + task)
-            if tokens > self.max_task_tokens:
-                return await self._fail(status, f"task: about {tokens} tokens, agy takes at most "
-                                                f"{self.max_task_tokens} whole (it cuts the middle out of a longer "
-                                                "one) -- send a shorter task, or run it on another link",
-                                        code=CODE_TASK)
+            tokens = estimate_content_tokens(cli.agy_note(runner_tools, eager) + task)
+            inherited = self._pending_task_parts(prior)
+            if tokens > max_task_tokens:
+                if self.outsource_long_task:
+                    gw_instance, gw_url = await self._task_gateway(active_gateway, configured_gateway)
+                    if gw_instance and gw_url:
+                        candidate_tool = _pick_task_tool_name([*(runner_tools or ()), *eager])
+                        final_note = cli.agy_note(runner_tools, eager, task_tool=candidate_tool)
+                        outsourced = task_parts.outsource(
+                            task,
+                            max_tokens=max_task_tokens,
+                            note=final_note,
+                            tool_name=candidate_tool,
+                            mcp_tool_name=f"mcp_{cli.GATEWAY_SERVER}_{candidate_tool}",
+                        )
+                        if outsourced is not None:
+                            inline_task, run_parts = outsourced
+                            task_tool_name = candidate_tool
+                            task_gateway = gw_instance
+                            gateway_url = gw_url
+                if run_parts is None:
+                    return await self._fail(status, f"task: about {tokens} tokens, agy takes at most "
+                                                    f"{max_task_tokens} whole (it cuts the middle out of a longer "
+                                                    "one) -- send a shorter task, or run it on another link",
+                                            code=CODE_TASK)
+            elif inherited is not None:
+                gw_instance, gw_url = await self._task_gateway(active_gateway, configured_gateway)
+                if gw_instance and gw_url:
+                    note_with_task = cli.agy_note(runner_tools, eager, task_tool=inherited.tool_name)
+                    if estimate_content_tokens(note_with_task + task) <= max_task_tokens:
+                        run_parts = inherited
+                        task_tool_name = inherited.tool_name
+                        task_gateway = gw_instance
+                        gateway_url = gw_url
+                    elif self.outsource_long_task:
+                        outsourced = task_parts.outsource(
+                            task,
+                            max_tokens=max_task_tokens,
+                            note=note_with_task,
+                            tool_name=inherited.tool_name,
+                            mcp_tool_name=f"mcp_{cli.GATEWAY_SERVER}_{inherited.tool_name}",
+                        )
+                        if outsourced is not None:
+                            inline_task, run_parts = outsourced
+                            task_tool_name = inherited.tool_name
+                            task_gateway = gw_instance
+                            gateway_url = gw_url
         # As asked; _start holds it to the instance's, what its operator allows a run. None: the instance's.
         asked_run_s = 60 * limit if limit is not None else None
         # The given one or the one a resume inherits, before anything is made.
@@ -1302,8 +1361,7 @@ class CodingCliServer(SchemaBasedToolServer):
         blocked = cli.quota_limit(await self._quota_now(threshold, user_id), threshold, time.time())
         if blocked:
             return await self._fail(status, f"not started: {cli.limit_text(blocked)}", limit=blocked, code=CODE_LIMIT)
-        gateway_url = ""
-        if gateway and mode != "plan":
+        if gateway and mode != "plan" and not gateway_url:
             from plugins.mcp_gateway import grants
             try:
                 # This process's gateway, which holds the run's grant: under the API's port, or a listener of its
@@ -1348,8 +1406,10 @@ class CodingCliServer(SchemaBasedToolServer):
                 utilization, pin or None, str(params.get("_request_id") or run_id), gateway_url,
                 # a grant its caller runs works in the caller's own session: nothing to bring along
                 _session_vars(params.get("_agent"), session_id)
-                if gateway_url and not (gateway or {}).get("runner") else None, eager, spec,
-                model=model, effort=effort, with_caller=params.get("_background", True) is False))
+                if gateway and mode != "plan" and gateway_url and not gateway.get("runner") else None, eager, spec,
+                model=model, effort=effort, with_caller=params.get("_background", True) is False,
+                inline_task=inline_task, run_parts=run_parts, task_tool_name=task_tool_name,
+                task_gateway=task_gateway))
             try:
                 try:
                     record = await asyncio.shield(prepare)
@@ -1661,13 +1721,46 @@ class CodingCliServer(SchemaBasedToolServer):
             recent.append(entry)
         return [task[a:b] for a, b in zip((0, *cuts), cuts)]
 
+    @staticmethod
+    def _pending_task_parts(prior: Optional[dict]) -> Optional[task_parts.TaskParts]:
+        """Unfinished outsourced task parts kept from a prior run, so a resume can read what remained unread."""
+        if not prior or not prior.get("unread_parts"):
+            return None
+        found = task_parts.get(str(prior.get("run_id") or ""))
+        return found if found is not None and found.unread_count() > 0 else None
+
+    async def _task_gateway(self, active_gateway: Optional[dict],
+                            configured_gateway: Optional[str]) -> tuple[Optional[str], str]:
+        """Resolve a serving MCP gateway instance and URL for a run's local task-part tool, or (None, '').
+
+        When ``active_gateway`` is set (the run needs its workdir's runner gateway in edit mode), only that
+        gateway is tried -- never another gateway whose URL would mismatch the grant issued in _start.
+        """
+        from plugins.mcp_gateway import grants
+
+        if active_gateway is not None:
+            candidates = [active_gateway["instance"]]
+        else:
+            candidates = []
+            for name in (configured_gateway, grants.available()):
+                if name and name not in candidates:
+                    candidates.append(name)
+        for name in candidates:
+            try:
+                return name, await grants.address(name)
+            except (LookupError, OSError):
+                continue
+        return None, ""
+
     def _prepare(self, run_id: str, task: str, mode: str, workdir: str, prior: Optional[dict],
                  user_id: str, session_id: str, schema: Optional[dict] = None,
                  asked_run_s: Optional[float] = None, asked_utilization: Optional[float] = None,
                  pin: Optional[dict] = None, request_id: str = "", gateway_url: str = "",
                  session_vars: Optional[dict] = None, eager: Sequence[str] = (),
                  spec: Optional[dict] = None, *, model: Optional[str] = None,
-                 effort: Optional[str] = None, with_caller: bool = False) -> dict:
+                 effort: Optional[str] = None, with_caller: bool = False,
+                 inline_task: Optional[str] = None, run_parts: Optional[task_parts.TaskParts] = None,
+                 task_tool_name: str = "", task_gateway: Optional[str] = None) -> dict:
         """Worktree, command line and record, then the process (sync, off the loop). `spec`: the workdir as
         run_task found it -- its gateway as this run gets it (a caller's tools by name, the agent that runs
         them). `model`, `effort`: this call's, else the instance's. `with_caller`: the run is its caller's model
@@ -1698,10 +1791,13 @@ class CodingCliServer(SchemaBasedToolServer):
                 cli.seed_worktree(spec["path"], worktree, spec.get("seed") or ())
             return self._start(run_id, task, mode, workdir, prior, user_id, session_id, worktree, branch, made, schema,
                                asked_run_s, asked_utilization, pin, request_id or run_id, gateway_url, session_vars,
-                               eager, spec, model=model, effort=effort, with_caller=with_caller)
+                               eager, spec, model=model, effort=effort, with_caller=with_caller,
+                               inline_task=inline_task, run_parts=run_parts, task_tool_name=task_tool_name,
+                               task_gateway=task_gateway)
         except BaseException:
             issued = run_id in _GRANTS
             _revoke(run_id)
+            task_parts.discard_run(run_id)
             if self.agy and issued:     # only the file written here: one the branch carries is the user's
                 with contextlib.suppress(OSError):
                     cli.agy_gateway(worktree, "", None)
@@ -1719,7 +1815,9 @@ class CodingCliServer(SchemaBasedToolServer):
                pin: Optional[dict] = None, request_id: str = "", gateway_url: str = "",
                session_vars: Optional[dict] = None, eager: Sequence[str] = (),
                spec: Optional[dict] = None, *, model: Optional[str] = None,
-               effort: Optional[str] = None, with_caller: bool = False) -> dict:
+               effort: Optional[str] = None, with_caller: bool = False,
+               inline_task: Optional[str] = None, run_parts: Optional[task_parts.TaskParts] = None,
+               task_tool_name: str = "", task_gateway: Optional[str] = None) -> dict:
         spec = spec if spec is not None else self._live_workdirs()[workdir]
         resume = prior["claude_session"] if prior else ""
         asked_model, asked_effort = model, effort
@@ -1739,23 +1837,32 @@ class CodingCliServer(SchemaBasedToolServer):
         max_run_s = min(asked_run_s, self.max_run_s) if asked_run_s else self.max_run_s
         if resume and not _SESSION.fullmatch(resume):
             raise _NotResumable(f"run {prior['run_id']} holds no usable session id")
-        # Plan mode only reads: no server whose tools could write.
+        # Plan mode only reads: no server whose tools could write. A run-scoped read_task_part local tool is
+        # strictly read-only on this run's own task, so it may still load in plan mode or without runner tools.
         servers = spec["mcp_servers"] if mode != "plan" else {}
         gateway = spec["gateway"] if mode != "plan" else None
+        local_tools = {task_tool_name: run_parts.local_tool()} if (run_parts is not None and task_tool_name) else None
+        gw_instance = gateway["instance"] if gateway else (task_gateway if local_tools else None)
         token, url = None, ""
-        if gateway:
+        if gateway or local_tools:
             from plugins.mcp_gateway import grants
             try:
                 # Under the caller's id (cost attribution by prefix), its own per run: two runs of one turn,
                 # or a resume, count their calls apart.
-                token = grants.issue(user_id, gateway["tools"], request_id=f"{request_id or run_id}_{run_id}",
-                                     pinned=pin, allowed=gateway["allowed"], session_id=session_id or None,
-                                     session_vars=session_vars,
-                                     ttl_s=max_run_s + GRANT_SLACK_S, gateway=gateway["instance"],
-                                     runner=gateway.get("runner"))
+                token = grants.issue(user_id, gateway["tools"] if gateway else [],
+                                     request_id=f"{request_id or run_id}_{run_id}",
+                                     pinned=pin if gateway else None,
+                                     allowed=gateway["allowed"] if gateway else None,
+                                     session_id=session_id or None,
+                                     session_vars=session_vars if gateway else None,
+                                     ttl_s=max_run_s + GRANT_SLACK_S, gateway=gw_instance or "mcp_gateway",
+                                     runner=gateway.get("runner") if gateway else None,
+                                     local_tools=local_tools)
             except (LookupError, ValueError) as exc:
                 raise OSError(f"mcp gateway: {exc}") from None
             _GRANTS[run_id] = token
+            if run_parts is not None:
+                task_parts.keep(run_id, run_parts)
             url = gateway_url
         env, values = {**cli.child_env(self.pass_env), **self.env}, {}
         if self.agy:
@@ -1790,7 +1897,10 @@ class CodingCliServer(SchemaBasedToolServer):
         rules = worktree / "CLAUDE.md"
         if self.agy:
             if token:
-                cli.agy_gateway(worktree, url, token, eager)
+                agy_eager = list(eager)
+                if task_tool_name and local_tools and task_tool_name not in agy_eager:
+                    agy_eager.append(task_tool_name)
+                cli.agy_gateway(worktree, url, token, agy_eager)
             cmd = cli.build_agy_command(self.command, mode=mode, model=model, effort=effort,
                                         resume=resume, json_schema=schema)
         else:
@@ -1815,7 +1925,8 @@ class CodingCliServer(SchemaBasedToolServer):
                   "git_dir": made.git_dir, "hidden": made.hidden, "json_schema": schema,
                   "prior": prior["run_id"] if prior else None, "state": "running", "started_at": time.time(),
                   "room": room, "resumes": resume or None,
-                  "pin": pin, "gateway": gateway["instance"] if gateway else None,
+                  "pin": pin, "gateway": gw_instance if token else None,
+                  "outsourced_parts": run_parts.total if run_parts is not None else None,
                   # Read at the end, by whichever instance finalizes: the starting one's bound.
                   "max_result_chars": self.max_result_chars,
                   "owner": self._me}
@@ -1825,8 +1936,10 @@ class CodingCliServer(SchemaBasedToolServer):
             # Before the task, the same for every run in the workdir with the same tools: the cached prefix stays
             # one. A pin that leaves a tool out (eager names the grant's tools under the run's bindings) changes it,
             # as it changes the tool declarations ahead of it.
-            note = cli.agy_note(gateway["tools"] if token else None, eager if token else ())
-            stdin = cli.agy_input(note + task)
+            note = cli.agy_note(gateway["tools"] if gateway and token else None,
+                                eager if gateway and token else (),
+                                task_tool=task_tool_name if local_tools and token else "")
+            stdin = cli.agy_input(note + (inline_task if inline_task is not None else task))
         elif room:
             stdin = cli.claude_input(self._task_blocks(workdir, task, prior is None))
         else:
@@ -2248,6 +2361,26 @@ class CodingCliServer(SchemaBasedToolServer):
                         notes.append(f"the structured output nests deeper than {cli.MAX_NESTING} and was dropped")
                     else:
                         record["output"] = output
+            parts_obj = task_parts.get(run_id)
+            if parts_obj is not None:
+                unread = parts_obj.unread_list()
+                if not unread:
+                    task_parts.discard_parts(parts_obj)
+                else:
+                    record["unread_parts"] = unread
+                    record["task_tool"] = f"mcp_{cli.GATEWAY_SERVER}_{parts_obj.tool_name}"
+                    if record.get("state") == "done":
+                        # A run that ended empty on a refused step did not answer yet: keep state="done" so a
+                        # caller's refusal-resume handles it, while retaining TaskParts for that resume.
+                        silent_denial = (not str(record.get("result") or "").strip()
+                                         and record.get("output") is None and bool(record.get("denials")))
+                        if not silent_denial:
+                            record["state"] = "failed"
+                            record["failed_unread"] = True
+                            notes.append(f"{_label(record)} answered without reading outsourced task part(s) "
+                                         f"{task_parts.format_ranges(unread)} (of {parts_obj.total})")
+                    if not record.get("claude_session"):
+                        task_parts.discard_run(run_id)
             record.update(ended_at=time.time(), abo=cli.windows(found["rate_limit"]), note="; ".join(notes),
                           details=details)
         except Exception as exc:  # noqa: BLE001 - a run must end in a state, whatever broke
@@ -2345,6 +2478,14 @@ class CodingCliServer(SchemaBasedToolServer):
             answer["api_error"] = record["api_error"]
         if record.get("details"):
             answer["details"] = _untrusted(record["details"])
+        if record.get("outsourced_parts"):
+            answer["outsourced_parts"] = record["outsourced_parts"]
+        if record.get("unread_parts"):
+            answer["unread_parts"] = record["unread_parts"]
+            if record.get("failed_unread"):
+                answer["failed_unread"] = True
+            if record.get("task_tool"):
+                answer["task_tool"] = record["task_tool"]
         # Named with its repository: the caller's shell may stand in another one (it starts where the person did).
         # Forward slashes: inside a bash double quote a backslash before \, $ or " is eaten.
         git = f'git -C "{Path(record["repo"]).as_posix()}"' if record.get("repo") else "git"

@@ -245,17 +245,23 @@ async def test_an_agy_run_gets_its_grants_tools_up_front_by_name(repo, log, name
 
 
 async def test_the_bound_counts_the_note_with_the_tools_by_name(repo, log, named):
-    """The size check reads the note agy will read: with the names, not the patterns."""
+    """The size check reads the note agy will read: with the names, not the patterns.
+    With outsourcing off it refuses at that count; with outsourcing on (default) the eager note triggers
+    outsourcing."""
     from agent_system.llm.token_utils import estimate_content_tokens
     from test_plugin_coding_cli_agy import _sized
 
-    server = make_agy(repo, max_task_chars=1_000_000, max_task_tokens=2_000,
-                      workdirs={"repo": {**with_gateway(repo, read_only=True)["repo"], "web": True}})
+    workdirs = {"repo": {**with_gateway(repo, read_only=True)["repo"], "web": True}}
+    refusing = make_agy(repo, max_task_chars=1_000_000, max_task_tokens=2_000, outsource_long_task=False,
+                        workdirs=workdirs)
     lazy, eager = cli.agy_note(GATEWAY["tools"]), cli.agy_note(GATEWAY["tools"], ["probe_edit", "probe_read"])
     assert len(eager) > len(lazy), "fixture: the note with names is not the longer one"
     task = _sized(lazy, 2_000)          # fits behind the note of patterns only
-    refused, _ = await call(server, "run_task", task=task, pin=PIN)
+    refused, _ = await call(refusing, "run_task", task=task, pin=PIN)
     assert refused["error"].startswith(f"task: about {estimate_content_tokens(eager + task)} tokens"), refused
+    outsourcing = make_agy(repo, max_task_chars=1_000_000, max_task_tokens=2_000, workdirs=workdirs)
+    ran, _ = await call(outsourcing, "run_task", task=task, pin=PIN)
+    assert ran.get("outsourced_parts", 0) >= 1 and "read_task_part" in log()["mcp_config"]
 
 
 async def test_an_agy_run_whose_gateway_names_nothing_keeps_the_lazy_tools(repo, log, gateway):

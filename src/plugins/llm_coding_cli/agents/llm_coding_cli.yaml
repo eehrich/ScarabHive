@@ -79,8 +79,9 @@ plugins:
       wait_s: 300
       max_run_minutes: 60
       max_parallel: 8
-      # agy hands its model about 55,000 tokens of a task whole and cuts the middle out of a longer one: the
-      # instance refuses a longer task (max_task_tokens), whatever this says.
+      # agy takes about 55,000 tokens of one stdin message whole (max_task_tokens): a longer conversation up to
+      # max_task_chars is outsourced automatically into numbered parts that agy reads through the gateway
+      # (mcp_gateway_read_task_part).
       max_task_chars: 1000000
       max_result_chars: 200000
       pass_env: []
@@ -101,28 +102,28 @@ llm_system:
       provider: claude_code
       model: claude_code_llm/haiku
       context_window: 200000
-    # agy takes about 55,000 tokens of a conversation whole (coding_cli max_task_tokens): with that as the window
-    # the agent compacts its history before a call would be refused.
+    # Tasks over agy's 55,000-token single-message bound are outsourced via coding_cli's read_task_part gateway tool;
+    # later turns of the same session resume the conversation with only the newly added messages.
     agy-gemini-flash:
       provider: antigravity
       model: agy_llm/gemini-3.8-flash-medium
-      context_window: 55000
+      context_window: 200000
     agy-gemini-hydrogen:
       provider: antigravity
       model: agy_llm/gemini-4-hydrogen-medium
-      context_window: 55000
+      context_window: 200000
     agy-gemini-argon:
       provider: antigravity
       model: agy_llm/gemini-4-argon-medium
-      context_window: 55000
+      context_window: 200000
     agy-gemini-carbon:
       provider: antigravity
       model: agy_llm/gemini-4-carbon-medium
-      context_window: 55000
+      context_window: 200000
     agy-gemini-neon:
       provider: antigravity
       model: agy_llm/gemini-4-neon-medium
-      context_window: 55000
+      context_window: 200000
 
   profiles:
     claude-code-opus:

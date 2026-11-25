@@ -9,7 +9,9 @@ or past the configured share (`max_window_utilization`). A long run goes on in t
 
 With `cli: antigravity` an instance runs Google's Antigravity CLI (`agy`) instead, on its Google login: same tools
 and answers, no shell, web search in every run (its workdirs say `web: true`), no MCP server but the gateway (below),
-no subscription guard.
+no subscription guard. Tasks over `agy`'s ~55,000-token single-message bound are automatically outsourced into
+run-scoped parts that `agy` reads through the gateway (`read_task_part`) whenever an MCP gateway serves in this
+process.
 
 A workdir's `gateway` hands its runs tools of this installation through the `mcp_gateway` plugin: a grant per run,
 revoked at its end, held to the run's tool bindings (`pin`). Both CLIs reach it. With `caller: true` the tools are

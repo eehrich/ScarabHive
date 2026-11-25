@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import fnmatch
+import inspect
 import json
 import logging
 import threading
@@ -24,7 +25,7 @@ from typing import Any, Optional
 from mcp import types
 
 from . import grants
-from .grants import Grant
+from .grants import Grant, LocalTool
 
 logger = logging.getLogger(__name__)
 
@@ -92,14 +93,20 @@ class Gateway:
         return found
 
     async def list_tools(self, grant: Grant) -> types.ListToolsResult:
-        runner = self.runner(grant)
         tools = []
-        from agent_system.servers.agent.components.tool_bindings import without_bound
+        if grant.tools:
+            runner = self.runner(grant)
+            from agent_system.servers.agent.components.tool_bindings import without_bound
 
-        for name, (description, parameters, bound) in sorted((await self.visible(grant, runner)).items()
-                                                             if runner else []):
-            shown = without_bound(copy.deepcopy(parameters), bound)  # the run's values, not the model's to choose
-            tools.append(types.Tool(name=name, description=description, input_schema=shown))
+            for name, (description, parameters, bound) in sorted((await self.visible(grant, runner)).items()
+                                                                 if runner else []):
+                if name in grant.local_tools:
+                    continue
+                shown = without_bound(copy.deepcopy(parameters), bound)  # the run's values, not the model's to choose
+                tools.append(types.Tool(name=name, description=description, input_schema=shown))
+        for name, local in sorted(grant.local_tools.items()):
+            tools.append(types.Tool(name=name, description=local.description,
+                                    input_schema=copy.deepcopy(local.parameters)))
         return types.ListToolsResult(tools=tools)
 
     async def call_tool(self, grant: Grant, name: str, arguments: Optional[dict[str, Any]]) -> types.CallToolResult:
@@ -111,8 +118,37 @@ class Gateway:
                         "error" if failed else "ok", (time.monotonic() - started) * 1000)
         return types.CallToolResult(content=[types.TextContent(type="text", text=text)], is_error=failed)
 
+    async def _call_local(self, grant: Grant, name: str, local: LocalTool,
+                          arguments: dict[str, Any]) -> tuple[str, bool]:
+        """Answer a run-scoped local tool directly, without dispatching through a runner agent."""
+        if grant.ended or grant.cancel.is_cancelled or time.monotonic() >= grant.expires_at:
+            return f"{name}: the run's token was revoked or expired; the call was stopped.", True
+        problem = _schema_problem(name, local.parameters, arguments)
+        if problem:
+            return problem, True
+        grant.next_request_id()
+        grant.loop = asyncio.get_running_loop()
+        try:
+            outcome = local.handler(arguments)
+            if inspect.isawaitable(outcome):
+                outcome = await outcome
+        except Exception as exc:  # noqa: BLE001 -- a local tool's failure is an error answer, never a 500
+            return f"{name}: {exc}", True
+        text = json.dumps(outcome, ensure_ascii=False, default=str)
+        if len(text) > self.max_result_chars:
+            return (f"{name}: the result has {len(text)} characters, more than the {self.max_result_chars} this "
+                    "gateway hands on. Ask for less (fewer ids, a line range, a narrower query)."), True
+        failed = isinstance(outcome, dict) and (outcome.get("status") == "error"
+                                                or (outcome.get("error") and outcome.get("status") is None))
+        return text, bool(failed)
+
     async def _call(self, grant: Grant, name: str, arguments: dict[str, Any]) -> tuple[str, bool]:
         """(the answer's text, whether it is an error)."""
+        local = grant.local_tools.get(name)
+        if local is not None:
+            return await self._call_local(grant, name, local, arguments)
+        if not grant.tools:
+            return f"Unknown tool {name!r}: call one from tools/list.", True
         from agent_system.servers.agent.components.tool_execution import ToolDispatchError
 
         runner = self.runner(grant)

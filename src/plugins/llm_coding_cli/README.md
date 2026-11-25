@@ -19,7 +19,8 @@ assistant message.
   turn of a continued sub-agent -- resumes that CLI run with the messages added since.
 - **Fallback**: the subscription's limit blocks the link until it resets, every other failure (instance busy or
   missing, a failed run, no answer) moves the chain on at once -- with a log line naming why. An agy run that
-  failed on its login before its first turn starts once more first.
+  failed on its login before its first turn starts once more first, and one that answered without reading all
+  outsourced parts of an oversized task is resumed once with the missing part numbers.
 
 The full manual -- the profiles, the model entry, what the CLI sees, sessions, cancelling, the fallback cases and
 the gaps -- is the plugin's guide, `llm_coding_cli.guide`, in the Help panel.
@@ -31,6 +32,6 @@ the gaps -- is the plugin's guide, `llm_coding_cli.guide`, in the Help panel.
   `mcp__gateway__<tool>` (agy: `mcp_gateway_<tool>`). The agent's own model sees nothing of this plugin.
 - **Token and cache effect**: none on the agent's requests. The runs of an instance without files share one room,
   so a conversation's common start is read from the subscription's cache.
-- **Known gaps**: the CLI's tool calls are not in the agent's history, step budget or loop detection; agy takes
-  about 55,000 tokens of a conversation, and its web search runs beside the agent's tools (`with_web`); images are
-  named, not passed; no streaming.
+- **Known gaps**: the CLI's tool calls are not in the agent's history, step budget or loop detection; agy tasks over
+  ~55,000 tokens are loaded in chunks via the gateway (`mcp_gateway_read_task_part`), and its web search runs beside
+  the agent's tools (`with_web`); images are named, not passed; no streaming.

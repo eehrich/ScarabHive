@@ -180,3 +180,71 @@ async def test_a_caller_workdir_gives_the_cli_the_tools_of_the_agents_call(insta
 
 def test_the_fake_cli_is_where_the_instance_tests_keep_it():
     assert FAKE.is_file() and shutil.which("git"), "fixture: coding_cli's fake_claude.py or git is missing"
+
+
+async def test_an_oversized_agy_conversation_outsources_resumes_unread_and_continues_inline(repo, tmp_path, log,
+                                                                                            monkeypatch):
+    """End-to-end across llm_coding_cli -> coding_cli (agy) -> real McpGatewayPlugin -> fake_agy:
+    1. A long conversation (>max_task_tokens) is automatically outsourced and loaded via mcp_gateway_read_task_part.
+    2. When agy skips the last part on the first attempt, coding_cli fails with unread_parts and llm_coding_cli
+       resumes once so agy reads the missing part and completes the answer.
+    3. The follow-up turn in the same session resumes inline with only the new message (no outsourcing)."""
+    from plugins.coding_cli import task_parts
+
+    fake_agy = Path(server_module.__file__).resolve().parent / "tests" / "fake_agy.py"
+    monkeypatch.setattr(server_module, "DATA_ROOT", tmp_path / "data")
+    monkeypatch.setattr(server_module, "POLL_S", 0.05)
+    monkeypatch.setattr(client_module, "_conversations", type(client_module._conversations)())
+    monkeypatch.setenv("FAKE_AGY_READ_ON_REMINDER", "1")
+    task_parts.clear_store()
+
+    plugin = McpGatewayPlugin("mcp_gateway", AgentSystemConfig(), ToolServerConfig(type="mcp_gateway", enabled=True))
+    cfg = ToolServerConfig(type="coding_cli", enabled=True)
+    cfg.cli = "antigravity"
+    cfg.workdirs = {"repo": {"path": str(repo), "web": True}}
+    cfg.allowed_users = ["ada"]
+    cfg.pass_env = ["FAKE_CLAUDE_LOG", "FAKE_AGY_READ_ON_REMINDER", TEST_SESSION_MARKER]
+    cfg.wait_s = 30
+    cfg.max_task_chars = 1_000_000
+    cfg.max_task_tokens = 2_000
+    server = CodingCliServer("agy_llm", AgentSystemConfig(), cfg)
+    server.command = [sys.executable, str(fake_agy)]
+    registry = ToolServerRegistry()
+    registry.register("agy_llm", server)
+    monkeypatch.setattr(app_state, "registry", registry)
+
+    tokens = (current_request_id.set("req-agy-1"), current_run_user.set("ada"), current_run_session.set("sess-agy"))
+    try:
+        long_messages = [
+            {"role": "system", "content": "READ_PARTS 1\nFollow the rules."},
+            {"role": "user", "content": "Inspect this big log."},
+            {"role": "tool", "content": ("BIG_LOG_ENTRY_" + "q" * 60 + "\n") * 250},
+            {"role": "user", "content": "Summarize the root cause."},
+        ]
+        llm = CodingCliClient("antigravity", "agy_llm", context_window=200000)
+        first = await llm.chat_tools(long_messages, [])
+        assert first["assistant"]["served_by"] == "antigravity:agy_llm"
+        assert first["assistant"]["content"].startswith("did: ")
+        assert "You answered without reading outsourced task part(s) 3 (of 3)" in log()["task"]
+        # Two runs happened: initial (skipped last part -> failed) + automatic resume (read remaining -> done).
+        runs = sorted(server._records(), key=lambda r: r["started_at"])
+        assert len(runs) == 2
+        assert runs[0]["state"] == "failed" and runs[0]["unread_parts"]
+        assert runs[1]["state"] == "done" and runs[1]["prior"] == runs[0]["run_id"]
+        assert task_parts.get(runs[0]["run_id"]) is None and task_parts.get(runs[1]["run_id"]) is None
+
+        # Turn 2: resumes runs[1] with only the small delta message -> fits inline, zero outsourcing.
+        more = [*long_messages, {"role": "assistant", "content": first["assistant"]["content"]},
+                {"role": "user", "content": "Thanks, one more quick check."}]
+        second = await llm.chat_tools(more, [])
+        assert second["assistant"]["content"]
+        runs = sorted(server._records(), key=lambda r: r["started_at"])
+        assert len(runs) == 3 and runs[2]["prior"] == runs[1]["run_id"]
+        assert runs[2]["outsourced_parts"] is None
+    finally:
+        current_request_id.reset(tokens[0])
+        current_run_user.reset(tokens[1])
+        current_run_session.reset(tokens[2])
+        await plugin.stop_plugin()
+        grants._grants.clear()
+        task_parts.clear_store()

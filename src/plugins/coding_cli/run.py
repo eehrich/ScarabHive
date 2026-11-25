@@ -291,7 +291,7 @@ def agy_gateway(worktree: Path, url: str, token: Optional[str], eager: Sequence[
     path.write_text(json.dumps({"mcpServers": {GATEWAY_SERVER: server}}), encoding="utf-8")
 
 
-def agy_note(tools: Optional[Iterable[str]] = None, eager: Sequence[str] = ()) -> str:
+def agy_note(tools: Optional[Iterable[str]] = None, eager: Sequence[str] = (), task_tool: str = "") -> str:
     """What every agy run reads before its task. A headless run has no shell: a command it runs (to list a folder,
     `git status`) is refused and the run ends without an answer -- measured with and without a gateway (1 of 30
     runs with one; 3 of 8 of a tool-less answering agent without, 2026-10-29).
@@ -303,13 +303,31 @@ def agy_note(tools: Optional[Iterable[str]] = None, eager: Sequence[str] = ()) -
 
     *eager*: the grant's tool names as agy_gateway registered them up front: the model calls each as
     mcp_<server>_<name>, its parameters declared (measured 2026-11-11). Without them agy offers the tools lazily,
-    only through its call_mcp_tool."""
+    only through its call_mcp_tool.
+
+    *task_tool*: a run-scoped local tool on the gateway (e.g. ``read_task_part``) used to read outsourced parts of
+    an oversized task; always registered eager."""
     if not tools:
+        if task_tool:
+            return (f"You have the MCP tool mcp_{GATEWAY_SERVER}_{task_tool} on the server `{GATEWAY_SERVER}` to "
+                    "read outsourced parts of this task. You have no shell: a command is refused. Work from the "
+                    "task and your file tools.\n\n")
         return "You have no shell: a command is refused. Work from the task and your file tools.\n\n"
-    reach = (f"Call each directly as {', '.join(f'mcp_{GATEWAY_SERVER}_{name}' for name in eager)}."
-             if eager else f"You reach them only through call_mcp_tool (server `{GATEWAY_SERVER}`).")
+    if task_tool:
+        if eager:
+            all_eager = [*eager, *([task_tool] if task_tool not in eager else ())]
+            reach = f"Call each directly as {', '.join(f'mcp_{GATEWAY_SERVER}_{name}' for name in all_eager)}."
+            shown = all_eager
+        else:
+            reach = (f"Call {task_tool} directly as mcp_{GATEWAY_SERVER}_{task_tool}; reach the others through "
+                     f"call_mcp_tool (server `{GATEWAY_SERVER}`).")
+            shown = [*tools, task_tool]
+    else:
+        reach = (f"Call each directly as {', '.join(f'mcp_{GATEWAY_SERVER}_{name}' for name in eager)}."
+                 if eager else f"You reach them only through call_mcp_tool (server `{GATEWAY_SERVER}`).")
+        shown = list(eager or tools)
     return (f"Besides your own tools you have the MCP tools of the server `{GATEWAY_SERVER}`: "
-            f"{', '.join(eager or tools)}. {reach} For files outside your working "
+            f"{', '.join(shown)}. {reach} For files outside your working "
             "directory use them: your own file tools (read_file, write_file, edit_file, ...) are refused there. "
             "You have no shell: a command is refused, so look at folders and files with these tools too.\n\n")
 

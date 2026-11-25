@@ -890,3 +890,123 @@ def test_serving_needs_the_address_a_cli_dials():
     with pytest.raises(ValueError, match="needs the address"):
         grants.serve("mcp_gateway", True)
     assert "mcp_gateway" not in grants._serving
+
+
+class TestLocalTools:
+    """Run-scoped local tools on a grant: served directly by the gateway without going through a runner agent."""
+
+    @staticmethod
+    def _echo_tool(calls: list[dict[str, Any]]):
+        def handle(args: dict[str, Any]) -> dict[str, Any]:
+            calls.append(dict(args))
+            if args.get("part") == 99:
+                return {"status": "error", "error": "out of range"}
+            if args.get("part") == 98:
+                raise RuntimeError("boom")
+            if args.get("part") == 97:
+                return {"status": "success", "text": "x" * 5000}
+            return {"status": "success", "part": args["part"], "text": f"chunk-{args['part']}"}
+
+        return grants.LocalTool(
+            description="Read one part of the run's task",
+            parameters={
+                "type": "object",
+                "properties": {"part": {"type": "integer", "minimum": 1}},
+                "required": ["part"],
+                "additionalProperties": False,
+            },
+            handler=handle,
+        )
+
+    async def test_a_local_only_grant_works_without_a_runner_agent(self, monkeypatch):
+        """A gateway without a runner (like mcp_gateway_llm) still serves a grant carrying only local tools."""
+        monkeypatch.setattr(app_state, "registry", ToolServerRegistry())
+        plugin = McpGatewayPlugin("mcp_gateway", AgentSystemConfig(),
+                                  ToolServerConfig(type="mcp_gateway", enabled=True, max_result_chars=2000))
+        app = FastAPI()
+        app.include_router(plugin.get_web_router())
+        plugin.router_mounted()
+        try:
+            seen: list[dict[str, Any]] = []
+            token = grants.issue(
+                "ada", [], request_id="run1",
+                local_tools={"read_task_part": self._echo_tool(seen)},
+            )
+            async with session_of(app, token) as session:
+                listed = [t.name for t in (await session.list_tools()).tools]
+            assert listed == ["read_task_part"]
+            failed, text = await call(app, token, "read_task_part", {"part": 2})
+            assert failed is False and '"chunk-2"' in text and seen == [{"part": 2}]
+            # Schema check, handler error, handler exception, and size cap all return clean tool errors.
+            assert (await call(app, token, "read_task_part", {"part": "bad"}))[0] is True
+            assert (await call(app, token, "read_task_part", {"part": 1, "extra": 1}))[0] is True
+            failed, text = await call(app, token, "read_task_part", {"part": 99})
+            assert failed is True and "out of range" in text
+            failed, text = await call(app, token, "read_task_part", {"part": 98})
+            assert failed is True and "boom" in text
+            failed, text = await call(app, token, "read_task_part", {"part": 97})
+            assert failed is True and "more than the 2000" in text
+            # Runner tools are not exposed.
+            failed, text = await call(app, token, "store_echo", {"project_id": 1})
+            assert failed is True and "Unknown tool 'store_echo'" in text
+        finally:
+            await plugin.stop_plugin()
+            grants._grants.clear()
+
+    async def test_async_local_tool_and_shadowing_and_revoke(self, gateway):
+        app, store = gateway
+        seen: list[dict[str, Any]] = []
+
+        async def async_handler(args: dict[str, Any]) -> dict[str, Any]:
+            seen.append(dict(args))
+            return {"status": "success", "shadowed": True, "text": args.get("text", "")}
+
+        local = grants.LocalTool(
+            description="Shadows store_echo",
+            parameters={"type": "object", "properties": {"text": {"type": "string"}}},
+            handler=async_handler,
+        )
+        token = issue(tools=["store_echo"], local_tools={"store_echo": local})
+        async with session_of(app, token) as session:
+            listed = [t.name for t in (await session.list_tools()).tools]
+        assert listed == ["store_echo"]
+        failed, text = await call(app, token, "store_echo", {"text": "hi"})
+        assert failed is False and '"shadowed": true' in text
+        assert seen == [{"text": "hi"}] and store.received == []
+        # Once revoked, the token is rejected before the local tool runs.
+        assert grants.revoke(token)
+        assert (await post(app, token)).status_code == 401
+
+    async def test_local_tools_work_alongside_runner_tools(self, gateway):
+        app, store = gateway
+        seen: list[dict[str, Any]] = []
+        token = issue(tools=["store_echo"], local_tools={"read_task_part": self._echo_tool(seen)})
+        async with session_of(app, token) as session:
+            listed = sorted(t.name for t in (await session.list_tools()).tools)
+        assert listed == ["read_task_part", "store_echo"]
+        assert (await call(app, token, "read_task_part", {"part": 1}))[0] is False
+        assert (await call(app, token, "store_echo", {"project_id": 3, "text": "ok"}))[0] is False
+        assert seen == [{"part": 1}] and len(store.received) == 1
+
+    @pytest.mark.parametrize("bad, word", [
+        ("not-a-mapping", "local_tools"),
+        ({"bad name": grants.LocalTool("d", {}, lambda a: a)}, "no plain tool name"),
+        ({"ok": "not-a-local-tool"}, "needs a LocalTool"),
+    ])
+    def test_invalid_local_tools_are_refused(self, gateway, bad, word):
+        with pytest.raises(ValueError, match=word):
+            issue(tools=[], local_tools=bad)
+
+    def test_available_prefers_serving_and_llm_gateway(self, monkeypatch):
+        monkeypatch.setattr(grants, "_serving", set())
+        monkeypatch.setattr(grants, "_listeners", {})
+        assert grants.available() is None
+        monkeypatch.setattr(grants, "_listeners", {"mcp_gateway_z": lambda: None, "mcp_gateway": lambda: None})
+        assert grants.available() == "mcp_gateway"
+        monkeypatch.setattr(grants, "_listeners", {"mcp_gateway_llm": lambda: None, "mcp_gateway": lambda: None})
+        assert grants.available() == "mcp_gateway_llm"
+        # A serving gateway wins over an unmounted offered listener.
+        monkeypatch.setattr(grants, "_serving", {"mcp_gateway_custom"})
+        assert grants.available() == "mcp_gateway_custom"
+        monkeypatch.setattr(grants, "_serving", {"mcp_gateway_custom", "mcp_gateway_llm"})
+        assert grants.available() == "mcp_gateway_llm"

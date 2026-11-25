@@ -404,6 +404,74 @@ class TestARefusedStep:
         assert seen[2][1]["payload"]["resume"] == "r1" and seen[3][1]["error"] is None
 
 
+def unread_fail(run_id="r1", unread=(3, 4), total=4, tool="mcp_gateway_read_task_part", failed_unread=True):
+    """An agy run that answered without reading all outsourced parts of its task."""
+    return {"status": "success", "run_id": run_id, "state": "failed",
+            "note": f"Antigravity answered without reading outsourced task part(s) {unread}",
+            "outsourced_parts": total, "unread_parts": list(unread), "task_tool": tool,
+            **({"failed_unread": True} if failed_unread else {}),
+            "usage": {"input_tokens": 1000, "output_tokens": 50, "cache_read_tokens": 2000, "total_tokens": 1050}}
+
+
+class TestUnreadParts:
+    """When an agy run answers without reading all outsourced parts of an oversized task, the client resumes
+    that run once with the missing part numbers; a second incomplete answer moves the chain on."""
+
+    async def test_a_run_with_unread_parts_is_resumed_once_and_answers(self, instance):
+        server = instance(unread_fail(), done("complete", run_id="r2",
+                                              usage={"input_tokens": 200, "output_tokens": 40, "total_tokens": 240}),
+                          cli="antigravity")
+        out = await client("antigravity").chat_tools(MESSAGES, [])
+        assert out["assistant"]["content"] == "complete"
+        (_, first), (_, again) = server.calls
+        assert "resume" not in first and again["resume"] == "r1"
+        assert "3-4 (of 4)" in again["task"] and "mcp_gateway_read_task_part" in again["task"]
+        # Both runs' usage are summed into the one model call.
+        assert out["usage"]["prompt_tokens"] == 3000 + 200 and out["usage"]["completion_tokens"] == 50 + 40
+
+    async def test_a_second_unread_failure_is_not_resumed_again(self, instance):
+        server = instance(unread_fail("r1", (2, 3), 3), unread_fail("r2", (3,), 3),
+                          done("late", run_id="r3"), cli="antigravity")
+        with pytest.raises(LLMServerError) as raised:
+            await client("antigravity").chat_tools(MESSAGES, [])
+        assert len(server.calls) == 2
+        assert raised.value.reach_unknown is False
+
+    async def test_only_antigravity_resumes_on_unread_parts(self, instance):
+        server = instance(unread_fail(), done("complete", run_id="r2"), cli="claude")
+        with pytest.raises(LLMServerError):
+            await client("claude_code").chat_tools(MESSAGES, [])
+        assert len(server.calls) == 1
+
+    async def test_a_crashed_outsourced_run_without_failed_unread_is_not_resumed(self, instance):
+        """A crash/timeout/quota failure before reading parts is not an unread-parts answer and moves the chain on."""
+        server = instance(unread_fail(failed_unread=False), done("late", run_id="r2"), cli="antigravity")
+        with pytest.raises(LLMServerError):
+            await client("antigravity").chat_tools(MESSAGES, [])
+        assert len(server.calls) == 1
+
+    async def test_debugger_notices_and_conversation_tracking_cover_both_runs(self, instance):
+        server = instance(unread_fail(), done("complete", run_id="r2"), done("next", run_id="r3"), cli="antigravity")
+        seen = []
+
+        async def pre(info):
+            seen.append(("pre", info))
+
+        async def post(info):
+            seen.append(("post", info))
+
+        llm = client("antigravity")
+        llm._on_pre_llm_request, llm._on_post_llm_response = pre, post
+        await llm.chat_tools(MESSAGES, [])
+        assert [kind for kind, _ in seen] == ["pre", "post", "pre", "post"]
+        assert "without reading outsourced task part(s): 3-4" in seen[1][1]["error"]
+        assert seen[2][1]["payload"]["resume"] == "r1" and seen[3][1]["error"] is None
+        # Next turn resumes r2, not r1.
+        more = MESSAGES + [{"role": "assistant", "content": "complete"}, {"role": "user", "content": "Follow up."}]
+        await llm.chat_tools(more, [])
+        assert server.calls[2][1]["resume"] == "r2"
+
+
 class TestFallback:
     async def test_the_subscriptions_limit_blocks_the_link_until_it_resets(self, instance):
         import time

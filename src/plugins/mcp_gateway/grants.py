@@ -13,11 +13,12 @@ import fnmatch
 import hashlib
 import logging
 import math
+import re
 import secrets
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Iterator, Optional
+from typing import Any, Awaitable, Callable, Iterator, Mapping, Optional
 
 from agent_system.core.cancellation import CancellationToken
 from agent_system.core.request_context import run_values
@@ -34,6 +35,15 @@ _grants: dict[str, "Grant"] = {}
 _lock = threading.Lock()
 _MISSING = object()
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class LocalTool:
+    """A tool served directly by the gateway for one grant, without going through a runner agent."""
+
+    description: str
+    parameters: dict[str, Any]
+    handler: Callable[[dict[str, Any]], Any]
 
 
 @dataclass
@@ -58,6 +68,8 @@ class Grant:
     #: started the run, for a CLI that answers as its model (llm_coding_cli). Its own allowlist is the ceiling then,
     #: its hooks see the calls, and the session is its own -- nothing is seeded. In memory, as the grant is.
     runner: Any = field(default=None, repr=False)
+    #: Run-scoped tools answered by the gateway itself (e.g. reading outsourced parts of the run's task).
+    local_tools: dict[str, LocalTool] = field(default_factory=dict, repr=False)
     #: What the issuing run holds (request_context.run_values: its wake depth, the LLM profile it hands its tools,
     #: ...): the run's calls through the gateway are made with it, as its own calls are.
     run_values: tuple = field(default=(), repr=False)
@@ -83,18 +95,31 @@ def _check_path(path: Any) -> None:
 def issue(user_id: str, tools: list[str], *, request_id: str, pinned: Optional[dict[str, Any]] = None,
           allowed: Optional[dict[str, dict[str, list[Any]]]] = None, session_id: Optional[str] = None,
           session_vars: Optional[dict[str, Any]] = None, ttl_s: float = 3600.0, gateway: str = "mcp_gateway",
-          runner: Any = None) -> str:
+          runner: Any = None, local_tools: Optional[Mapping[str, LocalTool]] = None) -> str:
     """A token for one run. ValueError for an argument that cannot hold, LookupError when ``gateway`` does not serve
     (not enabled, or not started in this process).
 
     ``runner``: the agent that runs the grant's calls -- the caller itself, whose tools the run then has
     (Grant.runner); None: the gateway's runner agent.
+    ``local_tools``: run-scoped tools answered by the gateway itself (without a runner); when given, ``tools`` may
+    be empty.
 
     Issued in the context of the run it is for: the grant takes along what the run holds (Grant.run_values) -- a
     caller in a thread of its own runs there in a copy of that context (contextvars.copy_context().run)."""
     if not isinstance(user_id, str) or not user_id.strip():
         raise ValueError("user_id: the account the run's calls are made for")
-    if not isinstance(tools, (list, tuple)) or not tools or not all(isinstance(t, str) and t for t in tools):
+    checked_local: dict[str, LocalTool] = {}
+    if local_tools is not None:
+        if not isinstance(local_tools, Mapping):
+            raise ValueError("local_tools: {name: LocalTool}")
+        for name, tool in local_tools.items():
+            if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name):
+                raise ValueError(f"local_tools: {name!r} is no plain tool name")
+            if not isinstance(tool, LocalTool) or not callable(tool.handler) or not isinstance(tool.parameters, dict):
+                raise ValueError(f"local_tools: {name!r} needs a LocalTool with parameters and a callable handler")
+            checked_local[name] = tool
+    if not isinstance(tools, (list, tuple)) or (not tools and not checked_local) or not all(
+            isinstance(t, str) and t for t in tools):
         raise ValueError("tools: a non-empty list of tool name patterns")
     if not isinstance(request_id, str) or not request_id.strip():
         raise ValueError("request_id: the prefix of the run's calls (cost attribution)")
@@ -128,7 +153,7 @@ def issue(user_id: str, tools: list[str], *, request_id: str, pinned: Optional[d
                   allowed={p: {path: list(v) for path, v in rules.items()} for p, rules in allowed.items()},
                   session_id=session_id, expires_at=time.monotonic() + ttl_s, key=digest[:12],
                   cancel=CancellationToken(request_id), session_vars=dict(session_vars or {}), runner=runner,
-                  run_values=run_values())
+                  local_tools=checked_local, run_values=run_values())
     with _lock:  # under the lock that a stop takes: a grant cannot slip in beside a stopping gateway
         if gateway not in _serving:
             raise LookupError(f"mcp gateway {gateway!r} does not serve in this process (plugin not enabled?)")
@@ -252,6 +277,23 @@ async def tool_names(gateway: str, tools: list[str], pinned: Optional[dict[str, 
     # A lister registered before grants named their runner takes two arguments: it is asked as before.
     args = (tuple(tools), dict(pinned or {}))
     return await (lister(*args, runner) if runner is not None else lister(*args))
+
+
+def available() -> Optional[str]:
+    """A gateway instance serving or able to start a listener in this process, or None.
+
+    Used when a run needs only a local tool of its own (no runner tools) and its workdir names no gateway:
+    serving instances come first, then offered listeners, preferring the LLM and default gateways."""
+    with _lock:
+        serving = set(_serving)
+        offered = set(_listeners)
+    pool = serving or offered
+    if not pool:
+        return None
+    for preferred in ("mcp_gateway_llm", "mcp_gateway"):
+        if preferred in pool:
+            return preferred
+    return min(pool)
 
 
 async def address(gateway: str = "mcp_gateway") -> str:

@@ -51,6 +51,12 @@ LOGIN_LOST_S = 600
 #: with these words it answered (4 of 4, gemini-3.8-flash, the refusal provoked). Once per call.
 REFUSED_NOTE = ("Your last step was refused ({denied}): such steps are refused in this run, and there is no shell. "
                 "Go on with your other tools and answer the task as it was asked.")
+#: What an agy run is told when it answered without reading all outsourced parts of its task (coding_cli's
+#: unread_parts): resumed once, with the same TaskParts attached to its grant, so it reads the remaining parts and
+#: answers on the complete task.
+UNREAD_NOTE = ("You answered without reading outsourced task part(s) {parts} (of {total}). "
+               "Read ALL remaining part(s) with `{tool}` first -- they are part of your task (you may call it for "
+               "multiple parts in parallel) -- and then give your complete answer.")
 #: (coding_cli instance, user) -> until when that login counts as gone: not one client's -- every agent and hook
 #: with a link to it builds a client of its own. Per user, as agy may keep the login in the user's home of the
 #: instance (agy_home/<user>); where all homes share one (Windows: the credential store), a lost login costs each
@@ -294,6 +300,27 @@ class CodingCliClient(LLMClient):
                     await self._pre(args)
                     posted = False
                     answer = await self._run(server, args, user, session, request_id, cancellation_token)
+                unread, total, task_tool = self._ended_with_unread(answer)
+                if unread:
+                    from plugins.coding_cli.task_parts import format_ranges
+
+                    missing = format_ranges(unread)
+                    logger.info("%s %s: run %s answered without reading outsourced task part(s) %s (of %d), "
+                                "resuming it once", self.provider, self.instance, answer.get("run_id"), missing, total)
+                    posted = True
+                    await self._post(answer, f"answered without reading outsourced task part(s): {missing}", started)
+                    if "resume" in args:
+                        went_on.append(args["resume"])
+                    spent.append(_usage(answer))
+                    args = {**args, "task": UNREAD_NOTE.format(parts=missing, total=total, tool=task_tool),
+                            "resume": answer["run_id"]}
+                    answer = None
+                    started = time.monotonic()
+                    await self._pre(args)
+                    posted = False
+                    answer = await self._run(server, args, user, session, request_id, cancellation_token)
+                    if isinstance(answer, dict) and answer.get("state") == "done":
+                        _login_lost_until.pop(login, None)
             except Exception as exc:
                 # coding_cli raised instead of answering (a file it could not write, a tool name it does not
                 # know): an error the chain moves on at, not the end of the agent run. A cancel is no Exception.
@@ -409,6 +436,21 @@ class CodingCliClient(LLMClient):
             return []
         denials = _content(answer.get("denials"))
         return [str(d) for d in denials if d] if isinstance(denials, list) else []
+
+    def _ended_with_unread(self, answer: Any) -> tuple[list[int], int, str]:
+        """Outsourced task parts an agy run left unread when it answered (failed_unread), or ([], 0, '')."""
+        if (self.provider != "antigravity" or not isinstance(answer, dict)
+                or answer.get("state") != "failed" or answer.get("failed_unread") is not True):
+            return [], 0, ""
+        unread = answer.get("unread_parts")
+        if not answer.get("run_id") or not isinstance(unread, list) or not unread:
+            return [], 0, ""
+        parts = [p for p in unread if isinstance(p, int) and not isinstance(p, bool)]
+        if not parts:
+            return [], 0, ""
+        total = int(answer.get("outsourced_parts") or max(parts))
+        tool = str(answer.get("task_tool") or "mcp_gateway_read_task_part")
+        return parts, total, tool
 
     def _login_raced(self, answer: Any, login: tuple[str, str]) -> bool:
         """An agy run that ended before its first turn on its login (agy: "authentication failed or timed out")."""

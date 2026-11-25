@@ -7,13 +7,48 @@ The task is the content of the one stdin message; it is a script, one command pe
   ERROR                 end with an error result
   OUTPUT <json>         with --json-schema, the result's structured_output (else {"done": true})
   OFFLINE               no model reached: 0 tokens, 0 turns, nothing added to the conversation
+  READ_PARTS [skip]     call the gateway MCP server in .agents/mcp_config.json to list tools and read
+                        read_task_part (all parts, or skipping the last ``skip`` parts)
 With FAKE_CLAUDE_LOG set, argv, the environment's names, the task and the workspace's MCP file go there as JSON.
 """
 import json
 import os
 import sys
+import urllib.request
 import uuid
 from pathlib import Path
+
+
+def _mcp_rpc(url, headers, req_id, method, params):
+    payload = json.dumps({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream", **headers},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _read_gateway_parts(mcp_path, skip_last=0):
+    """Dial the gateway MCP server from .agents/mcp_config.json and read outsourced task parts."""
+    cfg = json.loads(mcp_path.read_text(encoding="utf-8"))
+    server = cfg["mcpServers"]["gateway"]
+    url, headers = server["serverUrl"], server.get("headers") or {}
+    listed = _mcp_rpc(url, headers, 1, "tools/list", {})
+    tools = [t["name"] for t in listed.get("result", {}).get("tools", [])]
+    tool_name = next((t for t in tools if t.endswith("read_task_part")), "read_task_part")
+    parts = []
+    first = _mcp_rpc(url, headers, 2, "tools/call", {"name": tool_name, "arguments": {"part": 1}})
+    body = json.loads(first["result"]["content"][0]["text"])
+    total = int(body.get("parts") or 0)
+    if skip_last < total:
+        parts.append(body)
+        for n in range(2, total - skip_last + 1):
+            resp = _mcp_rpc(url, headers, n + 1, "tools/call", {"name": tool_name, "arguments": {"part": n}})
+            parts.append(json.loads(resp["result"]["content"][0]["text"]))
+    return {"listed_tools": tools, "parts": parts}
 
 
 def emit(event):
@@ -31,11 +66,33 @@ def main():
     task = message["message"]["content"]
     argv = sys.argv[1:]
     mcp = Path(".agents") / "mcp_config.json"     # what agy would load from the workspace
+    gateway_reads = None
+    for line in task.splitlines():
+        word, _, rest = line.partition(" ")
+        if word == "READ_PARTS" and mcp.is_file():
+            gateway_reads = _read_gateway_parts(mcp, skip_last=int(rest.strip()) if rest.strip().isdigit() else 0)
+        elif word == "READ_PARTS_LIST" and mcp.is_file():
+            # Read only specific 1-based part numbers, e.g. "READ_PARTS_LIST 2 3".
+            cfg = json.loads(mcp.read_text(encoding="utf-8"))
+            server = cfg["mcpServers"]["gateway"]
+            url, headers = server["serverUrl"], server.get("headers") or {}
+            listed = _mcp_rpc(url, headers, 1, "tools/list", {})
+            tools = [t["name"] for t in listed.get("result", {}).get("tools", [])]
+            tool_name = next((t for t in tools if t.endswith("read_task_part")), "read_task_part")
+            parts = []
+            for idx, num in enumerate(int(tok) for tok in rest.split() if tok.isdigit()):
+                resp = _mcp_rpc(url, headers, idx + 2, "tools/call", {"name": tool_name, "arguments": {"part": num}})
+                parts.append(json.loads(resp["result"]["content"][0]["text"]))
+            gateway_reads = {"listed_tools": tools, "parts": parts}
+    if gateway_reads is None and mcp.is_file() and os.environ.get("FAKE_AGY_READ_ON_REMINDER") \
+            and "without reading outsourced task part" in task:
+        gateway_reads = _read_gateway_parts(mcp, skip_last=0)
     if os.environ.get("FAKE_CLAUDE_LOG"):
         Path(os.environ["FAKE_CLAUDE_LOG"]).write_text(json.dumps(
             {"argv": argv, "env": sorted(os.environ), "task": task, "cwd": os.getcwd(),
              "home": os.environ.get("HOME"), "userprofile": os.environ.get("USERPROFILE"),
-             "mcp_config": mcp.read_text(encoding="utf-8") if mcp.is_file() else None}), encoding="utf-8")
+             "mcp_config": mcp.read_text(encoding="utf-8") if mcp.is_file() else None,
+             "gateway_reads": gateway_reads}), encoding="utf-8")
     conversation = argv[argv.index("--conversation") + 1] if "--conversation" in argv else str(uuid.uuid4())
     emit({"event": "init", "conversation_id": conversation, "init": {
         "model": argv[argv.index("--model") + 1] if "--model" in argv else "gemini-3.8-flash-medium",
@@ -84,8 +141,9 @@ def main():
     if not offline:
         kept.parent.mkdir(parents=True, exist_ok=True)
         kept.write_text(json.dumps(run), encoding="utf-8")
+    silent = "SILENT" in task.splitlines()
     result = {"conversation_id": conversation, "status": "ERROR" if error else "SUCCESS",
-              "response": "" if error else f"did: {task.splitlines()[0]}", **run}
+              "response": "" if (error or silent) else f"did: {task.splitlines()[0]}", **run}
     if error:
         result["error"] = "the model request failed with an unspecified error"
     if denied:

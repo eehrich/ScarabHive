@@ -65,10 +65,11 @@ steps; the agent's tool calls appear as usual.
 @{bullet}The tools Claude Code calls are the agent's own, with the agent's
 rights: its allowlist, its approval questions, its files. They are not kept
 in the agent's history -- the answer is.
-@{bullet}agy takes about 55,000 tokens of a conversation; the profiles'
-context window is set to that, so an agent with context management compacts
-before a call would be refused. A longer conversation is refused with a
-message that says so.
+@{bullet}agy takes about 55,000 tokens directly in one message; longer
+conversations (up to @{tt}max_task_chars@{utt}) are outsourced automatically
+into numbered parts that agy reads via @{tt}mcp_gateway_read_task_part@{utt}.
+Subsequent turns of the same session resume the conversation and send only the
+newly added messages. The shipped profiles set @{tt}context_window: 200000@{utt}.
 @{bullet}No streaming: the answer arrives when the run ends.
 @{bullet}Costs: none per call -- the subscription pays. Its windows bound
 Claude Code: at 80 % of a window no run starts until it resets.
@@ -102,9 +103,10 @@ The provider is @{tt}claude_code@{utt} or @{tt}antigravity@{utt};
 level picked for a chat -- is the run's effort (minimal counts as low, none
 asks for none); for an agy model whose id names its level it is dropped.
 @{tt}context_window@{utt} is what the agent's context management keeps the
-conversation under, not something the CLI is sent: for agy set it to what the
-instance takes whole (55000). A dialect key set here is named in the log as
-ignored.
+conversation under, not something the CLI is sent (200000 on the shipped
+profiles; tasks over agy's 55,000-token single-message bound are outsourced
+through the gateway when one serves, else set it to 55000). A dialect key set
+here is named in the log as ignored.
 
 @{code yaml}
 llm_system:
@@ -264,6 +266,7 @@ the conversation is longer than the instance takes (max_task_chars; agy: max_tas
 a model the instance does not list | LLMServerError | moves on, no block
 an agy run that failed on its login before its first turn | LLMServerError, if it fails again | starts once more after 15 s first; failed again, moves on, and for ten minutes no run of that user on that instance starts twice (a run that answers ends that)
 an agy run that ended without an answer on a refused step (a command, say: agy then ends its whole conversation) | LLMServerError, if it ends so again | resumed once, told that such steps are refused and to go on with its other tools (measured for a command: it answers then); a second such end moves on. The call's usage holds both runs
+an agy run that answered without reading all outsourced parts of an oversized task (coding_cli's @{tt}unread_parts@{utt}) | LLMServerError, if it leaves parts unread again | resumed once, told which part numbers remain unread (the same task parts stay attached to its grant); a second incomplete end moves on. The call's usage holds both runs
 a Claude Code run that did not reach its API (api_error connection_failed; measured: DNS gone, ENOTFOUND after about 3 min) | LLMConnectionError, caused by the error its code names | moves on; when no link of the step's chain reached a provider and one found no route, the step waits for the network (network_outage_seconds) -- a refused connection (ECONNREFUSED) is no outage. A run that failed without saying why waits as well while other runs of the process find the network gone
 a run that failed, was stopped or was cancelled | LLMServerError | moves on, no block
 an answer cut by max_result_chars, or none | LLMServerError | moves on, no block
