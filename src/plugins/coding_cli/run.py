@@ -199,6 +199,9 @@ AGY_SETTINGS = {"permissions": {"allow": [f"mcp({GATEWAY_SERVER}/*)"],
 AGY_UNSAFE = ("hooks.json", "plugins", "mcp_config.json")
 # agy's own switch for its background updater (the binary says "Auto-update disabled via environment variable").
 AGY_NO_UPDATER = "AGY_CLI_DISABLE_AUTO_UPDATE"
+# When agy last looked for an update, as the file's time: a run in a home where it is missing or old starts the
+# updater, whatever AGY_NO_UPDATER says (measured 1.5.16, 2026-11-25).
+AGY_LAST_CHECK = "last_check.timestamp"
 # Claude Code's own variables: its login token goes to no other program.
 CLAUDE_ONLY_ENV = frozenset({"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"})
 
@@ -248,10 +251,13 @@ def agy_home(root: Path, env: dict) -> None:
     env["HOME"] = str(root)
     if os.name == "nt":
         env["USERPROFILE"] = str(root)
-        # Each run starts agy's updater detached, without a console; the `agy --version` it runs then gets one of
-        # its own, and a terminal window flashes up on the desktop per run (measured 2026-11-16). The user's own
-        # agy keeps updating itself; a value the instance's env sets wins.
-        env.setdefault(AGY_NO_UPDATER, "1")
+        # agy starts its updater detached, without a console; the `agy --version` it runs then gets one of its
+        # own, and a terminal window flashes up on the desktop (measured 2026-11-16). Since 1.5 the variable no
+        # longer keeps the updater from starting: what does is a last check that is never old, so it is made
+        # now before every run (measured 1.5.16: missing or 3 days old, the updater started; touched, it did not).
+        # The user's own agy keeps updating itself; an instance whose env sets the variable to 0 wants updates.
+        if env.setdefault(AGY_NO_UPDATER, "1") != "0":
+            (settings.parent / AGY_LAST_CHECK).touch()
 
 
 def agy_unsafe(worktree: Path) -> list[str]:

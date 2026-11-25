@@ -922,7 +922,9 @@ what the worktree shows, and a page can steer the run -- which can then only
 edit files in its worktree. How agy ends a run its subscription stops is not
 measured yet: such a run fails with agy's own words, not with a
 @{tt}limit@{utt} field. agy updates itself; the lockdown above was measured
-on 1.4.8.
+on 1.4.8. On Windows a run holds agy's updater off: it would open a terminal
+window on the desktop. An instance whose env sets
+@{tt}AGY_CLI_DISABLE_AUTO_UPDATE: "0"@{utt} lets it run.
 
 @{bullet}@{b}A gateway grant lives in this process only.@{ub} The gateway
 keeps grants in memory: after an API restart a run still going reaches its

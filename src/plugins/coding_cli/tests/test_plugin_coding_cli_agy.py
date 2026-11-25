@@ -376,11 +376,23 @@ async def test_the_local_operator_of_an_agent_run_uses_the_admins_agy_home(repo,
 
 
 async def test_an_agy_run_on_windows_starts_no_updater_to_flash_a_window(repo, log):  # noqa: F811
+    import time
+
     await call(make_agy(repo), "run_task", task="x")
     assert (cli.AGY_NO_UPDATER in log()["env"]) == (os.name == "nt")
+    # what keeps agy from starting it: a last check that is not old (the variable alone no longer does)
+    stamp = Path(log()["home"]) / ".gemini" / "antigravity-cli" / cli.AGY_LAST_CHECK
+    if os.name == "nt":
+        old = time.time() - 3 * 86400
+        os.utime(stamp, (old, old))
+        cli.agy_home(Path(log()["home"]), {})
+        assert time.time() - stamp.stat().st_mtime < 60, "a run left agy's last update check old"
+    else:
+        assert not stamp.exists()
     env = {cli.AGY_NO_UPDATER: "0"}
     cli.agy_home(repo.parent / "home", env)
     assert env[cli.AGY_NO_UPDATER] == "0", "the instance's own value was overwritten"
+    assert not (repo.parent / "home" / ".gemini" / "antigravity-cli" / cli.AGY_LAST_CHECK).exists(),         "an instance that wants updates had its updater held off"
 
 
 def test_an_agy_home_reached_over_a_symlink_is_handed_on_resolved(tmp_path):
