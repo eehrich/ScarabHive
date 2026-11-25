@@ -47,6 +47,10 @@
   font: 400 11px/1 var(--font-mono); color: var(--text-muted);
 }
 .message-request-id { margin-top: var(--space-2); }
+/* A tool line's id only for whoever asked for it (Settings -> Chat); its time names it meanwhile. */
+#chat:not(.show-request-ids) .operation-request-id { display: none; }
+.progress-time[data-copy-id] { cursor: copy; }
+.progress-time.copied { color: var(--ok); }
 .message-request-id span { user-select: all; }
 
 /* ------------------------------------------------ assistant block sections */

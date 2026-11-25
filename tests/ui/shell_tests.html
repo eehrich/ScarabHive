@@ -107,7 +107,8 @@
     return box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - content.getBoundingClientRect().width < 1;
   };
   // The chat's display preferences, as the shell hands them on from the Settings panel.
-  const CHAT_DEFAULTS = { fold_steps: 'at_end', thinking: 'collapsed', sub_agents: 'expanded', sub_agent_output: 'collapsed' };
+  const CHAT_DEFAULTS = { fold_steps: 'at_end', thinking: 'collapsed', sub_agents: 'expanded', sub_agent_output: 'collapsed',
+    request_ids: 'hidden' };
   const choose = (chat) => win().dispatchEvent(new (win().CustomEvent)('preferences:changed',
     { detail: { chat: { ...CHAT_DEFAULTS, ...chat } } }));
   // A step section opened, if it is folded -- by its header, as a viewer does.
@@ -2165,6 +2166,24 @@
       need(!(!answer || answer.textContent !== 'Icons found.' || !answer.querySelector('strong')), "!answer || answer.textContent !== 'Icons found.' || !answer.querySelector('strong')");
       const own = box.querySelector(':scope > .container-section .response-text');
       need(!(!own || !own.textContent.includes('Done') || own.textContent.includes('Icons')), "!own || !own.textContent.includes('Done') || own.textContent.includes('Icons')");
+      // a tool line's request id is hidden until asked for (chat.request_ids); its time names it meanwhile
+      const lateId = late.querySelector('.operation-request-id');
+      const lateTime = late.querySelector('.progress-time');
+      // (by its style: the line sits in a folded step, where nothing has a box)
+      const idShown = () => win().getComputedStyle(lateId).display !== 'none';
+      need(!idShown(), 'a tool line shows its request id without being asked to');
+      need(lateTime.title.includes('r-subrun_003_async_x1_008'), "a tool line's time does not name its request id");
+      choose({ request_ids: 'shown' });
+      need(idShown() && lateId.textContent === 'r-subrun_003_async_x1_008', 'the setting did not show the request id');
+      choose({});
+      need(!idShown(), 'the setting did not hide the request id again');
+      // a click on the time copies it
+      const copied = [];
+      Object.defineProperty(win().navigator, 'clipboard', { configurable: true,
+        value: { writeText: async (text) => { copied.push(text); } } });
+      lateTime.click();
+      await until('the copy', () => lateTime.classList.contains('copied'), 2000);
+      need(copied.length === 1 && copied[0] === 'r-subrun_003_async_x1_008', "a click on a tool line's time did not copy its request id");
       // the sub-agent's answer starts folded (chat.sub_agent_output) under a header of its own;
       // the caller's answer stays as it is
       const answerBody = answer.closest('.assistant-text');

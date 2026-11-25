@@ -434,7 +434,7 @@ account. Without a login: 401; without authentication the endpoint does not exis
 
 ```json
 {"chat": {"fold_steps": "at_end", "thinking": "collapsed", "sub_agents": "expanded",
-          "sub_agent_output": "collapsed"},
+          "sub_agent_output": "collapsed", "request_ids": "hidden"},
  "panels": {"open_as": "docked"}}
 ```
 
@@ -444,6 +444,8 @@ account. Without a login: 401; without authentication the endpoint does not exis
 - `sub_agents`: `expanded` | `collapsed` (sub-agent runs in the chat)
 - `sub_agent_output`: `collapsed` | `expanded` (a sub-agent's answer within its
   run)
+- `request_ids`: `hidden` | `shown` (the request id on a tool line; hidden, the
+  line's time names it on hover and copies it on a click)
 - `panels.open_as`: `docked` | `window` (where the shell opens a panel; one opened
   from another panel opens where that one is)
 

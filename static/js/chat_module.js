@@ -936,6 +936,17 @@
       addNote(container, 'No answer to copy yet.');
       return;
     }
+    const refused = await copyText(text);
+    if (refused) {
+      addNote(container, 'Could not copy: ' + refused.replace(/\.+$/, '') + '.');
+      return;
+    }
+    addNote(container, 'Copied the last answer (' + Array.from(text).length + ' chars, ' +
+      text.split('\n').length + ' line(s)).');
+  }
+
+  /** `text` onto the clipboard: '' when it is there, else why not. */
+  async function copyText(text) {
     let refused = '';
     if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
       try {
@@ -946,12 +957,7 @@
     } else {
       refused = 'no clipboard for this page (only over https or on localhost)';
     }
-    if (refused && !copyBySelection(text)) {
-      addNote(container, 'Could not copy: ' + refused.replace(/\.+$/, '') + '.');
-      return;
-    }
-    addNote(container, 'Copied the last answer (' + Array.from(text).length + ' chars, ' +
-      text.split('\n').length + ' line(s)).');
+    return refused && !copyBySelection(text) ? refused : '';
   }
 
   /**
@@ -966,6 +972,7 @@
     area.setAttribute('readonly', '');
     area.style.position = 'fixed';
     area.style.opacity = '0';
+    const focused = document.activeElement;
     document.body.appendChild(area);
     area.select();
     let copied = false;
@@ -975,7 +982,8 @@
       copied = false;
     }
     area.remove();
-    if (taskInputEl) taskInputEl.focus();  // the selection took the focus from the input
+    // the selection took the focus: back where it was (the input for /copy, nowhere new for a click on a line)
+    if (focused && focused !== document.body && typeof focused.focus === 'function') focused.focus();
     return copied;
   }
 
@@ -2789,7 +2797,7 @@
     if (depthLevel > 0) {
       treeIndicator = `
         <span class="tree-indicator">
-          <span class="tree-expand-btn" data-request-id="${ev.request_id || ''}" style="display: none;">
+          <span class="tree-expand-btn" style="display: none;">
             ${arrowSvg}
           </span>
           <span class="tree-connector">└─</span>
@@ -2797,7 +2805,7 @@
     } else {
       treeIndicator = `
         <span class="tree-indicator">
-          <span class="tree-expand-btn" data-request-id="${ev.request_id || ''}" style="display: none;">
+          <span class="tree-expand-btn" style="display: none;">
             ${arrowSvg}
           </span>
         </span>`;
@@ -2813,6 +2821,19 @@
         <span class="progress-message"></span>
       </div>
     `;
+    if (ev.request_id) {
+      // The id the line hides unless asked for (Settings -> Chat): its time names it, and copies it.
+      const time = operationDiv.querySelector('.progress-time');
+      time.dataset.copyId = ev.request_id;
+      time.title = `Request ${ev.request_id} -- click to copy`;
+      time.addEventListener('click', async () => {
+        const refused = await copyText(ev.request_id);
+        time.title = refused ? `Request ${ev.request_id} -- could not copy: ${refused}` : `Request ${ev.request_id} -- copied`;
+        if (refused) return;
+        time.classList.add('copied');
+        setTimeout(() => time.classList.remove('copied'), 1200);
+      });
+    }
     setProgressMessage(operationDiv.querySelector('.progress-message'),
       ev.message || (ev.phase === 'start' ? 'Starting...' : 'In progress...'));
 
@@ -3628,6 +3649,7 @@
     thinking: 'collapsed',    // collapsed | expanded
     sub_agents: 'expanded',   // expanded | collapsed
     sub_agent_output: 'collapsed',   // collapsed | expanded
+    request_ids: 'hidden',    // hidden | shown
   });
   let chatPrefs = { ...CHAT_PREFS_DEFAULTS };
 
@@ -3640,6 +3662,7 @@
   function usePreferences(preferences) {
     chatPrefs = { ...CHAT_PREFS_DEFAULTS, ...((preferences && preferences.chat) || {}) };
     if (!chatContainer) return;
+    chatContainer.classList.toggle('show-request-ids', chatPrefs.request_ids === 'shown');
     // Finished runs, read back or live: the answer the preferences arrive after -- a
     // session restored before they were loaded -- must not keep the default's folding.
     chatContainer.querySelectorAll('.steps[data-settled]').forEach(foldSettled);

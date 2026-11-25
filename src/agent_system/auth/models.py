@@ -111,6 +111,10 @@ class ChatPreferences(BaseModel):
     # several sub-agents streaming their answers at once turned the chat into a wall
     # that kept moving under the reader.
     sub_agent_output: Literal["collapsed", "expanded"] = "collapsed"
+    # Whether a tool line shows its request id. Hidden by default: it says nothing to whoever
+    # is not debugging, and a sub-agent's call's id fills half the line. Hidden, the time of
+    # the line still names it on hover and copies it on a click.
+    request_ids: Literal["hidden", "shown"] = "hidden"
 
 
 class PanelPreferences(BaseModel):
