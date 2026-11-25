@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-11-25
+
 ### Security
 
 - A message for a run nobody is known to own any more -- a background sub-agent whose caller's turn has ended -- is
@@ -1048,6 +1050,7 @@ summarised here; the git history has them.
   for; ten periodic snapshots later (under an hour at the default interval) it
   said none were recorded.
 
-[Unreleased]: https://github.com/eehrich/ScarabHive/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/eehrich/ScarabHive/compare/v0.7.2...HEAD
+[0.7.2]: https://github.com/eehrich/ScarabHive/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/eehrich/ScarabHive/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/eehrich/ScarabHive/releases/tag/v0.7.0
