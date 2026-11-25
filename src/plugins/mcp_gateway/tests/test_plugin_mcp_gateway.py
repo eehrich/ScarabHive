@@ -58,10 +58,11 @@ class _Store(ToolServer):
                                                   "parameters": {"type": "object"}}}]
 
     async def _record(self, name, params):
-        from agent_system.core.request_context import current_run_user
+        from agent_system.core.request_context import current_run_session, current_run_user
         from agent_system.tools.status import current_request_id
 
-        self.received.append((name, {**params, "ctx": (current_request_id.get(), current_run_user.get())}))
+        self.received.append((name, {**params, "ctx": (current_request_id.get(), current_run_user.get(),
+                                                       current_run_session.get())}))
         return {"status": "ok", "project_id": params.get("project_id"), "text": params.get("text")}
 
     async def store_batch(self, params):
@@ -251,7 +252,9 @@ class TestCalls:
         (_, first), (_, second) = store.received
         assert (first["_user_id"], first["_session_id"], first["request_id"]) == ("ada", "sess-1", "run7_mcp001")
         assert second["request_id"] == "run7_mcp002"
-        assert (first["ctx"], second["ctx"]) == (("run7_mcp001", "ada"), ("run7_mcp002", "ada")),             "the run's context variables: what a tool reports without an agent is the run's"
+        # the run's context variables: what a tool reports without an agent is the run's, and a sub-agent it
+        # starts is told below the run's turn (its session)
+        assert (first["ctx"], second["ctx"]) == (("run7_mcp001", "ada", "sess-1"), ("run7_mcp002", "ada", "sess-1"))
 
     async def test_a_pinned_value_is_set_and_another_one_refused(self, gateway):
         app, store = gateway

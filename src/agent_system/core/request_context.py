@@ -25,8 +25,7 @@ from typing import Any, Optional
 #: current_request_id (Agent, a stategraph run). A call that reaches the hooks
 #: without an agent -- a decision, TTS -- reads its owner here first
 #: (llm/hook_notify.py): its run's id may be one nobody registered (a
-#: stategraph run's own id), and the map lets go of a run's whole tree when
-#: the request that started it ends, while its background sub-agents run on.
+#: stategraph run's own id).
 current_run_user: ContextVar[Optional[str]] = ContextVar("current_run_user", default=None)
 #: The session of the agent run this code runs in, set and reset beside
 #: current_run_user. A model call that is not an API request but a run of its
@@ -81,6 +80,14 @@ _MAX_ENTRIES = 10000
 def register_request_user(request_id: str, user_id: str) -> None:
     """Register (or overwrite) the owning user for a request id."""
     if request_id not in request_user_map and len(request_user_map) >= _MAX_ENTRIES:
+        # the oldest entry -- but not one a run at work keeps: a long run is among the oldest by nature. A kept one
+        # met at the front goes to the back, out of the next eviction's way (a scan from the front on every call
+        # cost 25 ms with a full map and 30 runs at work); all of them kept, the oldest goes after all.
+        for _ in range(len(request_user_map)):
+            oldest = next(iter(request_user_map))
+            if not any(in_request_tree(oldest, run) for run in _at_work):
+                break
+            request_user_map[oldest] = request_user_map.pop(oldest)
         request_user_map.pop(next(iter(request_user_map)), None)
     request_user_map[request_id] = user_id
 
@@ -102,16 +109,49 @@ def in_request_tree(request_id: str, root: str) -> bool:
     return bool(root) and (request_id == root or request_id.startswith(root + "_"))
 
 
+#: Runs at work in this process, by request id (an agent's active request: run_at_work / run_done). A run may
+#: outlive the request that started it -- a background sub-agent works on after its caller's turn has ended --
+#: and keeps its owner meanwhile: a tree's release leaves it and what lies below it, and it lets go of them as it
+#: ends. Counted: one id at work in two places is at work until both are done.
+_at_work: dict[str, int] = {}
+#: Runs whose entries a tree's release left because they were at work: released when they end.
+_left_at_work: set[str] = set()
+
+
+def run_at_work(request_id: str) -> None:
+    """A run of ``request_id`` begins: its owner stays known until it ends (run_done)."""
+    if request_id:
+        _at_work[request_id] = _at_work.get(request_id, 0) + 1
+
+
+def run_done(request_id: str) -> None:
+    """A run of ``request_id`` ends: what a tree's release left for it goes now."""
+    if not request_id or request_id not in _at_work:
+        return
+    _at_work[request_id] -= 1
+    if _at_work[request_id] > 0:
+        return
+    del _at_work[request_id]
+    if request_id in _left_at_work:
+        _left_at_work.discard(request_id)
+        release_request_user_tree(request_id)
+
+
 def release_request_user_tree(request_id: str) -> None:
-    """Remove a request id AND all ids derived from it (``<id>_...``).
+    """Remove a request id AND all ids derived from it (``<id>_...``) -- but not
+    a run below it that is still at work, nor what lies below that run: it
+    keeps its owner and releases its own tree as it ends (run_done).
 
     Tool execution suffixes ids per tool call and sub-agent spawns derive
     their ids from the parent — releasing only the top-level id would leak
     one entry per tool call / sub-agent for the process lifetime. Called by
     the app layer at request teardown.
     """
+    working = [run for run in _at_work if run != request_id and in_request_tree(run, request_id)]
+    _left_at_work.update(working)
     for rid in [k for k in request_user_map if in_request_tree(k, request_id)]:
-        request_user_map.pop(rid, None)
+        if not any(in_request_tree(rid, run) for run in working):
+            request_user_map.pop(rid, None)
 
 
 #: Runs whose client shows a person what the run asks while it runs, and lets

@@ -521,6 +521,33 @@ async def test_a_run_refused_at_the_session_lock_says_so(env):
     assert env.runs() == []
 
 
+async def test_a_run_cancelled_while_it_waits_for_the_session_lock_is_no_longer_at_work(env):
+    """Cancelled while it waits (its caller gone): registered before the wait, it is let go of again -- left,
+    it would stand at work for the process's life and keep its owner entries past every release."""
+    from agent_system.core import request_context
+
+    agent = env.fresh_agent()
+    # a writer holds it (an append): a run waits for that, where it is refused at once by another run
+    assert await agent._session_tracker.acquire_session_lock("s_wait", "rq_other", writer=True), "fixture: no lock"
+    try:
+        async def drive():
+            return [event async for event in agent.run_events("Quarterly", request_id="rq_wait", session_id="s_wait")]
+        run = asyncio.ensure_future(drive())
+        for _ in range(200):
+            if "rq_wait" in agent._request_manager.get_active_requests():
+                break
+            await asyncio.sleep(0.01)
+        assert "rq_wait" in request_context._at_work, "fixture: the run did not reach the wait"
+        run.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await run
+    finally:
+        await agent._session_tracker.release_session_lock("s_wait", "rq_other")
+
+    assert "rq_wait" not in agent._request_manager.get_active_requests()
+    assert "rq_wait" not in request_context._at_work
+
+
 async def test_a_registered_owners_run_in_a_session_held_for_anonymous_starts_no_machine_run(env):
     """"anonymous" is what a run with no registered owner wrote: another user's session like any other."""
     from agent_system.core.request_context import register_request_user, release_request_user_tree

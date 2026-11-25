@@ -135,7 +135,14 @@ class MachineAgent(Agent):
         entry: dict[str, Any] = {"cancel": asyncio.Event(), "message_event": asyncio.Event(), "appended": []}
         self._request_manager.register_active_request(request_id, entry)
         self._session_tracker.register_request(request_id, session_id, entry)
-        if not await self._session_tracker.acquire_session_lock(session_id, request_id, timeout=5.0):
+        try:
+            locked = await self._session_tracker.acquire_session_lock(session_id, request_id, timeout=5.0)
+        except BaseException:
+            # Cancelled while waiting (its caller gone): registered above, and nothing below runs to let go of it
+            self._request_manager.unregister_active_request(request_id)
+            self._session_tracker.unregister_request(request_id)
+            raise
+        if not locked:
             self._request_manager.unregister_active_request(request_id)
             self._session_tracker.unregister_request(request_id)
             yield {"type": "error", "request_id": request_id, "error_type": SESSION_LOCKED,

@@ -14,7 +14,7 @@ import time
 from typing import Dict, List, Optional, Any
 
 from ....core.cancellation import get_cancellation_manager
-from ....core.request_context import in_request_tree
+from ....core.request_context import in_request_tree, run_at_work, run_done
 
 
 logger = logging.getLogger(__name__)
@@ -138,6 +138,8 @@ class AgentRequestManager:
         # Note: Called synchronously during initialization, no lock needed
         # Add start_time for tracking request duration
         request_entry['start_time'] = time.time()
+        if request_id not in self._active_requests:
+            run_at_work(request_id)  # its owner stays known while it runs, its caller's turn ended or not
         self._active_requests[request_id] = request_entry
 
     def unregister_active_request(self, request_id: str) -> None:
@@ -148,7 +150,8 @@ class AgentRequestManager:
             request_id: The request ID to remove
         """
         # Note: Called during finalization, may need lock if concurrent
-        self._active_requests.pop(request_id, None)
+        if self._active_requests.pop(request_id, None) is not None:
+            run_done(request_id)
 
     def get_active_requests(self) -> List[str]:
         """
