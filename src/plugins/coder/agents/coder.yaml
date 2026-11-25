@@ -94,6 +94,10 @@ plugins:
             # Ask the person in the chat when a choice is theirs to make
             # (plugin ask_user); a run nobody watches gets "decide yourself".
             - "+ask_user/*"
+            # Web search, page reading and file download (into data/workspace).
+            - "+tavily_search/*"            # search + extract, when a key is set
+            - "+duckduckgo_search/*"        # search without an account
+            - "+web_scraper/*"              # read pages, list links, download files
             # A headless browser for web work (external MCP server
             # `playwright`, config/mcp_servers.yaml): pages, clicks, console,
             # screenshots. connect: on_demand there -- naming it here is what
@@ -110,6 +114,9 @@ plugins:
             - "coder_okf/*"
             - "coding_cli/*"
             - "agy_cli/*"
+            - "tavily_search/*"
+            - "duckduckgo_search/*"
+            - "web_scraper/*"
             - "datetime/*"
             - "sequential_thinking/*"
             - "playwright.*"

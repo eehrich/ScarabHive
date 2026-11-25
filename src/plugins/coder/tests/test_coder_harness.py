@@ -452,6 +452,20 @@ def test_the_coder_may_call_antigravity_deferred(config):
     assert config.plugins.servers["agy_cli"].enabled
 
 
+@pytest.mark.parametrize("agent_name", ["coder", "coder_ultra"])
+def test_coder_has_web_search_scrape_and_download_tools(config, agent_name):
+    """The coder (and coder_ultra) can search the web, read pages, and download files into the workspace."""
+    tools = _agent_config(config, agent_name).tools
+    for instance, sample_tool in (
+        ("tavily_search", "tavily_search_search"),
+        ("duckduckgo_search", "duckduckgo_search_search"),
+        ("web_scraper", "web_scraper_scrape"),
+        ("web_scraper", "web_scraper_download"),
+    ):
+        assert tool_matches_patterns(sample_tool, instance, tools.allowed), (agent_name, sample_tool)
+        assert f"{instance}/*" in (tools.deferred or []), (agent_name, instance)
+
+
 def test_one_relative_path_names_one_file_in_the_shell_and_the_file_tools(config):
     """The shell started in data/workspace while coder_fs resolved from the
     repository root: every path the file tools gave the model was one level
