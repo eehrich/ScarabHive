@@ -240,10 +240,19 @@ class RunLifecycle:
                   # Read at the end, by whichever instance finalizes: the starting one's bound.
                   "max_result_chars": self.max_result_chars,
                   "owner": self._me}
+        if not self.agy:
+            # The gateway's names the conversation was told (cli.claude_note), up to this run: a resume tells only
+            # those it did not hear yet -- a plan run's resume that gets the gateway, a tool a later model call
+            # names, a first run whose names were not found.
+            heard = [str(n) for n in (prior or {}).get("told_tools") or ()]
+            told = [n for n in eager if n not in heard] if gateway and token else []
+            record["told_tools"] = [*heard, *told]
+        else:
+            told = []
         # As bytes: the file is the CLI's stdin, and text mode on Windows ends every line with CR LF -- the
         # task the CLI read was not the one it was given (and a CR LF in it became CR CR LF).
         stdin = self._task_input(workdir, task, prior, room, gateway, token, eager, local_tools, task_tool_name,
-                                 inline_task, claude_images)
+                                 inline_task, claude_images, told)
         self._file(run_id, "task").write_bytes(stdin.encode("utf-8"))
         self._save(record)
         try:
@@ -360,9 +369,10 @@ class RunLifecycle:
 
     def _task_input(self, workdir: str, task: str, prior: Optional[dict], room: bool, gateway: Optional[dict],
                     token: Optional[str], eager: Sequence[str], local_tools: Optional[dict], task_tool_name: str,
-                    inline_task: Optional[str], claude_images: Sequence[dict[str, str]]) -> str:
-        """What the CLI reads on stdin: agy its note and the task (inline part), Claude Code the task -- as
-        stream-json blocks where it works in a room or gets images."""
+                    inline_task: Optional[str], claude_images: Sequence[dict[str, str]],
+                    told: Sequence[str] = ()) -> str:
+        """What the CLI reads on stdin: agy its note and the task (inline part), Claude Code the names of its gateway
+        tools and the task -- as stream-json blocks where it works in a room or gets images."""
         if self.agy:
             # Before the task, the same for every run in the workdir with the same tools: the cached prefix stays
             # one. A pin that leaves a tool out (eager names the grant's tools under the run's bindings) changes it,
@@ -372,11 +382,16 @@ class RunLifecycle:
                                 eager if gateway and token else (),
                                 task_tool=task_tool_name if local_tools and token else "")
             stdin = cli.agy_input(note + (inline_task if inline_task is not None else task))
-        elif room or claude_images:
-            blocks = self._task_blocks(workdir, task, prior is None) if room else [task]
-            stdin = cli.claude_input(blocks, images=claude_images)
         else:
-            stdin = task
+            # Before the task as well, its own block in a room: the same for every run with the same tools. *told*:
+            # the names the conversation has not heard yet -- a resume's holds the earlier ones already
+            # (llm_coding_cli resumes at every model call).
+            note = cli.claude_note(told)
+            if room or claude_images:
+                blocks = self._task_blocks(workdir, task, prior is None) if room else [task]
+                stdin = cli.claude_input([note, *blocks] if note else blocks, images=claude_images)
+            else:
+                stdin = note + task
         return stdin
 
     def _watch(self, record: dict, proc) -> asyncio.Task:

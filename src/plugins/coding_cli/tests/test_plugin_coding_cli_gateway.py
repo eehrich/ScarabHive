@@ -333,3 +333,37 @@ def test_run_task_offers_pin_only_where_a_workdir_fixes_values(repo):
     assert has_pin(make_server(repo, workdirs=with_gateway(repo)))
     assert not has_pin(make_server(repo, workdirs=with_gateway(repo, pin={})))
     assert not has_pin(make_server(repo))
+
+
+async def test_a_claude_code_run_is_told_its_gateway_tools_by_their_full_names(repo, log, named):
+    """A task names a tool as its agent knows it (probe_edit); Claude Code has it as mcp__gateway__probe_edit and
+    finds no tool by the name alone. So the run reads the full names before its task -- in a room as a block of its
+    own, the same for every run with the same tools."""
+    server = make_server(repo, workdirs=with_gateway(repo))
+    done, _ = await call(server, "run_task", task="WRITE b.txt one", pin=PIN)
+    note = cli.claude_note(["probe_edit", "probe_read"])
+    assert "mcp__gateway__probe_edit, mcp__gateway__probe_read" in note
+    assert log()["task"] == note + "WRITE b.txt one"
+    assert done["state"] == "done", done
+    # Once per conversation: a resume's holds it already.
+    again, _ = await call(server, "run_task", task="WRITE c.txt two", resume=done["run_id"])
+    assert log()["task"] == "WRITE c.txt two"
+    # ... the names it heard, that is: a run that heard none (from before the record kept them) is told on its resume.
+    record = server._load(again["run_id"])
+    server._save({**record, "told_tools": None})
+    await call(server, "run_task", task="WRITE d.txt three", resume=again["run_id"])
+    assert log()["task"] == note + "WRITE d.txt three"
+    # A plan run has no gateway: its resume with one is told.
+    plan, _ = await call(server, "run_task", task="ANSWER plan", mode="plan", pin=PIN)
+    assert log()["task"] == "ANSWER plan"
+    await call(server, "run_task", task="WRITE e.txt four", resume=plan["run_id"])
+    assert log()["task"] == note + "WRITE e.txt four"
+    room = make_server(repo, workdirs={"repo": {**with_gateway(repo)["repo"], "files": False}})
+    await call(room, "run_task", task="ANSWER hi", pin=PIN)
+    assert log()["blocks"][0] == note, log()["blocks"]
+
+
+async def test_a_claude_code_run_whose_gateway_names_nothing_gets_no_note(repo, log, gateway):
+    """No names found (the gateway's runner missing, the lookup failed): the task goes as it is."""
+    done, _ = await call(make_server(repo, workdirs=with_gateway(repo)), "run_task", task="WRITE b.txt one", pin=PIN)
+    assert log()["task"] == "WRITE b.txt one" and done["state"] == "done", done

@@ -244,7 +244,10 @@ gateway the CLI finds the call's tools as MCP tools of the server
 @{tt}gateway@{utt}, under the names the agent's prompt uses, prefixed by the
 CLI: @{tt}mcp__gateway__<tool>@{utt} in Claude Code,
 @{tt}mcp_gateway_<tool>@{utt} in agy, each with its description and
-parameters. Without one it has the tools of its workdir's fixed gateway, or
+parameters. Claude Code reads those full names in a note before the
+conversation, each name once: called by the prompt's name alone, a
+tool is not found.
+Without one it has the tools of its workdir's fixed gateway, or
 none.
 Images in messages or tool results are passed to both Claude Code (as native
 stream-json image blocks) and agy (staged temporarily inside its worktree for

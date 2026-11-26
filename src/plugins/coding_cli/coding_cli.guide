@@ -319,6 +319,15 @@ shell. Without it a run that was to edit a
 file outside took its own tools, was refused and ended without an answer.
 An agy run without a grant gets the shell sentence alone: a headless run's
 command is refused, and a run that tried one ended without an answer.
+A Claude Code run with a grant whose tools the gateway names gets a note
+in front of its task too: the full names it calls them by
+(@{tt}mcp__gateway__<tool>@{utt}). A task names a tool as its agent knows
+it, and Claude Code refused a call by that name as no such tool -- 6 of 60
+runs with a gateway did so, some with a shorter name they guessed. In a
+room the note is a block of its own, the same for every run with the same
+tools. A resume is told only the names its conversation has not heard yet
+(the record keeps them): a plan run's resume that gets the gateway, a tool a
+later call names.
 @{bullet}@{tt}caller: true@{utt}: the run reaches the tools of the agent
 that made the call -- its own, not a runner's. The grant names that agent as
 the one that runs its calls: its allowlist is the ceiling, its hooks see

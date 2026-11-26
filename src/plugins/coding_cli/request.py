@@ -223,9 +223,10 @@ class RunRequest:
             gateway = {**gateway, "tools": found[0], "runner": found[1]} if found[0] else None
             spec = {**spec, "gateway": gateway}
         eager: list[str] = []
-        if self.agy and gateway and mode != "plan":
-            # The grant's tools by name, for agy to register up front (cli.agy_gateway): the names its tools/list
-            # will give, under this run's bindings. None found leaves them lazy, as before.
+        if gateway and mode != "plan":
+            # The grant's tools by name, as its tools/list will give them under this run's bindings: agy registers
+            # them up front (cli.agy_gateway), Claude Code is told the names to call them by (cli.claude_note). None
+            # found leaves agy's lazy and Claude Code untold, as before.
             from plugins.mcp_gateway import grants
             try:
                 eager = await grants.tool_names(gateway["instance"], gateway["tools"], pin,

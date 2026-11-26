@@ -360,6 +360,20 @@ def agy_note(tools: Optional[Iterable[str]] = None, eager: Sequence[str] = (), t
             "You have no shell: a command is refused, so look at folders and files with these tools too.\n\n")
 
 
+def claude_note(tools: Sequence[str]) -> str:
+    """What a Claude Code run with tools on the gateway reads before its task: the names it calls them by. The task
+    names a tool as its agent knows it (an agent's prompt, an llm_coding_cli conversation: ``terminal_execute``);
+    Claude Code has it as ``mcp__gateway__terminal_execute``, and refuses a call by the plain name as no such tool --
+    measured: 6 of 60 runs with a gateway called tools so, some by a shorter name they guessed (2026-11-26).
+
+    *tools*: the grant's tool names under the run's bindings; empty -- no names found -- no note."""
+    if not tools:
+        return ""
+    names = ", ".join(f"mcp__{GATEWAY_SERVER}__{re.sub(r'[^A-Za-z0-9_-]', '_', str(t))}" for t in tools)
+    return (f"The tools of your MCP server `{GATEWAY_SERVER}` are called by their full names: {names}. Called by "
+            "the name alone the task may give it, such a tool is not found.\n\n")
+
+
 def claude_input(blocks: Sequence[str], images: Sequence[Mapping[str, str]] = ()) -> str:
     """The task as the one stdin message of Claude Code's stream-json input, a text block for each part -- for a run
     without files, in its workdir's room, or any run with attached image blocks. Measured 2026-11-06 on 2.1.x, each
