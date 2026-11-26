@@ -95,6 +95,39 @@ class _Store(ToolServer):
     async def store_any(self, params):
         return await self._record("store_any", params)
 
+class _Jobs(ToolServer):
+    """A stand-in for the sub-agent manager's background start; records the jobs it started."""
+
+    def __init__(self):
+        super().__init__("jobs", AgentSystemConfig(), ToolServerConfig(type="jobs", enabled=True))
+        self.jobs: list[asyncio.Task] = []
+        self.finish = asyncio.Event()
+
+    def get_tools(self):
+        return [{"type": "function", "function": {"name": "jobs_spawn", "description": "start a job",
+                                                  "parameters": {"type": "object", "properties": {}}}}]
+
+    async def jobs_spawn(self, params):
+        """As the sub-agent manager starts a job in the background: a task of its own, its run's cancellation
+        token below the call's request id (an agent run's token is its request id's, run_phases)."""
+        from agent_system.core.cancellation import get_cancellation_manager
+
+        token = get_cancellation_manager().create_token(f"{params['_request_id']}_async_1")
+
+        async def job():
+            try:
+                cancelled = asyncio.ensure_future(token.wait_for_cancellation())
+                finished = asyncio.ensure_future(self.finish.wait())
+                await asyncio.wait({cancelled, finished}, return_when=asyncio.FIRST_COMPLETED)
+                for waiter in (cancelled, finished):
+                    waiter.cancel()
+                return "cancelled" if token.is_cancelled else "finished"
+            finally:
+                get_cancellation_manager().unregister_request(token.request_id)
+
+        self.jobs.append(asyncio.create_task(job()))
+        return {"status": "ok", "job": token.request_id}
+
 
 class _Project(ToolServer):
     """A stand-in for a store that serves one project per session: it reads the session's project from the
@@ -127,12 +160,14 @@ def with_runner(monkeypatch):
     tools_of_runner = ToolServerRegistry()
     tools_of_runner.register("store", store)
     tools_of_runner.register("project", _Project())
+    store.jobs = _Jobs()
+    tools_of_runner.register("jobs", store.jobs)
     llm = LLMSystemConfig(models={"m": LLMModelConfig(provider="openai", model="m", api_key="fake")},
                           profiles={"normal": LLMProfile(model_ref="m")}, default_profile="normal")
     runner = Agent("mcp_gateway_runner", AgentSystemConfig(llm_system=llm), ToolServerConfig(
         type="agent", enabled=True, agent_config=AgentConfig(
             max_steps=1, llm_profile="normal",
-            tools=ToolConfig(allowed=["store/*", "project/*"], blocked=["store/store_secret"]))), tools_of_runner)
+            tools=ToolConfig(allowed=["store/*", "project/*", "jobs/*"], blocked=["store/store_secret"]))), tools_of_runner)
     registry = ToolServerRegistry()
     registry.register("mcp_gateway_runner", runner)
     monkeypatch.setattr(app_state, "registry", registry)
@@ -647,6 +682,33 @@ class TestTokens:
         finally:
             running.cancel()  # a failed check must not leave the call to hang the teardown
         assert failed and store.stopped == ["slow"]
+
+    async def test_a_job_a_call_started_in_the_background_outlives_the_grant(self, gateway):
+        """A CLI run that starts a sub-agent without waiting and ends its turn: the run's grant is revoked, the
+        job runs on (its result goes to the caller's session); only a call still running is stopped."""
+        app, store = gateway
+        store = store.jobs
+        token = issue(request_id="caller1_run9", tools=["jobs_*"])
+        failed, text = await call(app, token, "jobs_spawn", {})
+        assert not failed and "caller1_run9_mcp001_async_1" in text
+        assert grants.revoke(token)
+        await asyncio.sleep(0.05)
+        assert not store.jobs[0].done(), "the end of the grant stopped the job"
+        store.finish.set()
+        assert await asyncio.wait_for(store.jobs[0], 10) == "finished"
+
+    async def test_cancelling_the_run_that_issued_the_grant_stops_its_background_job(self, gateway):
+        """A grant's request id lies below the issuing run's (coding_cli: <caller>_<run_id>): cancelling that
+        run cancels the jobs its CLI started, as every request below it."""
+        from agent_system.core.cancellation import get_cancellation_manager
+
+        app, store = gateway
+        store = store.jobs
+        token = issue(request_id="caller1_run9", tools=["jobs_*"])
+        assert (await call(app, token, "jobs_spawn", {}))[0] is False
+        assert get_cancellation_manager().cancel_request("caller1")
+        assert await asyncio.wait_for(store.jobs[0], 10) == "cancelled"
+        grants.revoke(token)
 
     async def test_a_stopped_gateway_serves_again_once_started(self, gateway):
         app, _ = gateway
