@@ -313,6 +313,12 @@ class StateGraphServer(SchemaBasedToolServer):
         everyone = not self._auth_enabled() or self._is_admin(user_id)
         return self.run_store.has_session_runs(session_id, user_id, all_users=everyone)
 
+    def has_request_data(self, request_id: str, user_id: str) -> bool:
+        """Whether the panel opened on ``request_id`` lists a run: one that request (or one below it) started and the
+        viewer may see. The chat's "Open in" menu on an answer offers the panel only then."""
+        everyone = not self._auth_enabled() or self._is_admin(user_id)
+        return self.run_store.has_request_runs(request_id, user_id, all_users=everyone)
+
     def _admin_reader(self, params: dict[str, Any]) -> bool:
         """Whether a read-only tool's caller may see server paths and tracebacks: whoever may save and run machines
         (an admin, an allowed user; without auth the one user) -- anyone else reads machines and their own runs

@@ -122,6 +122,22 @@ async def test_the_open_in_menu_offers_the_panel_only_for_a_session_with_a_run_t
     assert server.has_session_data("chat-1", "ann") is True
 
 
+async def test_the_open_in_menu_offers_the_panel_only_for_a_request_with_a_run_the_viewer_may_see(server,
+                                                                                                    monkeypatch):
+    await server.run_machine({"machine_id": "tiny", "wait": "finish", "_user_id": "ann", "_session_id": "chat-1",
+                              "_request_id": "req-1_003"})
+
+    assert server.has_request_data("req-1_003", "ann") is True
+    assert server.has_request_data("req-1", "ann") is True, "a run a call below the answer started is the answer's"
+    assert server.has_request_data("req-10", "ann") is False, "another request sharing the start of the id"
+    assert server.has_request_data("req-1_00", "ann") is False, "an id the run's is longer than, not one below it"
+    assert server.has_request_data("req-2", "ann") is False
+    monkeypatch.setattr(server, "_auth_enabled", lambda: True)
+    monkeypatch.setattr(server, "_is_admin", lambda user: user == "root")
+    assert server.has_request_data("req-1", "bob") is False, "another user's run offered the panel"
+    assert server.has_request_data("req-1", "root") is True
+
+
 def test_the_runs_of_a_store_from_before_get_their_workflows_caller(tmp_path):
     """A runs.db without the column: a dynamic workflow kept its caller in its terms -- those runs are listed too."""
     path = tmp_path / "runs.db"

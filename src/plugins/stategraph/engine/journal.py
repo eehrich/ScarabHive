@@ -494,6 +494,15 @@ class RunStore:
         with self._lock:
             return self._db().execute(sql, (session_id,) if all_users else (session_id, user_id)).fetchone() is not None
 
+    def has_request_runs(self, request_id: str, user_id: Optional[str] = None, *, all_users: bool = True) -> bool:
+        """Whether a request -- or one below it (``<id>_...``: its tool calls, its sub-agents) -- started a run
+        (``all_users=False``: one of ``user_id``'s); the range over the index as list_runs' request filter."""
+        sql = ("SELECT 1 FROM runs WHERE (caller_request = ? OR (caller_request >= ? AND caller_request < ?))"
+               + ("" if all_users else " AND user_id IS ?") + " LIMIT 1")
+        args = (request_id, request_id + "_", request_id + "`")
+        with self._lock:
+            return self._db().execute(sql, args if all_users else (*args, user_id)).fetchone() is not None
+
     def set_tags(self, run_id: str, tags: dict[str, Any]) -> None:
         """A run's tags (FEAT-7), given at its start; a fork copies its source's."""
         with self._lock:
