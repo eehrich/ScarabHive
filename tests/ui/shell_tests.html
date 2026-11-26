@@ -758,7 +758,8 @@
     const shown = () => [...menu.querySelectorAll('[data-panel]')].map((b) => b.dataset.panel);
     const filtered = shown();
     const all = menu.querySelector('[data-all-panels]');
-    need(!filtered.includes('quiet') && all && all.textContent.includes('All session panels (3)'), `filtered: ${filtered} ${all?.textContent}`);
+    // counted are the ones left out, not every panel: one more beside the two shown
+    need(!filtered.includes('quiet') && all && all.textContent.trim().endsWith('1 more panel'), `filtered: ${filtered} ${all?.textContent}`);
     all.click();
     await until('every panel', () => shown().includes('quiet'));
     const taken = !menu.querySelector('[data-all-panels]');
@@ -5822,11 +5823,21 @@
     $('#chat').appendChild(row);
     $('#contextMenu')?.remove();  // an earlier check's menu, hidden: not the one this click draws
     row.click();
-    const item = await until('the context menu', () => $('#contextMenu [data-panel="probe"]'));
+    let item = await until('the context menu', () => $('#contextMenu [data-panel="probe"]'));
     const offered = $$('#contextMenu [data-panel]').map((i) => i.dataset.panel);
     // a panel holding nothing for the request (the stub's request-panels) is left out, reached through "All"
     const all = $('#contextMenu [data-all-panels]');
-    need(all && all.textContent.includes('All request panels (2)'), `the way to every request panel: ${all?.textContent}`);
+    need(all && all.textContent.trim().endsWith('1 more panel'), `the way to the request panel left out: ${all?.textContent}`);
+    // the id the chat no longer shows: copied from the menu
+    const copied = [];
+    Object.defineProperty(win().navigator, 'clipboard', { configurable: true,
+      value: { writeText: async (text) => { copied.push(text); } } });
+    $('#contextMenu [data-copy-id]').click();
+    await until('the copy', () => copied.length === 1, 2000);
+    need(copied[0] === 'req 42' && !$('#contextMenu').matches(':popover-open'), `copied ${copied}, the menu still open`);
+    row.click();
+    await until('the menu again', () => $('#contextMenu')?.matches(':popover-open') && $('#contextMenu [data-panel="probe"]'));
+    item = $('#contextMenu [data-panel="probe"]');
     item.click();
     await until('the probe on the request', () => probeFrame().contentDocument.getElementById('location').textContent
       === '/tests/ui/shell_probe_panel.html?request_id=req%2042');

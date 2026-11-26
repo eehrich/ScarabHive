@@ -1,5 +1,5 @@
 // ScarabHive shell entry: wires header, sessions, chat, panels, launcher and palette.
-import { api, ApiError, html, render, icon, placeMenu, setTheme, currentTheme, THEMES, setStyle, currentStyle, STYLES, showToast } from '/static/kit/panel-kit.js';
+import { api, ApiError, copyText, html, render, icon, placeMenu, setTheme, currentTheme, THEMES, setStyle, currentStyle, STYLES, showToast } from '/static/kit/panel-kit.js';
 import { Workspace } from './workspace.js';
 import { SessionManager } from './sessions.js';
 import { Launcher } from './launcher.js';
@@ -222,16 +222,25 @@ async function contextMenu(anchor, context, values) {
   menu.dataset.anchor = anchor.id;
   menu.className = 'pk-menu';
   menu.popover = 'auto';
+  // The id the menu is about (a session's, a request's): copied from here, where the chat no longer shows it.
+  const id = values[`${context}_id`] || '';
   const draw = (whole) => {
     const panels = whole ? all : all.filter((p) => !hidden.has(p.id));
     const left = all.length - panels.length;
     render(menu, html`<div class="pk-menu-label">Open in</div>${panels.map((p) => html`
       <button type="button" class="pk-menu-item" data-panel="${p.id}">${icon(p.icon)} ${p.title}</button>`)}
       ${left ? html`<button type="button" class="pk-menu-item" data-all-panels
-        title="Panels that hold nothing for this ${context}">${icon('chevron-down')} All ${context} panels (${all.length})</button>` : ''}`);
+        title="Panels that hold nothing for this ${context}">${icon('chevron-down')} ${left} more ${left === 1 ? 'panel' : 'panels'}</button>` : ''}
+      ${id ? html`<hr class="pk-menu-separator"><button type="button" class="pk-menu-item" data-copy-id
+        title="${id}">${icon('copy')} Copy ${context} id</button>` : ''}`);
   };
   draw(false);
   menu.addEventListener('click', (event) => {
+    if (event.target.closest('[data-copy-id]')) {
+      menu.hidePopover();
+      copyText(id);
+      return;
+    }
     if (event.target.closest('[data-all-panels]')) {
       draw(true);
       menu.querySelector('[data-panel]')?.focus();
