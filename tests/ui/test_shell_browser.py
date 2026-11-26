@@ -171,9 +171,11 @@ def plugin_panels() -> list[Panel]:
         Panel("todo", "Todos", "/plugins/todo/", "list-todo", "agents", "Task lists"),
         Panel("context_usage_tracker", "Context & Cost Usage", "/plugins/context_usage_tracker/", "chart-column",
               "context", "Token usage"),
-        # a session entry, and nothing for any session (the stub's /api/ui/session-panels): left out of its menu
+        # a session and a request entry, and nothing for any (the stub's /api/ui/session-panels and
+        # /api/ui/request-panels): left out of their menus
         Panel("quiet", "Quiet", "/tests/ui/missing_panel_q.html", "bug", "debug", "Holds nothing for a session",
-              contexts={"session": "/tests/ui/missing_panel_q.html?session_id={session_id}"}),
+              contexts={"session": "/tests/ui/missing_panel_q.html?session_id={session_id}",
+                        "request": "/tests/ui/missing_panel_q.html?request_id={request_id}"}),
     ]
 
 
@@ -567,6 +569,10 @@ def stub_app() -> FastAPI:
             await asyncio.sleep(1)
         core = core_panels(audit_enabled=False, profiling_enabled=False, memory_profiling_enabled=False)
         return build_catalog("admin", core, plugin_panels())
+
+    @app.get("/api/ui/request-panels")  # before the real router: the stub wins
+    async def request_panels(request_id: str):
+        return {"request_id": request_id, "panels": ["probe"], "hidden": ["quiet"]}
 
     @app.get("/api/ui/session-panels")  # before the real router: the stub wins
     async def session_panels(request: Request, session_id: str):

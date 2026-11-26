@@ -193,11 +193,14 @@ async function loadCatalog() {
 
 // ------------------------------------------------ panels from the chat itself
 
-/** The panels of a session that hold nothing for it (GET /api/ui/session-panels): the menu leaves them out. A
- * failed question leaves none out -- the whole list, as before there was one. */
-async function emptyFor(sessionId) {
+/** The panels of a context that hold nothing for it (GET /api/ui/session-panels, /api/ui/request-panels): the menu
+ * leaves them out. A failed question leaves none out -- the whole list, as before there was one. */
+async function emptyFor(context, values) {
+  const asked = { session: ['session-panels', 'session_id'], request: ['request-panels', 'request_id'] }[context];
+  if (!asked) return new Set();
   try {
-    const answer = await api(`/api/ui/session-panels?session_id=${encodeURIComponent(sessionId)}`, { quiet: true });
+    const answer = await api(`/api/ui/${asked[0]}?${asked[1]}=${encodeURIComponent(values[asked[1]] ?? '')}`,
+      { quiet: true });
     return new Set(answer.hidden || []);
   } catch {
     return new Set();
@@ -210,7 +213,7 @@ async function contextMenu(anchor, context, values) {
   const turn = ++menuTurn;
   const box = anchor.getBoundingClientRect();  // before the wait: a redrawn session list drops the anchor
   const all = catalog.panels.filter((p) => p.contexts && p.contexts[context]);
-  const hidden = context === 'session' && all.length ? await emptyFor(values.session_id) : new Set();
+  const hidden = all.length ? await emptyFor(context, values) : new Set();
   if (turn !== menuTurn) return;  // a later click opened its own menu meanwhile
   document.getElementById('contextMenu')?.remove();
   if (!all.length) return;
@@ -225,7 +228,7 @@ async function contextMenu(anchor, context, values) {
     render(menu, html`<div class="pk-menu-label">Open in</div>${panels.map((p) => html`
       <button type="button" class="pk-menu-item" data-panel="${p.id}">${icon(p.icon)} ${p.title}</button>`)}
       ${left ? html`<button type="button" class="pk-menu-item" data-all-panels
-        title="Panels that hold nothing for this session">${icon('chevron-down')} All session panels (${all.length})</button>` : ''}`);
+        title="Panels that hold nothing for this ${context}">${icon('chevron-down')} All ${context} panels (${all.length})</button>` : ''}`);
   };
   draw(false);
   menu.addEventListener('click', (event) => {

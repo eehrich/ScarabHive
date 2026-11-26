@@ -46,9 +46,16 @@
 .message-request-id, .operation-request-id {
   font: 400 11px/1 var(--font-mono); color: var(--text-muted);
 }
-.message-request-id { margin-top: var(--space-2); }
-/* A tool line's id only for whoever asked for it (Settings -> Chat); its time names it meanwhile. */
-#chat:not(.show-request-ids) .operation-request-id { display: none; }
+/* An answer's request: a quiet button at its end, plain once the pointer is on the answer. */
+.message-request-id {
+  display: flex; align-items: center; gap: var(--space-1); width: fit-content; margin: var(--space-2) 0 0 auto;
+  padding: 2px 4px; border: 0; border-radius: var(--radius-sm); background: none; cursor: pointer; opacity: .4;
+}
+.msg.assistant:hover .message-request-id, .message-request-id:focus-visible { opacity: 1; }
+.message-request-id:hover { color: var(--text-primary); background: var(--surface-2); }
+/* The ids only for whoever asked for them (Settings -> Chat): a tool line's time and an answer's tooltip name them. */
+#chat:not(.show-request-ids) .operation-request-id,
+#chat:not(.show-request-ids) .message-request-id span { display: none; }
 .progress-time[data-copy-id] { cursor: copy; }
 .progress-time.copied { color: var(--ok); }
 .message-request-id span { user-select: all; }

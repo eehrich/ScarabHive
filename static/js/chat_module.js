@@ -4025,13 +4025,18 @@
     if (!latestAssistant) return;
     let element = latestAssistant.querySelector('.message-request-id');
     if (!element) {
-      element = document.createElement('div');
+      // A small button under the answer: the panels about its request (the shell's menu) on a click, the id in
+      // its tooltip -- and beside it only for a viewer who wants the ids (Settings -> Chat).
+      element = document.createElement('button');
+      element.type = 'button';
       element.className = 'message-request-id';
-      element.append('Request: ', document.createElement('span'));
+      element.innerHTML = kitIcon('bug');
+      element.append(document.createElement('span'));
       latestAssistant.appendChild(element);
     }
     element.querySelector('span').textContent = run.requestId;
-    element.title = `Request ID: ${run.requestId} -- click to open it in a panel`;
+    element.title = `Request ${run.requestId} -- open it in a panel`;
+    element.setAttribute('aria-label', element.title);
   }
 
   /**

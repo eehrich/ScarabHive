@@ -192,10 +192,10 @@ async def set_user_view(request: Request, body: dict[str, Any] = Body(...)) -> d
 SESSION_PANEL_TIMEOUT = 0.5
 #: Sync answers under way in a worker thread, by (instance, session, user): the same question asked meanwhile
 #: shares the thread.
-_ASKING: dict[tuple[str, str, str], asyncio.Task] = {}
+_ASKING: dict[tuple[str, str, str, str], asyncio.Task] = {}
 #: Questions still running past the limit, by instance: waiting gives up, the thread does not. While one runs,
 #: the instance's panel is offered without another thread, so a hung store holds one worker, not one per click.
-_OVERDUE: dict[str, set[tuple[str, str, str]]] = {}
+_OVERDUE: dict[str, set[tuple[str, str, str, str]]] = {}
 
 
 async def _answer_in_thread(ask: Any, session_id: str, user_id: str) -> Any:
@@ -206,7 +206,7 @@ async def _answer_in_thread(ask: Any, session_id: str, user_id: str) -> Any:
     return await answer if inspect.isawaitable(answer) else answer
 
 
-def _released(key: tuple[str, str, str], done: asyncio.Task) -> None:
+def _released(key: tuple[str, str, str, str], done: asyncio.Task) -> None:
     """The question is through (a failure after the wait gave up is taken here, or asyncio would log it as never
     retrieved)."""
     _ASKING.pop(key, None)
@@ -218,10 +218,11 @@ def _released(key: tuple[str, str, str], done: asyncio.Task) -> None:
         done.exception()
 
 
-async def _holds(instance: str, plugin: Any, session_id: str, user_id: str) -> bool:
-    """A plugin's ``has_session_data(session_id, user_id)`` (sync or async). Without the method, or when it fails or
-    takes too long, the panel is offered: one entry too many beats one hidden."""
-    ask = getattr(plugin, "has_session_data", None)
+async def _holds(instance: str, plugin: Any, session_id: str, user_id: str, method: str = "has_session_data") -> bool:
+    """A plugin's ``has_session_data(session_id, user_id)`` -- or, by *method*, ``has_request_data(request_id,
+    user_id)`` -- sync or async. Without the method, or when it fails or takes too long, the panel is offered: one
+    entry too many beats one hidden."""
+    ask = getattr(plugin, method, None)
     if not callable(ask):
         return True
     try:
@@ -230,7 +231,7 @@ async def _holds(instance: str, plugin: Any, session_id: str, user_id: str) -> b
         else:
             if instance in _OVERDUE:
                 return True
-            key = (instance, session_id, user_id)
+            key = (instance, method, session_id, user_id)
             running = _ASKING.get(key)
             if running is None:
                 running = _ASKING[key] = asyncio.ensure_future(_answer_in_thread(ask, session_id, user_id))
@@ -242,7 +243,7 @@ async def _holds(instance: str, plugin: Any, session_id: str, user_id: str) -> b
                     _OVERDUE.setdefault(instance, set()).add(key)
                 raise
     except Exception as exc:  # TimeoutError included
-        logger.warning("Panel %s: has_session_data(%s) failed (%s) -- offered", instance, session_id,
+        logger.warning("Panel %s: %s(%s) failed (%s) -- offered", instance, method, session_id,
                        type(exc).__name__ if isinstance(exc, TimeoutError) else exc)
         return True
     return bool(answer)
@@ -278,6 +279,25 @@ async def session_panels(request: Request, session_id: str):
     offered = [panel.id for panel in visible if held[panel.id] or panel.id in stand_ins]
     return {"session_id": session_id, "panels": offered,
             "hidden": [panel.id for panel in visible if panel.id not in offered]}
+
+
+@router.get("/api/ui/request-panels")
+async def request_panels(request: Request, request_id: str):
+    """The plugin panels with a request entry that hold data for *request_id* (``has_request_data``): the chat's
+    "Open in" menu on an answer offers those. Each plugin answers for what the viewer may see, so the answer tells
+    nobody of another user's request."""
+    from agent_system.auth.session_access import viewer
+    from agent_system.plugins.web_adapter import plugin_web_registry
+
+    user = await viewer_user(request)
+    role = "admin" if user is None else user.role.value
+    visible = [panel for panel in plugin_panels(request.app.state.config.auth)
+               if "request" in panel.contexts and panel.visible_to(role)]
+    plugins = plugin_web_registry.web_plugins
+    answers = await asyncio.gather(*(_holds(p.id, plugins.get(p.id), request_id, viewer(user), "has_request_data")
+                                     for p in visible))
+    return {"request_id": request_id, "panels": [p.id for p, yes in zip(visible, answers) if yes],
+            "hidden": [p.id for p, yes in zip(visible, answers) if not yes]}
 
 
 @router.get("/ui/kit", response_class=HTMLResponse)

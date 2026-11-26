@@ -811,6 +811,10 @@ not parse is left out of the catalogue with an error log.
   cheap: a file stat, an indexed `LIMIT 1`): a session's "Open in" menu then offers the
   panel only where it has something to show (`GET /api/ui/session-panels`). Without the
   method, or when it fails or takes over 0.5 s, the panel is offered in every session.
+  A `request` context works the same through `has_request_data(request_id, user_id)`
+  (`GET /api/ui/request-panels`): an answer's menu offers the panel only where the request
+  -- or one below it, `<id>_...` -- left something to show. Either menu keeps the panels it
+  leaves out one click away ("All session panels" / "All request panels").
   A sync method runs in a worker thread (keep it thread-safe); an async one runs on the
   event loop and must not block it -- the limit cannot interrupt blocking code. When every
   instance's panel shows the same list and one instance answers for it, set

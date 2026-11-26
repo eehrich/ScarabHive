@@ -2173,10 +2173,16 @@
       const idShown = () => win().getComputedStyle(lateId).display !== 'none';
       need(!idShown(), 'a tool line shows its request id without being asked to');
       need(lateTime.title.includes('r-subrun_003_async_x1_008'), "a tool line's time does not name its request id");
+      // an answer's request: a button whose tooltip names it; the id beside it only when asked for
+      const answerId = $$('#chat .message-request-id').find((e) => e.textContent.includes('r-subrun'));
+      const answerIdShown = () => win().getComputedStyle(answerId.querySelector('span')).display !== 'none';
+      need(answerId && answerId.tagName === 'BUTTON' && answerId.title.includes('r-subrun'), "an answer's request is no button naming it in its tooltip");
+      need(!answerIdShown(), 'an answer shows its request id without being asked to');
       choose({ request_ids: 'shown' });
       need(idShown() && lateId.textContent === 'r-subrun_003_async_x1_008', 'the setting did not show the request id');
+      need(answerIdShown(), "the setting did not show an answer's request id");
       choose({});
-      need(!idShown(), 'the setting did not hide the request id again');
+      need(!idShown() && !answerIdShown(), 'the setting did not hide the request ids again');
       // a click on the time copies it
       const copied = [];
       Object.defineProperty(win().navigator, 'clipboard', { configurable: true,
@@ -5814,13 +5820,17 @@
     row.className = 'message-request-id';
     row.innerHTML = 'Request: <span>req 42</span>';
     $('#chat').appendChild(row);
+    $('#contextMenu')?.remove();  // an earlier check's menu, hidden: not the one this click draws
     row.click();
     const item = await until('the context menu', () => $('#contextMenu [data-panel="probe"]'));
     const offered = $$('#contextMenu [data-panel]').map((i) => i.dataset.panel);
+    // a panel holding nothing for the request (the stub's request-panels) is left out, reached through "All"
+    const all = $('#contextMenu [data-all-panels]');
+    need(all && all.textContent.includes('All request panels (2)'), `the way to every request panel: ${all?.textContent}`);
     item.click();
     await until('the probe on the request', () => probeFrame().contentDocument.getElementById('location').textContent
       === '/tests/ui/shell_probe_panel.html?request_id=req%2042');
-    return offered.length === 1;
+    return need(offered.length === 1 && offered[0] === 'probe', `offered: ${offered}`);
   });
 
   await check('a panel with unsaved input is only closed or reloaded once the viewer agrees', async () => {
@@ -5845,6 +5855,7 @@
       row.className = 'message-request-id';
       row.innerHTML = `Request: <span>${id}</span>`;
       $('#chat').appendChild(row);
+      $('#contextMenu')?.remove();  // the last menu, hidden: the click draws its own once the server answered
       row.click();
       (await until('the context menu', () => $('#contextMenu [data-panel="probe"]'))).click();
     };
