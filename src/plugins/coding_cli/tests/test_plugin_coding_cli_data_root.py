@@ -14,6 +14,8 @@ import pytest
 
 from agent_system.config.models import AgentSystemConfig, ToolServerConfig
 from plugins.coding_cli import server as server_module
+from plugins.coding_cli import constants as constants_module
+from plugins.coding_cli import ending as ending_module
 from plugins.coding_cli.server import DATA_ROOT_ENV, CodingCliServer
 
 USER = "admin"
@@ -35,7 +37,7 @@ def roots(tmp_path, monkeypatch):
     """Four roots, each with one ended run waiting to ring its own session."""
     project = tmp_path / "project"
     monkeypatch.setattr(server_module, "PROJECT_ROOT", project)
-    monkeypatch.setattr(server_module, "DATA_ROOT", None)
+    monkeypatch.setattr(constants_module, "DATA_ROOT", None)
     monkeypatch.delenv(DATA_ROOT_ENV, raising=False)
     candidates = {
         "operator": project / "data" / "coding_cli",   # the default
@@ -57,9 +59,9 @@ def rings(monkeypatch):
         rung.append(session_id)
         return "woke_session"
 
-    monkeypatch.setattr(server_module, "wake_session", wake)
-    monkeypatch.setattr(server_module, "wake_blocked", lambda *args, **k: "")
-    monkeypatch.setattr(server_module, "woken_process", lambda: 0)
+    monkeypatch.setattr(ending_module, "wake_session", wake)
+    monkeypatch.setattr(ending_module, "wake_blocked", lambda *args, **k: "")
+    monkeypatch.setattr(ending_module, "woken_process", lambda: 0)
     return rung
 
 
@@ -87,7 +89,7 @@ async def test_an_instance_rings_the_wakes_of_its_own_root_only(roots, rings, mo
     elif variable == "relative":
         monkeypatch.setenv(DATA_ROOT_ENV, "own")
     if module_root:
-        monkeypatch.setattr(server_module, "DATA_ROOT", roots["module_root"])
+        monkeypatch.setattr(constants_module, "DATA_ROOT", roots["module_root"])
 
     await _started_and_stopped()
 

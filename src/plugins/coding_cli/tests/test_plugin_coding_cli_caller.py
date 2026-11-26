@@ -21,7 +21,7 @@ from agent_system.core.session_presence import alive
 from agent_system.servers.agent.server import Agent
 from agent_system.tools.base import ToolServer, ToolServerRegistry
 from plugins.coding_cli import run as cli
-from plugins.coding_cli import server as server_module
+from plugins.coding_cli import constants as constants_module
 from plugins.mcp_gateway import grants
 from plugins.mcp_gateway.plugin import McpGatewayPlugin
 
@@ -226,7 +226,7 @@ async def test_a_run_resumed_under_other_bindings_is_refused_for_a_fresh_one(rep
             again, _ = await call(server, "run_task", task="x", _agent=agent, resume=first["run_id"], **changed)
         finally:
             current_tool_bindings.reset(reset)
-        assert again.get("code") == server_module.CODE_RESUME and "pin: a resume keeps" in again["error"], again
+        assert again.get("code") == constants_module.CODE_RESUME and "pin: a resume keeps" in again["error"], again
 
 
 DEAD = {"pid": 2 ** 22 + 4711, "started": 1.0, "instance": "0dead0beef00"}
@@ -330,10 +330,10 @@ def test_the_schema_offers_a_model_only_where_the_instance_lists_some(repo):
 async def test_a_refusal_carries_the_code_a_caller_decides_by(repo, monkeypatch):
     server = make_server(repo, max_task_chars=1_500)
     too_long, _ = await call(server, "run_task", task="x" * 1_501)
-    assert too_long["code"] == server_module.CODE_TASK
+    assert too_long["code"] == constants_module.CODE_TASK
     assert too_long["error"] == "task: 1501 characters, at most 1500 (coding_cli max_task_chars)"
     unknown, _ = await call(server, "run_task", task="x", resume="0123456789ab")
-    assert unknown["code"] == server_module.CODE_RESUME and unknown["error"].startswith("resume:")
+    assert unknown["code"] == constants_module.CODE_RESUME and unknown["error"].startswith("resume:")
     plain, _ = await call(server, "run_task", task="x", mode="fast")
     assert "code" not in plain, "a refusal no caller decides by needs none"
 
@@ -342,7 +342,7 @@ async def test_a_refusal_carries_the_code_a_caller_decides_by(repo, monkeypatch)
     monkeypatch.setattr(server, "_running", busy)
     monkeypatch.setattr(server, "_mine", lambda record: True)
     full, _ = await call(server, "run_task", task="x")
-    assert full["code"] == server_module.CODE_BUSY and "limit" not in full
+    assert full["code"] == constants_module.CODE_BUSY and "limit" not in full
 
 
 async def test_a_resume_its_worktree_refuses_says_so_by_its_code(repo, tmp_path):
@@ -354,7 +354,7 @@ async def test_a_resume_its_worktree_refuses_says_so_by_its_code(repo, tmp_path)
     hooks.mkdir()
     (hooks / "hooks.json").write_text("{}", encoding="utf-8")
     refused, _ = await call(server, "run_task", task="x", resume=first["run_id"])
-    assert refused["code"] == server_module.CODE_RESUME and "the worktree carries" in refused["error"], refused
+    assert refused["code"] == constants_module.CODE_RESUME and "the worktree carries" in refused["error"], refused
 
     carrying = fresh_repo(tmp_path / "carrying")
     (carrying / cli.AGY_ROOTS[0]).mkdir()
@@ -370,7 +370,7 @@ async def test_every_way_a_resume_is_refused_carries_the_code(repo, gateway):
     """llm_coding_cli starts a fresh run by the code alone: a path that loses it moves the agent's chain on
     instead."""
     def refused(answer, words):
-        assert answer.get("code") == server_module.CODE_RESUME and words in answer["error"], answer
+        assert answer.get("code") == constants_module.CODE_RESUME and words in answer["error"], answer
 
     server, patient = make_server(repo, wait_s=0.2, max_parallel=3), make_server(repo, max_parallel=3)
     going, _ = await call(server, "run_task", task="SLEEP 30")
@@ -407,6 +407,6 @@ async def test_the_budget_and_an_agy_task_too_long_carry_their_codes(repo, monke
         return state
     monkeypatch.setattr(server, "_quota_now", quota)
     blocked, _ = await call(server, "run_task", task="x")
-    assert blocked["code"] == server_module.CODE_LIMIT and blocked["limit"]["window"] == "five_hour", blocked
+    assert blocked["code"] == constants_module.CODE_LIMIT and blocked["limit"]["window"] == "five_hour", blocked
     long, _ = await call(make_agy(repo, max_task_tokens=1_000), "run_task", task="word " * 3_000)
-    assert long["code"] == server_module.CODE_TASK and "agy takes at most 1000" in long["error"], long
+    assert long["code"] == constants_module.CODE_TASK and "agy takes at most 1000" in long["error"], long

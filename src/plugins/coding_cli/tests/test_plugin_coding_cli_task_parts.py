@@ -15,7 +15,7 @@ import pytest
 from agent_system.config.models import AgentSystemConfig, ToolServerConfig
 from agent_system.llm.token_utils import estimate_content_tokens
 from plugins.coding_cli import run as cli
-from plugins.coding_cli import server as server_module
+from plugins.coding_cli import constants as constants_module
 from plugins.coding_cli import task_parts
 from plugins.mcp_gateway import grants
 from plugins.mcp_gateway.plugin import McpGatewayPlugin
@@ -284,7 +284,7 @@ async def test_outsource_long_task_false_still_refuses_over_max_task_tokens(repo
     server = make_agy(repo, max_task_chars=1_000_000, max_task_tokens=2_000, outsource_long_task=False)
     task, _ = _big_conversation("READ_PARTS")
     refused, _ = await call(server, "run_task", task=task)
-    assert refused["status"] == "error" and refused["code"] == server_module.CODE_TASK
+    assert refused["status"] == "error" and refused["code"] == constants_module.CODE_TASK
 
 
 async def test_task_tool_name_avoids_colliding_with_existing_gateway_tool(repo, log, live_gateway, monkeypatch):
@@ -324,7 +324,7 @@ async def test_disabled_workdir_gateway_does_not_fall_back_to_another_gateway(re
     server = make_agy(repo, max_task_chars=1_000_000, max_task_tokens=2_000, workdirs=workdirs)
     task, _ = _big_conversation("READ_PARTS")
     refused, _ = await call(server, "run_task", task=task, pin=PIN)
-    assert refused["status"] == "error" and refused["code"] == server_module.CODE_TASK
+    assert refused["status"] == "error" and refused["code"] == constants_module.CODE_TASK
     assert not (data_root / "worktrees").exists()
 
 

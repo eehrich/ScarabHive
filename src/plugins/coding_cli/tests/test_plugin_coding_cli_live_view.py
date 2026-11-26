@@ -217,9 +217,9 @@ async def test_what_the_process_wrote_just_before_it_exited_arrives(tmp_path, mo
     """The monitor reads after each pause and asks whether the process still
     runs before the next: lines written between that read and the exit are
     only reached by one more read after the loop."""
-    from plugins.coding_cli import server as server_module
+    from plugins.coding_cli import constants as constants_module
 
-    monkeypatch.setattr(server_module, "POLL_S", 0.01)
+    monkeypatch.setattr(constants_module, "POLL_S", 0.01)
     server = make_server(tmp_path)
     record = {"run_id": "tail01", "worktree": str(tmp_path), "started_at": 1e12}
     server._file("tail01", "jsonl").parent.mkdir(parents=True, exist_ok=True)
@@ -264,9 +264,9 @@ async def test_a_tool_call_the_view_shows_is_not_repeated_as_progress(tmp_path, 
     """The terminal prints every status line. With a live view each tool call
     already has its own line, with its result; the call's progress then only
     carries what Claude Code says. Without a view the progress is all there is."""
-    from plugins.coding_cli import server as server_module
+    from plugins.coding_cli import constants as constants_module
 
-    monkeypatch.setattr(server_module, "POLL_S", 0.01)
+    monkeypatch.setattr(constants_module, "POLL_S", 0.01)
     server = make_server(tmp_path)
     record = {"run_id": "prog01", "worktree": str(tmp_path), "started_at": 1e12}
     server._file("prog01", "jsonl").parent.mkdir(parents=True, exist_ok=True)

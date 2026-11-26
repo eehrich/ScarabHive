@@ -23,6 +23,7 @@ from agent_system.servers.agent.server import Agent
 from agent_system.tools.base import ToolServer, ToolServerRegistry
 from agent_system.tools.status import current_request_id
 from plugins.coding_cli import server as server_module
+from plugins.coding_cli import constants as constants_module
 from plugins.coding_cli.server import CodingCliServer
 from plugins.llm_coding_cli import client as client_module
 from plugins.llm_coding_cli.client import CodingCliClient, render
@@ -67,8 +68,8 @@ def log(tmp_path, monkeypatch):
 @pytest.fixture
 def instance(repo, tmp_path, monkeypatch):
     """Builds the coding_cli instance "cc" on the repo, in this process's registry, inside an agent run's context."""
-    monkeypatch.setattr(server_module, "DATA_ROOT", tmp_path / "data")
-    monkeypatch.setattr(server_module, "POLL_S", 0.05)
+    monkeypatch.setattr(constants_module, "DATA_ROOT", tmp_path / "data")
+    monkeypatch.setattr(constants_module, "POLL_S", 0.05)
     monkeypatch.setattr(client_module, "_conversations", type(client_module._conversations)())
 
     def make(**config):
@@ -192,8 +193,8 @@ async def test_an_oversized_agy_conversation_outsources_resumes_unread_and_conti
     from plugins.coding_cli import task_parts
 
     fake_agy = Path(server_module.__file__).resolve().parent / "tests" / "fake_agy.py"
-    monkeypatch.setattr(server_module, "DATA_ROOT", tmp_path / "data")
-    monkeypatch.setattr(server_module, "POLL_S", 0.05)
+    monkeypatch.setattr(constants_module, "DATA_ROOT", tmp_path / "data")
+    monkeypatch.setattr(constants_module, "POLL_S", 0.05)
     monkeypatch.setattr(client_module, "_conversations", type(client_module._conversations)())
     monkeypatch.setenv("FAKE_AGY_READ_ON_REMINDER", "1")
     task_parts.clear_store()

@@ -13,7 +13,7 @@ import pytest
 
 from agent_system.config.models import AgentSystemConfig, ToolServerConfig
 from plugins.coding_cli import run as cli
-from plugins.coding_cli import server as server_module
+from plugins.coding_cli import constants as constants_module
 from plugins.coding_cli.server import CodingCliServer
 
 pytestmark = pytest.mark.skipif(os.environ.get("CODING_CLI_LIVE") != "1",
@@ -26,7 +26,7 @@ def git(cwd, *args):
 
 @pytest.mark.timeout(600)
 async def test_a_real_run_on_the_subscription(tmp_path, monkeypatch):
-    monkeypatch.setattr(server_module, "DATA_ROOT", tmp_path / "data")
+    monkeypatch.setattr(constants_module, "DATA_ROOT", tmp_path / "data")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "***REMOVED***")
     repo = tmp_path / "repo"
     repo.mkdir()

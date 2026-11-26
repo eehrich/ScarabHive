@@ -240,7 +240,7 @@ def _summed(*usages: dict) -> dict:
     return total
 
 
-#: coding_cli's code for a resume it refuses (server.CODE_RESUME): its run cannot go on -- its worktree gone or
+#: coding_cli's code for a resume it refuses (constants.CODE_RESUME): its run cannot go on -- its worktree gone or
 #: busy, other bindings than the run's, a file agy would run left in it -- and a fresh run may start.
 RESUME_REFUSED = "resume_refused"
 #: LLMModelConfig.thinking_level as the CLIs' --effort; "none" asks for none (the instance's stays).
