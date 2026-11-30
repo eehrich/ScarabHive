@@ -109,9 +109,12 @@ llm_system:
       extends: openrouter-gemini-neon
       max_tokens: 0
 
+    # Pinned, not the ~google/gemini-flash-latest alias: from 13.11.2026 OpenRouter answered the alias
+    # with Gemini 4 Hydrogen (google/gemini-4-hydrogen-20261112 in the responses), so every agent on
+    # this entry silently changed model. 3.8 Flash is the model the agents on it were measured with.
     openrouter-gemini-flash:
       extends: openrouter-gemini
-      model: ~google/gemini-flash-latest
+      model: google/gemini-3.8-flash
       thinking_level: medium
 
     openrouter-gemini-flash-minimal:
