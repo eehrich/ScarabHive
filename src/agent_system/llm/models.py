@@ -243,7 +243,7 @@ class ChatMessage(BaseModel):
     # openrouter_metadata). The next request of the
     # run puts that backend first in provider.order: it holds the prompt cache
     # and is the only one that can verify the replayed encrypted reasoning
-    # (llm_openai_compat.httpx_client.routing_pinned_to_last_backend). Never
+    # (llm_openai_compat.openrouter_routing.routing_pinned_to_last_backend). Never
     # sent to a provider. A model switch needs no reset: the pin only reorders
     # the NEW model's own backend list, so a stale name matches nothing or
     # picks among backends that model may use anyway.
