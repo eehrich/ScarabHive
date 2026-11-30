@@ -10,21 +10,7 @@
 'use strict';
 
 const assert = require('assert');
-const fs = require('fs');
-const path = require('path');
-
-const SOURCE = fs.readFileSync(
-  process.env.CHAT_MODULE || path.join(__dirname, '..', '..', 'static', 'js', 'chat_module.js'),
-  'utf8',
-).replace(/\r\n/g, '\n');
-
-function functionSource(name) {
-  const start = SOURCE.indexOf(`\n  function ${name}(`);
-  assert.ok(start >= 0, `${name} is not in chat_module.js`);
-  const end = SOURCE.indexOf('\n  }\n', start);
-  assert.ok(end > start, `the end of ${name} was not found`);
-  return SOURCE.slice(start, end + 4);
-}
+const { functionSource } = require('./_chat_slice');
 
 class FakeEl {
   constructor(tag = 'div', attrs = {}) {
@@ -129,12 +115,12 @@ check('subRunView marks live sub-runs with view.live = true', () => {
   const anchor = new FakeEl('div');
   // eslint-disable-next-line no-new-func
   const subRunView = new Function(
-    'allSubRuns', 'statusViewFor', 'chatContainer', 'CSS', 'rowOf', 'statusBodyFor', 'makeSubRun',
+    'allSubRuns', 'statusViewFor', 'D', 'CSS', 'rowOf', 'statusBodyFor', 'makeSubRun',
     `${src}\nreturn subRunView;`,
   )(
     () => [],
     () => ({}),
-    { querySelector: () => null },
+    { chatContainer: { querySelector: () => null } },
     CSS,
     () => null,
     () => anchor,
@@ -188,17 +174,19 @@ check('replayLine updates an existing row in place, clears unfinished note/activ
 
   const activeOperations = new Map([['r_001', row]]);
   let addCalls = 0;
+  let lastIsReplay = null;
   // eslint-disable-next-line no-new-func
   const replayLine = new Function(
     'statusBodyFor', 'CSS', 'setProgressMessage', 'formatTime', 'addStatusEvent', 'activeOperations',
-    `let replaying = false;\n${src}\nreturn replayLine;`,
+    `${src}\nreturn replayLine;`,
   )(
     () => host,
     CSS,
     (el, text) => { el.textContent = text; },
     (ts) => ts,
-    (container, ev) => {
+    (container, ev, _view, isReplay) => {
       addCalls += 1;
+      lastIsReplay = isReplay;
       const created = new FakeEl('div', {
         className: 'operation-progress completed',
         attrs: { 'data-request-id': ev.request_id },
@@ -228,13 +216,14 @@ check('replayLine updates an existing row in place, clears unfinished note/activ
   // A second same-step status_line sharing the same request_id (nth = 1) adds a second row instead of collapsing
   replayLine({}, { request_id: 'r_001', phase: 'end', message: 'run done: 3 turns', timestamp: '03:16:45' }, new Set(), 1);
   assert.strictEqual(addCalls, 1);
+  assert.strictEqual(lastIsReplay, true);
   assert.strictEqual(host.children.length, 2);
 });
 
 /** The release of a stream's background runs, with what it reaches for outside stubbed and counted. */
 function releaseHarness(pending) {
   const src = ['releaseBackground', 'readHowItEnded', 'releaseLiveBackgroundRuns', 'releaseLiveRun']
-    .map(functionSource).join('\n');
+    .map((name) => functionSource(name)).join('\n');
   const shown = [];
   const reread = [];
   // eslint-disable-next-line no-new-func

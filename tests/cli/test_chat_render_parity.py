@@ -35,13 +35,7 @@ from agent_system.cli_utils.chat import (  # noqa: E402
 )
 
 REPO = Path(__file__).resolve().parents[2]
-CHAT_JS = REPO / "static" / "js" / "chat_module.js"
-
-#: The helper block in chat_module.js, between these two markers. Both are
-#: real lines of that file; if either moves, this test fails loudly rather
-#: than silently comparing nothing.
-BLOCK_START = "  function asText(value)"
-BLOCK_END = "  // The commands themselves"
+CHAT_JS = REPO / "static" / "js" / "chat" / "format_parity.js"
 
 #: Cases where the two renderers must agree character for character. Each is a
 #: shape that really occurs: a shell result with status+stdout, a result that
@@ -101,21 +95,22 @@ NOTE_SHAPES = {
     "empty": {"role": "developer", "content": "  ", "injected_by": "todo"},
 }
 
-#: The harness. It slices the helpers out of the shipped file and applies them
-#: to the cases this test hands it, so what runs here is the code that ships.
+#: The harness. It runs the shipped format_parity.js file directly against a
+#: minimal window.__chat namespace and applies its exported helpers to the cases
+#: this test hands it, so what runs here is the code that ships.
 NODE_HARNESS = r"""
 const fs = require('fs');
+const vm = require('vm');
 const source = fs.readFileSync(process.argv[2], 'utf8');
-const start = source.indexOf(process.argv[3]);
-const end = source.indexOf(process.argv[4]);
-if (start < 0 || end < 0 || end <= start) {
-  console.error('MARKER_NOT_FOUND');
-  process.exit(2);
+const window = { __chat: {} };
+vm.runInNewContext(source, { window }, { filename: 'format_parity.js' });
+const h = window.__chat;
+for (const name of ['messageText', 'isRealTurn', 'noteLine', 'toolCallLines', 'toolResultLines']) {
+  if (typeof h[name] !== 'function') {
+    console.error('MISSING_EXPORT:' + name);
+    process.exit(2);
+  }
 }
-const block = source.slice(start, end);
-const window = {};
-const h = new Function('window', block +
-  '\nreturn {messageText, isRealTurn, noteLine, toolCallLines, toolResultLines};')(window);
 
 const cases = JSON.parse(fs.readFileSync(0, 'utf8'));
 const out = { messages: {}, results: {}, calls: {}, turns: {}, shapes: {}, notes: {} };
@@ -199,7 +194,7 @@ def _run_harness(cases: dict, harness: Path) -> subprocess.CompletedProcess:
     """Apply the shipped JS helpers to *cases* and return node's answer."""
     harness.write_text(NODE_HARNESS, encoding="utf-8")
     return subprocess.run(
-        [shutil.which("node"), str(harness), str(CHAT_JS), BLOCK_START, BLOCK_END],
+        [shutil.which("node"), str(harness), str(CHAT_JS)],
         input=json.dumps(cases), capture_output=True, text=True, timeout=120,
     )
 
@@ -216,8 +211,8 @@ def javascript_side(tmp_path_factory) -> dict:
 
     assert finished.returncode == 0, (
         f"the harness could not run the shipped helpers: {finished.stderr.strip()}\n"
-        f"(MARKER_NOT_FOUND means the block markers in {CHAT_JS.name} moved -- "
-        f"update BLOCK_START/BLOCK_END, do not delete this test)")
+        f"(MISSING_EXPORT means a parity helper in {CHAT_JS.name} was renamed or dropped -- "
+        f"fix the export, do not delete this test)")
     return json.loads(finished.stdout)
 
 

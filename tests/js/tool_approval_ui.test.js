@@ -14,29 +14,7 @@
 'use strict';
 
 const assert = require('assert');
-const fs = require('fs');
-const path = require('path');
-
-// LF: the bounds of a function are found by '\n  }\n', and a Windows checkout (core.autocrlf) has CRLF
-const SOURCE = fs.readFileSync(path.join(__dirname, '..', '..', 'static', 'js', 'chat_module.js'), 'utf8')
-  .replace(/\r\n/g, '\n');
-
-/** The text of `function <name>(...) { ... }` at the module's own indent. */
-function functionSource(name) {
-  const plain = SOURCE.indexOf(`\n  function ${name}(`);
-  const start = plain >= 0 ? plain : SOURCE.indexOf(`\n  async function ${name}(`);
-  assert.ok(start >= 0, `${name} is not in chat_module.js`);
-  const end = SOURCE.indexOf('\n  }\n', start);
-  assert.ok(end > start, `the end of ${name} was not found`);
-  return SOURCE.slice(start, end + 4);
-}
-
-/** A function of the module, with the names it reaches for handed in. */
-function load(name, scope) {
-  const names = Object.keys(scope);
-  // eslint-disable-next-line no-new-func
-  return new Function(...names, `${functionSource(name)}\nreturn ${name};`)(...names.map((n) => scope[n]));
-}
+const { loadFunction: load } = require('./_chat_slice');
 
 /** syncQuestionActions, with the functions of the module it reaches for, handed the page's
  * `document` and `postJSON`. */
@@ -245,7 +223,7 @@ async function testABlockedCallGetsALineOfItsOwn() {
   const made = [];
   const rows = new Set(['r1_004']);   // request ids that have a status row on the page
   const line = load('toolErrorLine', {
-    chatContainer: { querySelector: (sel) => ([...rows].some((id) => sel.includes(`"${id}"`)) ? {} : null) },
+    D: { chatContainer: { querySelector: (sel) => ([...rows].some((id) => sel.includes(`"${id}"`)) ? {} : null) } },
     CSS: { escape: (s) => s },
     statusBodyFor: () => host,
     createTreeOperationDiv: (key, ev) => {
@@ -281,7 +259,7 @@ async function testAToolErrorReachesItsLine() {
 
   const handed = [];
   const handle = load('handleSSEEvent', {
-    pendingAppendRebind: false, chatContainer: null, scrollBottom: () => {},
+    S: { pendingAppendRebind: false }, D: { chatContainer: null }, scrollBottom: () => {},
     renderRunEvent: (blk, data) => handed.push(data.type),
   });
   handle({ type: 'tool_error', tool: 'terminal', error: 'x' }, { row: null, steps: new Element('div') });

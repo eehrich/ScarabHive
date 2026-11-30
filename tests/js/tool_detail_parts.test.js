@@ -7,23 +7,9 @@
 'use strict';
 
 const assert = require('assert');
-const fs = require('fs');
-const path = require('path');
+const { functionSource, constValueSource } = require('./_chat_slice');
 
-// CHAT_MODULE: a copy to read instead (a mutation probe)
-const SOURCE = fs.readFileSync(process.env.CHAT_MODULE || path.join(__dirname, '..', '..', 'static', 'js', 'chat_module.js'), 'utf8')
-  .replace(/\r\n/g, '\n');
-
-function functionSource(name) {
-  const start = SOURCE.indexOf(`\n  function ${name}(`);
-  assert.ok(start >= 0, `${name} is not in chat_module.js`);
-  const end = SOURCE.indexOf('\n  }\n', start);
-  assert.ok(end > start, `the end of ${name} was not found`);
-  return SOURCE.slice(start, end + 4);
-}
-
-const fields = SOURCE.match(/\n  const EDIT_FIELDS = (\[.*\]);\n/);
-assert.ok(fields, 'EDIT_FIELDS is not in chat_module.js');
+const editFieldsExpr = constValueSource('EDIT_FIELDS', 'chat/tool_details.js');
 
 class Element {
   constructor(tag) { this.tagName = tag.toUpperCase(); this.children = []; this.className = ''; this._text = ''; }
@@ -37,7 +23,7 @@ const document = { createElement: (tag) => new Element(tag) };
 function load(cap) {
   // eslint-disable-next-line no-new-func
   return new Function('document', 'TOOL_DETAIL_CHARS', 'EDIT_FIELDS',
-    `${functionSource('toolPartNodes')}\nreturn toolPartNodes;`)(document, cap, new Function(`return ${fields[1]};`)());
+    `${functionSource('toolPartNodes', 'chat/tool_details.js')}\nreturn toolPartNodes;`)(document, cap, new Function(`return ${editFieldsExpr};`)());
 }
 const text = (nodes) => nodes.map((n) => n.textContent).join('|');
 const lines = (nodes, cls) => nodes.flatMap(function walk(n) {

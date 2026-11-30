@@ -7,26 +7,7 @@
 'use strict';
 
 const assert = require('assert');
-const fs = require('fs');
-const path = require('path');
-
-// LF: the bounds of a function are found by '\n  }\n', and a Windows checkout (core.autocrlf) has CRLF
-const SOURCE = fs.readFileSync(path.join(__dirname, '..', '..', 'static', 'js', 'chat_module.js'), 'utf8')
-  .replace(/\r\n/g, '\n');
-
-function functionSource(name) {
-  const start = SOURCE.indexOf(`\n  function ${name}(`);
-  assert.ok(start >= 0, `${name} is not in chat_module.js`);
-  const end = SOURCE.indexOf('\n  }\n', start);
-  assert.ok(end > start, `the end of ${name} was not found`);
-  return SOURCE.slice(start, end + 4);
-}
-
-function load(name, scope) {
-  const names = Object.keys(scope);
-  // eslint-disable-next-line no-new-func
-  return new Function(...names, `${functionSource(name)}\nreturn ${name};`)(...names.map((n) => scope[n]));
-}
+const { loadFunction: load } = require('./_chat_slice');
 
 const document = { createTextNode: (text) => ({ text }) };
 
@@ -106,22 +87,22 @@ function fold(scope, live, held) {
 function testOpeningALiveBox() {
   // at the chat's end: watched as it comes, the chat keeps following
   let stopped = 0;
-  let box = fold({ following: true, readingHere: () => { stopped += 1; } }, true);
+  let box = fold({ isFollowing: () => true, readingHere: () => { stopped += 1; } }, true);
   assert.strictEqual(stopped, 0, 'opening a box still being written stopped the chat following');
   assert.ok(box.atEnd, 'the opened box does not show its newest words');
   // away from the chat's end: the chat stays where it is, the box still opens at its newest words
   stopped = 0;
-  box = fold({ following: false, readingHere: () => { stopped += 1; } }, true);
+  box = fold({ isFollowing: () => false, readingHere: () => { stopped += 1; } }, true);
   assert.strictEqual(stopped, 1);
   assert.ok(box.atEnd, 'a live box opened above the end shows its oldest words');
   // one the viewer scrolled up in before: left where they put it
-  box = fold({ following: true, readingHere: () => {} }, true, true);
+  box = fold({ isFollowing: () => true, readingHere: () => {} }, true, true);
   assert.strictEqual(box.scrollTop, 30, 'opening it pulled the box away from where the viewer left it');
 }
 
 function testOpeningAnEndedBoxIsReading() {
   let stopped = 0;
-  const box = fold({ following: true, readingHere: () => { stopped += 1; } }, false);
+  const box = fold({ isFollowing: () => true, readingHere: () => { stopped += 1; } }, false);
   assert.strictEqual(stopped, 1, 'opening a finished box did not stop the chat following');
   assert.strictEqual(box.scrollTop, 0, 'a finished box opens at its start');
 }
@@ -161,7 +142,7 @@ function testEveryWayACallEndsEndsItsThinking() {
   // The run's stream ends -- after an error or a cancel there is no final.
   box.dataset.live = 'true';
   const handle = load('handleSSEEvent', {
-    endThinking, chatContainer: root, pendingAppendRebind: false, run: {}, currentEventSource: null,
+    endThinking, D: { chatContainer: root }, S: { pendingAppendRebind: false, run: {}, currentEventSource: null },
     scrollBottom: () => {}, markOpenScopesUnfinished: () => {}, endSubRuns: () => {},
     watchForASuccessorRun: () => {}, forgetRun: () => {}, idleControls: () => {}, window: {},
   });

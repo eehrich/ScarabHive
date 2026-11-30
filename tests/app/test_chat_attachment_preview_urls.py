@@ -15,12 +15,15 @@ from pathlib import Path
 
 import pytest
 
+CHAT_DIR = Path(__file__).parents[2] / "static" / "js" / "chat"
 CHAT_JS = Path(__file__).parents[2] / "static" / "js" / "chat_module.js"
 
 
 @pytest.fixture(scope="module")
 def source() -> str:
-    return CHAT_JS.read_text(encoding="utf-8")
+    parts = [p.read_text(encoding="utf-8") for p in sorted(CHAT_DIR.glob("*.js"))] if CHAT_DIR.exists() else []
+    parts.append(CHAT_JS.read_text(encoding="utf-8"))
+    return "\n".join(parts)
 
 
 def test_no_preview_url_is_revoked_on_load(source: str):

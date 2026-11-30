@@ -15,28 +15,7 @@
 'use strict';
 
 const assert = require('assert');
-const fs = require('fs');
-const path = require('path');
-
-// LF: the bounds of a function are found by '\n  }\n', and a Windows checkout (core.autocrlf) has CRLF
-const SOURCE = fs.readFileSync(path.join(__dirname, '..', '..', 'static', 'js', 'chat_module.js'), 'utf8')
-  .replace(/\r\n/g, '\n');
-
-/** The text of `function <name>(...) { ... }` at the module's own indent. */
-function functionSource(name) {
-  const start = SOURCE.indexOf(`\n  function ${name}(`);
-  assert.ok(start >= 0, `${name} is not in chat_module.js`);
-  const end = SOURCE.indexOf('\n  }\n', start);
-  assert.ok(end > start, `the end of ${name} was not found`);
-  return SOURCE.slice(start, end + 4);
-}
-
-/** A function of the module, with the names it reaches for handed in. */
-function load(name, scope) {
-  const names = Object.keys(scope);
-  // eslint-disable-next-line no-new-func
-  return new Function(...names, `${functionSource(name)}\nreturn ${name};`)(...names.map((n) => scope[n]));
-}
+const { loadFunction: load } = require('./_chat_slice');
 
 class Element {
   constructor(tag) {

@@ -14,7 +14,12 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-const MODULE = path.join(__dirname, '..', '..', 'static', 'js', 'chat_module.js');
+const { chatScriptPaths } = require('./_chat_slice');
+
+const CHAT_SCRIPTS = chatScriptPaths().map((filePath) => ({
+  filename: path.relative(path.join(__dirname, '..', '..'), filePath).replace(/\\/g, '/'),
+  code: fs.readFileSync(filePath, 'utf8'),
+}));
 const UPLOAD = path.join(__dirname, '..', '..', 'static', 'js', 'file_upload_module.js');
 const PAGE = path.join(__dirname, '..', '..', 'templates', 'index.html');
 const PAGE_IDS = (fs.readFileSync(PAGE, 'utf8').match(/id="[^"]+"/g) || [])
@@ -299,8 +304,10 @@ function load(sessions, options) {
     // a sub-run's box is looked up by its run id
     CSS: { escape: (text) => String(text) },
   });
-  vm.runInNewContext(fs.readFileSync(MODULE, 'utf8'), sandbox,
-    { filename: 'chat_module.js' });
+  const ctx = vm.createContext(sandbox);
+  for (const script of CHAT_SCRIPTS) {
+    vm.runInContext(script.code, ctx, { filename: script.filename });
+  }
 
   const chatModule = sandbox.window.chatModule;
   chatModule.init({});
