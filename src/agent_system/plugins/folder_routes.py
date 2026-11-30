@@ -7,7 +7,8 @@ A panel picks a folder with ``folderPicker({url})`` from ``static/kit/panel-kit.
       method: "GET"
       handler: "get_dirs"
 
-The answer is ``{path, parent, dirs: [{name, path}], truncated}``. The top (an empty ``path``) lists the roots that
+The answer is ``{path, parent, dirs: [{name, path}], truncated}``; with ``files=true`` (``filePicker``) also the folder's
+files, ``files: [{name, path, size}]``, for a panel that picks a file. The top (an empty ``path``) lists the roots that
 exist; below them only folders that lie inside the roots: hidden folders, links that lead out of the roots and the
 installation's private folders are left out (``PathSandbox.resolve``). Listing the server's folders is for admins.
 A refusal is a 422 in the language the panel asks in (the kit sends ``<html lang>`` as Accept-Language): German for
@@ -58,7 +59,7 @@ class FolderRoutes:
     def folder_roots(self) -> PathSandbox | Iterable[Path | str]:
         raise NotImplementedError("a web class on FolderRoutes says which folders may be listed")
 
-    def _dirs(self, path: str, request: Request) -> dict[str, Any]:
+    def _dirs(self, path: str, request: Request, files: bool = False) -> dict[str, Any]:
         sandbox = _sandbox(self.folder_roots())
         if not path:  # the top: the roots themselves -- those that are there
             there = [root for root in sandbox.roots if root.is_dir()]
@@ -70,7 +71,7 @@ class FolderRoutes:
                               f"Keiner der erlaubten Ordner existiert ({roots}): einen anlegen oder in "
                               f"{self.folders_setting or 'der Konfiguration des Plugins'} andere nennen")
             return {"path": "", "parent": None, "dirs": [{"name": str(root), "path": str(root)} for root in there],
-                    "truncated": False}
+                    "truncated": False, **({"files": []} if files else {})}
         try:
             folder = sandbox.resolve(path)
         except PathSandboxDenied as exc:
@@ -87,14 +88,22 @@ class FolderRoutes:
         except OSError as exc:
             raise refusal(request, f"{folder} cannot be listed ({exc})",
                           f"{folder} lässt sich nicht auflisten ({exc})") from exc
-        dirs = []
+        dirs: list[dict[str, Any]] = []
+        found: list[dict[str, Any]] = []  # the files, when asked for
         private = private_folders()  # once for the listing: resolving each entry fully cost ten times the walk
         for entry in entries:
             try:
-                if entry.name.startswith(".") or not entry.is_dir():
+                if entry.name.startswith("."):
+                    continue
+                if not entry.is_dir():
+                    if files and len(found) <= MAX_DIRS and entry.is_file():
+                        if _is_link(entry):  # a file it links to may lie anywhere: only one inside the roots
+                            sandbox.resolve(entry.path)
+                        found.append({"name": entry.name, "path": entry.path,
+                                      "size": entry.stat(follow_symlinks=False).st_size})
                     continue
                 link = _is_link(entry)
-            except OSError:  # no right to look at it, a link to itself: not listed
+            except (OSError, PathSandboxDenied):  # no right to look at it, a link to itself or out: not listed
                 continue
             if link:  # it may lead anywhere: out of the roots, into a private folder
                 try:
@@ -104,12 +113,17 @@ class FolderRoutes:
             elif os.path.normcase(entry.path) in private:  # folder is canonical, so its own child is too
                 continue
             dirs.append({"name": entry.name, "path": entry.path})
-            if len(dirs) > MAX_DIRS:  # one past the cap says that more are there; the rest need not be resolved
+            if len(dirs) > MAX_DIRS and (not files or len(found) > MAX_DIRS):  # one past the cap says more are there
                 break
         parent = "" if folder in sandbox.roots else str(folder.parent)
-        return {"path": str(folder), "parent": parent, "dirs": dirs[:MAX_DIRS], "truncated": len(dirs) > MAX_DIRS}
+        answer = {"path": str(folder), "parent": parent, "dirs": dirs[:MAX_DIRS],
+                  "truncated": len(dirs) > MAX_DIRS or len(found) > MAX_DIRS}
+        if files:
+            answer["files"] = found[:MAX_DIRS]
+        return answer
 
     async def get_dirs(self, request: Request,
-                       path: str = Query("", description="A folder; empty: the allowed folders")) -> dict[str, Any]:
+                       path: str = Query("", description="A folder; empty: the allowed folders"),
+                       files: bool = Query(False, description="Its files too (filePicker)")) -> dict[str, Any]:
         await admin_of(request)  # the server's folders: admins only
-        return await asyncio.to_thread(self._dirs, path, request)
+        return await asyncio.to_thread(self._dirs, path, request, files)

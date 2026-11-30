@@ -2250,6 +2250,44 @@
     return right;
   });
 
+  await check('filePicker lists folders and files, opens a folder, chooses only a file, and a double click takes one', async () => {
+    const realFetch = window.fetch;
+    const asked = [];
+    window.fetch = async (address) => {
+      const query = new URL(address, location.href).searchParams;
+      const path = query.get('path');
+      asked.push(`${path}|${query.get('files')}`);
+      const body = path === '/r'
+        ? { path, parent: '', dirs: [{ name: 'sub', path: '/r/sub' }], files: [{ name: 'a.pdf', path: '/r/a.pdf', size: 3 }], truncated: false }
+        : { path, parent: '/r', dirs: [], files: [{ name: 'b.txt', path: '/r/sub/b.txt', size: 1 }], truncated: false };
+      return { ok: true, status: 200, headers: new Headers({ 'content-type': 'application/json' }), json: async () => body };
+    };
+    const settle = () => new Promise((r) => setTimeout(r, 30));
+    const optionsOf = (dialog) => [...dialog.querySelectorAll('[role="option"]')].map((one) => one.textContent.trim()).join();
+    try {
+      const picked = pk.filePicker({ url: '/kit-dirs', start: '/r' });
+      await settle();
+      const dialog = document.querySelector('dialog.pk-dialog[open]');
+      const choose = dialog.querySelector('[data-act="choose"]');
+      const listed = asked[0] === '/r|true' && optionsOf(dialog) === 'sub,a.pdf' && choose.disabled
+        && dialog.querySelector('.pk-dialog-title').textContent === 'Choose a file'
+        && dialog.querySelector('[data-index="1"] use')?.getAttribute('href')?.endsWith('#file-text');
+      dialog.querySelector('[data-index="0"]').click();
+      const folderNotChosen = choose.disabled;
+      dialog.querySelector('[data-index="1"]').click();
+      const fileChosen = !choose.disabled;
+      dialog.querySelector('[data-index="0"]').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      await settle();
+      const opened = optionsOf(dialog) === 'b.txt' && choose.disabled;
+      dialog.querySelector('[data-index="0"]').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      const result = await picked;
+      return listed && folderNotChosen && fileChosen && opened && result === '/r/sub/b.txt' && !document.querySelector('dialog.pk-dialog');
+    } finally {
+      window.fetch = realFetch;
+      document.querySelectorAll('dialog.pk-dialog').forEach((one) => one.remove());
+    }
+  });
+
   await check('folderPicker lists folders, moves and opens with the keys, goes up, says a refusal in the dialog, and resolves the choice or null', async () => {
     const realFetch = window.fetch;
     const asked = [];

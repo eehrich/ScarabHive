@@ -220,3 +220,33 @@ def test_the_listing_asks_for_an_admin(tmp_path, monkeypatch):
     (tmp_path / "root").mkdir()
 
     assert client_for([tmp_path / "root"]).get("/p/dirs").status_code == 403
+
+
+def test_with_files_a_folder_lists_its_files_too_and_leaves_hidden_ones_out(tmp_path):
+    root = tmp_path / "root"
+    (root / "sub").mkdir(parents=True)
+    (root / "report.pdf").write_text("pdf", encoding="utf-8")
+    (root / "a.txt").write_text("text", encoding="utf-8")
+    (root / ".secret").write_text("hidden", encoding="utf-8")
+
+    plain = client_for([root]).get("/p/dirs", params={"path": str(root)}).json()
+    assert "files" not in plain, "a folder picker gets folders only"
+    answer = client_for([root]).get("/p/dirs", params={"path": str(root), "files": "true"}).json()
+    assert names(answer) == ["sub"]
+    assert [(one["name"], one["size"]) for one in answer["files"]] == [("a.txt", 4), ("report.pdf", 3)]
+    assert answer["files"][1]["path"] == str(root.resolve() / "report.pdf")
+    top = client_for([root]).get("/p/dirs", params={"files": "true"}).json()
+    assert top["files"] == [], "the top lists the roots, no files"
+
+
+def test_with_files_a_link_to_a_file_out_of_the_roots_is_left_out(tmp_path):
+    root, outside = tmp_path / "root", tmp_path / "outside.txt"
+    root.mkdir()
+    outside.write_text("out", encoding="utf-8")
+    (root / "in.txt").write_text("in", encoding="utf-8")
+    try:
+        (root / "out.txt").symlink_to(outside)
+    except OSError:
+        pytest.skip("this system makes no symbolic links")
+    answer = client_for([root]).get("/p/dirs", params={"path": str(root), "files": "true"}).json()
+    assert [one["name"] for one in answer["files"]] == ["in.txt"]
