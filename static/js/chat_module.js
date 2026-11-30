@@ -4433,14 +4433,61 @@
           if (was !== undefined) rereadBackground(view);   // the first tick: the box was read just now
         }
       } else if (was !== false && view.element.dataset.state === 'running') {
-        // no process holds it any more: how it ended is for its read to say, once the box is in view -- until
-        // then it is no sign of work, folded away it would keep the steps above it saying that work goes on
-        view.element.querySelector('.sub-run-icon .spinner')?.classList.add('unread');
-        rereadBackground(view);
+        readHowItEnded(view);
       }
     }
   }
   chatModule.showBackgroundRuns = showBackgroundRuns;
+
+  /**
+   * No process holds the run any more: how it ended is for its read to say, once the box is in view -- until then
+   * it is no sign of work, folded away it would keep the steps above it saying that work goes on.
+   */
+  function readHowItEnded(view) {
+    view.element.querySelector('.sub-run-icon .spinner')?.classList.add('unread');
+    rereadBackground(view);
+  }
+
+  /**
+   * A background run's box no live event reaches any more: the activity tick takes it over. A run the tick
+   * already found gone while the box was live is read for its end now -- the tick reads only a run it sees go.
+   */
+  function releaseBackground(view) {
+    view.live = false;
+    view.openStep = null;
+    if (view.element.dataset.state !== 'running') return;
+    if (view.background.listed === false) readHowItEnded(view);
+    else showBackgroundWorking(view, true, view.background.label || '');
+  }
+
+  /**
+   * The followed stream is over -- with its `end`, or closed or broken without it. Its `end` ends the runs it led
+   * (endSubRuns); without one the background runs among them stayed live, and the tick passed them over for good:
+   * never shown working, and /cls took a working run's box, and its Stop, off the page. The same walk as
+   * endSubRuns, over this stream's runs only -- a next turn's boxes are not its -- and after what waits for a read,
+   * whose events may draw a box yet. Only background boxes change; the others keep what the stream left them.
+   */
+  function releaseLiveBackgroundRuns(owner) {
+    if (!owner.element) {
+      const reading = pendingRead();
+      if (reading) {
+        reading.waiting.push(() => releaseLiveBackgroundRuns(owner));
+        return;
+      }
+    }
+    for (const view of owner.subRuns.values()) {
+      if (view.waiting) {
+        view.waiting.push(() => releaseLiveRun(view));
+        continue;
+      }
+      releaseLiveRun(view);
+    }
+  }
+
+  function releaseLiveRun(view) {
+    if (view.background && view.live) releaseBackground(view);
+    releaseLiveBackgroundRuns(view);
+  }
 
   /** Read a stored sub-run once its box comes near the viewport -- never while folded away. */
   function watchStoredSubRun(element) {
@@ -4682,8 +4729,7 @@
     if (!owner.element) {
       // the followed run: after the session's listing, and after the read of a stored
       // run outside its tree that holds live events (waitingFor) -- both bring runs it leads
-      const reading = sessionGate && sessionGate.waiting ? sessionGate
-        : [...storedRunViews.values()].find((stored) => stored.waiting && stored.waiting.length);
+      const reading = pendingRead();
       if (reading) {
         reading.waiting.push(() => endSubRuns(owner));
         return;
@@ -4698,12 +4744,16 @@
     }
   }
 
+  /** What live events of the followed run wait for (waitingFor): the session's listing, or a stored run's read. */
+  function pendingRead() {
+    return sessionGate && sessionGate.waiting ? sessionGate
+      : [...storedRunViews.values()].find((stored) => stored.waiting && stored.waiting.length);
+  }
+
   function endSubRun(view) {
     if (view.background) {
       // It outlives the turn: from here on the activity tick says how it stands, and its sub-session what it did.
-      view.live = false;
-      view.openStep = null;
-      if (view.element.dataset.state === 'running') showBackgroundWorking(view, true, view.background.label || '');
+      releaseBackground(view);
     } else if (view.live || !view.element.dataset.stored) {
       markSubRun(view, 'unfinished');
     }
@@ -5319,6 +5369,7 @@
           // and the run stored for a reload is another one.
           if (followedStream === stream) {
             followedStream = null;
+            releaseLiveBackgroundRuns(blk);
             firstMessageOver();
             endRun();
           } else if (stream.ended) {
@@ -5415,6 +5466,7 @@
         // The run is over for this chat; a lost one stays stored for a reload to follow.
         if (followedStream === stream) {
           followedStream = null;
+          releaseLiveBackgroundRuns(blk);
           firstMessageOver();
           endRun(lost);
         } else if (stream.ended) {
@@ -5559,6 +5611,7 @@
         es.close();
         if (currentEventSource !== es) return;  // let go of already
         currentEventSource = null;
+        releaseLiveBackgroundRuns(blk);
         if (run.over) {
           endRun();
         } else {

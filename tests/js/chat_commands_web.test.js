@@ -115,6 +115,7 @@ function load(sessions, options) {
   const updated = [];  // sessions a run's start named to the session list
   const headers = [];  // what the header was set to, id:title
   const copied = [];  // what went onto the clipboard
+  const sources = [];  // the EventSources a followed run opened: a test speaks and breaks them
   // the agent's own profile -- null while the list is not there -- and what a person chose on top
   // (selector_module.js: only an override and params go out with a run)
   let profile = 'profile' in settings ? settings.profile : 'fast';
@@ -135,7 +136,7 @@ function load(sessions, options) {
     setTimeout, clearTimeout, setInterval, clearInterval,
     requestAnimationFrame: (fn) => setTimeout(fn, 0),
     URL: { createObjectURL() { return 'blob:x'; }, revokeObjectURL() {} },
-    EventSource: function () { this.close = function () {}; },
+    EventSource: function (url) { this.url = url; this.close = function () {}; sources.push(this); },
     Event: function (type) { this.type = type; },
     // no clipboard at all: a page over plain http on another host
     navigator: { clipboard: settings.clipboard === false ? undefined
@@ -314,7 +315,7 @@ function load(sessions, options) {
     });
   }
   return { chatModule, container: document.getElementById('chat'), calls, bodies,
-           acted, updated, headers, copied, input: document.getElementById('task'), window,
+           acted, updated, headers, copied, sources, input: document.getElementById('task'), window,
            // What the page does with the Run button: submit the form with the input's text.
            send: async (text) => {
              document.getElementById('task').value = text;
@@ -1327,6 +1328,71 @@ test('/cls leaves a working background run\'s box, and its Stop, on the page', a
   assert.strictEqual(container.children.length, before + 1, 'the box was cleared away');
 });
 
+test('/cls leaves a working background run\'s box after a run with a file, its stream ended without its end', async () => {
+  const { chatModule, container, send } = load([], { session: 'sid7', files: true, answers: {
+    '/run': { sse: [{ type: 'start', request_id: 'r1', session_id: 'sid7' },
+                    { type: 'sub_run', run_id: 'bg1', event: { type: 'start', task: 'lang',
+                      background: 'sub1', background_parent: 'sid7' } },
+                    { type: 'final', content: 'fertig' }] } } });
+  await send('lies das');
+  chatModule.showBackgroundRuns({ sid7: [{ run_id: 'sub1', step_label: 'step 2' }] }, ['sid7']);
+  await chatModule.runCommand('cls', '');
+  assert.ok(notesOf(container).pop().startsWith('A background run is shown working'), notesOf(container).join('\n'));
+});
+
+test('/cls leaves a working background run\'s box after a followed run\'s stream broke without its end', async () => {
+  // a reload follows the run again; its stream breaks after the answer, before the end
+  const storage = { activeRequestId: 'r1', activeRequestSession: 'sid7' };
+  const { chatModule, container, sources } = load([], { storage, loadReturns: false, answers: {
+    '/api/requests/r1/status': { status: 'running' } } });
+  for (let i = 0; i < 20 && !sources.length; i++) await tick();
+  assert.ok(sources.length, 'fixture: the reload did not follow the run');
+  const es = sources[sources.length - 1];
+  const say = (data) => es.onmessage({ data: JSON.stringify(data) });
+  say({ type: 'start', request_id: 'r1', session_id: 'sid7' });
+  say({ type: 'sub_run', run_id: 'bg1', event: { type: 'start', task: 'lang',
+        background: 'sub1', background_parent: 'sid7' } });
+  say({ type: 'final', content: 'fertig' });
+  es.onerror();
+  chatModule.showBackgroundRuns({ sid7: [{ run_id: 'sub1', step_label: 'step 2' }] }, ['sid7']);
+  await chatModule.runCommand('cls', '');
+  assert.ok(notesOf(container).pop().startsWith('A background run is shown working'), notesOf(container).join('\n'));
+});
+
+test('/cls leaves a working background run\'s box a sub-agent started, its stream ended without its end', async () => {
+  // the background run is the sub-agent's, a level down: the release walks the stream's runs
+  const { chatModule, container, send } = load([], { session: 'sid7', answers: {
+    '/events': { sse: [{ type: 'start', request_id: 'r1', session_id: 'sid7' },
+                       { type: 'sub_run', run_id: 'r1_sub_a', event: { type: 'start', task: 'helfen' } },
+                       { type: 'sub_run', run_id: 'r1_sub_a_async_b', spawned_by: 'r1_sub_a',
+                         event: { type: 'start', task: 'lang', background: 'sub1', background_parent: 'sid7' } },
+                       { type: 'final', content: 'fertig' }] } } });
+  await send('hallo');
+  chatModule.showBackgroundRuns({ sid7: [{ run_id: 'sub1', step_label: 'step 2' }] }, ['sid7']);
+  await chatModule.runCommand('cls', '');
+  assert.ok(notesOf(container).pop().startsWith('A background run is shown working'), notesOf(container).join('\n'));
+});
+
+test('/cls leaves a background run\'s box its events drew only once the session\'s listing came', async () => {
+  // the listing of the session's sub-runs is on its way: the run's sub_run events wait for it, and the run's
+  // stream ends without its end meanwhile -- the box they draw afterwards is the tick's all the same
+  const listing = held();
+  const { chatModule, container, send, window } = load([], { answers: {
+    '/api/sessions/sid7/children': { until: listing.until, children: [] },
+    '/events': { sse: [{ type: 'start', request_id: 'r1', session_id: 'sid7' },
+                       { type: 'sub_run', run_id: 'r1_async_bg1', event: { type: 'start', task: 'lang',
+                         background: 'sub1', background_parent: 'sid7' } },
+                       { type: 'final', content: 'fertig' }] } } });
+  window.dispatchEvent({ type: 'session:loaded', detail: { session: { session_id: 'sid7', messages: [],
+    metadata: { sub_agents: { sub0: {} } } } } });
+  await send('hallo');
+  listing.open();
+  for (let i = 0; i < 10; i++) await tick();
+  chatModule.showBackgroundRuns({ sid7: [{ run_id: 'sub1', step_label: 'step 2' }] }, ['sid7']);
+  await chatModule.runCommand('cls', '');
+  assert.ok(notesOf(container).pop().startsWith('A background run is shown working'), notesOf(container).join('\n'));
+});
+
 test('/cls leaves the box of a background run its turn left working, before any tick says so', async () => {
   // the turn has ended: its box is drawn working from what the turn saw, the tick has not asked yet
   const { chatModule, container, send } = load([], { session: 'sid7', answers: {
@@ -1448,10 +1514,11 @@ test('/copy without the Clipboard API copies through a selection of its own', as
 });
 
 test('/copy through a selection gives the focus back to the input', async () => {
-  const { chatModule, input } = load([], { session: 'sid7', clipboard: false, execCopy: true,
+  const { chatModule, input, window } = load([], { session: 'sid7', clipboard: false, execCopy: true,
     answers: { '/chat/last_answer': { text: 'Antwort' } } });
   let focused = 0;
   input.focus = () => { focused++; };
+  window.document.activeElement = input;  // where the focus is while /copy is typed
   await chatModule.runCommand('copy', '');
   assert.strictEqual(focused, 1, 'the input lost its focus to the selection');
 });

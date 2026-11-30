@@ -45,6 +45,19 @@ class _FakeBackend:
         self.cancel_all_pending_batches = AsyncMock(return_value=1)
 
 
+@pytest.fixture(autouse=True)
+def no_batch_globals(monkeypatch):
+    """Every test starts from no batch globals: an app or a run started by an
+    earlier test in the same process leaves its config behind
+    (set_batch_config), and the manager built lazily from it keeps its jobs
+    under the real data directory."""
+    monkeypatch.setattr(initialization, "_batch_manager_config", None)
+    monkeypatch.setattr(initialization, "_batch_queue_manager", None)
+    set_job_tracker(None)
+    yield
+    set_job_tracker(None)   # not a monkeypatched attribute: undone by hand
+
+
 @pytest.fixture
 def counting_backend(monkeypatch):
     """registry.get_batch_backend -> a factory that counts how often the
@@ -56,9 +69,7 @@ def counting_backend(monkeypatch):
         return _FakeBackend()
 
     monkeypatch.setattr(registry, "get_batch_backend", lambda provider: backend_factory)
-    yield built
-    llm_factory.set_batch_queue_manager(None)
-    set_job_tracker(None)
+    return built
 
 
 @pytest.mark.asyncio

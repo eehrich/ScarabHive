@@ -231,4 +231,56 @@ check('replayLine updates an existing row in place, clears unfinished note/activ
   assert.strictEqual(host.children.length, 2);
 });
 
+/** The release of a stream's background runs, with what it reaches for outside stubbed and counted. */
+function releaseHarness(pending) {
+  const src = ['releaseBackground', 'readHowItEnded', 'releaseLiveBackgroundRuns', 'releaseLiveRun']
+    .map(functionSource).join('\n');
+  const shown = [];
+  const reread = [];
+  // eslint-disable-next-line no-new-func
+  const fns = new Function(
+    'pendingRead', 'showBackgroundWorking', 'rereadBackground',
+    `${src}\nreturn { releaseBackground, releaseLiveBackgroundRuns };`,
+  )(() => pending, (view) => shown.push(view), (view) => reread.push(view));
+  return { ...fns, shown, reread };
+}
+
+function backgroundView(listed, subRuns = []) {
+  const element = new FakeEl('div', { dataset: { state: 'running' } });
+  element.querySelector = () => null;
+  return { live: true, element, background: { listed, label: '' }, subRuns: new Map(subRuns.map((v, i) => [`r${i}`, v])) };
+}
+
+check('a released background box the tick already found gone is read for its end, not shown working', () => {
+  const { releaseBackground, shown, reread } = releaseHarness(null);
+  const gone = backgroundView(false);
+  releaseBackground(gone);
+  assert.strictEqual(gone.live, false);
+  assert.deepStrictEqual([shown.length, reread], [0, [gone]]);
+  const held = backgroundView(true);
+  releaseBackground(held);
+  assert.deepStrictEqual([shown, reread.length], [[held], 1]);
+});
+
+check('a stream\'s background runs are released after what waits for their read, nested ones too', () => {
+  const { releaseLiveBackgroundRuns } = releaseHarness(null);
+  const nested = backgroundView(true);
+  const waiting = backgroundView(true, [nested]);
+  waiting.waiting = [];
+  releaseLiveBackgroundRuns({ element: new FakeEl('div'), subRuns: new Map([['a', waiting]]) });
+  assert.strictEqual(waiting.live, true, 'released before its read came');
+  assert.strictEqual(waiting.waiting.length, 1);
+  waiting.waiting.forEach((go) => go());
+  assert.deepStrictEqual([waiting.live, nested.live], [false, false]);
+});
+
+check('the followed run\'s background runs wait for the session\'s listing', () => {
+  const listing = { waiting: [] };
+  const { releaseLiveBackgroundRuns } = releaseHarness(listing);
+  const view = backgroundView(true);
+  const followed = { subRuns: new Map([['a', view]]) };   // the followed run's own block has no box
+  releaseLiveBackgroundRuns(followed);
+  assert.deepStrictEqual([view.live, listing.waiting.length], [true, 1]);
+});
+
 process.exitCode = failed ? 1 : 0;
