@@ -14,7 +14,7 @@ from agent_system.auth.models import User
 from agent_system.auth.session_access import sees_everything, viewer
 from agent_system.plugins.schema_router import create_schema_router
 from agent_system.ui.resources import ui_templates
-from plugins.sub_agent_manager.manager import message_counts
+from . import manager as sam_manager
 
 logger = logging.getLogger(__name__)
 
@@ -255,7 +255,7 @@ class SubAgentManagerWebFactory:
                          in ((parent.get("metadata") or {}).get("sub_agents") or {}).items()),
                         key=lambda metadata: metadata.get("last_used") or "", reverse=True)
         mine = own_sub_sessions(sessions, user_id, [metadata["instance_id"] for metadata in stored])
-        counts = await message_counts(sessions, user_id, session_id)
+        counts = await sam_manager.message_counts(sessions, user_id, session_id)
         context = await context_of(sorted(mine))
         instances = []
         for metadata in stored:
@@ -331,7 +331,7 @@ class SubAgentManagerWebFactory:
                     truncated = True
                     return []
             listed = (stored.get("metadata") or {}).get("sub_agents") or {}
-            counts = await message_counts(sessions, user_id, parent_id)  # the sub-index the stat above found
+            counts = await sam_manager.message_counts(sessions, user_id, parent_id)  # the sub-index the stat above found
             nodes = []
             for instance_id, metadata in sorted(listed.items(), key=lambda pair: pair[1].get("created_at") or ""):
                 if remaining <= 0:  # the siblings after this one are not shown either

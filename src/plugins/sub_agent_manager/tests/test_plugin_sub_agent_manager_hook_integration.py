@@ -175,10 +175,10 @@ async def test_a_run_in_another_process_is_asked_about_under_the_sessions_user(
     """A woken coordinator runs in a process of its own, and its other workers in the one that
     started them: there only the lock beside the worker's session answers, and it lives in the
     directory of the user the session belongs to."""
-    from plugins.sub_agent_manager import server as sam_server
+    from plugins.sub_agent_manager import execution as sam_execution
     presence = MagicMock()
     presence.status = MagicMock(return_value="running")
-    monkeypatch.setattr(sam_server, "presence_for", lambda config: presence)
+    monkeypatch.setattr(sam_execution, "presence_for", lambda config: presence)
     server = SubAgentManagerServer("sub_agent_manager", system_config, server_config)
     manager = MagicMock()
     manager._extract_user_id = MagicMock(return_value="ada")

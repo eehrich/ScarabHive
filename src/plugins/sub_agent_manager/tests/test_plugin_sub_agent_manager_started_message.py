@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from plugins.sub_agent_manager import server as server_module
+from plugins.sub_agent_manager import waking as waking_module
 from plugins.sub_agent_manager.server import SubAgentManagerServer
 
 
@@ -14,7 +14,7 @@ async def _message(monkeypatch, asked):
     async def never_blocked(*args):
         return ""
 
-    monkeypatch.setattr(server_module, "wake_blocked", lambda *args: "")
+    monkeypatch.setattr(waking_module, "wake_blocked", lambda *args: "")
     server = SimpleNamespace(system_config=None, _never_woken=never_blocked)
     manager = SimpleNamespace(_extract_user_id=lambda *args: "alice")
     return await SubAgentManagerServer._async_started_message(server, {"wake_when_done": asked}, "parent", manager)

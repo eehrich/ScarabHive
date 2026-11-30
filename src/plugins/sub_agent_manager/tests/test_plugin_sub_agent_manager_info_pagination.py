@@ -324,7 +324,7 @@ class TestAMistakenCallIsNoErrorInTheLog:
     @staticmethod
     def logged(caplog):
         """The refusals at INFO, and every record that reads as a fault."""
-        records = [r for r in caplog.records if r.name == "plugins.sub_agent_manager.server"]
+        records = [r for r in caplog.records if r.name.startswith("plugins.sub_agent_manager.")]
         return ([r.getMessage() for r in records if r.levelno == logging.INFO and " refused: " in r.getMessage()],
                 [r.getMessage() for r in records if r.levelno >= logging.WARNING or r.exc_info])
 
@@ -336,7 +336,7 @@ class TestAMistakenCallIsNoErrorInTheLog:
     async def test_a_continue_on_an_instance_that_was_never_created(
             self, server, session_service, sub_agent_manager, sub_session, caplog):
         real_sub_id, _ = sub_session
-        with caplog.at_level(logging.INFO, logger="plugins.sub_agent_manager.server"):
+        with caplog.at_level(logging.INFO, logger="plugins.sub_agent_manager"):
             result = await server._handle_continue(
                 self.continue_params("sub_Auditor-B_496875", session_service, sub_agent_manager))
 
@@ -353,7 +353,7 @@ class TestAMistakenCallIsNoErrorInTheLog:
         """A label, or an id with a quote or a space: `load_session` refuses its format with a bare
         ValueError -- as it does a corrupt file, which stays a fault."""
         real_sub_id, _ = sub_session
-        with caplog.at_level(logging.INFO, logger="plugins.sub_agent_manager.server"):
+        with caplog.at_level(logging.INFO, logger="plugins.sub_agent_manager"):
             continued = await server._handle_continue(
                 self.continue_params("Auditor B", session_service, sub_agent_manager))
             info = await server._handle_info(_params(f"'{real_sub_id}'", session_service))
@@ -383,7 +383,7 @@ class TestAMistakenCallIsNoErrorInTheLog:
             llm_profile="normal")
         theirs = await sub_agent_manager.create_sub_session(
             parent_session_id="another_coordinator", agent_type="web_research_agent", initial_message="start")
-        with caplog.at_level(logging.INFO, logger="plugins.sub_agent_manager.server"):
+        with caplog.at_level(logging.INFO, logger="plugins.sub_agent_manager"):
             result = await server._handle_continue(self.continue_params(theirs, session_service, sub_agent_manager))
 
         assert "does not belong to current session" in result["error"], result
@@ -395,7 +395,7 @@ class TestAMistakenCallIsNoErrorInTheLog:
             self, server, session_service, sub_agent_manager, sub_session, caplog):
         sub_id, _ = sub_session
         server._take_slot(sub_id)  # held by this test's task, which is still going
-        with caplog.at_level(logging.INFO, logger="plugins.sub_agent_manager.server"):
+        with caplog.at_level(logging.INFO, logger="plugins.sub_agent_manager"):
             result = await server._handle_continue(self.continue_params(sub_id, session_service, sub_agent_manager))
 
         assert "is already running" in result["error"], result
@@ -416,7 +416,7 @@ class TestAMistakenCallIsNoErrorInTheLog:
             await asyncio.create_task(take())
         else:
             server._running_agents.add(sub_id)
-        with caplog.at_level(logging.INFO, logger="plugins.sub_agent_manager.server"):
+        with caplog.at_level(logging.INFO, logger="plugins.sub_agent_manager"):
             result = await server._handle_continue(self.continue_params(sub_id, session_service, sub_agent_manager))
 
         assert "is already running" in result["error"], result
@@ -460,7 +460,7 @@ class TestAMistakenCallIsNoErrorInTheLog:
         sub_id, _ = sub_session
         (temp_storage / USER / f"{sub_id}.json").write_text("{not json", encoding="utf-8")
         session_manager._cache.entries.clear()
-        with caplog.at_level(logging.INFO, logger="plugins.sub_agent_manager.server"):
+        with caplog.at_level(logging.INFO, logger="plugins.sub_agent_manager"):
             continued = await server._handle_continue(
                 self.continue_params(sub_id, session_service, sub_agent_manager))
             info = await server._handle_info(_params(sub_id, session_service))
@@ -477,7 +477,7 @@ class TestAMistakenCallIsNoErrorInTheLog:
             llm_profile="normal")
         theirs = await sub_agent_manager.create_sub_session(
             parent_session_id="another_coordinator", agent_type="web_research_agent", initial_message="start")
-        with caplog.at_level(logging.INFO, logger="plugins.sub_agent_manager.server"):
+        with caplog.at_level(logging.INFO, logger="plugins.sub_agent_manager"):
             never = await server._handle_info(_params("sub_never_existed_999", session_service))
             foreign = await server._handle_info(_params(theirs, session_service))
 
@@ -491,7 +491,7 @@ class TestAMistakenCallIsNoErrorInTheLog:
         """The counter-proof: no session behind the call is a wiring fault, not the model's."""
         params = _params("sub_whatever", session_service)
         del params["_session_id"]
-        with caplog.at_level(logging.INFO, logger="plugins.sub_agent_manager.server"):
+        with caplog.at_level(logging.INFO, logger="plugins.sub_agent_manager"):
             result = await server._handle_info(params)
 
         assert result["status"] == "error"
@@ -506,7 +506,7 @@ class TestAMistakenCallIsNoErrorInTheLog:
         # as the real registry answers a name it does not know
         registry = Mock(get=Mock(side_effect=KeyError("web_research_agent")))
         params = _params(sub_id, session_service, message="go on", _agent=Mock(registry=registry))
-        with caplog.at_level(logging.INFO, logger="plugins.sub_agent_manager.server"):
+        with caplog.at_level(logging.INFO, logger="plugins.sub_agent_manager"):
             result = await server._handle_continue(params)
 
         assert "Agent type 'web_research_agent' not found" in result["error"], result
@@ -544,12 +544,12 @@ class TestListCountsFromTheSubIndex:
             self, server, session_service, sub_agent_manager, sub_session, monkeypatch):
         """A sub-session older than its parent's index, or one whose index update failed: the count in
         the parent's entry is no substitute, it lags a run behind."""
-        from plugins.sub_agent_manager import server as sam_server
+        from plugins.sub_agent_manager import manager as sam_manager
 
         sub_id, total = sub_session
         await sub_agent_manager.update_sub_session_metadata(
             parent_session_id=PARENT_ID, sub_session_id=sub_id, creator_plugin=server.name)
-        monkeypatch.setattr(sam_server, "message_counts", AsyncMock(return_value={}))
+        monkeypatch.setattr(sam_manager, "message_counts", AsyncMock(return_value={}))
 
         listed = await server._handle_list({"_session_id": PARENT_ID, "_session_service": session_service,
                                             "_user_id": USER})
@@ -561,7 +561,7 @@ class TestTheHintNamesTheMostRecentIds:
     @pytest.mark.asyncio
     async def test_a_session_with_many_names_the_most_recent_ones(self, server):
         """A long coordinator session has hundreds of sub-agents, and every id went into the model's context."""
-        from plugins.sub_agent_manager.server import HINT_IDS
+        from plugins.sub_agent_manager.constants import HINT_IDS
 
         ids = [f"sub_worker_{number}" for number in range(HINT_IDS + 10)]  # most recently used first
         manager = Mock()

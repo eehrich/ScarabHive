@@ -14,7 +14,8 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from agent_system.config import AgentSystemConfig, ToolServerConfig
-from plugins.sub_agent_manager import server as sam_server
+from plugins.sub_agent_manager import constants as sam_constants
+from plugins.sub_agent_manager import execution as sam_execution
 from plugins.sub_agent_manager.server import SubAgentManagerServer
 
 PARENT = "parent1"
@@ -45,7 +46,7 @@ def server(monkeypatch):
     server._extract_registry = Mock(return_value=Mock())
     server._extract_session_service = Mock(return_value=Mock())
     server._get_manager = Mock(return_value=manager)
-    monkeypatch.setattr(sam_server, "presence_for", lambda config: None)
+    monkeypatch.setattr(sam_execution, "presence_for", lambda config: None)
     return server
 
 
@@ -64,7 +65,7 @@ async def end(server, instance_id, **params):
 
 def age(server, instance_id):
     """As if the retention had passed since the job ended."""
-    server._async_jobs[instance_id]["_ended_at"] -= sam_server.FINISHED_JOB_RETENTION_SECONDS + 1
+    server._async_jobs[instance_id]["_ended_at"] -= sam_constants.FINISHED_JOB_RETENTION_SECONDS + 1
 
 
 async def test_an_ending_nobody_takes_goes_after_the_retention(server):
@@ -95,7 +96,7 @@ async def test_an_ending_that_could_not_be_stored_stays_a_day(server):
     await end(server, "sub_next")
     assert "sub_old" in server._async_jobs, "an unstored ending went with the stored ones"
 
-    server._async_jobs["sub_old"]["_ended_at"] -= sam_server.UNSTORED_JOB_RETENTION_SECONDS
+    server._async_jobs["sub_old"]["_ended_at"] -= sam_constants.UNSTORED_JOB_RETENTION_SECONDS
     running(server, "sub_last")
     await end(server, "sub_last")
     assert "sub_old" not in server._async_jobs, "an unstored ending stayed for good"
@@ -111,7 +112,7 @@ async def test_an_ending_recorded_elsewhere_ages_from_when_it_is_first_seen(serv
     running(server, "sub_next")
     await end(server, "sub_next")  # first seen: stamped, not dropped
     assert "sub_cancelled" in server._async_jobs
-    server._async_jobs["sub_cancelled"]["_ended_at"] -= sam_server.UNSTORED_JOB_RETENTION_SECONDS + 1
+    server._async_jobs["sub_cancelled"]["_ended_at"] -= sam_constants.UNSTORED_JOB_RETENTION_SECONDS + 1
 
     running(server, "sub_last")
     await end(server, "sub_last")

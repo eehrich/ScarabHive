@@ -210,7 +210,7 @@ async def test_wait_all_rejects_a_string_with_the_type_it_got(server):
 
 def test_internal_substeps_do_not_inherit_the_scope():
     """The helper that keeps a sub-step from closing our status scope."""
-    from plugins.sub_agent_manager.server import _without_status
+    from plugins.sub_agent_manager.common import _without_status
 
     params = {"_status": object(), "_session_id": "s1", "instance_id": "i1"}
     stripped = _without_status(params)
@@ -239,7 +239,7 @@ def test_internal_substeps_do_not_inherit_the_scope():
     ],
 )
 def test_the_verdict_follows_the_text_the_caller_gets(result_text, expected):
-    from plugins.sub_agent_manager.server import _outcome_status
+    from plugins.sub_agent_manager.common import _outcome_status
     assert _outcome_status(result_text) == expected
 
 

@@ -9,7 +9,8 @@ import pytest
 from unittest.mock import Mock, AsyncMock
 from plugins.sub_agent_manager.manager import SubAgentManager
 from plugins.sub_agent_manager.server import SubAgentManagerServer
-from plugins.sub_agent_manager import server as sam_server
+from plugins.sub_agent_manager import execution as sam_execution
+from plugins.sub_agent_manager import waking as sam_waking
 from agent_system.config import AgentSystemConfig, ToolServerConfig
 from agent_system.servers.agent.components.session_tracking import SessionTracker
 
@@ -2080,7 +2081,7 @@ class TestTheCallerIsWokenWhenItsJobIsDone:
                 raise fails
             return state
 
-        monkeypatch.setattr(sam_server, "wake_session", wake)
+        monkeypatch.setattr(sam_waking, "wake_session", wake)
         return told
 
     @staticmethod
@@ -2093,7 +2094,7 @@ class TestTheCallerIsWokenWhenItsJobIsDone:
             asked.append((session_id, user_id))
             return blocked
 
-        monkeypatch.setattr(sam_server, "wake_blocked", wake_blocked)
+        monkeypatch.setattr(sam_waking, "wake_blocked", wake_blocked)
         return asked
 
     @staticmethod
@@ -2121,7 +2122,7 @@ class TestTheCallerIsWokenWhenItsJobIsDone:
             named.append(started_by)
             return "woke_session"
 
-        monkeypatch.setattr(sam_server, "wake_session", wake)
+        monkeypatch.setattr(sam_waking, "wake_session", wake)
         self.arming(monkeypatch)
         agent = SlowAgent()
         TestCancelReachesABlockingRun.wire(server, agent)
@@ -2183,7 +2184,7 @@ class TestTheCallerIsWokenWhenItsJobIsDone:
         """
         agent = SlowAgent()
         TestCancelReachesABlockingRun.wire(server, agent)
-        with caplog.at_level(logging.WARNING, logger=sam_server.logger.name):
+        with caplog.at_level(logging.WARNING, logger=sam_waking.logger.name):
             await self.start(server, wake_when_done=True)
             await self.run_to_end(server, agent)
 
@@ -2357,7 +2358,7 @@ class TestTheCallerIsWokenWhenItsJobIsDone:
             ringing.set()
             await asyncio.Event().wait()  # the caller's session stays held
 
-        monkeypatch.setattr(sam_server, "wake_session", wake)
+        monkeypatch.setattr(sam_waking, "wake_session", wake)
         self.arming(monkeypatch)
         agent = SlowAgent()
         TestCancelReachesABlockingRun.wire(server, agent)
@@ -2544,7 +2545,7 @@ class TestTheCallerIsWokenWhenItsJobIsDone:
             running.append(set(server._running_agents))
             return "woke_session"
 
-        monkeypatch.setattr(sam_server, "wake_session", wake)
+        monkeypatch.setattr(sam_waking, "wake_session", wake)
         agent = SlowAgent()
         TestCancelReachesABlockingRun.wire(server, agent)
         await self.start(server, wake_when_done=True)
@@ -2564,7 +2565,7 @@ class TestTheCallerIsWokenWhenItsJobIsDone:
             seen.append((system_config, what))
             return "woke_session"
 
-        monkeypatch.setattr(sam_server, "wake_session", wake)
+        monkeypatch.setattr(sam_waking, "wake_session", wake)
         agent = SlowAgent()
         TestCancelReachesABlockingRun.wire(server, agent)
         await self.start(server, wake_when_done=True)
@@ -2585,7 +2586,7 @@ class TestTheCallerIsWokenWhenItsJobIsDone:
         manager = server._get_manager()
         monkeypatch.setattr(manager, "_extract_user_id", lambda *a, **kw: "")
         await self.start(server, wake_when_done=True)
-        with caplog.at_level(logging.WARNING, logger=sam_server.logger.name):
+        with caplog.at_level(logging.WARNING, logger=sam_waking.logger.name):
             await self.run_to_end(server, agent)
 
         assert told == []
@@ -2602,7 +2603,7 @@ class TestTheCallerIsWokenWhenItsJobIsDone:
         def explodes(system_config, session_id, user_id):
             raise RuntimeError("the sessions directory is gone")
 
-        monkeypatch.setattr(sam_server, "wake_blocked", explodes)
+        monkeypatch.setattr(sam_waking, "wake_blocked", explodes)
         agent = SlowAgent()
         TestCancelReachesABlockingRun.wire(server, agent)
 
@@ -2799,7 +2800,7 @@ class TestTheCallerIsWokenWhenItsJobIsDone:
         """The reader without the entry -- a woken caller in its own process -- clears the stored
         mark, which is what the bell of the job's process asks. A poll of one whose ending nobody
         waits for writes nothing."""
-        monkeypatch.setattr(sam_server, "presence_for", lambda config: None)
+        monkeypatch.setattr(sam_execution, "presence_for", lambda config: None)
         unread = [{"instance_id": "sub_done", "agent_type": "worker", "status": "active", "ending_unread": True}]
         manager = TestAFinishedJobDoesNotStayInMemory.stored(server, unread, [{"role": "assistant", "content": "done"}])
         await server._handle_poll({"instance_id": "sub_done", "_session_id": "parent1"})
@@ -2842,7 +2843,7 @@ class TestTheRunningSlotKnowsItsHolder:
     @staticmethod
     def logged(caplog):
         """The refusals at INFO, and every record that reads as a fault."""
-        records = [r for r in caplog.records if r.name == "plugins.sub_agent_manager.server"]
+        records = [r for r in caplog.records if r.name.startswith("plugins.sub_agent_manager.")]
         return ([r.getMessage() for r in records if r.levelno == logging.INFO and " refused: " in r.getMessage()],
                 [r.getMessage() for r in records if r.levelno >= logging.WARNING or r.exc_info])
 
@@ -2854,7 +2855,7 @@ class TestTheRunningSlotKnowsItsHolder:
         runs.wire(server, agent)
         await runs.finish(runs.start(server, "create", blocking=False))
         await agent.started(1)
-        with caplog.at_level(logging.INFO, logger="plugins.sub_agent_manager.server"):
+        with caplog.at_level(logging.INFO, logger="plugins.sub_agent_manager"):
             refused = await runs.finish(runs.start(server, "continue"))
         handle = server._async_jobs["sub_slow"]["task_handle"]
         agent.releases[0].set()
@@ -2872,7 +2873,7 @@ class TestTheRunningSlotKnowsItsHolder:
         runs.wire(server, agent)
         first = runs.start(server, "continue")
         await agent.started(1)
-        with caplog.at_level(logging.INFO, logger="plugins.sub_agent_manager.server"):
+        with caplog.at_level(logging.INFO, logger="plugins.sub_agent_manager"):
             refused = await runs.finish(runs.start(server, "continue"))
         agent.releases[0].set()
         await runs.finish(first)
@@ -2929,10 +2930,10 @@ class TestTheRunningSlotKnowsItsHolder:
         agent = SlowAgent()
         runs.wire(server, agent)
         presence = Mock(status=Mock(return_value="running"), held_here=Mock(return_value=held_here))
-        monkeypatch.setattr(sam_server, "presence_for", lambda config: presence)
+        monkeypatch.setattr(sam_execution, "presence_for", lambda config: presence)
         writes = server._get_manager().update_sub_session_metadata
 
-        with caplog.at_level(logging.INFO, logger="plugins.sub_agent_manager.server"):
+        with caplog.at_level(logging.INFO, logger="plugins.sub_agent_manager"):
             refused = await runs.finish(runs.start(server, "continue"))
 
         assert said in refused["error"], refused
@@ -2949,7 +2950,7 @@ class TestTheRunningSlotKnowsItsHolder:
         runs.wire(server, agent)
         first = runs.start(server, "continue")
         await agent.started(1)
-        monkeypatch.setattr(sam_server, "presence_for", lambda config: Mock(status=Mock(return_value="running")))
+        monkeypatch.setattr(sam_execution, "presence_for", lambda config: Mock(status=Mock(return_value="running")))
 
         refused = await runs.finish(runs.start(server, "continue"))
         agent.releases[0].set()
@@ -2988,7 +2989,7 @@ class TestTheRunningSlotKnowsItsHolder:
         server._get_manager().create_sub_session = AsyncMock(
             side_effect=CallerMistake("Agent type 'planer_typo' not found in registry"))
 
-        with caplog.at_level(logging.INFO, logger="plugins.sub_agent_manager.server"):
+        with caplog.at_level(logging.INFO, logger="plugins.sub_agent_manager"):
             answer = await server.manage_sub_agent({"operation": "create", "agent_type": "planer_typo", "task": "x",
                                                     "_session_id": "parent1", "_agent": Mock()})
 
@@ -3009,7 +3010,7 @@ class TestTheRunningSlotKnowsItsHolder:
             ringing.set()
             await asyncio.Event().wait()  # rings until the job is cancelled
 
-        monkeypatch.setattr(sam_server, "wake_session", wake)
+        monkeypatch.setattr(sam_waking, "wake_session", wake)
         TestTheCallerIsWokenWhenItsJobIsDone.arming(monkeypatch)
         runs = TestCancelReachesABlockingRun
         agent = SlowAgent()
@@ -3056,7 +3057,7 @@ class TestListDoesNotDeclareALiveSubAgentDead:
         manager = server._get_manager()
         manager.list_sub_sessions = AsyncMock(return_value=[dict(cls.RECORD)])
         presence = Mock(status=Mock(return_value=lock)) if presence_on else None
-        monkeypatch.setattr(sam_server, "presence_for", lambda config: presence)
+        monkeypatch.setattr(sam_execution, "presence_for", lambda config: presence)
         return manager, presence
 
     @staticmethod
@@ -3306,7 +3307,7 @@ class TestAFinishedJobDoesNotStayInMemory:
         over as the answer -- and wait_all counted it among the good ones."""
         self.stored(server, [{"instance_id": "sub_done", "agent_type": "worker", **stored}],
                     [{"role": "assistant", "content": "half a thought"}])
-        monkeypatch.setattr(sam_server, "presence_for", lambda config: None)
+        monkeypatch.setattr(sam_execution, "presence_for", lambda config: None)
 
         polled = await server._handle_poll({"instance_id": "sub_done", "_session_id": "parent1"})
         waited = await server._handle_wait_all({"instance_ids": ["sub_done"], "_session_id": "parent1"})
@@ -3410,7 +3411,7 @@ class TestAFinishedJobDoesNotStayInMemory:
         session that owns it -- and its answer must not be worded as another process's."""
         self.stored(server, self.ACTIVE, [{"role": "assistant", "content": "half a thought"}])
         presence = Mock(status=Mock(return_value="running"))
-        monkeypatch.setattr(sam_server, "presence_for", lambda config: presence)
+        monkeypatch.setattr(sam_execution, "presence_for", lambda config: presence)
 
         result = await server._handle_poll({"instance_id": "sub_done", "_session_id": "parent1"})
 
@@ -3424,7 +3425,7 @@ class TestAFinishedJobDoesNotStayInMemory:
         has no job of its own anywhere -- so a poll would go straight back to calling a live run
         completed. What runs HERE is the other half of the question `list` asks."""
         self.stored(server, self.ACTIVE, [{"role": "assistant", "content": "half a thought"}])
-        monkeypatch.setattr(sam_server, "presence_for", lambda config: None)
+        monkeypatch.setattr(sam_execution, "presence_for", lambda config: None)
         server._running_agents.add("sub_done")
 
         result = await server._handle_poll({"instance_id": "sub_done", "_session_id": "parent1"})
