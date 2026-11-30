@@ -635,11 +635,7 @@ class AgentTurn:
         not begun: an opening while a run has the session leaves the tracker as it is (open_for_run, in use), and
         its run then runs on what the tracker holds -- dropped from under it, on nothing, and its save replaced the
         conversation. Nor one another run has right now (its lock)."""
-        tracker = self.agent._session_tracker
-        locked, owner = tracker.check_session_locked(self.session_id)
-        if tracker.last_opened(self.session_id) != self._opening or (locked and owner != self.request_id):
-            return
-        tracker.discard_session(self.session_id)
+        self.agent._session_tracker.forget_if_untouched(self.session_id, self._opening, self.request_id)
 
     async def _unlock(self) -> None:
         """Let go of the agent's session lock this turn took at open() -- if the run has not already (its

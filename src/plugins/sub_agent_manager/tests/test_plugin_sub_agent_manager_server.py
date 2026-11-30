@@ -1431,6 +1431,8 @@ class TestAdvancedCreateOnlyAgents:
         registry.get = Mock(return_value=agent)
 
         session_service = Mock()
+        # a continue reads the stored conversation back (_read_back_history): read
+        session_service.load_and_restore_session = AsyncMock(return_value=(True, 0))
         session_service.save_session = AsyncMock()
         session_service.session_manager = Mock()
         session_service.session_manager.load_session = AsyncMock(return_value={
@@ -1519,6 +1521,8 @@ class TestAdvancedContinueOnlyAgents:
         registry.get = Mock(return_value=agent)
 
         session_service = Mock()
+        # a continue reads the stored conversation back (_read_back_history): read
+        session_service.load_and_restore_session = AsyncMock(return_value=(True, 0))
         session_service.session_manager = Mock()
         session_service.session_manager.load_session = AsyncMock(side_effect=FileNotFoundError())
         session_service.session_manager.create_session = AsyncMock()
@@ -1822,6 +1826,8 @@ class TestCancelReachesABlockingRun:
     def wire(server, agent):
         """Registry, session store and manager around the agent; the sub-agent belongs to session parent1."""
         session_service = Mock()
+        # a continue reads the stored conversation back (_read_back_history): read
+        session_service.load_and_restore_session = AsyncMock(return_value=(True, 0))
         session_service.save_session = AsyncMock()
         session_service.session_manager = Mock()
 
@@ -3862,3 +3868,70 @@ async def test_the_agent_list_the_model_sees_follows_a_reload(monkeypatch):
     assert shown(await server.list_tools()) == ["alpha_agent", "beta_agent"]
     server.reload_config(entry(["beta_agent"]))
     assert shown(await server.list_tools()) == ["beta_agent"]
+
+
+class TestAWaitForAModelCallWaitingForRoom:
+    """A sub-agent whose model call waits for room on the machine (a coding CLI short of memory) is not stuck:
+    answered "timeout", its caller would start it again or give up -- and the new one waits as well."""
+
+    @staticmethod
+    async def _running(server, instance_id):
+        from datetime import datetime, UTC
+        async with server._async_jobs_lock:
+            server._async_jobs[instance_id] = {
+                "instance_id": instance_id, "status": "running", "agent_type": "test_agent",
+                "started_at": datetime.now(UTC).isoformat(), "completed_at": None, "result": None, "error": None,
+                "task_handle": None, "request_id": "req1_async_ab12"}
+
+    @pytest.mark.asyncio
+    async def test_the_wait_goes_on_past_its_timeout_while_the_call_waits(self, server):
+        import asyncio
+        from agent_system.llm import room_waits
+        instance_id = "sub_room_001"
+        await self._running(server, instance_id)
+        server.default_wait_timeout = 0.2   # the wait's own timeout (its argument is not taken)
+
+        async def run():
+            with room_waits.waiting("req1_async_ab12_3"):     # the run's model call, below the job's request
+                await asyncio.sleep(1.2)
+            async with server._async_jobs_lock:
+                server._async_jobs[instance_id].update(status="completed", result="done")
+
+        task = asyncio.create_task(run())
+        result = await asyncio.wait_for(server._handle_wait({"instance_id": instance_id}), 10)
+        await task
+        assert result["status"] == "completed" and result["result"] == "done", result
+
+    @pytest.mark.asyncio
+    async def test_a_wait_for_another_run_still_times_out(self, server):
+        import asyncio
+        from agent_system.llm import room_waits
+        instance_id = "sub_room_002"
+        await self._running(server, instance_id)
+        server.default_wait_timeout = 0.2
+        with room_waits.waiting("req1_async_ab123"):   # another request: its id only begins the same
+            result = await asyncio.wait_for(server._handle_wait({"instance_id": instance_id}), 10)
+        assert result["status"] == "error" and "Timeout" in result["error"], result
+
+    @pytest.mark.asyncio
+    async def test_the_time_waited_for_room_does_not_count_once_the_run_goes_on(self, server):
+        """The clock stands while the call waits: a run that waited longer than the timeout and then works on
+        is not answered "timeout" at the first look after its wait."""
+        import asyncio
+        from agent_system.llm import room_waits
+        instance_id = "sub_room_003"
+        await self._running(server, instance_id)
+        server.default_wait_timeout = 0.8
+
+        async def run():
+            with room_waits.waiting("req1_async_ab12_3"):
+                await asyncio.sleep(1.6)
+            await asyncio.sleep(0.4)           # its run, after the wait
+            async with server._async_jobs_lock:
+                server._async_jobs[instance_id].update(status="completed", result="done")
+
+        task = asyncio.create_task(run())
+        result = await asyncio.wait_for(server._handle_wait({"instance_id": instance_id}), 10)
+        await task
+        assert result["status"] == "completed" and result["result"] == "done", result
+

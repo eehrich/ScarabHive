@@ -296,6 +296,10 @@ reads as interrupted afterwards.
 An ending nobody picks up is kept in memory for an hour once it is stored,
 for a day when it could not be stored; after that a poll reads the stored
 state and the transcript.
+
+A sub-agent's history leaves memory once its run is saved; a continue
+reads it back from its stored session -- after a restart as well. Only a
+run whose save failed keeps it in memory, where it is the only copy.
 @endnode
 
 @node hook "The sub-agent list hook"

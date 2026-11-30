@@ -60,6 +60,8 @@ def _wire(server, events):
     agent.run_events = run_events
 
     session_service = Mock()
+    # a continue reads the stored conversation back (_read_back_history): read
+    session_service.load_and_restore_session = AsyncMock(return_value=(True, 0))
     session_service.session_manager = Mock()
     session_service.session_manager.load_session = AsyncMock(side_effect=FileNotFoundError())
     session_service.session_manager.create_session = AsyncMock()

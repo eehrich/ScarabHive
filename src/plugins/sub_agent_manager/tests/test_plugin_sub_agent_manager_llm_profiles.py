@@ -131,6 +131,8 @@ class TestSubAgentManagerCreateOperation:
         mock_session_service.session_manager.load_session = AsyncMock(side_effect=FileNotFoundError())
         mock_session_service.session_manager.create_session = AsyncMock()
         mock_session_service.save_session = AsyncMock()
+        # a continue reads the stored conversation back (_read_back_history): read
+        mock_session_service.load_and_restore_session = AsyncMock(return_value=(True, 0))
 
         # Mock manager
         mock_manager = Mock()
@@ -197,6 +199,8 @@ class TestSubAgentManagerCreateOperation:
         mock_session_service.session_manager.load_session = AsyncMock(side_effect=FileNotFoundError())
         mock_session_service.session_manager.create_session = AsyncMock()
         mock_session_service.save_session = AsyncMock()
+        # a continue reads the stored conversation back (_read_back_history): read
+        mock_session_service.load_and_restore_session = AsyncMock(return_value=(True, 0))
 
         mock_manager = Mock()
         mock_manager.create_sub_session = AsyncMock(return_value="sub_session_1")
@@ -267,6 +271,8 @@ class TestSubAgentManagerContinueOperation:
         })
         mock_session_service.session_manager = mock_session_manager
         mock_session_service.save_session = AsyncMock()
+        # a continue reads the stored conversation back (_read_back_history): read
+        mock_session_service.load_and_restore_session = AsyncMock(return_value=(True, 0))
 
         mock_manager = Mock()
         mock_manager.update_sub_session_metadata = AsyncMock()
@@ -334,6 +340,8 @@ class TestSubAgentManagerContinueOperation:
         })
         mock_session_service.session_manager = mock_session_manager
         mock_session_service.save_session = AsyncMock()
+        # a continue reads the stored conversation back (_read_back_history): read
+        mock_session_service.load_and_restore_session = AsyncMock(return_value=(True, 0))
 
         mock_manager = Mock()
         mock_manager.update_sub_session_metadata = AsyncMock()
@@ -420,6 +428,8 @@ class TestSubAgentManagerUseCases:
         mock_session_manager.create_session = AsyncMock(return_value=session_data)
         mock_session_service.session_manager = mock_session_manager
         mock_session_service.save_session = AsyncMock()
+        # a continue reads the stored conversation back (_read_back_history): read
+        mock_session_service.load_and_restore_session = AsyncMock(return_value=(True, 0))
 
         mock_manager = Mock()
         mock_manager.create_sub_session = AsyncMock(return_value="sub_session_1")

@@ -96,6 +96,128 @@ def client(provider="claude_code"):
 MESSAGES = [{"role": "system", "content": "You write."}, {"role": "user", "content": "Write the scene."}]
 
 
+def busy(why="1 run(s) still going (r9) -- wait for them or cancel one", **extra):
+    """coding_cli's refusal for want of room (request.py _launch): its words, the code both of them carry."""
+    return {"status": "error", "error": f"not started: {why}", "code": "busy", **extra}
+
+
+def short_of_memory():
+    """coding_cli's refusal below its memory floor: busy, with the memory available beside it."""
+    return busy("only 900 MB of memory available, a run needs 3000 MB free -- wait for runs to end", memory_mb=900)
+
+
+class TestNoRoom:
+    """A machine short of memory is waited for, never the next link: on a host short of memory the chain bought
+    on a paid API what the subscription does once runs have ended. A full instance still moves the chain on."""
+
+    @pytest.fixture(autouse=True)
+    def no_pause(self, monkeypatch):
+        monkeypatch.setattr(client_module, "BUSY_RETRY_S", 0)
+
+    async def test_a_machine_short_of_memory_is_asked_again_until_the_run_starts(self, instance, caplog):
+        server = instance(short_of_memory(), short_of_memory(), done())
+        with caplog.at_level(logging.WARNING, logger="plugins.llm_coding_cli.client"):
+            out = await client().chat_tools(MESSAGES, [])
+        assert out["assistant"]["content"] == "the answer"
+        assert [name for name, _ in server.calls] == ["run_task"] * 3
+        # asked again with the same task, nothing of the refused starts kept
+        assert server.calls[0][1] == server.calls[1][1] == server.calls[2][1]
+        assert "short of memory for a run" in caplog.text and "900 MB" in caplog.text
+
+    async def test_a_full_instance_moves_the_chain_on(self, instance):
+        """An agent's run holds its place while its tools run: its sub-agent on the same instance would wait for
+        good."""
+        server = instance(busy(), done())
+        with pytest.raises(LLMServerError, match="still going"):
+            await client().chat_tools(MESSAGES, [])
+        assert [name for name, _ in server.calls] == ["run_task"]
+
+    async def test_a_resume_short_of_memory_waits_and_goes_on_with_its_run(self, instance):
+        server = instance(done(), short_of_memory(), done("second", run_id="r2"))
+        await client().chat_tools(MESSAGES, [])
+        two = MESSAGES + [{"role": "assistant", "content": "the answer"}, {"role": "user", "content": "Shorter."}]
+        assert (await client().chat_tools(two, []))["assistant"]["content"] == "second"
+        assert [p.get("resume") for _, p in server.calls] == [None, "r1", "r1"]
+
+    async def test_a_cancel_ends_the_wait(self, instance, monkeypatch):
+        monkeypatch.setattr(client_module, "BUSY_RETRY_S", 30)
+        server = instance(short_of_memory(), done())
+        token = CancellationToken("req-1")
+        call = asyncio.ensure_future(client().chat_tools(MESSAGES, [], cancellation_token=token))
+        for _ in range(100):
+            if server.calls:
+                break
+            await asyncio.sleep(0.01)
+        assert server.calls, "the call never asked the instance"
+        token.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(call, 5)
+        assert [name for name, _ in server.calls] == ["run_task"], "asked again after the cancel"
+
+    async def test_a_resume_cancelled_while_it_waits_keeps_its_conversation(self, instance, monkeypatch):
+        """No run started: the CLI's conversation is as it was, and the next call goes on with it."""
+        server = instance(done(), short_of_memory(), done("on", run_id="r2"))
+        await client().chat_tools(MESSAGES, [])
+        monkeypatch.setattr(client_module, "BUSY_RETRY_S", 30)
+        two = MESSAGES + [{"role": "assistant", "content": "the answer"}, {"role": "user", "content": "Shorter."}]
+        token = CancellationToken("req-1")
+        call = asyncio.ensure_future(client().chat_tools(two, [], cancellation_token=token))
+        for _ in range(100):
+            if len(server.calls) == 2:
+                break
+            await asyncio.sleep(0.01)
+        assert len(server.calls) == 2, "fixture: the resume never asked"
+        token.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(call, 5)
+        await client().chat_tools(two, [])
+        assert [p.get("resume") for _, p in server.calls] == [None, "r1", "r1"]
+
+    async def test_a_wait_for_memory_stands_once_in_the_status_not_once_a_minute(self, instance):
+        from agent_system.tools.status import StatusPhase, get_status_bus
+        bus = get_status_bus()
+        queue = await bus.subscribe(server="cc.run_task()")
+        try:
+            instance(short_of_memory(), short_of_memory(), short_of_memory(), done())
+            await client().chat_tools(MESSAGES, [])
+        finally:
+            bus.unsubscribe(queue)
+        events = []
+        while not queue.empty():
+            events.append(queue.get_nowait())
+        assert events, "fixture: no status event arrived -- the subscription is vacuous"
+        assert sum(e.phase is StatusPhase.ERROR for e in events) == 1, [(e.phase, e.message) for e in events]
+        assert any(e.phase is StatusPhase.END and "waiting for memory" in e.message for e in events),             "the run the last ask started said nothing"
+
+    async def test_the_ask_that_starts_the_run_is_no_wait_any_more(self, instance, monkeypatch):
+        """While run_task waits for the run it started (its wait_s) the call waits for room no longer."""
+        from agent_system.llm import room_waits
+        server = instance(short_of_memory(), done())
+        asked = server.cc_run_task
+        seen = []
+
+        async def run_task(params):
+            seen.append(room_waits.waiting_in("req-1"))
+            return await asked(params)
+
+        monkeypatch.setattr(server, "cc_run_task", run_task)
+        await client().chat_tools(MESSAGES, [])
+        assert seen == [False, False], seen
+
+    async def test_a_call_waiting_for_memory_says_so_for_its_request(self, instance, monkeypatch):
+        """A sub-agent manager's wait for the run does not time out on it meanwhile (room_waits)."""
+        from agent_system.llm import room_waits
+        seen = []
+
+        async def pause(_seconds):
+            seen.append(room_waits.waiting_in("req-1"))
+
+        monkeypatch.setattr(client_module.asyncio, "sleep", pause)
+        instance(short_of_memory(), done())
+        await client().chat_tools(MESSAGES, [])
+        assert seen == [True] and not room_waits.waiting_in("req-1")
+
+
 class TestCalls:
     async def test_a_call_is_one_run_whose_answer_is_the_assistant_message(self, instance):
         server = instance(done())
@@ -235,9 +357,13 @@ class TestCalls:
         assert [p.get("resume") for _, p in server.calls] == [None, "r1", None]
         assert (server.calls[2][1]["task"], server.calls[2][1]["_pin"]) == (render(more), bindings)
 
-    async def test_a_refusal_that_is_not_the_resumes_is_not_tried_fresh(self, instance):
-        """A full instance refuses the fresh run as well: only the code of a refused resume starts one."""
-        server = instance(done(), {"status": "error", "error": "resume: 1 run(s) still going", "code": "busy"})
+    @pytest.mark.parametrize("refusal", [
+        {"status": "error", "error": "resume: 1 run(s) still going", "code": "busy"},
+        {"status": "error", "error": "task: about 900000 tokens", "code": "task_too_long"}], ids=["full", "task"])
+    async def test_a_refusal_that_is_not_the_resumes_is_not_tried_fresh(self, instance, refusal):
+        """A full instance, or a task it refuses, refuses the fresh run as well: only the code of a refused resume
+        starts one."""
+        server = instance(done(), refusal)
         await client().chat_tools(MESSAGES, [])
         more = MESSAGES + [{"role": "assistant", "content": "the answer"}, {"role": "user", "content": "Shorter."}]
         with pytest.raises(LLMServerError):
@@ -304,8 +430,8 @@ class TestCalls:
         assert [p.get("resume") for _, p in server.calls] == [None, "r1", None]
 
     async def test_a_resume_held_up_for_another_reason_is_not_started_fresh(self, instance):
-        """Busy, or the budget: a fresh run would be held up the same way -- the chain moves on."""
-        server = instance(done(), {"status": "error", "error": "not started: 1 run(s) still going (r9) -- wait"},
+        """Its gateway gone, say: a fresh run would be held up the same way -- the chain moves on."""
+        server = instance(done(), {"status": "error", "error": "not started: mcp gateway: no listener"},
                           done("third", run_id="r3"))
         await client().chat_tools(MESSAGES, [])
         two = MESSAGES + [{"role": "assistant", "content": "the answer"}, {"role": "user", "content": "Shorter."}]
@@ -565,7 +691,7 @@ class TestFallback:
         assert raised.value.reach_unknown is False
 
     @pytest.mark.parametrize("answer,words", [
-        ({"status": "error", "error": "not started: 2 run(s) still going"}, "still going"),
+        ({"status": "error", "error": "not started: mcp gateway: no listener"}, "mcp gateway"),
         ({"status": "success", "run_id": "r1", "state": "failed", "note": "git broke"}, "git broke"),
         # Worked, then failed (its turns used up): tokens counted, the model was reached
         ({"status": "success", "run_id": "r1", "state": "failed", "note": "error_max_turns",

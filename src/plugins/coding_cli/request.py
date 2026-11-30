@@ -357,7 +357,8 @@ class RunRequest:
             available = _available_memory_mb()
             if available is not None and available < MIN_AVAILABLE_MEMORY_MB:
                 raise _Refused(f"not started: only {available} MB of memory available, a run needs "
-                               f"{MIN_AVAILABLE_MEMORY_MB} MB free -- wait for runs to end", code=CODE_BUSY)
+                               f"{MIN_AVAILABLE_MEMORY_MB} MB free -- wait for runs to end", code=CODE_BUSY,
+                               memory_mb=available)
             # A room holds no files: its runs share it, resumes as well -- but one conversation goes on in one run
             # at a time, or two processes write the same session.
             if prior and prior.get("room") and any(r.get("resumes") == prior["claude_session"] for r in running):

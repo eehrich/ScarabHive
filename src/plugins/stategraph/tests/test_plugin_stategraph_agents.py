@@ -196,6 +196,29 @@ async def test_a_continue_carries_the_instance_s_conversation(harness, tmp_path)
     assert second["history"] == ["draft it", "writer answers draft it"]
 
 
+async def test_a_settled_call_leaves_the_agents_memory_and_its_continue_reads_it_back(harness, tmp_path):
+    """The agents are the registry's, shared by every run of the process: an instance's copy kept in their
+    tracker stayed there for the life of the process."""
+    host = AgentHost(tmp_path / "sessions", FakeAgent("writer"))
+    tracker = host.agents["writer"]._session_tracker
+    kept: list[list[str]] = []
+    real_save = host._session_service.save_session
+
+    async def save(agent, user, sid, *args, **kwargs):
+        saved = await real_save(agent, user, sid, *args, **kwargs)
+        kept.append(tracker.get_all_session_ids())
+        return saved
+
+    host._session_service.save_session = save
+    _, row = await run(harness, host, machine(CREATE_THEN_CONTINUE, head="context: {inst: null}\n"))
+
+    assert row["status"] == "succeeded", row["error"]
+    first, second = host.calls()
+    assert first["session"] in kept[0], "fixture: the copy was gone before its save"
+    assert second["history"] == ["draft it", "writer answers draft it"], "the continue lost the conversation"
+    assert first["session"] not in tracker.get_all_session_ids(), "the settled copy stayed in memory"
+
+
 async def test_a_continue_holds_exactly_this_calls_vars(harness, tmp_path):
     """§3.9: an instance session holds the call's effective vars -- replaced, never accumulated."""
     host = AgentHost(tmp_path / "sessions", FakeAgent("writer"))
@@ -524,6 +547,7 @@ async def test_an_agent_run_that_outlives_its_grace_keeps_the_instance_busy(tmp_
     assert "already running" in str(refused.value)
     await until(lambda: stubborn.get("ended"), what="the stubborn run's end")
     await asyncio.sleep(0)  # its done callback
+    assert stubborn["session"] not in host.agents["writer"]._session_tracker.get_all_session_ids(),         "the copy of a run that outlived its grace stayed in memory"
     assert await backend.agent_continue(activity("d"), agent="writer", instance_id=instance, message="after",
                                         advanced=False, vars={}) == "ok"
 

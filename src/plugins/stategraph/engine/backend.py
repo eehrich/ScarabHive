@@ -55,6 +55,9 @@ def _stop_grace() -> float:
         return 12.0
 
 
+#: An agent call's ``opening`` before its session was opened: nothing to let go of.
+_UNOPENED = object()
+
 class Backend(Protocol):
     async def agent_create(self, act: "ActivityRun", *, agent: str, task: str, advanced: bool,
                            vars: dict[str, Any], llm_profile: Optional[str] = None,
@@ -277,6 +280,7 @@ class ScarabHiveBackend:
         self._busy.add(instance_id)
         register_request_user(request_id, user)
         work: Optional[asyncio.Future[str]] = None
+        opening: Any = _UNOPENED   # what last_opened said after this call's opening (forget_if_untouched)
         spend = _Spend(getattr(getattr(agent, "llm", None), "model", None))
         try:
             try:
@@ -284,6 +288,7 @@ class ScarabHiveBackend:
                 # through its own SAM inherits what is stored
                 await service.session_manager.replace_session_context_vars(user, instance_id, dict(variables))
                 await service.open_for_run(agent, user, instance_id, profile)
+                opening = agent._session_tracker.last_opened(instance_id)
             except Exception as exc:
                 raise ActivityError("agent_failed", f"{agent.name}: its session could not be opened: {exc}") from exc
             tracker = agent._session_tracker
@@ -314,6 +319,12 @@ class ScarabHiveBackend:
                 self._busy.discard(instance_id)
                 release_request_user_tree(request_id)  # with the ids its tool calls registered
                 _unprotect(act, request_id)
+                if opening is not _UNOPENED:
+                    # Settled, the instance's copy leaves the agent's tracker: the next call opens it from disk
+                    # (open_for_run reads it back whatever the tracker holds). Kept, every instance a run's agents
+                    # ran stayed in memory for the life of the process -- unless another request opened or took it
+                    # since (forget_if_untouched).
+                    agent._session_tracker.forget_if_untouched(instance_id, opening)
 
             if work is not None and not work.done():  # it outlived its grace: the instance stays busy until it ends
                 work.add_done_callback(release)

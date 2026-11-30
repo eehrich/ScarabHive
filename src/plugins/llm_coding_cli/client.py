@@ -17,13 +17,15 @@ import errno
 import hashlib
 import json
 import logging
+import random
 import re
 import socket
 import time
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Optional, Sequence
 
+from agent_system.llm import room_waits
 from agent_system.llm.models import LLMClient, LLMConnectionError, LLMQuotaExhaustedError, LLMServerError
 
 logger = logging.getLogger(__name__)
@@ -243,6 +245,17 @@ def _summed(*usages: dict) -> dict:
 #: coding_cli's code for a resume it refuses (constants.CODE_RESUME): its run cannot go on -- its worktree gone or
 #: busy, other bindings than the run's, a file agy would run left in it -- and a fresh run may start.
 RESUME_REFUSED = "resume_refused"
+#: coding_cli's code for a run it did not start for want of room (constants.CODE_BUSY): all of the instance's runs
+#: going, or -- its memory_mb beside it -- too little memory free on the machine. Short of memory is a wait, not a
+#: failure: the next link of a chain would buy on a paid API what the subscription does once runs have ended --
+#: measured on a server, a host short of memory refused about 700 runs an hour through a night, and every one of
+#: them went to the next link. A full instance still moves the chain on: an agent's run holds its place while its
+#: tools run, and its sub-agent on the same instance, waiting for a place, would wait for it for good.
+BUSY = "busy"
+#: How long a call waits before it asks an instance short of memory again (jittered, so waiting calls do not start
+#: together), and how often a waiting call says so in the log.
+BUSY_RETRY_S = 60
+BUSY_LOG_EVERY_S = 600
 #: LLMModelConfig.thinking_level as the CLIs' --effort; "none" asks for none (the instance's stays).
 EFFORT_OF = {"minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "max"}
 
@@ -250,6 +263,13 @@ EFFORT_OF = {"minimal": "low", "low": "low", "medium": "medium", "high": "high",
 def _refused_resume(answer: Any) -> bool:
     """coding_cli refused to go on with the run it was asked to resume: said by its code, not its words."""
     return isinstance(answer, dict) and answer.get("status") == "error" and answer.get("code") == RESUME_REFUSED
+
+
+def _short_of_memory(answer: Any) -> bool:
+    """coding_cli did not start the run for too little free memory (BUSY with memory_mb): said by its fields, not
+    its words."""
+    return (isinstance(answer, dict) and answer.get("status") == "error" and answer.get("code") == BUSY
+            and answer.get("memory_mb") is not None)
 
 
 def _tool_names(tools: Any) -> list[str]:
@@ -350,10 +370,11 @@ class CodingCliClient(LLMClient):
         await self._pre(args)
         answer, error, posted = None, None, False
         went_on: list[str] = []         # runs a run of this call resumed: their conversation holds its turns
+        room: dict[str, Any] = {}       # the refusal a run waits out for memory, while it does (_start_when_room)
         spent: list[dict] = []          # the usage of runs of this call another went on from: counted too
         try:
             try:
-                answer = await self._run(server, args, user, session, request_id, cancellation_token)
+                answer = await self._run(server, args, user, session, request_id, cancellation_token, room)
                 if "resume" in args and _refused_resume(answer):
                     # Its run cannot go on (its worktree gone, another run in it): the whole conversation, fresh --
                     # a request of its own for whoever reads the notices, the refused one answered first.
@@ -368,7 +389,7 @@ class CodingCliClient(LLMClient):
                     started = time.monotonic()
                     await self._pre(args)
                     posted = False
-                    answer = await self._run(server, args, user, session, request_id, cancellation_token)
+                    answer = await self._run(server, args, user, session, request_id, cancellation_token, room)
                 login = (self.instance, user)
                 if self._login_raced(answer, login):
                     # agy renews its login itself; measured, one run ended before its first turn on "authentication
@@ -381,7 +402,7 @@ class CodingCliClient(LLMClient):
                     from plugins.llm_common.cancellation import await_call
 
                     await await_call(asyncio.ensure_future(asyncio.sleep(AUTH_RETRY_S)), cancellation_token)
-                    answer = await self._run(server, args, user, session, request_id, cancellation_token)
+                    answer = await self._run(server, args, user, session, request_id, cancellation_token, room)
                     if self._login_raced(answer, login):
                         _login_lost_until[login] = time.monotonic() + LOGIN_LOST_S
                 if isinstance(answer, dict) and answer.get("state") == "done":
@@ -402,7 +423,7 @@ class CodingCliClient(LLMClient):
                     started = time.monotonic()
                     await self._pre(args)
                     posted = False
-                    answer = await self._run(server, args, user, session, request_id, cancellation_token)
+                    answer = await self._run(server, args, user, session, request_id, cancellation_token, room)
                 unread, total, task_tool = self._ended_with_unread(answer)
                 if unread:
                     from plugins.coding_cli.task_parts import format_ranges
@@ -422,7 +443,7 @@ class CodingCliClient(LLMClient):
                     started = time.monotonic()
                     await self._pre(args)
                     posted = False
-                    answer = await self._run(server, args, user, session, request_id, cancellation_token)
+                    answer = await self._run(server, args, user, session, request_id, cancellation_token, room)
                     if isinstance(answer, dict) and answer.get("state") == "done":
                         _login_lost_until.pop(login, None)
             except Exception as exc:
@@ -434,6 +455,9 @@ class CodingCliClient(LLMClient):
             error = exc
             raise
         finally:
+            if answer is None and "refused" in room:
+                # Ended while it waited for memory (a cancel, the call's time): no run started, as for a refusal
+                answer = room["refused"]
             if not posted:  # a cancel in the refused one's notice: that request is answered already
                 await self._post(answer, f"{type(error).__name__}: {error}" if error is not None else None, started)
             if "resume" in args and not (isinstance(answer, dict) and answer.get("status") == "error"):
@@ -519,7 +543,8 @@ class CodingCliClient(LLMClient):
                              f"{CLI_OF[self.provider]!r} -- fix the model entry", level=logging.ERROR)
         return server
 
-    async def _run(self, server: Any, args: dict, user: str, session: str, request_id: str, token: Any) -> dict:
+    async def _run(self, server: Any, args: dict, user: str, session: str, request_id: str, token: Any,
+                   room: Optional[dict] = None) -> dict:
         """The finished run's answer. Cancelling the agent cancels the wait, which stops the run (stop_if_cancelled:
         coding_cli stops a run whose waiting caller is cancelled)."""
         from plugins.llm_common.cancellation import await_call
@@ -529,7 +554,7 @@ class CodingCliClient(LLMClient):
         context = {"_user_id": user, "_session_id": session, "request_id": request_id}
 
         async def drive() -> dict:
-            answer = await server.call_with_status(f"{self.instance}_run_task", {**args, "wake": False, **context})
+            answer = await self._start_when_room(server, args, context, room if room is not None else {})
             try:
                 while isinstance(answer, dict) and answer.get("state") == "running":
                     answer = await server.call_with_status(f"{self.instance}_get_run", {
@@ -546,6 +571,50 @@ class CodingCliClient(LLMClient):
             return answer
 
         return await await_call(asyncio.ensure_future(drive()), token)
+
+    async def _start_when_room(self, server: Any, args: dict, context: dict, room: dict) -> Any:
+        """run_task's answer, asked again while the machine is short of memory for the run (_short_of_memory) --
+        until it starts or refuses for another reason. Nothing is made before such a refusal, so asking again leaves
+        nothing behind; a cancel of the call ends the wait (_run's await_call). ``room["refused"]`` holds the
+        refusal while the call sleeps between two asks: a call that ends then started no run."""
+        call = f"{self.instance}_run_task"
+        room.pop("refused", None)
+        answer = await server.call_with_status(call, {**args, "wake": False, **context})
+        if not _short_of_memory(answer):
+            return answer
+        waited, said = 0.0, None
+        while _short_of_memory(answer):
+            room["refused"] = answer
+            if said is None or waited - said >= BUSY_LOG_EVERY_S:
+                said = waited
+                logger.warning("%s %s: short of memory for a run (%s), %.0f s waited -- asking again, not the "
+                               "next link", self.provider, self.instance, answer.get("error"), waited)
+            pause = BUSY_RETRY_S * random.uniform(0.5, 1.5)
+            with room_waits.waiting(context["request_id"]):   # a wait for this run does not count this time
+                await asyncio.sleep(pause)
+            waited += pause
+            room.pop("refused", None)   # asked again: a run may start within the call
+            # Without a status scope of its own: the first refusal stood in the status as an error, one a minute
+            # for hours said nothing more. The wait is in the log; its end gets a line of its own (below).
+            answer = await server.call(call, {**args, "wake": False, **context,
+                                              "_request_id": context["request_id"]})
+        logger.info("%s %s: room for the run after %.0f s", self.provider, self.instance, waited)
+        await self._say_wait_ended(server, context["request_id"], answer, waited)
+        return answer
+
+    @staticmethod
+    async def _say_wait_ended(server: Any, request_id: str, answer: Any, waited: float) -> None:
+        """The status line of the ask that ended a wait for memory, which ran without a scope of its own: the run
+        it started, or why it did not start."""
+        from agent_system.tools.status import get_status_bus, status_scope
+
+        why = (answer.get("error") if isinstance(answer, dict) and answer.get("status") == "error" else None)
+        async with status_scope(get_status_bus(), f"{server.name}.run_task()", request_id=request_id) as status:
+            if why:
+                await status.error(str(why)[:140])
+            else:
+                run_id = answer.get("run_id") if isinstance(answer, dict) else None
+                await status.end(f"run {run_id or '-'} started after {waited:.0f} s waiting for memory")
 
     def _ended_on_a_refusal(self, answer: Any) -> list[str]:
         """What an agy run that ended without an answer had refused (permission denials), or []."""

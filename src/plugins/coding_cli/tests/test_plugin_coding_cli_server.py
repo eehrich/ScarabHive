@@ -2576,7 +2576,9 @@ async def test_no_run_starts_below_the_memory_floor(repo, monkeypatch, tmp_path)
     floor, read = constants_module.MIN_AVAILABLE_MEMORY_MB, request_module._available_memory_mb
     monkeypatch.setattr(request_module, "_available_memory_mb", lambda: floor - 1)
     refused, _ = await call(server, "run_task", task="x")
-    assert refused["error"].startswith("not started: only"), refused  # what a caller's chain moves on from
+    assert refused["error"].startswith("not started: only"), refused
+    # busy like a full instance, and said to be memory by a field: a model call waits for this one (llm_coding_cli)
+    assert (refused["code"], refused["memory_mb"]) == ("busy", floor - 1), refused
     for available in (floor, None):  # at the floor, and where the system does not say
         monkeypatch.setattr(request_module, "_available_memory_mb", lambda value=available: value)
         started, _ = await call(server, "run_task", task="x")

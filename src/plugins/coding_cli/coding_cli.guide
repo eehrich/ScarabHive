@@ -566,7 +566,7 @@ reads the code, not the words:
 @{table}
 code | Means | What a caller can do
 resume_refused | the run it was to resume cannot go on: unknown, still running, its worktree gone or busy, another repository, other bindings, a file agy would run left in it | start a fresh run with the whole task
-busy | @{tt}max_parallel@{utt} reached, or the machine short of memory | ask again later
+busy | @{tt}max_parallel@{utt} reached, or the machine short of memory -- then with @{tt}memory_mb@{utt}, the memory available | ask again later
 task_too_long | over @{tt}max_task_chars@{utt}, or over what agy takes whole | send a shorter task, or use another way
 limit | the subscription's budget; @{tt}limit@{utt} names the window and its reset | wait for the reset
 @{body}

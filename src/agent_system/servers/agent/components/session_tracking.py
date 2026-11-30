@@ -499,6 +499,21 @@ class SessionTracker(SessionLocks):
         it since."""
         return self._openings.get(session_id)
 
+    def forget_if_untouched(self, session_id: str, opening: Optional[int], holder: Optional[str] = None) -> bool:
+        """Drop a stored session once its run is settled (discard_session): the next run reads it from disk. Kept,
+        every session a shared agent ran stayed in memory for the life of the process. True when it went.
+
+        Not one another request of this process has opened since ``opening`` (what last_opened said after the
+        caller's own opening, or before its run), even if that run has not begun: an opening while a run has the
+        session leaves the tracker as it is (open_for_run, in use), and its run then runs on what the tracker
+        holds -- dropped from under it, on nothing, and its save replaced the conversation. Nor one another run
+        has right now (its lock; ``holder``: the caller's own request id, whose lock does not count)."""
+        locked, owner = self.check_session_locked(session_id)
+        if self.last_opened(session_id) != opening or (locked and owner != holder):
+            return False
+        self.discard_session(session_id)
+        return True
+
     def watch_appends(self, session_id: str) -> list[ChatMessage]:
         """A list that collects every message appended to the session from now on until unwatch_appends: beside
         its runs (append_to_session) and handed to a run of it (append_user_message). A request that settles the

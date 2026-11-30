@@ -272,7 +272,8 @@ system prompt) is read from the subscription's cache.
 @{table}
 Case | Raised | The chain
 the subscription's limit (coding_cli's limit field) | LLMQuotaExhaustedError | blocks this link until the limit resets (when coding_cli knows it), then moves on
-not started for another reason (runs still going, git, the gateway) | LLMServerError | moves on, no block
+the machine short of memory for the run (coding_cli's code busy with @{tt}memory_mb@{utt}) | nothing: the call waits | asks again about every minute (jittered) until the run starts or is refused for another reason, logging the wait every ten minutes; a cancel of the agent run ends it. Measured on a server: a host short of memory refused about 700 runs an hour through a night, and moving on sent every one of them to the next link of its chain -- a paid API instead of the subscription
+not started for another reason (all of the instance's runs going, git, the gateway) | LLMServerError | moves on, no block
 the conversation is longer than the instance takes (max_task_chars; agy: max_task_tokens) | LLMServerError | moves on, no block -- its message says the size and the bound
 a model the instance does not list | LLMServerError | moves on, no block
 an agy run that failed on its login before its first turn | LLMServerError, if it fails again | starts once more after 15 s first; failed again, moves on, and for ten minutes no run of that user on that instance starts twice (a run that answers ends that)
@@ -300,7 +301,7 @@ windows: a run it stops at its limit is expected to arrive as a failed run
 (not measured yet), which moves the chain on without a block.
 
 What the client reads of a refusal is coding_cli's @{tt}code@{utt}
-(@{tt}resume_refused@{utt}) and its @{tt}limit@{utt} field, never its words.
+(@{tt}resume_refused@{utt}, @{tt}busy@{utt}), its @{tt}limit@{utt} and @{tt}memory_mb@{utt} fields, never its words.
 @endnode
 
 @node gaps "Known gaps"
@@ -319,9 +320,21 @@ of a result over about 10 000 characters (the whole is in a file agy names).
 the agent's tools: the shipped instance accepts that (@{tt}with_web@{utt});
 an operator who does not removes its gateway.
 @{bullet}A full instance (@{tt}max_parallel@{utt}) does not make a call wait:
-it moves the chain on. An agent's run holds its place while its tools run,
+it moves the chain on -- a machine short of memory does. An agent's run holds its place while its tools run,
 so an agent with sub-agents on the same profile needs a place for itself and
 one for each of them at a time.
+@{bullet}A call waits for memory as long as the agent run lets its model call take
+(@{tt}llm_task_max_iterations@{utt}, a day by default): a process that holds the memory
+itself and never frees it holds its calls that long. A limit on the process's memory
+(its service's, say) ends that sooner.
+@{bullet}A call that waits for memory below a CLI run -- that run's tools reach an
+agent on a CLI profile (an instance whose gateway hands the caller's tools on) --
+waits while that run holds its process: when no other run ends, until that run's
+time limit (@{tt}max_run_minutes@{utt}) ends it, and the call then starts for an
+answer nobody reads. Moved on, the call would have been answered on the next link
+of its chain, a paid one.
+@{bullet}A sub-agent manager's wait does not time out on a sub-agent whose model
+call waits for memory in the same process; one in another process it cannot see.
 @{bullet}A workdir whose gateway fixes values is not supported.
 @{bullet}One process: the instance must run where the agent runs.
 @{bullet}One more resume after an agy run that ended on a refused step: a call

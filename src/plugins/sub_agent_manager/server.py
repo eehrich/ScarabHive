@@ -21,7 +21,7 @@ from agent_system.servers.agent.components.tool_bindings import form_problem, in
 from agent_system.services.session_manager import SessionNotFoundError
 from agent_system.services.session_service import is_ephemeral_session
 from agent_system.utils.id import short_id
-from agent_system.llm import network_state
+from agent_system.llm import network_state, room_waits
 from agent_system.llm.token_utils import extract_text_from_content
 
 if TYPE_CHECKING:
@@ -52,6 +52,9 @@ _ABORT_STATUS = (("Error:", "error"), ("Cancelled:", "cancelled"))
 #: An aborted outcome as the job status it gives and the status it stores on the instance --
 #: the same word in both, and in the background and the blocking way alike.
 _ABORTED_AS = {"error": "failed", "cancelled": "cancelled"}
+#: What a run's ``opening`` holds before its run is prepared: nothing of its session to let go of
+#: (_let_go_after_abort) -- last_opened itself may be None.
+_NOT_PREPARED = object()
 
 
 def _blocking_ending(result_text: str) -> str:
@@ -653,6 +656,51 @@ class SubAgentManagerServer(SchemaBasedHookToolServer):
                 and tracker.get_session_for_request(request_id) is None):
             await tracker.release_session_lock(instance_id, request_id)
 
+    @staticmethod
+    async def _read_back_history(agent: Any, session_service: Any, user_id: str, instance_id: str) -> None:
+        """The stored conversation of a sub-agent about to be continued, when the agent holds none of it -- its
+        last run's save let go of it (_let_go_of_history), or the process started since -- or holds one another
+        process has continued since (SessionManager.changed_on_disk). A run reads its history from the agent's
+        tracker alone and its save writes what the tracker holds: without this, such a continue went on without
+        its history (or on an old one), and its save overwrote the stored conversation. Raises when the stored
+        one cannot be read: that run would overwrite it the same way."""
+        tracker = agent._session_tracker
+        held = tracker.get_session_messages(instance_id) or tracker.emptied(instance_id)
+        if held and session_service.session_manager.changed_on_disk(user_id, instance_id) is not True:
+            return
+        exists, _ = await session_service.load_and_restore_session(agent, user_id, instance_id)
+        if not exists:
+            raise RuntimeError(f"sub-agent '{instance_id}': its stored conversation could not be read")
+
+    @staticmethod
+    def _let_go_of_history(agent: Any, instance_id: str, opening: Optional[int], saved: bool,
+                           holder: Optional[str] = None) -> None:
+        """After its run's save, the agent's copy of the sub-session goes (a continue reads it back,
+        _read_back_history). The agents are the registry's, shared by every run of the process: kept, every
+        sub-agent's whole history stayed in memory until the process ended -- measured on a server: five days,
+        63 721 sub-sessions written, 9.7 GB of them on disk, and a process grown to 18 GB when the host ran out
+        of memory. Only a saved one goes -- a save that failed leaves the copy that is the only one -- and not one
+        another request has opened or taken since ``opening`` (SessionTracker.forget_if_untouched; ``holder``: the
+        request id this call holds the session's lock by itself)."""
+        tracker = getattr(agent, "_session_tracker", None)
+        if saved and tracker is not None:
+            tracker.forget_if_untouched(instance_id, opening, holder)
+
+    async def _let_go_after_abort(self, agent: Any, session_service: Any, user_id: str, instance_id: str,
+                                  agent_name: str, opening: Optional[int]) -> None:
+        """A run that ended on an error or a cancel saved its conversation at its end too (the agent's
+        finalize): saved once more after it, as one that ended well is, its copy goes the same way -- kept, every
+        aborted sub-agent stayed in memory. Nothing that fails here hides the run's own error."""
+        try:
+            saved = await session_service.save_session(
+                agent=agent, user_id=user_id, session_id=instance_id, agent_name=agent_name,
+                llm_profile=agent.agent_config.default_llm_profile, was_new_session=False, after_run=True)
+        except Exception:  # noqa: BLE001 - the copy stays, the run's error goes up
+            logger.warning("Sub-agent %s: not saved after its aborted run, its copy stays in memory", instance_id,
+                           exc_info=True)
+            return
+        self._let_go_of_history(agent, instance_id, opening, saved)
+
     async def _prepare_agent(
         self,
         agent: Any,
@@ -1015,6 +1063,7 @@ class SubAgentManagerServer(SchemaBasedHookToolServer):
 
             # False while the stored status knows nothing of how this run ends (_store_blocking_abort)
             settled = False
+            opening: Any = _NOT_PREPARED   # the session's last opening once the run is prepared (_let_go_of_history)
             try:
                 # Get agent from registry
                 agent = registry.get(agent_name)
@@ -1026,6 +1075,7 @@ class SubAgentManagerServer(SchemaBasedHookToolServer):
                     parent_session_id=parent_session_id, instance_id=sub_session_id,
                     agent_name=agent_name,
                 )
+                opening = agent._session_tracker.last_opened(sub_session_id)
 
                 # Execute sub-agent with initial task (blocking)
                 if status:
@@ -1060,7 +1110,7 @@ class SubAgentManagerServer(SchemaBasedHookToolServer):
                 user_id = manager._extract_user_id(parent_session_id, params)
                 # Get actual LLM profile from agent configuration
                 llm_profile = agent.agent_config.default_llm_profile
-                await session_service.save_session(
+                saved = await session_service.save_session(
                     agent=agent,
                     user_id=user_id,
                     session_id=sub_session_id,
@@ -1069,6 +1119,7 @@ class SubAgentManagerServer(SchemaBasedHookToolServer):
                     was_new_session=True,
                     after_run=True,
                 )
+                self._let_go_of_history(agent, sub_session_id, opening, saved)
                 logger.debug(f"Saved sub-agent session {sub_session_id} with messages")
 
                 # Update metadata after execution: message_count, and how the run ended
@@ -1105,6 +1156,9 @@ class SubAgentManagerServer(SchemaBasedHookToolServer):
             except (Exception, asyncio.CancelledError) as error:
                 if not settled:
                     await self._store_blocking_abort(manager, parent_session_id, sub_session_id, error)
+                if opening is not _NOT_PREPARED:
+                    await self._let_go_after_abort(agent, session_service, user_id, sub_session_id, agent_name,
+                                                   opening)
                 raise
             finally:
                 # ALWAYS release lock, even on error (CRITICAL for preventing deadlock)
@@ -1241,12 +1295,18 @@ class SubAgentManagerServer(SchemaBasedHookToolServer):
             # True while the stored status knows nothing of this run: before the reopen it still tells
             # the last one's ending, and a reopen refused at a limit leaves it at that
             settled = True
+            opening: Any = _NOT_PREPARED   # the session's last opening once the run is prepared (_let_go_of_history)
+            aborted = read_back = False
             try:
                 await self._take_the_session(agent, instance_id, sub_request_id)
+                # From here an opening by anybody else is one after ours (_let_go_of_history)
+                opening = agent._session_tracker.last_opened(instance_id)
                 # Reopen BEFORE execution starts -- and only once this run is registered: a continue
                 # refused as "already running" must not touch the run it met.
                 await manager.reopen_sub_session(parent_session_id, instance_id)
                 settled = False
+                await self._read_back_history(agent, session_service, user_id, instance_id)
+                read_back = True   # the copy is the stored conversation: an abort may save it (below)
 
                 # An earlier background run of this instance that has ended: this run replaces its ending, which
                 # a later poll or wait would report instead of this run's
@@ -1301,13 +1361,16 @@ class SubAgentManagerServer(SchemaBasedHookToolServer):
                 refused = await self._answer_refused_run(run, manager, parent_session_id, instance_id, status)
                 if refused is not None:
                     settled = True
+                    # refused before it started: the copy is what it read back, as stored -- and the lock on
+                    # it is still this call's own (_let_go_of_the_session lets go of it below)
+                    self._let_go_of_history(agent, instance_id, opening, True, holder=sub_request_id)
                     return refused
 
                 # Save session with updated messages after execution
                 user_id = manager._extract_user_id(parent_session_id, params)
                 # Get actual LLM profile from agent configuration
                 llm_profile = agent.agent_config.default_llm_profile
-                await session_service.save_session(
+                saved = await session_service.save_session(
                     agent=agent,
                     user_id=user_id,
                     session_id=instance_id,
@@ -1316,6 +1379,7 @@ class SubAgentManagerServer(SchemaBasedHookToolServer):
                     was_new_session=False,  # Updating existing session
                     after_run=True,
                 )
+                self._let_go_of_history(agent, instance_id, opening, saved)
                 logger.debug(f"Saved continued sub-agent session {instance_id} with messages")
 
                 # Get current message count (after the new exchange)
@@ -1355,15 +1419,24 @@ class SubAgentManagerServer(SchemaBasedHookToolServer):
             except (Exception, asyncio.CancelledError) as error:
                 if not settled:
                     await self._store_blocking_abort(manager, parent_session_id, instance_id, error)
+                aborted = True
                 raise
             finally:
-                # The session's lock, if the run did not let go of it (it never started)
-                await self._let_go_of_the_session(agent, instance_id, sub_request_id)
-                # ALWAYS release lock, even on error (CRITICAL for preventing deadlock)
-                async with self._running_lock:
-                    self._release_slot(instance_id)
-                    self._blocking_runs.pop(instance_id, None)
-                logger.debug(f"Released running lock for sub-agent {instance_id}")
+                try:
+                    # The session's lock, if the run did not let go of it (it never started)
+                    await self._let_go_of_the_session(agent, instance_id, sub_request_id)
+                    if aborted and read_back:
+                        # after the lock: held by this call, the save after an aborted run would leave the copy.
+                        # Not a copy that was never read back: saved, a stale one replaced a newer stored one.
+                        await self._let_go_after_abort(agent, session_service, user_id, instance_id, agent_type,
+                                                       opening)
+                finally:
+                    # ALWAYS release lock, even on error (CRITICAL for preventing deadlock) -- also when a second
+                    # cancel ends the save above
+                    async with self._running_lock:
+                        self._release_slot(instance_id)
+                        self._blocking_runs.pop(instance_id, None)
+                    logger.debug(f"Released running lock for sub-agent {instance_id}")
 
         except SubAgentLimitReached as e:
             # the reopen takes a place: refused like a create, not reported as a crash
@@ -2409,6 +2482,7 @@ class SubAgentManagerServer(SchemaBasedHookToolServer):
             task: Task description
             use_advanced_model: Whether to use advanced model
         """
+        opening: Any = _NOT_PREPARED   # the session's last opening once the run is prepared
         try:
             # Get dependencies
             registry = self._extract_registry(params)
@@ -2434,6 +2508,7 @@ class SubAgentManagerServer(SchemaBasedHookToolServer):
                 parent_session_id=parent_session_id, instance_id=instance_id,
                 agent_name=agent_name,
             )
+            opening = agent._session_tracker.last_opened(instance_id)
 
             # Execute (collect final result)
             parent_request_id = params.get("_request_id")
@@ -2456,7 +2531,7 @@ class SubAgentManagerServer(SchemaBasedHookToolServer):
             # Save session
             if refused is None:
                 llm_profile = agent.agent_config.default_llm_profile
-                await session_service.save_session(
+                saved = await session_service.save_session(
                     agent=agent,
                     user_id=user_id,
                     session_id=instance_id,
@@ -2465,6 +2540,9 @@ class SubAgentManagerServer(SchemaBasedHookToolServer):
                     was_new_session=True,
                     after_run=True,
                 )
+                self._let_go_of_history(agent, instance_id, opening, saved)
+            else:   # refused before it started: nothing to save, and nothing of it to keep
+                self._let_go_of_history(agent, instance_id, opening, True)
 
             # A run whose ANSWER is "Error: ..."/"Cancelled: ..." did not
             # complete -- it aborted and handed the transport's complaint
@@ -2500,8 +2578,14 @@ class SubAgentManagerServer(SchemaBasedHookToolServer):
                 instance_id, params, "cancelled", drop_task=True,
                 stored={"status": "cancelled", "completed_at": datetime.now(UTC).isoformat()},
             )
-            if bell is not None:
-                await bell()
+            try:
+                if opening is not _NOT_PREPARED:   # after the ending is recorded, before the bell: woken elsewhere,
+                    # a caller that goes on with the instance finds it saved, not saved over afterwards
+                    await self._let_go_after_abort(agent, session_service, user_id, instance_id, agent_name,
+                                                   opening)
+            finally:
+                if bell is not None:
+                    await bell()
             raise
 
         except Exception as e:
@@ -2511,6 +2595,14 @@ class SubAgentManagerServer(SchemaBasedHookToolServer):
                 stored={"status": "failed", "completed_at": datetime.now(UTC).isoformat(),
                         "error": str(e)},
             )
+            try:
+                if opening is not _NOT_PREPARED:   # after the ending is recorded, before the bell (as above)
+                    await self._let_go_after_abort(agent, session_service, user_id, instance_id, agent_name,
+                                                   opening)
+            except BaseException:
+                if bell is not None:   # a cancel in the save: the bell rings all the same
+                    await bell()
+                raise
 
         # Out here, once the ending is recorded: a cancel while this rings is no ending of the job.
         if bell is not None:
@@ -2833,6 +2925,9 @@ class SubAgentManagerServer(SchemaBasedHookToolServer):
                 # as its failure to the caller, who starts it again or gives up. No bound of its own:
                 # the evidence ends with the runs that give it, each of which stops waiting within
                 # LONGEST_OUTAGE_S and its budget -- a bound here could end the wait before them.
+                # Nor does the time a sub-agent's model call only waits for room on the machine count (a coding
+                # CLI short of memory, llm/room_waits.py): its run goes on once there is -- the clock stands
+                # meanwhile, or the first poll after a long wait answered "timeout" for a run just begun.
                 elapsed = asyncio.get_event_loop().time() - start_time
                 if elapsed > timeout and not network_state.network_down():
                     if status_ctx:
@@ -2842,8 +2937,12 @@ class SubAgentManagerServer(SchemaBasedHookToolServer):
                         "error": f"Timeout waiting for instance '{instance_id}' (waited {elapsed:.1f}s)"
                     }
 
-                # Wait before next poll
+                # Wait before next poll -- not counted while the run waits for room (see above)
+                job_request = str((job or {}).get("request_id") or "")
+                standing = room_waits.waiting_in(job_request)
                 await asyncio.sleep(pause)
+                if standing or room_waits.waiting_in(job_request):
+                    start_time += pause
 
         except Exception as e:
             logger.exception(f"Error in wait: {e}")

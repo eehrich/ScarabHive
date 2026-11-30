@@ -46,8 +46,10 @@ AGY_MAX_TASK_TOKENS = 55_000
 
 
 #: Below this much available memory no run starts: max_parallel counts one instance's runs, nothing counts their
-#: sum, and a run holds about 300 MB. Refused like a full instance, so a caller's chain moves on; out of memory,
-#: the kernel would kill the API and every run with it.
+#: sum, and a run holds about 300 MB; out of memory, the kernel would kill the API and every run with it. Refused
+#: as busy, with the memory available beside it (memory_mb): a model call waits for room (llm_coding_cli) instead
+#: of moving its chain on -- measured on a server, a host short of memory for a night sent every refused run to
+#: the next link, a paid API.
 MIN_AVAILABLE_MEMORY_MB = 3_000
 
 
