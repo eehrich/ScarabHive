@@ -291,7 +291,7 @@ async def test_the_round_has_one_time_budget_for_all_its_summaries(plugin, monke
     feature's own case. A limit per call would add up past the hook's budget,
     and the hook is dropped WHOLE, with the storing of every other result."""
     from agent_system.llm import factory
-    from plugins.context_engineer import compaction as compaction_mod
+    from plugins.context_engineer import compaction_config as compaction_config_mod
 
     class SlowLLM(FakeLLM):
         async def chat(self, messages, **kwargs):
@@ -301,7 +301,7 @@ async def test_the_round_has_one_time_budget_for_all_its_summaries(plugin, monke
 
     slow = SlowLLM()
     monkeypatch.setattr(factory, "create_llm_from_profile", lambda *a, **k: slow)
-    monkeypatch.setattr(compaction_mod, "SUMMARY_ROUND_S", 1.5)   # the call itself takes 5 s
+    monkeypatch.setattr(compaction_config_mod, "SUMMARY_ROUND_S", 1.5)   # the call itself takes 5 s
 
     out = await _engineer(plugin, "budget", _messages(LONG_PROSE))
 
@@ -316,7 +316,7 @@ async def test_the_budget_is_spent_by_the_first_summaries_of_the_round(plugin, m
     """Two results arrive together and share one budget: what is left after the
     first is what the second may take."""
     from agent_system.llm import factory
-    from plugins.context_engineer import compaction as compaction_mod
+    from plugins.context_engineer import compaction_config as compaction_config_mod
 
     class TickingLLM(FakeLLM):
         async def chat(self, messages, **kwargs):
@@ -326,7 +326,7 @@ async def test_the_budget_is_spent_by_the_first_summaries_of_the_round(plugin, m
 
     ticking = TickingLLM()
     monkeypatch.setattr(factory, "create_llm_from_profile", lambda *a, **k: ticking)
-    monkeypatch.setattr(compaction_mod, "SUMMARY_ROUND_S", 2.0)
+    monkeypatch.setattr(compaction_config_mod, "SUMMARY_ROUND_S", 2.0)
 
     calls = [{"id": f"c{i}", "type": "function",
               "function": {"name": "sub_agent_manager_wait", "arguments": "{}"}} for i in range(3)]

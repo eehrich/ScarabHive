@@ -2723,10 +2723,10 @@ class TestPreLayerPRecoverability:
         """Semantic search is off by default. Spawning a task then would log
         "indexed N" for work nobody did -- and a false success line is how a
         real failure gets missed."""
-        from plugins.context_engineer import compaction as compaction_mod
+        from plugins.context_engineer import compaction_archive as compaction_archive_mod
 
         strat, archival = strategy
-        monkeypatch.setattr(compaction_mod, "_SEMANTIC_INDEX_MAX_BATCH", 5)
+        monkeypatch.setattr(compaction_archive_mod, "_SEMANTIC_INDEX_MAX_BATCH", 5)
         assert not archival.enable_semantic_search
 
         # A spy, not `_index_tasks`: that set is emptied by the done callback, so
@@ -2751,10 +2751,10 @@ class TestPreLayerPRecoverability:
         worse than the skip it replaced, because the log said "indexing".
         """
         import time as _time
-        from plugins.context_engineer import compaction as compaction_mod
+        from plugins.context_engineer import compaction_archive as compaction_archive_mod
 
         strat, archival = strategy
-        monkeypatch.setattr(compaction_mod, "_SEMANTIC_INDEX_MAX_BATCH", 1)
+        monkeypatch.setattr(compaction_archive_mod, "_SEMANTIC_INDEX_MAX_BATCH", 1)
         archival.enable_semantic_search = True
 
         def slow(ids, documents, metadatas):
@@ -2783,10 +2783,10 @@ class TestPreLayerPRecoverability:
         """An eviction closes the archive under a task that runs for a minute.
         Reporting a refused batch then points the operator at a vector store
         that is perfectly fine."""
-        from plugins.context_engineer import compaction as compaction_mod
+        from plugins.context_engineer import compaction_archive as compaction_archive_mod
 
         strat, archival = strategy
-        monkeypatch.setattr(compaction_mod, "_SEMANTIC_INDEX_MAX_BATCH", 1)
+        monkeypatch.setattr(compaction_archive_mod, "_SEMANTIC_INDEX_MAX_BATCH", 1)
         archival.enable_semantic_search = True
         archival.index_batch = lambda ids, documents, metadatas: True
 
@@ -2808,10 +2808,10 @@ class TestPreLayerPRecoverability:
         embedding and the loop is free during it, so the eviction lands INSIDE
         it. index_batch then reports a refused batch because the store is gone,
         and the operator is pointed at a vector store that is perfectly fine."""
-        from plugins.context_engineer import compaction as compaction_mod
+        from plugins.context_engineer import compaction_archive as compaction_archive_mod
 
         strat, archival = strategy
-        monkeypatch.setattr(compaction_mod, "_SEMANTIC_INDEX_MAX_BATCH", 1)
+        monkeypatch.setattr(compaction_archive_mod, "_SEMANTIC_INDEX_MAX_BATCH", 1)
         archival.enable_semantic_search = True
 
         def close_midway(ids, documents, metadatas):
@@ -2895,10 +2895,10 @@ class TestPreLayerPRecoverability:
         older answer, and it cost every later similarity search the half it
         never searched, silently.
         """
-        from plugins.context_engineer import compaction as compaction_mod
+        from plugins.context_engineer import compaction_archive as compaction_archive_mod
 
         strat, archival = strategy
-        monkeypatch.setattr(compaction_mod, "_SEMANTIC_INDEX_MAX_BATCH", 5)
+        monkeypatch.setattr(compaction_archive_mod, "_SEMANTIC_INDEX_MAX_BATCH", 5)
         archival.enable_semantic_search = True
         indexed: list[str] = []
 
@@ -2950,10 +2950,10 @@ class TestPreLayerPRecoverability:
         """The rows are committed before the first chunk is embedded, so a
         vector store that is down costs similarity search on those entries and
         nothing else. It must not take the turn, and it must not take the loop."""
-        from plugins.context_engineer import compaction as compaction_mod
+        from plugins.context_engineer import compaction_archive as compaction_archive_mod
 
         strat, archival = strategy
-        monkeypatch.setattr(compaction_mod, "_SEMANTIC_INDEX_MAX_BATCH", 5)
+        monkeypatch.setattr(compaction_archive_mod, "_SEMANTIC_INDEX_MAX_BATCH", 5)
 
         archival.enable_semantic_search = True
         archival.index_batch = lambda ids, documents, metadatas: False   # what a down store reports

@@ -18,6 +18,7 @@ from agent_system.hooks import HookContext, HookType
 from agent_system.llm.models import ChatMessage
 from plugins.context_engineer import checkpoint as checkpoint_module
 from plugins.context_engineer import compaction as compaction_module
+from plugins.context_engineer import compaction_config as compaction_config_module
 from plugins.context_engineer import hooks as hooks_mod
 from plugins.context_engineer.archival_memory import ArchivalMemory
 from plugins.context_engineer.compaction import (
@@ -89,7 +90,7 @@ async def test_a_prune_writes_a_checkpoint_and_the_next_one_updates_it(tmp_path)
 async def test_a_failed_or_slow_checkpoint_keeps_the_previous_one_and_prunes_anyway(tmp_path, monkeypatch):
     strategy = _strategy(tmp_path)
     monkeypatch.setattr(checkpoint_module, "CHECKPOINT_BUDGET_S", 0.2)
-    monkeypatch.setattr(compaction_module, "SUMMARY_MIN_CALL_S", 0.05)   # else 0.2 s is no call at all
+    monkeypatch.setattr(compaction_config_module, "SUMMARY_MIN_CALL_S", 0.05)   # else 0.2 s is no call at all
 
     writer = Writer("kept", RuntimeError("the cheap model is down"))
     strategy.checkpoint = writer
@@ -160,7 +161,7 @@ async def test_a_trial_run_calls_no_model_and_one_compaction_shares_one_budget(t
     finally:
         compaction_module._TRIAL.reset(token)
 
-    monkeypatch.setattr(compaction_module, "SUMMARY_MIN_CALL_S", 0.05)
+    monkeypatch.setattr(compaction_config_module, "SUMMARY_MIN_CALL_S", 0.05)
 
     async def takes_a_while(prompt):
         await asyncio.sleep(0.6)

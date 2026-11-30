@@ -16,7 +16,7 @@ import json
 
 import pytest
 
-from plugins.context_engineer import compaction as compaction_mod
+from plugins.context_engineer import compaction_archive as compaction_archive_mod
 from plugins.context_engineer.archival_memory import ArchivalMemory
 from plugins.context_engineer.compaction import CompactionConfig, LayeredCompactionStrategy
 from plugins.context_engineer.core_memory import CoreMemory
@@ -193,7 +193,7 @@ async def test_each_placeholder_points_at_its_own_row(tmp_path):
 async def test_a_pass_past_the_chunk_embeds_in_the_background(tmp_path, monkeypatch):
     strategy, archival = _strategy(tmp_path)
     archival.enable_semantic_search = True
-    monkeypatch.setattr(compaction_mod, "_SEMANTIC_INDEX_MAX_BATCH", 3)
+    monkeypatch.setattr(compaction_archive_mod, "_SEMANTIC_INDEX_MAX_BATCH", 3)
     started = []
     monkeypatch.setattr(strategy, "_index_in_background",
                         lambda ids, docs, metas, caller: started.append((len(ids), caller)))
