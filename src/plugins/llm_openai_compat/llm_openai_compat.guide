@@ -499,8 +499,8 @@ LLMRateLimitError | 429 after the retries (openai_httpx), 429 after at most a ti
 LLMQuotaExhaustedError | the same, with "quota" or "exhausted" in the body
 LLMServerError | 5xx after the retries
 httpx.HTTPStatusError | any other 4xx, streamed or not; the message is @{tt}HTTP <status>: <body start>@{utt}. Also (status 400) a streamed body-level 400 that no healing applies to: @{tt}Unrecoverable body-400 in stream: ...@{utt}
-LLMConnectionError | openai_httpx: timeout, stall, network error or an upstream error mid-stream, after the retries
-httpx.TimeoutException / TransportError | openai_responses: the same, untyped
+LLMConnectionError | openai_httpx: timeout, stall, network error (a damaged TLS record, a raw ssl.SSLError, included) or an upstream error mid-stream, after the retries; a certificate that fails verification or a URL without a scheme at once, without a retry
+httpx.TimeoutException / TransportError / ssl.SSLError | openai_responses: the same, untyped
 asyncio.CancelledError | the run was cancelled
 ValueError at build time | no key for the endpoint; an unknown dialect value
 NotImplementedError at build time | openai_httpx with capabilities.default_api_type other than chat_completions

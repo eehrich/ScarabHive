@@ -2,6 +2,7 @@
 exhausted quota or a refused key blocks the LLM for every agent
 (llm/model_health.py), not the agent that ran into it."""
 import asyncio
+import ssl
 import time
 
 import httpx
@@ -678,6 +679,8 @@ async def test_step_and_final_call_walk_around_a_blocked_llm(system_config_with_
     LLMConnectionError("HTTP request failed after 2 attempts (ConnectTimeout)",
                        provider="openai_httpx", model="deepseek-v4-flash"),
     httpx.ConnectTimeout("timed out"),
+    # httpcore does not map an ssl.SSLError on an open connection: it reaches the loop raw
+    ssl.SSLError(1, "[SSL: SSLV3_ALERT_BAD_RECORD_MAC] sslv3 alert bad record mac"),
     # 400 = request-shaped, the one 4xx class that blocks nothing.
     # 401/402/404 block and are covered by test_4xx_blocks_follow_the_status.
     httpx.HTTPStatusError(
@@ -685,7 +688,7 @@ async def test_step_and_final_call_walk_around_a_blocked_llm(system_config_with_
         "'https://openrouter.ai/api/v1/chat/completions'",
         request=httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions"),
         response=httpx.Response(400, text="max_tokens above provider cap")),
-], ids=["typed_llm_connection_error", "raw_httpx_transport_error",
+], ids=["typed_llm_connection_error", "raw_httpx_transport_error", "raw_ssl_error",
         "http_400_request_shaped"])
 async def test_transport_error_switches_to_fallback_profile(system_config_with_profiles, exc):
     """Job 532 regression: a ConnectTimeout after all client retries killed the

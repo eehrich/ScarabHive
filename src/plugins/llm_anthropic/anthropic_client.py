@@ -29,6 +29,7 @@ from typing import Any, AsyncGenerator, Dict, List, Optional
 
 import httpx
 
+from plugins.llm_common.network_errors import NETWORK_ERRORS, is_permanent_network_error
 from plugins.llm_common.request_end import ending_error as _ending_error
 from agent_system.llm.message_roles import (
     DEVELOPER, NOTE_CLOSE, NOTE_OPEN, USER, developer_turn, resolve_rung,
@@ -91,11 +92,16 @@ def _error_kind(error: BaseException) -> Optional[str]:
         return "rate_limit"
     if status >= 500 or kind in ("overloaded_error", "api_error"):
         return "server"
-    if isinstance(error, (anthropic.APIConnectionError, httpx.TransportError)):
+    if isinstance(error, (anthropic.APIConnectionError, *NETWORK_ERRORS)):
         return "connection"
     if isinstance(error, anthropic.APIStatusError):
         return "refused"
     return None
+
+
+def _worth_retrying(kind: Optional[str], error: BaseException) -> bool:
+    """A 5xx or a lost connection, unless the connection failed for good (a certificate, say)."""
+    return kind in ("server", "connection") and not is_permanent_network_error(error)
 
 
 def _error_message(error: BaseException) -> str:
@@ -1060,7 +1066,7 @@ class AnthropicAsyncClient(LLMClient):
 
                     # Overloaded, other 5xx, an error event mid-stream, a dropped or
                     # timed-out connection: retried from scratch with backoff.
-                    if kind in ("server", "connection") and attempt < self.max_retries:
+                    if _worth_retrying(kind, e) and attempt < self.max_retries:
                         wait_time = 2.0 * (2 ** attempt)  # 2s, 4s, 8s
                         label = "Service overloaded" if "overloaded" in error_str.lower() else (
                             "Server error" if kind == "server" else "Connection error")

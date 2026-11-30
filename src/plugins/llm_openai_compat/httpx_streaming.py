@@ -21,6 +21,8 @@ from agent_system.llm.models import (
     LLMServerError,
 )
 from agent_system.llm.structured_output import ResponseFormat
+from plugins.llm_common.network_errors import (
+    NETWORK_ERRORS, failed_after, is_transient_network_error)
 from plugins.llm_common.request_end import ending_error as _ending_error
 
 from .httpx_config import _MAX_HEALS
@@ -506,13 +508,13 @@ class HTTPXStreamingMixin:
                                     line_buffer += decoder.decode(chunk_bytes)
                                 except StopAsyncIteration:
                                     break
-                                except (asyncio.TimeoutError, httpx.TransportError) as error:
+                                except (asyncio.TimeoutError, *NETWORK_ERRORS) as error:
                                     # the answer is complete; only [DONE] is missing -- whether the
                                     # stream then stalled or the connection dropped
                                     if acc.finish_reason:
                                         logger.warning("HTTPX stream: finish arrived, then %r: %s", error, self.model)
                                         break
-                                    if isinstance(error, httpx.TransportError):
+                                    if isinstance(error, NETWORK_ERRORS):
                                         raise
                                     logger.warning(f"HTTPX stream chunk timeout after {chunk_timeout}s")
                                     raise httpx.RemoteProtocolError(f"Stream stalled - no data for {chunk_timeout}s")
@@ -719,9 +721,9 @@ class HTTPXStreamingMixin:
                         await self._report_status(status_scope, f"HTTP error: {self.model}")
                         raise
 
-                except (httpx.NetworkError, httpx.ConnectError, httpx.RemoteProtocolError) as e:
+                except NETWORK_ERRORS as e:
                     last_exception = e
-                    if attempt < self.max_retries:
+                    if attempt < self.max_retries and is_transient_network_error(e):
                         backoff_time = self.retry_backoff * (2 ** attempt)
                         logger.warning(f"Network/protocol error (stream interrupted), retrying in {backoff_time}s: {e}")
                         await self._report_status(status_scope, f"Network error, retry {attempt + 1}/{self.max_retries}: {self.model}")
@@ -729,8 +731,8 @@ class HTTPXStreamingMixin:
                         await self._cancellable_sleep(backoff_time, cancellation_token)
                         continue
                     else:
-                        logger.error(f"Network/protocol error after {self.max_retries + 1} attempts: {e}")
-                        await self._report_status(status_scope, f"Network error after retries: {self.model}")
+                        logger.error(f"Network/protocol error {failed_after(e, self.max_retries + 1)}: {e}")
+                        await self._report_status(status_scope, f"Network error {failed_after(e, self.max_retries + 1)}: {self.model}")
                         raise LLMConnectionError(
                             f"Network/protocol error: {e}", provider="openai_httpx", model=self.model,
                         ) from e

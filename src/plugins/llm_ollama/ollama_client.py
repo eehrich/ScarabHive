@@ -4,10 +4,12 @@ from typing import Optional, Any
 import asyncio
 import contextlib
 import json
+import ssl
 import time as _time
 
 import httpx
 
+from plugins.llm_common.network_errors import failed_after, is_transient_network_error
 from plugins.llm_common.request_end import ending_error as _ending_error
 from agent_system.utils.id import short_id
 
@@ -610,19 +612,20 @@ class OllamaNativeAsyncClient(LLMClient):
                 yield {"type": "final", **final_result}
                 return  # Success - exit retry loop
 
-            except (httpx.RemoteProtocolError, httpx.NetworkError) as e:
-                if attempt < max_retries:
+            except (httpx.RemoteProtocolError, httpx.NetworkError, ssl.SSLError) as e:
+                # A timeout stays out: it goes to the fallback below at once.
+                if attempt < max_retries and is_transient_network_error(e):
                     backoff_time = retry_backoff * (2 ** attempt)
                     await report_status(f"Stream interrupted, retry {attempt + 1}/{max_retries} in {backoff_time:.0f}s: {self.model}")
                     logger.warning(f"Ollama stream interrupted (attempt {attempt + 1}/{max_retries + 1}), retrying in {backoff_time}s: {e}")
                     await self._notify_retry("ollama", self.model, url, True, f"Stream interrupted: {e}", attempt, max_retries + 1)
                     await self._cancellable_sleep(backoff_time, cancellation_token)
                     continue
-                await report_status(f"Stream failed after {max_retries + 1} attempts: {self.model}")
-                logger.error(f"Ollama streaming failed after {max_retries + 1} attempts: {e}")
+                await report_status(f"Stream failed {failed_after(e, max_retries + 1)}: {self.model}")
+                logger.error(f"Ollama streaming failed {failed_after(e, max_retries + 1)}: {e}")
                 # Typed, so the agent server falls back at once: this request
                 # has had its whole retry cycle.
-                raise LLMConnectionError(f"Stream failed after {max_retries + 1} attempts: {e}",
+                raise LLMConnectionError(f"Stream failed {failed_after(e, max_retries + 1)}: {e}",
                                          provider="ollama", model=self.model) from e
 
             except LLMConnectionError:

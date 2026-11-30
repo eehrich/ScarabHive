@@ -182,3 +182,47 @@ def test_the_clone_cache_does_not_follow_the_working_directory(tmp_path, monkeyp
     monkeypatch.chdir(tmp_path)                      # a script started elsewhere
     assert _clone_cache_file() == here
     assert here.is_absolute()
+
+
+def _certificate_failure() -> httpx.ConnectError:
+    """A certificate that failed verification, as httpcore raises it from the handshake."""
+    import ssl
+
+    cert = ssl.SSLCertVerificationError(1, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed")
+    try:
+        raise httpx.ConnectError(str(cert)) from cert
+    except httpx.ConnectError as wrapped:
+        return wrapped
+
+
+def _speaking(*failures):
+    """httpx.AsyncClient.post failing with ``failures`` first, then speaking; and the calls it saw."""
+    calls = []
+
+    async def fake_post(self, url, **kwargs):
+        calls.append(url)
+        if len(calls) <= len(failures):
+            raise failures[len(calls) - 1]
+        return _response()
+    return patch.object(httpx.AsyncClient, "post", fake_post), calls
+
+
+@pytest.mark.asyncio
+async def test_a_bad_record_mac_is_tried_again(tmp_path, monkeypatch):
+    """httpcore passes an ssl.SSLError on an open connection through raw, no httpx error."""
+    import ssl
+
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(asyncio, "sleep", lambda delay: real_sleep(0))
+    patched, calls = _speaking(ssl.SSLError(1, "bad record mac"))
+    with patched:
+        result = await _client(tmp_path, max_retries=2).synthesize("Eins.", voice=TTSVoice(name="abc"))
+    assert result.audio_data and len(calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_failed_certificate_is_not_tried_again(tmp_path):
+    patched, calls = _speaking(_certificate_failure())
+    with patched, pytest.raises(httpx.ConnectError):
+        await _client(tmp_path, max_retries=2).synthesize("Eins.", voice=TTSVoice(name="abc"))
+    assert len(calls) == 1

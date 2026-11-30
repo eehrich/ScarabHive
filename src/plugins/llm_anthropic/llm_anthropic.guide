@@ -149,7 +149,8 @@ what it has shown of that attempt.
 What happened | What the client does
 HTTP 429, or a rate_limit_error event in the stream | up to 2 retries; wait: the retry-after header's seconds, else 60 s, plus 0-50 % jitter (a value that is no wait -- negative, inf, nan -- counts as none). A retry-after above 60 s is not slept: LLMRateLimitError at once with that retry_after, so the server blocks the model and falls back. After the retries: LLMQuotaExhaustedError if the message says "quota" or "exhausted", else LLMRateLimitError
 HTTP 5xx (529 overloaded included), or an overloaded_error / api_error event in the stream | up to 3 retries after 2 s, 4 s, 8 s, then LLMServerError
-connection error, read timeout, a stream that drops | up to 3 retries after 2 s, 4 s, 8 s, then LLMConnectionError
+connection error, read timeout, a stream that drops or a damaged TLS record (a raw ssl.SSLError) | up to 3 retries after 2 s, 4 s, 8 s, then LLMConnectionError
+a certificate that fails verification, a URL without a scheme | no retry: LLMConnectionError at once
 any other 4xx | no retry: httpx.HTTPStatusError
 @{body}
 
@@ -348,7 +349,7 @@ LLMRateLimitError | 429 after the retries, with a retry_after; marked retried wh
 LLMQuotaExhaustedError | the same, with "quota" or "exhausted" in the message. Unverified: an exhausted credit balance is said to come as a 400 invalid_request_error ("Your credit balance is too low"), which is raised as httpx.HTTPStatusError, not as this; no such answer has been seen here
 LLMServerError | 5xx or an overload/api error event after the retries; its status is the HTTP status, 529 for an overload event inside a stream
 httpx.HTTPStatusError | any other 4xx; the message is @{tt}HTTP <status>: <the API's message>@{utt}. 401 to 404 make the server block this model for every agent for a while
-LLMConnectionError | connection error, timeout or dropped stream after the retries
+LLMConnectionError | connection error, timeout or dropped stream after the retries; a failed certificate at once
 asyncio.CancelledError | the run was cancelled
 StructuredOutputUnsupported | a response format this entry cannot send, refused before the request
 ValueError at build time | no API key; an unknown thinking_request_shape or reasoning_details_mode; thinking with the budget form whose budget is not below max_tokens

@@ -460,3 +460,47 @@ def test_the_speech_api_declares_no_style_prompt():
     from agent_system.llm.tts import TTSClient
     assert OpenAISpeechTTSClient.supports_style_prompt is False
     assert TTSClient.supports_style_prompt is True
+
+
+def _certificate_failure() -> httpx.ConnectError:
+    """A certificate that failed verification, as httpcore raises it from the handshake."""
+    import ssl
+
+    cert = ssl.SSLCertVerificationError(1, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed")
+    try:
+        raise httpx.ConnectError(str(cert)) from cert
+    except httpx.ConnectError as wrapped:
+        return wrapped
+
+
+class TestADamagedTlsRecord:
+    """A raw ssl.SSLError is retried like a transport error, a certificate that failed verification is not."""
+
+    @pytest.mark.asyncio
+    async def test_a_bad_record_mac_is_tried_again(self, monkeypatch):
+        import asyncio
+        import ssl
+        monkeypatch.setattr(asyncio, "sleep", _instant_sleep)
+        calls = []
+
+        def handler(url, json, headers):
+            calls.append(1)
+            if len(calls) == 1:
+                raise ssl.SSLError(1, "bad record mac")
+            return _response()
+
+        with _respond(handler):
+            assert (await _client(max_retries=2).synthesize("x")).audio_data
+        assert len(calls) == 2
+
+    @pytest.mark.asyncio
+    async def test_a_failed_certificate_is_not(self):
+        calls = []
+
+        def handler(url, json, headers):
+            calls.append(1)
+            raise _certificate_failure()
+
+        with _respond(handler), pytest.raises(httpx.ConnectError):
+            await _client(max_retries=2).synthesize("x")
+        assert len(calls) == 1

@@ -22,6 +22,7 @@ from agent_system.utils.json_utils import repair_json
 from plugins.llm_gemini.gemini_signatures import current_turn_start, replay_signatures, text_signature
 from agent_system.utils.reasoning_artifacts import produced_by_another_model
 
+from plugins.llm_common.network_errors import NETWORK_ERRORS, is_permanent_network_error
 from plugins.llm_common.schema_sanitize import sanitize_schema_for_gemini
 
 logger = logging.getLogger(__name__)
@@ -1395,11 +1396,14 @@ def _status_of(error: BaseException) -> Optional[int]:
 
 
 def is_refusal(error: BaseException) -> bool:
-    """A 4xx that another try of the same request will not change (not 408 or 429).
+    """A 4xx that another try of the same request will not change (not 408 or 429),
+    or a network failure no other attempt changes (a certificate that failed verification).
 
     Retried, a dead key or a missing model cost three more requests and 7 s
     before the fallback and the block of the model could happen.
     """
+    if is_permanent_network_error(error):
+        return True
     status = _status_of(error)
     if "too many states" in str(error).lower():
         return False  # Gemini's sporadic schema 400: a retry does help
@@ -1428,7 +1432,7 @@ def raise_after_retries(error: Exception, provider: str, model: str, message: st
         raise httpx.HTTPStatusError(str(error), request=request,
                                     response=httpx.Response(status, request=request)) from error
     aiohttp = sys.modules.get("aiohttp")
-    if isinstance(error, (httpx.TransportError, TimeoutError)) or (
+    if isinstance(error, (*NETWORK_ERRORS, TimeoutError)) or (
             aiohttp is not None and isinstance(error, aiohttp.ClientError)):
         raise LLMConnectionError(f"{type(error).__name__}: {error}",
                                  provider=provider, model=model) from error

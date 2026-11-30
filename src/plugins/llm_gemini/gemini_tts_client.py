@@ -230,8 +230,9 @@ class GeminiTTSClient(TTSClient):
         import asyncio
         import time as _time
 
-        import httpx
         from google.genai.errors import ServerError, APIError
+
+        from plugins.llm_common.network_errors import NETWORK_ERRORS, is_permanent_network_error
 
         url = f"google-genai://{self.model}:generate_content"
         # Send full text (not preview) so the debugger has the complete prompt.
@@ -301,12 +302,19 @@ class GeminiTTSClient(TTSClient):
                 )
                 return audio_bytes
 
-            except (ServerError, httpx.TransportError) as exc:
+            except (ServerError, *NETWORK_ERRORS) as exc:
                 # 5xx server errors — and transport failures (connect reset,
                 # read timeout, DNS blip), which the SDK does NOT wrap in
                 # APIError: those used to hit the catch-all below and abort
                 # the whole scene on a single network hiccup, discarding every
                 # segment already synthesized.
+                if is_permanent_network_error(exc):
+                    await self._notify_tts_post_response(
+                        url=url,
+                        duration_ms=(_time.time() - _start) * 1000,
+                        error=f"{type(exc).__name__}: {exc}",
+                    )
+                    raise
                 last_error = exc
                 await self._retry_pause(
                     attempt, attempts, url, _start, exc,

@@ -2198,6 +2198,126 @@ class TestOnlyThisModelsReasoningTravels:
         assert [m.get("reasoning_content") for m in payload["messages"] if m["role"] == "assistant"][0] == "theirs"
 
 
+def _cert_failure() -> httpx.ConnectError:
+    """A certificate that failed verification, as httpcore raises it from the handshake."""
+    import ssl
+
+    cert = ssl.SSLCertVerificationError(1, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed")
+    try:
+        raise httpx.ConnectError(str(cert)) from cert
+    except httpx.ConnectError as wrapped:
+        return wrapped
+
+
+class TestADamagedTlsRecord:
+    """httpcore passes an ssl.SSLError on an open connection through raw: retried like a transport error, on both
+    routes. What no attempt changes -- a failed certificate, a request this side got wrong -- fails at once, typed."""
+
+    SSE = ['data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"Recovered"},"finish_reason":null}]}',
+           'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}', "data: [DONE]"]
+
+    @classmethod
+    def _response(cls, error=None, lines=0):
+        """A 200 stream: the lines, or the first ``lines`` of them and then ``error``."""
+        response = AsyncMock()
+        response.status_code = 200
+        response.headers = {}
+
+        async def aiter_bytes():
+            for line in cls.SSE[:lines] if error is not None else cls.SSE:
+                yield (line + "\n").encode("utf-8")
+            if error is not None:
+                raise error
+
+        response.aiter_bytes = aiter_bytes
+        response.__aenter__.return_value = response
+        response.__aexit__.return_value = None
+        return response
+
+    @staticmethod
+    def _client_mock(mock_async_client):
+        mock_client = AsyncMock()
+        mock_client.__aenter__.return_value = mock_client
+        mock_client.__aexit__.return_value = None
+        mock_async_client.return_value = mock_client
+        return mock_client
+
+    @pytest.mark.asyncio
+    async def test_a_bad_record_mac_while_streaming_is_tried_again(self):
+        import ssl
+
+        client = create_test_client()
+        bad_record = ssl.SSLError(1, "[SSL: SSLV3_ALERT_BAD_RECORD_MAC] sslv3 alert bad record mac")
+        replies = iter([self._response(bad_record), self._response()])
+        with patch("httpx.AsyncClient") as mock_async_client:
+            mock_client = self._client_mock(mock_async_client)
+            mock_client.stream = Mock(side_effect=lambda *a, **kw: next(replies))
+            assert await client.chat(get_sample_messages()) == "Recovered"
+        assert mock_client.stream.call_count == 2
+
+    @pytest.mark.asyncio
+    async def test_an_answer_that_finished_is_kept_when_the_record_breaks_after(self):
+        """As for a dropped connection: the finish arrived, only [DONE] did not."""
+        import ssl
+
+        client = create_test_client()
+        with patch("httpx.AsyncClient") as mock_async_client:
+            mock_client = self._client_mock(mock_async_client)
+            mock_client.stream = Mock(return_value=self._response(ssl.SSLError(1, "bad record mac"), lines=2))
+            assert await client.chat(get_sample_messages()) == "Recovered"
+        assert mock_client.stream.call_count == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failure", [_cert_failure(), httpx.UnsupportedProtocol("missing an 'http://' scheme")],
+                             ids=["certificate", "unsupported_protocol"])
+    async def test_what_no_attempt_changes_fails_at_once_while_streaming(self, failure):
+        client = create_test_client()
+        with patch("httpx.AsyncClient") as mock_async_client:
+            mock_client = self._client_mock(mock_async_client)
+            mock_client.stream = Mock(side_effect=failure)
+            with pytest.raises(LLMConnectionError):
+                await client.chat(get_sample_messages())
+        assert mock_client.stream.call_count == 1
+
+    @pytest.mark.asyncio
+    async def test_a_bad_record_mac_without_streaming_is_tried_again(self):
+        import ssl
+
+        client = create_test_client()
+        client.capabilities = {"streaming": False}
+        answer = httpx.Response(200, json=get_mock_openai_response(),
+                                request=httpx.Request("POST", "https://api.openai.com/v1/chat/completions"))
+        with patch("httpx.AsyncClient") as mock_async_client:
+            mock_client = self._client_mock(mock_async_client)
+            mock_client.post = AsyncMock(side_effect=[ssl.SSLError(1, "bad record mac"), answer])
+            result = await client.chat_tools(get_sample_messages(), tools=[])
+        assert result["assistant"]["content"] == "Hello! How can I help you today?"
+        assert mock_client.post.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_a_bad_record_mac_on_every_attempt_reaches_the_chain_typed(self):
+        import ssl
+
+        client = create_test_client()
+        client.capabilities = {"streaming": False}
+        with patch("httpx.AsyncClient") as mock_async_client:
+            mock_client = self._client_mock(mock_async_client)
+            mock_client.post = AsyncMock(side_effect=ssl.SSLError(1, "bad record mac"))
+            with pytest.raises(LLMConnectionError, match="after 3 attempts"):
+                await client.chat_tools(get_sample_messages(), tools=[])
+
+    @pytest.mark.asyncio
+    async def test_a_failed_certificate_without_streaming_fails_at_once(self):
+        client = create_test_client()
+        client.capabilities = {"streaming": False}
+        with patch("httpx.AsyncClient") as mock_async_client:
+            mock_client = self._client_mock(mock_async_client)
+            mock_client.post = AsyncMock(side_effect=_cert_failure())
+            with pytest.raises(LLMConnectionError, match="certificate verification failed"):
+                await client.chat_tools(get_sample_messages(), tools=[])
+        assert mock_client.post.await_count == 1
+
+
 if __name__ == "__main__":
     # Run tests with pytest when executed directly
     pytest.main([__file__, "-v"])

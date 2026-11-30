@@ -26,6 +26,7 @@ from agent_system.llm.models import (
 from agent_system.config.models import ModelCapabilitiesConfig
 from agent_system.llm.structured_output import JSON_OBJECT, JSON_SCHEMA, ResponseFormat
 from plugins.llm_common import cancellation, openai_utils
+from plugins.llm_common.network_errors import NETWORK_ERRORS, is_permanent_network_error
 from plugins.llm_common.quota import quota_exhausted
 from plugins.llm_common.structured_output import chat_completions_response_format
 
@@ -274,7 +275,8 @@ class OpenAIAsyncClient(LLMClient):
             return "Rate limit (429)", (max(hint, backoff) if hint else backoff + random.random() * 0.5)
         if status is not None and status >= 500:
             return f"Server error ({status})", backoff
-        if status is None and isinstance(error, (APIConnectionError, httpx.TransportError)):
+        if status is None and isinstance(error, (APIConnectionError, *NETWORK_ERRORS)) \
+                and not is_permanent_network_error(error):
             return f"Network error: {error}", backoff
         return None
 
@@ -307,7 +309,7 @@ class OpenAIAsyncClient(LLMClient):
                 return error
             response = error.response  # type: ignore[attr-defined]  # an APIStatusError
             return httpx.HTTPStatusError(f"HTTP {status}: {text}", request=response.request, response=response)
-        if isinstance(error, (APIConnectionError, httpx.TransportError)):
+        if isinstance(error, (APIConnectionError, *NETWORK_ERRORS)):
             return LLMConnectionError(f"Network/protocol error: {text}", provider="openai", model=self.model)
         return None
 

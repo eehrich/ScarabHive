@@ -105,6 +105,7 @@ from .openrouter_routing import (
     routing_on_the_wire,
 )
 from plugins.llm_common.http_status import retry_after_seconds
+from plugins.llm_common.network_errors import NETWORK_ERRORS, failed_after, is_transient_network_error
 from plugins.llm_common.quota import quota_exhausted
 from plugins.llm_common.openai_utils import convert_audio_to_input_audio
 from plugins.llm_common.structured_output import responses_text_format
@@ -1291,7 +1292,7 @@ class OpenAIResponsesClient(LLMClient):
                 if silence_limit and _time.monotonic() - last_event > silence_limit:
                     raise httpx.ReadTimeout(
                         f"no stream event for {silence_limit:g}s, only keep-alives")
-        except httpx.TransportError as error:
+        except NETWORK_ERRORS as error:
             # Keep-alives only, nothing at all, or the connection dropped: a run that has ended is kept.
             if body is None:
                 logger.warning("Responses stream: no terminal event (%r): %s", error, self.model)
@@ -1531,8 +1532,8 @@ class OpenAIResponsesClient(LLMClient):
                         else:
                             response = await self._post(client, url, payload)
                             body_text = response.text or ""
-                    except (httpx.TimeoutException, httpx.TransportError) as e:
-                        if attempt < self.max_retries:
+                    except NETWORK_ERRORS as e:
+                        if attempt < self.max_retries and is_transient_network_error(e):
                             backoff = self.retry_backoff * (2 ** attempt)
                             logger.warning(
                                 f"Responses request transport error ({type(e).__name__}), "
@@ -1546,7 +1547,7 @@ class OpenAIResponsesClient(LLMClient):
                             continue
                         await report_error(
                             url, (_time.time() - _request_start) * 1000,
-                            f"transport exhausted: {type(e).__name__}: {e}", stream)
+                            f"transport failed {failed_after(e, attempt + 1)}: {type(e).__name__}: {e}", stream)
                         raise
 
                     duration_ms = (_time.time() - _request_start) * 1000

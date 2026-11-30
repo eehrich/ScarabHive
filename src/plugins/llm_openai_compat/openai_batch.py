@@ -21,6 +21,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, TypeVar
 import httpx
 
 from plugins.llm_common.batch_http import DateTimeEncoder, raise_for_batch_status
+from plugins.llm_common.network_errors import NETWORK_ERRORS, failed_after, is_permanent_network_error
 from agent_system.llm.tls import httpx_verify
 
 from agent_system.llm.batch.base import BatchProviderClient
@@ -51,7 +52,7 @@ async def _retry_with_backoff(
     max_retries: int = DEFAULT_MAX_RETRIES,
     base_delay: float = DEFAULT_BASE_DELAY,
     max_delay: float = DEFAULT_MAX_DELAY,
-    retryable_exceptions: tuple = (httpx.NetworkError, httpx.TimeoutException, httpx.RemoteProtocolError),
+    retryable_exceptions: tuple = NETWORK_ERRORS,
 ) -> T:
     """Execute an async operation with exponential backoff retry.
     
@@ -61,8 +62,9 @@ async def _retry_with_backoff(
         max_retries: Maximum number of retry attempts
         base_delay: Initial delay between retries (seconds)
         max_delay: Maximum delay between retries (seconds)
-        retryable_exceptions: Tuple of exception types to retry on
-        
+        retryable_exceptions: Tuple of exception types to retry on; a
+            permanent one among them (a failed certificate, a malformed request) is never retried
+
     Returns:
         Result of the operation
         
@@ -77,7 +79,7 @@ async def _retry_with_backoff(
             return await operation()
         except retryable_exceptions as e:
             last_exception = e
-            if attempt < max_retries:
+            if attempt < max_retries and not is_permanent_network_error(e):
                 # Exponential backoff with jitter
                 delay = min(base_delay * (2 ** attempt), max_delay)
                 # Add small random jitter (±10%)
@@ -90,7 +92,7 @@ async def _retry_with_backoff(
                 await asyncio.sleep(delay)
             else:
                 logger.error(
-                    f"{operation_name} failed after {max_retries + 1} attempts: {e}"
+                    f"{operation_name} failed {failed_after(e, max_retries + 1)}: {e}"
                 )
                 raise
         except httpx.HTTPStatusError as e:

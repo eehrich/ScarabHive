@@ -319,3 +319,46 @@ def test_a_tools_image_follows_the_whole_run_of_results(tmp_path):
 
     assert [m["role"] for m in wire] == ["user", "tool", "tool", "user", "user"]
     assert wire[3]["images"] and not wire[4].get("images")
+
+
+class TestADamagedTlsRecord:
+    """httpcore passes an ssl.SSLError on an open connection through raw: retried like a dropped stream. A
+    certificate that failed verification is not -- it reaches the fallback chain typed, at once."""
+
+    @staticmethod
+    def _client(*failures):
+        client = OllamaNativeAsyncClient(model="m")
+        client.retry_backoff = 0
+        calls = []
+
+        def handler(request):
+            calls.append(1)
+            if len(calls) <= len(failures):
+                raise failures[len(calls) - 1]
+            return _ndjson({"message": {"content": "ok"}, "done": False}, {"done": True, "done_reason": "stop"})
+        _serve(client, handler, capabilities=("completion",))
+        return client, calls
+
+    @pytest.mark.asyncio
+    async def test_a_bad_record_mac_is_tried_again(self):
+        import ssl
+
+        client, calls = self._client(ssl.SSLError(1, "bad record mac"))
+        events = [e async for e in client.chat_tools_streaming(ASK, [])]
+        assert events[-1]["type"] == "final" and events[-1]["assistant"]["content"] == "ok"
+        assert len(calls) == 2
+
+    @pytest.mark.asyncio
+    async def test_a_failed_certificate_is_not(self):
+        import ssl
+
+        from agent_system.llm.models import LLMConnectionError
+
+        cert = ssl.SSLCertVerificationError(1, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed")
+        try:
+            raise httpx.ConnectError(str(cert)) from cert
+        except httpx.ConnectError as wrapped:
+            client, calls = self._client(wrapped)
+        with pytest.raises(LLMConnectionError, match="certificate verification failed"):
+            [e async for e in client.chat_tools_streaming(ASK, [])]
+        assert len(calls) == 1

@@ -246,7 +246,7 @@ class FallbackMixin:
                     continue  # Retry with fallback (request-scoped)
                 raise
 
-            except (LLMConnectionError, httpx.TransportError,
+            except (LLMConnectionError, httpx.TransportError, ssl.SSLError,
                     httpx.HTTPStatusError) as e:
                 if await self._fall_back_on_transport_error(run, st, e):
                     continue  # Retry with fallback

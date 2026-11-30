@@ -67,6 +67,7 @@ from agent_system.llm.tls import httpx_verify
 from plugins.llm_common import cancellation
 from plugins.llm_common.api_keys import resolve_api_key
 from plugins.llm_common.http_status import RETRYABLE_STATUS
+from plugins.llm_common.network_errors import NETWORK_ERRORS, is_permanent_network_error
 
 logger = logging.getLogger(__name__)
 
@@ -325,7 +326,10 @@ class DecisionsClient:
                                "cost": result.cost},
                         data={"answers": {n: a.value for n, a in result.answers.items()}})
                     return result
-            except httpx.TransportError as e:  # includes TimeoutException
+            except NETWORK_ERRORS as e:  # includes TimeoutException
+                if is_permanent_network_error(e):
+                    raise DecisionsError(f"Decisions call failed: {type(e).__name__}: {e} "
+                                         f"-- model={self.model}") from e
                 last_error = e
             if attempt < self.max_retries:
                 delay = asked if asked is not None else 2.0 * (attempt + 1)

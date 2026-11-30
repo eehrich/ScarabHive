@@ -1362,3 +1362,112 @@ def test_the_usage_keeps_the_cache_writes():
                                 "output_tokens_details": {"reasoning_tokens": 3}}})
     assert info["usage"]["prompt_tokens_details"] == {"cached_tokens": 40, "cache_write_tokens": 60}
     assert info["usage"]["completion_tokens_details"] == {"reasoning_tokens": 3}
+
+
+class _BrokenStream(_FakeStream):
+    """A stream whose connection fails after ``lines``."""
+
+    def __init__(self, error: BaseException, lines=()):
+        super().__init__(lines)
+        self._error = error
+
+    async def aiter_bytes(self):
+        for line in self._lines:
+            yield (line + "\n").encode("utf-8")
+        raise self._error
+
+
+class TestADamagedTlsRecord:
+    """httpcore hands an ssl.SSLError on an open connection through raw, not as an httpx error. It is retried like
+    one, on a new connection; a certificate that fails verification is not retried at all."""
+
+    attempts: list
+
+    def _run(self, *failures: BaseException, stream: bool = False):
+        """The first attempts fail with ``failures``, the next one answers; ``self.attempts`` counts them."""
+        import asyncio
+        import json
+
+        import httpx
+
+        client = _client(max_retries=2, retry_backoff=0)
+        self.attempts = attempts = []
+
+        def failure():
+            attempts.append(1)
+            return failures[len(attempts) - 1] if len(attempts) <= len(failures) else None
+
+        if stream:
+            def open_stream(*_args, **_kwargs):
+                error = failure()
+                return _BrokenStream(error) if error else _FakeStream(
+                    [f"data: {json.dumps(_COMPLETED)}", "data: [DONE]"])
+            client._stream = open_stream
+        else:
+            client.supports_streaming = lambda: False
+
+            async def post(_client, _url, _payload):
+                error = failure()
+                if error:
+                    raise error
+                return httpx.Response(200, json=_COMPLETED["response"])
+            client._post = post
+
+        async def collect():
+            return [chunk async for chunk in client.chat_tools_streaming([], [])]
+
+        return asyncio.run(collect())
+
+    @pytest.mark.parametrize("stream", [False, True])
+    def test_a_bad_record_mac_is_tried_again(self, stream):
+        import ssl
+
+        bad_record = ssl.SSLError(1, "[SSL: SSLV3_ALERT_BAD_RECORD_MAC] sslv3 alert bad record mac")
+        chunks = self._run(bad_record, stream=stream)
+        assert len(self.attempts) == 2
+        assert chunks[-1]["type"] == "final" and not chunks[-1]["assistant"].get("error"), chunks[-1]
+
+    @pytest.mark.parametrize("stream", [False, True])
+    def test_a_failed_certificate_is_not_tried_again(self, stream):
+        import ssl
+
+        cert = ssl.SSLCertVerificationError(1, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed")
+        with pytest.raises(ssl.SSLCertVerificationError):
+            self._run(cert, stream=stream)
+        assert len(self.attempts) == 1
+
+    def test_a_run_that_has_ended_is_kept_when_the_record_breaks_after(self):
+        """As for a dropped connection: the terminal event arrived, only the stream's close did not."""
+        import asyncio
+        import json
+        import ssl
+
+        client = _client(max_retries=2, retry_backoff=0)
+        self.attempts = []
+
+        def open_stream(*_args, **_kwargs):
+            self.attempts.append(1)
+            return _BrokenStream(ssl.SSLError(1, "bad record mac"), [f"data: {json.dumps(_COMPLETED)}"])
+        client._stream = open_stream
+
+        async def collect():
+            return [chunk async for chunk in client.chat_tools_streaming([], [])]
+
+        chunks = asyncio.run(collect())
+        assert len(self.attempts) == 1
+        assert chunks[-1]["type"] == "final" and not chunks[-1]["assistant"].get("error"), chunks[-1]
+
+    def test_a_certificate_wrapped_by_the_handshake_is_not_tried_again(self):
+        """During the handshake httpcore raises the verification failure as a ConnectError."""
+        import ssl
+
+        import httpx
+
+        cert = ssl.SSLCertVerificationError(1, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed")
+        try:
+            raise httpx.ConnectError(str(cert)) from cert
+        except httpx.ConnectError as caught:
+            wrapped = caught
+        with pytest.raises(httpx.ConnectError):
+            self._run(wrapped)
+        assert len(self.attempts) == 1

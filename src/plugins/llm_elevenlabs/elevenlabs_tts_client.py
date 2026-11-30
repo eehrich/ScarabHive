@@ -38,6 +38,7 @@ from agent_system.llm.tts import (
     notify_tts_request, notify_tts_response,
 )
 from plugins.llm_common.http_status import RETRYABLE_STATUS
+from plugins.llm_common.network_errors import NETWORK_ERRORS, is_permanent_network_error
 
 if TYPE_CHECKING:
     from agent_system.config.models import TTSModelConfig
@@ -253,7 +254,9 @@ class ElevenLabsTTSClient(TTSClient):
                         audio_seconds=result.duration_seconds,
                         audio_bytes_len=len(result.audio_data))
                     return result
-            except httpx.TransportError as exc:
+            except NETWORK_ERRORS as exc:
+                if is_permanent_network_error(exc):
+                    raise await self._failed(url, started, exc)
                 last_error = exc
             if attempt < self.max_retries:
                 delay = 2.0 * (attempt + 1)

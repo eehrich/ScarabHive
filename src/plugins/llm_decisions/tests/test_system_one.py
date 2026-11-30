@@ -651,3 +651,34 @@ async def test_a_cancel_in_flight_ends_the_call():
         token.cancel()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(call, timeout=5)
+
+
+def _certificate_failure() -> httpx.ConnectError:
+    """A certificate that failed verification, as httpcore raises it from the handshake."""
+    import ssl
+
+    cert = ssl.SSLCertVerificationError(1, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed")
+    try:
+        raise httpx.ConnectError(str(cert)) from cert
+    except httpx.ConnectError as wrapped:
+        return wrapped
+
+
+async def test_a_bad_record_mac_is_tried_again(monkeypatch):
+    """httpcore passes an ssl.SSLError on an open connection through raw, no httpx error."""
+    import ssl
+
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(asyncio, "sleep", lambda delay: real_sleep(0))
+    sent = []
+    with _respond(ssl.SSLError(1, "bad record mac"), _response(), record=sent):
+        result = await _client(max_retries=1).decide(STATE, SAFE_TO_RUN)
+    assert len(sent) == 2 and result["safe_to_run"].value == 0.05
+
+
+async def test_a_failed_certificate_is_not_tried_again():
+    sent = []
+    with _respond(_certificate_failure(), _response(), record=sent):
+        with pytest.raises(DecisionsError, match="CERTIFICATE_VERIFY_FAILED"):
+            await _client(max_retries=2).decide(STATE, SAFE_TO_RUN)
+    assert len(sent) == 1

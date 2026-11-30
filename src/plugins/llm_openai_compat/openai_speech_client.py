@@ -39,6 +39,7 @@ from agent_system.llm.tts import (
 )
 from plugins.llm_common.api_keys import resolve_api_key
 from plugins.llm_common.http_status import RETRYABLE_STATUS
+from plugins.llm_common.network_errors import NETWORK_ERRORS, is_permanent_network_error
 
 if TYPE_CHECKING:
     from agent_system.config.models import TTSModelConfig
@@ -241,7 +242,9 @@ class OpenAISpeechTTSClient(TTSClient):
                         audio_seconds=result.duration_seconds,
                         audio_bytes_len=len(result.audio_data))
                     return result
-            except httpx.TransportError as e:  # includes TimeoutException
+            except NETWORK_ERRORS as e:  # includes TimeoutException
+                if is_permanent_network_error(e):
+                    raise await self._failed(url, started, e)
                 last_error = e
             if attempt < self.max_retries:
                 delay = 2.0 * (attempt + 1)

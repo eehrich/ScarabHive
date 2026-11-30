@@ -215,6 +215,27 @@ class TestGeminiTTSClient:
         assert result.audio_data == pcm
 
     @pytest.mark.asyncio
+    async def test_a_bad_record_mac_is_retried_a_failed_certificate_is_not(self, mock_genai, no_sleep):
+        """httpcore passes an ssl.SSLError on an open connection through raw; a failed certificate does not heal."""
+        import ssl
+
+        import httpx
+
+        pcm = b"\x00\x00" * 100
+        mock_genai._client.models.generate_content = MagicMock(
+            side_effect=[ssl.SSLError(1, "bad record mac"), _make_mock_response(pcm)])
+        assert (await mock_genai.synthesize("Test")).audio_data == pcm
+
+        cert = ssl.SSLCertVerificationError(1, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed")
+        try:
+            raise httpx.ConnectError(str(cert)) from cert
+        except httpx.ConnectError as wrapped:
+            mock_genai._client.models.generate_content = MagicMock(side_effect=wrapped)
+        with pytest.raises(httpx.ConnectError):
+            await mock_genai.synthesize("Test")
+        assert mock_genai._client.models.generate_content.call_count == 1
+
+    @pytest.mark.asyncio
     async def test_retry_exhausted(self, mock_genai, no_sleep):
         """Should raise after exhausting all retries."""
         from google.genai.errors import ServerError

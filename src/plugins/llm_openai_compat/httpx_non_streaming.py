@@ -18,6 +18,8 @@ from agent_system.llm.models import (
     LLMServerError,
 )
 from agent_system.llm.structured_output import ResponseFormat
+from plugins.llm_common.network_errors import (
+    NETWORK_ERRORS, failed_after, is_permanent_network_error)
 from plugins.llm_common.request_end import ending_error as _ending_error
 
 from .httpx_config import _MAX_HEALS
@@ -330,7 +332,7 @@ class HTTPXNonStreamingMixin:
                 except Exception as e:
                     last_exception = e
                     err_label = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
-                    if attempt < self.max_retries:
+                    if attempt < self.max_retries and not is_permanent_network_error(e):
                         backoff_time = self.retry_backoff * (2 ** attempt)
                         logger.warning(
                             f"Request failed (attempt {attempt + 1}/{self.max_retries + 1}) "
@@ -341,22 +343,22 @@ class HTTPXNonStreamingMixin:
                         await self._cancellable_sleep(backoff_time, cancellation_token)
                     else:
                         logger.error(
-                            f"Request failed after {self.max_retries + 1} attempts "
+                            f"Request failed {failed_after(e, self.max_retries + 1)} "
                             f"model={self.model} url={url}: {err_label}"
                         )
-                        await self._report_status(status_scope, f"Request failed after retries: {self.model} ({err_label})")
-                        await _report_end(error=f"Request failed after {self.max_retries + 1} attempts ({err_label})")
-                        if isinstance(last_exception, httpx.TransportError):
+                        await self._report_status(status_scope, f"Request failed {failed_after(e, self.max_retries + 1)}: {self.model} ({err_label})")
+                        await _report_end(error=f"Request failed {failed_after(e, self.max_retries + 1)} ({err_label})")
+                        if isinstance(last_exception, NETWORK_ERRORS):
                             raise LLMConnectionError(
-                                f"HTTP request failed after {self.max_retries + 1} attempts ({err_label}) url={url}",
+                                f"HTTP request failed {failed_after(e, self.max_retries + 1)} ({err_label}) url={url}",
                                 provider="openai_httpx", model=self.model,
                             ) from last_exception
                         if isinstance(last_exception, (ValueError, httpx.HTTPError)):
                             raise LLMServerError(
-                                f"HTTP request failed after {self.max_retries + 1} attempts ({err_label}) url={url}",
+                                f"HTTP request failed {failed_after(e, self.max_retries + 1)} ({err_label}) url={url}",
                                 provider="openai_httpx", model=self.model,
                             ) from last_exception
-                        raise Exception(f"HTTP request failed after {self.max_retries + 1} attempts ({err_label}) url={url}") from last_exception
+                        raise Exception(f"HTTP request failed {failed_after(e, self.max_retries + 1)} ({err_label}) url={url}") from last_exception
 
             # The attempts ran out on a retry (a retryable answer on the last
             # one): typed, so the agent's fallback chain moves on -- a plain

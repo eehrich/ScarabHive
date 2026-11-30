@@ -217,7 +217,8 @@ HTTP 5xx | retry after 1, 2, 4 s; then LLMServerError
 HTTP 400 "too many states" | retry after 2, 4, 8 s
 rate limit (the error names 429, rate limit, quota, resource_exhausted or too many requests) | retry after the delay Google names plus 2 s, else 60 s; then LLMQuotaExhaustedError if it says quota or exhausted, else LLMRateLimitError
 any other HTTP 4xx (not 408) | no retry: httpx.HTTPStatusError at once, so the fallback and the block of a dead key or model come without delay
-timeout, stall, dropped connection, thinking loop | retry after 1, 2, 4 s; then LLMConnectionError
+timeout, stall, dropped connection (a raw ssl.SSLError included), thinking loop | retry after 1, 2, 4 s; then LLMConnectionError
+a certificate that fails verification, a URL without a scheme | no retry: LLMConnectionError at once
 MALFORMED_FUNCTION_CALL (streamed: only without text and tool calls) | retry after 1, 2, 3 s with mode ANY; the last one is handed over as it is
 MAX_TOKENS without a tool call, streamed | retry after 1 s; the last one is handed over as it is
 @{body}
@@ -234,6 +235,7 @@ rate limit (as above) | up to 2 retries after the delay Google names plus 2 s, e
 other 5xx | retry after 1, 2, 4 s; then LLMServerError
 any other HTTP 4xx (not 408) | no retry: httpx.HTTPStatusError at once
 timeout, stall, connection error, thinking loop | retry after 1, 2, 4 s; then LLMConnectionError
+a certificate that fails verification, a URL without a scheme | no retry: LLMConnectionError at once
 MALFORMED_FUNCTION_CALL without a tool call, or with a tool call whose arguments are empty (streamed) | retry after 1, 2, 3 s with mode ANY
 MAX_TOKENS without a tool call, streamed | retry after 1 s
 @{body}
