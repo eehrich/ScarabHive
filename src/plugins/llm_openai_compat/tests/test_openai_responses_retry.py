@@ -487,7 +487,7 @@ class TestAReleasedPinHealsOnlyWhatItsBackendSigned:
 
     @pytest.fixture
     def pinned(self, monkeypatch):
-        from plugins.llm_openai_compat import openai_responses_client as module
+        from plugins.llm_openai_compat import openrouter_routing as module
 
         async def pin(routing, messages, base_url, verify, recent_backend=None):
             return {"order": ["google-vertex"], "allow_fallbacks": False}

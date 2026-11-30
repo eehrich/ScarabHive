@@ -95,14 +95,14 @@ from plugins.llm_common.model_dialects import (
     resolve_tool_schema_dialect,
     tool_schema_sanitizer,
 )
-from .httpx_client import (
-    HTTPXTimeoutConfig,
-    _ending_error,
+from plugins.llm_common.request_end import ending_error as _ending_error
+from . import openrouter_routing
+from .httpx_config import HTTPXTimeoutConfig
+from .openrouter_routing import (
     is_price_wish_refusal,
     openrouter_routing_info,
     release_provider_pin,
     routing_on_the_wire,
-    routing_pinned_to_last_backend,
 )
 from plugins.llm_common.http_status import retry_after_seconds
 from plugins.llm_common.quota import quota_exhausted
@@ -1352,7 +1352,7 @@ class OpenAIResponsesClient(LLMClient):
         # Resolved once: the reasoning-artifact heals below rebuild the
         # payload, and the rebuilt request must keep the pin. OpenRouter only,
         # like the httpx route: another endpoint is never asked for the list.
-        provider = (await routing_pinned_to_last_backend(
+        provider = (await openrouter_routing.routing_pinned_to_last_backend(
             self.provider_routing, messages, self.base_url,
             httpx_verify(self.ssl_verify), recent_backend=self.recent_backend())
             if self._is_openrouter else self.provider_routing)

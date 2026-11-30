@@ -607,7 +607,7 @@ def _answer_script(streaming: bool):
 @pytest.mark.parametrize("streaming", [True, False], ids=["stream", "no stream"])
 async def test_a_pinned_backends_cap_is_asked_once_more_without_the_pin(streaming, monkeypatch):
     """A cap behind a pin is often that one backend's: the model was blocked for everyone instead."""
-    from plugins.llm_openai_compat import httpx_client as module
+    from plugins.llm_openai_compat import openrouter_routing as module
 
     async def pinned(*args, **kwargs):
         return {"order": ["One Backend"], "allow_fallbacks": False}

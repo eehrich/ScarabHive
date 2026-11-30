@@ -31,12 +31,12 @@ sys.path.insert(0, str(Path(__file__).parents[3]))
 from agent_system.llm import backend_affinity
 from agent_system.llm.models import ChatMessage
 from agent_system.llm.tls import httpx_verify
-from plugins.llm_openai_compat import httpx_client
+from plugins.llm_openai_compat import openrouter_routing
 from plugins.llm_openai_compat.httpx_client import (
     HTTPXOpenAIClient,
     openrouter_routing_info,
-    routing_pinned_to_last_backend,
 )
+from plugins.llm_openai_compat.openrouter_routing import routing_pinned_to_last_backend
 from plugins.llm_openai_compat.openai_responses_client import OpenAIResponsesClient
 from plugins.llm_openrouter.openrouter_sdk_client import OpenRouterSDKClient
 
@@ -67,8 +67,8 @@ def _history(backend):
 @pytest.fixture(autouse=True)
 def provider_list(monkeypatch):
     """The list is process-wide state: every test starts with none loaded."""
-    monkeypatch.setattr(httpx_client, "_provider_slugs", {})
-    monkeypatch.setattr(httpx_client, "_provider_slugs_loaded_at", float("-inf"))
+    monkeypatch.setattr(openrouter_routing, "_provider_slugs", {})
+    monkeypatch.setattr(openrouter_routing, "_provider_slugs_loaded_at", float("-inf"))
 
 
 @pytest.fixture(autouse=True)
@@ -84,9 +84,9 @@ def model_list(monkeypatch):
 @pytest.fixture
 def published(provider_list, monkeypatch):
     """The list as if loaded just now -- for tests about the order, not the load."""
-    monkeypatch.setattr(httpx_client, "_provider_slugs",
+    monkeypatch.setattr(openrouter_routing, "_provider_slugs",
                         {p["name"]: p["slug"] for p in PROVIDERS["data"]})
-    monkeypatch.setattr(httpx_client, "_provider_slugs_loaded_at", time.monotonic())
+    monkeypatch.setattr(openrouter_routing, "_provider_slugs_loaded_at", time.monotonic())
 
 
 @pytest.fixture
@@ -95,7 +95,7 @@ def lookup(monkeypatch):
     its own TLS setting."""
     table = {p["name"]: p["slug"] for p in PROVIDERS["data"]}
     fake = AsyncMock(side_effect=lambda base_url, name, verify: table.get(name))
-    monkeypatch.setattr(httpx_client, "_provider_slug", fake)
+    monkeypatch.setattr(openrouter_routing, "_provider_slug", fake)
     return fake
 
 
@@ -198,7 +198,7 @@ class TestTheProviderList:
         gateway = _Gateway(PROVIDERS)
         monkeypatch.setattr(httpx, "AsyncClient", gateway)
         await routing_pinned_to_last_backend(dict(VERTEX_FIRST), _history("Google AI Studio"), OPENROUTER, True)
-        monkeypatch.setattr(httpx_client, "_provider_slugs_loaded_at", float("-inf"))
+        monkeypatch.setattr(openrouter_routing, "_provider_slugs_loaded_at", float("-inf"))
         await routing_pinned_to_last_backend(dict(VERTEX_FIRST), _history("Google AI Studio"), OPENROUTER, True)
         assert len(gateway.urls) == 1
         await routing_pinned_to_last_backend(dict(VERTEX_FIRST), _history("New Host"), OPENROUTER, True)
