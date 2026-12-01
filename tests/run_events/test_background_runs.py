@@ -524,3 +524,23 @@ async def test_status_lines_are_kept_updated_and_closed_on_step_messages(session
     kept2 = await manager.load_session(USER, run2.session_id)
     assert kept2["messages"][1]["status_lines"][0]["phase"] == "error"
     assert kept2["messages"][1]["status_lines"][0]["message"] == "read_file c.c: no result, the run ended"
+
+
+async def test_a_run_let_go_of_no_longer_keeps_the_machine_awake(sessions, store):
+    """A watch that stopped (the plugin reloads) lets go of the machine with the run: the takeover holds it anew, and
+    a reporter left behind would keep a Windows machine and its screen on until the process ends."""
+    from agent_system.core import keep_awake
+    from agent_system.run_events import reporter_for
+
+    keep_awake.use_keeper(keep_awake.Keeper(setter=lambda flags: 1, how=lambda: keep_awake.DISPLAY))
+    try:
+        manager, parent = sessions
+        run, _ = await _opened(manager, parent)
+        assert keep_awake.keeper().held == 1
+        run.detach()
+        assert keep_awake.keeper().held == 0
+        assert reporter_for(run.session_id) is None, "the reporter let go of still speaks for the session"
+        await run.close("cancelled")   # an end that comes after all is still written
+        assert store.run(run.session_id)["state"] == "cancelled"
+    finally:
+        keep_awake.use_keeper(None)

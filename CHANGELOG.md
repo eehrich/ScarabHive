@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- AI tasks: an admin picks the LLM profile a task's agent runs on, from the profiles the app runs now; one a reload
+  took away runs on the agent's own.
+- A Windows machine stays awake while this process runs agent work, and the screen stays on with it (on Modern
+  Standby the screen going dark puts the machine to sleep). `AGENT_KEEP_AWAKE=system` lets the screen go dark,
+  `off` holds nothing; nothing is held on other systems.
+- panel-kit: `filePicker` picks a file in the folder picker's dialog (`GET /dirs?files=true` lists a folder's
+  files too, without hidden or private ones).
+- tests/software: `requirements/browser-tests.txt` and how to run the browser tests locally.
+
+### Fixed
+
+- The agents of a state machine resumed after a restart, and those its tools start, are shown below the session
+  that started the machine again; a panel's task keeps its session as its turn begins, not only at its end.
+- An allowed pattern with a glob in its tool part (`server/prefix_*`) dropped its server at discovery, and the agent
+  got none of its tools.
+- A `data-pk-panel` link from a panel to its own start page went nowhere once the panel had moved to another page.
+- The sqlite-vec vector store deleted ids in one `IN (...)` list, past SQLite's variable limit after a large change.
+
 ## [0.7.2] - 2026-11-25
 
 ### Security

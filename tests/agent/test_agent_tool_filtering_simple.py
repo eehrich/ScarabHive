@@ -53,6 +53,19 @@ def test_filter_patterns():
     assert "datetime.get_time" in effective and "datetime.other" in effective
     assert "other" not in effective
 
+
+def test_a_glob_in_the_tool_part_lets_its_server_through_to_the_tool_filter():
+    """'reports/report_*': discovery keeps reports, the tool filter then keeps only report_*.
+    Dropped at discovery, such an agent got none of the server's tools."""
+    from agent_system.servers.agent.tool_schema_builder import server_matches_patterns, tool_matches_patterns
+
+    patterns = ["reports/report_*"]
+    assert server_matches_patterns("reports", patterns)
+    assert not server_matches_patterns("reportsx", patterns) and not server_matches_patterns("scanner", patterns)
+    assert not server_matches_patterns("reports.report_x", patterns)   # dotted externals stay strict
+    assert tool_matches_patterns("report_version", "reports", patterns)
+    assert not tool_matches_patterns("reports_ready", "reports", patterns)
+
 @pytest.mark.asyncio
 async def test_is_tool_allowed_edge_cases():
     # Create minimal system config

@@ -364,7 +364,7 @@ class BackgroundRun:
         """This process lets go of the run without its end -- the plugin that watched it stopped, and another
         watch takes it over (``open`` with its ``session_id``): no more steps, heartbeats or Stop from here."""
         self._detached = True
-        self._reporter.stop_keep_alive()
+        self._reporter.let_go()
         if self._dirty:
             # What came last is kept now, not in up to SAVE_S: by then an end written from elsewhere (ended) would
             # be written over with the list from before it.

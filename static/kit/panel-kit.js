@@ -545,7 +545,9 @@ const WORDS = {
     countdownLeft: (clock) => `${clock} left`, countdownOver: (clock) => `overdue by ${clock}`,
     countdownDays: (days, hours) => `${days} days ${hours} h`,
     folders: { title: 'Choose a folder', choose: 'Choose', up: 'Up one level', top: 'The allowed folders',
-      list: 'Folders', hint: 'A double click opens a folder.', empty: 'No folders in here', truncated: (count) => `Only the first ${count} folders are shown` },
+      list: 'Folders', hint: 'A double click opens a folder.', empty: 'No folders in here', truncated: (count) => `Only the first ${count} folders are shown`,
+      fileTitle: 'Choose a file', fileList: 'Folders and files', fileHint: 'A double click opens a folder or chooses a file.',
+      fileEmpty: 'Nothing in here', fileTruncated: (count) => `Only the first ${count} entries are shown` },
   },
   de: {
     notice: 'Hinweis', confirm: 'Bestätigen', input: 'Eingabe', cancel: 'Abbrechen',
@@ -568,7 +570,9 @@ const WORDS = {
     countdownLeft: (clock) => `noch ${clock}`, countdownOver: (clock) => `seit ${clock} überfällig`,
     countdownDays: (days, hours) => `${days} Tage ${hours} Std`,
     folders: { title: 'Ordner wählen', choose: 'Wählen', up: 'Eine Ebene höher', top: 'Die erlaubten Ordner',
-      list: 'Ordner', hint: 'Ein Doppelklick öffnet einen Ordner.', empty: 'Hier sind keine Ordner', truncated: (count) => `Nur die ersten ${count} Ordner sind zu sehen` },
+      list: 'Ordner', hint: 'Ein Doppelklick öffnet einen Ordner.', empty: 'Hier sind keine Ordner', truncated: (count) => `Nur die ersten ${count} Ordner sind zu sehen`,
+      fileTitle: 'Datei wählen', fileList: 'Ordner und Dateien', fileHint: 'Ein Doppelklick öffnet einen Ordner oder wählt eine Datei.',
+      fileEmpty: 'Hier ist nichts', fileTruncated: (count) => `Nur die ersten ${count} Einträge sind zu sehen` },
   },
 };
 const word = (key) => (WORDS[document.documentElement.lang.slice(0, 2).toLowerCase()] || WORDS.en)[key];
@@ -1283,9 +1287,12 @@ let folderPickers = 0;
  * or Enter opens it, the arrow keys move, Backspace and the up button go to the parent. Choose takes the selected
  * folder, else the one shown. Resolves with its path, or null for Cancel or Escape. A refusal of the server (a 422
  * with its detail) is said in the dialog; a start that is refused falls back to the allowed folders.
+ * With `files` (or through filePicker) the folder's files are listed below its folders (`?files=true`): a folder
+ * still opens, Choose takes the selected file only, and a double click or Enter on a file takes it.
  */
-export function folderPicker({ url, title = word('folders').title, start = '' } = {}) {
+export function folderPicker({ url, title, start = '', files = false } = {}) {
   const say = word('folders');
+  title ??= files ? say.fileTitle : say.title;
   const id = `pk-folders-${++folderPickers}`;
   const latest = `${id}:load`;
   return new Promise((resolve) => {
@@ -1299,9 +1306,9 @@ export function folderPicker({ url, title = word('folders').title, start = '' } 
           aria-label="${say.up}" disabled>${icon('arrow-up', { size: 'sm' })}</button>
           <span class="pk-folders-path pk-grow" aria-live="polite"></span></div>
         <p class="pk-callout" hidden></p>
-        <ul class="pk-folders-list" role="listbox" tabindex="0" aria-label="${say.list}"></ul>
+        <ul class="pk-folders-list" role="listbox" tabindex="0" aria-label="${files ? say.fileList : say.list}"></ul>
         <p class="pk-help" hidden></p>
-        <p class="pk-muted">${say.hint}</p>
+        <p class="pk-muted">${files ? say.fileHint : say.hint}</p>
       </div>
       <div class="pk-dialog-actions"><button type="button" class="pk-btn" data-act="cancel">${word('cancel')}</button>
         <button type="button" class="pk-btn pk-btn--primary" data-act="choose" disabled>${say.choose}</button></div>
@@ -1310,7 +1317,7 @@ export function folderPicker({ url, title = word('folders').title, start = '' } 
     const list = part('[role="listbox"]');
     const up = part('[data-act="up"]');
     const choose = part('[data-act="choose"]');
-    let shown = null;  // the server's answer drawn now
+    let shown = null;  // the server's answer drawn now, its folders and files as one list of entries
     let selected = -1;
     let result = null;
 
@@ -1324,23 +1331,26 @@ export function folderPicker({ url, title = word('folders').title, start = '' } 
       } else {
         list.removeAttribute('aria-activedescendant');
       }
-      choose.disabled = !(option || shown?.path);
+      choose.disabled = files ? shown?.entries[index]?.kind !== 'file' : !(option || shown?.path);
     };
     const draw = (answer) => {
-      shown = answer;
+      const entries = [...answer.dirs.map((dir) => ({ ...dir, kind: 'dir' })),
+        ...(files ? (answer.files || []).map((file) => ({ ...file, kind: 'file' })) : [])];
+      shown = { ...answer, entries };
       part('.pk-folders-path').textContent = answer.path || say.top;
       up.disabled = !answer.path;
-      render(list, answer.dirs.map((dir, index) => html`<li role="option" id="${id}-${index}" data-index="${index}"
-        aria-selected="false">${icon('folder', { size: 'sm' })}<span>${dir.name}</span></li>`));
+      render(list, entries.map((entry, index) => html`<li role="option" id="${id}-${index}" data-index="${index}"
+        aria-selected="false">${icon(entry.kind === 'file' ? 'file-text' : 'folder', { size: 'sm' })}<span>${entry.name}</span></li>`));
       const note = part('.pk-help');
-      note.textContent = !answer.dirs.length ? say.empty : answer.truncated ? say.truncated(answer.dirs.length) : '';
+      note.textContent = !entries.length ? (files ? say.fileEmpty : say.empty)
+        : answer.truncated ? (files ? say.fileTruncated(entries.length) : say.truncated(entries.length)) : '';
       note.hidden = !note.textContent;
       list.scrollTop = 0;
       select(-1);
     };
     const load = async (path, { fallback = false } = {}) => {
       try {
-        const answer = await api(`${url}?path=${encodeURIComponent(path)}`, { quiet: true, latest });
+        const answer = await api(`${url}?path=${encodeURIComponent(path)}${files ? '&files=true' : ''}`, { quiet: true, latest });
         if (!fallback) notice(part('.pk-callout'), '');
         draw({ path: '', parent: null, truncated: false, ...answer, dirs: answer.dirs || [] });
       } catch (error) {
@@ -1350,14 +1360,14 @@ export function folderPicker({ url, title = word('folders').title, start = '' } 
       }
     };
     const open = (index) => {
-      const dir = shown?.dirs[index];
-      if (dir) load(dir.path);
+      const entry = shown?.entries[index];
+      if (entry?.kind === 'file') { result = entry.path; dialog.close(); } else if (entry) load(entry.path);
     };
 
     up.addEventListener('click', () => { if (shown?.path) load(shown.parent ?? ''); });
     part('[data-act="cancel"]').addEventListener('click', () => dialog.close());
     choose.addEventListener('click', () => {
-      result = selected >= 0 ? shown.dirs[selected].path : shown?.path || null;
+      result = selected >= 0 ? shown.entries[selected].path : files ? null : shown?.path || null;
       dialog.close();
     });
     list.addEventListener('click', (event) => {
@@ -1369,7 +1379,7 @@ export function folderPicker({ url, title = word('folders').title, start = '' } 
       if (option) open(Number(option.dataset.index));
     });
     list.addEventListener('keydown', (event) => {
-      const count = shown?.dirs.length || 0;
+      const count = shown?.entries.length || 0;
       const moves = { ArrowDown: selected + 1, ArrowUp: selected - 1, Home: 0, End: count - 1 };
       if (event.key in moves) {
         event.preventDefault();
@@ -1392,6 +1402,12 @@ export function folderPicker({ url, title = word('folders').title, start = '' } 
     list.focus();
     load(String(start || ''));
   });
+}
+
+/** A file on the server, picked in the folder picker's dialog: folderPicker with `files` (see there). Resolves with
+ * the file's path, or null. */
+export function filePicker(options = {}) {
+  return folderPicker({ ...options, files: true });
 }
 
 /** The filled-in fields of a form as query parameters; empty ones are left out. */

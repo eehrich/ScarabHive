@@ -22,7 +22,7 @@ ICONS = sorted({
     "menu", "x", "minus", "maximize-2", "minimize-2", "panel-right", "panel-left",
     "picture-in-picture-2", "external-link", "pin", "pin-off", "search", "command",
     "layout-grid", "grip-vertical", "chevron-down", "chevron-right", "chevron-left",
-    "chevron-up", "chevrons-down-up", "ellipsis", "ellipsis-vertical", "arrow-left",
+    "chevron-up", "chevrons-down-up", "ellipsis", "ellipsis-vertical", "arrow-left", "arrow-right",
     # theme and account
     "sun", "moon", "monitor", "user", "log-out", "settings", "key-round",
     # actions

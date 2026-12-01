@@ -126,6 +126,7 @@ EXPECTED = [
     "stat draws a figure with its label, value, sub-line and tone, a button only to click or toggle, and escapes what it shows",
     "dueBadge says overdue, soon or later against a fixed clock, a date is due by its end, in the page language",
     "a countdown ticks every second only while the panel is in sight, on one timer that stops when the last one goes",
+    "filePicker lists folders and files, opens a folder, chooses only a file, and a double click takes one",
     "folderPicker lists folders, moves and opens with the keys, goes up, says a refusal in the dialog, and resolves the choice or null",
 ]
 
