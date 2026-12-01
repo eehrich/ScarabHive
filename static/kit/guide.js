@@ -1,4 +1,5 @@
-// <pk-guide>: the kit's AmigaGuide viewer -- a node of a guide with the viewer's buttons, links, Retrace and search.
+// <pk-guide>: the kit's AmigaGuide viewer -- a node of a guide with Back/Forward, Contents, Index, links, search and
+// the pages before and after it.
 //
 //   <pk-guide></pk-guide>                                   the ScarabHive manual, its main node
 //   <pk-guide guide="my_plugin" node="config"></pk-guide>   a plugin's own guide, inside the plugin's panel
@@ -12,14 +13,19 @@
 // (bubbles) after each page shown: detail is the node, or {query} for a search.
 // Give the element a height (or let a flex column give it one) and it scrolls itself; without one, the nearest
 // scrolling box around it does -- never anything outside this document, which in the shell would be the shell.
-import { api, html, trusted, render, icon, emptyState, skeleton, notice, errorText, isAborted, setQuery, setTitle } from './panel-kit.js';
+//
+// An HTML page in a guide (@{html} .. @{body}, @embed x.html) runs in a sandboxed frame without this page's origin:
+// its scripts cannot read the sign-in, call the API as the reader or reach into the shell. It gets the kit's look
+// and theme, says how tall it is, hands its links to the viewer, and asks it through `guide` (open, openPanel,
+// toast) -- see embedAsks().
+import {
+  api, html, trusted, render, icon, emptyState, skeleton, notice, errorText, isAborted, setQuery, setTitle, toast,
+  openPanel, escapeHtml, onThemeChange, onStyleChange,
+} from './panel-kit.js';
 
 const MANUAL = { guide: 'scarabhive', node: 'main' };
 // Where the buttons lead before a node has said so (a search as the first page): the manual.
-const MANUAL_NAV = { contents: MANUAL, index: { guide: 'scarabhive', node: 'index' }, help: { guide: 'scarabhive', node: 'help' } };
-// The AmigaGuide window's buttons, in its order, each with an icon from the kit sprite.
-const BUTTONS = [['contents', 'Contents', 'book-open'], ['index', 'Index', 'scroll-text'], ['help', 'Help', 'circle-help'],
-  ['retrace', 'Retrace', 'history'], ['prev', 'Browse', 'chevron-left'], ['next', 'Browse', 'chevron-right']];
+const MANUAL_NAV = { contents: MANUAL, index: { guide: 'scarabhive', node: 'index' } };
 let instances = 0;
 
 // Syntax colours: the Prism the chat uses, loaded on the first code block. Manual: it colours what it is given only.
@@ -64,6 +70,118 @@ async function highlight(root) {
   }
 }
 
+// ------------------------------------------------------------------ HTML pages
+
+// No allow-same-origin: the frame's origin is opaque, so the page's cookies, storage and API stay out of its reach.
+// No allow-popups-to-escape-sandbox either: a popup the page opens itself keeps the sandbox, and so cannot steer the
+// tab ScarabHive runs in (window.opener). A link the reader clicks goes through the viewer, which opens it as any
+// guide link: a new tab without an opener.
+const EMBED_SANDBOX = 'allow-scripts allow-popups';
+// ponytail: a page sized to the frame (100vh) would grow it on every report; a cap ends that, a scrollbar in the
+// page takes over beyond it.
+const EMBED_MAX_HEIGHT = 8000;
+const TOAST_KINDS = ['info', 'ok', 'warn', 'error'];
+const WEB = /^(https?|mailto):/i;
+/** Runs first in every HTML page: its height to the viewer, the theme from it, its links, and `guide` -- what the
+ *  page may ask. `nonce` marks what this page sends: a document the frame navigates to later does not know it. */
+const embedScript = (nonce) => `(() => {
+  const send = (message) => parent.postMessage(Object.assign({ pkGuide: 1, nonce: ${JSON.stringify(nonce)} }, message), '*');
+  const size = () => send({ action: 'height', height: Math.ceil(document.documentElement.getBoundingClientRect().height) });
+  new ResizeObserver(size).observe(document.documentElement);
+  addEventListener('load', size);
+  addEventListener('message', (event) => {
+    const data = event.source === parent ? event.data : null;
+    if (!data || data.pkGuide !== 1) return;
+    if (typeof data.theme === 'string') document.documentElement.dataset.theme = data.theme;
+    if (typeof data.style === 'string') document.documentElement.dataset.style = data.style;
+  });
+  // An SVG link's address is href or xlink:href, both in href.baseVal.
+  const address = (node) => node instanceof SVGAElement ? node.href.baseVal
+    : node instanceof Element && node.matches('a[href], area[href]') ? node.getAttribute('href') : null;
+  // A place in the page as HTML finds it: an id, an <a name>, the fragment as written and decoded; empty or "top"
+  // is the top.
+  const place = (fragment) => {
+    let decoded = fragment;
+    try { decoded = decodeURIComponent(fragment); } catch (error) { /* kept as written */ }
+    const find = (id) => id ? document.getElementById(id) || document.querySelector('a[name="' + CSS.escape(id) + '"]') : null;
+    return find(fragment) || find(decoded) || (!decoded || decoded.toLowerCase() === 'top' ? document.documentElement : null);
+  };
+  // The link found along the composed path: inside a shadow root too. A click a handler of the page took
+  // (preventDefault) stays theirs.
+  const follow = (event) => {
+    if (event.defaultPrevented || (event.type === 'auxclick' && event.button !== 1)) return;
+    const link = event.composedPath().find((node) => address(node));
+    if (!link) return;
+    event.preventDefault();
+    const href = address(link);
+    if (href.startsWith('#')) {
+      // the page's own fragment navigation (:target, hashchange; it moves no box, measured), then the viewer scrolls
+      // its own box there -- scrollIntoView would scroll the shell along
+      location.hash = href;
+      const target = place(href.slice(1));
+      if (target) send({ action: 'scroll', top: target.getBoundingClientRect().top });
+      return;
+    }
+    let url = '';
+    try { url = new URL(href, document.baseURI).href; } catch (error) { /* no address */ }
+    if (url) send({ action: 'link', url });
+  };
+  // Last of all, after the page's own handlers: this script runs before them, so its capture listener adds follow
+  // to window for the bubbling of this very click, behind every listener the page has there.
+  for (const type of ['click', 'auxclick']) addEventListener(type, () => addEventListener(type, follow, { once: true }), true);
+  // Chrome navigates the frame on a scripted click of an SVG link even when the click was cancelled (measured), and
+  // <base target> does not reach SVG links: a target of their own sends such a navigation to a popup -- the sandbox
+  // keeps it, or the popup blocker stops it -- instead of replacing the page.
+  addEventListener('click', (event) => {
+    const link = event.composedPath().find((node) => node instanceof SVGAElement);
+    if (link && !link.hasAttribute('target')) link.setAttribute('target', '_blank');
+  }, true);
+  window.guide = Object.freeze({
+    open: (target) => send({ action: 'open', target }),
+    openPanel: (path) => send({ action: 'openPanel', path }),
+    toast: (message, kind) => send({ action: 'toast', message, kind }),
+  });
+  send({ action: 'ready' });
+})();`;
+
+/** The document an HTML page runs as: the kit's stylesheet and theme, our script, then the page as written. */
+function embedDocument(source, nonce) {
+  const { theme, style } = document.documentElement.dataset;
+  const attrs = `${theme ? ` data-theme="${escapeHtml(theme)}"` : ''}${style ? ` data-style="${escapeHtml(style)}"` : ''}`;
+  return `<!doctype html><html${attrs}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">`
+    + `<base target="_blank"><link rel="stylesheet" href="${location.origin}/static/kit/kit.css">`
+    + '<style>html,body{margin:0;height:auto;min-height:0;background:transparent}body{display:flow-root}</style>'
+    + `<script>${embedScript(nonce)}</script></head><body>${source}</body></html>`;
+}
+
+// The theme and style of this page, as its frames take them: chosen while a page is open, or before its frame ran.
+const look = () => {
+  const { theme, style } = document.documentElement.dataset;
+  return { theme, style };
+};
+const toFrames = () => {
+  for (const frame of document.querySelectorAll('iframe.pk-guide-embed')) frame.contentWindow?.postMessage({ pkGuide: 1, ...look() }, '*');
+};
+onThemeChange(toFrames);
+onStyleChange(toFrames);
+
+/** What a page's guide.open() names, as a place to open: a node of this guide (a string), or {guide, node, line}
+ *  or {guide, file}. The server checks it as any link: a node that is not there, a file no guide links, opens nothing. */
+function embedTarget(target, here) {
+  const wanted = typeof target === 'string' ? { node: target } : target;
+  if (!wanted || typeof wanted !== 'object') return null;
+  const text = (value) => (typeof value === 'string' && value ? value : undefined);
+  const file = text(wanted.file);
+  return {
+    guide: text(wanted.guide) || here || MANUAL.guide,
+    node: text(wanted.node) || (file ? undefined : 'main'),
+    file,
+    line: Number.isInteger(wanted.line) && wanted.line > 0 ? wanted.line : 0,
+  };
+}
+
+// ------------------------------------------------------------------ drawing
+
 // What a page is: a node of a guide, or a documentation file next to it (a link in a README opens one).
 function place(to) {
   return to.file ? { guide: to.guide, file: to.file } : { guide: to.guide, node: to.node };
@@ -100,6 +218,11 @@ const spans = (list) => list.map(span);
 function line(l) {
   if (l.html !== undefined) return html`<div class="pk-guide-md pk-prose" data-n="${l.n}">${trusted(l.html)}</div>`;
   switch (l.kind) {
+    case 'html': {
+      // getRandomValues, not randomUUID: that one is missing on a page served over plain http
+      const nonce = [...crypto.getRandomValues(new Uint32Array(4))].map((n) => n.toString(36)).join('');
+      return html`<iframe class="pk-guide-embed" data-n="${l.n}" data-nonce="${nonce}" title="Interactive page" sandbox="${EMBED_SANDBOX}" referrerpolicy="no-referrer" srcdoc="${embedDocument(l.source, nonce)}"></iframe>`;
+    }
     case 'rule':
       return html`<hr class="pk-guide-rule" data-n="${l.n}">`;
     case 'code':
@@ -129,22 +252,38 @@ function scrollerOf(element) {
   return document.scrollingElement;
 }
 
+// The page before and after this one in the guide's order, at its end: named by its title, as docs sites do.
+const turn = (name, label, glyph) => html`<button type="button" class="pk-guide-turn pk-guide-turn--${name}" data-nav="${name}" hidden disabled>
+  <span class="pk-guide-turn-label">${name === 'prev' ? html`${icon(glyph, { size: 'sm' })}${label}` : html`${label}${icon(glyph, { size: 'sm' })}`}</span>
+  <span class="pk-guide-turn-title"></span></button>`;
+
 class GuideViewer extends HTMLElement {
   static observedAttributes = ['guide', 'node', 'file'];
 
+  constructor() {
+    super();
+    this.onMessage = (event) => this.embedAsks(event);
+  }
+
   connectedCallback() {
+    window.addEventListener('message', this.onMessage);
     if (this.page) return;  // moved in the DOM: keep what it shows
     this.key = `pk-guide-${++instances}`;
-    this.trail = [];   // what Retrace returns to: {guide, node} or {query}
+    this.trail = [];   // what Back returns to: {guide, node} or {query}, the latest last
+    this.ahead = [];   // what Forward goes to again, after Back
     this.shown = null; // on screen: a laid-out node, or {query}
     this.nav = MANUAL_NAV;  // where the buttons lead from the last node shown
     render(this, html`<div class="pk-guide-bar" role="toolbar" aria-label="Guide">
-        ${BUTTONS.map(([name, label, glyph]) => html`<button type="button" class="pk-btn pk-btn--sm" data-nav="${name}" aria-label="${name === 'prev' ? 'Browse back' : name === 'next' ? 'Browse forward' : label}" disabled>${name === 'next' ? html`${label}${icon(glyph)}` : html`${icon(glyph)}${label}`}</button>`)}
+        <button type="button" class="pk-btn pk-btn--ghost pk-btn--icon" data-nav="back" aria-label="Back" title="Back (Alt+←)" disabled>${icon('arrow-left')}</button>
+        <button type="button" class="pk-btn pk-btn--ghost pk-btn--icon" data-nav="forward" aria-label="Forward" title="Forward (Alt+→)" disabled>${icon('arrow-right')}</button>
+        <button type="button" class="pk-btn pk-btn--ghost pk-btn--sm" data-nav="contents" disabled>${icon('house')}Contents</button>
+        <button type="button" class="pk-btn pk-btn--ghost pk-btn--sm" data-nav="index" disabled>${icon('list')}Index</button>
         ${this.hasAttribute('search') && html`<form class="pk-guide-search" role="search"><input class="pk-input" type="search" name="q" placeholder="Search all guides" aria-label="Search all guides"></form>`}
       </div>
       <div class="pk-guide-stale" hidden></div>
       <div class="pk-guide-scroll">
         <article class="pk-guide-page" tabindex="-1">${skeleton(6)}</article>
+        <nav class="pk-guide-pager" aria-label="Pages in this guide">${turn('prev', 'Previous', 'chevron-left')}${turn('next', 'Next', 'chevron-right')}</nav>
         <div class="pk-guide-problems pk-prose--breaks" hidden></div>
       </div>`);
     this.page = this.querySelector('.pk-guide-page');
@@ -152,8 +291,17 @@ class GuideViewer extends HTMLElement {
     this.problems = this.querySelector('.pk-guide-problems');
     this.buttons = Object.fromEntries([...this.querySelectorAll('[data-nav]')].map((b) => [b.dataset.nav, b]));
     for (const [name, button] of Object.entries(this.buttons)) {
-      button.addEventListener('click', () => (name === 'retrace' ? this.retrace() : this.nav[name] && this.open(this.nav[name])));
+      button.addEventListener('click', () => (name === 'back' || name === 'forward' ? this.go(name)
+        : this.nav[name] && this.open(this.nav[name])));
     }
+    // as in a browser: Alt+Left and Alt+Right walk the way taken
+    this.addEventListener('keydown', (event) => {
+      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      const move = { ArrowLeft: 'back', ArrowRight: 'forward' }[event.key];
+      if (!move || event.target.closest?.('input, textarea, select, [contenteditable]')) return;
+      event.preventDefault();
+      this.go(move);
+    });
     this.page.addEventListener('click', (event) => {
       const link = event.target.closest('a[data-guide]');
       // a modified click keeps the browser's meaning: a new tab, a new window
@@ -170,6 +318,10 @@ class GuideViewer extends HTMLElement {
     const params = new URLSearchParams(this.hasAttribute('address') ? location.search : '');
     if (params.get('q')) this.search(params.get('q'));
     else this.open(this.start(params));
+  }
+
+  disconnectedCallback() {
+    window.removeEventListener('message', this.onMessage);
   }
 
   // Also for the value the attribute already has: the reader may have moved on since, and the page asks again.
@@ -194,11 +346,11 @@ class GuideViewer extends HTMLElement {
     return this.shown.query !== undefined ? { query: this.shown.query } : place(this.shown);
   }
 
-  async open(to, { retrace = false } = {}) {
+  async open(to, { move = '' } = {}) {
     try {
       const node = await api(`/api/help/node?${new URLSearchParams(place(to))}`, { latest: this.key, quiet: true });
       const focused = this.contains(document.activeElement);  // before the link that has it is drawn away
-      this.step(retrace);
+      this.step(move);
       this.shown = node;
       this.nav = node.nav;
       notice(this.stale, '');
@@ -215,11 +367,11 @@ class GuideViewer extends HTMLElement {
     }
   }
 
-  async search(query, { retrace = false } = {}) {
+  async search(query, { move = '' } = {}) {
     try {
       const result = await api(`/api/help/search?${new URLSearchParams({ q: query })}`, { latest: this.key, quiet: true });
       const focused = this.contains(document.activeElement);
-      this.step(retrace);
+      this.step(move);
       this.shown = { query };
       notice(this.stale, '');
       notice(this.problems, '');
@@ -241,18 +393,75 @@ class GuideViewer extends HTMLElement {
     }
   }
 
-  /** The trail after a page arrived: a retrace takes its station off, anything else puts the page left behind on. */
-  step(retrace) {
-    if (retrace) this.trail.pop();
-    else if (this.shown) this.trail.push(this.where());
+  /** The way taken, once a page arrived: Back moves the page left onto the way ahead, Forward back onto the way
+   *  behind, and anything else puts it behind and forgets the way ahead -- as a browser's history does. */
+  step(move) {
+    const here = this.where();
+    if (move === 'back') {
+      this.trail.pop();
+      if (here) this.ahead.push(here);
+    } else if (move === 'forward') {
+      this.ahead.pop();
+      if (here) this.trail.push(here);
+    } else {
+      if (here) this.trail.push(here);
+      this.ahead = [];
+    }
   }
 
-  // The station stays on the trail until its page arrives: a failed or overtaken load loses nothing.
-  retrace() {
-    const back = this.trail[this.trail.length - 1];
-    if (!back) return;
-    if (back.query !== undefined) this.search(back.query, { retrace: true });
-    else this.open(back, { retrace: true });
+  // The station stays on its stack until its page arrives: a failed or overtaken load loses nothing.
+  go(move) {
+    const to = (move === 'back' ? this.trail : this.ahead).at(-1);
+    if (!to) return;
+    if (to.query !== undefined) this.search(to.query, { move });
+    else this.open(to, { move });
+  }
+
+  /** What an HTML page of this viewer asks (its `guide` object, see embedScript) -- only these, each checked: its
+   *  height, its theme, a place in it to scroll to, a link clicked, a page of the help, a panel of the catalogue, a
+   *  toast. Nothing that acts as the reader: no API call. */
+  embedAsks(event) {
+    const data = event.data;
+    if (!data || data.pkGuide !== 1 || !event.source || !this.page) return;
+    const frame = [...this.page.querySelectorAll('iframe.pk-guide-embed')].find((one) => one.contentWindow === event.source);
+    // another viewer's page, a page that is gone, or a document the frame navigated to since: it has no nonce
+    if (!frame || data.nonce !== frame.dataset.nonce) return;
+    if (data.action === 'height') {
+      const height = Number(data.height);
+      if (Number.isFinite(height)) frame.style.height = `${Math.min(Math.max(Math.ceil(height), 1), EMBED_MAX_HEIGHT)}px`;
+    } else if (data.action === 'ready') {
+      frame.contentWindow.postMessage({ pkGuide: 1, ...look() }, '*');  // a theme chosen while it loaded
+    } else if (data.action === 'scroll') {
+      const top = Number(data.top);
+      const box = scrollerOf(this.page);
+      const boxTop = box === document.scrollingElement ? 0 : box.getBoundingClientRect().top;
+      if (Number.isFinite(top)) box.scrollTop += frame.getBoundingClientRect().top + top - boxTop;
+    } else if (data.action === 'link') {
+      if (typeof data.url === 'string' && WEB.test(data.url)) window.open(data.url, '_blank', 'noopener,noreferrer');
+    } else if (data.action === 'open') {
+      const to = embedTarget(data.target, this.shown?.guide);
+      if (to && !this.showsNow(to)) this.open(to);  // a page opening itself on load would do so forever
+    } else if (data.action === 'openPanel') {
+      // a path on this server, as the URL parser reads it (it drops tabs and line breaks: "/\t/host" is //host);
+      // the shell opens it only when a panel of its catalogue lies there
+      let url = null;
+      try { url = typeof data.path === 'string' && data.path.startsWith('/') ? new URL(data.path, location.origin) : null; } catch { /* no address */ }
+      // "/.//host" is of this origin, but its path "//host" names another host wherever it is used as a path
+      if (url?.origin !== location.origin || url.pathname.startsWith('//')) return;
+      const path = url.pathname + url.search + url.hash;
+      if (!openPanel(path)) window.open(path, '_blank', 'noopener');
+    } else if (data.action === 'toast' && typeof data.message === 'string' && data.message.trim()) {
+      toast(data.message.slice(0, 300), { kind: TOAST_KINDS.includes(data.kind) ? data.kind : 'info' });
+    }
+  }
+
+  /** Whether `to` is the page on screen -- node names ignore case. */
+  showsNow(to) {
+    const here = this.where();
+    // as the server reads a guide's name (help.py guide_id): "HELP:x.guide", "../x.guide" and "X" are all "x"
+    const guideId = (name) => String(name).split(/[/\\:]/).pop().toLowerCase().replace(/\.guide$/, '');
+    if (!here || here.query !== undefined || guideId(here.guide) !== guideId(to.guide)) return false;
+    return to.file ? here.file === to.file : String(here.node).toLowerCase() === String(to.node).toLowerCase();
   }
 
   // A button's address (?guide=...) is relative: right in the Help panel, which reads it. In an embedded viewer the
@@ -268,8 +477,15 @@ class GuideViewer extends HTMLElement {
    *  (last: a listener that moves the focus has the last word). */
   showing({ browse, focused }, title, query, detail) {
     for (const [name, button] of Object.entries(this.buttons)) {
-      button.disabled = name === 'retrace' ? !this.trail.length
-        : !this.nav[name] || (!browse && (name === 'prev' || name === 'next'));
+      const turning = name === 'prev' || name === 'next';
+      button.disabled = name === 'back' ? !this.trail.length
+        : name === 'forward' ? !this.ahead.length
+          : !this.nav[name] || (!browse && turning);
+      if (turning) {
+        button.hidden = button.disabled;
+        const to = this.nav[name];
+        button.querySelector('.pk-guide-turn-title').textContent = button.disabled ? '' : (to.title || to.node);
+      }
     }
     if (this.hasAttribute('address')) {
       setTitle(title);
@@ -279,11 +495,11 @@ class GuideViewer extends HTMLElement {
     this.dispatchEvent(new CustomEvent('guidechange', { bubbles: true, detail }));
   }
 
-  // The link that had the focus is gone, a Browse button at the end is disabled: the page takes it, so a keyboard
-  // or a screen reader goes on from here and not from the top of the document.
+  // The link that had the focus is gone, a button is disabled now, or the focus is on a card at the end of the page
+  // it left: the new page takes it, so a keyboard or a screen reader goes on from its top, not from the old end.
   keepFocus(focused) {
     const now = document.activeElement;
-    if (focused && (!this.contains(now) || now.disabled)) this.page.focus({ preventScroll: true });
+    if (focused && (!this.contains(now) || now.disabled || now.closest('.pk-guide-turn'))) this.page.focus({ preventScroll: true });
   }
 
   failed(what, error) {

@@ -151,7 +151,25 @@ class TestNavigation:
         assert [where for _, where in asked] == [
             "todo/main", "todo/tool", "todo/main", "todo/panel", "todo/main", "todo/main"]
 
-    def test_search_hits_are_picked_by_number_and_retraced(self, library, monkeypatch):
+    def test_forward_goes_again_where_back_came_from_until_another_page_is_opened(self, library, capsys):
+        viewer, asked = _viewer(library, ["2", "b", "f", "b", "n", "f", "q"])
+        assert viewer.start("todo/main")
+        viewer.browse()
+        assert [where for _, where in asked] == [
+            "todo/main", "todo/tool", "todo/main", "todo/tool", "todo/main", "todo/panel", "todo/panel"]
+        assert "Nothing to go forward to." in capsys.readouterr().out  # the way ahead went with the new page
+
+    def test_an_html_page_is_named_not_dropped(self, tmp_path, capsys):
+        plugin = tmp_path / "plugins" / "paged"
+        plugin.mkdir(parents=True)
+        (plugin / "plugin.toml").write_text('[plugin]\nname = "paged"\n', encoding="utf-8")
+        (plugin / "paged.guide").write_text('@node main "Paged"\nAbove\n@{html}\n<p>x</p>\n@{body}\n@endnode\n',
+                                            encoding="utf-8")
+        _, out = _page(Library([tmp_path / "plugins"]), capsys, "paged", "main")
+        assert "Above" in out and "[An interactive page: open paged/main in the web help to use it.]" in out
+        assert "<p>" not in out
+
+    def test_search_hits_are_picked_by_number_and_back_returns_to_them(self, library, monkeypatch):
         calls = []
 
         async def find_help(library_, query, *, limit):

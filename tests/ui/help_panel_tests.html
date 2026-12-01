@@ -40,47 +40,60 @@
     return doc();
   }
 
-  await check('the manual opens on its main node with Retrace and Browse back off', async () => {
+  await check('the manual opens on its main node with Back, Forward and Previous off', async () => {
     await open('/ui/panels/help');
     await until('the main node', () => pageText().includes('Welcome to the probe.'));
-    return button('retrace').disabled && button('prev').disabled && !button('next').disabled
-      && !button('help').disabled && !button('contents').disabled
-      && doc().querySelectorAll('.pk-guide-bar button svg.pk-icon').length === 6
+    // the page after this one is offered at its end, by its title; there is none before it
+    return button('back').disabled && button('forward').disabled && button('prev').hidden && !button('next').hidden
+      && button('next').querySelector('.pk-guide-turn-title').textContent === 'Second page'
+      && !button('contents').disabled && !button('index').disabled && !button('help') && !button('retrace')
+      && doc().querySelectorAll('.pk-guide-bar button svg.pk-icon').length === 4
       && frame.contentWindow.location.search.includes('node=main') && doc().title.startsWith('Probe manual');
   });
 
-  await check('a button opens its node and Retrace comes back', async () => {
+  await check('a button opens its node, Back comes back and Forward goes there again', async () => {
     const link = $('a[data-node="second"]');
     // as a keyboard would: the focus must not fall out of the viewer with the link (without preventScroll the
     // focus itself would scroll this page to the frame, and every later "the page stays put" check would fail)
     link.focus({ preventScroll: true });
     link.click();
     await until('the second node', () => pageText().includes('This is the second page.'));
-    const there = frame.contentWindow.location.search.includes('node=second') && !button('retrace').disabled
-      && doc().activeElement === $('.pk-guide-page');
-    button('retrace').click();
+    const there = frame.contentWindow.location.search.includes('node=second') && !button('back').disabled
+      && button('forward').disabled && doc().activeElement === $('.pk-guide-page');
+    button('back').click();
     await until('the main node again', () => pageText().includes('Welcome to the probe.'));
-    return there && button('retrace').disabled;
+    const back = button('back').disabled && !button('forward').disabled;
+    // as in a browser, Alt+Right goes forward again
+    $('.pk-guide-page').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, bubbles: true }));
+    await until('the second node again', () => pageText().includes('This is the second page.'));
+    const forward = !button('back').disabled && button('forward').disabled;
+    button('back').click();
+    await until('the main node once more', () => pageText().includes('Welcome to the probe.'));
+    return there && back && forward;
   });
 
-  await check('an overtaken Retrace keeps its station', async () => {
+  await check('an overtaken Back keeps its station, a new page forgets the way ahead', async () => {
     $('a[data-node="second"]').click();
     await until('the second node', () => pageText().includes('This is the second page.'));
-    button('retrace').click();  // starts loading main ...
+    button('back').click();  // starts loading main ...
     button('next').click();     // ... and this overtakes it: second -> help
     await until('the help node', () => pageText().includes('Help text.'));
-    button('retrace').click();
+    const forgotten = button('forward').disabled;  // forward went with the page opened instead
+    button('back').click();
     await until('the second node again', () => pageText().includes('This is the second page.'));
-    button('retrace').click();
+    button('back').click();
     await until('the main node', () => pageText().includes('Welcome to the probe.'));
-    return button('retrace').disabled && $('a[data-node="second"]').getAttribute('href').startsWith('?');
+    return forgotten && button('back').disabled && $('a[data-node="second"]').getAttribute('href').startsWith('?');
   });
 
-  await check('Browse forward walks the file and code keeps its lines', async () => {
+  await check('the Next card walks the file, the new page takes the focus and code keeps its lines', async () => {
+    button('next').focus({ preventScroll: true });  // as a keyboard reaches the card at the end of the page
     button('next').click();
     await until('the second node', () => pageText().includes('This is the second page.'));
     const code = [...doc().querySelectorAll('.pk-guide-line.pk-guide-pre')].map((line) => line.textContent);
-    return code.join('|') === '  code line one|  code line two' && !button('prev').disabled;
+    return code.join('|') === '  code line one|  code line two' && !button('prev').hidden
+      && button('prev').querySelector('.pk-guide-turn-title').textContent === 'Probe manual'
+      && doc().activeElement === $('.pk-guide-page');  // not the card at the end of the page it left
   });
 
   await check('a link into a plugin guide opens it with its picture', async () => {
@@ -109,13 +122,13 @@
     button('next').click();  // from the scrolled page to another long, wide one
     await until('the extra node', () => pageText().includes('Extra page.'));
     const fresh = scroller.scrollTop === 0 && scroller.scrollLeft === 0;
-    button('retrace').click();
+    button('back').click();
     await until('the plugin node again', () => pageText().includes('Plugin line one.'));
     return jumped && sideways && fresh;
   });
 
   await check('a dead link is crossed out and named below the page', async () => {
-    button('retrace').click();
+    button('back').click();
     await until('the main node', () => pageText().includes('Welcome to the probe.'));
     const problems = $('.pk-guide-problems');
     return $('.pk-guide-broken')?.textContent === ' Dead '
@@ -128,7 +141,7 @@
       && link.rel.includes('noopener') && !link.hasAttribute('data-guide');
   });
 
-  await check('a search lists its hits, a hit opens, Retrace returns to the hits', async () => {
+  await check('a search lists its hits, a hit opens, Back returns to the hits', async () => {
     const form = $('.pk-guide-search');
     form.q.value = 'this is the second';
     form.requestSubmit();
@@ -138,7 +151,7 @@
     hit.click();
     // not its text: the hit's snippet carries that too, and the check would go on before the node is open
     await until('the second node', () => !$('.pk-guide-hit') && $('.pk-guide-line.pk-guide-pre'));
-    button('retrace').click();
+    button('back').click();
     await until('the hits again', () => $('.pk-guide-hit'));
     return listed && frame.contentWindow.location.search.includes('q=this');
   });
@@ -159,7 +172,8 @@
   await check('a search as the first page still offers the manual', async () => {
     await open('/ui/panels/help?q=zzz-nowhere-zzz');
     await until('the search', () => $('.pk-guide-page .pk-guide-hit, .pk-guide-page .pk-empty'));
-    const offered = !button('contents').disabled && !button('index').disabled && !button('help').disabled;
+    const offered = !button('contents').disabled && !button('index').disabled
+      && button('prev').hidden && button('next').hidden;  // a list of hits has no page before or after it
     button('contents').click();
     await until('the main node', () => pageText().includes('Welcome to the probe.'));
     return offered;
@@ -172,7 +186,7 @@
     const plain = !$('pre.pk-guide-codeblock .token');
     $('a[data-node="second"]').click();
     await until('the second node', () => $('.pk-guide-line.pk-guide-pre'));
-    button('retrace').click();
+    button('back').click();
     await until('the colours after all', () => $('pre.pk-guide-codeblock code.language-yaml .token'));
     return plain;
   });
@@ -192,14 +206,14 @@
       && getComputedStyle(number).color !== getComputedStyle(number.parentElement).color;
     $('a[data-node="second"]').click();
     await until('the second node', () => $('.pk-guide-line.pk-guide-pre'));
-    button('retrace').click();
+    button('back').click();
     await until('the blocks page again', () => $('a[data-file]'));
     $('a[data-file]').click();
     await until('the design file', () => $('.pk-guide-md h1')?.textContent === 'Design');
     const mdNumber = await until('the colours of its code', () => $('.pk-guide-md pre code .token.number'));
     const file = frame.contentWindow.location.search.includes('file=docs%2Fdesign.md') && doc().title.startsWith('design.md')
       && getComputedStyle(mdNumber).color !== getComputedStyle(mdNumber.parentElement).color;
-    button('retrace').click();
+    button('back').click();
     await until('the blocks page once more', () => $('.pk-guide-h1')?.textContent === 'Heading');
     return drawn && kept && file;
   });
@@ -213,6 +227,95 @@
       && !small.closest('pre').hasAttribute('tabindex');
   });
 
+  await check('an HTML page runs sandboxed and as tall as it is, kit-styled, cut off from sign-in, API and shell', async () => {
+    await open('/ui/panels/help?guide=scarabhive&node=page');
+    // the links its script clicks: the viewer opens a web one without an opener, and nothing else
+    const links = [];
+    frame.contentWindow.open = (...args) => { links.push(args.join(' ')); return null; };
+    const embed = await until('the page frame', () => $('iframe.pk-guide-embed'));
+    // what its script found, said through the bridge's toast: the panel draws it, being no part of a shell
+    const report = await until('the page\'s report', () => [...doc().querySelectorAll('.pk-toast')]
+      .map((toast) => toast.textContent).find((text) => text.includes('probe ')));
+    const tall = await until('its height', () => {
+      const height = embed.getBoundingClientRect().height;
+      return height >= 321 && height < 360;
+    });
+    // a message that does not come from one of the viewer's pages is no request
+    frame.contentWindow.postMessage({ pkGuide: 1, action: 'open', target: 'help' }, '*');
+    await sleep(300);
+    // the shell switches the theme (this page plays the shell): the page follows, and says so -- now through the shell
+    const toasts = [];
+    const hear = (event) => { if (event.source === frame.contentWindow && event.data?.type === 'pk:toast') toasts.push(event.data.message); };
+    window.addEventListener('message', hear);
+    frame.contentWindow.postMessage({ type: 'pk:init', visible: true, theme: 'dark' }, location.origin);
+    const followed = await until('the page in the dark theme', () => toasts.includes('theme=dark'));
+    window.removeEventListener('message', hear);
+    return tall && followed && embed.getAttribute('sandbox') === 'allow-scripts allow-popups'
+      && window.scrollY === 0 && document.scrollingElement.scrollTop === 0  // its #box link scrolled no page around it
+      && links.join('|') === ['docs', 'svg', 'xlink', 'shadow'].map((name) => `https://example.org/${name} _blank noopener,noreferrer`).join('|')
+      && embed.contentDocument === null  // another origin: no way in from this side either
+      && report.includes('cookie=blocked') && report.includes('shell=blocked') && report.includes('api=blocked')
+      && report.includes('styled=true') && pageText().includes('Before the page.')
+      && frame.contentWindow.location.search.includes('node=page');
+  });
+
+  await check('an HTML page opens a page of the help and a panel through the viewer, nothing else', async () => {
+    // this page stands in for the shell: it greets the panel, and hears every panel the panel asks for
+    const opened = [];
+    const hear = (event) => { if (event.source === frame.contentWindow && event.data?.type === 'pk:open-panel') opened.push(event.data.path); };
+    window.addEventListener('message', hear);
+    await open('/ui/panels/help?guide=scarabhive&node=bridge');
+    frame.contentWindow.postMessage({ type: 'pk:init', visible: true }, location.origin);  // before the node's page runs
+    await until('the node the page asked for', () => pageText().includes('This is the second page.'));
+    await sleep(100);
+    window.removeEventListener('message', hear);
+    return opened.length === 1 && opened[0] === '/ui/panels/help?guide=probe&node=main'
+      && !button('back').disabled;
+  });
+
+  await check('a link to a place in an HTML page scrolls the viewer there, and nothing around it', async () => {
+    await open('/ui/panels/help?guide=scarabhive&node=anchor');
+    const opened = [];
+    frame.contentWindow.open = (url) => { opened.push(url); return null; };
+    const scroller = await until('the page frame', () => $('iframe.pk-guide-embed') && $('.pk-guide-scroll'));
+    // the page's own tabs took their clicks: no scroll, no tab opened
+    await until('the tabs handled', () => [...doc().querySelectorAll('.pk-toast')].filter((toast) => toast.textContent.includes('tab handled')).length === 2);
+    const theirs = scroller.scrollTop === 0 && opened.length === 0;
+    await until('the page as tall as it is', () => $('iframe.pk-guide-embed').getBoundingClientRect().height > 2000);
+    $('iframe.pk-guide-embed').contentWindow.postMessage('jump', '*');  // its #end link
+    await until('the viewer at the place', () => scroller.scrollTop > 1500);
+    const atEnd = scroller.scrollTop;
+    $('iframe.pk-guide-embed').contentWindow.postMessage('named', '*');  // its #middle link: the <a name>, not the input
+    await until('the viewer at the named place', () => scroller.scrollTop > 700 && scroller.scrollTop < 1400);
+    // the places lie 1000px and a line apart: scrolled once each, not twice
+    const apart = atEnd - scroller.scrollTop;
+    $('iframe.pk-guide-embed').contentWindow.postMessage('up', '*');  // its #TOP link
+    await until('the viewer back at the top of the page', () => scroller.scrollTop < 200);
+    const hashes = await until('the fragment navigations', () => {
+      const said = [...doc().querySelectorAll('.pk-toast')].map((toast) => toast.textContent.trim()).filter((text) => text.startsWith('hash '));
+      return said.length === 3 && said;
+    });
+    return theirs && apart > 1000 && apart < 1060
+      && hashes.sort().join('|') === 'hash #TOP|hash #end The end.|hash #middle The middle.'
+      && window.scrollY === 0 && document.scrollingElement.scrollTop === 0 && $('.pk-page-body').scrollTop === 0;
+  });
+
+  await check('an HTML page that opens itself on load is not taken, so it does not loop', async () => {
+    await open('/ui/panels/help?guide=scarabhive&node=loop');
+    await until('the page ran', () => [...doc().querySelectorAll('.pk-toast')].some((toast) => toast.textContent.includes('loop ran')));
+    await sleep(500);
+    const runs = [...doc().querySelectorAll('.pk-toast')].filter((toast) => toast.textContent.includes('loop ran')).length;
+    return runs === 1 && button('back').disabled;
+  });
+
+  await check("a document the frame navigated to is not heard: it does not know the page's nonce", async () => {
+    await open('/ui/panels/help?guide=scarabhive&node=foreign');
+    await until('the page frame', () => $('iframe.pk-guide-embed'));
+    await sleep(800);
+    return ![...doc().querySelectorAll('.pk-toast')].some((toast) => toast.textContent.includes('foreign'))
+      && frame.contentWindow.location.search.includes('node=foreign') && pageText().trim() === '';
+  });
+
   await check('an embedded viewer leaves the page alone and follows its attributes', async () => {
     await open('/tests/ui/help_embed_probe.html?keep=1');
     const before = frame.contentWindow.location.search;
@@ -223,7 +326,7 @@
     viewer.setAttribute('node', 'extra');
     await until('the extra node', () => pageText().includes('Extra page.'));
     const followed = absolute && frame.contentWindow.location.search === before && doc().title === 'Embed probe'
-      && !$('.pk-guide-search') && !button('retrace').disabled
+      && !$('.pk-guide-search') && !button('back').disabled
       && doc().querySelectorAll('.pk-guide-page a[data-guide]').length > 0
       && [...doc().querySelectorAll('.pk-guide-page a[data-guide]')].every((a) => a.getAttribute('href').startsWith('/ui/panels/help?'));
     const back = $('.pk-guide-page a[data-node="main"]');

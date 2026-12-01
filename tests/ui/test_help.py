@@ -160,7 +160,7 @@ def test_the_plugin_list_links_a_guide_or_else_the_readme(plugins):
     readme = library.page("readme_only", "main")
     assert "<h1>Readme</h1>" in markup(readme)  # a README is Markdown and shown as such
     assert "@decorator" in markup(readme)  # README text is text, even where it looks like a command
-    assert readme["nav"]["contents"] == {"guide": "plugins", "node": "main"}
+    assert readme["nav"]["contents"] == {"guide": "plugins", "node": "main", "title": "Plugins"}
     assert library.page("guided", "main")["problems"] == []
 
 
@@ -172,20 +172,19 @@ def test_a_link_names_another_guide_by_its_id_or_its_file(plugins, target):
     assert Library([root]).resolve("scarabhive", target) == ("guided", "main")
 
 
-def test_browse_follows_the_file_and_help_falls_back_to_the_manual(plugins):
+def test_previous_and_next_follow_the_file_unless_a_node_names_them(plugins):
     root, plugin = plugins
     plugin("guided", guide='@node main "M"\n@endnode\n@node two "T"\n@endnode\n@node three "3"\n@prev main\n@endnode')
     library = Library([root])
 
     assert library.page("guided", "two")["nav"] == {
-        "contents": {"guide": "guided", "node": "main"},
-        "index": {"guide": "guided", "node": "index"},
-        "help": {"guide": "scarabhive", "node": "help"},
-        "prev": {"guide": "guided", "node": "main"},
-        "next": {"guide": "guided", "node": "three"},
+        "contents": {"guide": "guided", "node": "main", "title": "M"},
+        "index": {"guide": "guided", "node": "index", "title": "Index"},
+        "prev": {"guide": "guided", "node": "main", "title": "M"},
+        "next": {"guide": "guided", "node": "three", "title": "3"},  # the title the viewer's "Next:" card shows
     }
     last = library.page("guided", "three")["nav"]
-    assert last["prev"] == {"guide": "guided", "node": "main"}  # @prev wins over the file order
+    assert last["prev"] == {"guide": "guided", "node": "main", "title": "M"}  # @prev wins over the file order
     assert last["next"] is None  # the generated index is not a page to browse into
 
 
@@ -258,6 +257,81 @@ def test_embed_shows_a_file_as_written_and_follows_its_changes(plugins, tmp_path
     (folder / "example.yaml").write_text("key: 22\n", encoding="utf-8")
 
     assert "key: 22" in plain_text(Library([root]).page("guided", "main"))
+
+
+HTML_PAGE = '<p>Drag @{b} the \\@ slider</p>\n<script>const tab = "a\\tb"; if (1 | 2) {}</script>'
+
+
+def test_an_html_page_in_a_node_is_taken_as_written_between_the_text_around_it():
+    result = laid_out(f'@smartwrap\n@node main "M"\nBefore\n@{{html}}\n{HTML_PAGE}\n@{{body}}\nAfter\n@endnode')
+
+    kinds = [line.get("kind") for line in result["lines"]]
+    assert kinds == [None, "html", None]
+    page = result["lines"][1]
+    # a script is no guide text: no command read in it, no escape taken off, no table cut at its |
+    assert page["source"] == HTML_PAGE and page["n"] == 4
+    assert texts(result)[0::2] == ["Before", "After"]
+    assert result["problems"] == []
+    # search reads what a reader sees of the page, not its script
+    assert "Drag @{b} the \\@ slider" in plain_text(result) and "const tab" not in plain_text(result)
+
+
+def test_an_html_page_without_its_end_is_left_out_and_the_node_still_ends():
+    guide = parse('@node main "M"\n@{html}\n<p>x</p>\n@endnode\n@node two "T"\nSecond\n@endnode', "g")
+
+    assert guide.warnings == ["line 2: @{html} without @{body} -- the page is left out"]
+    assert guide.nodes["main"].lines == []
+    assert [text for _, text in guide.nodes["two"].lines] == ["Second"]
+
+
+def test_an_indented_endnode_inside_an_html_page_is_part_of_the_page():
+    # a command stands at the start of its line: "  @endnode" is no command, here as anywhere in a guide
+    guide = parse('@node main "M"\n@{html}\n  @endnode\n<p>x</p>\n@{body}\n@endnode', "g")
+
+    assert guide.warnings == []
+    assert [raw.text for _, raw in guide.nodes["main"].lines] == ["  @endnode\n<p>x</p>"]
+
+
+def test_html_inside_a_line_is_a_mistake_not_a_page():
+    result = laid_out('@node main "M"\nSee @{html} here\n@endnode')
+
+    assert "html" not in [line.get("kind") for line in result["lines"]]
+    assert result["problems"] == ["line 2: unknown attribute @{html}"]
+
+
+def test_an_embedded_html_file_runs_as_a_page_and_follows_its_changes(plugins):
+    root, plugin = plugins
+    folder = plugin("guided", guide='@node main "G"\n@embed demo.html\n@endnode')
+    (folder / "demo.html").write_text(HTML_PAGE, encoding="utf-8")
+
+    page = Library([root]).page("guided", "main")
+    assert [(line["kind"], line["source"]) for line in page["lines"]] == [("html", HTML_PAGE)]
+
+    (folder / "demo.html").write_text("<p>Changed</p>", encoding="utf-8")
+
+    assert "Changed" in plain_text(Library([root]).page("guided", "main"))
+
+
+def test_a_file_page_opens_from_a_guide_that_holds_an_html_page(plugins):
+    # the links of a guide are gathered from every node; a page among the lines links nothing and breaks nothing
+    root, plugin = plugins
+    folder = plugin("guided", guide='@node main "G"\n@{html}\n<a href="docs/x.md">x</a>\n@{body}\n'
+                                    '@{" notes " link docs/notes.md}\n@endnode')
+    (folder / "docs").mkdir()
+    (folder / "docs" / "notes.md").write_text("# Notes\n", encoding="utf-8")
+    (folder / "docs" / "x.md").write_text("# Not linked by the guide\n", encoding="utf-8")
+    library = Library([root])
+
+    assert library.page("guided", file="docs/notes.md")["title"] == "notes.md"
+    with pytest.raises(KeyError):
+        library.page("guided", file="docs/x.md")  # an <a> in a page unlocks no file
+
+
+def test_an_html_page_closes_a_code_block_left_open_before_it():
+    result = laid_out('@node main "M"\n@{code yaml}\nk: 1\n@{html}\n<p>x</p>\n@{body}\n@endnode')
+
+    assert [line.get("kind") for line in result["lines"]] == ["code", "html"]
+    assert result["problems"] == ["line 2: @{code} without @{body}"]
 
 
 def kinds(result):
@@ -615,7 +689,7 @@ def test_a_readme_opens_its_docs_in_the_viewer_and_keeps_the_rest_as_text(plugin
     assert (design["node"], design["file"], design["title"]) == (None, "docs/design.md", "design.md")
     assert "<h1>Design</h1>" in markup(design) and 'data-file="docs/sibling.md"' in markup(design)
     assert "<a>secret</a>" in markup(design)  # only documentation files open as pages
-    assert design["nav"]["contents"] == {"guide": "docs", "node": "main"}
+    assert design["nav"]["contents"] == {"guide": "docs", "node": "main", "title": "docs"}
     for file in ("secrets.env", "schema.yaml", "../other/x.md", "docs/missing.md"):
         with pytest.raises(KeyError):
             library.page("docs", file=file)

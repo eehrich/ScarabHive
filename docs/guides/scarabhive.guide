@@ -14,7 +14,7 @@ REST API, all driven by YAML configuration. This guide is the manual for
 both sides: for the people who install, run and use it, and for the people
 who extend it with plugins, agents and panels.
 
-Pick a topic below, or use Contents and Browse to move around. Every
+Pick a topic below, or use Contents and the Next card at the end of a page to move around. Every
 plugin has a manual of its own -- its panel, its tools and hooks with their
 parameters, and how to set it up:
 
@@ -2167,12 +2167,19 @@ are reading.
 
 @{table}
 Button | Leads to
+Back (arrow left) | the page you came from; Alt+Left does the same
+Forward (arrow right) | the page you went back from; Alt+Right does the same
 Contents | the table of contents of the guide you are reading
 Index | the guide's index; a guide without one gets an alphabetical list of its nodes
-Help | this page, unless a guide names a help node of its own
-Retrace | back to the page you came from
-Browse < and > | the previous and the next node in reading order
 @{body}
+
+Back and Forward work as in a web browser: opening another page forgets
+the way forward.
+
+@{h2}At the end of a page
+
+Two cards name the previous and the next page of the guide in reading
+order. A list of search hits has none.
 
 @{h2}Buttons in the text
 
@@ -2187,6 +2194,14 @@ That is a mistake in the guide, and the page lists it below itself.
 @{bullet}A grey button stands for something that would run a program on an
 Amiga (system, rx and the like). A guide here is a document; that button
 does nothing.
+
+@{h2}Interactive pages
+
+A guide may hold a small web page of its own: a demo, a calculator, a
+diagram you can click. It runs in a frame of its own, shut off from your
+sign-in and from the rest of ScarabHive. Its links open in a new tab;
+besides that it may only open a page of this help or a panel, and show a
+short message. In the terminal chat such a page is named, not shown.
 
 @{h2}Search
 
@@ -2278,12 +2293,12 @@ Command | What it does
 \@endnode | ends it
 \@title "title" | the node's title, in place of the one \@node gives
 \@toc node | where Contents leads (default: main)
-\@prev node, \@next node | where Browse leads (default: the order in the file)
+\@prev node, \@next node | where the Previous and Next cards lead (default: the order in the file)
 \@index node | where Index leads (default: a node called index, else a generated list)
-\@help node | where Help leads (default: this manual's help page)
+\@help node | read for AmigaOS's sake; the viewer has no Help button
 \@wordwrap | every line is a paragraph that wraps
 \@smartwrap | lines up to a blank line are one paragraph
-\@embed file | a file inside the node: a Markdown file rendered, any other a code block
+\@embed file | a file inside the node: a Markdown file rendered, an HTML file run as an interactive page, any other a code block
 \@remark text | a comment, not shown
 @{body}
 
@@ -2319,7 +2334,7 @@ quit) are shown but do nothing: the viewer never runs what a guide says.
 @{h2}A guide inside a plugin's panel
 
 A panel can show its plugin's guide right where it is needed, with the
-same buttons, links and Retrace:
+same buttons and links, Back and Forward:
 
 @{code html}
 <script type="module" src="/static/kit/guide.js"></script>
@@ -2453,6 +2468,54 @@ lies in the guide's folder or below it, never above. A file larger than
 node and is never read as guide commands. A Markdown file is rendered, any
 other file is a code block in its language -- so a guide can show a real
 configuration file instead of a copy that goes stale.
+
+@{h2}Interactive pages
+
+A guide can hold a web page of its own -- HTML with its CSS and scripts --
+between @{tt}\@{html}@{utt} and @{tt}\@{body}@{utt}, each on a line of its
+own, or as a file: @{tt}\@embed demo.html@{utt}. Nothing in between is read
+as guide commands; the page is taken as written.
+
+@{code text}
+\@{html}
+<button class="pk-btn pk-btn--primary" onclick="guide.toast('Hello from a guide page')">Say hello</button>
+<button class="pk-btn" onclick="guide.open('help')">Open Using this help</button>
+\@{body}
+@{body}
+
+shows as
+
+@{html}
+<div style="display: flex; gap: 8px; flex-wrap: wrap">
+<button class="pk-btn pk-btn--primary" onclick="guide.toast('Hello from a guide page')">Say hello</button>
+<button class="pk-btn" onclick="guide.open('help')">Open Using this help</button>
+</div>
+@{body}
+
+The page runs in a sandboxed frame with an origin of its own: it has no
+cookies and no storage, cannot call the API as the reader and cannot reach
+into the page around it. It does get the UI kit's stylesheet and follows
+the theme, so @{tt}pk-btn@{utt}, @{tt}pk-input@{utt} and the colour tokens
+work. Links open in a new tab (a window the page opens itself stays in the
+sandbox), and the frame grows with its page (up to
+8000 pixels). The guide's own images are not served to it -- they need the
+sign-in --, so a picture in a page is a data URL or inline SVG.
+
+What the page may ask of the viewer, through the @{tt}guide@{utt} object:
+
+@{table}
+Call | What it does
+@{tt}guide.open(target)@{utt} | opens a page of the help: a node of this guide by name, or an object with guide, node and line, or guide and file
+@{tt}guide.openPanel(path)@{utt} | opens the panel at that path of this server (@{tt}/plugins/x/@{utt}), only one the reader may open; a panel in a browser tab of its own opens the path as a new tab
+@{tt}guide.toast(message, kind)@{utt} | a short message, kind info, ok, warn or error; at most 300 characters
+@{body}
+
+The server checks what @{tt}guide.open@{utt} names as it checks any link,
+and a page asking for itself is ignored. Two pages that open each other
+as they load would still go back and forth: that is a mistake in the
+guide. Links work for http, https and mailto addresses and for places in
+the page (@{tt}#id@{utt}); a @{tt}javascript:@{utt} link does nothing. In
+the terminal chat a page is named, not shown.
 
 Back to @{" Writing a guide " link authoring}.
 @endnode

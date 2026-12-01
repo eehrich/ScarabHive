@@ -80,7 +80,7 @@
     await sleep(500);
     const kept = helpFrame() === shown && helpText().includes('Memory notes page.')  // not loaded anew
       && tab('help').getAttribute('aria-selected') === 'true';
-    helpFrame().contentDocument.querySelector('[data-nav="retrace"]').click();  // and the way back is there
+    helpFrame().contentDocument.querySelector('[data-nav="back"]').click();  // and the way back is there
     await until('the guide start again', () => helpText().includes('Stored memories.'));
     return kept;
   });
@@ -103,7 +103,7 @@
   });
 
   await check('the header help button leaves the reader on the manual page they are on', async () => {
-    helpFrame().contentDocument.querySelector('[data-nav="help"]').click();  // a manual page other than its start
+    helpFrame().contentDocument.querySelector('.pk-guide-page a[data-node="help"]').click();  // a manual page other than its start
     await until('the page on using the help', () => helpText().includes('Where help opens'));
     await sleep(200);  // the viewer has told the shell the page it shows
     const src = helpFrame().src;

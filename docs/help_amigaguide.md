@@ -1,6 +1,6 @@
 # Help in AmigaGuide format
 
-As of 2026-09-28. The help panel shows the ScarabHive manual and the docs of
+As of 2026-12-01. The help panel shows the ScarabHive manual and the docs of
 each plugin in an AmigaGuide viewer. The format is AmigaOS's hypertext help
 format, **extended** by what Markdown can do -- in AmigaGuide's
 own syntax. User decision 2026-09-28: the format grows, it does not switch
@@ -40,7 +40,7 @@ AmigaOS 3.1 subset: `@database @author @(c) @$VER: @node @endnode @title @toc
 plain fg bg jleft jcenter jright pard line par tab code body amigaguide`, buttons
 `@{"label" link node [line]}` (also `guide/node`, `x.guide/node`, `HELP:x.guide/node`).
 `system`, `rx`, `rxs`, `beep`, `close`, `quit` are shown as dead buttons, never
-executed. Escapes `\@`, `\\`.
+executed. Escapes `\@`, `\\`. `@help` is read for AmigaOS's sake; the viewer has no Help button.
 
 Extensions (what Markdown has, in AmigaGuide syntax):
 
@@ -56,7 +56,8 @@ Extensions (what Markdown has, in AmigaGuide syntax):
 | `@{"label" link https://…}` | Web link (only http/https/mailto), new tab |
 | `@{"label" link docs/x.md}` | Doc file as a page (as on the Amiga: a link may name a file) |
 | `@{image file.png "alt"}` | Image from the guide folder |
-| `@embed file` | Markdown rendered, everything else as a code block in the language of the extension |
+| `@embed file` | Markdown rendered, `.html`/`.htm` run as an interactive page (below), everything else as a code block in the language of the extension |
+| `@{html}` .. `@{body}` | An interactive page: HTML with CSS and scripts, taken as written (no guide command, escape or table cut is read in it). Both on a line of their own; `@{html}` inside a line is a mistake (`problems`); one without `@{body}` is left out with a warning, and the `@endnode` still ends the node |
 
 What the reader cannot place is shown below the page (`problems`) instead of
 disappearing: a `@{` without a closing `}` (shown as text; the commands after it
@@ -79,6 +80,58 @@ Markdown files are rendered by `markdown_to_html` (the sanitized server renderer
 draws its answers in the browser) with `line_breaks=False`: a line break is a
 space, the list rescue for answers stays off, and a list directly under a paragraph line gets the blank line
 that Python-Markdown needs (like GitHub).
+
+## The viewer
+
+- Toolbar: Back and Forward (icons, Alt+Left/Alt+Right; like a browser's history, opening another page forgets
+  the way forward), Contents, Index, the search field. The AmigaGuide window's Retrace, Browse and Help buttons are
+  gone (user 2026-12-01: nobody knows them any more).
+- At the end of a page two cards name the previous and the next node in reading order (`@prev`/`@next`, else the
+  file order) by their titles: `nav.prev.title`/`nav.next.title` from `Library.page()`. A list of hits has none.
+- Terminal: `b`/`f` Back and Forward, `n`/`p` next and previous, `c` Contents, `i` Index; an interactive page is named
+  with its address, not shown.
+
+## Interactive pages (deliberate decisions, user 2026-12-01)
+
+- An HTML page runs in an `<iframe srcdoc>` with `sandbox="allow-scripts allow-popups"` -- **no
+  `allow-same-origin`**. Its origin is opaque: no cookies, no storage, no API call with the reader's sign-in (no
+  CORS; the cross-site guard refuses `Origin: null`), no access to the help page or the shell. Same-origin would give
+  every guide the rights of whoever reads it, an admin included.
+- **No `allow-popups-to-escape-sandbox`**: a popup the page opens itself keeps the sandbox, so it cannot steer the
+  ScarabHive tab through `window.opener` (reverse tabnabbing). A link the reader clicks is handed to the viewer
+  (`link`), which opens http/https/mailto as every guide link: a new tab, `noopener,noreferrer`; anything else
+  (`javascript:`) does nothing. A link to a place in the page is found as HTML finds it (an `id`, an `<a name>`, the
+  fragment as written and decoded; empty or `top` in any case is the top). It stays the page's own fragment
+  navigation -- `:target` and `hashchange` work; in Chrome it scrolls no box around the frame (measured) -- and asks
+  the viewer to scroll its own box there (`scroll`); `scrollIntoView` in the frame scrolled the shell around it.
+  The script's capture listener on `window` adds its link handler to `window` for the bubbling of that very click,
+  behind every handler the page has: the page's own handlers -- on `window`, `document` or an element -- come first
+  and keep a click they cancel. It finds the link along the composed path (shadow roots, `<area>`, SVG links with
+  `href` or `xlink:href`, the middle button). Chrome navigates the frame on a scripted click of an SVG link even when the click was
+  cancelled, and `<base target>` does not reach SVG links: the script gives an SVG link without a target
+  `target="_blank"` as it is clicked.
+- The viewer writes a head in front of the page (`embedDocument()` in `guide.js`): the kit's stylesheet, the theme
+  and style of the page around it, `<base target="_blank">`, and a script (`embedScript()`) that reports the page's
+  height (capped at 8000 px: a page sized to the frame would grow it forever), says `ready` (answered with the theme
+  and style of the moment: one chosen while the frame loaded) and defines `guide`. Theme and style changes later
+  reach every frame (`onThemeChange`/`onStyleChange`).
+- The bridge (`embedAsks()`): a message counts only when its source is one of this viewer's frames **and** it carries
+  that frame's nonce (`data-nonce`, random per draw): a document the frame navigates to later does not know it. The
+  actions: `height`, `ready`, `scroll`, `link`, `open` (a node or a linked file; the server checks it like any link;
+  one naming the page on screen is ignored, its guide compared as the server reads it -- a page opening itself on
+  load would loop; two opening each other still would, a mistake of the guide), `openPanel` (a path on this server
+  as the URL parser reads it -- it drops tabs and line breaks, so `/<tab>/host` is `//host` -- same origin only, and
+  no path starting `//` (`/.//host` is of this origin, its path is not);
+  the shell opens it only when a catalogue panel lies there, which already respects the reader's role; a panel in a
+  browser tab of its own opens it as a new tab), `toast` (at most 300 characters, known kinds). No API call: that is
+  what the sandbox keeps out.
+- Trust: a page comes only from a `.guide` file (`@{html}`, `@embed *.html`); a README is Markdown and sanitised,
+  a file page is `.md`/`.txt` only. Whoever writes a guide writes a plugin, which runs code on the server anyway --
+  the sandbox protects the reader against a mistake or a page from elsewhere, not against the plugin's author.
+- Limits: the guide's images are not served into the frame (the asset route needs the sign-in, which the opaque
+  origin does not send) -- data URLs or inline SVG. Search reads the page's visible text, without scripts and
+  styles (`page_text()`). User activation is not required for `open`/`openPanel`: the browser tests cannot click
+  into a frame, so that check could not be proven.
 
 ## Security (deliberate decisions)
 
@@ -114,14 +167,14 @@ that Python-Markdown needs (like GitHub).
 
 - Top right in the header (`#helpButton`, `templates/index.html`): opens the help panel
   with the manual. If it already shows the manual (a page of it, a search), the
-  button only brings it to the front -- page and retrace stay; on a plugin guide or the
+  button only brings it to the front -- page and the way back stay; on a plugin guide or the
   plugin list it starts at the manual again (`workspace.openManual()`).
 - A plugin panel with a guide or README: a `?` at the end of the dock bar (for the tab
   in front, `#dockHelp`) and in the window bar of a detached panel. It opens
   the help panel at `?guide=<type>&node=main`; if it already shows this guide, it stays on
   the page the reader is currently reading (`workspace.openHelp()`). If it has to
   change place for that (dock ↔ window, the dock button brings a help window into the dock), the
-  frame reloads there: the page stays, retrace starts empty. Not in every dock tab: they
+  frame reloads there: the page stays, Back and Forward start empty. Not in every dock tab: they
   already have three buttons at a minimum width of 150 px.
 - The source is the catalogue: `Panel.help` carries the guide id, `panel_guides()` in
   `ui/help.py` sets it via the plugin type that the loader resolves for the instance

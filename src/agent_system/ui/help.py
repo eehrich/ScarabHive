@@ -38,8 +38,6 @@ logger = logging.getLogger(__name__)
 GUIDES_DIR = find_resource_dir("docs") / "guides"
 MANUAL = "scarabhive"
 PLUGIN_INDEX = "plugins"
-#: Where the Help button leads when a guide names no help node of its own.
-VIEWER_HELP = (MANUAL, "help")
 
 #: What a guide may show with @{image}, and how it is served.
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
@@ -220,8 +218,11 @@ class Library:
         return guide, node
 
     def _target(self, guide: Guide, name: str | None) -> dict[str, str] | None:
+        """Where a button leads, with the title the viewer names it by (Previous: ..., Next: ...)."""
         found = self.resolve(guide.id, name) if name else None
-        return {"guide": found[0], "node": found[1]} if found else None
+        if not found:
+            return None
+        return {"guide": found[0], "node": found[1], "title": self.guides[found[0]].nodes[found[1]].title}
 
     def page(self, guide_name: str, node_name: str = "main", file: str | None = None) -> dict[str, Any]:
         """One node laid out, with where each of the viewer's buttons leads from it.
@@ -249,8 +250,6 @@ class Library:
             "nav": {
                 "contents": contents,
                 "index": self._target(guide, node.index or guide.index),
-                "help": self._target(guide, node.help or guide.help)
-                        or {"guide": VIEWER_HELP[0], "node": VIEWER_HELP[1]},
                 "prev": self._target(guide, node.prev or neighbour["prev"]),
                 "next": self._target(guide, node.next or neighbour["next"]),
             },

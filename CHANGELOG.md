@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Help: a guide can hold an interactive page -- HTML with its CSS and scripts between `@{html}` and `@{body}`, or
+  `@embed page.html`. It runs in a sandboxed frame with an origin of its own (no cookies, no storage, no API calls as
+  the reader), gets the UI kit's stylesheet and theme, hands its links to the viewer (a new tab without an opener), and
+  may ask it through `guide.open()`, `guide.openPanel()` and `guide.toast()`. The terminal viewer names such a page
+  instead of showing it.
 - AI tasks: an admin picks the LLM profile a task's agent runs on, from the profiles the app runs now; one a reload
   took away runs on the agent's own.
 - A Windows machine stays awake while this process runs agent work, and the screen stays on with it (on Modern
@@ -17,6 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - panel-kit: `filePicker` picks a file in the folder picker's dialog (`GET /dirs?files=true` lists a folder's
   files too, without hidden or private ones).
 - tests/software: `requirements/browser-tests.txt` and how to run the browser tests locally.
+
+### Changed
+
+- Help: the viewer's toolbar is Back, Forward (Alt+Left/Right), Contents, Index and the search; the previous and the
+  next page are cards at the end of a page, named by their titles. AmigaGuide's Retrace, Browse and Help buttons are
+  gone; in the terminal viewer `b`/`f` go back and forward.
 
 ### Fixed
 

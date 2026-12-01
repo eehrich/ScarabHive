@@ -36,6 +36,9 @@ the format grows, it does not turn into Markdown:
   row is the header
 * a web link ``@{"label" link https://...}`` (only ``http``, ``https``,
   ``mailto``), an image ``@{image <file> ["alt text"]}``
+* ``@{html}`` .. ``@{body}``, each on a line of its own, and ``@embed <file>.html``:
+  an HTML page with its scripts, taken as written -- the viewer runs it in a
+  sandboxed frame, never in the help page itself
 
 ``@embed`` and ``@{image}`` read files next to the guide only, never above its
 folder. A Markdown file (a README, a linked ``docs/*.md``) is rendered as
@@ -93,8 +96,15 @@ _TAG = re.compile(r'<(a|img)((?:\s+[\w-]+="[^"]*")*)\s*/?>')
 _ATTR = re.compile(r'([\w-]+)="([^"]*)"')
 #: The language of an @embed-ed file's code block, by its suffix.
 CODE_LANGUAGES = {".py": "python", ".yaml": "yaml", ".yml": "yaml", ".json": "json", ".toml": "toml",
-                  ".js": "javascript", ".ts": "typescript", ".sh": "bash", ".html": "html", ".css": "css",
+                  ".js": "javascript", ".ts": "typescript", ".sh": "bash", ".css": "css",
                   ".sql": "sql", ".xml": "xml", ".ini": "ini"}
+#: An @embed-ed file that is an HTML page: run in the viewer's sandbox, not shown as its source.
+HTML_PAGES = frozenset({".html", ".htm"})
+#: The lines that open and close an HTML page written into a node.
+_HTML_OPEN = re.compile(r"\s*@\{\s*html\s*\}\s*", re.IGNORECASE)
+_HTML_CLOSE = re.compile(r"\s*@\{\s*body\s*\}\s*", re.IGNORECASE)
+#: @endnode as the parser reads every command: at the start of the line -- also inside an unfinished HTML page.
+_ENDNODE = re.compile(r"@endnode(?:\s|$)", re.IGNORECASE)
 #: A larger file is named, not shown: 2.8 MB of Markdown took four seconds to render, the renderer's lock held.
 MAX_FILE_BYTES = 512 * 1024
 _LINE_BREAK = re.compile(r"\r\n|\r|\n")
@@ -114,13 +124,23 @@ class Markdown:
     base: str = ""
 
 
+@dataclass(frozen=True)
+class HtmlPage:
+    """An HTML page inside a node (``@{html}`` .. ``@{body}``, or an @embed-ed .html file), as written."""
+    text: str
+
+
+#: A line of a node as read: guide text, or a file or block taken whole.
+Raw = str | Markdown | HtmlPage
+
+
 @dataclass
 class Node:
     name: str
     title: str
     #: (source line number, text) for every line between @node and @endnode that is not a command;
-    #: an @embed-ed Markdown file is one entry of its own
-    lines: list[tuple[int, str | Markdown]] = field(default_factory=list)
+    #: an @embed-ed Markdown file and an HTML page are one entry each
+    lines: list[tuple[int, Raw]] = field(default_factory=list)
     toc: str | None = None
     prev: str | None = None
     next: str | None = None
@@ -235,7 +255,24 @@ def escape(text: str) -> str:
 def parse(text: str, guide_id: str, folder: Path | None = None) -> Guide:
     guide = Guide(id=guide_id, title=guide_id, folder=folder)
     node: Node | None = None
+    page: tuple[int, list[str]] | None = None  # an HTML page under way: where it began, its lines as written
     for number, line in enumerate(lines_of(text), 1):
+        if page is not None:
+            if _HTML_CLOSE.fullmatch(line):
+                if node is not None:
+                    node.lines.append((page[0], HtmlPage("\n".join(page[1]))))
+                page = None
+                continue
+            if not _ENDNODE.match(line):
+                page[1].append(line)  # a page's script is no guide text: nothing in it is read as a command
+                continue
+            guide.warnings.append(f"line {page[0]}: @{{html}} without @{{body}} -- the page is left out")
+            page = None
+        if _HTML_OPEN.fullmatch(line):
+            if node is None:
+                guide.warnings.append(f"line {number}: @{{html}} belongs inside a node")
+            page = (number, [])
+            continue
         command = re.match(r"@([^\s{][^\s]*)\s*(.*)$", line)
         if command is None:
             if node is not None:
@@ -283,6 +320,8 @@ def parse(text: str, guide_id: str, folder: Path | None = None) -> Guide:
             _embed(guide, node, args, number)
         elif name not in IGNORED:
             guide.warnings.append(f"line {number}: unknown command @{command.group(1)}")
+    if page is not None:
+        guide.warnings.append(f"line {page[0]}: @{{html}} without @{{body}} -- the page is left out")
     if node is not None:
         guide.warnings.append(f"end of file: @endnode missing for {node.name!r}")
     if not guide.nodes:
@@ -318,9 +357,9 @@ def _embed(guide: Guide, node: Node | None, args: list[str], number: int) -> Non
     node.lines += lines
 
 
-def _file_lines(guide: Guide, path: Path, number: int) -> list[tuple[int, str | Markdown]] | None:
-    """A file as node lines: Markdown rendered, anything else a code block in its language, as written.
-    None when it cannot be read (an editor's save in between, a lock)."""
+def _file_lines(guide: Guide, path: Path, number: int) -> list[tuple[int, Raw]] | None:
+    """A file as node lines: Markdown rendered, an HTML page run, anything else a code block in its language,
+    as written. None when it cannot be read (an editor's save in between, a lock)."""
     try:
         size = path.stat().st_size
         if size > MAX_FILE_BYTES:
@@ -332,14 +371,19 @@ def _file_lines(guide: Guide, path: Path, number: int) -> list[tuple[int, str | 
     if suffix in MARKDOWN:
         base = path.parent.relative_to(guide.folder.resolve()).as_posix() if guide.folder is not None else ""
         return [(number, Markdown(text, base))]
+    if suffix in HTML_PAGES:
+        return [(number, HtmlPage("\n".join(lines_of(text))))]  # line ends as a page written into the guide has
     code = f"@{{code {CODE_LANGUAGES.get(suffix, 'text')}}}"
     return [(number, code), *((number, escape(line)) for line in lines_of(text)), (number, "@{body}")]
 
 
-def _links(guide: Guide, lines: list[tuple[int, str | Markdown]]) -> Iterator[str]:
+def _links(guide: Guide, lines: list[tuple[int, Raw]]) -> Iterator[str]:
     """Where node lines link, relative to the guide's folder: the buttons, and the file links of Markdown in them
-    -- taken from the rendered page itself, so what the viewer shows as a link is what opens, and nothing else."""
+    -- taken from the rendered page itself, so what the viewer shows as a link is what opens, and nothing else.
+    An HTML page links nothing here: what its script opens goes through the viewer and the server's checks."""
     for _, raw in lines:
+        if isinstance(raw, HtmlPage):
+            continue
         if isinstance(raw, Markdown):
             for target in _FILE_LINK.findall(_markdown_html(raw, guide, lambda path: None) or ""):
                 yield html_unescape(target)
@@ -720,6 +764,14 @@ class _Layout:
         else:
             self.lines.append({"n": self.number, "align": "left", "wrap": True, "spans": [], "html": rendered})
 
+    def html_page(self, page: HtmlPage) -> None:
+        """An HTML page, a line of its own: the viewer runs it in its sandbox."""
+        self.close_open_region()
+        self.end_line()
+        self.block = None
+        self.lines.append({"n": self.number, "align": "left", "wrap": True, "spans": [], "kind": "html",
+                           "source": page.text})
+
     def image(self, path: str, alt: str) -> None:
         url = self.image_url(path) if path else None
         if url is None:
@@ -792,13 +844,17 @@ def layout(node: Node, guide: Guide, resolve: Resolve, image: ImageUrl = lambda 
     alt text as ``text``. A line may be of a ``kind``: ``h1``-``h3``, ``bullet``/``number``
     (with ``level`` and, on an item's first line, ``marker``), ``quote``, ``rule``, ``code``
     (``language``, ``rows`` of spans) or ``table`` (``rows`` of cells of spans, the first the
-    header); ``html`` holds a rendered Markdown file.
+    header); ``html`` holds a rendered Markdown file. A line of kind ``html`` is an HTML page: its
+    ``source`` as written, scripts and all.
     """
     out = _Layout(node.wrap or guide.wrap, resolve, image, guide)
     for number, raw in node.lines:
         out.number = number
         if isinstance(raw, Markdown):
             out.markdown(raw, guide)
+            continue
+        if isinstance(raw, HtmlPage):
+            out.html_page(raw)
             continue
         raw = raw.rstrip()
         if not raw.strip() and out.region is not None and out.region["kind"] == "table":
@@ -872,12 +928,22 @@ def _spans_text(spans: list[dict[str, Any]]) -> str:
     return "".join(span["text"] for span in spans)
 
 
+_UNSEEN = re.compile(r"<(script|style|template)\b.*?</\1\s*>|<!--.*?-->", re.IGNORECASE | re.DOTALL)
+
+
+def page_text(source: str) -> str:
+    """What a reader sees of an HTML page: its text, without its scripts, styles and markup."""
+    return " ".join(html_unescape(re.sub(r"<[^>]*>", " ", _UNSEEN.sub(" ", source))).split())
+
+
 def plain_text(laid_out: dict[str, Any]) -> str:
     """The text of a laid-out node, for search."""
     out = []
     for line in laid_out["lines"]:
         if "html" in line:
             out.append(html_unescape(re.sub(r"<[^>]+>", " ", line["html"])))
+        elif line.get("kind") == "html":
+            out.append(page_text(line["source"]))
         elif line.get("kind") == "code":
             out += [_spans_text(row) for row in line["rows"]]
         elif line.get("kind") == "table":

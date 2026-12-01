@@ -1,4 +1,5 @@
-"""The Help panel -- the kit's <pk-guide> -- in a real browser: buttons, Retrace, Browse, search, links, images.
+"""The Help panel -- the kit's <pk-guide> -- in a real browser: buttons, Back and Forward, the Previous/Next
+cards, search, links, images, HTML pages and what they may ask.
 
 The page is the real panel template, the real kit element and the real help
 routes; the guides are fixtures -- a small manual in place of the shipped one
@@ -70,6 +71,91 @@ A | B
 small: 1
 @{body}
 @endnode
+@node page "HTML page"
+Before the page.
+@{html}
+<div id="box" style="height: 321px">Interactive probe</div>
+<a id="out" href="https://example.org/docs">docs</a> <a id="script" href="javascript:void(0)">script</a> <a id="here" href="#box">box</a>
+<svg width="60" height="20"><a id="drawn" href="https://example.org/svg"><text y="15">svg</text></a></svg>
+<svg width="60" height="20"><a id="xdrawn" xlink:href="https://example.org/xlink"><text y="15">xlink</text></a></svg>
+<span id="host"></span>
+<script>
+document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<a href="https://example.org/shadow">shadow</a>';
+addEventListener('load', async () => {
+  // a reader's clicks, as far as a script can: a link, a script link, a place, SVG links, one in a shadow root
+  for (const id of ['out', 'script', 'here']) document.getElementById(id).click();
+  for (const id of ['drawn', 'xdrawn']) document.getElementById(id).dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+  document.getElementById('host').shadowRoot.querySelector('a').click();
+  let cookie = 'readable';
+  try { document.cookie; } catch (error) { cookie = 'blocked'; }
+  let shell = 'blocked';
+  try { if (parent.document) shell = 'reachable'; } catch (error) { /* another origin */ }
+  let api = 'blocked';
+  try { await (await fetch('/api/help/node?guide=scarabhive&node=main', { credentials: 'include' })).json(); api = 'read'; }
+  catch (error) { /* no CORS for an opaque origin */ }
+  const styled = getComputedStyle(document.documentElement).getPropertyValue('--surface-0').trim() !== '';
+  guide.toast(`probe cookie=${cookie} shell=${shell} api=${api} styled=${styled}`);
+  new MutationObserver(() => guide.toast(`theme=${document.documentElement.dataset.theme}`))
+    .observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+});
+</script>
+@{body}
+@endnode
+@node bridge "Bridge"
+@{html}
+<script>
+guide.openPanel('/ui/panels/help?guide=probe&node=main');
+guide.openPanel('//example.org/x');
+guide.openPanel('/\\\\example.org/x');  // a backslash, which a browser reads as a slash: another host
+guide.openPanel('/\\t/example.org/x');  // a tab, which the URL parser drops: //example.org
+guide.openPanel('/.//example.org/x');  // of this origin, but its path is //example.org
+guide.openPanel('https://example.org/x');
+guide.openPanel({ path: '/ui/panels/help' });
+guide.open({ guide: 'scarabhive', node: 'second' });
+</script>
+@{body}
+@endnode
+@node anchor "Anchor"
+@{html}
+<a id="jump" href="#end">to the end</a> <a id="named" href="#middle">middle</a> <a id="up" href="#TOP">top</a>
+<a class="tab" id="tab" href="#end">tab</a> <a class="tab" id="tablink" href="https://example.org/tab">tab link</a>
+<input name="middle" value="no anchor">
+<div style="height: 1000px"></div><a name="middle">The middle.</a>
+<div style="height: 1000px"></div><p id="end">The end.</p><div style="height: 2000px"></div>
+<script>
+// the page's own tabs, delegated to window as a router would: their clicks are the page's, not the viewer's
+addEventListener('click', (event) => {
+  if (!event.target.closest('a.tab')) return;
+  event.preventDefault();
+  guide.toast('tab handled');
+});
+addEventListener('load', () => { document.getElementById('tab').click(); document.getElementById('tablink').click(); });
+// the test says when: once it has seen the tabs' clicks, and once the frame is as tall as the page
+addEventListener('message', (event) => { if (['jump', 'named', 'up'].includes(event.data)) document.getElementById(event.data).click(); });
+// a place link is the page's fragment navigation too
+addEventListener('hashchange', () => guide.toast(`hash ${location.hash} ${document.querySelector(':target')?.textContent ?? ''}`));
+</script>
+@{body}
+@endnode
+@node loop "Loop"
+@{html}
+<script>
+guide.toast('loop ran');
+guide.open('LOOP');  // itself, on every load: the viewer does not take it
+guide.open({ guide: 'HELP:ScarabHive.guide', node: 'loop' });  // itself too, as the server reads a guide's name
+</script>
+@{body}
+@endnode
+@node foreign "Foreign"
+@{html}
+<script>
+// the frame goes elsewhere; the document there does not know the page's nonce
+const says = "parent.postMessage({ pkGuide: 1, action: 'toast', message: 'foreign' }, '*');"
+  + "parent.postMessage({ pkGuide: 1, action: 'open', target: 'help' }, '*');";
+location.href = 'data:text/html,' + encodeURIComponent('<script>' + says + '<' + '/script>');
+</script>
+@{body}
+@endnode
 """
 DESIGN = "# Design\n\nThe design file.\n\n```Python\nprint(1)\n```\n"  # a README's fence may be capitalised
 
@@ -128,21 +214,26 @@ def results(tmp_path_factory):
 
 
 EXPECTED = [
-    'the manual opens on its main node with Retrace and Browse back off',
-    'a button opens its node and Retrace comes back',
-    'an overtaken Retrace keeps its station',
-    'Browse forward walks the file and code keeps its lines',
+    'the manual opens on its main node with Back, Forward and Previous off',
+    'a button opens its node, Back comes back and Forward goes there again',
+    'an overtaken Back keeps its station, a new page forgets the way ahead',
+    'the Next card walks the file, the new page takes the focus and code keeps its lines',
     'a link into a plugin guide opens it with its picture',
     'a jump to a line scrolls only the viewer, a new page starts at its top',
     'a dead link is crossed out and named below the page',
     'a web link opens in a new tab and nothing else',
-    'a search lists its hits, a hit opens, Retrace returns to the hits',
+    'a search lists its hits, a hit opens, Back returns to the hits',
     'a search naming a node shows it exactly above the ranking',
     'a node that does not exist says so and offers the manual',
     'a search as the first page still offers the manual',
     'a failed load of the colours is tried again on the next page',
     'the extended format is drawn; its buttons open a node and a Markdown file',
     'code is coloured up to a budget per page, a coloured block is no Tab stop',
+    'an HTML page runs sandboxed and as tall as it is, kit-styled, cut off from sign-in, API and shell',
+    'an HTML page opens a page of the help and a panel through the viewer, nothing else',
+    'a link to a place in an HTML page scrolls the viewer there, and nothing around it',
+    'an HTML page that opens itself on load is not taken, so it does not loop',
+    "a document the frame navigated to is not heard: it does not know the page's nonce",
     'an embedded viewer leaves the page alone and follows its attributes',
     'an embedded viewer without a height scrolls its panel, never the page around it',
 ]

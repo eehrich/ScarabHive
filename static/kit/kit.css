@@ -1103,7 +1103,24 @@ table[data-pk-select] > tbody > tr[data-id]:focus-visible { outline: 2px solid v
 pk-guide { display: flex; flex-direction: column; gap: var(--space-2); min-height: 0; }
 pk-guide[address] { flex: 1 1 0; }  /* the page's own viewer fills the page and scrolls itself */
 .pk-guide-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
-.pk-guide-search { margin-left: auto; }
+.pk-guide-search { margin-left: auto; flex: 1 1 12rem; max-width: 28rem; }
+.pk-guide-search .pk-input { width: 100%; }
+/* The pages before and after this one, at its end: two cards named by their titles */
+.pk-guide-pager { display: flex; gap: var(--space-3); margin-top: var(--space-5); padding-top: var(--space-3); border-top: 1px solid var(--border-subtle); font-family: var(--font-ui); }
+.pk-guide-pager:not(:has(.pk-guide-turn:not([hidden]))) { display: none; }
+.pk-guide-turn {
+  display: flex; flex-direction: column; gap: 2px; flex: 0 1 calc(50% - var(--space-3) / 2); min-width: 0;
+  padding: var(--space-2) var(--space-3); text-align: left; font: inherit; color: var(--text-primary); cursor: pointer;
+  background: var(--surface-1); border: 1px solid var(--border-default); border-radius: var(--radius-md);
+}
+.pk-guide-turn[hidden] { display: none; }
+.pk-guide-turn:hover { background: var(--accent-subtle); border-color: var(--accent); }
+.pk-guide-turn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.pk-guide-turn--next { margin-left: auto; align-items: flex-end; text-align: right; }
+.pk-guide-turn-label { display: inline-flex; align-items: center; gap: 4px; font-size: var(--text-sm); color: var(--text-muted); }
+.pk-guide-turn-title { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+/* An HTML page of a guide: a sandboxed frame as tall as its page says it is */
+.pk-guide-embed { display: block; width: 100%; height: 150px; margin: var(--space-2) 0; border: 0; background: transparent; }
 /* This box scrolls both ways, not the page inside it: a sideways scrollbar at the page's end would sit far below
    the view (see .pk-panel above) */
 .pk-guide-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; }

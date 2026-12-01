@@ -2,8 +2,8 @@
 
 The help library lays every node out (agent_system/ui/help.py, ``Library.page``); this module only
 draws it for a terminal -- the counterpart of the web viewer static/kit/guide.js, with its buttons as
-keys: a link number, ``b`` Retrace, ``n``/``p`` Browse, ``c`` Contents, ``i`` Index, ``h`` Help,
-``/text`` a search, ``q`` or Enter back to the chat.
+keys: a link number, ``b``/``f`` Back and Forward, ``n``/``p`` the next and previous page, ``c`` Contents,
+``i`` Index, ``/text`` a search, ``q`` or Enter back to the chat.
 
 Nothing here talks to the agent: what the viewer shows never enters the conversation.
 """
@@ -17,7 +17,7 @@ from html.parser import HTMLParser
 from typing import Any, Awaitable, Callable, Iterable
 
 from ..ui.amigaguide import BULLETS
-from ..ui.help import MANUAL, PLUGIN_INDEX, VIEWER_HELP, Library
+from ..ui.help import MANUAL, PLUGIN_INDEX, Library
 from .chat import display_width
 
 logger = logging.getLogger(__name__)
@@ -29,10 +29,9 @@ SEARCH_LIMIT = 8
 #: Topics that name a guide instead of asking the search.
 SHORTCUTS = {"manual": {"guide": MANUAL, "node": "main"}, "plugins": {"guide": PLUGIN_INDEX, "node": "main"}}
 #: Where the buttons lead before a node has said so (a search as the first page): the manual, as in guide.js.
-MANUAL_NAV = {"contents": {"guide": MANUAL, "node": "main"}, "index": {"guide": MANUAL, "node": "index"},
-              "help": {"guide": VIEWER_HELP[0], "node": VIEWER_HELP[1]}}
+MANUAL_NAV = {"contents": {"guide": MANUAL, "node": "main"}, "index": {"guide": MANUAL, "node": "index"}}
 #: One line of 79 columns: the viewer's buttons (guide.js) as keys.
-KEYS = "<n> link  b back  n/p browse  c contents  i index  h help  /text search  q chat"
+KEYS = "<n> link  b/f back/fwd  n/p next/prev  c contents  i index  /text find  q chat"
 MORE = "-- more: Enter = next page, q = stop -- "
 
 #: A span's style classes (amigaguide._Layout._classes) as SGR parameters; the default pens draw nothing.
@@ -291,6 +290,7 @@ class Drawing:
         self.width = max(width, 20)
         self.unicode = unicode_ok
         self.lines: list[list[Piece]] = []
+        self.where = ""  # the page's guide/node, as header() names it
         #: what link [n] opens: a node {guide, node} or a documentation file {guide, file}
         self.links: list[dict[str, Any]] = []
 
@@ -318,7 +318,7 @@ class Drawing:
         return pieces
 
     def header(self, page: dict[str, Any]) -> None:
-        where = f"{page['guide']}/{page['file'] or page['node']}"
+        where = self.where = f"{page['guide']}/{page['file'] or page['node']}"
         if page["database"] != page["title"]:
             where = f"{page['database']} · {where}"
         self.add([(page["title"], BOLD), (f"   {where}", DIM)])
@@ -330,7 +330,10 @@ class Drawing:
                 self.line(one)
             return
         kind = line.get("kind")
-        if kind == "rule":
+        if kind == "html":
+            # a page with its scripts runs in a browser only: said where it is, not left out without a word
+            self.add([(f"[An interactive page: open {self.where or 'this page'} in the web help to use it.]", DIM)])
+        elif kind == "rule":
             self.add([(("─" if self.unicode else "-") * min(self.width, 72), DIM)])
         elif kind == "code":
             self.add([])
@@ -419,7 +422,7 @@ async def _find(library: Library, query: str) -> dict[str, Any]:
 
 
 class Viewer:
-    """The guide viewer of one /help: what is on screen, the trail Retrace walks back, the numbered links.
+    """The guide viewer of one /help: what is on screen, the way Back and Forward walk, the numbered links.
 
     ``read(prompt)`` reads a line (raises EOFError/KeyboardInterrupt to leave); ``run(coroutine)``
     returns (finished, result) -- the chat's own interruptible runner. Not ``interactive`` (stdin or
@@ -436,7 +439,8 @@ class Viewer:
         self.interactive = interactive
         self.size = (width, height)
         self.unicode = _unicode_ok(sys.stdout)
-        self.trail: list[dict[str, Any]] = []
+        self.trail: list[dict[str, Any]] = []   # what Back returns to, the latest last
+        self.ahead: list[dict[str, Any]] = []   # what Forward goes to again, after Back
         self.shown: dict[str, Any] | None = None   # {"place": ...} or {"query": ..., "result": ...}
         self.nav: dict[str, Any] = MANUAL_NAV
         self.links: list[dict[str, Any]] = []
@@ -471,21 +475,31 @@ class Viewer:
         return Drawing(self._terminal()[0], self.unicode)
 
     # -- pages -----------------------------------------------------------
-    def _step(self, retrace: bool) -> None:
-        """The trail after a page arrived: a retrace takes its station off, anything else puts the page left on."""
-        if retrace:
+    def _step(self, move: str) -> None:
+        """The way taken, once a page arrived -- as in guide.js: Back moves the page left onto the way ahead,
+        Forward back onto the way behind, and anything else puts it behind and forgets the way ahead."""
+        here = self.shown
+        if move == "back":
             self.trail.pop()
-        elif self.shown is not None:
-            self.trail.append(self.shown)
+            if here is not None:
+                self.ahead.append(here)
+        elif move == "forward":
+            self.ahead.pop()
+            if here is not None:
+                self.trail.append(here)
+        else:
+            if here is not None:
+                self.trail.append(here)
+            self.ahead = []
 
-    def open(self, target: dict[str, Any], retrace: bool = False) -> bool:
+    def open(self, target: dict[str, Any], move: str = "") -> bool:
         place = _place(target)
         try:
             page = self.library.page(place["guide"], place.get("node", "main"), place.get("file"))
         except KeyError as error:
             self.say(f"Cannot open {place['guide']}/{place.get('file') or place.get('node')}: {error.args[0]}")
             return False
-        self._step(retrace)
+        self._step(move)
         self.shown = {"place": _place(page)}
         self.nav = page["nav"]
         drawing = self._drawing()
@@ -508,8 +522,8 @@ class Viewer:
         self.results(query, result)
         return True
 
-    def results(self, query: str, result: dict[str, Any], retrace: bool = False) -> None:
-        self._step(retrace)
+    def results(self, query: str, result: dict[str, Any], move: str = "") -> None:
+        self._step(move)
         self.shown = {"query": query, "result": result}
         drawing = self._drawing()
         drawing.hits(query, result)
@@ -517,15 +531,17 @@ class Viewer:
         if not self.interactive:
             self.say("Open one with /help <guide>/<node>.", DIM)
 
-    def retrace(self) -> None:
-        if not self.trail:
-            self.say("Nothing to go back to.")
+    def go(self, move: str) -> None:
+        """Back or Forward; the station stays on its stack until its page arrived, as in guide.js."""
+        stack = self.trail if move == "back" else self.ahead
+        if not stack:
+            self.say("Nothing to go back to." if move == "back" else "Nothing to go forward to.")
             return
-        back = self.trail[-1]  # stays on the trail until its page arrived, as in guide.js
-        if "query" in back:
-            self.results(back["query"], back["result"], retrace=True)
+        to = stack[-1]
+        if "query" in to:
+            self.results(to["query"], to["result"], move=move)
         else:
-            self.open(back["place"], retrace=True)
+            self.open(to["place"], move=move)
 
     # -- the session -----------------------------------------------------
     def start(self, topic: str) -> bool:
@@ -550,12 +566,12 @@ class Viewer:
                     self.open(self.links[number - 1])
                 else:
                     self.say(f"No link {number} on this page.")
-            elif key == "b":
-                self.retrace()
+            elif key in ("b", "f"):
+                self.go("back" if key == "b" else "forward")
             elif key in ("n", "p") and self.shown is not None and "query" in self.shown:
-                self.say("Browse moves between nodes; this is a list of search hits.")
-            elif key in ("n", "p", "c", "i", "h"):
-                name = {"n": "next", "p": "prev", "c": "contents", "i": "index", "h": "help"}[key]
+                self.say("Next and previous move between the pages of a guide; this is a list of search hits.")
+            elif key in ("n", "p", "c", "i"):
+                name = {"n": "next", "p": "prev", "c": "contents", "i": "index"}[key]
                 target = self.nav.get(name)
                 if target:
                     self.open(target)
