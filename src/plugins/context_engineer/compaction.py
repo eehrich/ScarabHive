@@ -591,13 +591,15 @@ class LayeredCompactionStrategy(
     async def get_restoration_context(self) -> str:
         """Generate context section explaining how to restore information.
 
-        This is added to the system prompt so the LLM knows how to access
-        stored/archived information.
+        The hook appends it to the conversation so the LLM knows how to
+        access stored/archived information.
 
-        KEEP THIS BYTE-STABLE. The block is inserted directly after the
-        system prompt (hooks.py), so it stands BEFORE the whole conversation:
-        any change to it invalidates the provider prompt cache for EVERYTHING
-        behind it. Counters like "There are 47 stored tool results" change
+        KEEP THIS BYTE-STABLE. A block that differs from the one shown is
+        appended as a new copy (hooks_restoration._inject_restoration_block):
+        anything that moves per turn adds one on every call. Before, it stood
+        directly after the system prompt, where any change invalidated the
+        provider prompt cache for EVERYTHING behind it.
+        Counters like "There are 47 stored tool results" change
         with every offloaded tool result -- measured on a multi-turn run:
         prefix break at message 50 of 197, cache rate 8-13 % instead of
         50-65 %. The numbers do not guide the model's actions either: it

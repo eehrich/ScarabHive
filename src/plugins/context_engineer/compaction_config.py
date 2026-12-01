@@ -387,7 +387,7 @@ TOOL_RESULT_REF_TYPE = "tool_result_ref"
 
 #: Heading of the restoration-block section that explains those placeholders.
 #: The placeholder itself names no way back, so the hook shows the section as
-#: soon as the first one exists (hooks.py, restoration block).
+#: soon as the first one exists (hooks_engineer.py, restoration block).
 TOOL_RESULTS_SECTION = "## Tool Results"
 
 #: Marker of the single breadcrumb Pre-Layer P leaves after removing messages.

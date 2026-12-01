@@ -28,7 +28,7 @@ from agent_system.llm.token_utils import estimate_content_tokens
 
 # The one collection every session's vectors live in. Sessions are told apart
 # by the session_id metadata on each entry, not by collection or directory —
-# which is what lets all of them share a single VectorStore (see hooks.py).
+# which is what lets all of them share a single VectorStore (see hooks_shared_vectors.py).
 ARCHIVAL_COLLECTION = "archival_memory"
 
 logger = logging.getLogger(__name__)
