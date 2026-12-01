@@ -477,7 +477,7 @@ class TestTheEscapeIsTheInverseOfTheUnescape:
 
 class TestUndoWords:
     """/undo, /retry and /rewind read their words here -- the web chat mirrors
-    it (parseUndoWords in chat_module.js)."""
+    it (parseUndoWords in static/js/chat/commands.js)."""
 
     @pytest.mark.parametrize("payload,files,overwrite,force", [
         ("", False, False, False),

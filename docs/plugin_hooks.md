@@ -263,7 +263,7 @@ for this is shared by `tool_approval`, the tool `ask_user` and stategraph's wait
 status line, waiting for the answer, timeout, cancellation and "nobody reads any more" in
 `agent_system/core/run_questions.py` (`QuestionBroker`, `put_to_person`), the
 answer route including "who may answer" in `agent_system/api/question_routes.py`,
-the answer box in the chat in `syncQuestionActions` and `questionBox` (`static/js/chat_module.js`).
+the answer box in the chat in `syncQuestionActions` and `questionBox` (`static/js/chat/questions.js`).
 Every kind of question describes itself in one form any client can draw
 (`Question.form`: prompt, detail, warning, choices, multi_select, text) and
 takes an answer in one form any client can send (`QuestionBroker.take`: the

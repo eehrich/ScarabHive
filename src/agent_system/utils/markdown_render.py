@@ -4,7 +4,7 @@ For the pages that render on the server: the debate-forum panel, the help
 viewer and ``agent-cli --color html`` call :func:`markdown_to_html`, so the
 converter config (extensions, Prism-compatible code classes, sanitisation) lives
 in ONE place for them. The chat renders its answers in the browser
-(static/js/chat_module.js, markdown-it with raw HTML off).
+(static/js/chat/render.js, markdown-it with raw HTML off).
 
 Output is tuned for Prism.js: fenced code blocks get ``class="language-<lang>"``
 so ``Prism.highlightAllUnder(...)`` can colour them on the client.

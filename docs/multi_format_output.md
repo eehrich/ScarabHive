@@ -11,7 +11,7 @@ that is still in `core/agent_caller.py`).
 
 ## Web chat
 
-`static/js/chat_module.js` (`formatContent`) draws every answer with
+`static/js/chat/render.js` (`formatContent`) draws every answer with
 markdown-it (`static/vendor/markdown-it/`):
 
 - **Raw HTML stays text** (`html: false`): an answer carries what a tool

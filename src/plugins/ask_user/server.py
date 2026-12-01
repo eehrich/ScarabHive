@@ -45,7 +45,7 @@ from .questions import ArgumentError, AskUserBroker, UserAnswer, UserQuestion, p
 
 logger = logging.getLogger(__name__)
 
-#: The key of ``meta`` that carries the question to the chat (static/js/chat_module.js).
+#: The key of ``meta`` that carries the question to the chat (static/js/chat/questions.js).
 META_KEY = "ask_user"
 
 DEFAULT_ASK_TIMEOUT = 300.0

@@ -12,7 +12,7 @@ This mirrors the steering behavior of CLI coding agents.
 
 1. User types into the chat while a run is active (`hasActiveRequest()`) and submits
    with the action button or Ctrl/Cmd+Enter. That button is a single slot driven
-   by state (`updateActionButton()` in `chat_module.js`):
+   by state (`updateActionButton()` in `static/js/chat/run_stream.js`):
 
    | state | button |
    |---|---|

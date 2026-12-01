@@ -127,6 +127,9 @@
     return markdown.render(wrapped ? wrapped[1] : text).trim();
   }
 
+  // What the commands read. Every one of them answers from an endpoint the rest of the UI
+  // already uses -- no second source of truth, and nothing here decides WHICH commands exist:
+  // that is the shared catalogue in chat_commands.py.
   async function getJSON(url, options = {}) {
     const resp = await fetch(url, { credentials: 'include', ...options });
     if (!resp.ok) {

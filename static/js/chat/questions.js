@@ -8,8 +8,12 @@
   /**
    * A question a run asks on its status row (a tool approval, a question to the user, or any
    * future kind): anything in `ev.meta` carrying a form and an `answer_url`. The row's `end`
-   * or `error` line takes the box down again. Answers go only to `/plugins/<name>/answer` --
-   * nothing else -- with the page's own sign-in, as every other request of the chat.
+   * or `error` line takes the box down again, in every tab that shows the run. Every kind is
+   * drawn from its form alone (core/run_questions.py, Question.form), as agent-cli chat draws
+   * it: a plugin that asks needs no code here. The asker sends the question again now and then,
+   * so a page reloaded mid-question gets its box back with the next line. Answers go only to
+   * `/plugins/<name>/answer` -- nothing else -- with the page's own sign-in, as every other
+   * request of the chat.
    */
   function syncQuestionActions(row, ev) {
     if (!row) return;

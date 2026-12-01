@@ -266,7 +266,7 @@ def test_the_one_accepted_difference_is_still_only_that_one(tmp_path):
 
     Matching it would need a serializer of our own for whitespace inside a
     truncated preview, so the difference is accepted and written down in
-    chat_module.js. This pins it: if it ever grows beyond spacing, or if
+    static/js/chat/format_parity.js. This pins it: if it ever grows beyond spacing, or if
     someone closes it, this test says so.
     """
     if not shutil.which("node"):
@@ -283,7 +283,7 @@ def test_the_one_accepted_difference_is_still_only_that_one(tmp_path):
     js_lines = json.loads(finished.stdout)["calls"]["spacing"]["full"]
 
     assert js_lines != python_lines, \
-        "the spacing difference is gone -- delete this test and the note in chat_module.js"
+        "the spacing difference is gone -- delete this test and the note in static/js/chat/format_parity.js"
     normalised = [line.replace(",", ", ").replace(",  ", ", ") for line in js_lines]
     assert normalised == python_lines, (
         "the two renderers differ by more than JSON spacing now:\n"

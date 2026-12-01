@@ -1111,7 +1111,7 @@ export class SessionManager {
 
   /**
    * The open session read once more and drawn anew, for a chat that reads along a run it follows by no stream
-   * (chat_module.js openRunMoved). Not a pick: nothing closes for it, nothing is said when it fails, and whatever
+   * (chat/live_reread.js openRunMoved). Not a pick: nothing closes for it, nothing is said when it fails, and whatever
    * the viewer did meanwhile -- another session picked, a message sent -- wins. True when it was drawn.
    */
   async readAgain(id) {

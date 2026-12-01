@@ -1116,5 +1116,8 @@
 
   C.runPluginCommand = runPluginCommand;
   C.runChatCommand = runChatCommand;
+  // The command grammar is shared with the terminal (chat_commands.py), and this surface renders
+  // what that catalogue advertises -- so what the browser DOES with an argument has to be
+  // measurable from outside. Without this the only way in is a submit event, which needs the page.
   chatModule.runCommand = runChatCommand;
 })(window);

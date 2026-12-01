@@ -70,7 +70,7 @@ def _short_cmd(command: str, limit: int = _CMD_DISPLAY_LIMIT) -> str:
 
     The end line gets the same budget as the progress line on purpose: the WebUI
     writes both into the same row, so the end message REPLACES the progress
-    message and is all that survives (static/js/chat_module.js, phase 'end').
+    message and is all that survives (static/js/chat/status_tree.js, phase 'end').
     """
     single_line = " ".join(command.split())
     if len(single_line) <= limit:

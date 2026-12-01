@@ -1,6 +1,6 @@
 """The stream carries every answer as the model wrote it -- a sub-agent's, relayed as `sub_run`, too.
 
-The chat draws the Markdown in the browser (static/js/chat_module.js); the API renders nothing, so an
+The chat draws the Markdown in the browser (static/js/chat/render.js); the API renders nothing, so an
 API client (n8n, a script, the OpenAI-compatible endpoint) gets the text the model wrote, and the chat
 gets the same for the caller's answer and for its sub-agent's.
 
