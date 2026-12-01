@@ -217,8 +217,6 @@ class TestUndo:
         api.app.state.agent._session_tracker.set_session_messages(
             "s1", [ChatMessage(role="user", content="frage"),
                    ChatMessage(role="assistant", content="antwort")])
-        import asyncio
-        await asyncio.sleep(0.05)  # file times on Windows advance in ~16 ms steps
         woken = SessionManager(storage_path=str(api.manager.storage_path))
         record = await woken.load_session(USER, "s1")
         record["messages"] += _turn("noch eine frage", "die antwort des geweckten laufs")

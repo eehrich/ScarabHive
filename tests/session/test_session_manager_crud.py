@@ -571,7 +571,6 @@ async def test_a_file_another_process_wrote_is_not_served_from_the_cache(temp_st
     api = SessionManager(storage_path=temp_storage)
     session = await api.create_session(user_id="user1")
     await api.load_session("user1", session["session_id"])
-    await asyncio.sleep(0.05)  # file times on Windows advance in ~16 ms steps
 
     woken = SessionManager(storage_path=temp_storage)
     written = await woken.load_session("user1", session["session_id"])
@@ -597,7 +596,6 @@ async def test_changed_on_disk_only_reports_what_another_process_wrote(temp_stor
 
     session["messages"].append({"role": "user", "content": "from this process"})
     await api.save_session(session)
-    await asyncio.sleep(0.05)  # file times on Windows advance in ~16 ms steps
 
     assert api.changed_on_disk("user1", sid) is False
 

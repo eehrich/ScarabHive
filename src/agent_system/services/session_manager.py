@@ -78,6 +78,14 @@ def _file_key(stat: Optional[os.stat_result]) -> Optional[tuple[int, int, int]]:
     return (stat.st_ino, stat.st_mtime_ns, stat.st_size)
 
 
+def _disk_mark(stat: Optional[os.stat_result]) -> Optional[tuple[int, int, int]]:
+    """What tells whether a session file changed since this process had it (changed_on_disk, the cache): its id,
+    mtime and size. Not a clock: a file's time advances in steps (~16 ms on Windows) and lags time.time(), so a
+    write by another process just after one of ours stamped older than ours and went unseen. An id of 0 (FAT) still
+    leaves mtime and size; no stat, no mark."""
+    return None if stat is None else (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+
+
 class SessionManager:
     """Manages persistent agent conversation sessions.
     
@@ -376,8 +384,8 @@ class SessionManager:
         """
         self._deleted.discard(session_id)
 
-    async def _write_session_file(self, path: Path, session_data: Dict[str, Any]) -> None:
-        """Write a session file -- never one of a deleted session (see ``is_deleted``).
+    async def _write_session_file(self, path: Path, session_data: Dict[str, Any]) -> os.stat_result:
+        """Write a session file -- never one of a deleted session (see ``is_deleted``). The file's stat as written.
 
         Every caller holds the session's lock or ``_lock``; delete_session holds both, so no write slips between
         the check and the delete.
@@ -386,11 +394,13 @@ class SessionManager:
         if self.is_deleted(session_id):
             raise SessionDeletedError(f"Session {session_id} has been deleted")
         self._written.pop(session_id, None)   # until this write is done, the file is nobody's known one
-        key = _file_key(await self._atomic_write_async(path, session_data))
+        stat = await self._atomic_write_async(path, session_data)
+        key = _file_key(stat)
         if key is not None:
             self._written[session_id] = (key, deep_copy(session_data.get("metadata") or {}))
             if len(self._written) > _WRITTEN_KEPT:   # oldest write first: a session left out is read once again
                 del self._written[next(iter(self._written))]
+        return stat
 
     async def _atomic_write_async(self, path: Path, data: Dict[str, Any]) -> os.stat_result:
         """Async wrapper for atomic write to avoid blocking event loop.
@@ -560,11 +570,11 @@ class SessionManager:
             if depth_budget is not None:
                 session_data["depth_budget"] = depth_budget
 
-            await self._write_session_file(path, session_data)
-            
+            stat = await self._write_session_file(path, session_data)
+
             # Cache the new session (with cleanup if needed)
             self._cache.cleanup()
-            self._cache.wrote(sid, session_data)
+            self._cache.wrote(sid, session_data, _disk_mark(stat))
             
             # Update index
             await self._index.update_entry(
@@ -574,12 +584,12 @@ class SessionManager:
             logger.info("Created session %s for user %s", sid, safe_user_id)
             return session_data
     
-    def _written_since(self, user_id: str, session_id: str, since: float) -> bool:
-        """Whether the session file changed on disk after ``since``."""
+    def _mark_now(self, user_id: str, session_id: str) -> Optional[tuple[int, int, int]]:
+        """The session file's mark as it lies now (``_disk_mark``); None where it cannot be read."""
         try:
-            return self._get_session_path(user_id, session_id).stat().st_mtime > since
+            return _disk_mark(self._get_session_path(user_id, session_id).stat())
         except (OSError, ValueError):
-            return False
+            return None
 
     def changed_on_disk(self, user_id: str, session_id: str) -> Optional[bool]:
         """Whether the file holds something this process has not seen -- another
@@ -592,13 +602,15 @@ class SessionManager:
         asks the session (the web UI opening it) is not seen: counted, what
         another process wrote before it was hidden from the next claim, which
         ran on its stale copy and saved it over that turn. None where there is
-        no stamp: it is bounded (SessionCache.SEEN_KEPT), so a session missing from it is
-        not an answer either way.
+        no stamp: it is bounded (SessionCache.SEEN_KEPT), and a load that could not
+        tell which file it read (another process wrote meanwhile) leaves none -- a
+        session missing from it is not an answer either way.
         """
         seen = self._cache.seen.get(session_id)
         if seen is None:
             return None
-        return self._written_since(user_id, session_id, seen)
+        now = self._mark_now(user_id, session_id)
+        return now is not None and now != seen
 
     def mark_seen(self, session_id: str) -> None:
         """The session's last load went into a tracker: what it read counts as seen (changed_on_disk)."""
@@ -638,10 +650,11 @@ class SessionManager:
         # Check cache first (unless bypassing)
         cached = None if bypass_cache else self._cache.fresh(session_id)
         if cached is not None:
-            cached_data, cached_time = cached
+            cached_data, _cached_time, cached_mark = cached
             # Another process may have written the file since -- a woken
             # agent-cli run continuing a session this API process has cached.
-            if not self._written_since(user_id, session_id, cached_time):
+            now = self._mark_now(user_id, session_id)
+            if now is None or now == cached_mark:
                 # Verify ownership
                 if cached_data["user_id"] != user_id:
                     raise SessionPermissionError(f"User {user_id} doesn't own session {session_id}")
@@ -676,8 +689,15 @@ class SessionManager:
                 if not path.exists():
                     raise SessionNotFoundError(f"Session {session_id} not found")
             
+            # The mark before and after the read: every replace brings a new file id, so the same mark both times
+            # means the read had this file. Another process's write in between leaves no mark -- the next load
+            # reads again, changed_on_disk has no answer -- not the older file's mark for the newer copy (a false
+            # change) nor the newer file's for the older copy (its write hidden).
+            before = self._mark_now(user_id, session_id)
             session_data = await self._read_session_file_async(path)
-            
+            after = self._mark_now(user_id, session_id)
+            mark = before if before == after else None
+
             # Verify ownership (security check)
             if session_data["user_id"] != user_id:
                 logger.warning(
@@ -688,8 +708,8 @@ class SessionManager:
             
             # Update cache (with cleanup if needed)
             self._cache.cleanup()
-            self._cache.put(session_id, session_data)
-            
+            self._cache.put(session_id, session_data, mark)
+
             logger.debug("Session %s loaded from disk", session_id)
             return session_data.copy()
 
@@ -743,10 +763,10 @@ class SessionManager:
                     if isinstance(content, str):
                         session_data["metadata"]["last_agent_response"] = content[:200]
             
-            await self._write_session_file(path, session_data)
-            
+            stat = await self._write_session_file(path, session_data)
+
             # Update cache
-            self._cache.wrote(session_id, session_data)
+            self._cache.wrote(session_id, session_data, _disk_mark(stat))
             
             # Update index (use global lock for index file)
             async with self._lock:
@@ -825,8 +845,8 @@ class SessionManager:
                 return False
             if touch:
                 session_data["updated_at"] = datetime.now(timezone.utc).isoformat()
-            await self._write_session_file(path, session_data)
-            self._cache.wrote(session_id, session_data)
+            stat = await self._write_session_file(path, session_data)
+            self._cache.wrote(session_id, session_data, _disk_mark(stat))
             if reindex:
                 async with self._lock:
                     await self._index.update_entry(user_id, session_id, SessionIndex.row(session_data))
@@ -1082,8 +1102,8 @@ class SessionManager:
                 raise ValueError(f"Session {session_id} is live for another user -- refusing a second one")
 
             self._written.pop(session_id, None)
-            await self._atomic_write_async(path, session_data)
-            self._cache.wrote(session_id, session_data)
+            stat = await self._atomic_write_async(path, session_data)
+            self._cache.wrote(session_id, session_data, _disk_mark(stat))
             await self._index.update_entry(
                 user_id, session_id, SessionIndex.row(session_data),
             )

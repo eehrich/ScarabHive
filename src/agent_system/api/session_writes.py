@@ -79,7 +79,7 @@ async def _bring_the_copy_up_to_date(target_agent: Any, user_id: str, sid: str) 
 
     SessionManager says whether the file moved since this process last wrote
     it or read it into a tracker -- not since the web UI last showed it, a
-    load that puts nothing in memory. Where it has no stamp -- it is bounded with its cache -- the longer
+    load that puts nothing in memory. Where it has no stamp (SessionManager.changed_on_disk says when) the longer
     conversation wins: re-reading unasked undoes a run of this process whose
     save is still to come, and that run's answer is nowhere else.
     """

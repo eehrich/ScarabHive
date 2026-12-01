@@ -148,7 +148,6 @@ async def test_an_append_keeps_what_another_process_wrote_and_holds_through_its_
     await _stored(api, messages=[{"role": "user", "content": "first question"}])
     api.app.state.agent._session_tracker.set_session_messages(
         "s1", [ChatMessage(role="user", content="first question")])
-    await asyncio.sleep(0.05)  # file times on Windows advance in ~16 ms steps
     # A woken run continues the session from disk meanwhile.
     woken = SessionManager(storage_path=str(api.manager.storage_path))
     session = await woken.load_session(USER, "s1")
@@ -450,7 +449,6 @@ async def test_what_another_process_wrote_is_read_back_after_the_web_ui_showed_t
     await _stored(api, messages=[{"role": "user", "content": "first question"}])  # written here: seen
     api.app.state.agent._session_tracker.set_session_messages(
         "s1", [ChatMessage(role="user", content="first question")])
-    await asyncio.sleep(0.05)  # file times on Windows advance in ~16 ms steps
     woken = SessionManager(storage_path=str(api.manager.storage_path))  # another process continues it
     session = await woken.load_session(USER, "s1")
     session["messages"].append({"role": "assistant", "content": "answer of the woken run"})

@@ -7,9 +7,7 @@ process wrote before it was hidden, and the stale copy was saved over that turn.
 """
 from __future__ import annotations
 
-import asyncio
 import os
-import time
 
 import pytest
 
@@ -25,12 +23,71 @@ async def _saved(manager: SessionManager, messages: list[str]) -> dict:
 
 
 async def _written_by_another_process_since(manager: SessionManager, tmp_path) -> None:
-    """The file written after what this manager saw, and before anything that comes next -- whatever the
-    file system's clock resolution."""
-    written = manager._cache.seen["s1"] + 0.01
-    os.utime(tmp_path / "alice" / "s1.json", (written, written))
-    while time.time() <= written + 0.01:
-        await asyncio.sleep(0.005)
+    """The file is no longer the one this manager saw: another mtime, as a write by another process gives it."""
+    path = tmp_path / "alice" / "s1.json"
+    stat = path.stat()
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10_000_000))
+
+
+async def test_a_write_by_another_process_just_after_ours_is_seen_whatever_its_file_time(tmp_path):
+    """A file's time advances in steps (~16 ms on Windows) and lags time.time(): held against the clock, a write by
+    another process right after one of ours stamped no later than ours and went unseen -- the claim then kept the
+    stale copy in memory."""
+    ours, theirs = SessionManager(storage_path=str(tmp_path)), SessionManager(storage_path=str(tmp_path))
+    await _saved(ours, ["first"])
+    path = tmp_path / "alice" / "s1.json"
+    our_write = path.stat()
+    record = await theirs.load_session("alice", "s1")
+    record["messages"].append({"role": "user", "content": "theirs"})
+    await theirs.save_session(record)
+    os.utime(path, ns=(our_write.st_atime_ns, our_write.st_mtime_ns))  # the same file time as our own write
+
+    assert ours.changed_on_disk("alice", "s1") is True
+    assert [m["content"] for m in (await ours.load_session("alice", "s1"))["messages"]] == ["first", "theirs"], \
+        "the cached copy was served over the other process's write"
+
+
+async def test_a_write_landing_during_a_load_is_read_on_the_next_one(tmp_path):
+    """The load marks the file before it reads it: marked after, a write by another process landing in between gave
+    the older copy the newer file's mark, and every later load was served that copy from the cache."""
+    ours, theirs = SessionManager(storage_path=str(tmp_path)), SessionManager(storage_path=str(tmp_path))
+    await _saved(theirs, ["first"])
+    read = ours._read_session_file_async
+
+    async def read_then_another_process_writes(path):
+        data = await read(path)
+        newer = await theirs.load_session("alice", "s1")
+        newer["messages"].append({"role": "user", "content": "theirs"})
+        await theirs.save_session(newer)
+        return data
+
+    ours._read_session_file_async = read_then_another_process_writes
+    assert [m["content"] for m in (await ours.load_session("alice", "s1"))["messages"]] == ["first"], "fixture"
+    ours._read_session_file_async = read
+
+    assert [m["content"] for m in (await ours.load_session("alice", "s1"))["messages"]] == ["first", "theirs"]
+
+
+async def test_a_write_landing_before_a_load_reads_is_no_change_once_read(tmp_path):
+    """Marked only before the read, a write by another process landing before the read gave the copy -- already
+    the newer file -- the older file's mark: read into a tracker, the next claim saw a change and read the file
+    again, over what a run of this process had not saved yet."""
+    ours, theirs = SessionManager(storage_path=str(tmp_path)), SessionManager(storage_path=str(tmp_path))
+    await _saved(theirs, ["first"])
+    read = ours._read_session_file_async
+
+    async def another_process_writes_then_read(path):
+        newer = await theirs.load_session("alice", "s1")
+        newer["messages"].append({"role": "user", "content": "theirs"})
+        await theirs.save_session(newer)
+        return await read(path)
+
+    ours._read_session_file_async = another_process_writes_then_read
+    loaded = await ours.load_session("alice", "s1")
+    ours.mark_seen("s1")
+
+    assert [m["content"] for m in loaded["messages"]] == ["first", "theirs"], "fixture"
+    assert ours.changed_on_disk("alice", "s1") is not True
 
 
 async def test_a_load_that_only_shows_the_session_does_not_count_as_seen(tmp_path):
