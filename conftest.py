@@ -836,6 +836,18 @@ def _reset_all_global_state():
     except ImportError:
         pass
 
+    # Runs a test started and left at work -- a run in progress is what many run_events tests look at. The registry
+    # of reporters is process-wide: reporter_for("s1") found another test's run. And every run left at work, listed
+    # or not (a turn's own reporter is not), still held the machine awake (core/keep_awake.py).
+    try:
+        from agent_system import run_events
+        from agent_system.core import keep_awake
+        run_events._REPORTERS.clear()
+        for key in list(keep_awake.keeper()._holders):
+            keep_awake.release(key)
+    except ImportError:
+        pass
+
     # Reset plugin registries.
     #
     # tools/integration.py aliases this registry at IMPORT time
