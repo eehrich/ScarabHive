@@ -19,6 +19,7 @@ from agent_system.hooks import HookContext, HookType
 from agent_system.llm import registry
 from agent_system.llm.models import ChatMessage
 from plugins.context_engineer import hooks as hooks_mod
+from plugins.context_engineer import hooks_tokens
 from plugins.context_engineer.hooks import ContextEngineerPlugin
 from plugins.context_usage_tracker.tracker import UsageTracker
 
@@ -70,7 +71,7 @@ async def _call(plugin, monkeypatch, *, session="s", tracker=None, pause_min=0.0
     if reading is not None:
         monkeypatch.setattr(plugin, "_read_tokens", lambda *a: (reading, True))
     now = time.time() + pause_min * 60
-    monkeypatch.setattr(hooks_mod, "time", SimpleNamespace(time=lambda: now, monotonic=time.monotonic))
+    monkeypatch.setattr(hooks_tokens, "time", SimpleNamespace(time=lambda: now, monotonic=time.monotonic))
     llm = SimpleNamespace(context_window=200_000)
     if ttl != "unset":
         llm.prompt_cache_ttl_minutes = ttl   # build_client sets it, None included

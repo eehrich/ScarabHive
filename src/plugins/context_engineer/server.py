@@ -395,7 +395,7 @@ class ContextEngineerServer(SchemaBasedHookToolServer):
             return {"status": "error", "error": str(e)}   
          
     # ------------------------------------------------------------------
-    # list / read — see hooks._handle_context_* for the rationale
+    # list / read — see hooks_context_tools._handle_context_* for the rationale
     # ------------------------------------------------------------------
 
     async def list(self, params: dict[str, Any]) -> dict[str, Any]:

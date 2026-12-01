@@ -23,6 +23,7 @@ import pytest
 
 from agent_system.utils.vector_store import VectorStore
 from plugins.context_engineer import hooks as hooks_mod
+from plugins.context_engineer import hooks_session_sweep
 from plugins.context_engineer.archival_memory import (
     ARCHIVAL_COLLECTION,
     ArchivalMemory,
@@ -518,7 +519,7 @@ def test_sweep_renames_before_it_removes(plugin, monkeypatch):
     def _interrupted(path, *a, **k):
         raise OSError("stopped mid-rmtree")
 
-    monkeypatch.setattr(hooks_mod.shutil, "rmtree", _interrupted)
+    monkeypatch.setattr(hooks_session_sweep.shutil, "rmtree", _interrupted)
 
     assert plugin._sweep_stale_session_dirs() == 0
     assert not old.exists()

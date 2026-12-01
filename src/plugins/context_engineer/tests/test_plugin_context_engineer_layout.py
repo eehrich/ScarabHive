@@ -1,15 +1,22 @@
-"""Layout guards for the split context_engineer compaction package.
+"""Layout guards for the split context_engineer package (compaction and hooks).
 
 1. Single-home guard: a test that replaces a module attribute (``monkeypatch.setattr`` or
    ``unittest.mock.patch``) reaches only the code reading that module's binding. Every name
    patched by tests must be bound in its single home module alone; sibling modules read it as
-   ``<home>.<name>``.
+   ``<home>.<name>``. A shared stdlib module (``os``, ``shutil``, ``time``, ``asyncio``) may be
+   bound elsewhere too, but must still be bound in the module the test patches.
 2. Shared mutable object identity guard: ``_TRIAL`` and ``_index_slots`` re-exported on
-   ``compaction`` must reference the exact same objects as their single homes.
+   ``compaction``, and the process-wide shared-store and sweep state re-exported on ``hooks``,
+   must reference the exact same objects as their single homes.
 3. Mixin MRO disjointness & contract guard: the 4 domain mixins composed into
    ``LayeredCompactionStrategy`` must inherit directly from ``object``, have disjoint members
    (including dunders like ``__init__``/``__new__``/``__slots__``), not be shadowed by
    ``LayeredCompactionStrategy``, and keep ``_estimate_item_bytes`` as a plain instance method.
+4. The same for the 6 mixins composed into ``ContextEngineerPlugin`` ahead of
+   ``SchemaBasedPluginHook``; in addition no mixin member may share a name with an instance
+   attribute (``apply_config`` sets one per CompactionConfig field) or with the base class.
+5. No ``hooks_*`` module imports ``hooks`` at runtime (``if TYPE_CHECKING:`` only): the facade
+   imports them, so a runtime import back would be a cycle.
 """
 
 from __future__ import annotations
@@ -17,6 +24,7 @@ from __future__ import annotations
 import ast
 import builtins
 import types
+from dataclasses import fields
 from pathlib import Path
 
 from plugins.context_engineer import (
@@ -25,9 +33,16 @@ from plugins.context_engineer import (
     compaction_config,
     compaction_media,
     compaction_tool_results,
+    hooks,
+    hooks_context_tools,
+    hooks_session_sweep,
+    hooks_shared_vectors,
 )
-from plugins.context_engineer.compaction import LayeredCompactionStrategy
+from plugins.context_engineer.compaction import CompactionConfig, LayeredCompactionStrategy
 from plugins.context_engineer.compaction_media import MediaCompaction
+from plugins.context_engineer.hooks import ContextEngineerPlugin
+
+from agent_system.hooks import SchemaBasedPluginHook
 
 PACKAGE = Path(compaction.__file__).resolve().parent
 PACKAGE_PREFIX = "plugins.context_engineer."
@@ -246,6 +261,9 @@ def test_every_name_a_test_replaces_is_bound_in_its_module_alone() -> None:
         ("compaction_config", "SUMMARY_MIN_CALL_S"),
         ("compaction_config", "SUMMARY_ROUND_S"),
         ("checkpoint", "CHECKPOINT_BUDGET_S"),
+        ("hooks_engineer", "StatusScope"),
+        ("hooks_engineer", "_MAX_HYSTERESIS_MARKS"),
+        ("hooks_tokens", "time"),
     }
     missing_fixtures = expected_fixtures - replaced
     assert not missing_fixtures, f"fixture scan missed expected test patches: {sorted(missing_fixtures)}"
@@ -253,10 +271,10 @@ def test_every_name_a_test_replaces_is_bound_in_its_module_alone() -> None:
     bound_by_module = {path.stem: _bound(path) for path in PACKAGE.glob("*.py")}
     wrong: list[str] = []
     for module, name in sorted(replaced):
-        if name in ("os", "shutil", "time", "asyncio"):
-            continue  # shared stdlib module objects
         if name not in bound_by_module.get(module, set()):
             wrong.append(f"{module}.{name}: not bound there")
+        if name in ("os", "shutil", "time", "asyncio"):
+            continue  # shared stdlib module objects: bound elsewhere too, the patch reaches all
         wrong.extend(
             f"{module}.{name}: also bound in {other}.py, which reads its own"
             for other, names in sorted(bound_by_module.items())
@@ -272,6 +290,82 @@ def test_shared_mutable_objects_keep_identity() -> None:
     assert compaction_archive._TRIAL is compaction_config._TRIAL
     assert compaction._index_slots is compaction_archive._index_slots
     assert compaction._index_slot is compaction_archive._index_slot
+
+
+def test_hooks_reexports_the_process_wide_state_itself() -> None:
+    """Tests mutate this state through ``hooks``; a copy would split it in two."""
+    for name in ("_SHARED_VECTOR_STORES", "_SHARED_VECTOR_STORES_LOCK", "_SHARED_STORE_FAILED_AT",
+                 "_shared_vector_store"):
+        assert getattr(hooks, name) is getattr(hooks_shared_vectors, name), name
+    for name in ("_SWEEP_LOCK", "_SWEEP_LAST_RUN", "_SWEEP_RUNNING"):
+        assert getattr(hooks, name) is getattr(hooks_session_sweep, name), name
+    assert hooks_session_sweep._shared_vector_store is hooks_shared_vectors._shared_vector_store
+
+
+def test_hooks_mixins_are_disjoint_and_never_shadowed() -> None:
+    bases = ContextEngineerPlugin.__bases__
+    assert len(bases) == 7, f"expected 6 mixins and the hook base, got {[b.__name__ for b in bases]}"
+    assert bases[-1] is SchemaBasedPluginHook
+    mixins = bases[:-1]
+
+    own = {name for name in ContextEngineerPlugin.__dict__ if name not in _CLASS_METADATA_DUNDERS}
+    assert own <= {"__init__", "apply_config", "__abstractmethods__", "_abc_impl"}, sorted(own)
+    base_names = set(dir(SchemaBasedPluginHook)) - _CLASS_METADATA_DUNDERS
+    instance_names = set(vars(ContextEngineerPlugin(PACKAGE)))
+    instance_names |= {f.name for f in fields(CompactionConfig)}
+
+    seen: dict[str, str] = {}
+    collisions: list[str] = []
+    for mixin in mixins:
+        assert mixin.__bases__ == (object,), f"{mixin.__name__} must inherit only from object, got {mixin.__bases__}"
+        for name in mixin.__dict__:
+            if name in _CLASS_METADATA_DUNDERS:
+                continue
+            if name in ("__init__", "__new__", "__slots__"):
+                collisions.append(f"{name}: forbidden on mixin {mixin.__name__}")
+            if name in seen:
+                collisions.append(f"{name}: defined in both {seen[name]} and {mixin.__name__}")
+            else:
+                seen[name] = mixin.__name__
+            if name in own:
+                collisions.append(f"{name}: {mixin.__name__} is shadowed by ContextEngineerPlugin")
+            if name in instance_names:
+                collisions.append(f"{name}: {mixin.__name__} is shadowed by an instance attribute")
+            if name in base_names:
+                collisions.append(f"{name}: {mixin.__name__} collides with SchemaBasedPluginHook")
+    assert not collisions, "\n".join(collisions)
+
+    # Called as self._is_within(path, root): it must stay a staticmethod.
+    assert isinstance(hooks_context_tools.ContextTools.__dict__["_is_within"], staticmethod), (
+        "ContextTools._is_within must stay a staticmethod (called as self._is_within(path, root))")
+
+
+def _imports_the_facade(node: ast.AST) -> bool:
+    if isinstance(node, ast.ImportFrom):
+        module = node.module or ""
+        if node.level:
+            # from .hooks / from ..context_engineer.hooks / from . import hooks
+            if module.split(".")[-1:] == ["hooks"]:
+                return True
+            return module in ("", "context_engineer") and any(a.name == "hooks" for a in node.names)
+        if module == "plugins.context_engineer.hooks":
+            return True
+        return module == "plugins.context_engineer" and any(a.name == "hooks" for a in node.names)
+    if isinstance(node, ast.Import):
+        return any(a.name == "plugins.context_engineer.hooks" for a in node.names)
+    return False
+
+
+def test_no_hooks_module_imports_the_facade_at_runtime() -> None:
+    offenders: list[str] = []
+    for path in sorted(PACKAGE.glob("hooks_*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        # Only the body of `if TYPE_CHECKING:` is exempt -- its else branch runs.
+        guarded = {id(n) for stmt in ast.walk(tree) if _is_type_checking_if(stmt)
+                   for body_stmt in stmt.body for n in ast.walk(body_stmt)}
+        offenders.extend(f"{path.name}:{node.lineno}" for node in ast.walk(tree)
+                         if id(node) not in guarded and _imports_the_facade(node))
+    assert not offenders, f"runtime import of the hooks facade: {offenders}"
 
 
 def test_compaction_mixins_are_disjoint_and_preserve_unbound_contracts() -> None:

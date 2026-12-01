@@ -15,6 +15,7 @@ from agent_system.llm.message_roles import DEVELOPER
 from agent_system.hooks import HookContext, HookType
 from agent_system.llm.models import ChatMessage
 from plugins.context_engineer import hooks as hooks_mod
+from plugins.context_engineer import hooks_engineer
 from plugins.context_engineer.compaction import LayeredCompactionStrategy
 from plugins.context_engineer.hooks import ContextEngineerPlugin
 
@@ -247,7 +248,7 @@ class TestTheCompactTool:
             async def end(self, message):
                 pass
 
-        monkeypatch.setattr(hooks_mod, "StatusScope", Scope)
+        monkeypatch.setattr(hooks_engineer, "StatusScope", Scope)
         srv = ContextEngineerServer("context_engineer", MagicMock(),
                                     ToolServerConfig(type="context_engineer", enabled=True))
         srv._hooks_impl = plugin
@@ -387,7 +388,7 @@ class TestHysteresis:
     @pytest.mark.asyncio
     async def test_marks_outlive_the_session_components_but_not_the_cap(
             self, plugin, monkeypatch):
-        monkeypatch.setattr(hooks_mod, "_MAX_HYSTERESIS_MARKS", 2)
+        monkeypatch.setattr(hooks_engineer, "_MAX_HYSTERESIS_MARKS", 2)
         for session in ("a", "b", "c"):
             await self._call(plugin, session, 150_000, monkeypatch)
         assert list(plugin._hysteresis_marks) == ["b", "c"], "the oldest mark was not the one dropped"
@@ -760,7 +761,7 @@ class TestBookkeeping:
             async def end(self, msg):
                 pass
 
-        monkeypatch.setattr(hooks_mod, "StatusScope", _Scope)
+        monkeypatch.setattr(hooks_engineer, "StatusScope", _Scope)
 
         async def child(base):
             return f"{base}_001"
