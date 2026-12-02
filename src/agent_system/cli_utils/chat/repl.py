@@ -584,6 +584,8 @@ def run_chat_loop(
                     task = wake_message()
 
                 started = time.monotonic()
+                if editor:
+                    editor.suggestion = None  # this turn answers the last answer: its suggestion is used up
                 result = turn._execute_turn(loop, ctx, task, renderer, editor)
 
                 # Lines the user SUBMITTED during the turn but that never reached
@@ -641,6 +643,8 @@ def run_chat_loop(
                     turn._render_answer(renderer, summary)
                 elif not result.get("errors"):
                     print(renderer._colored("(no answer returned)", "90"))
+                if editor:  # offered at the next prompt
+                    editor.suggestion = result.get("reply_suggestion") or None
 
                 if ctx.show_status:
                     context_fill = result.get("context_tokens")

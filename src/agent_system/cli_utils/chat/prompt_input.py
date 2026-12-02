@@ -77,7 +77,31 @@ class _PromptEditor:
             history=history_cls(), key_bindings=key_bindings)
         #: Commands typed in this process; they never enter a session.
         self._commands: list[str] = []
+        #: The reply the agent suggested with its last answer: shown in the empty line, Tab takes
+        #: it (agent_config.reply_suggestion). The REPL clears it before a turn and sets it after one
+        #: that answered; a cancelled turn leaves none, as the web chat does.
+        self.suggestion: Optional[str] = None
         self.reseed(seed)
+
+    def _suggestion_bindings(self) -> Any:
+        """Tab takes the suggestion -- only into an empty line, so nothing typed is replaced and the
+        completer (which offers nothing for an empty line) keeps Tab everywhere else. Bindings of
+        their own win over prompt_toolkit's defaults, Tab's completion among them."""
+        from prompt_toolkit.filters import Condition
+        from prompt_toolkit.key_binding import KeyBindings
+
+        bindings = KeyBindings()
+
+        @Condition
+        def offered() -> bool:
+            buffer = getattr(self._session, "default_buffer", None)
+            return bool(self.suggestion) and not getattr(buffer, "text", "")
+
+        @bindings.add("tab", filter=offered)
+        def _(event: Any) -> None:
+            event.current_buffer.insert_text(self.suggestion or "")
+
+        return bindings
 
     def reseed(self, seed: Sequence[str]) -> None:
         """Point the history at a different session's messages.
@@ -95,8 +119,14 @@ class _PromptEditor:
         self._history = self._history_cls()
         for entry in [*seed, *self._commands]:
             self._history.append_string(entry)
+        # Another session: the suggestion was for an answer in the one left.
+        self.suggestion = None
+        from prompt_toolkit.key_binding import merge_key_bindings
+
         self._session = self._prompt_session_cls(
-            history=self._history, key_bindings=self._key_bindings,
+            history=self._history,
+            key_bindings=merge_key_bindings(
+                [b for b in (self._key_bindings, self._suggestion_bindings()) if b is not None]),
             completer=self._completer)
 
     def remember(self, text: str) -> None:
@@ -112,12 +142,15 @@ class _PromptEditor:
             self._commands.append(stripped)
 
     def read(self, prompt: str) -> str:
-        return self._ask(self._session, prompt)
+        # Always handed over, "" too: prompt_toolkit keeps a placeholder on the session and shows
+        # it at every later prompt until one replaces it.
+        placeholder = [("fg:ansibrightblack", f"{self.suggestion}   (Tab)")] if self.suggestion else ""
+        return self._ask(self._session, prompt, placeholder=placeholder)
 
     def read_continuation(self, prompt: str) -> str:
         return self._ask(self._continuation, prompt)
 
-    def _ask(self, session: Any, prompt: str) -> str:
+    def _ask(self, session: Any, prompt: str, **options: Any) -> str:
         """Wait for a line ON the REPL's event loop.
 
         ``PromptSession.prompt()`` is synchronous: it starts a loop of its own
@@ -136,8 +169,8 @@ class _PromptEditor:
         _PromptEditor built outside the REPL; the REPL always passes one.
         """
         if self._loop is None:
-            return session.prompt(prompt)
-        return self._loop.run_until_complete(session.prompt_async(prompt))
+            return session.prompt(prompt, **options)
+        return self._loop.run_until_complete(session.prompt_async(prompt, **options))
 
     def typed_text(self) -> str:
         """What stands in the line being written -- wherever the focus is.

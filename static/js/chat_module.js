@@ -47,6 +47,8 @@
     attachRunOfOpenSession,
     isAskingForRun,
     wireSessionListeners,
+    wireReplySuggestion,
+    suggestReply,
   } = C;
 
   // Public init function that wires the chat form behavior. `agentsLoaded`: the selector's
@@ -264,6 +266,7 @@
         if (S.run.requestId === requestId && S.run.over) {
           // its answer came while the message was on its way: no step is left to rebind at
           addNote(D.chatContainer, LATE_MESSAGE);
+          suggestReply(null);  // the answer's suggestion is answered by the message already
           return;
         }
         S.pendingAppendRebind = 'message';
@@ -496,6 +499,7 @@
   // Register main session:new / session:loaded listeners BEFORE dropPendingTitle
   // (and synchronously before shell.js registers showWelcome).
   wireSessionListeners();
+  wireReplySuggestion();
   window.addEventListener('session:new', dropPendingTitle);
   window.addEventListener('session:loaded', dropPendingTitle);
 

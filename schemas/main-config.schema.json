@@ -299,6 +299,11 @@
           "default": 0,
           "title": "Output Cap Notes",
           "type": "integer"
+        },
+        "reply_suggestion": {
+          "default": false,
+          "title": "Reply Suggestion",
+          "type": "boolean"
         }
       },
       "title": "AgentConfig",

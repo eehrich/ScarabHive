@@ -23,6 +23,7 @@ from .....llm.caller_llm import context_for_tool
 from .....llm.models import ChatMessage, LLMClient, abandon_report
 from .....llm.structured_output import ResponseFormat
 from .....tools.status import StatusScope
+from ... import reply_suggestion
 from ...reasoning_loop import ReasoningLoopError, build_detectors
 
 if TYPE_CHECKING:
@@ -420,8 +421,35 @@ class LLMCallMixin:
                 llm, messages, tools_schema, cancellation_token, step, yield_pending_status_fn,
                 status_scope, wire_format,
                 self.timeouts, self.system_config.status.llm_heartbeat_interval, hand_down)
+        # The reply the agent suggests comes off here, the one point both paths pass: before
+        # this, nothing has read the answer -- not the history, the hooks or any client.
+        suggests = response_format is None and reply_suggestion.enabled(getattr(self, "agent_config", None))
+        held = reply_suggestion.StreamFilter() if suggests else None
         # Closed with this generator, as the one frame it was: a stream left early is
         # closed at once (see _streamed_call), not when GC finds the path.
         async with contextlib.aclosing(call) as events:
             async for event in events:
+                if held is not None:
+                    event = _without_suggestion_tag(event, held)
+                    if event is None:
+                        continue
                 yield event
+
+
+def _without_suggestion_tag(event: Dict[str, Any], held: reply_suggestion.StreamFilter) -> Optional[Dict[str, Any]]:
+    """*event* with the suggested reply's tag taken off; None for a delta held back whole."""
+    kind = event.get("type")
+    if kind == "thinking_delta":
+        return held.delta(event)
+    if kind == "reasoning_reset":
+        held.reset()
+    elif kind == "thinking_complete":
+        assistant = event.get("assistant") or {}
+        content = assistant.get("content")
+        if isinstance(content, str):
+            text, reply = reply_suggestion.split(content, event.get("finish_reason"))
+            if text != content:
+                event = {**event, "assistant": {**assistant, "content": text}}
+            if reply:
+                event["reply_suggestion"] = reply
+    return event

@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 import logging
 
+from agent_system.servers.agent import reply_suggestion
 from agent_system.utils.prompt_renderer import PROMPT_ENV, compiled, get_datetime_context, render_prompts
 
 if TYPE_CHECKING:
@@ -269,6 +270,10 @@ class PromptRenderer:
                     break
 
         system_prompt = self._append_skills(system_prompt, context)
+        # Static text at the end: the cached prefix stays as it is between calls. A prompt with
+        # its own wording of it (it names the tag) is not told twice.
+        if reply_suggestion.enabled(context.agent_config) and reply_suggestion.OPEN not in system_prompt:
+            system_prompt = f"{system_prompt.rstrip()}\n\n{reply_suggestion.INSTRUCTION}"
         return system_prompt, tools_prompt
 
     def _append_skills(self, system_prompt: str, context: PromptContext) -> str:

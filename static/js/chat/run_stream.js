@@ -55,6 +55,7 @@
   function clearInput(taskInput) {
     if (!taskInput) return;
     taskInput.value = '';
+    C.suggestReply(null);  // sent: the suggestion was for the answer this message replies to
     taskInput.dispatchEvent(new Event('input', { bubbles: true }));
     updateActionButton();
   }
@@ -502,6 +503,9 @@
           // twice: it was in the block already.)
           S.pendingAppendRebind = false;
           addNote(D.chatContainer, LATE_MESSAGE);
+        } else {
+          // The reply the agent suggests to this answer. Not to one a message already came after.
+          C.suggestReply(data.reply_suggestion);
         }
         // Its answer is here: nothing is left to stop -- a cancel would take its session-end hooks and background
         // sub-agents along -- and a reload shows the answer from the session the run saves, following the run no more.

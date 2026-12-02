@@ -277,6 +277,11 @@ class AgentConfig(BaseModel):
     # works through tool calls the cut is typically a lost call writing a large
     # file (measured in the coder: three in a row, each ending the run).
     output_cap_notes: int = 0
+    # The agent closes an answer that waits for its user with the reply they will most likely
+    # give, which the chat puts into the empty input (Tab takes it). Its system prompt gets the
+    # instruction at the end -- unless it carries its own wording of it, naming the tag
+    # (servers/agent/reply_suggestion.py). Off: the tag is not looked for at all.
+    reply_suggestion: bool = False
 
     @field_validator("system_template")
     @classmethod

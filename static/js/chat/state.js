@@ -32,6 +32,8 @@
     // Clearing the input flips Send back to Stop. Without this, a run only ever showed Stop and
     // mid-run injection was unreachable by mouse.
     runActive: false,
+    // The reply the agent suggested with its last answer, shown in the empty input (suggestReply).
+    replySuggestion: null,
     // The EventSource of a run the chat follows again after a reload (followRun).
     currentEventSource: null,
     // The fetch stream (POST /events or POST /run) the chat follows: one object per stream, null

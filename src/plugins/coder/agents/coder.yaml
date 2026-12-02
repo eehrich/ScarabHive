@@ -54,6 +54,9 @@ plugins:
         # run as its reply.
         output_cap_notes: 2
 
+        # A question to the user comes with the reply they will likely give, ready for Tab.
+        reply_suggestion: true
+
         system_template: "./prompts/coder.md"
 
         template_vars:

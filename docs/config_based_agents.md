@@ -138,6 +138,7 @@ Without `--agent`, the CLIs and the web UI start `default_agent` from
 | `tools` | deny all | `allowed`, `blocked`, `deferred` (see [Tools](#tools)). |
 | `hooks` | `enabled: true` | Per-agent hook switches (see [Hooks](#hooks)). |
 | `timeouts` | from `default_config` | Internal safety limits (status queue, session lock, LLM polling, tool cleanup); there is no run timeout here. |
+| `reply_suggestion` | `false` | The agent closes an answer that waits for its user with the reply they will most likely give, as `<suggested_reply>…</suggested_reply>`. The core takes the tag off before the history, the hooks or any client see the answer and hands the reply on as `reply_suggestion` on the `final` event; the web chat and `agent-cli chat` show it in the empty input, and Tab takes it. The core appends the instruction to the end of the system prompt unless the prompt names the tag itself (an instruction through `simple_prompt_inject` is a message of its own, so the core's is appended too). Only a tag at the very end counts; a structured answer the model is asked for on the wire (`response_format`) is not searched. |
 
 Further knobs -- `loop_detection`, `reasoning_loop`, `auto_escalate_on_stuck`,
 `escalate_rounds`, `escalate_max_calls`, `escalate_error_streak`,

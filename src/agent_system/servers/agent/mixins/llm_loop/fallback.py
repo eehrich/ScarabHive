@@ -395,6 +395,9 @@ class FallbackMixin:
                     # below reads off llm_out.
                     if event.get("finish_reason"):
                         llm_out["finish_reason"] = event["finish_reason"]
+                    # ...and the reply the agent suggests, for the final event (answer.py).
+                    if event.get("reply_suggestion"):
+                        llm_out["reply_suggestion"] = event["reply_suggestion"]
                     st.llm_out = llm_out
                     # Store event — DON'T yield yet, check for upstream errors first
                     st.pending_thinking_complete = event

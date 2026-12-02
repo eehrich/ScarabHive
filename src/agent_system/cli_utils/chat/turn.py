@@ -130,6 +130,8 @@ async def run_chat_turn(
                     renderer.thinking_tick()
             elif t == "final":
                 result["summary"] = ev.get("summary") or ""
+                # The reply the agent suggests to its user: the next prompt offers it.
+                result["reply_suggestion"] = ev.get("reply_suggestion")
                 # The final event usually REPEATS the last LLM call's usage
                 # (server.py: final_event["usage"] = llm_out["usage"]), which
                 # already arrived as thinking_complete -- summing both counted

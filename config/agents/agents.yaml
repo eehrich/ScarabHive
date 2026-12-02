@@ -129,6 +129,8 @@ plugins:
         llm_profile: [chat, or-gemini-flash-lite]
         llm_profile_advanced: []
         max_steps: 30
+        # A question to the user comes with the reply they will likely give, ready for Tab.
+        reply_suggestion: true
                 
         hooks:
           enabled: true

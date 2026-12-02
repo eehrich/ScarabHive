@@ -1759,10 +1759,16 @@ class TestPromptEditorWiring:
             def append_string(self, text):
                 pass
 
-        _PromptEditor(_Session, _History, ["alt"], key_bindings="BINDINGS")
+        from prompt_toolkit.key_binding import KeyBindings
+
+        bindings = KeyBindings()
+        _PromptEditor(_Session, _History, ["alt"], key_bindings=bindings)
 
         assert len(built) == 2, "expected a main and a continuation session"
-        assert [k.get("key_bindings") for k in built] == ["BINDINGS", "BINDINGS"]
+        continuation, main = (k.get("key_bindings") for k in built)
+        assert continuation is bindings
+        # The main prompt has them too, merged with its own (Tab takes a suggested reply).
+        assert bindings in main.registries
 
 
 class TestRecalledMultilineInput:

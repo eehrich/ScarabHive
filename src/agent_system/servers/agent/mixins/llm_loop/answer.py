@@ -264,4 +264,7 @@ class AnswerMixin:
         # Include usage data if available from last LLM call
         if st.llm_out and "usage" in st.llm_out:
             final_event["usage"] = st.llm_out["usage"]
+        # The reply the agent suggests to its user, taken off the answer (reply_suggestion.py).
+        if st.llm_out and st.llm_out.get("reply_suggestion"):
+            final_event["reply_suggestion"] = st.llm_out["reply_suggestion"]
         return final_event

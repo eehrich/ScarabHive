@@ -932,6 +932,10 @@ def stub_app() -> FastAPI:
                 async for chunk in subrun_stream(request_id):
                     yield chunk
                 return
+            if ending == "suggests":  # an answer that asks, with the reply its agent suggests
+                yield event({"type": "final", "summary": "Shall I push?", "reply_suggestion": "yes, push"})
+                yield event({"type": "end"})
+                return
             if ending in ("markdown", "json", "fenced"):
                 answer = {"markdown": MARKDOWN_ANSWER, "json": JSON_ANSWER, "fenced": FENCED_ANSWER}[ending]
                 yield event({"type": "final", "summary": answer,
@@ -1298,7 +1302,8 @@ def stub_app() -> FastAPI:
                    "last-answer-whole": "r-last-answer-whole", "end-then-open": "r-end-then-open",
                    "left-unnamed": "r-left-unnamed", "left-unnamed-known": "r-left-unnamed-known",
                    "slimmed": "r-slimmed", "left-named-new": "r-left-named-new",
-                   "markdown": "r-markdown", "json": "r-json", "fenced": "r-fenced"}
+                   "markdown": "r-markdown", "json": "r-json", "fenced": "r-fenced",
+                   "suggests": "r-suggests"}
         if ending in started:
             # stub_start_after: a run whose start event is late -- the chat has sent it and
             # waits, and nothing of it has reached the page yet
@@ -1828,6 +1833,7 @@ JSON_ANSWER = '{\n  "city": "Oslo",\n  "days": 3\n}'
 
 EXPECTED = [
     'an answer is drawn from its Markdown: what the model wrote shows, <br> in a table cell too, and a file handed over to the session as its picture; raw HTML, other images and links other than http(s) do not; a fenced answer is the answer, and a JSON answer stays JSON',
+    'the reply the agent suggests stands in the empty input, Tab takes it, and a message sent or another session takes it away',
     'the shell starts for the owner when auth is off',
     'an empty message leaves the welcome in place',
     'the message form never reloads the page, not even before the chat has taken it over',

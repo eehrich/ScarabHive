@@ -77,7 +77,8 @@
     const taskInput = document.getElementById('task');
     taskInput.disabled = !enabled;
     taskInput.placeholder = S.holding ? 'Checking whether a run of this tab is still going…'
-      : S.readOnlyShown ? 'This session is read-only' : 'Message the agent…';
+      : S.readOnlyShown ? 'This session is read-only'
+        : S.replySuggestion ? `${S.replySuggestion}   (Tab)` : 'Message the agent…';
     document.getElementById('runBtn').disabled = !enabled;
     document.getElementById('fileInput').disabled = !enabled;
     document.getElementById('attachButton').disabled = !enabled;
@@ -107,6 +108,7 @@
       // not chosen, but all that is left when the stored session cannot be shown: a lost run of it stays
       if (event.detail.chosen) leaveLostRun(null);
       S.readOnlyShown = false;
+      S.replySuggestion = null;
       updateComposer();
     });
 
@@ -281,6 +283,8 @@
 
       // Handle read-only mode AFTER rendering messages
       S.readOnlyShown = readOnly;
+      // A session picked is no reply to the answer suggested for; the open one read again still is.
+      if (!again) S.replySuggestion = null;
       if (readOnly) {
         showReadOnlyBanner(reason);
       } else {
@@ -296,6 +300,29 @@
     });
   }
 
+  // The reply the agent suggested with its last answer (its final event's reply_suggestion): shown
+  // in the empty input, Tab takes it. Null takes it away -- a message sent, another session shown.
+  function suggestReply(text) {
+    S.replySuggestion = text || null;
+    updateComposer();
+  }
+
+  // Tab takes the suggestion, only into an empty input: a typed message is never replaced, and the
+  // slash list (open only on a typed "/") keeps its own Tab.
+  function wireReplySuggestion() {
+    const taskInput = document.getElementById('task');
+    taskInput.addEventListener('keydown', (e) => {
+      if (e.key !== 'Tab' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return;
+      if (e.defaultPrevented || taskInput.value || !S.replySuggestion || taskInput.disabled) return;
+      e.preventDefault();
+      taskInput.value = S.replySuggestion;
+      taskInput.setSelectionRange(taskInput.value.length, taskInput.value.length);
+      taskInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  }
+
   C.updateComposer = updateComposer;
+  C.suggestReply = suggestReply;
+  C.wireReplySuggestion = wireReplySuggestion;
   C.wireSessionListeners = wireSessionListeners;
 })(window);

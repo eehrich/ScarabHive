@@ -1,0 +1,106 @@
+"""The reply an agent suggests to its user: written by the model itself, at the end of its answer.
+
+An agent with ``agent_config.reply_suggestion`` on is told (INSTRUCTION, at the end of its system
+prompt) to close an answer that waits for the user with ``<suggested_reply>...</suggested_reply>``.
+The LLM call takes that tag off the answer before anything reads it -- the history, the session
+file, the hooks, every event -- and hands the reply on as ``reply_suggestion`` on the run's final
+event; the chat puts it into the empty input, where Tab takes it. No call of its own: a few output
+tokens of the call that answers anyway.
+
+Only a tag at the very end counts. An answer that only names the tag (the agent working on this
+very file) keeps it -- unless it ends on it.
+"""
+from __future__ import annotations
+
+import re
+from typing import Any, Optional
+
+OPEN, CLOSE = "<suggested_reply>", "</suggested_reply>"
+
+INSTRUCTION = (
+    "When your answer ends by asking the user something -- a confirmation, a choice, a short piece "
+    f"of information -- end it with {OPEN}the reply they will most likely give{CLOSE}: in their "
+    "language, in the words they would type, at most one line, and nothing after it. When you do "
+    "not wait for an answer from them, leave it out. The tag is taken off before they see your "
+    "answer; they can take the reply with one key."
+)
+
+#: A complete tag at the end of what it is matched on (from the last opening tag), whitespace after it allowed.
+_TRAILING = re.compile(re.escape(OPEN) + r"(.*?)" + re.escape(CLOSE) + r"\s*\Z", re.DOTALL)
+
+#: The answer was cut off (the output cap, a stream that ended early): an opened tag may lack its end.
+_CUT = ("length", "incomplete_stream")
+
+
+def enabled(agent_config: Any) -> bool:
+    """Whether the agent suggests replies (agent_config may be None, or absent on a test stand-in)."""
+    return bool(getattr(agent_config, "reply_suggestion", False))
+
+
+def split(text: str, finish_reason: Optional[str] = None) -> tuple[str, Optional[str]]:
+    """The answer without its trailing tag, and the reply in it (None: none, or an empty one).
+
+    An answer cut off inside the tag loses the opened tag too, with no reply: half a reply is no
+    suggestion, and the tag must not reach the user. Only on a cut -- an answer that merely ends
+    on a mention of the opening tag is left alone.
+    """
+    # From the LAST opening tag: one named earlier in the answer must not reach to the end's closing tag
+    # and take the text in between along.
+    start = text.rfind(OPEN)
+    if start < 0:
+        return text, None
+    match = _TRAILING.match(text, start)
+    if match:
+        reply = " ".join(match.group(1).split())
+        return text[:start].rstrip(), reply or None
+    if finish_reason in _CUT and CLOSE not in text[start:]:
+        return text[:start].rstrip(), None
+    return text, None
+
+
+def _held_from(text: str) -> int:
+    """Where the part of a streaming answer starts that may still turn into the trailing tag."""
+    start = text.rfind(OPEN)
+    if start >= 0:
+        close = text.find(CLOSE, start)
+        if close < 0 or not text[close + len(CLOSE):].strip():
+            return start
+    # The answer ends on the beginning of an opening tag ("<sugg"): it may become one.
+    for length in range(min(len(OPEN) - 1, len(text)), 0, -1):
+        if OPEN.startswith(text[-length:]):
+            return len(text) - length
+    return len(text)
+
+
+class StreamFilter:
+    """Holds back the streamed part of an answer that may be the tag.
+
+    Looks at the answer alone, built from the deltas: a client may put the call's thinking in front
+    of it in ``accumulated`` (the Anthropic client does), which must neither be cut into the deltas
+    nor be searched for the tag. ``accumulated`` loses only the held tail, so each delta let through
+    still continues the ``accumulated`` of the last one. A held part that turns out to be text (a
+    ``<b>``, a mention followed by more) goes out with the next delta; one still held at the end
+    reaches the user with the whole answer (thinking_complete), as the chat draws it then.
+    """
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        """The call started over: the stream's text starts from nothing again."""
+        self.text, self.sent = "", 0
+
+    def delta(self, event: dict) -> Optional[dict]:
+        """The thinking_delta event to send in place of *event*, or None when all of it is held."""
+        delta, accumulated = event.get("delta"), event.get("accumulated")
+        if not isinstance(delta, str) or not isinstance(accumulated, str):
+            return event
+        self.text += delta
+        upto = max(_held_from(self.text), self.sent)
+        if upto <= self.sent:
+            return None
+        held = len(self.text) - upto
+        out = {**event, "delta": self.text[self.sent:upto],
+               "accumulated": accumulated[:len(accumulated) - held] if held else accumulated}
+        self.sent = upto
+        return out

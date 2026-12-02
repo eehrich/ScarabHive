@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Agents: `agent_config.reply_suggestion` -- an answer that waits for the user comes with the reply they will most
+  likely give, written by the model itself at the end of its answer (no call of its own). The core takes the tag off
+  before anything reads the answer; the web chat and `agent-cli chat` show the reply in the empty input, and Tab takes
+  it. On for the chat agent and the coder.
 - Help: a guide can hold an interactive page -- HTML with its CSS and scripts between `@{html}` and `@{body}`, or
   `@embed page.html`. It runs in a sandboxed frame with an origin of its own (no cookies, no storage, no API calls as
   the reader), gets the UI kit's stylesheet and theme, hands its links to the viewer (a new tab without an opener), and

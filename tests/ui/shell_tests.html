@@ -1649,6 +1649,58 @@
     }
   });
 
+  await check('the reply the agent suggests stands in the empty input, Tab takes it, and a message sent or another session takes it away', async () => {
+    // The run's final event carries reply_suggestion (agent_config.reply_suggestion): the input
+    // shows it while empty, Tab writes it -- only into an empty input.
+    const task = $('#task');
+    const tab = () => task.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+    const suggested = async () => {
+      cookie('stub_stream', 'suggests');
+      task.value = 'Go';
+      $('#f').requestSubmit();
+      await until('the run r-suggests', () => sessionStorage.getItem('activeRequestId') === 'r-suggests', 3000);
+      await until('the end of r-suggests', () => !win().chatModule.hasActiveRequest(), 6000);
+    };
+    try {
+      sessionButton('s-1', 'open').click();
+      await until('the kit session', () => $('#headerSessionId').textContent === 'Refactor the kit');
+      need(!task.placeholder.includes('yes, push'), 'fixture: a suggestion before the run');
+      await suggested();
+      need(task.placeholder.startsWith('yes, push'), `the suggestion is not in the input: ${task.placeholder}`);
+      task.value = 'no';
+      tab();
+      need(task.value === 'no', 'Tab replaced what was typed');
+      task.value = '';
+      tab();
+      need(task.value === 'yes, push', 'Tab did not take the suggestion');
+      cookie('stub_stream', 'ending');  // its answer suggests nothing
+      $('#f').requestSubmit();
+      need(task.value === '' && !task.placeholder.includes('yes, push'), 'the sent message left the suggestion');
+      await until('the end of r-ending', () => !win().chatModule.hasActiveRequest(), 6000);
+      // A message still on its way when the answer came: that message already replies to it.
+      cookie('stub_stream', 'suggests');
+      cookie('stub_append_after', '1.5');
+      task.value = 'Go';
+      $('#f').requestSubmit();
+      await until('the run r-suggests', () => win().chatModule.hasActiveRequest()
+        && sessionStorage.getItem('activeRequestId') === 'r-suggests', 3000);
+      task.value = 'and this too';
+      $('#f').requestSubmit();
+      await until('the late note', () => $('#chat').textContent.includes('already answered when your message arrived'), 6000);
+      need(!task.placeholder.includes('yes, push'), 'a message on its way left the suggestion standing');
+      cookie('stub_append_after', null);
+      await suggested();
+      sessionButton('s-2', 'open').click();
+      await until('another session', () => $('#headerSessionId').textContent !== 'Refactor the kit', 3000);
+      return need(!task.placeholder.includes('yes, push'), 'another session kept the suggestion');
+    } finally {
+      cookie('stub_stream', null);
+      cookie('stub_append_after', null);
+      forgetRun();
+      await loadShell();
+    }
+  });
+
   await check('each LLM call keeps its own reasoning, its own tool lines, and folds when the next one starts', async () => {
     // One Thinking box and one Status box per MESSAGE said nothing about which of a
     // run's calls a line came from. A tool scope carries no step at all, so its place
