@@ -465,8 +465,17 @@ class ChromaBackend(VectorBackend):
             kwargs["embeddings"] = embeddings
         if metadatas:
             kwargs["metadatas"] = metadatas
-        
-        coll.upsert(**kwargs)
+
+        size = self._max_batch_size()
+        if len(ids) <= size:
+            coll.upsert(**kwargs)
+            return
+        for i in range(0, len(ids), size):
+            coll.upsert(**{key: values[i:i + size] for key, values in kwargs.items()})
+
+    def _max_batch_size(self) -> int:
+        """How many records chroma takes in one call (5,461 on common SQLite builds); more raise."""
+        return max(1, int(self._get_client().get_max_batch_size()))
 
     def _delete(
         self,
@@ -477,11 +486,12 @@ class ChromaBackend(VectorBackend):
         """Delete from ChromaDB collection."""
         coll = self._get_collection(collection)
         
-        kwargs: Dict[str, Any] = {}
-        if ids:
-            kwargs["ids"] = ids
         if where:
-            kwargs["where"] = where
-        
-        if kwargs:
-            coll.delete(**kwargs)
+            # Named by id first: a filter that matches more than one batch
+            # raises in chroma's delete just as a list of ids that long does.
+            ids = coll.get(ids=ids or None, where=where, include=[])["ids"]
+        if not ids:
+            return
+        size = self._max_batch_size()
+        for i in range(0, len(ids), size):
+            coll.delete(ids=ids[i:i + size])

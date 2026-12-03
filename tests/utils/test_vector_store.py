@@ -194,6 +194,33 @@ class TestVectorStoreOperations:
         
         assert store.count("test_collection") == 1
 
+    @pytest.mark.parametrize("by", ["ids", "where", "ids and where"])
+    def test_chroma_adds_and_deletes_more_than_one_batch(self, store, by):
+        """chroma refuses more records in one call than SQLite takes variables for: deleting the
+        documents of many changed files at once failed every index pass of file_ops for good."""
+        if store.backend != "chromadb":
+            pytest.skip("the limit is chroma's")
+        store.get_or_create_collection("many")
+        limit = store._backend._client.get_max_batch_size()
+        ids = [f"d{i}" for i in range(limit + 10)]
+        store.add("many", ids=ids, documents=[f"text {i}" for i in range(len(ids))],
+                  embeddings=[[float(i), 1.0, 0.0] for i in range(len(ids))],
+                  metadatas=[{"part": "old"} for _ in ids])
+        store.add("many", ids=["kept"], documents=["kept"], embeddings=[[0.0, 0.0, 1.0]],
+                  metadatas=[{"part": "new"}])
+        assert store.count("many") == len(ids) + 1
+        got = store.get_or_create_collection("many").get(ids=[ids[-1]], include=["documents", "embeddings"])
+        assert got["documents"] == [f"text {limit + 9}"]
+        assert list(got["embeddings"][0]) == [float(limit + 9), 1.0, 0.0]
+
+        named = ids + ["kept"] if by == "ids and where" else ids
+        store.delete("many", ids=None if by == "where" else named,
+                     where=None if by == "ids" else {"part": "old"})
+
+        assert store.list_ids("many") == ["kept"]
+        store.delete("many", where={"part": "nothing"})
+        assert store.list_ids("many") == ["kept"]
+
     def test_count_empty_collection(self, store):
         """Should return 0 for empty collection."""
         store.get_or_create_collection("empty_collection")
