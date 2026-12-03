@@ -723,7 +723,7 @@ def test_effective_tools_merge_with_what_the_entry_inherits(web):
 
 
 def test_effective_tools_follow_the_two_passes_of_the_agent(web):
-    # the server passes on the exact tool pattern; the wildcard then matches both tools
+    # each pattern is counted on its own: the wildcard matches both tools, the exact one its tool
     both = effective(web, allowed=["web/web_search", "web/web_*"])
     assert both["tools"] == ["web/web_fetch", "web/web_search"]
     assert (both["counts"], both["unmatched"]) == ({"web/web_search": 1, "web/web_*": 2}, [])
@@ -731,9 +731,16 @@ def test_effective_tools_follow_the_two_passes_of_the_agent(web):
         "web/web_fetch": {"allowed_by": ["web/web_*"], "blocked_by": []},
         "web/web_search": {"allowed_by": ["web/web_search", "web/web_*"], "blocked_by": []},
     }
-    # alone, the wildcard does not let the server through: the agent gets nothing from it
-    alone = effective(web, allowed=["web/web_*"])
-    assert (alone["tools"], alone["per_tool"], alone["unmatched"]) == ([], {}, ["web/web_*"])
+    # alone, the wildcard lets its server through and grants the tools it matches, and only those
+    alone = effective(web, allowed=["web/web_s*"])
+    assert (alone["tools"], alone["counts"], alone["unmatched"]) == (["web/web_search"], {"web/web_s*": 1}, [])
+    # a pattern without its server passes none: the same wildcard on the bare tool name grants nothing
+    bare = effective(web, allowed=["web_s*"])
+    assert (bare["tools"], bare["per_tool"], bare["unmatched"]) == ([], {}, ["web_s*"])
+    # the whole list decides on the server: next to an entry that lets it through, the bare wildcard grants its tools
+    beside = effective(web, allowed=["web/web_fetch", "web_s*"])
+    assert (beside["tools"], beside["counts"], beside["unmatched"]) == (
+        ["web/web_fetch", "web/web_search"], {"web/web_fetch": 1, "web_s*": 1}, [])
     # a blocked tool is named even where the allowed list does not grant it (the panel locks it in the allowed tree)
     narrow = effective(web, allowed=["web/web_search"], blocked=["web/web_fetch", "files/files_read*"])
     assert narrow["tools"] == ["web/web_search"]

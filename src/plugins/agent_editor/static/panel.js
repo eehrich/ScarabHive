@@ -54,7 +54,7 @@ const MODE_HELP = {
 };
 const PATTERN_HELP = 'server or server/* is the whole server, server/tool one tool; only a pattern with * is a wildcard, '
   + 'matched against the full path and the tool name. An allowed tool also needs its server let through by the list: '
-  + 'a wildcard alone must match the server name as well.';
+  + 'a wildcard without server/ must match the server name as well, unless another entry lets the server through.';
 const SYSTEM_PROMPT = ['agent_config', 'system_prompt'];
 const SYSTEM_TEMPLATE = ['agent_config', 'system_template'];
 const SKILLS = ['agent_config', 'skills'];
@@ -1857,7 +1857,7 @@ function listSection(model) {
           ${chips.length ? chips : html`<span class="pk-muted">None</span>`}
           <input class="pk-input pk-input--sm ae-chip-input" data-pattern-add="${list}" data-key="pattern:${list}" autocomplete="off"
             value="${patternDrafts[list] ?? ''}"
-            placeholder="${mode === 'extend' ? 'Add a pattern (!x removes)' : 'Add a pattern, e.g. web_*'}"
+            placeholder="${mode === 'extend' ? 'Add a pattern (!x removes)' : 'Add a pattern, e.g. web/web_*'}"
             aria-label="Add a ${list} pattern" ${disabledIf(fixed)}>
         </div>
         <span class="pk-error" data-pattern-error hidden></span>

@@ -298,11 +298,13 @@ press Enter.
 @{h2}How patterns match
 
 The panel counts as the agent does. A server is considered when the
-allowed list as a whole matches it (a @{tt}server/tool@{utt} entry counts);
-its tools are kept when the list matches them; then the blocked ones are
-dropped. So @{tt}web/web_*@{utt} alone grants nothing -- the server pass
-does not let @{tt}web@{utt} through -- but next to @{tt}web/web_search@{utt}
-it grants every @{tt}web_*@{utt} tool. An external server's tool is
+allowed list as a whole matches it (a @{tt}server/tool@{utt} entry counts,
+also with a wildcard in the tool); its tools are kept when the list matches
+them; then the blocked ones are dropped. So @{tt}web/web_*@{utt} grants every
+@{tt}web_*@{utt} tool of @{tt}web@{utt}, while @{tt}web_s*@{utt} alone grants
+nothing: it does not let @{tt}web@{utt} through. Next to
+@{tt}web/web_fetch@{utt} it grants every @{tt}web_s*@{utt} tool of
+@{tt}web@{utt}. An external server's tool is
 reached by its exact dotted name (@{tt}everything.echo@{utt}) or a pattern
 ending in @{tt}*@{utt} (@{tt}everything.*@{utt}); a bare
 @{tt}everything@{utt} or @{tt}everything/*@{utt} is not.
