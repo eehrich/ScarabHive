@@ -267,6 +267,18 @@ class TestCalls:
         # Its own answer is the CLI's last turn already: only what came after it.
         assert resumed["task"] == render(more[3:]) and "You write." not in resumed["task"]
 
+    @pytest.mark.parametrize("kept", ["Push?", "Push?\n<suggested_reply>yes</suggested_reply>"], ids=["taken-off", "kept"])
+    @pytest.mark.parametrize("extra", ["", "<suggested_reply>no</suggested_reply>"], ids=["one", "two"])
+    async def test_its_answer_is_known_with_and_without_the_suggested_reply(self, instance, kept, extra):
+        """The agent keeps an answer without the reply suggested at its end (agent_config.reply_suggestion), or with
+        it when the switch is off: either way it is the CLI's last turn already and not sent again."""
+        server = instance(done("Push?\n<suggested_reply>yes</suggested_reply>" + extra), done("second"))
+        more = MESSAGES + [{"role": "assistant", "content": kept}, {"role": "user", "content": "yes"}]
+        llm = client()
+        await llm.chat_tools(MESSAGES, [])
+        await llm.chat_tools(more, [])
+        assert (server.calls[1][1]["resume"], server.calls[1][1]["task"]) == ("r1", render(more[3:]))
+
     async def test_a_conversation_whose_tool_image_file_is_gone_still_resumes(self, instance, tmp_path):
         """The fingerprint takes a tool result's file by its description, not read again: a screenshot removed
         since would otherwise start the whole conversation afresh."""

@@ -209,6 +209,13 @@ def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
 
 
+def _answer_digest(text: str) -> str:
+    """An answer's digest without the reply suggested at its end: the agent's history keeps it without the tag."""
+    from agent_system.servers.agent.reply_suggestion import split
+
+    return _digest(split(text)[0])
+
+
 def _usage(answer: Any) -> dict:
     """The run's tokens in the usage store's terms, the cache's among them: prompt tokens with the cached reads and
     writes inside, at no cost -- the subscription bills no call. Both CLIs count the cache BESIDE their input:
@@ -473,7 +480,7 @@ class CodingCliClient(LLMClient):
                     _conversations.pop(key, None)
         runs = [r for r in _conversations.pop(key, []) if r[0] != answer["run_id"]]
         _conversations[key] = (runs + [(answer["run_id"], len(messages), _fingerprint(messages),
-                                        _digest(text))])[-RUNS_PER_SESSION:]
+                                        _answer_digest(text))])[-RUNS_PER_SESSION:]
         while len(_conversations) > MAX_REMEMBERED_SESSIONS:
             _conversations.popitem(last=False)
         return {"assistant": {"role": "assistant", "content": text,
@@ -516,7 +523,7 @@ class CodingCliClient(LLMClient):
             added = messages[count:]
             # Its own answer, as the agent keeps it, is the CLI's last turn already.
             if (_field(added[0], "role") == "assistant" and not _field(added[0], "tool_calls")
-                    and _digest(_text(_field(added[0], "content"))) == answered):
+                    and _answer_digest(_text(_field(added[0], "content"))) == answered):
                 added = added[1:]
             task, added_media = render_with_media(added, allow_images=allow_images, allow_audio=allow_audio)
             if not task.strip():

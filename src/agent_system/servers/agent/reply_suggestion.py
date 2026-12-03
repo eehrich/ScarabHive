@@ -26,7 +26,7 @@ INSTRUCTION = (
 )
 
 #: A complete tag at the end of what it is matched on (from the last opening tag), whitespace after it allowed.
-_TRAILING = re.compile(re.escape(OPEN) + r"(.*?)" + re.escape(CLOSE) + r"\s*\Z", re.DOTALL)
+_TRAILING = re.compile(re.escape(OPEN) + r"((?:(?!" + re.escape(CLOSE) + r").)*)" + re.escape(CLOSE) + r"\s*\Z", re.DOTALL)
 
 #: The answer was cut off (the output cap, a stream that ended early): an opened tag may lack its end.
 _CUT = ("length", "incomplete_stream")
@@ -38,38 +38,54 @@ def enabled(agent_config: Any) -> bool:
 
 
 def split(text: str, finish_reason: Optional[str] = None) -> tuple[str, Optional[str]]:
-    """The answer without its trailing tag, and the reply in it (None: none, or an empty one).
+    """The answer without its trailing tag, and the reply in it (None: none, or an empty one). Several
+    in a row all come off; the reply is the last one's.
 
     An answer cut off inside the tag loses the opened tag too, with no reply: half a reply is no
     suggestion, and the tag must not reach the user. Only on a cut -- an answer that merely ends
     on a mention of the opening tag is left alone.
     """
-    # From the LAST opening tag: one named earlier in the answer must not reach to the end's closing tag
-    # and take the text in between along.
-    start = text.rfind(OPEN)
-    if start < 0:
+    end = len(text)
+    if finish_reason in _CUT:
+        opened = _opened_at(text)
+        # A beginning of the tag ("<s") may be anything else the answer was cut in: the tag's only after another
+        # tag, or with enough of it there.
+        if text.startswith("<sugg", opened) or _tags_from(text, opened) < opened:
+            end = opened
+    start = _tags_from(text, end)
+    if start == len(text):
         return text, None
-    match = _TRAILING.match(text, start)
-    if match:
-        reply = " ".join(match.group(1).split())
-        return text[:start].rstrip(), reply or None
-    if finish_reason in _CUT and CLOSE not in text[start:]:
-        return text[:start].rstrip(), None
-    return text, None
+    match = _TRAILING.match(text, text.rfind(OPEN)) if end == len(text) else None
+    return text[:start].rstrip(), (" ".join(match.group(1).split()) or None) if match else None
 
 
-def _held_from(text: str) -> int:
-    """Where the part of a streaming answer starts that may still turn into the trailing tag."""
+def _tags_from(text: str, end: int) -> int:
+    """Where the complete tags that *text* up to *end* ends on start (*end*: there are none)."""
+    while True:
+        # From the LAST opening tag: one named earlier in the answer must not reach to the end's closing tag
+        # and take the text in between along.
+        start = text.rfind(OPEN, 0, end)
+        if start < 0 or not _TRAILING.match(text, start, end):
+            return end
+        end = start
+
+
+def _opened_at(text: str) -> int:
+    """Where a tag starts that *text* ends inside of, its opening tag maybe unfinished (len(text): none)."""
     start = text.rfind(OPEN)
-    if start >= 0:
-        close = text.find(CLOSE, start)
-        if close < 0 or not text[close + len(CLOSE):].strip():
-            return start
+    if start >= 0 and CLOSE not in text[start:]:
+        return start
     # The answer ends on the beginning of an opening tag ("<sugg"): it may become one.
     for length in range(min(len(OPEN) - 1, len(text)), 0, -1):
         if OPEN.startswith(text[-length:]):
             return len(text) - length
     return len(text)
+
+
+def _held_from(text: str) -> int:
+    """Where the part of a streaming answer starts that may still turn into the trailing tag."""
+    # Complete tags right before it are still the trailing ones.
+    return _tags_from(text, _opened_at(text))
 
 
 class StreamFilter:

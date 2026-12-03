@@ -64,24 +64,37 @@ async def _call(agent, llm, **options):
     # Named first, then a real one: the text in between stays, and the reply is the last tag's.
     ("Use <suggested_reply>x</suggested_reply> like this.\n<suggested_reply>yes</suggested_reply>",
      ("Use <suggested_reply>x</suggested_reply> like this.", "yes")),
+    # Two in a row: both come off, the last one is the reply.
+    (f"{ANSWER}\n<suggested_reply>yes</suggested_reply>\n<suggested_reply>no</suggested_reply>", (ANSWER, "no")),
+    # A closing tag too many: no tag at the end.
+    (f"{ANSWER}<suggested_reply>yes</suggested_reply> and </suggested_reply>", None),
 ])
 def test_only_a_tag_at_the_end_comes_off(text, expected):
     assert reply_suggestion.split(text) == (expected or (text, None))
 
 
+def test_a_model_stuck_in_a_loop_of_tags_loses_them_all():
+    assert reply_suggestion.split(ANSWER + "<suggested_reply>yes</suggested_reply>" * 3000) == (ANSWER, "yes")
+
+
 def test_an_answer_cut_off_inside_the_tag_loses_the_tag_and_suggests_nothing():
     cut = f"{ANSWER}\n<suggested_reply>yes, pu"
     assert reply_suggestion.split(cut, "length") == (ANSWER, None)
+    for begun in ("<", "<sugg", "<suggested_reply>", "<suggested_reply>n</sugg"):
+        assert reply_suggestion.split(TAGGED + begun, "length") == (ANSWER, None), begun
+    assert reply_suggestion.split(f"{ANSWER} <sugg", "length") == (ANSWER, None)
+    assert reply_suggestion.split("if a <", "length") == ("if a <", None)
     # Not cut: an answer that only ends on a mention of the opening tag is left alone.
     assert reply_suggestion.split(cut, "stop") == (cut, None)
 
 
-def test_the_stream_never_shows_the_tag_and_stays_a_prefix_of_the_answer():
-    for size in range(1, len(TAGGED) + 1):
+@pytest.mark.parametrize("tagged", [TAGGED, f"{TAGGED}<suggested_reply>no</suggested_reply>"], ids=["one", "two"])
+def test_the_stream_never_shows_the_tag_and_stays_a_prefix_of_the_answer(tagged):
+    for size in range(1, len(tagged) + 1):
         held, shown = reply_suggestion.StreamFilter(), ""
-        for i in range(0, len(TAGGED), size):
-            out = held.delta({"type": "thinking_delta", "delta": TAGGED[i:i + size],
-                              "accumulated": TAGGED[:i + size]})
+        for i in range(0, len(tagged), size):
+            out = held.delta({"type": "thinking_delta", "delta": tagged[i:i + size],
+                              "accumulated": tagged[:i + size]})
             if out is None:
                 continue
             assert out["accumulated"] == shown + out["delta"], f"not continued (size {size})"
