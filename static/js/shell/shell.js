@@ -9,7 +9,7 @@ import { ServerControls } from './server.js';
 import { AgentRunsPill } from './agent_runs.js';
 import { ActivityTree } from './activity.js';
 import { TURNS } from '/static/kit/run-events.js';
-import { FULL_VIEW, loadView, shownCatalog, shownPanels, viewMenu } from './views.js';
+import { FULL_VIEW, loadView, shownCatalog, shownPanels, shownWidgets, viewMenu } from './views.js';
 
 const SESSIONS_OPEN_KEY = 'scarabhive.sessionsOpen';
 const SESSIONS_WIDTH_KEY = 'scarabhive.sessionsWidth';
@@ -471,6 +471,7 @@ async function start() {
 
   await Promise.all([loadCatalog(), sessions.loadSessions(), pollHealth(), selectors, reattached]);
   workspace.restore();
+  workspace.showWidgets($('widgets'), shownWidgets(catalog, view));
   await sessions.restore();
   await openFromLink(sessions);
   setInterval(pollHealth, 30000);

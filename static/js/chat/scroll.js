@@ -83,7 +83,11 @@
     watching = true;
     lastTop = el.scrollTop;
     el.addEventListener('scroll', () => noteScroll(true), { passive: true });
-    new ResizeObserver(() => pinEnd()).observe(content);
+    // The content growing, and the chat's own box shrinking -- a widget appearing or growing below it (the shell's
+    // .app-widgets) moves neither scrollTop nor the content, and the end would slip out of view unseen.
+    const follow = new ResizeObserver(() => pinEnd());
+    follow.observe(content);
+    follow.observe(el);
   }
 
   function isFollowing() {

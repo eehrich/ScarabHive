@@ -1,0 +1,22 @@
+{#- Base for a plugin's widget (web_ui.widget): a small page the shell keeps in a row above the chat input,
+    at its right, while no panel needs to be open. A widget template:
+
+    {% extends "kit/widget_base.html" %}
+    {% block title %}Build queue{% endblock %}
+    {% block content %} ... {% endblock %}
+    {% block scripts %}<script type="module" src="..."></script>{% endblock %}
+
+  The frame is as tall as the content (panel-kit.js reports it) and hidden while that is 0: a widget with nothing to
+  say leaves its content empty. Its script uses panel-kit.js as a panel does (api, html, session, toast, openPanel). -#}
+<!doctype html>
+<html lang="{% block lang %}en{% endblock %}" class="pk-root" data-theme="{{ ui_theme(request) }}" data-style="{{ ui_style(request) }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{% endblock %} · ScarabHive</title>
+  <link rel="stylesheet" href="/static/kit/kit.css">
+  <script type="module" src="/static/kit/panel-kit.js"></script>
+  {% block head %}{% endblock %}
+</head>
+<body class="pk-widget">{% block content %}{% endblock %}{% block scripts %}{% endblock %}</body>
+</html>

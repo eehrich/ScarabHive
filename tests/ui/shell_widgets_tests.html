@@ -1,0 +1,154 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>The shell frames the plugins' widgets</title>
+<style>body { margin: 0; } iframe { width: 1280px; height: 800px; border: 0; }</style></head>
+<body>
+<iframe id="shell" title="shell"></iframe>
+<script type="module">
+  // The real shell (index.html) against the shell tests' stub app, its catalogue with two widgets
+  // (test_shell_widgets_browser.py): probe on the kit's widget base, gone with no page at all.
+  const results = {};
+  const check = async (name, fn) => {
+    try { results[name] = (await fn()) === true ? 'ok' : 'failed'; }
+    catch (error) { results[name] = `error: ${error && error.message}`; }
+  };
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  async function until(what, predicate, timeout = 15000) {
+    const end = performance.now() + timeout;
+    for (;;) {
+      let value = null;
+      try { value = await predicate(); } catch { /* not there yet */ }
+      if (value) return value;
+      if (performance.now() > end) throw new Error(`timed out waiting for ${what}`);
+      await sleep(40);
+    }
+  }
+  const frame = document.getElementById('shell');
+  const doc = () => frame.contentDocument;
+  const $ = (selector) => doc().querySelector(selector);
+  const all = (selector) => [...doc().querySelectorAll(selector)];
+  const widget = (id) => $(`#widgets iframe[src="/plugins/${id}/widget"]`);
+  // out of sight: no height, invisible
+  const empty = (id) => widget(id).hasAttribute('data-empty') && getComputedStyle(widget(id)).visibility === 'hidden';
+  // the probe widget's document, once its kit has had the shell's answer
+  const probe = () => until('the probe widget', () => {
+    const win = widget('probe')?.contentWindow;
+    return win?.document.readyState === 'complete' && win.document.getElementById('content') && win;
+  });
+  const kitOf = (win) => win.eval("import('/static/kit/panel-kit.js')");
+
+  await new Promise((resolve) => { frame.onload = resolve; frame.src = '/'; });
+
+  await check('each widget the catalogue lists gets a frame of its width above the input, hidden while its page is empty', async () => {
+    await until('the widgets', () => widget('probe') && widget('gone'));
+    const win = await probe();
+    await sleep(300);  // its size said: an empty page says 0
+    const frames = all('#widgets iframe');
+    return frames.length === 2 && widget('probe').style.width === '240px' && widget('gone').style.width === '280px'
+      && empty('probe') && empty('gone') && widget('probe').title === 'Probe widget'
+      && $('#widgets').closest('.app-main') !== null && Boolean(win)
+      && $('#widgets').getBoundingClientRect().height === 0;  // all empty: the row takes no room from the chat
+  });
+
+  await check('content shows the widget between the chat and the input, as tall as the content and not scrolling', async () => {
+    const win = await probe();
+    win.document.getElementById('content').innerHTML = '<div style="height: 60px">3 agents at work</div>';
+    await until('the widget shown', () => !empty('probe'));
+    await sleep(200);
+    const height = parseFloat(widget('probe').style.height);
+    const box = widget('probe').getBoundingClientRect();
+    const chat = $('#chatScroll').getBoundingClientRect();
+    const input = $('.inputBar').getBoundingClientRect();
+    return height >= 60 && height < 120 && box.height === height + 2  // the 1px border on top of the page's height
+      && win.document.documentElement.scrollHeight <= win.innerHeight  // the page fits: no scrollbar
+      && box.top >= chat.bottom - 0.5 && input.top - box.bottom >= 4 && box.right <= chat.right + 0.5;  // a gap to the input
+  });
+
+  await check('the height holds the margins of what the page has at its top level', async () => {
+    const win = await probe();
+    win.document.getElementById('content').replaceChildren();
+    await until('the widget empty first', () => empty('probe'));
+    const para = win.document.createElement('p');
+    para.style.cssText = 'margin: 20px 0; height: 30px';
+    win.document.body.prepend(para);
+    await until('the widget shown', () => !empty('probe'));
+    await sleep(300);
+    const height = widget('probe').style.height;
+    para.remove();
+    return height === '70px';  // 30 and both margins, which would pass through the body and be left out
+  });
+
+  await check('emptied, the widget is hidden again', async () => {
+    const win = await probe();
+    win.document.getElementById('content').replaceChildren();
+    await until('the widget hidden', () => empty('probe'));
+    return widget('probe').style.height === '0px';
+  });
+
+  await check('a chat at its end stays at its end when a widget appears below it', async () => {
+    const win = await probe();
+    const chat = $('#chatScroll');
+    // a session shown: the chat follows its end from there on (scroll.js)
+    frame.contentWindow.sessionManager.loadSession('s-1');
+    await until('the session in the chat', () => $('#chat .msg'));
+    const filler = doc().createElement('div');
+    filler.style.height = '3000px';
+    $('#chat').append(filler);
+    const atEnd = () => chat.scrollTop + chat.clientHeight >= chat.scrollHeight - 4;
+    await until('the chat at its end', () => {
+      if (!atEnd()) chat.scrollTo({ top: chat.scrollHeight, behavior: 'instant' });
+      return atEnd();
+    });
+    await sleep(200);
+    win.document.getElementById('content').innerHTML = '<div style="height: 150px">5 agents at work</div>';
+    await until('the widget shown', () => !empty('probe'));
+    await sleep(300);
+    const kept = atEnd();
+    const scrolls = chat.scrollHeight > chat.clientHeight + 1000;  // the end was out of reach without following
+    win.document.getElementById('content').replaceChildren();
+    await until('the widget hidden', () => empty('probe'));
+    filler.remove();
+    return kept && scrolls;
+  });
+
+  await check('a widget whose page is missing stays hidden, and the shell works on', async () => {
+    await sleep(500);
+    $('#launcherButton').click();
+    const listed = await until('the launcher', () => all('#launcherList [data-panel]').length);
+    $('#launcher').hidePopover();
+    return empty('gone') && widget('gone').getBoundingClientRect().height === 0 && listed > 0;
+  });
+
+  await check("a widget is told the shell's theme, and follows a change of it", async () => {
+    const win = await probe();
+    const shellTheme = () => doc().documentElement.dataset.theme;
+    await until('the theme told', () => win.document.documentElement.dataset.theme === shellTheme());
+    const other = shellTheme() === 'dark' ? 'light' : 'dark';
+    $(`[data-theme-choice="${other}"]`).click();
+    await until('the shell on the other theme', () => shellTheme() === other);
+    return await until('the widget on it too', () => win.document.documentElement.dataset.theme === other);
+  });
+
+  await check("a widget's toast shows in the shell", async () => {
+    const kit = await kitOf(await probe());
+    kit.toast('Build queue empty');
+    return await until('the toast', () => all('.pk-toast').some((el) => el.textContent.includes('Build queue empty')));
+  });
+
+  await check('a widget asks for a panel, and the shell opens it', async () => {
+    const kit = await kitOf(await probe());
+    kit.openPanel('/plugins/memory/');
+    return await until('the panel', () => all('.panel-frame').some((el) => el.getAttribute('src')?.startsWith('/plugins/memory/')));
+  });
+
+  await check('a user gets the widgets of the released panels only, an admin every one', async () => {
+    const { shownWidgets } = await import('/static/js/shell/views.js');
+    const catalog = { widgets: [{ id: 'a' }, { id: 'b' }] };
+    return shownWidgets(catalog, { panels: ['b', 'help'] }).map((w) => w.id).join() === 'b'
+      && shownWidgets(catalog, { panels: null }).length === 2 && shownWidgets({ panels: [] }, { panels: null }).length === 0;
+  });
+
+  await fetch('/__results', { method: 'POST', body: JSON.stringify(results) });
+</script>
+</body>
+</html>

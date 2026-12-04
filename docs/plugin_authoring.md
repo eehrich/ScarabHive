@@ -2034,6 +2034,26 @@ block goes through the catalogue's own parser) and with `GET /api/ui/catalog` on
 running API. A panel block that does not parse is left out of the catalogue with an
 error log.
 
+#### Widgets in the shell
+
+A panel lives only while it is open. For something that stays in the shell -- a small
+status of the plugin's work -- a plugin declares a widget:
+
+```yaml
+web_ui:
+  widget:
+    endpoint: "/plugins/{{ name }}/widget"
+    title: "Build queue"
+    width: 280        # optional, 160..480 px
+```
+
+The catalogue lists it under `widgets` for the roles whose routes admit its endpoint
+(as a panel's); the shell frames it in a row above the chat input, as tall as its
+page, out of sight while that is 0. The page extends `kit/widget_base.html`, which
+reports its height; its script uses `panel-kit.js` as a panel does. A user who is not an
+admin gets a widget only if the admins released the panel of the same instance. Details:
+the `panel-authoring` skill.
+
 #### Basic Web Endpoints
 
 ```python

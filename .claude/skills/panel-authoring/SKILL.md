@@ -1,6 +1,6 @@
 ---
 name: panel-authoring
-description: How to build a panel in ScarabHive or move an existing plugin panel onto the UI kit — the web_ui.panel block in schema.yaml, the template on kit/panel_base.html, panel-kit.js (api, html, dialogs, session, auto-refresh), the host protocol, the prohibitions and how to check. Load as soon as a panel (plugin or core), a template under templates/ or a script under static/ is built, migrated or repaired, and before a plugin gets a web_ui block.
+description: How to build a panel (or a shell widget) in ScarabHive or move an existing plugin panel onto the UI kit — the web_ui.panel and web_ui.widget blocks in schema.yaml, the template on kit/panel_base.html, panel-kit.js (api, html, dialogs, session, auto-refresh), the host protocol, the prohibitions and how to check. Load as soon as a panel (plugin or core), a template under templates/ or a script under static/ is built, migrated or repaired, and before a plugin gets a web_ui block.
 ---
 
 # Building panels
@@ -76,11 +76,38 @@ that both layers of the route security in `config/security.yaml` let open the
 If a panel is for admins only, a rule for its routes belongs in the
 configuration — then visibility and access match automatically.
 
-`web_ui` knows exactly these two keys: `panel` and `endpoints`. Other keys
-(`button`, `menu`, `requires_auth`, `roles`, …) are an error.
-`src/agent_system/ui/catalog.py` (`plugin_panel`) is the parser — the
-validator uses the same one; at run time a broken entry drops out of the
-catalog with an error log.
+`web_ui` knows exactly these three keys: `panel`, `widget` (below) and
+`endpoints`. Other keys (`button`, `menu`, `scripts`, `requires_auth`,
+`roles`, …) are an error. `src/agent_system/ui/catalog.py` (`plugin_panel`,
+`plugin_widget`) is the parser — the validator uses the same one; at run time
+a broken entry drops out of the catalog with an error log, the plugin's other
+entry stays.
+
+### A widget: something that lives in the shell without an open panel
+
+```yaml
+web_ui:
+  widget:
+    endpoint: "/plugins/{{ name }}/widget"
+    title: "Build queue"
+    width: 280        # optional, 160..480 px
+```
+
+The shell frames it in a row above the chat input, at its right, stacked with
+other plugins' widgets (the chat gets shorter by them, nothing is covered), **as tall as its page** and out of sight while that is 0.
+The page extends `kit/widget_base.html` (`title`, `content`, `scripts`
+blocks); `panel-kit.js` reports the height. A widget with nothing to say
+leaves its content empty — no "nothing here" text, it would always show.
+Its script uses `panel-kit.js` like a panel (`api`, `html`, `session`,
+`toast`, `openPanel` for the full view in a panel). It gets no tab and no
+title of its own: `setTitle`, `navigate`, `setDirty` do nothing there.
+
+Who sees it is decided as for a panel (the routes guarding its `endpoint`);
+anyone not an admin sees it only if the admins released the **panel** of the
+same instance — a widget is the plugin's, like its panel. A widget-only plugin
+is therefore admin-only until it also has a panel. Code in the shell itself
+(no frame) is deliberately not offered: the shell's internals would become a
+plugin API.
 
 The plugin has to be registered as a web plugin and hand out its schema: it
 provides `get_web_router()` **and** `get_schema_data()` — the registry reads
@@ -404,6 +431,7 @@ functions above.
 | panel → shell | `pk:open-panel` | `path` (a panel page's address; the shell opens that panel there; `openPanel`, `a[data-pk-panel]`) |
 | panel → shell | `pk:scope` | `scope` (`'session'`/`'all'`, from `<pk-session all>` when choosing and when loading with `?session_scope=all`; a tab the shell opens starts in the same scope) |
 | panel → shell | `pk:preferences` | `preferences` (already stored; the shell fires `preferences:changed` for the chat) |
+| widget → shell | `pk:size` | `height` (px of its content; 0 puts it out of sight). A widget's `pk:init` has `visible: true` |
 
 What a panel says before `pk:init` (title, path) the kit holds back and sends
 after the handshake. Without a shell (a browser tab of its own, a foreign

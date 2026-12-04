@@ -2546,6 +2546,15 @@ function start() {
     { childList: true, subtree: true, attributes: true, attributeFilter: ['data-pk-countdown'] });
   syncCountdowns();
   if (framed) post('pk:ready');
+  if (framed && document.body.classList.contains('pk-widget')) reportSize();
+}
+
+/** A widget (kit/widget_base.html) is as tall as its content: the shell sizes its frame by what this says, and hides
+ * it at 0 -- a widget with nothing to show renders nothing. */
+function reportSize() {
+  const say = () => tell('pk:size', { height: Math.ceil(document.body.getBoundingClientRect().height) });
+  new ResizeObserver(say).observe(document.body);
+  say();
 }
 
 if (document.readyState === 'loading') {

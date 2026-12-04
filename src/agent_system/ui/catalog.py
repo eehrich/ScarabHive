@@ -25,6 +25,19 @@ under its own ``/plugins/<instance>/``.
 
 The launcher, the command palette and the chat's context links all read this
 one list, so a panel is findable everywhere or nowhere.
+
+A plugin may also put a widget into the shell, a small page that lives there
+while no panel is open (``web_ui.widget``)::
+
+      web_ui:
+        widget:
+          endpoint: "/plugins/{{ name }}/widget"
+          title: "Build queue"
+          width: 280                 # optional, px
+
+The shell frames it in a row above the chat input, as tall as its page
+(kit/widget_base.html reports the height), out of sight while that is 0. Who sees it
+is decided as for a panel.
 """
 from __future__ import annotations
 
@@ -55,6 +68,9 @@ DEFAULT_WINDOW = {"width": 720, "height": 540}
 PANEL_KEYS = frozenset({"endpoint", "title", "description", "icon", "category", "category_label",
                         "keywords", "window", "contexts"})
 _PLACEHOLDER = re.compile(r"\{(\w+)\}")
+WIDGET_KEYS = frozenset({"endpoint", "title", "width"})
+#: A widget's width, px: its default and bounds (it sits over the chat, beside the panels).
+WIDGET_WIDTH = (280, 160, 480)
 #: What a browser strips from a URL or reads as a slash before resolving it.
 _UNSAFE_IN_PATH = re.compile(r"[\x00-\x20\x7f\\]")
 
@@ -83,7 +99,19 @@ class Panel:
 
 
 class PanelSpecError(ValueError):
-    """A plugin's web_ui.panel block does not describe a usable panel."""
+    """A plugin's web_ui.panel (or web_ui.widget) block does not describe a usable panel (widget)."""
+
+
+@dataclass
+class Widget:
+    id: str
+    title: str
+    url: str
+    width: int = WIDGET_WIDTH[0]
+    roles: list[str] = field(default_factory=list)
+
+    def visible_to(self, role: str) -> bool:
+        return not self.roles or role in self.roles
 
 
 def core_panels(*, audit_enabled: bool, profiling_enabled: bool,
@@ -129,10 +157,10 @@ def core_panels(*, audit_enabled: bool, profiling_enabled: bool,
     return panels
 
 
-def _text(instance: str, spec: dict[str, Any], key: str) -> str:
+def _text(instance: str, spec: dict[str, Any], key: str, block: str = "panel") -> str:
     value = spec.get(key)
     if not isinstance(value, str) or not value.strip():
-        raise PanelSpecError(f"{instance}: web_ui.panel needs {key} as text")
+        raise PanelSpecError(f"{instance}: web_ui.{block} needs {key} as text")
     return value
 
 
@@ -234,6 +262,26 @@ def plugin_panel(instance: str, spec: Any, icons: Iterable[str], *, root: str | 
     )
 
 
+def plugin_widget(instance: str, spec: Any) -> Widget:
+    """A Widget from a plugin instance's rendered ``web_ui.widget`` block: a page under its own
+    ``/plugins/<instance>/``, like a panel's endpoint."""
+    if not isinstance(spec, dict):
+        raise PanelSpecError(f"{instance}: web_ui.widget must be a mapping")
+    unknown = sorted(str(key) for key in set(spec) - WIDGET_KEYS)
+    if unknown:
+        raise PanelSpecError(f"{instance}: web_ui.widget has unknown keys {unknown}; known: {sorted(WIDGET_KEYS)}")
+    endpoint = _text(instance, spec, "endpoint", "widget")
+    _local_path(instance, "widget endpoint", endpoint)
+    root = f"/plugins/{instance}/"
+    if not endpoint.startswith(root):
+        raise PanelSpecError(f"{instance}: widget endpoint must lie under {root}, got {endpoint!r}")
+    default, low, high = WIDGET_WIDTH
+    width = spec.get("width", default)
+    if not isinstance(width, int) or isinstance(width, bool) or not low <= width <= high:
+        raise PanelSpecError(f"{instance}: widget width must be {low}..{high} px, got {width!r}")
+    return Widget(id=instance, title=_text(instance, spec, "title", "widget"), url=endpoint, width=width)
+
+
 def roles_allowed(*policies: tuple[bool, Any]) -> list[str]:
     """The roles all of these route policies ``(requires_auth, min_role)`` let in; [] = everyone.
 
@@ -271,11 +319,13 @@ def categories_of(panels: list[Panel]) -> list[dict[str, str]]:
     return [core[0], *added, *core[1:]]
 
 
-def build_catalog(role: str, core: list[Panel], plugins: list[Panel]) -> dict[str, Any]:
+def build_catalog(role: str, core: list[Panel], plugins: list[Panel],
+                  widgets: Iterable[Widget] = ()) -> dict[str, Any]:
     # Grouped among what this viewer sees: one visible instance is no group.
     panels = [*[p for p in core if p.visible_to(role)], *disambiguate([p for p in plugins if p.visible_to(role)])]
     return {
         # a category of a plugin's own only where a panel this viewer sees is in it
         "categories": categories_of(panels),
         "panels": [asdict(p) for p in panels],
+        "widgets": [asdict(w) for w in widgets if w.visible_to(role)],
     }

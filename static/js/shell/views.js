@@ -1,5 +1,6 @@
 // Which panels the shell offers a viewer (agent_system/ui/views.py): admins every panel their role may open, everyone
-// else the ones the admins released in the User view panel. Only the launcher and the palette list by it; the chat
+// else the ones the admins released in the User view panel -- and the plugins' widgets with them (shownWidgets).
+// Only the launcher, the palette and the widgets go by it; the chat
 // stays as it is, and a panel opened by its address or restored from the layout opens as before.
 //   GET /api/ui/view -> {role, mode, can_switch, panels: [ids] | null}
 import { api, html, icon } from '/static/kit/panel-kit.js';
@@ -20,6 +21,13 @@ export async function loadView(user = null) {
 export function shownPanels(catalog, view) {
   if (!view?.panels) return catalog.panels;
   return view.panels.map((id) => catalog.panels.find((panel) => panel.id === id)).filter(Boolean);
+}
+
+/** The plugins' widgets this viewer gets: an admin every one, everyone else those of the plugins whose panel the
+ * admins released -- a widget is the plugin's, like its panel. */
+export function shownWidgets(catalog, view) {
+  const widgets = catalog.widgets || [];
+  return view?.panels ? widgets.filter((widget) => view.panels.includes(widget.id)) : widgets;
 }
 
 /** The catalogue as the launcher lists it: the same categories, only the released panels. */

@@ -5,7 +5,7 @@ import asyncio
 import contextvars
 import inspect
 import logging
-from typing import Any
+from typing import Any, Callable
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
@@ -14,7 +14,8 @@ from fastapi.security import HTTPBearer
 from agent_system.auth.dependencies import require_admin
 from agent_system.auth.middleware import AUDIT_CATEGORIES, AUDIT_STATUS_CLASSES, security_audit_log
 
-from .catalog import Panel, PanelSpecError, build_catalog, core_panels, plugin_panel, roles_allowed
+from .catalog import (Panel, PanelSpecError, Widget, build_catalog, core_panels, plugin_panel, plugin_widget,
+                      roles_allowed)
 from .help import panel_guides
 from .help import router as help_router
 from .resources import sprite_icons, ui_templates
@@ -57,6 +58,17 @@ async def viewer(request: Request) -> tuple[str, str]:
 
 def plugin_panels(auth_config) -> list[Panel]:
     """Panels declared by the registered web plugins' schemas, each for the roles its routes admit."""
+    return _plugin_ui(auth_config, "panel", lambda instance, spec: plugin_panel(instance, spec, sprite_icons()))
+
+
+def plugin_widgets(auth_config) -> list[Widget]:
+    """Widgets declared by the registered web plugins' schemas (web_ui.widget), each for the roles its routes admit."""
+    return _plugin_ui(auth_config, "widget", plugin_widget)
+
+
+def _plugin_ui(auth_config, key: str, parse: Callable[[str, Any], Any]) -> list[Any]:
+    """The ``web_ui.<key>`` entries of the registered web plugins, parsed, each with the roles the routes guarding
+    its URL let in. A broken entry leaves that plugin's entry out, loudly; the others stand."""
     from agent_system.auth.enforcement import EndpointSecurityEnforcer
     from agent_system.plugins.tool_adapter import plugin_tool_registry
     from agent_system.plugins.web_adapter import get_plugin_security_enforcer, plugin_web_registry
@@ -65,30 +77,30 @@ def plugin_panels(auth_config) -> list[Panel]:
     if auth_config.enabled and plugin_security.auth_config is None:
         # Plugin routes get their security when they are mounted (apply_to_app); unset,
         # they were never mounted -- and nobody can be told who may open them.
-        logger.error("Plugin route security is not set up: plugin panels are left out of the catalogue")
+        logger.error("Plugin route security is not set up: plugin %ss are left out of the catalogue", key)
         return []
     # Two layers guard a plugin route: the app-wide endpoint rules and the plugin rules.
     endpoint_security = EndpointSecurityEnforcer(auth_config)
-    panels = []
+    entries = []
     for instance in plugin_web_registry.web_plugins:
         web_ui = plugin_tool_registry.get_server(instance).plugin_schema.get("web_ui") or {}
         try:
             if not isinstance(web_ui, dict):
                 raise PanelSpecError(f"{instance}: web_ui must be a mapping")
-            if "panel" not in web_ui:
+            if key not in web_ui:
                 continue
-            panel = plugin_panel(instance, web_ui["panel"], sprite_icons())
+            entry = parse(instance, web_ui[key])
         except PanelSpecError as error:
-            # Loud: the panel is missing from the launcher until the schema is fixed.
-            logger.error("Panel of plugin %s left out of the catalogue: %s", instance, error)
+            # Loud: the entry is missing from the shell until the schema is fixed.
+            logger.error("%s of plugin %s left out of the catalogue: %s", key.capitalize(), instance, error)
             continue
         # As the route guard reads it: a plugin type's own role holds under any instance name
-        plugin_policy = plugin_web_registry.effective_policy(plugin_security, instance, panel.url, "GET")
-        endpoint_policy = endpoint_security.get_endpoint_policy("GET", panel.url)
-        panel.roles = roles_allowed((plugin_policy["requires_auth"], plugin_policy["min_role"]),
+        plugin_policy = plugin_web_registry.effective_policy(plugin_security, instance, entry.url, "GET")
+        endpoint_policy = endpoint_security.get_endpoint_policy("GET", entry.url)
+        entry.roles = roles_allowed((plugin_policy["requires_auth"], plugin_policy["min_role"]),
                                     (endpoint_policy.requires_auth, endpoint_policy.min_role))
-        panels.append(panel)
-    return panels
+        entries.append(entry)
+    return entries
 
 
 @router.get("/api/ui/catalog")
@@ -112,7 +124,7 @@ def catalog_for(request: Request, role: str) -> dict[str, Any]:
     guides = panel_guides(config, [panel.id for panel in plugins])
     for panel in plugins:
         panel.help = guides.get(panel.id, "")
-    return build_catalog(role, core, plugins)
+    return build_catalog(role, core, plugins, plugin_widgets(config.auth))
 
 
 # ── the views: simple and admin (views.py) ───────────────────────────────────

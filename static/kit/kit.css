@@ -164,6 +164,11 @@
  * sits at the table's end, often far below the view, so a panel pushed
  * narrow showed its content cut off with no scrollbar in reach. */
 .pk-panel { height: 100vh; height: 100dvh; display: flex; flex-direction: column; background: var(--surface-2); }
+/* A widget document (kit/widget_base.html): as tall as its content, nothing at all while that is empty -- the shell
+ * sizes and hides the frame by it. Its padding sits on content that is there, so an empty widget measures 0. */
+/* flow-root: the body's height holds its children's margins and floats, which would otherwise pass through it */
+.pk-widget { display: flow-root; background: var(--surface-1); }
+.pk-widget > :not(script, dialog, [popover], :empty) { padding: var(--space-2) var(--space-3); }
 .pk-page-header {
   display: flex; align-items: center; gap: var(--space-3);
   min-height: 44px; padding: var(--space-2) var(--space-4);

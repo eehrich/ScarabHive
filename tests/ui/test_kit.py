@@ -159,14 +159,14 @@ def test_every_kit_svg_is_well_formed_xml(svg):
 
 def _kit_users():
     """Templates and scripts built on the kit: the shell's own pages and every
-    script in static/ (vendored libraries aside), plugin templates extending the
-    kit base, and plugin scripts importing panel-kit.js."""
+    script in static/ (vendored libraries aside), plugin templates extending a
+    kit base (panel or widget), and plugin scripts importing panel-kit.js."""
     files = []
     for path in TEMPLATES_DIR.rglob("*.html"):
         files.append((path, path.read_text(encoding="utf-8")))
     for path in (REPO / "src").rglob("templates/**/*.html"):
         text = path.read_text(encoding="utf-8")
-        if "kit/panel_base.html" in text:
+        if "kit/panel_base.html" in text or "kit/widget_base.html" in text:
             files.append((path, text))
     for path in STATIC_DIR.rglob("*.js"):
         if not path.is_relative_to(STATIC_DIR / "vendor"):

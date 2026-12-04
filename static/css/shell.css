@@ -266,6 +266,17 @@ body:has(.app-body:not([data-sessions="closed"])) .app-runs[data-runs-quiet="0"]
 /* chat column */
 .app-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .app-chat-scroll { flex: 1; overflow-y: auto; scroll-behavior: smooth; }
+/* the plugins' widgets: a row between the chat and the input, as tall as the widgets in it and nothing while all are
+ * empty -- in the flow, not over the chat: the chat gets shorter by them instead of hidden under them, and nothing of
+ * the column (the input's suggestions, the head, the sessions beside it) is covered. Past 40vh the row scrolls. */
+.app-widgets { flex: none; display: flex; flex-direction: column; align-items: flex-end; max-height: 40vh; overflow-y: auto; padding: 0 var(--space-6); }
+/* content-box: the height a widget reports is its page's, the border comes on top (the kit makes everything
+ * border-box, which left the page 2px short and scrolling) */
+.widget-frame { display: block; box-sizing: content-box; flex: none; max-width: calc(100% - 2px); margin-top: var(--space-2); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-1); }
+.widget-frame[data-empty] { height: 0; margin: 0; border-width: 0; visibility: hidden; }
+/* a gap to the input below while a widget shows; the narrow screen's input has narrower margins (chat.css) */
+.app-widgets:has(> .widget-frame:not([data-empty])) { padding-bottom: var(--space-2); }
+@media (max-width: 960px) { .app-widgets { padding: 0 var(--space-2); } }
 
 /* dock */
 .app-dock-resizer { width: 5px; cursor: col-resize; touch-action: none; background: transparent; border-left: 1px solid var(--border-subtle); }

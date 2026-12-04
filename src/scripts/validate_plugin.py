@@ -527,12 +527,12 @@ class PluginValidator:
                         )
 
     def _validate_web_ui_section(self) -> None:
-        """Validate web_ui: the panel's catalogue entry and the schema-routed endpoints.
+        """Validate web_ui: the panel's and the widget's catalogue entries and the schema-routed endpoints.
 
-        The panel goes through the catalogue's own parser, so a panel this
-        accepts is one the launcher shows.
+        Both go through the catalogue's own parsers, so a panel this accepts is
+        one the launcher shows, a widget one the shell frames.
         """
-        from agent_system.ui.catalog import PanelSpecError, plugin_panel
+        from agent_system.ui.catalog import PanelSpecError, plugin_panel, plugin_widget
         from agent_system.ui.resources import sprite_icons
 
         web_ui = self.schema_yaml.get("web_ui", {})
@@ -540,14 +540,19 @@ class PluginValidator:
             self.errors.append("'web_ui' must be an object")
             return
         # YAML reads keys like `on:` as booleans: named as text, so they sort with the rest
-        unknown = sorted(str(key) for key in set(web_ui) - {"panel", "endpoints"})
+        unknown = sorted(str(key) for key in set(web_ui) - {"panel", "widget", "endpoints"})
         if unknown:
-            self.errors.append(f"web_ui has unknown keys {unknown}; known: endpoints, panel")
+            self.errors.append(f"web_ui has unknown keys {unknown}; known: endpoints, panel, widget")
         if not isinstance(web_ui.get("endpoints", []), list):
             self.errors.append("web_ui.endpoints must be a list")
         if "panel" in web_ui:
             try:
                 plugin_panel(self.plugin_path.name, web_ui["panel"], sprite_icons())
+            except PanelSpecError as error:
+                self.errors.append(str(error))
+        if "widget" in web_ui:
+            try:
+                plugin_widget(self.plugin_path.name, web_ui["widget"])
             except PanelSpecError as error:
                 self.errors.append(str(error))
 

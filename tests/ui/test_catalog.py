@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import sys
 import textwrap
 from dataclasses import asdict, replace
@@ -22,6 +23,7 @@ from agent_system.ui.catalog import (
     core_panels,
     disambiguate,
     plugin_panel,
+    plugin_widget,
     roles_allowed,
 )
 from agent_system.ui.resources import sprite_icons
@@ -450,3 +452,63 @@ def test_every_core_panel_renders_on_the_kit(app, name, script):
 
 def test_an_unknown_core_panel_is_not_found(app):
     assert TestClient(app).get("/ui/panels/index").status_code == 404
+
+
+# ── widgets (web_ui.widget) ───────────────────────────────────────────────────
+
+def widget_spec(**overrides):
+    return {"endpoint": "/plugins/probe/widget", "title": "Probe widget", **overrides}
+
+
+def test_a_declared_widget_becomes_a_catalogue_entry_of_its_width():
+    widget = plugin_widget("probe", widget_spec(width=320))
+    default = plugin_widget("probe", widget_spec())
+
+    assert (widget.id, widget.title, widget.url, widget.width) == ("probe", "Probe widget", "/plugins/probe/widget", 320)
+    assert default.width == 280
+
+
+@pytest.mark.parametrize("broken, complaint", [
+    ([], "must be a mapping"),
+    (widget_spec(scripts=["/plugins/probe/shell.js"]), "unknown keys ['scripts']"),
+    (widget_spec(title=""), "needs title"),
+    (widget_spec(endpoint="/plugins/other/widget"), "must lie under /plugins/probe/"),
+    (widget_spec(endpoint="https://elsewhere.example/plugins/probe/w"), "plain path"),
+    (widget_spec(endpoint="/plugins/probe/../other/w"), "plain path"),
+    (widget_spec(endpoint="/plugins/probe/\\w"), "plain path"),
+    (widget_spec(width=2000), "width must be"),
+    (widget_spec(width=True), "width must be"),
+])
+def test_a_widget_the_shell_could_not_frame_is_refused(broken, complaint):
+    with pytest.raises(PanelSpecError, match=re.escape(complaint)):
+        plugin_widget("probe", broken)
+
+
+def test_the_catalogue_lists_the_widgets_registered_plugins_declare_and_a_broken_one_loudly_not(app, registered, caplog):
+    registered("probe", {"panel": spec(), "widget": widget_spec()})
+    registered("queue", {"widget": widget_spec(endpoint="/plugins/queue/w", title="Queue")})
+    registered("broken", {"panel": spec(endpoint="/plugins/broken/", contexts={}),
+                          "widget": widget_spec(endpoint="/plugins/probe/widget")})
+
+    with caplog.at_level(logging.ERROR, logger="agent_system.ui.routes"):
+        data = TestClient(app).get("/api/ui/catalog").json()
+
+    assert [w["id"] for w in data["widgets"]] == ["probe", "queue"]
+    assert data["widgets"][1] == {"id": "queue", "title": "Queue", "url": "/plugins/queue/w", "width": 280, "roles": []}
+    assert "broken" in {p["id"] for p in data["panels"]}  # its panel stands, only the widget is left out
+    assert any("Widget of plugin broken" in record.getMessage() for record in caplog.records)
+
+
+def test_with_authentication_a_widget_is_listed_for_the_roles_its_route_admits(app, registered, signed_in):
+    """Decided as for a panel: the plugin route security and the app-wide endpoint rules guarding the widget's URL."""
+    app.state.config = auth(True, endpoint_rules=[
+        EndpointSecurityRule(pattern="/plugins/probe/*", policy="require_auth", min_role="admin")],
+        default_min_role="user", plugin_overrides={"users": {"min_role": "admin"}})
+    web_adapter.init_plugin_security(app.state.config.auth)
+    registered("users", {"widget": widget_spec(endpoint="/plugins/users/w")})
+    registered("probe", {"widget": widget_spec()})
+    registered("queue", {"widget": widget_spec(endpoint="/plugins/queue/w")})
+
+    ids = {role: [w["id"] for w in signed_in(role).json()["widgets"]] for role in ("admin", "user", "guest")}
+
+    assert ids == {"admin": ["users", "probe", "queue"], "user": ["queue"], "guest": []}

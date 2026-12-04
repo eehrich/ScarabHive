@@ -59,6 +59,8 @@ export class Workspace {
      * collapsed: a window folded to its bar -- the page stays loaded behind it, told it is not visible
      */
     this.items = new Map();
+    // instance -> {key, widget: true, panelId, title, frame}: the plugins' widgets (showWidgets), no panels
+    this.widgets = new Map();
     // panelId -> the rectangle its window had when it was closed: opened again, it comes back there
     this.windowRects = {};
     this.active = null;
@@ -742,10 +744,59 @@ export class Workspace {
     if (this.narrow() && this.items.size) this.stepAside();
   }
 
+  // ------------------------------------------------------------ widgets
+
+  /** The plugins' widgets (web_ui.widget, catalog.widgets) in `host`: a frame each, as tall as its page says
+   * (pk:size), out of sight while that is 0 and before it said anything -- data-empty, not hidden: a frame that is
+   * not displayed lays nothing out, and its page could never measure that it has something to show. A widget speaks
+   * the pk:* protocol like a panel; one that breaks is an empty frame, not a broken shell. */
+  showWidgets(host, widgets) {
+    this.widgets.forEach((item) => item.frame.remove());
+    this.widgets.clear();
+    for (const widget of widgets) {
+      const frame = document.createElement('iframe');
+      frame.className = 'widget-frame';
+      frame.setAttribute('sandbox', SANDBOX);
+      frame.title = widget.title;
+      frame.style.width = `${widget.width}px`;
+      frame.dataset.empty = '';
+      frame.src = widget.url;
+      this.widgets.set(widget.id, { key: `widget:${widget.id}`, widget: true, panelId: widget.id, title: widget.title, frame });
+      host.appendChild(frame);
+    }
+  }
+
+  /** What only a widget says or is told: true when `message` was one of those. */
+  async onWidgetMessage(item, message) {
+    switch (message.type) {
+      case 'pk:ready':
+        this.post(item, 'pk:init', { theme: this.theme(), style: this.style(), visible: true, session: this.session() });
+        return true;
+      case 'pk:size': {
+        const height = Math.max(0, Math.ceil(Number(message.height) || 0));
+        item.frame.style.height = `${height}px`;
+        item.frame.toggleAttribute('data-empty', height === 0);
+        return true;
+      }
+      case 'pk:open-panel':
+        // as from no panel: a widget's own instance names a panel, not this frame
+        await this.openLinked({ panelId: null }, String(message.path || ''));
+        return true;
+      case 'pk:title':
+      case 'pk:navigate':
+      case 'pk:dirty':
+      case 'pk:scope':
+        return true;  // a panel's tab and layout; a widget has neither
+      default:
+        return false;
+    }
+  }
+
   // ------------------------------------------------------------ protocol
 
   itemFor(source) {
-    return [...this.items.values()].find((item) => item.frame && item.frame.contentWindow === source) || null;
+    return [...this.items.values(), ...this.widgets.values()]
+      .find((item) => item.frame && item.frame.contentWindow === source) || null;
   }
 
   post(item, type, payload = {}) {
@@ -756,6 +807,7 @@ export class Workspace {
 
   broadcast(type, payload = {}) {
     this.items.forEach((item) => this.post(item, type, payload));
+    this.widgets.forEach((item) => this.post(item, type, payload));
   }
 
   async onMessage(event) {
@@ -763,6 +815,7 @@ export class Workspace {
     const item = this.itemFor(event.source);
     if (!item) return;
     const message = event.data || {};
+    if (item.widget && await this.onWidgetMessage(item, message)) return;
     switch (message.type) {
       case 'pk:ready':
         item.dirty = false;  // a page the panel went to itself starts with nothing unsaved
