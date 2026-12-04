@@ -9,11 +9,16 @@
 // So a page is let in only after asking who is signed in now (GET /auth/me): someone else, and the stream is opened
 // anew under the cookie the browser holds now -- never are one account's runs handed to the next.
 
+//: How a sessions.changed message begins, as the stream writes it (run_event_routes.py: type first) -- told apart
+//: from a run event whose text merely contains the words.
+const LIST_EVENT = '{"type": "sessions.changed"';
+
 const ports = new Set();
 const gone = new WeakSet();   // pages that stopped following while they were let in
 let source = null;
 let owner;                    // who the open stream belongs to: a username, '' with auth off, null when not known
 let snapshotSeen = false;     // the stream sent its first snapshot: a page joining later asks for one of its own
+let listVersion = null;       // the stream's last sessions.changed: a page joining later hears it too
 let admitting = Promise.resolve();
 let asked = 0;                // questions of who is signed in, numbered as they were asked
 let applied = 0;              // the newest one whose answer was used: an older one no longer says who it is now
@@ -38,11 +43,13 @@ function close() {
 
 function open() {
   snapshotSeen = false;
+  listVersion = null;
   source = new EventSource('/api/agent-runs/stream');
   source.onopen = () => broadcast({ kind: 'state', state: 'open' });
   source.onerror = () => broadcast({ kind: 'state', state: 'lost' });
   source.onmessage = (message) => {
     if (message.data.includes('"runs.snapshot"')) snapshotSeen = true;
+    else if (message.data.startsWith(LIST_EVENT)) listVersion = message.data;
     broadcast({ kind: 'data', data: message.data });
   };
 }
@@ -107,6 +114,8 @@ function admit(port, who) {
   }
   if (source.readyState === EventSource.OPEN) send(port, { kind: 'state', state: 'open' });
   if (snapshotSeen) snapshotFor(port);
+  // sent before the page was let in: without it, a list that changed meanwhile would wait for the next change
+  if (listVersion) send(port, { kind: 'data', data: listVersion });
 }
 
 self.onconnect = (event) => {

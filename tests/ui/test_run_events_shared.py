@@ -28,6 +28,8 @@ def stream_app() -> FastAPI:
     queues: list[asyncio.Queue] = []
     # who is signed in (/__stub/login); None: auth off, /auth/me answers 404 as the real app does then
     state = {"user": None}
+    # the session list's version, as the stream tells it (sessions.changed); /__stub/list-changed moves it
+    listed = {"version": 1}
 
     def runs_of(user):
         return [RUN] if user is None else [{**RUN, "run_id": f"r-{user}"}]
@@ -60,11 +62,15 @@ def stream_app() -> FastAPI:
             try:
                 yield "retry: 3000\n\n"
                 yield f"data: {json.dumps({'type': 'runs.snapshot', 'runs': runs_of(user)})}\n\n"
+                yield f"data: {json.dumps({'type': 'sessions.changed', 'version': str(listed['version'])})}\n\n"
                 while not await request.is_disconnected():
                     try:
                         event = await asyncio.wait_for(queue.get(), timeout=0.1)
                     except asyncio.TimeoutError:
                         yield ": keepalive\n\n"
+                        continue
+                    if event.get("type") == "sessions.changed":   # no SSE id, as the real stream
+                        yield f"data: {json.dumps(event)}\n\n"
                         continue
                     yield f"id: {event['event_id']}\ndata: {json.dumps({**event, 'who': user})}\n\n"
             finally:
@@ -83,6 +89,13 @@ def stream_app() -> FastAPI:
             queue.put_nowait({"event_id": "e1", "run_id": "r1", "type": "run.step", "state": "working"})
         return {}
 
+    @app.post("/__stub/list-changed")
+    async def list_changed():
+        listed["version"] += 1
+        for queue in queues:
+            queue.put_nowait({"type": "sessions.changed", "version": str(listed["version"])})
+        return {}
+
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     app.mount("/tests/ui", StaticFiles(directory=REPO / "tests" / "ui"), name="tests")
     return app
@@ -97,6 +110,7 @@ EXPECTED = [
     "every page gets the runs as they stand, through one stream",
     "an event reaches every page once",
     "requests of the origin are not kept waiting by the streams",
+    "the session list's version reaches every page, one joining later too, and moves when the list changes",
     "a page of another account gets a stream of its own, never the last account's",
     "the stream ends when the last page stops following",
 ]

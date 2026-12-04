@@ -3362,7 +3362,10 @@
   await check('a run let go of past its answer is read to its end, and its save shows in the session list: a message, one with files beside a new run, and a run followed again after a reload', async () => {
     const header = () => $('#headerSessionId').textContent;
     const saved = (id, request) => $(`.session-item[data-id="${id}"]`)?.textContent.includes(`Saved by ${request}`);
-    const streamOf = async (request) => (await (await stub('/__stub/streams')).json())[request];
+    // read to its end or cut off -- told once it is over: the list shows the save (the stream of run events says
+    // so) before the request that saved has ended
+    const streamOf = async (request) => await until(`the stream of ${request} over`,
+      async () => (await (await stub('/__stub/streams')).json())[request], 3000);
     const upload = () => win().fileUploadModule;
     for (const id of ['s-saving-text', 's-saving-files', 's-saving-live']) {
       await stub('/__stub/sessions', { session_id: id, title: `Unsaved ${id}`, has_children: false });
@@ -3382,7 +3385,7 @@
       sessionButton('s-1', 'open').click();
       await until('the pick', () => header() === 'Refactor the kit', 1500);
       await until('the save in the list', () => saved('s-saving-text', 'r-saving'), 5000);
-      if (await streamOf('r-saving') !== 'read') return false;
+      need(await streamOf('r-saving') === 'read', `the stream of r-saving was ${await streamOf('r-saving')}`);
       // one with files, while a message in the picked session runs: the old stream's end leaves that run alone
       sessionButton('s-saving-files', 'open').click();
       await until('its session', () => header() === 'Unsaved s-saving-files');
@@ -3400,8 +3403,9 @@
       $('#f').requestSubmit();  // a run that goes on for five seconds
       await until('its own run', async () => await runsPosted() === runs + 1, 1500);
       await until('the save in the list', () => saved('s-saving-files', 'r-files-saving'), 5000);
-      if (await streamOf('r-files-saving') !== 'read' || !win().chatModule.activeRun()
-        || $('#stopBtn').style.display === 'none') return false;
+      need(await streamOf('r-files-saving') === 'read', `the stream of r-files-saving was ${await streamOf('r-files-saving')}`);
+      need(win().chatModule.activeRun(), 'the run of the picked session was let go of');
+      need($('#stopBtn').style.display !== 'none', 'the Stop button went with the other run');
       await loadShell();  // that run's stream ends with the page
       // a run followed again after a reload
       storeRun('r-live-saving', 's-saving-live');
@@ -3410,7 +3414,8 @@
       sessionButton('s-1', 'open').click();
       await until('the pick', () => header() === 'Refactor the kit', 1500);
       await until('the save in the list', () => saved('s-saving-live', 'r-live-saving'), 5000);
-      return await streamOf('r-live-saving') === 'read' && header() === 'Refactor the kit';
+      need(header() === 'Refactor the kit', `the chat shows ${header()}`);
+      return need(await streamOf('r-live-saving') === 'read', `the stream of r-live-saving was ${await streamOf('r-live-saving')}`);
     } finally {
       cookie('stub_stream', null);
       upload().removeFiles(upload().getFiles());
@@ -4740,6 +4745,129 @@
     }
   });
 
+  await check('sessions another process saves come into the list without a click', async () => {
+    // A worker's sessions, another tab's: nothing the chat did, and the list stayed as it was until a click. The run
+    // event stream says the list changed (sessions.changed); the stream tells a wave of changes as one.
+    const pane = win().sessionManager;
+    const listedBoth = () => ['s-pushed-1', 's-pushed-2'].every((id) => pane.sessions.some((s) => s.session_id === id));
+    try {
+      await stub('/__stub/sessions', { session_id: 's-pushed-1', title: 'Started by a worker' });
+      await stub('/__stub/sessions', { session_id: 's-pushed-2', title: 'Started by a worker too' });
+      return await until('both in the list', listedBoth, 6000);
+    } finally {
+      await fetch('/api/sessions/s-pushed-1', { method: 'DELETE' });
+      await fetch('/api/sessions/s-pushed-2', { method: 'DELETE' });
+      await loadShell();
+    }
+  });
+
+  await check('a change told while the list is being read is read after that read, not beside it', async () => {
+    // At a page's start the stream's first word comes while the first read is on its way: a second read beside it
+    // is load for nothing, and the first one's answer is not the newest either.
+    const pane = win().sessionManager;
+    await until('the list as the stream told it', () => pane.listVersion && pane.listVersion === pane.toldVersion, 6000);
+    cookie('stub_list', 'held');
+    let read;
+    try {
+      read = pane.loadSessions();   // answered on release, as the list was when asked
+      await until('the held list', async () => (await (await stub('/__stub/lists')).json()).held === 1);
+      await stub('/__stub/sessions', { session_id: 's-pushed-held', title: 'Started while the list was read' });
+      await until('the stream told it', () => pane.toldVersion !== pane.listVersion, 6000);
+      await sleep(300);
+      need((await (await stub('/__stub/lists')).json()).held === 1, 'a second read went beside the one under way');
+    } finally {
+      cookie('stub_list', null);
+      await stub('/__stub/lists/release', {});
+    }
+    try {
+      await read;
+      return await until('listed by the read after it',
+        () => pane.sessions.some((s) => s.session_id === 's-pushed-held'), 3000);
+    } finally {
+      await fetch('/api/sessions/s-pushed-held', { method: 'DELETE' });
+      await loadShell();
+    }
+  });
+
+  await check('a version told that is older than the list shown reads nothing', async () => {
+    // Told and read at different moments, the stream's word can be older than a list read since: taken for a
+    // change, the list was read again and again until the stream caught up.
+    const pane = win().sessionManager;
+    await until('the list as the stream told it', () => pane.listVersion && pane.listVersion === pane.toldVersion, 6000);
+    const shown = pane.listVersion;
+    const before = await hits('hierarchy');
+    try {
+      pane.toldVersion = String(BigInt(shown) - 1n);
+      pane.readListIfChanged();
+      await sleep(500);
+      return need(await hits('hierarchy') === before, `the list was read ${await hits('hierarchy') - before} times`);
+    } finally {
+      pane.toldVersion = shown;
+    }
+  });
+
+  await check('a list that stays behind what the stream told is read once, not again and again', async () => {
+    // The stream and /hierarchy may speak for different users for a while (a stream still on a login that expired):
+    // each read answered the older version, and the next read went out at once, without end.
+    const pane = win().sessionManager;
+    await until('the list as the stream told it', () => pane.listVersion && pane.listVersion === pane.toldVersion, 6000);
+    const shown = pane.listVersion;
+    const before = await hits('hierarchy');
+    try {
+      pane.toldVersion = String(BigInt(shown) + 1000n);   // a version this /hierarchy never reaches
+      pane.readListIfChanged();
+      await sleep(800);
+      return need(await hits('hierarchy') - before === 1, `the list was read ${await hits('hierarchy') - before} times`);
+    } finally {
+      pane.toldVersion = shown;
+    }
+  });
+
+  await check('a list that could not be read is read again when the stream next speaks, its version unchanged', async () => {
+    // The server restarting: the read fails, the stream comes back naming the version it named before. The pane
+    // said "could not be loaded" until the next change or a click.
+    const pane = win().sessionManager;
+    await until('the list as the stream told it', () => pane.listVersion && pane.listVersion === pane.toldVersion, 6000);
+    cookie('stub_list', 'broken');
+    try {
+      await pane.loadSessions();
+      need(pane.list.textContent.includes('could not be loaded'), 'the failed read shows');
+    } finally {
+      cookie('stub_list', null);
+    }
+    pane.toldVersion = String(pane.toldVersion);   // what the stream's onSessionsChanged does on a reconnect
+    pane.readListIfChanged();
+    await until('the list again', () => !pane.list.textContent.includes('could not be loaded'), 3000);
+    // read again, the list is as any other: looked at once more, it is not read for nothing
+    const before = await hits('hierarchy');
+    win().document.dispatchEvent(new Event('visibilitychange'));
+    await sleep(300);
+    return need(await hits('hierarchy') === before, 'a list read again after a failure is read on every look');
+  });
+
+  await check('a hidden tab reads the list it was told changed only once it is looked at', async () => {
+    // Every tab hears of every change; one nobody looks at reading the list each time is load for nobody.
+    const pane = win().sessionManager;
+    const doc = win().document;
+    await until('the list as the stream told it', () => pane.listVersion && pane.listVersion === pane.toldVersion, 6000);
+    Object.defineProperty(doc, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    try {
+      const before = await hits('hierarchy');
+      await stub('/__stub/sessions', { session_id: 's-pushed-hidden', title: 'Started while nobody looked' });
+      await until('the stream told it', () => pane.toldVersion !== pane.listVersion, 6000);
+      await sleep(600);
+      need(await hits('hierarchy') === before, 'a hidden tab read the list');
+      delete doc.visibilityState;
+      doc.dispatchEvent(new Event('visibilitychange'));
+      return await until('listed once looked at',
+        () => pane.sessions.some((s) => s.session_id === 's-pushed-hidden'), 3000);
+    } finally {
+      delete doc.visibilityState;
+      await fetch('/api/sessions/s-pushed-hidden', { method: 'DELETE' });
+      await loadShell();
+    }
+  });
+
   await check('a run followed again after a reload before its session was saved is listed once it is, when left', async () => {
     // Followed through the reconnect, not the stream the page sent it with: nothing said
     // its session was new, and left, it stayed missing from the list.
@@ -4758,26 +4886,6 @@
       await stub('/__stub/active-runs', {});
       forgetRun();
       await loadShell();
-    }
-  });
-
-  await check('a session looked for is asked about first when more sessions are shown than the poll takes', async () => {
-    // The poll takes 200 ids, and so does the server. Asked about after the shown ones, a
-    // session looked for fell off the end: taken for a run that is over, it was given up.
-    const pane = win().sessionManager;
-    const shown = pane.sessions;
-    await stub('/__stub/active-runs', { 's-past-cap': 'r-past-cap' });
-    try {
-      pane.sessions = Array.from({ length: 250 }, (_, i) => ({ session_id: `s-shown-${i}` }));
-      pane.awaitListing('s-past-cap');
-      await pane.refreshActivity();
-      need(pane.active.has('s-past-cap'), 'the poll did not ask about the session it looks for');
-      return need(pane.unlisted.has('s-past-cap'), 'the session looked for was given up while its run goes on');
-    } finally {
-      pane.unlisted.delete('s-past-cap');
-      pane.sessions = shown;
-      await stub('/__stub/active-runs', {});
-      await pane.loadSessions();
     }
   });
 
@@ -6148,10 +6256,13 @@
       && posted.at(-1)?.task === 'Keep going' && !('session_id' in posted.at(-1));
   });
 
-  await check('the session list reloads by its refresh button, and only by it', async () => {
+  await check('the session list reloads by its refresh button, and by no timer', async () => {
+    // What the stream says is checked above; deaf to it, the list stays as it is until the button is clicked.
+    const pane = win().sessionManager;
+    pane.readListIfChanged = () => {};
     await stub('/__stub/sessions', { session_id: 's-refreshed', title: 'Made elsewhere', has_children: false });
     try {
-      await sleep(2000);   // long enough that a timer reloading the list would have fired
+      await sleep(5000);   // long enough that a timer reloading the list would have fired (the activity tick: 4 s)
       need(!sessionButton('s-refreshed', 'open'), 'the list reloaded by itself');
       $('.sessions-head [data-act="refresh"]').click();
       await until('the new session listed', () => sessionButton('s-refreshed', 'open'));
@@ -6160,6 +6271,7 @@
       await until('the deleted session gone', () => !sessionButton('s-refreshed', 'open'));
       return true;
     } finally {
+      delete pane.readListIfChanged;
       await fetch('/api/sessions/s-refreshed', { method: 'DELETE' });
     }
   });

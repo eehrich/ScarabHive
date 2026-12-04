@@ -40,6 +40,7 @@ from typing import Iterable, List
 
 from pydantic import BaseModel, Field, field_validator
 
+from agent_system.services.session_index import mark_list_changed
 from agent_system.services.session_paths import user_dir_of
 
 logger = logging.getLogger(__name__)
@@ -216,4 +217,5 @@ def write_folders(root: Path, user_id: str, wanted: SessionFolders, declared: It
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
+    mark_list_changed(root, user_id)  # the folders are part of the list, and this write passes no index
     return _merged(stored, declared.values())

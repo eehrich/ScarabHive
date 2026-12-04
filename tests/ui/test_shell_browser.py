@@ -129,6 +129,7 @@ A mutation probe replaces a served script through the environment variable
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import mimetypes
 import os
@@ -1526,15 +1527,27 @@ def stub_app() -> FastAPI:
              "provider": "openai_responses", "model": "google/flash", "host": "openrouter.ai"},
         ], "default": "default", "thinking_levels": ["none", "low", "high"]}
 
+    list_state = {"held": None, "version": 1}
+
+    def listed_now():
+        """The list as it is now, without what is not saved yet, and its version: a number that grows whenever the
+        list holds something else, as the real server's mark (session_index.LIST_MARK) does."""
+        listed = [s for s in sessions if s.get("saved_at", 0) <= asyncio.get_running_loop().time()]
+        held = hashlib.sha1(json.dumps(listed, sort_keys=True, default=str).encode()).hexdigest()
+        if held != list_state["held"]:
+            list_state["held"] = held
+            list_state["version"] += 1
+        return listed, str(list_state["version"])
+
     @app.get("/api/sessions/hierarchy")
     async def hierarchy(request: Request):
-        # the list as it is when asked, without what is not saved yet
-        listed = [s for s in sessions if s.get("saved_at", 0) <= asyncio.get_running_loop().time()]
+        hits["hierarchy"] = hits.get("hierarchy", 0) + 1
+        listed, version = listed_now()
         if request.cookies.get("stub_list") == "held":
-            return held({"sessions": listed, "root_count": len(listed)})
+            return held({"sessions": listed, "root_count": len(listed), "list_version": version})
         if request.cookies.get("stub_list") == "broken":
             raise HTTPException(status_code=502, detail="The server is restarting")
-        return {"sessions": listed, "root_count": len(listed)}
+        return {"sessions": listed, "root_count": len(listed), "list_version": version}
 
     # The viewer's session folders (api/session_folders.py): none until a check makes some, so the list of every
     # other check stays as it was; a move writes the session's folder as the server's index would carry it.
@@ -1630,11 +1643,17 @@ def stub_app() -> FastAPI:
             told = next((at + 1 for at, said in enumerate(run_events) if said["event_id"] == last), len(run_events))
             if not last:
                 yield f"data: {json.dumps({'type': 'runs.snapshot', 'runs': agent_runs})}\n\n"
+            # the session list's version as the stream opens, then whenever it moves (no SSE id, as the real one)
+            version = listed_now()[1]
+            yield f"data: {json.dumps({'type': 'sessions.changed', 'version': version})}\n\n"
             for tick in range(100):
                 await asyncio.sleep(0.1)
                 for said in run_events[told:]:
                     yield f"id: {said['event_id']}\ndata: {json.dumps(said)}\n\n"
                 told = len(run_events)
+                if listed_now()[1] != version:
+                    version = listed_now()[1]
+                    yield f"data: {json.dumps({'type': 'sessions.changed', 'version': version})}\n\n"
                 if tick % 5 == 4:
                     yield ": keepalive\n\n"
         return StreamingResponse(stream(), media_type="text/event-stream")
@@ -1928,9 +1947,14 @@ EXPECTED = [
     'a message the run no longer took before its answer is said so, and the answer shows once',
     'a new chat left before its run is named is closed at its start, and listed once saved',
     'a run followed again after a reload before its session was saved is listed once it is, when left',
-    'a session looked for is asked about first when more sessions are shown than the poll takes',
     'a run of a known session left before its start is closed once named',
     'a new chat left after its run is named is closed too, and listed once saved',
+    'sessions another process saves come into the list without a click',
+    'a change told while the list is being read is read after that read, not beside it',
+    'a version told that is older than the list shown reads nothing',
+    'a list that stays behind what the stream told is read once, not again and again',
+    'a list that could not be read is read again when the stream next speaks, its version unchanged',
+    'a hidden tab reads the list it was told changed only once it is looked at',
     'Stop clicked before the run is named stops it though its session is left before its start',
     'a message whose confirmation comes after the run answered is said to wait for the next run',
     'a run followed again after a reload past its answer is shown as answered',
@@ -2010,7 +2034,7 @@ EXPECTED = [
     'a session picked while the shell restores the stored one wins',
     '/new while the stored session is on its way leaves nothing of it to continue',
     'a message sent while the stored session is on its way stays in the chat',
-    'the session list reloads by its refresh button, and only by it',
+    'the session list reloads by its refresh button, and by no timer',
     'the Stop button is red',
     'a pick that fails before the stored session is restored leaves a start page',
     'a stored session deleted while the shell restores it does not stay open',

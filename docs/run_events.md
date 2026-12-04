@@ -91,7 +91,7 @@ Each person reads their own runs (auth off: everyone is `local`).
 | `POST /api/agent-runs/{run_id}/ack` | The person checked the result or saw the failure (409 when the run waits for nobody). |
 | `POST /api/agent-runs/{run_id}/cancel` | Stop a run at work or waiting for its person's answer: through its own request id, as `/api/requests/{id}/cancel` stops any run; its end comes as `run.cancelled` with `payload.by`. A background run is stopped by whoever started it (its `on_cancel`), and ends as `run.cancelled` without `payload.by`. 409 "This run has ended" for one that has; 409 with the header `X-Run-Held-Elsewhere: 1` when another process holds it (an agent-cli's turn), with `X-Run-Takes-No-Stop: 1` when this server holds it and has nothing to stop it by. |
 | `GET /api/agent-runs/text?width=100` | The runs as a terminal reads them (`run_tree.render`), as one text: what `/runs` shows in the chat. |
-| `GET /api/agent-runs/stream` | Server-Sent Events: first `{"type": "runs.snapshot", "runs": [...]}`, then each event as one `data:` line, a kept one with `id: <event_id>` (a heartbeat has none, so `Last-Event-ID` stays at the last kept event). A reconnect with `Last-Event-ID` (the browser sends it) reads on from there instead. A comment every 15 s keeps the connection open. |
+| `GET /api/agent-runs/stream` | Server-Sent Events: first `{"type": "runs.snapshot", "runs": [...]}`, then each event as one `data:` line, a kept one with `id: <event_id>` (a heartbeat has none, so `Last-Event-ID` stays at the last kept event). A reconnect with `Last-Event-ID` (the browser sends it) reads on from there instead. A comment every 15 s keeps the connection open. The stream also says when the asker's session list changed: `{"type": "sessions.changed", "version": "..."}`, without an `id` (see below). |
 
 ## Where a person sees them
 
@@ -218,6 +218,39 @@ The stream hands out what this process says through its bus. What another
 process wrote -- an agent-cli's turn -- it reads from the store every 2 s
 (`TAIL_S`), with a sign of life for each run at work that process holds
 (`RunEventStore.beats`), so a run held elsewhere is not shown silent.
+
+## The session list
+
+The shell's session list reads itself again when the stream says it changed --
+a session a worker or `agent-cli` started, another tab's rename, a run woken
+later. Worker turns say no run events, so this is a signal of its own: every
+process that changes what the list shows sets the mtime of a mark in the
+user's session directory (`<sessions>/<user>/.list_changed`,
+`session_index.LIST_MARK`). `SessionIndex._edit_locked`, where every index
+change passes, sets it when a root is new or gone, renamed, moved, its order
+by `updated_at` or the hour of its `updated_at` changes (the list groups by
+the viewer's local day), and when a session
+gains its first sub-session or loses its last; the folder definitions set it
+too. A turn of the session already on top, and a sub-session of a session that
+has some already, do not -- a mark per pipeline step would read every list
+again. One process's marks only rise, at least a microsecond each (two
+seconds on a file system keeping no finer) and past a clock set back, so the
+version names each change; two processes marking at the same instant may
+write one time.
+
+The stream stats the mark on each tail (2 s) and sends
+`{"type": "sessions.changed", "version": "<mtime in ns>"}` when it moved, and
+once as it opens. It is the list of the user `/api/sessions/hierarchy` lists
+(`viewer`: without auth "anonymous", not the runs' "local"), and
+`/hierarchy` returns the `list_version` it read before listing. The page
+reads the list again only for a version newer than the one it shows -- the
+stream tells a wave of changes within one tail as one --, a change told while
+a read is under way after that read, a list that could not be read at the
+stream's next word whatever its version, and a hidden tab only once it is
+looked at again (`static/js/shell/sessions.js` `watchList`). The
+SharedWorker hands a page joining later the last version it was told.
+Towards the browser this is push; between processes the stream still looks
+at a file every 2 s, as it reads the run events of other processes.
 
 ## Writing events for a new kind of run
 

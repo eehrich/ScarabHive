@@ -56,6 +56,13 @@ assert.deepEqual(seen.panel, [['snapshot', 'r0'], 'r1', 'r2'], 'every event reac
 assert.deepEqual(seen.broken, ['called', 'called'], 'a listener that throws loses only that message, the others go on');
 console.error = quietError;
 
+// the server's own spelling (json.dumps), which the hub recognises the session list's version by
+sources[0].onmessage({ data: '{"type": "sessions.changed", "version": "7"}' });
+const lists = [];
+const late = followRuns({ onSessionsChanged: (version) => lists.push(version) });
+assert.deepEqual(lists, ['7'], 'a listener joining later hears the last version of the session list');
+late.close();
+
 fire(frameHandlers, 'pagehide', { persisted: false });   // the panel's frame goes
 sources[0].say({ run_id: 'r3', type: 'run.step' });
 assert.deepEqual(seen.panel.slice(-1), ['r2'], 'a frame that went hears nothing more');

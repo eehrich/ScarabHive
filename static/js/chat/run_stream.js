@@ -236,10 +236,9 @@
    * of the few connections a browser keeps to a server all that time. Coming back to
    * the session loads it again and joins the run from there.
    *
-   * A new chat's run too: its session reaches the list (which is read from disk)
-   * only with the run's first save, so the session pane is told to look for a session
-   * it does not know (awaitListing) -- read to its end instead, it held the connection
-   * all the same. Not before the server has named a run (no start so far): its stream
+   * A new chat's run too: its session reaches the list with the run's first save, which
+   * the session pane hears of by itself (watchList) -- read to its end instead, it held
+   * the connection all the same. Not before the server has named a run (no start so far): its stream
    * is read on for the start (namedAfterLettingGo), which a Stop clicked before it
    * waits for, and closed there.
    *
@@ -255,7 +254,6 @@
     S.currentEventSource = null;
     if (S.run.requestId) {
       try { stream?.stop?.(); } catch { /* a stream already finishing needs no stopping */ }
-      window.sessionManager.awaitListing(S.run.sessionId);   // if the list does not have it yet
     } else if (stream) {
       // Read on for the start that names it (readEvents): a Stop clicked before it is sent then.
       stream.untilStart = { cancel: Boolean(S.run.stopWhenStarted) };
@@ -265,8 +263,7 @@
   }
 
   // A run let go of before its start, now named by it: a Stop clicked meanwhile is sent, and
-  // the stream closed -- coming back to its session joins the run; a session the list does
-  // not have yet (a new chat's) is looked for until it has.
+  // the stream closed -- coming back to its session joins the run.
   function namedAfterLettingGo(stream, start) {
     const { cancel } = stream.untilStart;
     stream.untilStart = null;
@@ -275,7 +272,6 @@
       cancelRun(start.request_id, { force: false }).catch((error) => console.error('Failed to cancel request:', error));
     }
     try { stream.stop?.(); } catch { /* a stream already finishing needs no stopping */ }
-    window.sessionManager.awaitListing(start.session_id);
   }
 
   /**

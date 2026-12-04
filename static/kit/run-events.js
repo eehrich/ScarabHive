@@ -3,6 +3,8 @@
 // a run's state in. Used by the panels' "Agent runs" sheet (ai-tasks.js),
 // by the shell's status pill and by the activity tree above its sessions (shell/activity.js).
 //   GET /api/agent-runs/stream  -> first {type: "runs.snapshot", runs: [...]}, then each event, its SSE id the event_id
+// The same stream says when the person's session list changed: {type: "sessions.changed", version} (no SSE id), as it
+// opens and whenever the version moves -- the shell's session list (shell/sessions.js) reads the list again then.
 // The browser reconnects by itself and sends Last-Event-ID; the server reads on from there.
 
 /** The states that end a run, and those in which it is at work (only these can go quiet). */
@@ -90,12 +92,17 @@ function deliver(listener, text) {
   let data;
   try { data = JSON.parse(text); } catch { return; }
   if (data.type === 'runs.snapshot') listener.onSnapshot?.(data.runs || []);
+  else if (data.type === 'sessions.changed') listener.onSessionsChanged?.(String(data.version));
   else if (data.run_id) listener.onEvent?.(data);
 }
 
+//: How a sessions.changed message begins, as the stream writes it (run_event_routes.py: type first) -- told apart
+//: from a run event whose text merely contains the words.
+const LIST_EVENT = '{"type": "sessions.changed"';
+
 //: The worker's address: raise the number when what it and run-events.js say to each other changes -- a running
 //: SharedWorker keeps its old code while any tab is open, and a new address gets a new one.
-const WORKER = '/static/kit/run-events-worker.js?v=1';
+const WORKER = '/static/kit/run-events-worker.js?v=2';
 
 /** The origin's one stream, held by the SharedWorker run-events-worker.js for every page and frame of every tab: a
  * browser allows about six connections per host and an open stream holds one for good -- a stream per page used them
@@ -141,6 +148,7 @@ function streamHub() {
 function makeHub(win) {
   const listeners = new Set();
   let source = null;
+  let listVersion = null;   // the stream's last sessions.changed: a listener joining later hears it too
   // a listener that throws costs only that message, as with a stream of its own (a frame that goes lets go on pagehide)
   const each = (call) => {
     for (const listener of [...listeners]) {
@@ -151,14 +159,20 @@ function makeHub(win) {
     source = new win.EventSource('/api/agent-runs/stream');
     source.onopen = () => each((listener) => listener.onState?.('open'));
     source.onerror = () => each((listener) => listener.onState?.('lost'));
-    source.onmessage = (message) => each((listener) => deliver(listener, message.data));
+    source.onmessage = (message) => {
+      if (message.data.startsWith(LIST_EVENT)) listVersion = message.data;
+      each((listener) => deliver(listener, message.data));
+    };
   };
   return {
     add(listener) {
       listeners.add(listener);
       // none yet, or the browser gave it up for good (an error answer to a reconnect): a fresh one
-      if (!source || source.readyState === 2) open();
-      else {
+      if (!source || source.readyState === 2) {
+        listVersion = null;
+        open();
+      } else {
+        if (listVersion) deliver(listener, listVersion);
         // joined a stream already open: its snapshot went out before -- the runs as they stand now instead
         win.fetch('/api/agent-runs', { credentials: 'same-origin' })
           .then((answer) => (answer.ok ? answer.json() : null))
@@ -179,10 +193,12 @@ function makeHub(win) {
 }
 
 /** Follow the stream: `onSnapshot(runs)` once per (re)connect without a known last event (and once on joining a
- * stream already open), `onEvent(event)` for each event, `onState('open'|'lost')`. Answers a handle whose close() lets
- * go of it, or null where there is no stream (neither a SharedWorker nor an EventSource). */
-export function followRuns({ onSnapshot, onEvent, onState } = {}) {
-  const listener = { onSnapshot, onEvent, onState };
+ * stream already open), `onEvent(event)` for each event, `onState('open'|'lost')`, `onSessionsChanged(version)` with
+ * the session list's version as the stream opens, as a page joins it, and whenever it moves (a string; compare with
+ * `list_version` of /api/sessions/hierarchy). Answers a handle whose close() lets go of it, or null where there is no
+ * stream (neither a SharedWorker nor an EventSource). */
+export function followRuns({ onSnapshot, onEvent, onState, onSessionsChanged } = {}) {
+  const listener = { onSnapshot, onEvent, onState, onSessionsChanged };
   const tabStream = () => (typeof EventSource === 'undefined' ? null : streamHub().add(listener));
   let handle = null;
   let following = true;   // a script that fails to load after the page let go must not open a stream for nobody

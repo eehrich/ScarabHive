@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import time
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
@@ -43,6 +45,66 @@ _WRITE, _DELETE, _SKIP = "write", "delete", "skip"
 MAIN_INDEX = "index.json"
 SUBS_PREFIX = ".subs."
 SUBS_SUFFIX = ".index.json"
+
+#: A file per user directory whose mtime says when the session list last
+#: changed as the list shows it. Every process sets it (an index edit, the
+#: folders), the run event stream stats it on each of its tails and tells the
+#: shell to read the list again. Dot-prefixed, so rebuild and archive skip it;
+#: neither ``*.lock`` (presence probes every one) nor ``*.json``.
+LIST_MARK = ".list_changed"
+
+#: What of a root's row the list shows besides its order: ``updated_at`` only by
+#: its date (the day groups) and through the order (the default sort).
+_LISTED_FIELDS = ("title", "agent_name", "created_at", "folder", "category", "parent_session")
+
+
+def _as_listed(rows: Dict[str, Any]) -> tuple:
+    """The main index as the session list shows it: each root's shown fields, and the order by ``updated_at``.
+
+    A save that only moves ``updated_at`` of the session already on top -- every
+    turn of the chat in front of the user -- changes nothing here, unless its
+    hour changes: the list groups by the viewer's local day, unknown here.
+    """
+    rows = {sid: row for sid, row in rows.items() if isinstance(row, dict)}
+    shown = {sid: (*(row.get(f) for f in _LISTED_FIELDS), str(row.get("updated_at") or "")[:13])
+             for sid, row in rows.items()}
+    order = sorted(rows, key=lambda sid: str(rows[sid].get("updated_at") or ""), reverse=True)
+    return shown, order
+
+
+def mark_list_changed(root: Path, user_id: str) -> None:
+    """Say that ``user_id``'s session list changed. Never raises: the mark is a view, the write it follows stands.
+
+    One process's marks only rise: at least a microsecond past the last one
+    (NTFS keeps 100 ns; a coarse file clock would give two marks of one tick
+    the same time), two seconds on a file system keeping no finer (FAT), and
+    past the last one too when the clock was set back.
+
+    ponytail: two processes marking at the same instant may still write one
+    time; a counter under a lock if a reader ever needs every change.
+    """
+    try:
+        mark = user_dir_of(root, user_id) / LIST_MARK
+        try:
+            last = mark.stat().st_mtime_ns
+        except FileNotFoundError:
+            last = 0
+            mark.touch()
+        for step in (1000, 2 * 10**9):
+            now = max(time.time_ns(), last + step)
+            os.utime(mark, ns=(now, now))
+            if mark.stat().st_mtime_ns > last:
+                break
+    except Exception as e:  # noqa: BLE001 -- the index is written; only the live list waits for the next change
+        logger.warning("Failed to mark the session list of %s as changed: %s", user_id, e)
+
+
+def list_version(root: Path, user_id: str) -> str:
+    """When ``user_id``'s session list last changed (the mark's mtime in ns), "0" if it never did. Never raises."""
+    try:
+        return str((user_dir_of(root, user_id) / LIST_MARK).stat().st_mtime_ns)
+    except (OSError, ValueError):
+        return "0"
 
 
 def extract_parent_id(session_data_or_metadata: Dict[str, Any]) -> Optional[str]:
@@ -159,6 +221,7 @@ class SessionIndex:
             raise IOError(
                 f"{path.name} of {user_id} is held by another process "
                 f"(waited {INDEX_LOCK_TIMEOUT:.0f}s)") from exc
+        existed, listed = True, False
         try:
             try:
                 data = read_json_retrying(path)
@@ -167,13 +230,15 @@ class SessionIndex:
             except FileNotFoundError:
                 if missing is None:
                     return None
-                data = dict(missing)
+                data, existed = dict(missing), False
             except ValueError:
                 # Only the rebuild may throw an unreadable index away -- it is
                 # the repair. Anyone else gets the error, as before.
                 if not corrupt_is_missing or missing is None:
                     raise
-                data = dict(missing)
+                data, existed = dict(missing), False
+            # a shallow copy: the changers replace or drop rows, none edits one in place
+            before = dict(data) if parent_session_id is None else None
             action = change(data)
             if action == _WRITE:
                 self._write(path, data)
@@ -182,9 +247,19 @@ class SessionIndex:
                     path.unlink(missing_ok=True)
                 except OSError as e:
                     logger.warning("Failed to remove emptied index %s: %s", path, e)
-            return data
+            if action != _SKIP:
+                # The roots as the list shows them -- or, for a sub-index, only
+                # whether its parent has children at all: the list shows a
+                # partition as an expand toggle, and its rows only in an open
+                # branch (99.6 % of all sessions are sub-sessions; a mark per
+                # child would reload every list for every pipeline step).
+                listed = (_as_listed(before) != _as_listed(data) if before is not None
+                          else (action == _WRITE and not existed) or (action == _DELETE and existed))
         finally:
             lock.release()
+        if listed:
+            mark_list_changed(self.storage_path, user_id)
+        return data
 
     async def _edit(
         self,

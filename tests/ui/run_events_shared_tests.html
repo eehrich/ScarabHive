@@ -32,8 +32,9 @@
 
   /** A follower: what it was told, in a frame of its own or in this page. */
   const followers = [];
-  const own = { snapshots: [], events: [] };
-  own.stream = followRuns({ onSnapshot: (runs) => own.snapshots.push(runs), onEvent: (event) => own.events.push(event) });
+  const own = { snapshots: [], events: [], versions: [] };
+  own.stream = followRuns({ onSnapshot: (runs) => own.snapshots.push(runs), onEvent: (event) => own.events.push(event),
+                            onSessionsChanged: (version) => own.versions.push(version) });
   followers.push(own);
   const FRAMES = 8;
   const addFrame = () => {
@@ -41,8 +42,9 @@
     frame.setAttribute('sandbox', 'allow-scripts allow-same-origin');   // as the shell's panel frames
     frame.srcdoc = `<script type="module">
       import { followRuns } from '/static/kit/run-events.js';
-      window.told = { snapshots: [], events: [] };
-      window.stream = followRuns({ onSnapshot: (runs) => told.snapshots.push(runs), onEvent: (event) => told.events.push(event) });
+      window.told = { snapshots: [], events: [], versions: [] };
+      window.stream = followRuns({ onSnapshot: (runs) => told.snapshots.push(runs), onEvent: (event) => told.events.push(event),
+                                   onSessionsChanged: (version) => told.versions.push(version) });
     <\/script>`;
     document.getElementById('frames').appendChild(frame);
     const follower = { get told() { return frame.contentWindow.told; }, frame };
@@ -69,6 +71,20 @@
   await check('requests of the origin are not kept waiting by the streams', async () => {
     const answers = await Promise.all([...Array(12)].map(() => stub('/__stub/streams')));
     return answers.length === 12;
+  });
+
+  await check("the session list's version reaches every page, one joining later too, and moves when the list changes", async () => {
+    // A page let in after the stream opened missed the version it said then: without it, the page's list would
+    // wait for the next change to be read again (run-events-worker.js hands it the last one).
+    await until('the version in every page', () => followers.every((f) => toldOf(f)?.versions.length >= 1));
+    const late = addFrame();
+    await until('the version in the page joining later', () => late.told?.versions.length >= 1, 5000);
+    const opened = (await stub('/__stub/streams')).opened;
+    await stub('/__stub/list-changed', { method: 'POST' });
+    await until('the new version in every page', () => followers.every((f) => toldOf(f).versions.at(-1) === '2'));
+    // no run view hears of it: it is no run event
+    const noEvent = followers.every((f) => toldOf(f).events.every((event) => event.type === 'run.step'));
+    return late.told.versions[0] === '1' && noEvent && (await stub('/__stub/streams')).opened === opened;
   });
 
   await check("a page of another account gets a stream of its own, never the last account's", async () => {

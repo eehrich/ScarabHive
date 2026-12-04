@@ -477,6 +477,7 @@ async function start() {
   setInterval(pollHealth, 30000);
   // After restore, so the first poll asks about the rows that are actually shown.
   sessions.watchActivity();
+  sessions.watchList();
 }
 
 /**

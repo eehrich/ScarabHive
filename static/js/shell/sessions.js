@@ -5,6 +5,7 @@
 // setCurrentSession / messageWritten / onSessionUpdated / getCurrentSessionId, and
 // the window events session:loaded and session:new (detail.chosen: the viewer chose it).
 import { api, html, render, icon, iconPicker, confirm, prompt, toast, placeMenu } from '/static/kit/panel-kit.js';
+import { followRuns } from '/static/kit/run-events.js';
 
 function relative(dateString) {
   const minutes = Math.floor((Date.now() - new Date(dateString)) / 60000);
@@ -109,6 +110,18 @@ function folderId(name) {
  */
 const ACTIVITY_POLL_MS = 4000;
 
+/** Whether the list version the stream told is newer than the one shown. Versions are the mark's mtime in ns
+ * (session_index.list_version), told and read at different moments: one older than the list shown says nothing --
+ * taken for a change, the list would be read again and again until the stream caught up. */
+function newerList(told, shown) {
+  if (told === null) return false;
+  try {
+    return BigInt(told) > BigInt(shown ?? 0);
+  } catch {
+    return told !== shown;   // not a number: a server that words it otherwise
+  }
+}
+
 /** As many ids as one poll asks about; the server caps at the same number. */
 const ACTIVITY_POLL_MAX_IDS = 200;
 
@@ -150,12 +163,16 @@ export class SessionManager {
     this.going = new Set();
     /** counted up by every reload of the list; an older reload's answer is dropped */
     this.listLoads = 0;
+    /** reloads of the list not answered yet */
+    this.listsAsked = 0;
+    /** the version of the list shown (list_version of /hierarchy), and the newest the stream told (watchList) */
+    this.listVersion = null;
+    this.toldVersion = null;
+    this.listFailed = false;   // the last read failed: the pane shows that, not a list
     /** session id -> the run working in it, as the server last reported them */
     this.active = new Map();
     /** counted up by every activity poll; an older poll's answer is dropped */
     this.activityPolls = 0;
-    /** new chats' sessions the chat let go of before the list had them (awaitListing) */
-    this.unlisted = new Set();
     /** the viewer's folders, in their order (GET /api/sessions/folders) */
     this.folders = [];
     /** fold key -> open; a key not in it takes its default (folders closed, recent days open) */
@@ -200,8 +217,7 @@ export class SessionManager {
     this.pane.querySelector('[data-act="view"]').addEventListener('click', (event) => this.viewMenu(event.currentTarget));
     this.showViewChanged();
     this.wireDrops();
-    // By hand only: the list is reloaded after the chat's own runs, not for what another
-    // process did meanwhile -- and a timer would reload it for nobody most of the time.
+    // What another process or tab changes comes by the stream (watchList); the button stays for whatever it misses.
     this.pane.querySelector('[data-act="refresh"]').addEventListener('click', () => this.loadSessions());
     this.pane.querySelector('input[type="search"]').addEventListener('input', (event) => {
       this.filter = event.target.value.trim().toLowerCase();
@@ -217,6 +233,19 @@ export class SessionManager {
   }
 
   async loadSessions() {
+    const told = this.toldVersion;
+    this.listsAsked += 1;
+    try {
+      await this.readList();
+    } finally {
+      this.listsAsked -= 1;
+    }
+    // only for what the stream told meanwhile: a list that stays behind it (a stream still on another login than
+    // /hierarchy) would be read again and again
+    if (this.toldVersion !== told) this.readListIfChanged();
+  }
+
+  async readList() {
     const load = ++this.listLoads;
     // the folders with the list: a folder made in another tab files its sessions here too
     const [data, folders] = await Promise.all([
@@ -231,8 +260,12 @@ export class SessionManager {
     if (load !== this.listLoads) return;
     if (!data) {
       render(this.list, html`<div class="pk-empty">${icon('circle-alert')}<div>Sessions could not be loaded</div></div>`);
+      // read again at the stream's next word, a reconnect's too, whatever version it names
+      this.listFailed = true;
       return;
     }
+    this.listFailed = false;
+    this.listVersion = data.list_version ?? this.toldVersion;  // a server without versions: nothing to compare
     this.sessions = data.sessions || [];
     this.remember(this.sessions);
     open.forEach((id, index) => {
@@ -594,13 +627,12 @@ export class SessionManager {
     // joined all the same, and on screen when the viewer comes back -- nothing else would read it.
     const hidden = document.visibilityState !== 'visible';
     if (hidden && !open) return;
-    const unlisted = hidden ? [] : [...this.unlisted];
     // the sessions the background runs in the chat work below: the open one, or a sub-agent's read back in it
     const below = window.chatModule?.backgroundParents?.() || [];
     // those first: past the cap, the server answers for the first ids only -- and the open session, which a long
     // list can put past it: a run starting in it is joined from here (joinRunOfOpenSession)
     const ids = hidden ? [...new Set([open, ...below])]
-      : [...new Set([...unlisted, ...(open ? [open] : []), ...below, ...this.visibleIds()])].slice(0, ACTIVITY_POLL_MAX_IDS);
+      : [...new Set([...(open ? [open] : []), ...below, ...this.visibleIds()])].slice(0, ACTIVITY_POLL_MAX_IDS);
     if (!ids.length) return;
     const poll = ++this.activityPolls;
     const data = await api(`/api/sessions/active?ids=${encodeURIComponent(ids.join(','))}`,
@@ -622,7 +654,6 @@ export class SessionManager {
     // the work the turns started that goes on after them: its boxes in the chat
     if (data.background) window.chatModule?.showBackgroundRuns?.(data.background, ids);
     if (settled) this.joinRunOfOpenSession();
-    if (unlisted.length) await this.lookForUnlisted(unlisted);
   }
 
   /**
@@ -651,21 +682,23 @@ export class SessionManager {
   }
 
   /**
-   * The session of a run the chat let go of, if the pane does not know it -- a new chat's,
-   * which the list (read from disk) has only once its run has saved it. Nothing else would
-   * read the list again, so the activity tick does, until the session is listed -- or its
-   * run is over and one more read did not list it (a run that ended before any save).
+   * Follow the session list: the stream of run events says when it changed, in whichever process -- a worker's
+   * sessions, another tab's rename, a run woken later (sessions.changed, agent_system/api/run_event_routes.py). It
+   * names a version, as it opens and whenever the version moves; the list is read again when that is not the one
+   * shown. A hidden tab only notes it and reads once it is looked at again.
    */
-  awaitListing(id) {
-    if (id && !this.byId.has(id)) this.unlisted.add(id);
+  watchList() {
+    followRuns({ onSessionsChanged: (version) => { this.toldVersion = version; this.readListIfChanged(); } });
+    document.addEventListener('visibilitychange', () => this.readListIfChanged());
   }
 
-  async lookForUnlisted(ids) {
-    const over = ids.filter((id) => !this.active.has(id));
-    await this.loadSessions();
-    for (const id of ids) {
-      if (over.includes(id) || this.byId.has(id)) this.unlisted.delete(id);
-    }
+  readListIfChanged() {
+    // A wave of changes is one event already: the stream tells at most one per tail (2 s). A read under way asks
+    // again at its end -- at a page's start the stream's first word comes while its first read is on its way --
+    // and a hidden tab once it is looked at.
+    if (!this.listFailed && !newerList(this.toldVersion, this.listVersion)) return;
+    if (this.listsAsked || document.visibilityState !== 'visible') return;
+    this.loadSessions();
   }
 
   /** Start the activity poll. The shell owns the cadence, as it does for health. */

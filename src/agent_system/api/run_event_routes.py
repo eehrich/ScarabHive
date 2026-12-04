@@ -13,6 +13,11 @@ done, a failure or handover seen stops asking (409 when the run waits for nobody
 a new client first gets ``{"type": "runs.snapshot", "runs": [...]}``. A comment line every ``KEEPALIVE_S`` keeps
 proxies from closing a quiet stream.
 
+The stream also says when the asking person's session list changed, in whichever process: ``{"type":
+"sessions.changed", "version": "..."}`` as it opens and on each tail that finds another version
+(``session_index.list_version``; ``/api/sessions/hierarchy`` names the version of the list it returns). No SSE
+``id``: it is no run event, and a client that reconnects gets the current version anyway.
+
 Each person sees their own runs only -- the runs they started (``who``); while authentication is off everyone is
 the one user ``local``.
 """
@@ -20,19 +25,24 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from agent_system import app_state
 from agent_system.api.run_start import sse_response
+from agent_system.auth.session_access import viewer
 from agent_system.core import turn_runs
 from agent_system.plugins.agent_tasks import cancel_run, user_of
 from agent_system.run_events import HELD, run_event_bus, run_event_store
 from agent_system.run_tree import render
+from agent_system.services.session_index import list_version
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/agent-runs", tags=["agent-runs"])
 
 #: A comment line on a quiet stream this often, in seconds (tests set it shorter).
@@ -94,6 +104,24 @@ def _line(event: dict[str, Any]) -> str:
     return f"{id_line}data: {json.dumps(shown, ensure_ascii=False)}\n\n"
 
 
+async def _session_list_of(request: Request) -> tuple[Path, str] | None:
+    """The session store and the user whose list the shell shows, worked out as /hierarchy does (``viewer``) -- not
+    ``who``: without auth the runs are 'local', the list 'anonymous' or a leftover login's. None without a store."""
+    manager = getattr(request.app.state, "session_manager", None)
+    if manager is None:
+        return None
+    from agent_system.auth.database import get_db
+    from agent_system.auth.dependencies import bearer_scheme, get_optional_user
+
+    try:
+        user = await get_optional_user(request, await bearer_scheme(request), request.headers.get("X-API-Key"),
+                                       get_db())
+    except Exception as e:  # noqa: BLE001 -- the runs are the stream's business; a list it cannot place is left out
+        logger.warning("The run event stream tells no session list changes: %s", e)
+        return None
+    return manager.storage_path, viewer(user)
+
+
 @router.get("")
 async def agent_runs(request: Request, limit: int = Query(default=SNAPSHOT_RUNS, ge=1, le=200)) -> dict[str, Any]:
     """The asking person's runs, those not ended first, then the newest."""
@@ -116,6 +144,7 @@ async def agent_runs_text(request: Request, width: int = Query(default=100, ge=4
 async def agent_runs_stream(request: Request, after: str = Query(default="", max_length=64)):
     """Everything the asking person's runs say from now on (or after ``Last-Event-ID`` / ``after``)."""
     who = await user_of(request)
+    sessions = await _session_list_of(request)
     store, bus = run_event_store(), run_event_bus()
     last = request.headers.get("last-event-id") or after
 
@@ -136,6 +165,12 @@ async def agent_runs_stream(request: Request, after: str = Query(default="", max
             yield "retry: 3000\n\n"
             if snapshot is not None:
                 yield f"data: {json.dumps({'type': 'runs.snapshot', 'runs': snapshot}, ensure_ascii=False)}\n\n"
+            # The version of the session list, once now and then whenever a tail finds a newer one: a stat of the
+            # mark every process sets (session_index.LIST_MARK). Also on a reconnect -- the client compares it with
+            # the list it shows, so what changed while it was away arrives too.
+            listed = list_version(*sessions) if sessions is not None else None
+            if listed is not None:
+                yield _line({"type": "sessions.changed", "version": listed})
             # How far each run has been told on this stream. A step kept as its run ended is read from the store
             # after the end went out by the bus (core/turn_runs.py: the end is not held up for a step still being
             # written): sent after it, it would put the run back to work for a client that has let it go.
@@ -199,6 +234,11 @@ async def agent_runs_stream(request: Request, after: str = Query(default="", max
                         if beat["run_id"] not in told:
                             said = time.monotonic()
                             yield _line(beat)
+                    version = list_version(*sessions) if sessions is not None else None
+                    if version != listed:
+                        listed = version
+                        said = time.monotonic()
+                        yield _line({"type": "sessions.changed", "version": version})
                 if time.monotonic() - said >= KEEPALIVE_S:
                     said = time.monotonic()
                     yield ": keepalive\n\n"

@@ -18,7 +18,12 @@ from pydantic import BaseModel
 
 from agent_system.api.app_context import registered_agent
 from agent_system.api.dependencies import get_session_manager
-from agent_system.api.session_folders import SessionFolders, declared_folders, read_folders, write_folders
+from agent_system.api.session_folders import (
+    SessionFolders,
+    declared_folders,
+    read_folders,
+    write_folders,
+)
 from agent_system.api.session_http import session_errors_as_http
 from agent_system.auth.dependencies import get_optional_user
 from agent_system.auth.models import User
@@ -29,6 +34,7 @@ from agent_system.cli_utils.session_listing import (
     parse_listing,
     split_for_chat,
 )
+from agent_system.services.session_index import list_version
 
 logger = logging.getLogger(__name__)
 
@@ -226,6 +232,8 @@ async def list_sessions_hierarchy(
     """
     user_id = viewer(current_user)
     try:
+        # read BEFORE the list: a change in between comes as an event with a newer version, never not at all
+        version = list_version(session_manager.storage_path, user_id)
         roots = await session_manager.list_root_sessions(user_id)
         nodes = [_session_node(s) for s in roots]
         # once per agent, not per session: a config lookup merges the agent's whole inheritance chain
@@ -238,6 +246,9 @@ async def list_sessions_hierarchy(
         return {
             "sessions": nodes,
             "root_count": len(roots),
+            # the version of the list these are (session_index.list_version); the run event stream's
+            # sessions.changed names the newest
+            "list_version": version,
         }
     except Exception as e:
         logger.exception("Failed to list sessions hierarchy: %s", e)

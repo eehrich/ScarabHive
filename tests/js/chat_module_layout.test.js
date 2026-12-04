@@ -186,7 +186,6 @@ function loadChatBundle({ proxy = true, timers = null, fetchStub = null } = {}) 
       loadSessions: async () => {},
       readAgain: async () => true,
       setCurrentSession: () => {},
-      awaitListing: () => {},
       isBeingDeleted: () => false,
     },
   };

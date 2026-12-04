@@ -507,3 +507,61 @@ async def test_the_streams_end_the_run_of_a_process_that_is_gone(app, events, mo
         assert data_of(ended)["payload"] == {"reason": run_events.INTERRUPTED}
     finally:
         await lines.aclose()
+
+
+async def test_the_stream_tells_when_the_session_list_changed_for_the_list_the_asker_sees(app, events, monkeypatch,
+                                                                                            tmp_path):
+    """Worker turns say no run events, and a session another process started stayed out of the shell's list until a
+    click. The stream says the list's version as it opens and whenever it moves -- read off the mark every process
+    sets, so another SessionManager here is as good as another process. For the list the asker sees: without auth
+    "anonymous" (as /hierarchy), not the runs' "local" -- keyed on that, it never told anything."""
+    from agent_system.api.session_listing_routes import list_sessions_hierarchy
+    from agent_system.auth import database
+    from agent_system.services.session_manager import SessionManager
+
+    monkeypatch.setattr(database, "_db", database.UserDatabase(tmp_path / "users.db"))
+    monkeypatch.setattr(run_event_routes, "TAIL_S", 0.05)
+    store = tmp_path / "sessions"
+    app.state.session_manager = SessionManager(storage_path=store)
+    elsewhere = SessionManager(storage_path=store)
+    response = await run_event_routes.agent_runs_stream(request_for(app), after="")
+    lines = response.body_iterator
+    try:
+        _retry, _snapshot, opened = await read(lines, 3)
+        # No id: no run event, and the browser's Last-Event-ID stays where a reconnect reads the runs on. The
+        # browser tells it from the run events by how it begins (run-events.js LIST_EVENT).
+        assert opened.startswith('data: {"type": "sessions.changed"'), opened
+        assert data_of(opened)["version"] == "0"
+        await elsewhere.create_session(user_id="someone", title="Not yours", session_id="theirs")
+        await elsewhere.create_session(user_id="anonymous", title="Yours", session_id="yours")
+        (changed,) = await read(lines, 1)
+        version = data_of(changed)["version"]
+        assert version != "0"
+        # /hierarchy names the version of the list it returns: the client reads again only for a newer one
+        listed = await list_sessions_hierarchy(request_for(app), None, app.state.session_manager)
+        assert listed["list_version"] == version
+        assert [s["session_id"] for s in listed["sessions"]] == ["yours"]
+    finally:
+        await lines.aclose()
+
+
+async def test_a_user_store_that_fails_costs_the_stream_only_the_session_list(app, events, monkeypatch, tmp_path):
+    """The stream looks up whose session list it tells; without auth it did not touch the user store before. A store
+    that fails there leaves the runs as they were -- the status pill and the activity tree follow them."""
+    import sqlite3
+
+    from agent_system.auth import database
+    from agent_system.services.session_manager import SessionManager
+
+    def broken():
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(database, "get_db", broken)
+    app.state.session_manager = SessionManager(storage_path=tmp_path / "sessions")
+    response = await run_event_routes.agent_runs_stream(request_for(app), after="")
+    lines = response.body_iterator
+    try:
+        _retry, snapshot = await read(lines, 2)
+        assert data_of(snapshot)["type"] == "runs.snapshot"
+    finally:
+        await lines.aclose()

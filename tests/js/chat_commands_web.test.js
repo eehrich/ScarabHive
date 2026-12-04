@@ -205,8 +205,7 @@ function load(sessions, options) {
     sessionManager: {
       isBeingDeleted: () => false,
       getCurrentSessionId: () => settings.session || null,
-      // a new chat's session the chat lets go of before the list has it (shell/sessions.js)
-      awaitListing() {},
+      // the chat reads the session list again after a run of its own (shell/sessions.js)
       loadSessions: async () => {},
       messageWritten: () => {},
       // What the session list holds for each session, stored title included.
