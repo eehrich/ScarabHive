@@ -3,7 +3,7 @@
 # ================================
 
 name: "ScarabHive"
-version: "0.7.3"
+version: "0.8.0"
 description: "ScarabHive - Flexible AI Agent Framework with plugin support"
 
 # all included configs

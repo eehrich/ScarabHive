@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-04
+
 ### Added
 
 - Agents: `agent_config.reply_suggestion` -- an answer that waits for the user comes with the reply they will most
@@ -26,12 +28,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - panel-kit: `filePicker` picks a file in the folder picker's dialog (`GET /dirs?files=true` lists a folder's
   files too, without hidden or private ones).
 - tests/software: `requirements/browser-tests.txt` and how to run the browser tests locally.
+- Coding CLIs: an agent's images and audio, and the files of its tool results, reach Claude Code and agy (Claude
+  Code as image blocks, agy as files in its worktree, removed before the commit); the MCP gateway hands a tool
+  result's images on. An image over 5 MB is named, not sent.
+- Coding CLIs: an agy task too large for one prompt is cut at its headings into parts the run reads through a tool
+  of its own on the gateway; a resume takes along the parts an earlier run left unread.
+- UI: an answer's request is a small button under it -- its tooltip names the request, a click offers the panels
+  about it. A plugin may answer `has_request_data(request_id, user_id)` beside `has_session_data`
+  (`GET /api/ui/request-panels`), and the menu leaves out the panels that hold nothing for the request. The "Open
+  in" menu copies the request or session id.
+- Chat: the preference `request_ids` (Settings -> Chat, hidden by default) shows request ids on the tool lines; a
+  tool line's time names the id on hover and copies it on a click.
+- The worker's end line names the model that answered (`completed (<model>)`), after a fallback too.
+- coder: may use `tavily_search`, `duckduckgo_search` and `web_scraper`.
 
 ### Changed
 
 - Help: the viewer's toolbar is Back, Forward (Alt+Left/Right), Contents, Index and the search; the previous and the
   next page are cards at the end of a page, named by their titles. AmigaGuide's Retrace, Browse and Help buttons are
   gone; in the terminal viewer `b`/`f` go back and forward.
+- llm_coding_cli: a coding CLI run as an agent's model call may take as long as the agent's run lets a model call
+  take, not an hour; a long turn was cut off and the chain started it over on its next profile.
+- llm_coding_cli: a CLI run refused for want of memory waits and asks again about once a minute instead of moving
+  the chain on to its next link; a full instance still moves it on.
+- A gateway call carries what its run holds -- user, session, tool bindings, wake depth, the LLM profile it hands
+  its tools --, so a sub-agent a CLI starts through the gateway keeps to `max_wake_depth` and follows the run's LLM
+  switch, and is shown below that run's turn in the activity tree.
+- stategraph: the panel is offered on an answer only when its request started a run.
 
 ### Fixed
 
@@ -41,6 +64,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   got none of its tools.
 - A `data-pk-panel` link from a panel to its own start page went nowhere once the panel had moved to another page.
 - The sqlite-vec vector store deleted ids in one `IN (...)` list, past SQLite's variable limit after a large change.
+- The chroma vector store added and deleted more records in one call than chroma accepts; a file_ops index pass with
+  many changed files failed on every retry. Adds and deletes go in batches of the client's limit.
+- A session changed on disk by another process right after this one wrote it could go unseen and the cache served
+  the stale copy: the change is now told by the file's id, mtime and size, not by the clock.
+- LLM clients: a raw `ssl.SSLError` on an open connection ended the agent run instead of being retried; a
+  certificate that fails verification, a URL without a scheme or a protocol error fail at once, typed for the
+  fallback chain.
+- A saved sub-agent run lets go of its history; every sub-agent session kept it in memory for the whole uptime.
+- A background sub-agent working on after its caller's turn lost its owner in the running requests; a state machine
+  cancelled while it waits for the session lock lets go of its registration.
+- Coding CLIs: Claude Code is told its gateway tools' full names (`mcp__gateway__...`) and no longer calls them by
+  the plain name; an agy run holds agy's background updater off again, which opened a terminal window on Windows.
+- Chat: a sub-run's tool lines no longer show twice, a background run's status lines are kept, agy turns are
+  grouped; a followed stream that ended without its `end` left its background sub-runs live, and `/cls` removed a
+  working run's box with its Stop.
+- Suggested replies: several in a row all come off, and a resumed coding CLI compares its last answer without the
+  tag.
 
 ## [0.7.2] - 2026-11-25
 
@@ -1085,7 +1125,8 @@ summarised here; the git history has them.
   for; ten periodic snapshots later (under an hour at the default interval) it
   said none were recorded.
 
-[Unreleased]: https://github.com/eehrich/ScarabHive/compare/v0.7.2...HEAD
+[Unreleased]: https://github.com/eehrich/ScarabHive/compare/v0.7.3...HEAD
+[0.7.3]: https://github.com/eehrich/ScarabHive/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/eehrich/ScarabHive/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/eehrich/ScarabHive/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/eehrich/ScarabHive/releases/tag/v0.7.0
