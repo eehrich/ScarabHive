@@ -44,7 +44,10 @@ plugins:
       # No run starts while a subscription window is at or past this share.
       max_window_utilization: 0.8
       wait_s: 300
-      max_run_minutes: 60
+      # One run is one model call of an agent, its whole tool work inside: a coding instance's hour cut long
+      # turns off and handed them to the next profile, which started over. A day, as long as the agent's run
+      # lets its model call take (llm_task_max_iterations); a run whose caller ends stops with it anyway.
+      max_run_minutes: 1440
       # Model calls going at the same time; each spends the subscription. An agent's call holds its place while
       # its tools run -- sub-agents on the same profile among them -- so an agent with four parallel sub-agents needs
       # five. A full instance does not wait: the call fails, and an agent's chain moves on to its next profile.
@@ -77,7 +80,7 @@ plugins:
                gemini-4-argon-medium, gemini-4-argon-high, gemini-4-carbon-medium, gemini-4-carbon-high,
                gemini-4-neon-medium, gemini-4-neon-high]
       wait_s: 300
-      max_run_minutes: 60
+      max_run_minutes: 1440       # as claude_code_llm's
       max_parallel: 8
       # agy takes about 55,000 tokens of one stdin message whole (max_task_tokens): a longer conversation up to
       # max_task_chars is outsourced automatically into numbered parts that agy reads through the gateway
