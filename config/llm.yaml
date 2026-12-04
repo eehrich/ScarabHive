@@ -413,30 +413,42 @@ llm_system:
         supported_api_types: null
         default_api_type: null
 
-    ollama-gpt-oss-20b:
+
+    ollama-base:
       provider: ollama
-      model: gpt-oss:20b
-      base_url: http://localhost:11434
+      base_url: http://localhost:11434        
       ollama_mode: native
       context_window: 65535
       request_timeout: 240
+      
+    ollama-gpt-oss-20b:
+      extends: ollama-base
+      model: gpt-oss:20b
       capabilities:
         tools: true
         function_calling: true
         streaming: true
 
-    ollama-gemma-4:
-      provider: ollama
-      model: gemma4:12b
-      base_url: http://localhost:11434
-      ollama_mode: native
-      context_window: 262144
-      request_timeout: 240
+    ollama-gemma4:
+      extends: ollama-base
+      model: gemma4:latest
+      context_window: 131072    # max context window with this model
       capabilities:
         tools: true
         function_calling: true
         streaming: true
         image_input: true
+
+    ollama-qwen4:
+      extends: ollama-base
+      model: qwen4:latest
+      context_window: 262144    # bigger context for bigger tasks, max 1M possible
+      capabilities:
+        tools: true
+        function_calling: true
+        streaming: true
+        image_input: true
+        video_input: true
 
     deepseek-chat:
       extends: deepseek-pro
@@ -731,8 +743,19 @@ llm_system:
       description: "Powerful model optimized for reasoning tasks (no streaming)"
       max_steps: 500        
 
+
+    local-qwen4:
+      model_ref: ollama-qwen4
+      description: "Local model for privacy and offline usage"
+      max_steps: 500
+
+    local-gemma4:
+      model_ref: ollama-gemma4
+      description: "Local model for privacy and offline usage"
+      max_steps: 500
+
     local:
-      model_ref: ollama-gemma-4
+      model_ref: ollama-qwen4
       description: "Local model for privacy and offline usage"
       max_steps: 500
 
