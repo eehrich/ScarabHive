@@ -452,6 +452,11 @@ class RunMixin:
                             results["summary"] = event["summary"]
                         elif event.get("type") == "error":
                             results.setdefault("errors", []).append(event.get("message", "Unknown error"))
+                        elif event.get("type") == "thinking_complete" and event.get("model"):
+                            # The model that answered, a fallback's included: the worker's end line names it.
+                            models = results.setdefault("models", [])
+                            if event["model"] not in models:
+                                models.append(event["model"])
 
                         yield event
 

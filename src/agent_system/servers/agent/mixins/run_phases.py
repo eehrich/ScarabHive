@@ -441,12 +441,15 @@ class RunPhasesMixin:
         # Note: step is already 1-indexed (extracted from events that use step+1)
         final_msg = "completed" if not results.get('errors') else "completed with errors"
         step_display = step if step > 0 else 1  # Ensure at least 1 step shown
+        # The models that answered, in order: the configured one may not be among them.
+        models = results.get("models") or []
+        worker_msg = f"{final_msg} ({', '.join(models)})" if models else final_msg
 
         if results.get('errors'):
-            await status_worker.error(final_msg, meta={"summary": results.get('summary')})
+            await status_worker.error(worker_msg, meta={"summary": results.get('summary')})
             await status_coordinator.error(f"{final_msg} ({step_display} steps)", meta={"summary": results.get('summary')})
         else:
-            await status_worker.end(final_msg, meta={"summary": results.get('summary')})
+            await status_worker.end(worker_msg, meta={"summary": results.get('summary')})
             await status_coordinator.end(f"{final_msg} ({step_display} steps)", meta={"summary": results.get('summary')})
 
         # Give a small delay to allow final status events to be processed by the forwarding task

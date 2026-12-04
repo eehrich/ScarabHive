@@ -738,6 +738,23 @@ async def test_each_answer_names_the_model_that_gave_it(system_config):
     assert set(answered) == {("m-fallback", False)}
 
 
+@pytest.mark.asyncio
+async def test_the_worker_end_line_names_the_model_that_answered(system_config):
+    """"completed" alone hid a fallback: the line names who answered, not who was configured."""
+    original = _ScriptedLLM("original", 1_000_000, model="m-original")
+    fallback = _ScriptedLLM("fallback", 65_000, model="m-fallback")
+    agent = _agent(system_config, original)
+    _falls_back_to(agent, fallback)
+    _block(original)
+    _record_hooks(agent)
+
+    events = await _run(agent)
+
+    [end] = [e for e in events if e.get("type") == "status"
+             and e.get("server") == "test_agent_worker" and e.get("phase") == "end"]
+    assert end["message"] == "completed (m-fallback)"
+
+
 class _SignedToolCallLLM(_ScriptedLLM):
     """Native Gemini: the thought signature rides on the tool call, no reasoning_details."""
 
