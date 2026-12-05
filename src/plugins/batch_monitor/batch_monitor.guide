@@ -87,7 +87,8 @@ every reload and is kept in the browser for next time.
 
 @{h2}Reloading
 
-The panel loads anew every 5 seconds from the start, and not while it is
+The panel loads anew every 5 seconds from the start while requests wait
+or a job is running, once a minute while nothing is, and not while it is
 hidden. The toolbar reloads at once, turns the automatic reload off and on,
 and the menu next to it sets another interval; the choice is kept in the
 browser. Next to it, the time of the last update.

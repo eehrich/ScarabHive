@@ -65,6 +65,9 @@ async function refresh(event) {
     if (mine === load) busy = false;
   }
   if (mine !== load) return;
+  // the tick keeps up while requests wait or a job is at a provider; with neither, nothing moves until one comes
+  document.querySelector('pk-refresh').busy = queues.queues.some((queue) => queue.pending_requests
+    || queue.jobs.some((job) => !FINISHED.includes(job.status)));
   drawStats(queues.queues, metrics);
   drawQueues(queues);
   $('updated').textContent = `Updated ${new Date().toLocaleTimeString()}`;

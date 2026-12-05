@@ -158,4 +158,5 @@ def test_the_panel_refreshes_by_itself_from_the_start():
 
     refresh = re.search(r"<pk-refresh\b[^>]*>", template)
 
-    assert refresh and re.search(r"\bauto\b", refresh.group(0)) and 'interval="10"' in refresh.group(0), refresh
+    # a run alive is read every second and the run list every 3 s by the panel itself: the tick is for the rest
+    assert refresh and re.search(r"\bauto\b", refresh.group(0)) and 'interval="60"' in refresh.group(0), refresh

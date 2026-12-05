@@ -53,6 +53,8 @@ async function refresh(event) {
   }
   if (mine !== load) return;
   shown = answer;
+  // the tick keeps up while a job is active; with none, what is listed changes only when one starts
+  document.querySelector('pk-refresh').busy = shown.active.length > 0;
   drawServers();
   drawStats();
   drawJobs();

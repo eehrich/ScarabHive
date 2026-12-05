@@ -281,7 +281,7 @@ every user's sessions. It shows the repositories with the ones left out and
 their reason, the policy (allowed users, branch prefix, merge method,
 webhook settings), the sessions at work with their waiting news -- a
 session opens in the chat only for its own user -- and the webhook's
-events with their outcome. It refreshes itself every 15 seconds. Its data
+events with their outcome. It refreshes itself once a minute. Its data
 comes from @{tt}GET /plugins/forge/status@{utt} (JSON, admins only): a
 user who is not logged in gets 401 @{tt}Not authenticated@{utt}, one who is
 no admin 403 @{tt}The forge panel lists every user's sessions: admins

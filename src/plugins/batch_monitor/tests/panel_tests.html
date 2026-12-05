@@ -101,7 +101,14 @@
       now();
       await until('the notice', () => $('#queues').textContent.includes('No batch jobs'));
       return rows().length === 0 && statValue('queues') === '0' && statValue('running') === '0' && statValue('jobs') === '0'
-        && statValue('time') === '—' && !stat('time').querySelector('.pk-stat-sub');
+        && statValue('time') === '—' && !stat('time').querySelector('.pk-stat-sub')
+        && $('pk-refresh').busy === false  // nothing waits or runs: the tick slows down
+        && await (async () => {  // a request waiting, no job yet: it will be sent, so the tick keeps up
+          await post('/__stub/waiting');
+          now();
+          await until('the request waiting', () => $('#queues tr[data-pending="openai:gpt-4o"]'));
+          return $('pk-refresh').busy === true;
+        })();
     } finally {
       await post('/__stub/on');
       now();
@@ -199,7 +206,8 @@
   await check('the auto refresh runs from the start and brings what changed', async () => {
     await go('/plugins/batch_monitor/');
     await until('the queues', () => rowKeys() === SEEDED);
-    const running = $('pk-refresh [data-act="auto"]').getAttribute('aria-pressed') === 'true';
+    const running = $('pk-refresh [data-act="auto"]').getAttribute('aria-pressed') === 'true'
+      && $('pk-refresh').busy === true;  // jobs run: the tick keeps its pace
     await post('/__stub/advance');
     await until('job-run completed, brought by a tick', () => statValue('running') === '2', 8000);
     const run = cells($('#queues tr[data-job="job-run"]'));

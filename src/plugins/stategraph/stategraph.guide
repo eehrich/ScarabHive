@@ -235,7 +235,7 @@ same status and tag filters; @{b}Older runs@{ub} loads more). While it is alive 
 it every second -- only the rows that are new, the activities still running
 again, each text of a row cut (a click on a row reads it whole), and the
 @{tt}ctx@{utt} of the unfolded frames only; everything else
-reloads every 10 seconds (the menu next to the reload button changes it),
+reloads once a minute (the menu next to the reload button changes it),
 the run list every 3 seconds while another of its runs is alive.
 
 @{bullet}The @{b}debug bar@{ub} above the tabs: status, where it is paused

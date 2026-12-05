@@ -1,7 +1,7 @@
 {% extends "kit/panel_base.html" %}
 {% block title %}Batch Queues{% endblock %}
 {% block head %}<link rel="stylesheet" href="/plugins/{{ plugin }}/static/panel.css">{% endblock %}
-{% block toolbar %}<span class="pk-muted bm-updated" id="updated"></span><pk-refresh interval="5" auto></pk-refresh>{% endblock %}
+{% block toolbar %}<span class="pk-muted bm-updated" id="updated"></span><pk-refresh interval="5" auto idle="60"></pk-refresh>{% endblock %}
 {% block content %}
 <div class="pk-stats" id="stats"><span class="pk-skeleton"></span></div>
 <div id="queues"></div>

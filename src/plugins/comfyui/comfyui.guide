@@ -42,8 +42,9 @@ the jobs of their own sessions only.
 
 @{image docs/panel.png "The ComfyUI panel"}
 
-The panel loads every 5 seconds from the moment it opens; the menu next to
-the reload button sets another interval or turns it off, and the toolbar
+The panel loads every 5 seconds from the moment it opens while a job is
+queued or running; with none active, once a minute. The menu next to the
+reload button sets another interval or turns it off, and the toolbar
 shows when it last loaded.
 
 @{h2}Before it lists anything

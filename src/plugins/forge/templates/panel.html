@@ -1,7 +1,7 @@
 {% extends "kit/panel_base.html" %}
 {% from "kit/macros.html" import icon %}
 {% block title %}Forge{% endblock %}
-{% block toolbar %}<pk-refresh interval="15" auto></pk-refresh>{% endblock %}
+{% block toolbar %}<pk-refresh interval="60" auto></pk-refresh>{% endblock %}
 {% block content %}
 <div class="pk-stack" data-viewer="{{ viewer }}">
   <div class="pk-stats" id="stats"><span class="pk-skeleton"></span></div>

@@ -8,7 +8,7 @@
 <button type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm" data-pk-sidebar-toggle aria-controls="machinesPane" aria-expanded="true" title="Show or hide the machines">{{ icon('panel-left', size='sm') }}</button>
 <button type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm" data-pk-sidebar-toggle aria-controls="inspectorPane" aria-expanded="true" title="Show or hide the inspector">{{ icon('panel-right', size='sm') }}</button>
 <pk-session all></pk-session>
-<pk-refresh interval="10" auto></pk-refresh>
+<pk-refresh interval="60" auto></pk-refresh>
 {% endblock %}
 {% block content %}
 <div class="sg-layout pk-sidebar-layout" data-viewer="{{ viewer }}">

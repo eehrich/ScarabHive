@@ -8,7 +8,7 @@ minutes ago; ``openai:gpt-4o`` with job ``job-run`` in progress for 125 s (3 of 
 ``batch_abc``), job ``job-new`` pending and not yet submitted, and two requests waiting; ``openai:empty`` with an empty
 request list; ``mistral:large`` with one request of 999970 tokens waiting and no job. Totals: 3 jobs completed, 1 failed, 1200 requests completed, 7 failed, processing times 0 s, 90 s
 and 3599.7 s. Behind the panel's back: POST /__stub/off takes the manager away, /__stub/idle puts an empty one in its
-place, /__stub/on brings the seeded one back, /__stub/advance completes job-run and adds a request to
+place, /__stub/waiting one with only a request waiting and no job, /__stub/on brings the seeded one back, /__stub/advance completes job-run and adds a request to
 ``openai:gpt-4o``. With the cookie ``bm=fails`` the queues fail, ``bm=metrics`` the metrics fail, ``bm=slow`` the
 queues take 1.5 s, ``bm=slower`` 3 s, ``bm=slowfail`` they fail after 1.5 s. GET /__stub/asked counts the queue loads asked for.
 """
@@ -115,6 +115,13 @@ def panel_app(storage: Path):
     @app.post("/__stub/idle")
     async def idle():
         initialization._batch_queue_manager = BatchQueueManager(storage_path=storage / "idle")
+        return {}
+
+    @app.post("/__stub/waiting")
+    async def waiting():
+        waits = BatchQueueManager(storage_path=storage / "waiting")
+        waits._queues["openai:gpt-4o"] = requests(1, "gpt-4o")
+        initialization._batch_queue_manager = waits
         return {}
 
     @app.post("/__stub/on")

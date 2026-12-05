@@ -236,6 +236,7 @@
     now();
     await until('the notices', () => doc().querySelectorAll('#jobs .pk-empty').length === 2);
     return $('#active').textContent.includes('No active jobs') && $('#recent').textContent.includes('No finished jobs yet')
+      && $('pk-refresh').busy === false  // nothing active: the tick slows down
       && keys('active').length === 0 && keys('recent').length === 0 && statValue('total') === '0' && statValue('active') === '0';
   });
 
@@ -311,7 +312,8 @@
     await post('/__stub/reset');
     await go(ALL);
     await until('the jobs', () => keys('active').join() === ACTIVE);
-    const running = $('pk-refresh [data-act="auto"]').getAttribute('aria-pressed') === 'true';
+    const running = $('pk-refresh [data-act="auto"]').getAttribute('aria-pressed') === 'true'
+      && $('pk-refresh').busy === true;  // jobs are active: the tick keeps its pace
     await post('/__stub/finish?id=run-1111-a');
     await until('run-1111-a completed, brought by a tick', () => row('recent', 'run-1111-a'), 8000);
     return running && cells('recent', 'run-1111-a')[2] === 'completed' && keys('active').join() === 'wait-2222-b,far-6666-f'
