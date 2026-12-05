@@ -10,4 +10,4 @@ author = "Enrico Ehrich"
 entrypoint = "plugin:PLUGIN_FACTORY"
 type = ["tool-server", "web"]
 category = "productivity"
-requires = { agent_system = ">=0.7.0" }
+requires = { agent_system = ">=0.8.0" }

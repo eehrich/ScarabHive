@@ -13,6 +13,7 @@ let searched = '';
 let drawn = null;
 let load = 0;
 let busy = false;
+let rerun = false;  // a run event came while a load was on its way (which may predate it): once more when it is in
 /** The memory the drawer shows: its row gets the focus back on close, or the row now in its place. */
 let opened = null;
 let deleting = false;
@@ -27,7 +28,10 @@ const rows = () => [...$('memories').querySelectorAll('tr[data-memory]')];
 // ------------------------------------------------------------------------ data
 
 async function refresh(event) {
-  if (event?.detail?.auto && busy) return;  // a tick while the last answer is on its way would only discard it
+  if (event?.detail?.auto && busy) {  // a tick while the last answer is on its way would only discard it
+    rerun ||= Boolean(event.detail.live);
+    return;
+  }
   const id = session.shown;
   const query = searched;
   const mine = ++load;
@@ -59,7 +63,10 @@ async function refresh(event) {
     }
     return;
   } finally {
-    if (mine === load) busy = false;
+    if (mine === load) {
+      busy = false;
+      if (rerun) setTimeout(() => { rerun = false; refresh({ detail: { auto: true } }); });
+    }
   }
   if (mine !== load) return;  // another session or search was asked for since
   if (answer) show(query ? answer.results : answer.memories, id, query, answer.total);

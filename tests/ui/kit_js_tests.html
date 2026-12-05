@@ -1252,6 +1252,65 @@
     return detail && detail.auto === false;
   });
 
+  await check('pk-refresh live refreshes on a run event of the session shown at any depth, once per wave, held while hidden, once on a reopened stream, not while off, and lets go when removed', async () => {
+    const before = location.search;
+    const saved = { SharedWorker: window.SharedWorker, EventSource: window.EventSource };
+    let stream = null;
+    window.SharedWorker = undefined;  // the tab's own stream, which this stub stands in for
+    window.EventSource = class { constructor() { stream = this; } close() { this.closed = true; } };
+    localStorage.removeItem(`pk.refresh:${location.pathname}`);
+    history.replaceState(history.state, '', `${location.pathname}?session_id=s1`);
+    const control = document.createElement('pk-refresh');
+    control.setAttribute('auto', '');
+    control.setAttribute('live', '');
+    const fired = [];
+    control.addEventListener('refresh', (event) => fired.push(event.detail));
+    document.body.appendChild(control);
+    try {
+      for (let i = 0; i < 50 && !stream; i++) await new Promise((r) => setTimeout(r, 20));
+      let seq = 0;
+      const send = (fields) => stream.onmessage({ data: JSON.stringify({ type: 'run.step', event_id: ++seq, seq, ...fields }) });
+      const settle = () => new Promise((r) => setTimeout(r, 700));
+      send({ run_id: 's1' }); send({ run_id: 's1' }); send({ run_id: 'sub', parent_session: 's1' });
+      await settle();
+      const wave = fired.length === 1 && fired[0].auto === true && fired[0].live === true;
+      send({ run_id: 'other' }); send({ run_id: 's1', type: 'run.heartbeat' });
+      await settle();
+      const others = fired.length === 1;
+      send({ run_id: 'sub', parent_session: 's1' });
+      await settle();
+      const sub = fired.length === 2;
+      send({ run_id: 'grandchild', parent_session: 'sub' });  // names only the sub-agent that called it
+      await settle();
+      const grandchild = fired.length === 3;
+      // out of sight: nothing until the panel is back, then once
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+      send({ run_id: 's1' });
+      await settle();
+      const heldWhileHidden = fired.length === 3;
+      delete document.hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+      const caughtUp = fired.length === 4;
+      // a stream opened anew is not told what it missed: one refresh
+      stream.onerror(); stream.onopen();
+      await settle();
+      const reopened = fired.length === 5;
+      control.querySelector('[data-act="auto"]').click();  // off
+      send({ run_id: 's1' });
+      await settle();
+      const off = fired.length === 5;
+      control.remove();
+      const letGo = stream.closed === true;
+      return Boolean(stream) && wave && others && sub && grandchild && heldWhileHidden && caughtUp && reopened && off && letGo;
+    } finally {
+      control.remove();
+      localStorage.removeItem(`pk.refresh:${location.pathname}`);
+      history.replaceState(history.state, '', location.pathname + before);
+      Object.assign(window, saved);
+      delete window.__agentRunsHub;
+    }
+  });
+
   await check('hidden hides whatever display a component sets', () => {
     const card = document.createElement('div');
     card.className = 'pk-stack';

@@ -251,7 +251,7 @@ EXPECTED = [
     'with no session open the panel says so and asks for nothing',
     'cards drawn anew keep the keyboard focus',
     'closing the drawer gives the focus back to its card, also when the list was drawn anew behind it',
-    'the auto refresh runs from the start and brings a new sub-agent',
+    'the auto refresh runs from the start and a run event of the session brings a new sub-agent',
     'the panel opens on the map, and a sub-agent of a sub-agent hangs under it',
     'a node of the map opens the transcript of a sub-agent below the session',
     'a tick while the map of a load is still on its way leaves that load alone',

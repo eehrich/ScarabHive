@@ -248,12 +248,15 @@
     return kept && (await total()) === before;
   });
 
-  await check('the auto refresh runs from the start and brings a new compaction', async () => {
+  await check('the auto refresh runs from the start and a run event of the session brings a new compaction', async () => {
     await go('/plugins/context_engineer/?session_id=s-1');
     await until('the compactions of s-1', () => statValue('events') === '3');
     const running = $('pk-refresh [data-act="auto"]').getAttribute('aria-pressed') === 'true';
     await stub('record');
-    await until('the new compaction, brought by a tick', () => statValue('events') === '4' && rows()[0].cells[1].textContent === 'recorded', 15000);
+    // what <pk-refresh live> fires for a run event of the session shown (the kit's own test follows the stream);
+    // the 60 s tick cannot bring it in time
+    doc().dispatchEvent(new CustomEvent('refresh', { detail: { auto: true, live: true } }));
+    await until('the new compaction, brought by the run event', () => statValue('events') === '4' && rows()[0].cells[1].textContent === 'recorded', 15000);
     return running;
   });
 

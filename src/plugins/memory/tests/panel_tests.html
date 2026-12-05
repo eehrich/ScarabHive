@@ -426,12 +426,15 @@
     return !drawer().open && row('mem_001') !== before && doc().activeElement === row('mem_001');
   });
 
-  await check('the auto refresh runs from the start and brings a memory an agent stores', async () => {
+  await check('the auto refresh runs from the start and a run event of the session brings a memory an agent stores', async () => {
     await go('/plugins/memory/?session_id=s-1');
     await until('the memories of s-1', () => statValue('total') === '3');
     const running = $('pk-refresh [data-act="auto"]').getAttribute('aria-pressed') === 'true';
     await stub('store');
-    await until('the stored memory, brought by a tick', () => statValue('total') === '4' &&rows()[0].dataset.memory === 'mem_007', 8000);
+    // what <pk-refresh live> fires for a run event of the session shown (the kit's own test follows the stream);
+    // the 60 s tick cannot bring it in time
+    doc().dispatchEvent(new CustomEvent('refresh', { detail: { auto: true, live: true } }));
+    await until('the stored memory, brought by the run event', () => statValue('total') === '4' &&rows()[0].dataset.memory === 'mem_007', 8000);
     return running;
   });
 

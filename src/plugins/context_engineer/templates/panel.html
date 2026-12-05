@@ -3,7 +3,7 @@
 {% block head %}<link rel="stylesheet" href="/plugins/{{ plugin }}/static/panel.css">{% endblock %}
 {% block toolbar %}
 <pk-session all></pk-session>
-<pk-refresh interval="10" auto></pk-refresh>
+<pk-refresh interval="60" auto live></pk-refresh>
 {% endblock %}
 {% block content %}
 <div class="pk-stats" id="stats"><span class="pk-skeleton"></span></div>

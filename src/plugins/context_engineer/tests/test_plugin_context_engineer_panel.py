@@ -157,7 +157,7 @@ EXPECTED = [
     'with no session open the panel says so and asks for nothing',
     'the server refuses a session id that is no session id',
     'an unchanged answer draws nothing, and a click on the scope shown asks nothing',
-    'the auto refresh runs from the start and brings a new compaction',
+    'the auto refresh runs from the start and a run event of the session brings a new compaction',
     'a click on a head sorts the compactions by value, and the order holds when they are drawn anew',
 ]
 

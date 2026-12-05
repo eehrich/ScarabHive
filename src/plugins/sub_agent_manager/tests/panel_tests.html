@@ -408,12 +408,15 @@
     return !drawer().open && act('d', 'transcript') !== before && doc().activeElement === act('d', 'transcript');
   });
 
-  await check('the auto refresh runs from the start and brings a new sub-agent', async () => {
+  await check('the auto refresh runs from the start and a run event of the session brings a new sub-agent', async () => {
     await go(`${BASE}/?session_id=s-1`);
     await until('the sub-agents of s-1', () => statValue('total') === '11');
     const running = $('pk-refresh [data-act="auto"]').getAttribute('aria-pressed') === 'true';
     await fetch('/__stub/spawn', { method: 'POST' });
-    await until('the new one, brought by a tick', () => statValue('total') === '12', 14000);
+    // what <pk-refresh live> fires for a run event of the session shown (the kit's own test follows the stream);
+    // the 60 s tick cannot bring it in time
+    doc().dispatchEvent(new CustomEvent('refresh', { detail: { auto: true, live: true } }));
+    await until('the new one, brought by the run event', () => statValue('total') === '12', 14000);
     return running;
   });
 

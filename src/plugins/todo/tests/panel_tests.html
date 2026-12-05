@@ -237,13 +237,35 @@
     return !statValue('total') && cards().length === 0 && $('#shown').textContent === '' && $('#tasks').textContent.trim() === '';
   });
 
-  await check('the auto refresh runs from the start and brings a task an agent adds', async () => {
+  await check('the auto refresh runs from the start and a run event of the session brings a task an agent adds', async () => {
     await go('/plugins/todo/?session_id=s-1');
     await until('the tasks of s-1', () => statValue('total') === '5');
     const running = $('pk-refresh [data-act="auto"]').getAttribute('aria-pressed') === 'true';
     await fetch('/__stub/add', { method: 'POST' });
-    await until('the added task, brought by a tick', () => statValue('total') === '6', 8000);
+    // what <pk-refresh live> fires for a run event of the session shown (the kit's own test follows the stream);
+    // the 60 s tick cannot bring it in time
+    doc().dispatchEvent(new CustomEvent('refresh', { detail: { auto: true, live: true } }));
+    await until('the added task, brought by the run event', () => statValue('total') === '6', 8000);
     return running && cards().some((one) => one.textContent.includes('Added by an agent'));
+  });
+
+  await check('run events while a load is on its way start no second one, and read once more when it is in', async () => {
+    const live = () => doc().dispatchEvent(new CustomEvent('refresh', { detail: { auto: true, live: true } }));
+    const asked = async () => (await (await fetch('/__stub/asked')).json())['s-1'] || 0;
+    document.cookie = 'td_tasks=slow; path=/';
+    try {
+      const before = await asked();
+      $('pk-refresh [data-act="now"]').click();  // answered after 1.5 s
+      await until('the slow load asked for', async () => (await asked()) === before + 1);
+      live(); live(); live();
+      await sleep(500);
+      const one = (await asked()) === before + 1;
+      await until('the load once more after it', async () => (await asked()) === before + 2, 6000);
+      await sleep(2000);
+      return one && (await asked()) === before + 2;
+    } finally {
+      noCookie();
+    }
   });
 
   await fetch('/__results', {

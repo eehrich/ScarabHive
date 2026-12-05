@@ -235,12 +235,15 @@
     return !drawer().open && row(1) !== before && doc().activeElement === row(1);
   });
 
-  await check('the auto refresh runs from the start and brings a new run', async () => {
+  await check('the auto refresh runs from the start and a run event of the session brings a new run', async () => {
     await go('/plugins/context_summarizer/?session_id=s-1');
     await until('the runs of s-1', () => ids() === '107,106,3,1');
     const running = $('pk-refresh [data-act="auto"]').getAttribute('aria-pressed') === 'true';
     await fetch('/__stub/record', { method: 'POST' });
-    await until('the new run, brought by a tick', () => ids() === '108,107,106,3,1', 8000);
+    // what <pk-refresh live> fires for a run event of the session shown (the kit's own test follows the stream);
+    // the 60 s tick cannot bring it in time
+    doc().dispatchEvent(new CustomEvent('refresh', { detail: { auto: true, live: true } }));
+    await until('the new run, brought by the run event', () => ids() === '108,107,106,3,1', 8000);
     return running;
   });
 

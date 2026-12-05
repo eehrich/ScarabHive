@@ -902,8 +902,9 @@ class RefreshControl extends HTMLElement {
         <hr class="pk-menu-separator">
         <button type="button" class="pk-menu-item" data-interval="off" aria-pressed="false">${icon('check', { size: 'sm' })}${word('off')}</button>
       </div>`);
-    // detail.auto: the timer fired, not the viewer -- a costly reload may skip that
-    const fire = (auto) => this.dispatchEvent(new CustomEvent('refresh', { bubbles: true, detail: { auto } }));
+    // detail.auto: the timer fired, not the viewer -- a costly reload may skip that. detail.live: a run event fired
+    // it -- something changed, so it is not skipped for a load already on its way (that may predate the change)
+    const fire = (auto, live = false) => this.dispatchEvent(new CustomEvent('refresh', { bubbles: true, detail: { auto, live } }));
     const toggle = this.querySelector('[data-act="auto"]');
     const menu = this.querySelector('.pk-menu');
     const set = ({ interval, on }, remember) => {
@@ -937,9 +938,63 @@ class RefreshControl extends HTMLElement {
       if (menu.matches(':popover-open')) menu.hidePopover();  // hidePopover() on a closed popover throws
     });
     set(choice, false);
+    if (this.hasAttribute('live')) this.followTurns(fire);
   }
 
-  disconnectedCallback() { if (this.auto) this.auto.stop(); }
+  /**
+   * live: a run event of the session shown (its own turn, or a sub-agent's at any depth below it) refreshes at once,
+   * so the interval is only the fallback for writers that say nothing (a worker's turns, docs/run_events.md). Off is
+   * off for these too. A wave of steps is one refresh; one heard while the panel is out of sight waits until it is
+   * back, and a stream opened anew (what it missed is not told again) refreshes once.
+   */
+  followTurns(fire) {
+    let pending = null;
+    let missed = false;
+    const live = () => {
+      pending = null;
+      if (!isVisible()) { missed = true; return; }
+      fire(true, true);
+    };
+    const later = () => { if (!pending) pending = setTimeout(live, 500); };
+    // not live: the timer's own catch-up, if it missed a tick too, has just started a load after the change
+    this.catchUp = () => { if (missed) { missed = false; fire(true); } };
+    whenVisibleAgain.add(this.catchUp);
+    const ours = (event) => {
+      if (event.type === 'run.heartbeat' || !this.choice?.on) return false;
+      const shown = session.shown;
+      if (!shown) return session.scope === 'all';
+      // a sub-agent names only the session that called it: up the chain, as far as the runs heard of tell it
+      for (let id = event.run_id, depth = 0; id && depth < 20; id = parents.get(id), depth++) if (id === shown) return true;
+      return false;
+    };
+    const parents = new Map();  // run id -> the session it works below
+    const know = (run) => {
+      if (!run.parent_session) return;
+      if (parents.size > 2000) parents.clear();  // ponytail: forgets the tree past 2000 runs heard of; the tick covers it
+      parents.set(run.run_id, run.parent_session);
+    };
+    let lost = false;
+    const token = this.liveToken = {};  // a removal (or a move) before the module loads follows nothing
+    import('/static/kit/run-events.js').then(({ followRuns }) => {
+      if (this.liveToken !== token || !this.isConnected) return;
+      this.runs = followRuns({
+        onSnapshot: (runs) => runs.forEach(know),
+        onEvent: (event) => { know(event); if (ours(event)) later(); },
+        onState: (state) => {
+          if (state === 'lost') lost = true;
+          else if (state === 'open' && lost) { lost = false; if (this.choice?.on) later(); }
+        },
+      });
+    }).catch((error) => console.error('pk-refresh live', error));
+  }
+
+  disconnectedCallback() {
+    if (this.auto) this.auto.stop();
+    this.liveToken = null;
+    this.runs?.close();
+    this.runs = null;
+    if (this.catchUp) whenVisibleAgain.delete(this.catchUp);
+  }
 }
 
 // ---------------------------------------------------------- session scope

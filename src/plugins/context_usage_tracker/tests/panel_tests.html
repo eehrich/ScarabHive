@@ -240,10 +240,13 @@
       && headOf('calls', 'Time').getAttribute('aria-sort') === 'descending';
   });
 
-  await check('the auto refresh runs from the start and brings a new call', async () => {
+  await check('the auto refresh runs from the start and a run event of the session brings a new call', async () => {
     const running = $('pk-refresh [data-act="auto"]').getAttribute('aria-pressed') === 'true';
     await fetch('/__stub/call', { method: 'POST' });
-    await until('the new call, brought by a tick', () => statValue('calls') === '4', 8000);
+    // what <pk-refresh live> fires for a run event of the session shown (the kit's own test follows the stream);
+    // the 60 s tick cannot bring it in time
+    doc().dispatchEvent(new CustomEvent('refresh', { detail: { auto: true, live: true } }));
+    await until('the new call, brought by the run event', () => statValue('calls') === '4', 8000);
     return running;
   });
 

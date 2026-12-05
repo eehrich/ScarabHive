@@ -196,7 +196,7 @@ EXPECTED = [
     'the server refuses a session id that is no session id',
     'rows drawn anew keep the keyboard focus, and an unchanged answer draws nothing',
     'closing the drawer gives the focus back to its row, also when the list was drawn anew behind it',
-    'the auto refresh runs from the start and brings a memory an agent stores',
+    'the auto refresh runs from the start and a run event of the session brings a memory an agent stores',
     'a click on a head sorts the memories by value, and the order holds when they are drawn anew',
 ]
 

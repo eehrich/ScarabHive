@@ -18,6 +18,7 @@ let map = null;
 let shownFor = null;
 let load = 0;
 let busy = false;
+let rerun = false;  // a run event came while a load was on its way (which may predate it): once more when it is in
 /** The sub-agents an archive is asked or on its way for: their button stays disabled across redraws. */
 const archiving = new Set();
 /** The transcript in the drawer: {id, session, data, messages, start}. Its card gets the focus back on close. */
@@ -66,7 +67,10 @@ function ago(stamp) {
 // ------------------------------------------------------------------------ data
 
 async function refresh(event) {
-  if (event?.detail?.auto && busy) return;  // a tick while the last answer is on its way would only discard it
+  if (event?.detail?.auto && busy) {  // a tick while the last answer is on its way would only discard it
+    rerun ||= Boolean(event.detail.live);
+    return;
+  }
   const id = session.shown;
   const mine = ++load;
   if (!id) {
@@ -90,7 +94,10 @@ async function refresh(event) {
   // both in, then judged: released earlier, a tick would start over the map still on its way and discard this load;
   // judged earlier, the answer for a session left behind would be drawn after the one for the session now open
   const tree = await mapping;
-  if (mine === load) busy = false;
+  if (mine === load) {
+    busy = false;
+    if (rerun) setTimeout(() => { rerun = false; refresh({ detail: { auto: true } }); });
+  }
   if (mine !== load) return;  // another session was asked for since
   if (failed) {  // nothing of the session shown before stays, as if it were this one's; the map answered for itself
     show(null, null, null, tree);

@@ -8,6 +8,7 @@ const $ = (id) => document.getElementById(id);
 let usage = { latest: null, agents: {}, statistics: {}, history: [] };
 let load = 0;
 let busy = false;
+let rerun = false;  // a run event came while a load was on its way (which may predate it): once more when it is in
 let chart = null;
 /** the calls the table shows, newest first: a row opens its index */
 let callRows = [];
@@ -34,7 +35,10 @@ const cell = (value, shown, cls = 'pk-num') => html`<td class="${cls}" data-sort
 
 async function refresh(event) {
   const auto = Boolean(event?.detail?.auto);
-  if (auto && busy) return;  // a tick while the last answer is on its way would only discard it
+  if (auto && busy) {  // a tick while the last answer is on its way would only discard it
+    rerun ||= Boolean(event.detail.live);
+    return;
+  }
   const id = session.shown;
   const mine = ++load;
   if (session.scope === 'session' && !id) {
@@ -55,7 +59,10 @@ async function refresh(event) {
     }
     return;
   } finally {
-    if (mine === load) busy = false;
+    if (mine === load) {
+      busy = false;
+      if (rerun) setTimeout(() => { rerun = false; refresh({ detail: { auto: true } }); });
+    }
   }
   if (mine !== load) return;  // another session or scope was asked for since
   const [current, { history }] = answers;
