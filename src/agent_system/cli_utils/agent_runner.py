@@ -11,10 +11,10 @@ from __future__ import annotations
 
 import sys
 from datetime import datetime, timezone
-from typing import Callable
+from typing import Callable, Sequence
 
 from ..config.settings import AgentSystemConfig
-from ..core.session_presence import WAKE_TASK, SessionBusy
+from ..core.session_presence import SessionBusy, wake_text
 from ..llm.message_roles import DEVELOPER
 from ..llm.models import ChatMessage
 from ..tools.base import ToolServerRegistry
@@ -49,7 +49,7 @@ def say_cancelled() -> None:
     print(colorize(msg, "33") if supports_color() else msg)
 
 
-def wake_message() -> ChatMessage:
+def wake_message(reasons: Sequence[str] = ()) -> ChatMessage:
     """The task of a woken run, as the RUN speaking rather than a person typing.
 
     A woken run's only input is this sentence, and it used to arrive as a plain
@@ -73,7 +73,7 @@ def wake_message() -> ChatMessage:
     task, compaction's turn ages and its protected set. They share one
     predicate, ``message_roles.opens_a_turn``.
     """
-    return ChatMessage(role=DEVELOPER, content=WAKE_TASK,
+    return ChatMessage(role=DEVELOPER, content=wake_text(reasons),
                        timestamp=datetime.now(timezone.utc))
 
 

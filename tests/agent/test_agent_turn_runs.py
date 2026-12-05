@@ -107,6 +107,7 @@ async def test_a_session_woken_as_a_process_of_its_own_tells_its_turn(store, mon
 
         def take_for_wake(self, session_id, user):
             self.taken.append(session_id)
+            return ["sub-agent ab12"]
 
     monkeypatch.setattr(turn_runs, "_every", False)      # set back when the test ends
     hold = dict(session_id="turn-1", session_user="alice", entry_name="coder", force=False, vprint=lambda *a, **k: None)
@@ -115,8 +116,10 @@ async def test_a_session_woken_as_a_process_of_its_own_tells_its_turn(store, mon
     await _run(_agent(), _Model(), attended=False)
     assert store.run("turn-1") is None, "a one-shot run nobody attends was told"
 
-    assert run_command.hold_session(_Presence(), woken=True, **hold) is True
+    reasons: list = []
+    assert run_command.hold_session(_Presence(), woken=True, wake_reasons=reasons, **hold) is True
     assert _Presence.taken == ["turn-1"]
+    assert reasons == ["sub-agent ab12"], "the woken run is not told what rang for it"
     await _run(_agent(), _BrokenModel(), attended=False)
     told = store.run("turn-1")
     assert told is not None and told["source"] == "chat", "the woken turn was told nowhere"

@@ -920,8 +920,8 @@ class TestAStoppedRun:
         _stored(tmp_path, "s1")
         real_notify, answers = store.notify, []
 
-        def notify(session_id, user_id):
-            answer = real_notify(session_id, user_id)
+        def notify(session_id, user_id, reason=""):
+            answer = real_notify(session_id, user_id, reason)
             answers.append(answer)
             if len(answers) == 1:      # r1 still holds; now its user stops it
                 sp.note_stop("r1")
@@ -1314,3 +1314,22 @@ def test_alive_tells_processes_apart_without_the_slow_status_on_windows(monkeypa
     still_active = subprocess.Popen([sys.executable, "-c", "import sys; sys.exit(259)"])  # 259 reads as STILL_ACTIVE
     still_active.wait()  # its handle is held here, too
     assert not alive(still_active.pid)
+
+
+def test_a_woken_turn_is_told_what_rang_for_it(store, tmp_path):
+    """A ring for finished work names it; the woken turn used to be told "input is waiting" for it all the same
+    and went looking for input nobody wrote."""
+    _stored(tmp_path, "s1")
+    assert store.hold("s1", USER, "agent_a", run="r1")
+    try:
+        store.notify("s1", USER, "sub-agent ab12")
+        store.notify("s1", USER, "sub-agent ab12")      # the same work, rung again while held
+        store.notify("s1", USER, "your wait of 600 s (the build)")
+        store.notify("s1", USER, reason="")             # a ring repeated for what the marker holds: adds none
+        assert store.take_for_wake("s1", USER) == ["sub-agent ab12", "your wait of 600 s (the build)"]
+        assert not store.pending("s1", USER)
+        assert not [p.name for p in tmp_path.rglob("*.pending*")], "the marker moved aside to be read is gone too"
+        store.notify("s1", USER)                        # input written for the session
+        assert store.take_for_wake("s1", USER) == [sp.INPUT_WAITING]
+    finally:
+        store.release("s1", USER)

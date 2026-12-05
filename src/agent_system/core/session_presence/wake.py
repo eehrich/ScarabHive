@@ -237,7 +237,7 @@ async def wake_session(system_config: Any, session_id: str, user_id: str,
             if stopped_by_user(started_by):
                 state, note = "queued", STOPPED
                 break
-            state, note = await asyncio.to_thread(presence.notify, session_id, user_id)
+            state, note = await asyncio.to_thread(presence.notify, session_id, user_id, what or "finished work")
             if state not in RING_AGAIN and note != STOPPED:
                 break
 

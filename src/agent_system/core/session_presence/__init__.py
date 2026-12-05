@@ -59,16 +59,29 @@ from .presence import (
     set_local_waker,
     stopped_by_user,
 )
-from .process import WAKE_DEPTH_ENV, WAKE_TASK, alive, spawn_wake, wake_command, wake_depth, woken_at, woken_process
+from .process import (
+    INPUT_WAITING,
+    WAKE_DEPTH_ENV,
+    WAKE_TASK,
+    alive,
+    spawn_wake,
+    wake_command,
+    wake_depth,
+    wake_text,
+    woken_at,
+    woken_process,
+)
 from .wake import PRESENCE_OFF, process_ends_with_its_run, wake_blocked, wake_session
 
 __all__ = [
+    "INPUT_WAITING",
     "PRESENCE_OFF",
     "STOPPED",
     "SessionBusy",
     "SessionPresence",
     "WAKE_DEPTH_ENV",
     "WAKE_TASK",
+    "wake_text",
     "alive",
     "forget_stop",
     "note_stop",

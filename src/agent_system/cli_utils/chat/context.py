@@ -282,7 +282,7 @@ class _WokenAtThePrompt(Exception):
 _WAKE_POLL_S = 0.5
 
 
-def _take_wake_mark(ctx: "_ChatContext") -> None:
+def _take_wake_mark(ctx: "_ChatContext") -> list[str]:
     """Clear the wake mark BEFORE the turn the REPL starts for it.
 
     ``_presence_step`` clears it on the turn's first LLM call anyway
@@ -292,14 +292,17 @@ def _take_wake_mark(ctx: "_ChatContext") -> None:
     tick later and start another billed turn, and another. And it stamps the
     wake: a ringer that still rings for news this turn is told about stops
     (session_presence.take_for_wake) instead of starting a turn per ring.
+
+    Returns why it was woken, as the rings said: what the turn is told (session_presence.wake_text).
     """
     presence = presence_for(getattr(ctx.agent, "system_config", None))
     if presence is None:
-        return
+        return []
     try:
-        presence.take_for_wake(ctx.session_id, ctx.session_user)
+        return presence.take_for_wake(ctx.session_id, ctx.session_user)
     except OSError:
         logger.debug("Could not take the wake mark", exc_info=True)
+        return []
 
 
 @contextmanager

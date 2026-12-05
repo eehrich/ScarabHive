@@ -178,7 +178,7 @@ async def run_woken_turn(app: Any, presence: SessionPresence, session_id: str, u
         if refusal:
             raise RuntimeError(refusal)
         # This turn is told that input waits: what rang for it is delivered (take_for_wake).
-        presence.take_for_wake(session_id, user_id)
+        reasons = presence.take_for_wake(session_id, user_id)
         refused: list = []
 
         def on_event(event: dict) -> Any:
@@ -188,7 +188,7 @@ async def run_woken_turn(app: Any, presence: SessionPresence, session_id: str, u
 
         logger.info("Woke %s in this process: request %s on agent %s", session_id, request_id, agent.name)
         mirror.job.result = await collect_final_result(
-            agent, wake_message(), request_id=request_id, session_id=session_id,
+            agent, wake_message(reasons), request_id=request_id, session_id=session_id,
             llm_override=llm_override, llm_profile_info_override=llm_profile_info, on_event=on_event)
         if not refused:
             await save_after_run(agent, user_id, session_id, llm_profile, False, llm_choice)

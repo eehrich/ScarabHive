@@ -396,7 +396,7 @@ def build_task_input(args: Any, agent: Agent, llm_override: Any,
 
 
 def hold_session(presence: Any, *, session_id: str, session_user: str, entry_name: str,
-                 woken: bool, force: bool, vprint: VPrint) -> bool:
+                 woken: bool, force: bool, vprint: VPrint, wake_reasons: Optional[list] = None) -> bool:
     """Hold the session before it is loaded. False: a woken run steps aside
     (the runtime is shut down already); busy without --force exits 1.
 
@@ -427,7 +427,9 @@ def hold_session(presence: Any, *, session_id: str, session_user: str, entry_nam
             # step: a ringer that saw the session held rang on into a
             # wake run per ring, up to max_wake_depth, and a run that
             # never reaches an LLM call left the mark and woke itself.
-            presence.take_for_wake(session_id, session_user)
+            reasons = presence.take_for_wake(session_id, session_user)
+            if wake_reasons is not None:
+                wake_reasons.extend(reasons or ())   # what the woken turn is told it was woken for
             # ... and its turn is its person's, though nobody is at this process: told as a run
             # (core/turn_runs.py), with what it starts below it
             from ...core.turn_runs import report_turns
@@ -550,11 +552,14 @@ def run_in_session(args: Any, config: AgentSystemConfig, boot: Bootstrapped, age
 
     is_chat = args.subcommand == "chat"
     presence = presence_for(config)
+    wake_reasons: list = []
     if presence and not hold_session(
             presence, session_id=actual_session_id, session_user=session_user,
             entry_name=entry_name, woken=getattr(args, "woken", False),
-            force=getattr(args, "force", False), vprint=vprint):
+            force=getattr(args, "force", False), vprint=vprint, wake_reasons=wake_reasons):
         return
+    if wake_reasons:
+        task_input = wake_message(wake_reasons)   # built before the hold took the marker: told what rang now
 
     # Run session operations
     try:

@@ -15,7 +15,7 @@ import subprocess
 import sys
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 import psutil
 
@@ -39,6 +39,24 @@ logger = logging.getLogger(__name__)
 
 WAKE_DEPTH_ENV = "HIVE_WAKE_DEPTH"
 WAKE_TASK = "You were woken because input is waiting for this session. Read it and act on it."
+#: The reason a ring gives when it names none: input written for the session (a message, a reply).
+INPUT_WAITING = "input is waiting for this session"
+
+
+def wake_text(reasons: Sequence[str] = ()) -> str:
+    """What a woken turn is told: why it was woken, as the rings said (SessionPresence.take_for_wake).
+
+    A ring for work that ended names it -- "your wait of 600 s (the build)", "sub-agent ab12" -- and the turn
+    used to be told "input is waiting" for it all the same, looking for input that was never written. Input,
+    or a ring that named nothing, is WAKE_TASK as before.
+    """
+    named = [reason for reason in reasons if reason and reason != INPUT_WAITING]
+    if not named:
+        return WAKE_TASK
+    text = f"You were woken for: {'; '.join(named)}. Look at it and act on it."
+    if INPUT_WAITING in reasons:
+        text += " Input is waiting for this session as well."
+    return text
 
 
 def alive(pid: Optional[int], started: Optional[float] = None) -> bool:

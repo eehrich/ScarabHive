@@ -35,8 +35,8 @@ def notified(monkeypatch):
     """Records every notify, and in which thread it ran."""
     calls = []
 
-    def fake_notify(self, session_id, user_id):
-        calls.append({"session_id": session_id, "user_id": user_id,
+    def fake_notify(self, session_id, user_id, reason=""):
+        calls.append({"session_id": session_id, "user_id": user_id, "reason": reason,
                       "thread": threading.get_ident()})
         return "woke_session", ""
 
@@ -51,6 +51,7 @@ async def test_it_notifies_the_session_and_returns_what_came_back(config, notifi
     assert len(notified) == 1
     assert notified[0]["session_id"] == "sess-1"
     assert notified[0]["user_id"] == "someone"
+    assert notified[0]["reason"] == "a background command", "the woken turn would not be told what rang for it"
 
 
 @pytest.mark.asyncio
@@ -96,7 +97,7 @@ async def test_a_notify_that_throws_costs_a_poll_not_the_operation(config, monke
     """The operation is over and recorded by the time this runs. Letting the
     failure through would land in the caller's error handling, which would
     record a finished job a second time -- as failed."""
-    def exploding(self, session_id, user_id):
+    def exploding(self, session_id, user_id, reason=""):
         raise RuntimeError("the lock file is gone")
 
     monkeypatch.setattr(SessionPresence, "notify", exploding)
@@ -109,7 +110,7 @@ async def test_a_notify_that_throws_costs_a_poll_not_the_operation(config, monke
 async def test_a_cancelled_caller_is_not_held_up_over_a_message(config, monkeypatch):
     """Deliberately not swallowed: a caller being torn down should go down, and
     a wake that ate its cancellation would keep it alive over a notification."""
-    def cancelled(self, session_id, user_id):
+    def cancelled(self, session_id, user_id, reason=""):
         raise asyncio.CancelledError()
 
     monkeypatch.setattr(SessionPresence, "notify", cancelled)
@@ -166,7 +167,7 @@ async def test_a_run_at_the_end_of_the_wake_chain_says_so(tmp_path, monkeypatch,
 async def test_an_exit_that_woke_nobody_does_not_read_like_success(config, monkeypatch, caplog):
     """notify has exits that wake nobody -- a sub-agent's session, a session
     that is not on disk. The log is the only place an operator sees it."""
-    def queued(self, session_id, user_id):
+    def queued(self, session_id, user_id, reason=""):
         return "queued", "a sub-agent's session; the run that spawned it hands it over"
 
     monkeypatch.setattr(SessionPresence, "notify", queued)
@@ -208,7 +209,7 @@ async def test_a_ring_that_a_held_session_throws_away_is_repeated(config, monkey
     answers = ["delivered_next_step", "delivered_next_step", "woke_session"]
     rung = []
 
-    def notify(self, session_id, user_id):
+    def notify(self, session_id, user_id, reason=""):
         rung.append(session_id)
         return answers[len(rung) - 1], ""
 
@@ -226,7 +227,7 @@ async def test_the_ringing_stops_when_the_caller_read_it_itself(config, monkeypa
     rung = []
     read = []
 
-    def notify(self, session_id, user_id):
+    def notify(self, session_id, user_id, reason=""):
         rung.append(session_id)
         read.append(True)          # the caller reads it after the first ring
         return "delivered_next_step", ""
@@ -245,7 +246,7 @@ async def test_the_ringing_asks_a_guard_that_has_to_look_it_up(config, monkeypat
     only the stored state shows that: the guard has to await a read."""
     rung = []
 
-    def notify(self, session_id, user_id):
+    def notify(self, session_id, user_id, reason=""):
         rung.append(session_id)
         return "delivered_next_step", ""
 
@@ -267,7 +268,7 @@ async def test_a_guard_that_fails_to_answer_keeps_it_ringing(config, monkeypatch
     monkeypatch.setattr(presence_module.wake, "WAKE_RETRIES", 2)
     rung = []
 
-    def notify(self, session_id, user_id):
+    def notify(self, session_id, user_id, reason=""):
         rung.append(session_id)
         return "delivered_next_step", ""
 
@@ -287,7 +288,7 @@ async def test_the_ringing_is_bounded(config, monkeypatch, instant_retry):
     monkeypatch.setattr(presence_module.wake, "WAKE_RETRIES", 3)
     rung = []
 
-    def never_lets_go(self, session_id, user_id):
+    def never_lets_go(self, session_id, user_id, reason=""):
         rung.append(session_id)
         return "delivered_next_step", ""
 
@@ -305,7 +306,7 @@ async def test_the_rings_are_spaced_out(config, monkeypatch):
     monkeypatch.setattr(presence_module.wake, "WAKE_RETRY_SECONDS", 0.05)
     monkeypatch.setattr(presence_module.wake, "WAKE_RETRIES", 2)
     monkeypatch.setattr(SessionPresence, "notify",
-                        lambda self, s, u: ("delivered_next_step", ""))
+                        lambda self, s, u, reason="": ("delivered_next_step", ""))
 
     started = time.monotonic()
     await wake_session(config, "sess-1", "someone")
@@ -329,7 +330,7 @@ async def test_an_answer_the_loop_does_not_know_stops_it(config, monkeypatch, in
     caplog.set_level("INFO")
     rung = []
 
-    def being_woken(self, session_id, user_id):
+    def being_woken(self, session_id, user_id, reason=""):
         rung.append(session_id)
         return "being_woken", "a wake run is already on its way"
 
@@ -363,7 +364,7 @@ async def test_the_guard_is_read_fresh_before_each_ring(config, monkeypatch):
     rung = []
     delivered = []
 
-    def held(self, session_id, user_id):
+    def held(self, session_id, user_id, reason=""):
         rung.append(session_id)
         return "delivered_next_step", ""
 
@@ -439,7 +440,7 @@ async def test_only_a_turn_woken_after_the_first_ring_ends_the_ringing(config, h
     real_notify = SessionPresence.notify
     rings = []
 
-    def notify(self, session_id, user_id):
+    def notify(self, session_id, user_id, reason=""):
         answer = real_notify(self, session_id, user_id)
         rings.append(answer[0])
         if len(rings) < 3:

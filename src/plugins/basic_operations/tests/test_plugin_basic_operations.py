@@ -396,7 +396,7 @@ class TestWaitWithWake:
         assert time.time() - started < 1, "the call waited instead of arming a wake"
         assert "end your turn" in result["note"]
 
-        await asyncio.wait(server._wakes, timeout=10)
+        await asyncio.wait(list(server._wakes.values()), timeout=10)
         assert [(r[0], r[1]) for r in rings] == [("s1", "u1")]
         assert "for the build" in rings[0][2]
         # The run it belongs to: a run the user stopped rings nobody.
@@ -440,7 +440,7 @@ class TestWaitWithWake:
         finally:
             woken_at(0)
         assert result.get("waiting") is True, result.get("wake_note")
-        await asyncio.wait(server._wakes, timeout=10)
+        await asyncio.wait(list(server._wakes.values()), timeout=10)
         assert [(r[0], r[1]) for r in rings] == [("s1", "u1")]
 
     @pytest.mark.asyncio
@@ -502,6 +502,21 @@ class TestWaitWithWake:
             assert status.end.await_count == 1 and "waking the session" in status.end.await_args[0][0]
         finally:
             await server.stop_plugin()
+
+    @pytest.mark.asyncio
+    async def test_a_later_wait_replaces_the_wake_armed_for_the_same_session(
+            self, mock_system_config, mock_server_config, monkeypatch):
+        """A turn woken early that waits again armed a second wake beside the first: two turns for one wait."""
+        rings = self._recorder(monkeypatch)
+        server = BasicOperationsServer("basic_ops", mock_system_config, mock_server_config)
+        for seconds, message, session in ((0.3, "first", "s1"), (0.6, "second", "s1"), (0.3, "other", "s2")):
+            await server.call("basic_ops_wait", {
+                "seconds": seconds, "message": message, "wake": True,
+                "_session_id": session, "_user_id": "u1", "_status": AsyncMock()})
+        assert len(server._wakes) == 2
+        await asyncio.sleep(1.0)
+        assert sorted((r[0], r[2]) for r in rings) == [("s1", "your wait of 1 s (second)"), ("s2", "your wait of 0 s (other)")]
+        assert not server._wakes
 
     @pytest.mark.asyncio
     async def test_a_stopped_plugin_drops_its_armed_wakes(

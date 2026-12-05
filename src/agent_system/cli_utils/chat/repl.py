@@ -44,7 +44,7 @@ from agent_system.plugin_commands import (
     run_plugin_command,
     spellings as _plugin_spellings,
 )
-from ...core.session_presence import WAKE_TASK
+from ...core.session_presence import INPUT_WAITING, wake_text
 from ...paths import user_path
 from ..agent_runner import wake_message
 from ..common import restore_console_input_mode, snapshot_console_input_mode, supports_color
@@ -499,11 +499,11 @@ def run_chat_loop(
                     # Taken here, not left to the turn's first LLM call: a
                     # turn that never reaches one would leave the mark set and
                     # the watcher would start the next turn a tick later.
-                    context._take_wake_mark(ctx)
-                    task = WAKE_TASK
+                    wake_reasons = context._take_wake_mark(ctx)
+                    task = wake_text(wake_reasons)
                     woken = True
                     print(renderer._colored(
-                        "(woken: input is waiting for this session)", "90"))
+                        f"(woken: {'; '.join(wake_reasons) or INPUT_WAITING})", "90"))
                     print(f"{prompt}{task}")
             interrupts = 0
             task = task.strip()
@@ -580,8 +580,8 @@ def run_chat_loop(
                 # goes through the echo and the command lookup above. The role
                 # is what says the run is speaking, not the person at the
                 # prompt (agent_runner.wake_message).
-                if woken and task == WAKE_TASK:
-                    task = wake_message()
+                if woken and task == wake_text(wake_reasons):
+                    task = wake_message(wake_reasons)
 
                 started = time.monotonic()
                 if editor:

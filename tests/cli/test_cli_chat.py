@@ -6014,6 +6014,15 @@ class TestTheWokenTurnInTheLoop:
         assert task.content == WAKE_TASK
         assert task.role == DEVELOPER
 
+    def test_a_wake_up_names_what_rang_for_it(self, monkeypatch):
+        """A finished background job rang: the turn is told that job, not "input is waiting"."""
+        import agent_system.cli_utils.chat as chat
+
+        monkeypatch.setattr(chat.context, "_take_wake_mark", lambda ctx: ["background process 7 ended"])
+        task, = self._tasks(monkeypatch, _EditorThatIsWokenOnce(["/exit"]))
+
+        assert "background process 7 ended" in task.content and task.content != WAKE_TASK
+
     def test_the_woken_turn_does_not_spend_the_queued_attachments(
             self, monkeypatch, tmp_path):
         """/attach queues files for the message the person is WRITING. A turn

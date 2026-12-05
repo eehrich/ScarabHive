@@ -93,7 +93,7 @@ def _a_turn_that_waits(monkeypatch, presence):
         presence.hold(session_id, USER, self.name, run=request_id)
         try:
             seen.append({"request_id": request_id, "depth": wake_depth(), "role": getattr(task, "role", None),
-                         "attended": run_is_attended(request_id)})
+                         "content": getattr(task, "content", None), "attended": run_is_attended(request_id)})
             yield {"type": "start", "session_id": session_id, "request_id": request_id}
             waits = [asyncio.ensure_future(go.wait()), asyncio.ensure_future(token.wait_for_cancellation())]
             await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
@@ -139,7 +139,7 @@ async def test_a_woken_turn_is_a_job_the_chat_follows_and_stops(api, monkeypatch
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api), base_url="http://test"):
         woken_runs.install(api)
         woken_runs.ready()
-        state, note = await asyncio.to_thread(presence.notify, session_id, USER)
+        state, note = await asyncio.to_thread(presence.notify, session_id, USER, "your wait of 600 s (the build)")
         assert (state, note) == ("woke_session", "")
 
         async def attachable():
@@ -150,6 +150,7 @@ async def test_a_woken_turn_is_a_job_the_chat_follows_and_stops(api, monkeypatch
         assert not entry.get("elsewhere"), entry
         assert seen and seen[0]["request_id"] == entry["request_id"]
         assert seen[0]["role"] == "developer", "the woken turn is not the run speaking (wake_message)"
+        assert "your wait of 600 s (the build)" in seen[0]["content"], "the woken turn is not told what rang for it"
         assert seen[0]["depth"] == 1, "the woken turn does not carry its depth in the wake chain"
         assert seen[0]["attended"], "a question of the woken turn would reach nobody who follows it"
         assert presence.held_here(session_id, USER)

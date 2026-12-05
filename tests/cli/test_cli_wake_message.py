@@ -60,3 +60,55 @@ async def test_it_survives_the_session_file(tmp_path):
     message = ChatMessage(**reloaded["messages"][0])
     assert message.role == DEVELOPER
     assert message.content == WAKE_TASK
+
+
+def test_a_wake_for_finished_work_names_it_instead_of_input():
+    """Input, or a ring that names nothing, is told as before; finished work by its name."""
+    from agent_system.core.session_presence import INPUT_WAITING, wake_text
+
+    assert wake_message().content == WAKE_TASK and wake_message([INPUT_WAITING]).content == WAKE_TASK
+    told = wake_message(["your wait of 600 s (the build)"]).content
+    assert "your wait of 600 s (the build)" in told and "input is waiting" not in told.lower()
+    both = wake_text(["sub-agent ab12", INPUT_WAITING])
+    assert "sub-agent ab12" in both and "Input is waiting for this session as well" in both
+
+
+def test_a_woken_agent_cli_run_tells_its_turn_what_rang(monkeypatch):
+    """``agent-cli run --woken``: the task was built before the hold took the marker; the turn ran with the plain
+    sentence while the marker named what rang for it."""
+    from types import SimpleNamespace
+
+    from agent_system.cli_utils.commands import run as run_command
+
+    class _Presence:
+        def hold(self, session_id, user, entry):
+            pass
+
+        def pending(self, session_id, user):
+            return True
+
+        def take_for_wake(self, session_id, user):
+            return ["your wait of 600 s (the build)"]
+
+        def release(self, session_id, user, stopped=False):
+            pass
+
+    async def _opened(*args, **kwargs):
+        return True, False, {}
+
+    told = []
+    monkeypatch.setattr(run_command, "presence_for", lambda config: _Presence())
+    monkeypatch.setattr(run_command, "open_session", _opened)
+    monkeypatch.setattr(run_command, "run_one_shot", lambda agent, task, *a, **k: told.append(task) or {"cancelled": True})
+    monkeypatch.setattr(run_command, "shut_down_runtime", lambda vprint: None)
+    monkeypatch.setattr(run_command, "print_result", lambda *a, **k: None)
+    monkeypatch.setattr(run_command, "profile_for_record", lambda *a: None)
+    args = SimpleNamespace(session_id="s1", session_user="alice", subcommand="run", woken=True, verbose=False)
+    agent = SimpleNamespace(agent_config=SimpleNamespace(default_llm_profile=None))
+    llm = SimpleNamespace(profile=None, client=None, info=None, params=None)
+    boot = SimpleNamespace(session_service=None, session_manager=None, init_service=None)
+
+    run_command.run_in_session(args, None, boot, agent, "coder", llm, wake_message(), {}, lambda *a, **k: None)
+
+    assert [message.content for message in told] == [
+        "You were woken for: your wait of 600 s (the build). Look at it and act on it."]

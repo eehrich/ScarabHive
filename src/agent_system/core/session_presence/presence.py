@@ -32,7 +32,7 @@ from ...paths import PROJECT_ROOT, data_path
 from ..request_context import in_request_tree
 from ..session_ids import SESSION_ID_PATTERN, user_dir_of
 from .lockfile import _BINARY, _drop, _lock, _open_locked, _read, _unlink, _unlock_and_close, _write
-from .process import _own_start, alive, spawn_wake, wake_depth
+from .process import INPUT_WAITING, _own_start, alive, spawn_wake, wake_depth
 
 logger = logging.getLogger(__name__)
 
@@ -140,6 +140,28 @@ def _take(path: Path, session_id: str) -> int:
 #: ponytail: one id per user stop for the life of the process.
 _stops: set[str] = set()
 _stops_lock = threading.Lock()
+
+
+#: The reasons a marker keeps, and how long each may be: a ring per finished job of a long turn would grow it.
+_REASONS_MAX = 6
+_REASON_CHARS = 200
+
+
+def _ring(pending: Path, reason: str) -> None:
+    """Set the marker, with ``reason`` as a line of it (none for "")."""
+    with open(pending, "a", encoding="utf-8") as marker:
+        if reason.strip():
+            marker.write(" ".join(reason.split())[:_REASON_CHARS] + "\n")
+
+
+def _reasons(pending: Path) -> list[str]:
+    """The reasons in a marker, each once, the latest kept; [] for none or no marker."""
+    try:
+        lines = pending.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    kept = list(dict.fromkeys(line.strip() for line in lines if line.strip()))
+    return kept[-_REASONS_MAX:]
 
 
 def _belongs(request_id: str, run: str) -> bool:
@@ -298,7 +320,7 @@ class SessionPresence:
         if self.pending(session_id, user_id):
             logger.info("Session %s let go with input waiting; waking it", session_id)
             try:
-                self.notify(session_id, user_id)
+                self.notify(session_id, user_id, reason="")   # rung again: the reasons are in the marker
             except OSError as exc:
                 # Callers let go in a finally: a disk that refuses here would
                 # replace the answer they are on their way out with, or mask
@@ -360,23 +382,34 @@ class SessionPresence:
         if path is not None:
             _unlink(path.with_suffix(".pending"))
 
-    def take_for_wake(self, session_id: str, user_id: str) -> None:
+    def take_for_wake(self, session_id: str, user_id: str) -> list[str]:
         """A turn starts now BECAUSE input is waiting: a woken run (agent_cli), a chat's woken prompt.
 
         The chat's is cli_utils/chat/context.py (_take_wake_mark). Takes the mark and changes <session>.woken. Such a turn is told that input waits, as a woken
         process is, so whatever waited when it began counts as delivered: wake_session stops ringing
         when it sees the stamp change. A held chat turns every ring into a turn of its own -- without
         the stamp one finished command cost a turn per ring, up to WAKE_RETRIES of them.
+
+        Returns why it was woken, as the rings said (notify's ``reason``): what the turn is told (wake_text).
         """
         path = self._lock_path(session_id, user_id)
         if path is None:
-            return
+            return []
         try:
             # A value of its own each time: a clock can repeat itself within its tick.
             path.with_suffix(".woken").write_text(os.urandom(8).hex(), encoding="ascii")
         except OSError as exc:
             logger.warning("Session presence: stamping the wake of %s: %s -- its ringers ring on", session_id, exc)
-        _unlink(path.with_suffix(".pending"))
+        # Moved aside before it is read: a ring appending between a read and the unlink would go untold.
+        pending = path.with_suffix(".pending")
+        taken = pending.with_name(f"{pending.name}.{os.urandom(4).hex()}")
+        try:
+            os.replace(pending, taken)
+        except OSError:
+            taken = pending   # none there, or a ringer has it open (Windows): read and drop it where it is
+        reasons = _reasons(taken)
+        _unlink(taken)
+        return reasons
 
     def wake_stamp(self, session_id: str, user_id: str) -> str:
         """<session>.woken as it stands, "" without one: a change means a turn started for the waiting input."""
@@ -493,10 +526,14 @@ class SessionPresence:
             del self._held[path]
             return True
 
-    def notify(self, session_id: str, user_id: str) -> tuple[str, str]:
+    def notify(self, session_id: str, user_id: str, reason: str = INPUT_WAITING) -> tuple[str, str]:
         """Input is waiting for the session. Returns (status, note), status one
         of delivered_next_step, being_woken, woke_session, queued (the note says
         why), unknown.
+
+        ``reason`` is what the woken turn is told it was woken for, a line in the
+        marker (take_for_wake, wake_text): work that ended names itself; ""
+        adds none -- a ring repeated for what the marker holds already.
 
         delivered_next_step and being_woken both mean "a run will read this", and
         they are NOT the same answer: the first is a session somebody holds, which
@@ -516,7 +553,7 @@ class SessionPresence:
             # input waits in its store for the next run.
             _unlink(pending)
             return "queued", STOPPED
-        pending.touch()  # before the lock: a holder letting go right now still finds it
+        _ring(pending, reason)  # before the lock: a holder letting go right now still finds it
         keep = False     # the lock file stays: a run of this session is on its way
         handed = False   # the locked handle is this process's hold now, for its woken run
         waiting = True   # the marker stays: that run has not taken the input yet

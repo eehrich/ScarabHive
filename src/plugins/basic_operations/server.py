@@ -61,8 +61,9 @@ class BasicOperationsServer(SchemaBasedToolServer):
         # Extract configuration with sensible defaults from server_config
         self.max_wait_seconds = float(getattr(server_config, 'max_wait_seconds', 3600))
         self.default_update_interval = float(getattr(server_config, 'default_update_interval', 1.0))
-        # A task with no reference can be collected mid-sleep.
-        self._wakes: set[asyncio.Task] = set()
+        # The armed wake per session -- a task with no reference can be collected mid-sleep. One per session: the
+        # last wait says when to wake it, an earlier one still armed would wake it a second time.
+        self._wakes: dict[tuple[str, str], asyncio.Task] = {}
         
         logger.info(
             f"BasicOperations server '{name}' initialized - max_wait_seconds={self.max_wait_seconds}, "
@@ -98,16 +99,17 @@ class BasicOperationsServer(SchemaBasedToolServer):
     async def stop_plugin(self) -> None:
         """An armed wake is nothing but a sleeping task: it goes with the
         process. Named in the log, or it is only asyncio's "task destroyed"."""
-        for task in list(self._wakes):
+        tasks = list(self._wakes.values())
+        for task in tasks:
             task.cancel()
             logger.warning("BasicOperations '%s': a wake was armed and is dropped with this process", self.name)
-        await asyncio.gather(*self._wakes, return_exceptions=True)
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _wake_after(self, seconds: float, session_id: str, user_id: str,
                           message: str, started_by: str) -> None:
         await asyncio.sleep(seconds)
         await wake_session(self.system_config, session_id, user_id,
-                           what=f"the wait is over: {message}", started_by=started_by)
+                           what=f"your wait of {seconds:.0f} s ({message})", started_by=started_by)
 
     async def wait(self, params: dict[str, Any]) -> dict[str, Any]:
         """
@@ -146,10 +148,15 @@ class BasicOperationsServer(SchemaBasedToolServer):
             if wake and seconds >= WAKE_MIN_SECONDS:
                 refused = await self._wake_refused(session_id, user_id)
                 if not refused:
+                    key = (user_id, session_id)
+                    armed = self._wakes.get(key)
+                    if armed is not None:
+                        armed.cancel()   # the last wait says when
                     task = asyncio.create_task(self._wake_after(
                         seconds, session_id, user_id, message[:60], current_request_id.get() or ""))
-                    self._wakes.add(task)
-                    task.add_done_callback(self._wakes.discard)
+                    self._wakes[key] = task
+                    task.add_done_callback(
+                        lambda done, key=key: self._wakes.pop(key) if self._wakes.get(key) is done else None)
                     await status.end(f"{message}: waking the session in {seconds:.1f}s")
                     return {
                         "status": "success",
