@@ -6239,24 +6239,26 @@
     // what each panel shows of the stub's answers: 7 for s-1, 3 for another session or none --
     // every figure of one answer agreeing, or nothing
     const agree = (...values) => values.every((value) => value === values[0]) ? values[0] : undefined;
+    // live panels: the reload button alone -- their fallback tick stops
+    const pause = (page) => page.querySelector('pk-refresh').auto.stop();
     const panels = [
-      { id: 'context_engineer', asksNothingWithoutSession: true, pause: (page) => page.querySelector('pk-refresh [data-act="auto"]').click(),
+      { id: 'context_engineer', asksNothingWithoutSession: true, pause,
         shows: (page) => {
           const events = page.querySelector('#stats [data-stat="events"] .pk-stat-value')?.textContent;
           if (events) return agree(events, page.querySelector('[data-stat="tool_results"] .pk-stat-value')?.textContent);
           return page.getElementById('stats').textContent.includes('No session open') ? '3' : undefined;
         } },
       // on the kit: a figure of the session, and with no session open the panel says so and asks nothing
-      { id: 'memory', asksNothingWithoutSession: true, pause: (page) => page.querySelector('pk-refresh [data-act="auto"]').click(),
-        shows: (page) => page.querySelector('#stats [data-stat="total"] .pk-stat-value')?.textContent
+      { id: 'memory', asksNothingWithoutSession: true, pause,
+        shows: (page) => page.querySelector('#stats [data-stat="total"] .mm-n')?.textContent
           ?? (page.getElementById('stats').textContent.includes('No session open') ? '3' : undefined) },
-      { id: 'todo', asksNothingWithoutSession: true, pause: (page) => page.querySelector('pk-refresh [data-act="auto"]').click(),
-        shows: (page) => page.querySelector('#stats [data-stat="total"] .pk-stat-value')?.textContent
+      { id: 'todo', asksNothingWithoutSession: true, pause,
+        shows: (page) => page.querySelector('#stats [data-stat="planned"] .td-n')?.textContent
           ?? (page.getElementById('stats').textContent.includes('No session open') ? '3' : undefined) },
-      { id: 'context_usage_tracker', asksNothingWithoutSession: true, pause: (page) => page.querySelector('pk-refresh [data-act="auto"]').click(),
+      { id: 'context_usage_tracker', asksNothingWithoutSession: true, pause,
         shows: (page) => page.querySelector('#stats [data-stat="output"] .pk-stat-value')?.textContent
           ?? (page.getElementById('stats').textContent.includes('No session open') ? '3' : undefined) },
-      { id: 'sam_tasks', asksNothingWithoutSession: true, pause: (page) => page.querySelector('pk-refresh [data-act="auto"]').click(),
+      { id: 'sam_tasks', asksNothingWithoutSession: true, pause,
         shows: (page) => {
           const agent = page.querySelector('#agents article[data-id]')?.dataset.id;
           if (agent) {
