@@ -31,7 +31,8 @@ calls that may have changed some (a coding CLI's run), is one line. A file,
 or all files of a checkpoint, can be marked reviewed -- a help to find
 one's way, kept in that browser only; what is reviewed offers nothing to
 put back, and "Hide reviewed" leaves it out. A later change to the file in
-the same checkpoint takes the mark off.
+the same checkpoint takes the mark off. The panel reloads by itself as a
+run of the session changes something; the reload button reloads at once.
 
 @{code}
 For users

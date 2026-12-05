@@ -122,6 +122,7 @@ def results(tmp_path_factory):
 
 
 EXPECTED = [
+    'the panel follows the run events of its session and offers only reloading now',
     'the checkpoints are listed newest first with where they stand',
     'a file opened shows its diff with the numbers of the new file',
     'a file without a diff says why',

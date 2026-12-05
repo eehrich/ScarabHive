@@ -41,6 +41,13 @@
     return text;
   }
 
+  await check('the panel follows the run events of its session and offers only reloading now', async () => {
+    const control = await until('the refresh control', () => doc().querySelector('pk-refresh')?.auto && doc().querySelector('pk-refresh'));
+    const live = control.hasAttribute('live') && control.auto.running && control.querySelectorAll('button').length === 1;
+    control.auto.stop();  // the checks below drive every refresh themselves
+    return live;
+  });
+
   await check('the checkpoints are listed newest first with where they stand', async () => {
     const titles = [...doc().querySelectorAll('#filesView .pk-card-title')].map((t) => t.textContent);
     const older = doc().querySelectorAll('#filesView .pk-card')[1].textContent;

@@ -310,12 +310,14 @@
   await check('the auto refresh is on from the start and brings new requests', async () => {
     await go(PAGE);
     await until('the requests', () => rows().length);
-    const on = pressed($('pk-refresh [data-act="auto"]'));
+    const control = $('pk-refresh');
+    const on = pressed($('pk-refresh [data-act="auto"]')) && control.auto.running && control.choice.interval === 30;
     choose('#category', 'tools');
     await until('the probes', () => rows().length === 7);
     await probe('ticked', 200);
-    // 5 s interval, and a tick can be held back while the browser runs other pages: the same wait the other panels take
-    await until('the new request, brought by a tick', () => paths()[0] === '/tools/probe/ticked', 15000);
+    // a log read now and then: 30 s, too long to wait for here -- what a tick fires (the kit's own test times it)
+    tick();
+    await until('the new request, brought by a tick', () => paths()[0] === '/tools/probe/ticked');
     return on;
   });
 

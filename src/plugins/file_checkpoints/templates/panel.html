@@ -13,7 +13,7 @@
 </style>{% endblock %}
 {% block toolbar %}<pk-session></pk-session>
 <label class="pk-switch"><input type="checkbox" role="switch" id="hideReviewed"> Hide reviewed</label>
-<pk-refresh interval="15"></pk-refresh>{% endblock %}
+<pk-refresh interval="60" auto live></pk-refresh>{% endblock %}
 {% block content %}
 <div id="filesView" class="pk-stack">
   <div class="pk-empty">{{ icon('history') }}<div class="pk-empty-title">No session</div><div>The panel follows the session that is open in the chat.</div></div>
