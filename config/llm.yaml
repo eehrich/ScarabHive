@@ -419,7 +419,7 @@ llm_system:
       base_url: http://localhost:11434        
       ollama_mode: native
       context_window: 65535
-      request_timeout: 240
+      request_timeout: 2048
       
     ollama-gpt-oss-20b:
       extends: ollama-base
