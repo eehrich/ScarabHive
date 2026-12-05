@@ -92,6 +92,17 @@ def _text(content: bytes) -> Optional[str]:
         return None
 
 
+def _ending(lines: list) -> Optional[str]:
+    """CRLF, LF or mixed -- the endings of the lines that have one; None when no line has one."""
+    ended = [line for line in lines if line.endswith("\n")]
+    crlf = sum(line.endswith("\r\n") for line in ended)
+    return None if not ended else "CRLF" if crlf == len(ended) else "LF" if not crlf else "mixed"
+
+
+def _without_cr(lines: list) -> list:
+    return [line[:-2] + "\n" if line.endswith("\r\n") else line for line in lines]
+
+
 def render(old: Optional[bytes], new: Optional[bytes], note: str) -> dict:
     """``{"diff": str|None, "note": str, "truncated": bool}`` -- the note says why there is no diff."""
     if old is None or new is None:
@@ -100,8 +111,18 @@ def render(old: Optional[bytes], new: Optional[bytes], note: str) -> dict:
     if old_text is None or new_text is None:
         return {"diff": None, "note": " ".join(filter(None, [f"Binary file ({len(old)} -> {len(new)} bytes).", note])),
                 "truncated": False}
-    lines = list(difflib.unified_diff(_LINES.findall(old_text), _LINES.findall(new_text),
-                                      fromfile="before", tofile="after"))
+    old_lines, new_lines = _LINES.findall(old_text), _LINES.findall(new_text)
+    old_ending, new_ending = _ending(old_lines), _ending(new_lines)
+    if old_ending and new_ending and old_ending != new_ending:
+        # Every line's ending changed (a script that wrote the file back with CRLF): that alone would show the
+        # whole file as changed. Diffed without them, and said so.
+        old_lines, new_lines = _without_cr(old_lines), _without_cr(new_lines)
+        endings = f"from {old_ending} to {new_ending}"
+        if old_lines == new_lines:
+            return {"diff": None, "note": " ".join(filter(None, [f"Only the line endings changed, {endings}.", note])),
+                    "truncated": False}
+        note = " ".join(filter(None, [f"The line endings changed {endings}; the diff leaves them out.", note]))
+    lines = list(difflib.unified_diff(old_lines, new_lines, fromfile="before", tofile="after"))
     truncated = len(lines) > MAX_DIFF_LINES
     text = "".join(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
                    for line in lines[:MAX_DIFF_LINES])

@@ -8,6 +8,7 @@ What is pinned:
   them; once the file changed outside the record, no diff is shown instead of
   a wrong one;
 * a created file diffs against nothing; a binary file is named, not diffed;
+* a file written back with other line endings is diffed without them, and that is named;
 * a path or checkpoint the listing does not name gives None.
 """
 from __future__ import annotations
@@ -132,3 +133,24 @@ def test_a_binary_file_keeps_the_note_it_came_with():
     shown = render(b"\x00", b"x", "Not all of it is the agent's: someone wrote.")
 
     assert shown["note"].startswith("Binary file") and "someone wrote" in shown["note"], shown
+
+
+async def test_a_file_written_back_with_other_line_endings_shows_only_the_lines_that_changed(rig):
+    """A script that writes a LF file back with CRLF changes every line; the diff names that and shows the rest."""
+    work = rig.work
+    (work / "a.c").write_bytes(b"one\ntwo\nthree\n")
+    (work / "same.c").write_bytes(b"one\ntwo\n")
+    await rig.turn("crlf", [create(work / "a.c", "one\r\nTWO\r\nthree\r\n", overwrite=True),
+                            create(work / "same.c", "one\r\ntwo\r\n", overwrite=True),
+                            create(work / "new.c", "fresh\r\n")])
+    number = (await rig.checkpoints())["checkpoints"][0]["number"]
+
+    changed = await _diff(rig, number, work / "a.c")
+    same = await _diff(rig, number, work / "same.c")
+    new = await _diff(rig, number, work / "new.c")
+
+    assert (work / "a.c").read_bytes() == b"one\r\nTWO\r\nthree\r\n", "fixture: the file was not written with CRLF"
+    assert changed["diff"].count("\n-") == 1 and "-two\n" in changed["diff"] and "+TWO\n" in changed["diff"], changed
+    assert "from LF to CRLF" in changed["note"], changed
+    assert same["diff"] is None and same["note"] == "Only the line endings changed, from LF to CRLF.", same
+    assert "line endings" not in new["note"] and "+fresh\r\n" in new["diff"], new
