@@ -1284,15 +1284,17 @@
     }
   });
 
-  await check('pk-refresh live refreshes on a run event of the session shown at any depth, once per wave, held while hidden, once on a reopened stream, not while off, and lets go when removed', async () => {
+  await check('pk-refresh live refreshes on a run event of the session shown at any depth, once per wave, held while hidden, once on a reopened stream, offers only reloading now, a stored pause notwithstanding, and lets go when removed', async () => {
     const before = location.search;
     const saved = { SharedWorker: window.SharedWorker, EventSource: window.EventSource };
     let stream = null;
     window.SharedWorker = undefined;  // the tab's own stream, which this stub stands in for
     window.EventSource = class { constructor() { stream = this; } close() { this.closed = true; } };
-    localStorage.removeItem(`pk.refresh:${location.pathname}`);
+    // a pause the viewer chose back when the page polled: live, there is nothing left to pause
+    localStorage.setItem(`pk.refresh:${location.pathname}`, JSON.stringify({ interval: 5, on: false }));
     history.replaceState(history.state, '', `${location.pathname}?session_id=s1`);
     const control = document.createElement('pk-refresh');
+    control.setAttribute('interval', '60');
     control.setAttribute('auto', '');
     control.setAttribute('live', '');
     const fired = [];
@@ -1327,13 +1329,15 @@
       stream.onerror(); stream.onopen();
       await settle();
       const reopened = fired.length === 5;
-      control.querySelector('[data-act="auto"]').click();  // off
-      send({ run_id: 's1' });
-      await settle();
-      const off = fired.length === 5;
+      // no interval to pick and nothing to pause: the reload button alone, and it reloads
+      const onlyNow = control.querySelectorAll('button').length === 1 && !control.querySelector('.pk-menu');
+      control.querySelector('[data-act="now"]').click();
+      const clicked = fired.length === 6 && fired[5].auto === false;
+      const ticking = control.auto.running && control.choice.interval === 60;
       control.remove();
       const letGo = stream.closed === true;
-      return Boolean(stream) && wave && others && sub && grandchild && heldWhileHidden && caughtUp && reopened && off && letGo;
+      return Boolean(stream) && wave && others && sub && grandchild && heldWhileHidden && caughtUp && reopened && onlyNow
+        && clicked && ticking && letGo;
     } finally {
       control.remove();
       localStorage.removeItem(`pk.refresh:${location.pathname}`);

@@ -67,12 +67,9 @@
   const errorToast = (text) => [...doc().querySelectorAll('.pk-toast--error')].some((toast) => toast.textContent.includes(text));
   const questions = () => doc().querySelectorAll('dialog.pk-dialog[open]:not(#detail)');
   const autoOff = async () => {
-    const toggle = await until('the refresh control', () => $('pk-refresh [data-act="auto"]'));
-    if (toggle.getAttribute('aria-pressed') === 'true') toggle.click();
-    forgetRefreshChoice();  // paused for this check only -- the kit would remember it for the panel
+    const tick = await until('the refresh control', () => $('pk-refresh')?.auto);
+    tick.stop();  // live offers no pause: the tick stopped for this check only
   };
-  const forgetRefreshChoice = () => Object.keys(localStorage)
-    .filter((key) => key.startsWith('pk.refresh:')).forEach((key) => localStorage.removeItem(key));
   const noCookies = () => {
     document.cookie = 'sa_list=; path=/; max-age=0';
     document.cookie = 'sa_map=; path=/; max-age=0';
@@ -411,7 +408,7 @@
   await check('the auto refresh runs from the start and a run event of the session brings a new sub-agent', async () => {
     await go(`${BASE}/?session_id=s-1`);
     await until('the sub-agents of s-1', () => statValue('total') === '11');
-    const running = $('pk-refresh [data-act="auto"]').getAttribute('aria-pressed') === 'true';
+    const running = $('pk-refresh').auto.running;
     await fetch('/__stub/spawn', { method: 'POST' });
     // what <pk-refresh live> fires for a run event of the session shown (the kit's own test follows the stream);
     // the 60 s tick cannot bring it in time

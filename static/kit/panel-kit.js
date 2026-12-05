@@ -890,9 +890,24 @@ class RefreshControl extends HTMLElement {
     const key = `pk.refresh:${location.pathname}`;
     const choice = refreshChoice(key) || { interval: fallback, on: this.hasAttribute('auto') };
     const steps = [...new Set([...REFRESH_STEPS, fallback, choice.interval])].sort((a, b) => a - b);
+    // detail.auto: the timer fired, not the viewer -- a costly reload may skip that. detail.live: a run event fired
+    // it -- something changed, so it is not skipped for a load already on its way (that may predate the change)
+    const fire = (auto, live = false) => this.dispatchEvent(new CustomEvent('refresh', { bubbles: true, detail: { auto, live } }));
+    const now = html`<button type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm" data-act="now" title="${word('refresh')}">${icon('refresh-cw')}</button>`;
+    if (this.hasAttribute('live')) {
+      // live: run events refresh it, the page's interval is only the fallback for writers that say nothing -- an
+      // interval to pick would only suggest a poll; what is left to the viewer is reloading now
+      render(this, now);
+      this.querySelector('[data-act="now"]').addEventListener('click', () => fire(false));
+      this.choice = { interval: fallback, on: true };
+      this.auto = autoRefresh(() => fire(true), fallback * 1000);
+      this.auto.start();
+      this.followTurns(fire);
+      return;
+    }
     const menuId = `pk-refresh-menu-${++refreshMenus}`;
     render(this, html`
-      <button type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm" data-act="now" title="${word('refresh')}">${icon('refresh-cw')}</button>
+      ${now}
       <button type="button" class="pk-btn pk-btn--ghost pk-btn--sm pk-refresh-auto" data-act="auto" aria-pressed="false"></button>
       <button type="button" class="pk-btn pk-btn--ghost pk-btn--sm pk-refresh-pick" data-act="interval"
               popovertarget="${menuId}" title="${word('refreshInterval')}" aria-label="${word('refreshInterval')}" aria-expanded="false">${icon('chevron-down', { size: 'sm' })}</button>
@@ -902,9 +917,6 @@ class RefreshControl extends HTMLElement {
         <hr class="pk-menu-separator">
         <button type="button" class="pk-menu-item" data-interval="off" aria-pressed="false">${icon('check', { size: 'sm' })}${word('off')}</button>
       </div>`);
-    // detail.auto: the timer fired, not the viewer -- a costly reload may skip that. detail.live: a run event fired
-    // it -- something changed, so it is not skipped for a load already on its way (that may predate the change)
-    const fire = (auto, live = false) => this.dispatchEvent(new CustomEvent('refresh', { bubbles: true, detail: { auto, live } }));
     const toggle = this.querySelector('[data-act="auto"]');
     const menu = this.querySelector('.pk-menu');
     // idle="s": while the panel says nothing runs (this.busy false), the timer asks at most every s seconds --
@@ -950,14 +962,13 @@ class RefreshControl extends HTMLElement {
       if (menu.matches(':popover-open')) menu.hidePopover();  // hidePopover() on a closed popover throws
     });
     set(choice, false);
-    if (this.hasAttribute('live')) this.followTurns(fire);
   }
 
   /**
    * live: a run event of the session shown (its own turn, or a sub-agent's at any depth below it) refreshes at once,
-   * so the interval is only the fallback for writers that say nothing (a worker's turns, docs/run_events.md). Off is
-   * off for these too. A wave of steps is one refresh; one heard while the panel is out of sight waits until it is
-   * back, and a stream opened anew (what it missed is not told again) refreshes once.
+   * so the interval is only the fallback for writers that say nothing (a worker's turns, docs/run_events.md). A wave
+   * of steps is one refresh; one heard while the panel is out of sight waits until it is back, and a stream opened
+   * anew (what it missed is not told again) refreshes once.
    */
   followTurns(fire) {
     let pending = null;
@@ -972,7 +983,7 @@ class RefreshControl extends HTMLElement {
     this.catchUp = () => { if (missed) { missed = false; fire(true); } };
     whenVisibleAgain.add(this.catchUp);
     const ours = (event) => {
-      if (event.type === 'run.heartbeat' || !this.choice?.on) return false;
+      if (event.type === 'run.heartbeat') return false;
       const shown = session.shown;
       if (!shown) return session.scope === 'all';
       // a sub-agent names only the session that called it: up the chain, as far as the runs heard of tell it
@@ -994,7 +1005,7 @@ class RefreshControl extends HTMLElement {
         onEvent: (event) => { know(event); if (ours(event)) later(); },
         onState: (state) => {
           if (state === 'lost') lost = true;
-          else if (state === 'open' && lost) { lost = false; if (this.choice?.on) later(); }
+          else if (state === 'open' && lost) { lost = false; later(); }
         },
       });
     }).catch((error) => console.error('pk-refresh live', error));

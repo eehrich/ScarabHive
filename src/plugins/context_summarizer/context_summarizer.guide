@@ -51,8 +51,8 @@ column naming the session; that view is an admin's, anyone else gets
 the panel says so and asks for nothing. A session's panel button offers
 the panel once a run of that session is in the history.
 
-The list reloads every 5 seconds; the menu next to the reload button sets
-another interval or turns it off.
+The list reloads by itself as a run of the session changes something;
+the reload button reloads at once.
 
 @{h2}What you see
 

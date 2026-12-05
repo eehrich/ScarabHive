@@ -42,8 +42,8 @@ and switches when you switch sessions. Opened from a session's panel button
 it is pinned to that session instead -- the toolbar says so ("Session
 ...") and @{b}Follow the chat@{ub} lets go of it. With no session open it
 says so and shows nothing. A session's panel button offers the panel once
-the session holds a task. The list reloads every 5 seconds; the menu next
-to the reload button sets another interval or turns it off.
+the session holds a task. The list reloads by itself as a run of the
+session changes something; the reload button reloads at once.
 
 @{h2}What you see
 

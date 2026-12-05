@@ -60,8 +60,8 @@ shows what its agents spent.
 The figures look at the newest calls only -- 1000 by default, the
 server's @{tt}max_history@{utt} -- per session, or over all sessions. The
 database keeps more (see @{" Setting it up " link setup}). The panel
-reloads every 5 seconds; the menu next to the reload button sets another
-interval or turns it off.
+reloads by itself as a run of the session changes something; the reload
+button reloads at once.
 
 @{h2}The figures at the top
 

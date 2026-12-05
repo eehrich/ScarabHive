@@ -57,8 +57,8 @@ session looks like one where nothing happened. A session's panel button
 offers the panel only once it holds something: a compaction, a stored
 tool result, an archived message or a core memory fact.
 
-The panel reloads every 10 seconds; the menu next to the reload button
-sets another interval or turns it off.
+The panel reloads by itself as a run of the session changes something;
+the reload button reloads at once.
 
 @{h2}What you see
 

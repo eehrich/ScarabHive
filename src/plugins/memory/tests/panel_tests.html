@@ -52,12 +52,9 @@
   const errorToast = (text) => [...doc().querySelectorAll('.pk-toast--error')].some((toast) => toast.textContent.includes(text));
   // no tick: what the check waits for has to come from what it drives, not from the next auto refresh
   const autoOff = async () => {
-    const toggle = await until('the refresh control', () => $('pk-refresh [data-act="auto"]'));
-    if (toggle.getAttribute('aria-pressed') === 'true') toggle.click();
-    forgetRefreshChoice();  // paused for this check only -- the kit would remember it for the panel
+    const tick = await until('the refresh control', () => $('pk-refresh')?.auto);
+    tick.stop();  // live offers no pause: the tick stopped for this check only
   };
-  const forgetRefreshChoice = () => Object.keys(localStorage)
-    .filter((key) => key.startsWith('pk.refresh:')).forEach((key) => localStorage.removeItem(key));
   const noCookie = () => { document.cookie = 'mm=; path=/; max-age=0'; };
 
   await check('opened on a session, the panel counts its memories and lists them most recently accessed first', async () => {
@@ -429,7 +426,7 @@
   await check('the auto refresh runs from the start and a run event of the session brings a memory an agent stores', async () => {
     await go('/plugins/memory/?session_id=s-1');
     await until('the memories of s-1', () => statValue('total') === '3');
-    const running = $('pk-refresh [data-act="auto"]').getAttribute('aria-pressed') === 'true';
+    const running = $('pk-refresh').auto.running;
     await stub('store');
     // what <pk-refresh live> fires for a run event of the session shown (the kit's own test follows the stream);
     // the 60 s tick cannot bring it in time

@@ -43,12 +43,9 @@
   const question = () => $('dialog.pk-dialog[open]');
   // no tick: what the check waits for has to come from what it drives, not from the next auto refresh
   const autoOff = async () => {
-    const toggle = await until('the refresh control', () => $('pk-refresh [data-act="auto"]'));
-    if (toggle.getAttribute('aria-pressed') === 'true') toggle.click();
-    forgetRefreshChoice();  // paused for this check only -- the kit would remember it for the panel
+    const tick = await until('the refresh control', () => $('pk-refresh')?.auto);
+    tick.stop();  // live offers no pause: the tick stopped for this check only
   };
-  const forgetRefreshChoice = () => Object.keys(localStorage)
-    .filter((key) => key.startsWith('pk.refresh:')).forEach((key) => localStorage.removeItem(key));
   const serverTasks = async (session) => (await (await fetch(`/plugins/todo/tasks?session_id=${session}`)).json()).tasks;
   const noCookie = () => { document.cookie = 'td_tasks=; path=/; max-age=0'; };
 
@@ -240,7 +237,7 @@
   await check('the auto refresh runs from the start and a run event of the session brings a task an agent adds', async () => {
     await go('/plugins/todo/?session_id=s-1');
     await until('the tasks of s-1', () => statValue('total') === '5');
-    const running = $('pk-refresh [data-act="auto"]').getAttribute('aria-pressed') === 'true';
+    const running = $('pk-refresh').auto.running;
     await fetch('/__stub/add', { method: 'POST' });
     // what <pk-refresh live> fires for a run event of the session shown (the kit's own test follows the stream);
     // the 60 s tick cannot bring it in time

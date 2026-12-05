@@ -49,8 +49,8 @@
   });
 
   await check('the scope chosen takes effect at once, not at the next tick', async () => {
-    const toggle = $('pk-refresh [data-act="auto"]');
-    toggle.click();  // no tick: what the check waits for has to come from the click
+    const tick = $('pk-refresh').auto;
+    tick.stop();  // no tick: what the check waits for has to come from the click
     try {
       $('[data-scope="all"]').click();
       await until('every call, from the click alone', () => statValue('calls') === '124', 2000);
@@ -58,7 +58,7 @@
       await until('the calls of s-1 again', () => statValue('calls') === '3', 2000);
       return true;
     } finally {
-      toggle.click();  // the checks after this one expect the tick to run
+      tick.start();  // the checks after this one expect the tick to run
     }
   });
 
@@ -241,7 +241,7 @@
   });
 
   await check('the auto refresh runs from the start and a run event of the session brings a new call', async () => {
-    const running = $('pk-refresh [data-act="auto"]').getAttribute('aria-pressed') === 'true';
+    const running = $('pk-refresh').auto.running;
     await fetch('/__stub/call', { method: 'POST' });
     // what <pk-refresh live> fires for a run event of the session shown (the kit's own test follows the stream);
     // the 60 s tick cannot bring it in time
@@ -302,7 +302,7 @@
   await check('clearing asks first and, confirmed, empties the panel', async () => {
     await go('/plugins/context_usage_tracker/?session_id=s-1');
     await until('the calls of s-1', () => statValue('calls') === '6');
-    $('pk-refresh [data-act="auto"]').click();  // no tick: the clear itself has to draw the panel anew
+    $('pk-refresh').auto.stop();  // no tick: the clear itself has to draw the panel anew
     const question = () => doc().querySelector('dialog.pk-dialog[open]:not(#detail)');
     $('#clearButton').click();
     let asked = await until('the question', question);
