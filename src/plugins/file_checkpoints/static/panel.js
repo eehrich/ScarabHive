@@ -98,7 +98,8 @@ function reviewButton(attrs, done, label) {
 // Reviewed is taken as it is: what puts it back goes until the mark comes off again.
 function fileRow(entry, file, marks) {
   const done = marks.has(markOf(entry, file));
-  return html`<details class="fc-file${done ? ' fc-reviewed' : ''}" data-checkpoint="${entry.number}" data-path="${file.path}">
+  return html`<details class="fc-file${done ? ' fc-reviewed' : ''}" data-checkpoint="${entry.number}" data-path="${file.path}"
+    data-changed="${file.changed_at || ''}">
     <summary class="pk-row"><span class="fc-path pk-mono pk-grow">${file.path}</span>
       ${when(file.changed_at)}
       <span class="pk-badge">${file.change}</span>
@@ -156,16 +157,43 @@ function groups(entries, id, marks) {
   </section>`);
 }
 
-// An unchanged drawing draws nothing, so open diffs stay as they are; a changed one opens again what was open
-// (and asks for those diffs anew).
+// What a drawn card or file is, across drawings.
+const keyOf = (el) => el.matches('details.fc-file')
+  ? `${el.closest('[data-session]').dataset.session}\n${el.dataset.checkpoint}\n${el.dataset.path}`
+  : `${el.dataset.session}\n${el.dataset.card}`;
+
+// The card or file the reader is at: the innermost one across the top of the view, else the first one in it.
+function readingAt(scroller) {
+  const top = scroller.getBoundingClientRect().top;
+  const seen = [...view.querySelectorAll('[data-card], details.fc-file')]
+    .map((el) => ({ el, box: el.getBoundingClientRect() }))
+    .filter(({ box }) => box.height > 0 && box.bottom > top && box.top < top + scroller.clientHeight)
+    .map(({ el, box }) => ({ el, offset: box.top - top }));
+  const across = seen.filter((s) => s.offset <= 0);   // in document order: the last one is the innermost
+  const at = across.at(-1) || seen[0];
+  return at && { key: keyOf(at.el), offset: at.offset };
+}
+
+// An unchanged drawing draws nothing, so open diffs stay as they are. A changed one opens again what was open,
+// keeps the diffs it had for a file not changed since, and holds the reader where they were: a new checkpoint
+// above them or a diff loading again does not move what they read.
 function draw() {
-  const key = (d) => `${d.closest('[data-session]').dataset.session}\n${d.dataset.checkpoint}\n${d.dataset.path}`;
-  const open = new Set([...view.querySelectorAll('details.fc-file[open]')].map(key));
-  if (update(view, groups(shown.entries, shown.id, marksFor(shown.id)))) {
-    for (const details of view.querySelectorAll('details.fc-file')) {
-      if (open.has(key(details))) details.open = true;
+  const scroller = view.closest('.pk-page-body') || document.scrollingElement;
+  const place = scroller.scrollTop > 0 && readingAt(scroller);   // at the top: a new checkpoint shows there
+  const open = new Map([...view.querySelectorAll('details.fc-file[open]')].map((d) => [keyOf(d), d]));
+  if (!update(view, groups(shown.entries, shown.id, marksFor(shown.id)))) return;
+  for (const details of view.querySelectorAll('details.fc-file')) {
+    const was = open.get(keyOf(details));
+    if (!was) continue;
+    if (was.dataset.loaded && was.dataset.changed === details.dataset.changed) {
+      details.querySelector('.fc-diff').replaceWith(was.querySelector('.fc-diff'));
+      details.dataset.loaded = '1';
     }
+    details.open = true;
   }
+  const back = place && [...view.querySelectorAll('[data-card], details.fc-file')].find((el) => keyOf(el) === place.key);
+  // hidden now (marked reviewed while those are hidden): no place to hold, what follows moves up
+  if (back?.getClientRects().length) scroller.scrollTop += back.getBoundingClientRect().top - scroller.getBoundingClientRect().top - place.offset;
 }
 
 async function load() {

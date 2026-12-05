@@ -1,12 +1,14 @@
 """The Files panel (the plugin's web.py and static/panel.js) in a real browser: checkpoints newest first, a diff per file on demand, and
 putting files back -- asked once more when files changed since stood in the way, never when a
-run still going did. A refresh with nothing new leaves an open diff alone.
+run still going did. A refresh with nothing new leaves an open diff alone; one with something new keeps the
+reader in place and a diff already shown.
 
 The page is the plugin's own route, template and script, built from the plugin and mounted as the app
 mounts plugins; the chat endpoints behind it are a stub.
 """
 from __future__ import annotations
 
+import copy
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -58,10 +60,11 @@ def stub_app(store: Path) -> FastAPI:
     app = FastAPI()
     calls: list = []
     diffs: list = []
+    listed = copy.deepcopy(CHECKPOINTS)
 
     @app.get("/chat/checkpoints")
     async def checkpoints(session_id: str):
-        return {"session_id": session_id, "checkpoints": CHECKPOINTS, "text": ""}
+        return {"session_id": session_id, "checkpoints": listed, "text": ""}
 
     @app.get("/chat/checkpoints/diff")
     async def diff(session_id: str, checkpoint: int, path: str):
@@ -90,6 +93,16 @@ def stub_app(store: Path) -> FastAPI:
     @app.get("/stub/diffs")
     async def stub_diffs():
         return diffs
+
+    @app.post("/stub/new-checkpoint")
+    async def new_checkpoint(number: int):   # the agent changed a file again: a checkpoint above the others
+        listed.append({"number": number, "turn": number, "after_turn": None, "dropped": False, "question": "more",
+                       "changed_at": RECENT, "untracked": [],
+                       "files": [{"path": f"/w/n{i}.txt", "change": "created", "changed_at": RECENT} for i in range(6)]})
+
+    @app.post("/stub/touch")
+    async def touch():   # /w/a.txt changed once more within its checkpoint
+        listed[0]["files"][0]["changed_at"] = RECENT
 
     plugin = PLUGIN_FACTORY("file_checkpoints", AgentSystemConfig(), ToolServerConfig(
         type="file_checkpoints", enabled=True, config={"storage_path": str(store)}))
@@ -126,6 +139,10 @@ EXPECTED = [
     'a checkpoint is reverted alone, and a file of it alone',
     'what is reviewed offers no revert',
     'without storage a mark still holds for the page',
+    'a new checkpoint above keeps the reader where they were and an open diff as it was',
+    'a file changed again since asks for its diff anew',
+    'at the top a new checkpoint shows at the top',
+    'a file read and marked reviewed while those are hidden lets what follows move up',
 ]
 
 

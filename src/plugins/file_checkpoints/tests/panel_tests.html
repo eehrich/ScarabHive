@@ -218,6 +218,64 @@
     }
   });
 
+  const scroller = () => doc().querySelector('.pk-page-body');
+  const offsetOf = (el) => el.getBoundingClientRect().top - scroller().getBoundingClientRect().top;
+  const refreshed = async (what, predicate) => {
+    doc().dispatchEvent(new CustomEvent('refresh', { detail: { auto: false } }));
+    return until(what, predicate);
+  };
+
+  await check('a new checkpoint above keeps the reader where they were and an open diff as it was', async () => {
+    if (!fileRow('/w/a.txt').open) fileRow('/w/a.txt').open = true;
+    const pre = await until('the diff', () => fileRow('/w/a.txt').querySelector('pre.pk-code--lines'));
+    scroller().style.paddingBottom = '3000px';   // room to scroll whatever the checkpoints' height
+    scroller().scrollTop += offsetOf(fileRow('/w/a.txt')) - 40;   // reading the open diff, its file 40px down
+    const before = offsetOf(fileRow('/w/a.txt'));
+    const asked = (await (await fetch('/stub/diffs')).json()).length;
+    await fetch('/stub/new-checkpoint?number=7', { method: 'POST' });
+    await refreshed('the new checkpoint', () => card(7));
+    await sleep(300);
+    const again = (await (await fetch('/stub/diffs')).json()).length;
+    return Math.abs(offsetOf(fileRow('/w/a.txt')) - before) < 1 && Math.abs(before - 40) < 1
+      && offsetOf(card(7)) < 0   // it was drawn above, out of sight -- not under the reader's eyes
+      && fileRow('/w/a.txt').open && fileRow('/w/a.txt').querySelector('pre.pk-code--lines') === pre && again === asked;
+  });
+
+  await check('a file changed again since asks for its diff anew', async () => {
+    const asked = (await (await fetch('/stub/diffs')).json()).length;
+    await fetch('/stub/touch', { method: 'POST' });
+    await refreshed('the new moment', () => fileRow('/w/a.txt').querySelector('time').getAttribute('datetime') !== fileRow('/w/logo.bin').querySelector('time').getAttribute('datetime'));
+    const pre = await until('the diff again', () => fileRow('/w/a.txt').querySelector('pre.pk-code--lines'));
+    const sent = await (await fetch('/stub/diffs')).json();
+    return fileRow('/w/a.txt').open && !!pre && sent.length === asked + 1 && sent.at(-1) === '/w/a.txt';
+  });
+
+  await check('at the top a new checkpoint shows at the top', async () => {
+    scroller().scrollTop = 0;
+    await fetch('/stub/new-checkpoint?number=8', { method: 'POST' });
+    await refreshed('the new checkpoint', () => card(8));
+    await sleep(300);
+    return scroller().scrollTop === 0 && offsetOf(card(8)) >= 0 && offsetOf(card(8)) < scroller().clientHeight;
+  });
+
+  await check('a file read and marked reviewed while those are hidden lets what follows move up', async () => {
+    const toggle = doc().getElementById('hideReviewed');
+    toggle.click();
+    await sleep(100);
+    if (!fileRow('/w/a.txt').open) fileRow('/w/a.txt').open = true;
+    await until('the diff', () => fileRow('/w/a.txt').querySelector('pre.pk-code--lines'));
+    scroller().scrollTop += offsetOf(fileRow('/w/a.txt')) + 5;   // its top just above: the file being read
+    const at = scroller().scrollTop;
+    fileRow('/w/a.txt').querySelector('[data-review]').click();
+    await until('the mark', () => fileRow('/w/a.txt').classList.contains('fc-reviewed'));
+    await sleep(100);
+    const kept = scroller().scrollTop === at && !shownAt(fileRow('/w/a.txt'));
+    fileRow('/w/a.txt').querySelector('[data-review]').click();
+    await until('the mark off', () => !fileRow('/w/a.txt').classList.contains('fc-reviewed'));
+    toggle.click();
+    return kept && at > 0;
+  });
+
   await fetch('/__results', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(results) });
 </script>
 </body>
