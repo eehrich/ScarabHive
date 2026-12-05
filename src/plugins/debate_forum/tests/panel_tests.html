@@ -49,13 +49,12 @@
   const post_ = (path) => fetch(path, { method: 'POST' });
   const asked = () => get('/__stub/asked');
   const clickWith = (element, detail) => element.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail }));
+  // the forum's change mark moved (the kit's part, <pk-refresh mark>, is tested with the kit)
+  const marked = () => doc().dispatchEvent(new CustomEvent('refresh', { detail: { auto: true, live: true } }));
   const autoOff = async () => {
-    const toggle = await until('the refresh control', () => $('pk-refresh [data-act="auto"]'));
-    if (toggle.getAttribute('aria-pressed') === 'true') toggle.click();
-    forgetRefreshChoice();  // paused for this check only -- the kit would remember it for the panel
+    const control = await until('the refresh control', () => $('pk-refresh')?.auto && $('pk-refresh'));
+    control.auto.stop();  // the fallback tick: this check drives every refresh itself
   };
-  const forgetRefreshChoice = () => Object.keys(localStorage)
-    .filter((key) => key.startsWith('pk.refresh:')).forEach((key) => localStorage.removeItem(key));
   const open = async (id) => {
     await until(`channel ${id} listed`, () => { if (!channel(id)) expandAll(); return channel(id); });
     channel(id).click();
@@ -549,6 +548,22 @@
     }
   });
 
+  await check('a change heard while a load is on its way loads once more when it is in', async () => {
+    await autoOff();
+    cookie('df_list', 'slow');
+    try {
+      await sleep(300);
+      const before = (await asked()).channels;
+      now();
+      await sleep(300);
+      marked(); marked();  // may predate the change: once more, however many were heard
+      await sleep(3800);
+      return (await asked()).channels === before + 2;
+    } finally {
+      uncookie('df_list');
+    }
+  });
+
   await check('a tick of the auto refresh leaves a load still on its way alone', async () => {
     let ticking = null;
     cookie('df_list', 'slow');
@@ -575,20 +590,24 @@
     }
   });
 
-  await check('the auto refresh runs from the start, brings posts and appended chunks, and follows only a thread read to its end', async () => {
+  await check('the panel follows the forum’s change mark from the start and offers only reloading now; a change brings posts and appended chunks, and follows only a thread read to its end', async () => {
     cookie('df_list', 'slow');
     await go('/plugins/debate_forum/');
     const loading = Boolean($('#channels .pk-skeleton')) && text('#stats') === '';
     uncookie('df_list');
     await until('the groups', () => $('.df-group'), 4000);
-    const running = $('pk-refresh [data-act="auto"]').getAttribute('aria-pressed') === 'true';
+    const control = $('pk-refresh');
+    const running = control.getAttribute('mark') === 'debate_forum' && control.auto.running
+      && control.choice.interval === 60 && control.querySelectorAll('button').length === 1;
+    await autoOff();
     await open(1);
     const count = all('.df-post').length;
     const { message_id: id } = await (await post_('/__stub/post?channel=1')).json();
-    await until('the post, brought by a tick', () => all('.df-post').length === count + 1, 8000);
+    marked();
+    await until('the post, brought by the change', () => all('.df-post').length === count + 1, 8000);
     await post_(`/__stub/append?message=${id}`);
-    await until('the chunk, brought by a tick', () => post(id)?.textContent.includes('And a chunk appended.'), 8000);
-    await autoOff();
+    marked();
+    await until('the chunk, brought by the change', () => post(id)?.textContent.includes('And a chunk appended.'), 8000);
     for (let i = 0; i < 12; i += 1) await post_('/__stub/post?channel=1');
     tick();
     const out = $('#messages');

@@ -5,7 +5,7 @@
 {% block toolbar %}
 <span class="pk-row" id="stats"></span>
 <button type="button" class="pk-btn pk-btn--sm" id="newChannel">{{ icon('plus', size='sm') }} New channel</button>
-<pk-refresh interval="5" auto></pk-refresh>
+<pk-refresh interval="60" auto mark="{{ plugin }}"></pk-refresh>
 {% endblock %}
 {% block content %}
 <div class="df-layout pk-sidebar-layout">

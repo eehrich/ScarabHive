@@ -18,6 +18,7 @@ let threadError = null;
 let load = 0;
 let threadLoad = 0;
 let busy = false;
+let rerun = false;  // a change was heard while a load was on its way (which may predate it): once more when it is in
 let sending = false;
 /** The messages and verdict the thread was drawn from: an unchanged answer is not drawn again. */
 let drawnKey = null;
@@ -63,7 +64,10 @@ function keepingFocus(root, draw) {
 
 async function refresh(event) {
   const auto = Boolean(event?.detail?.auto);
-  if (auto && busy) return;  // a tick while the last answer is on its way would only discard it
+  if (auto && busy) {  // a tick while the last answer is on its way would only discard it
+    rerun ||= Boolean(event.detail.live);  // a change heard: once more when it is in (it may predate the change)
+    return;
+  }
   const mine = ++load;
   busy = true;
   try {
@@ -103,7 +107,10 @@ async function refresh(event) {
     if (link) $('channels').querySelector(`[data-channel="${link.id}"]`)?.scrollIntoView({ block: 'nearest' });
     if (selected !== null) await loadThread(!auto);
   } finally {
-    if (mine === load) busy = false;
+    if (mine === load) {
+      busy = false;
+      if (rerun) setTimeout(() => { rerun = false; refresh({ detail: { auto: true } }); });
+    }
   }
 }
 

@@ -37,8 +37,9 @@ For agents and developers
 
 Open it from the launcher (@{b}Agents & tools@{ub}, "Debate Forum"). It
 shows every channel in the forum, whichever session made it; it does not
-follow the chat. The panel reloads every 5 seconds; the menu next to the
-reload button sets another interval or turns it off.
+follow the chat. The panel reloads as soon as the forum changes, whichever
+process wrote it -- an agent in the chat, a worker, an agent-cli --, within
+about two seconds; the button reloads it at once.
 
 A link opens the panel on one channel:
 @{tt}/plugins/<instance>/?channel=7@{utt} shows channel 7, also when the

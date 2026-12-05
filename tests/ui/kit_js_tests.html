@@ -1347,6 +1347,54 @@
     }
   });
 
+  await check('pk-refresh mark refreshes when its change mark moves, not on the first version heard, not on a run event, nor on a reopened stream telling the same version, and offers only reloading now', async () => {
+    const before = location.search;
+    const saved = { SharedWorker: window.SharedWorker, EventSource: window.EventSource };
+    let stream = null;
+    window.SharedWorker = undefined;
+    window.EventSource = class { constructor() { stream = this; } close() { this.closed = true; } };
+    // a session shown, so that a run event of it would refresh a live control
+    history.replaceState(history.state, '', `${location.pathname}?session_id=s1`);
+    const control = document.createElement('pk-refresh');
+    control.setAttribute('interval', '60');
+    control.setAttribute('auto', '');
+    control.setAttribute('mark', 'forum');
+    const fired = [];
+    control.addEventListener('refresh', (event) => fired.push(event.detail));
+    document.body.appendChild(control);
+    try {
+      for (let i = 0; i < 50 && !stream; i++) await new Promise((r) => setTimeout(r, 20));
+      const marks = (value) => stream.onmessage({ data: JSON.stringify({ type: 'marks.changed', marks: value }) });
+      const settle = () => new Promise((r) => setTimeout(r, 700));
+      marks({ forum: '1', other: '5' });
+      await settle();
+      const firstIsWhereItStands = fired.length === 0;
+      marks({ forum: '1', other: '6' });  // another panel's mark
+      stream.onmessage({ data: JSON.stringify({ type: 'run.step', event_id: 1, seq: 1, run_id: 's1' }) });
+      await settle();
+      const notOthers = fired.length === 0;
+      marks({ forum: '2', other: '6' });
+      marks({ forum: '3', other: '6' });
+      await settle();
+      const moved = fired.length === 1 && fired[0].auto === true && fired[0].live === true;
+      stream.onerror(); stream.onopen(); marks({ forum: '3' });
+      await settle();
+      const sameAfterReopen = fired.length === 1;
+      stream.onerror(); stream.onopen(); marks({ forum: '4' });
+      await settle();
+      const movedWhileAway = fired.length === 2;
+      const onlyNow = control.querySelectorAll('button').length === 1 && !control.querySelector('.pk-menu');
+      const ticking = control.auto.running && control.choice.interval === 60;
+      return Boolean(stream) && firstIsWhereItStands && notOthers && moved && sameAfterReopen && movedWhileAway
+        && onlyNow && ticking;
+    } finally {
+      control.remove();
+      history.replaceState(history.state, '', location.pathname + before);
+      Object.assign(window, saved);
+      delete window.__agentRunsHub;
+    }
+  });
+
   await check('hidden hides whatever display a component sets', () => {
     const card = document.createElement('div');
     card.className = 'pk-stack';

@@ -91,7 +91,7 @@ Each person reads their own runs (auth off: everyone is `local`).
 | `POST /api/agent-runs/{run_id}/ack` | The person checked the result or saw the failure (409 when the run waits for nobody). |
 | `POST /api/agent-runs/{run_id}/cancel` | Stop a run at work or waiting for its person's answer: through its own request id, as `/api/requests/{id}/cancel` stops any run; its end comes as `run.cancelled` with `payload.by`. A background run is stopped by whoever started it (its `on_cancel`), and ends as `run.cancelled` without `payload.by`. 409 "This run has ended" for one that has; 409 with the header `X-Run-Held-Elsewhere: 1` when another process holds it (an agent-cli's turn), with `X-Run-Takes-No-Stop: 1` when this server holds it and has nothing to stop it by. |
 | `GET /api/agent-runs/text?width=100` | The runs as a terminal reads them (`run_tree.render`), as one text: what `/runs` shows in the chat. |
-| `GET /api/agent-runs/stream` | Server-Sent Events: first `{"type": "runs.snapshot", "runs": [...]}`, then each event as one `data:` line, a kept one with `id: <event_id>` (a heartbeat has none, so `Last-Event-ID` stays at the last kept event). A reconnect with `Last-Event-ID` (the browser sends it) reads on from there instead. A comment every 15 s keeps the connection open. The stream also says when the asker's session list changed: `{"type": "sessions.changed", "version": "..."}`, without an `id` (see below). |
+| `GET /api/agent-runs/stream` | Server-Sent Events: first `{"type": "runs.snapshot", "runs": [...]}`, then each event as one `data:` line, a kept one with `id: <event_id>` (a heartbeat has none, so `Last-Event-ID` stays at the last kept event). A reconnect with `Last-Event-ID` (the browser sends it) reads on from there instead. A comment every 15 s keeps the connection open. The stream also says when the asker's session list changed: `{"type": "sessions.changed", "version": "..."}`, and where the change marks of the panels the asker may open stand: `{"type": "marks.changed", "marks": {"<name>": "..."}}`, both without an `id` (see below). |
 
 ## Where a person sees them
 
@@ -253,6 +253,23 @@ looked at again (`static/js/shell/sessions.js` `watchList`). The
 SharedWorker hands a page joining later the last version it was told.
 Towards the browser this is push; between processes the stream still looks
 at a file every 2 s, as it reads the run events of other processes.
+
+## Change marks: data no run event tells of
+
+Some panels show data that other processes write without a run event -- a
+forum the agents of a worker post to. Such a plugin registers a change mark
+under its instance name, with a function that says where its data stands
+(`agent_system.change_marks.register_mark(name, version)`): cheap, a stat,
+never raising. debate_forum reads the times its database and its WAL were
+last written; every commit writes the WAL, a read writes neither.
+
+The stream reads the marks on each tail like the list mark and sends
+`{"type": "marks.changed", "marks": {"<name>": "<version>"}}` as it opens and
+whenever one moved -- only the marks of the plugin panels the catalogue lists
+for the asker. `<pk-refresh mark="<name>">` reloads its panel when its mark
+moves: the first version heard is where the panel stands, and a stream opened
+anew that tells the same version reloads nothing. The SharedWorker hands a
+page joining later the last marks it was told.
 
 ## Writing events for a new kind of run
 

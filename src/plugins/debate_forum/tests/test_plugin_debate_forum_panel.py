@@ -203,8 +203,9 @@ EXPECTED = [
     'copying puts the debate as text on the clipboard, and says when it cannot',
     'a failed load shows the error and nothing of the list shown before; a failed channel says so',
     'an answer overtaken by a later load is dropped',
+    'a change heard while a load is on its way loads once more when it is in',
     'a tick of the auto refresh leaves a load still on its way alone',
-    'the auto refresh runs from the start, brings posts and appended chunks, and follows only a thread read to its end',
+    'the panel follows the forum’s change mark from the start and offers only reloading now; a change brings posts and appended chunks, and follows only a thread read to its end',
     'the list says when it shows only the most recently active channels',
     'with no channels the panel says so',
 ]

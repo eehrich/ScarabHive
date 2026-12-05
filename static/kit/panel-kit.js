@@ -894,9 +894,10 @@ class RefreshControl extends HTMLElement {
     // it -- something changed, so it is not skipped for a load already on its way (that may predate the change)
     const fire = (auto, live = false) => this.dispatchEvent(new CustomEvent('refresh', { bubbles: true, detail: { auto, live } }));
     const now = html`<button type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm" data-act="now" title="${word('refresh')}">${icon('refresh-cw')}</button>`;
-    if (this.hasAttribute('live')) {
+    if (this.hasAttribute('live') || this.hasAttribute('mark')) {
       // live: run events refresh it, the page's interval is only the fallback for writers that say nothing -- an
-      // interval to pick would only suggest a poll; what is left to the viewer is reloading now
+      // interval to pick would only suggest a poll; what is left to the viewer is reloading now. mark="name": the
+      // change mark of that name does (agent_system/change_marks.py), for data no run event tells of
       render(this, now);
       this.querySelector('[data-act="now"]').addEventListener('click', () => fire(false));
       this.choice = { interval: fallback, on: true };
@@ -969,8 +970,13 @@ class RefreshControl extends HTMLElement {
    * so the interval is only the fallback for writers that say nothing (a worker's turns, docs/run_events.md). A wave
    * of steps is one refresh; one heard while the panel is out of sight waits until it is back, and a stream opened
    * anew (what it missed is not told again) refreshes once.
+   * mark="name": a change mark that moves refreshes the same way. The first version heard is where the panel stands
+   * (it loaded just now); a stream opened anew tells the version again, and only a different one refreshes.
    */
   followTurns(fire) {
+    const turns = this.hasAttribute('live');
+    const mark = this.getAttribute('mark');
+    let version;
     let pending = null;
     let missed = false;
     const live = () => {
@@ -1002,10 +1008,15 @@ class RefreshControl extends HTMLElement {
       if (this.liveToken !== token || !this.isConnected) return;
       this.runs = followRuns({
         onSnapshot: (runs) => runs.forEach(know),
-        onEvent: (event) => { know(event); if (ours(event)) later(); },
+        onEvent: (event) => { know(event); if (turns && ours(event)) later(); },
+        onMarksChanged: (marks) => {
+          if (!mark || !(mark in marks)) return;
+          if (version !== undefined && marks[mark] !== version) later();
+          version = marks[mark];
+        },
         onState: (state) => {
           if (state === 'lost') lost = true;
-          else if (state === 'open' && lost) { lost = false; later(); }
+          else if (state === 'open' && lost) { lost = false; if (turns) later(); }
         },
       });
     }).catch((error) => console.error('pk-refresh live', error));

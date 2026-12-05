@@ -16,7 +16,9 @@ proxies from closing a quiet stream.
 The stream also says when the asking person's session list changed, in whichever process: ``{"type":
 "sessions.changed", "version": "..."}`` as it opens and on each tail that finds another version
 (``session_index.list_version``; ``/api/sessions/hierarchy`` names the version of the list it returns). No SSE
-``id``: it is no run event, and a client that reconnects gets the current version anyway.
+``id``: it is no run event, and a client that reconnects gets the current version anyway. Likewise ``{"type":
+"marks.changed", "marks": {name: version}}`` for the change marks of the panels the person may open
+(``agent_system.change_marks``): data that other processes write without a run event telling it.
 
 Each person sees their own runs only -- the runs they started (``who``); while authentication is off everyone is
 the one user ``local``.
@@ -36,6 +38,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from agent_system import app_state
 from agent_system.api.run_start import sse_response
 from agent_system.auth.session_access import viewer
+from agent_system.change_marks import mark_names, mark_versions
 from agent_system.core import turn_runs
 from agent_system.plugins.agent_tasks import cancel_run, user_of
 from agent_system.run_events import HELD, run_event_bus, run_event_store
@@ -122,6 +125,22 @@ async def _session_list_of(request: Request) -> tuple[Path, str] | None:
     return manager.storage_path, viewer(user)
 
 
+async def _marks_of(request: Request) -> list[str]:
+    """The change marks the asking person may follow: those of the plugin panels the catalogue lists for them."""
+    names = mark_names()
+    if not names:
+        return []
+    from agent_system.ui.routes import plugin_panels, viewer_role
+
+    try:
+        role = await viewer_role(request)
+        visible = {panel.id for panel in plugin_panels(request.app.state.config.auth) if panel.visible_to(role)}
+    except Exception as e:  # noqa: BLE001 -- the runs are the stream's business; marks it cannot place are left out
+        logger.warning("The run event stream tells no change marks: %s", e)
+        return []
+    return [name for name in names if name in visible]
+
+
 @router.get("")
 async def agent_runs(request: Request, limit: int = Query(default=SNAPSHOT_RUNS, ge=1, le=200)) -> dict[str, Any]:
     """The asking person's runs, those not ended first, then the newest."""
@@ -145,6 +164,7 @@ async def agent_runs_stream(request: Request, after: str = Query(default="", max
     """Everything the asking person's runs say from now on (or after ``Last-Event-ID`` / ``after``)."""
     who = await user_of(request)
     sessions = await _session_list_of(request)
+    followed = await _marks_of(request)
     store, bus = run_event_store(), run_event_bus()
     last = request.headers.get("last-event-id") or after
 
@@ -171,6 +191,9 @@ async def agent_runs_stream(request: Request, after: str = Query(default="", max
             listed = list_version(*sessions) if sessions is not None else None
             if listed is not None:
                 yield _line({"type": "sessions.changed", "version": listed})
+            marked = await asyncio.to_thread(mark_versions, followed) if followed else {}
+            if marked:
+                yield _line({"type": "marks.changed", "marks": marked})
             # How far each run has been told on this stream. A step kept as its run ended is read from the store
             # after the end went out by the bus (core/turn_runs.py: the end is not held up for a step still being
             # written): sent after it, it would put the run back to work for a client that has let it go.
@@ -239,6 +262,12 @@ async def agent_runs_stream(request: Request, after: str = Query(default="", max
                         listed = version
                         said = time.monotonic()
                         yield _line({"type": "sessions.changed", "version": version})
+                    if followed:
+                        now_marked = await asyncio.to_thread(mark_versions, followed)
+                        if now_marked != marked:
+                            marked = now_marked
+                            said = time.monotonic()
+                            yield _line({"type": "marks.changed", "marks": marked})
                 if time.monotonic() - said >= KEEPALIVE_S:
                     said = time.monotonic()
                     yield ": keepalive\n\n"

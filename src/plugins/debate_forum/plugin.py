@@ -15,6 +15,7 @@ from fastapi import APIRouter
 if TYPE_CHECKING:
     from agent_system.config.models import AgentSystemConfig, ToolServerConfig
 
+from agent_system.change_marks import register_mark
 from agent_system.paths import data_path
 
 from .database import DebateForumDB
@@ -53,6 +54,9 @@ class DebateForumHybridPlugin:
 
         # Create shared database
         self._db = DebateForumDB(db_path)
+
+        # The panel follows the forum live: agents post from other processes too (a worker, an agent-cli)
+        register_mark(name, self._db.version)
 
         # Create tool server (provides tools)
         self.server = DebateForumServer(

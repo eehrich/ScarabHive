@@ -69,6 +69,20 @@ function worker() {
   assert.equal(w.sources[0].closed, true, 'the last account\'s stream is closed');
 }
 
+// A page let in after the stream told the session list's version or the change marks hears the last of each.
+{
+  const w = worker();
+  w.connect();
+  await settle();
+  w.sources[0].onmessage({ data: '{"type": "sessions.changed", "version": "7"}' });
+  w.sources[0].onmessage({ data: '{"type": "marks.changed", "marks": {"forum": "3"}}' });
+  const late = w.connect();
+  await settle();
+  const told = late.told.filter((m) => m.kind === 'data').map((m) => JSON.parse(m.data).type);
+  assert.ok(told.includes('sessions.changed'), 'the version of the session list');
+  assert.ok(told.includes('marks.changed'), 'and the change marks');
+}
+
 // An answer that hangs keeps only its own page waiting.
 {
   const w = worker();

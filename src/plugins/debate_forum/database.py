@@ -79,6 +79,17 @@ class DebateForumDB:
                      "ON groups(created_by_request)")
         conn.commit()
 
+    def version(self) -> str:
+        """Where the forum stands, in whichever process wrote it: the times the database and its WAL were last
+        written. Every commit writes the WAL (a checkpoint the database), reading writes neither. Never raises."""
+        stamps = []
+        for path in (self.db_path, self.db_path.with_name(self.db_path.name + "-wal")):
+            try:
+                stamps.append(str(path.stat().st_mtime_ns))
+            except OSError:
+                stamps.append("0")
+        return ":".join(stamps)
+
     def _get_conn(self) -> sqlite3.Connection:
         """Get thread-local database connection."""
         if not hasattr(self._local, "conn") or self._local.conn is None:

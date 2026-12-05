@@ -565,3 +565,42 @@ async def test_a_user_store_that_fails_costs_the_stream_only_the_session_list(ap
         assert data_of(snapshot)["type"] == "runs.snapshot"
     finally:
         await lines.aclose()
+
+
+async def test_the_stream_tells_the_change_marks_of_the_panels_the_asker_may_open(app, events, monkeypatch):
+    """Data other processes write without a run event (a forum a worker's agents post to) has a change mark: the
+    stream says its version as it opens and whenever it moves. Only the marks of panels the catalogue lists for the
+    asker -- a mark of an admin's panel tells a user nothing."""
+    from types import SimpleNamespace
+
+    from agent_system import change_marks
+    from agent_system.ui import routes as ui_routes
+    from agent_system.ui.catalog import Panel
+
+    monkeypatch.setattr(run_event_routes, "TAIL_S", 0.05)
+    monkeypatch.setattr(change_marks, "_marks", {})
+    forum = {"version": "1"}
+    change_marks.register_mark("forum", lambda: forum["version"])
+    change_marks.register_mark("secret", lambda: "7")
+    app.state.config = SimpleNamespace(auth=None)
+
+    async def a_user(request):
+        return "user"
+
+    monkeypatch.setattr(ui_routes, "viewer_role", a_user)
+    monkeypatch.setattr(ui_routes, "plugin_panels", lambda auth: [
+        Panel("forum", "Forum", "/plugins/forum/", "messages-square", "agents"),
+        Panel("secret", "Secret", "/plugins/secret/", "shield", "admin", roles=["admin"]),
+    ])
+    response = await run_event_routes.agent_runs_stream(request_for(app), after="")
+    lines = response.body_iterator
+    try:
+        _retry, _snapshot, opened = await read(lines, 3)
+        # told apart from a run event by how it begins (run-events.js MARKS_EVENT)
+        assert opened.startswith('data: {"type": "marks.changed"'), opened
+        assert data_of(opened)["marks"] == {"forum": "1"}
+        forum["version"] = "2"
+        (changed,) = await read(lines, 1)
+        assert data_of(changed)["marks"] == {"forum": "2"}
+    finally:
+        await lines.aclose()

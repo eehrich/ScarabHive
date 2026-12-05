@@ -63,6 +63,13 @@ const late = followRuns({ onSessionsChanged: (version) => lists.push(version) })
 assert.deepEqual(lists, ['7'], 'a listener joining later hears the last version of the session list');
 late.close();
 
+// and the change marks (agent_system/change_marks.py), by their own spelling
+sources[0].onmessage({ data: '{"type": "marks.changed", "marks": {"forum": "3"}}' });
+const marks = [];
+const lateMarks = followRuns({ onMarksChanged: (told) => marks.push(told) });
+assert.deepEqual(marks, [{ forum: '3' }], 'a listener joining later hears the last change marks');
+lateMarks.close();
+
 fire(frameHandlers, 'pagehide', { persisted: false });   // the panel's frame goes
 sources[0].say({ run_id: 'r3', type: 'run.step' });
 assert.deepEqual(seen.panel.slice(-1), ['r2'], 'a frame that went hears nothing more');

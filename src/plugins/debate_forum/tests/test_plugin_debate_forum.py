@@ -599,3 +599,35 @@ class TestDebateForumServer:
         assert "Mira" in thread["thread"]
         assert "Sven" in thread["thread"]
         assert "Kai" in thread["thread"]
+
+
+# =============================================================================
+# The change mark the panel follows
+# =============================================================================
+
+def test_the_forum_version_moves_with_a_write_in_another_process_and_not_with_a_read(tmp_path: Path):
+    """The panel follows the forum by its change mark: agents post from a worker or an agent-cli too, which say no
+    run event. Another DebateForumDB on the same file stands in for another process."""
+    import time
+
+    mine = DebateForumDB(tmp_path / "forum.db")
+    theirs = DebateForumDB(tmp_path / "forum.db")
+    before = mine.version()
+    time.sleep(0.01)
+    theirs.create_channel(name="elsewhere", topic="Posted by a worker")
+    after = mine.version()
+    assert after != before
+    mine.list_channels()
+    assert mine.version() == after
+
+
+def test_the_plugin_names_its_change_mark_after_its_instance(tmp_path: Path, monkeypatch):
+    """<pk-refresh mark="{{ plugin }}">: the mark carries the instance's name, so a second forum is a mark of its own."""
+    from agent_system import change_marks
+    from plugins.debate_forum.plugin import DebateForumHybridPlugin
+
+    monkeypatch.setattr(change_marks, "_marks", {})
+    config = MagicMock()
+    config.config = {"db_path": str(tmp_path / "forum.db")}
+    plugin = DebateForumHybridPlugin("team_forum", MagicMock(), config)
+    assert change_marks.mark_versions(["team_forum"]) == {"team_forum": plugin._db.version()}
