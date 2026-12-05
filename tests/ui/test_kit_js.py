@@ -95,6 +95,7 @@ EXPECTED = [
     "a side pane folds away and back with its toggle, and a panel opened again finds it as the viewer left it",
     "a panel in a tab of its own offers ScarabHive with the page it shows when followed, all sessions included while it shows them",
     "a refresh says whether the viewer or the timer asked",
+    "pk-refresh idle ticks at its own pace while the panel says nothing runs, at the chosen one while something does, and a click always loads",
     "pk-refresh live refreshes on a run event of the session shown at any depth, once per wave, held while hidden, once on a reopened stream, not while off, and lets go when removed",
     "hidden hides whatever display a component sets",
     "a panel pushed narrow scrolls sideways with its scrollbar in view, and prose tables still wrap",

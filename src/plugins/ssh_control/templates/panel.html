@@ -3,7 +3,7 @@
 {% block title %}SSH Machines{% endblock %}
 {% block head %}<link rel="stylesheet" href="/plugins/{{ plugin }}/static/panel.css">{% endblock %}
 {% block toolbar %}
-<pk-refresh interval="5" auto></pk-refresh>
+<pk-refresh interval="5" auto idle="60"></pk-refresh>
 <button type="button" class="pk-btn pk-btn--sm" id="addMachine">{{ icon('plus', size='sm') }} Add machine</button>
 {% endblock %}
 {% block content %}

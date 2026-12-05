@@ -72,12 +72,14 @@ function progress(done, total, state) {
 
 async function loadRuns() {
   let runs;
+  listed = null;
   try {
     runs = (await api(`${BASE}/runs`, { quiet: true, latest: 'runs' })).runs;
   } catch (error) {
     if (!isAborted(error)) update($('runs'), emptyState('circle-alert', 'Runs could not be read', errorText(error)));
     return;
   }
+  listed = runs;
   if (!runs.length) {
     update($('runs'), emptyState('flask-conical', 'No runs yet', 'Pick a suite above and press Run, or use agent-eval run <suite.yaml>.'));
     return;
@@ -296,8 +298,15 @@ async function act(button) {
   await refresh();
 }
 
+/** The runs the last load listed; null when it failed. */
+let listed = null;
+
 async function refresh() {
   await Promise.all([loadRuns(), loadDetail()]);
+  // runs started elsewhere (agent-eval run) report nothing: the tick stays quick only while one runs -- or while
+  // the one picked is not listed yet, a run just started whose runner is still setting it up
+  if (listed) document.querySelector('pk-refresh').busy = listed.some((r) => r.status === 'running')
+    || Boolean(selected && !listed.some((r) => r.run_id === selected));
 }
 
 $('runs').addEventListener('rowselect', (event) => {

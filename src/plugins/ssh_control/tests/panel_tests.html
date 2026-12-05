@@ -83,7 +83,8 @@
     await autoOff();
     const pane = shown() === 'alpha' && text('#address') === 'deploy@alpha.test:22' && text('#prompt') === 'alpha$'
       && all('#tags .pk-badge').map((one) => one.textContent).join() === 'web,prod'
-      && text('#state') === 'Not connected yet' && text('#output') === 'No command run on alpha yet.' && !$('#pane').hidden;
+      && text('#state') === 'Not connected yet' && text('#output') === 'No command run on alpha yet.' && !$('#pane').hidden
+      && $('pk-refresh').busy === false;  // nothing used lately: the tick slows down
     const listed = await get('/plugins/ssh_control/api/machines');
     const keys = listed.machines.map((machine) => Object.keys(machine).sort().join()).join('|');
     const expected = 'connected,error,host,last_run,latency_ms,name,not_yet_connected,port,tags,username';
@@ -96,7 +97,8 @@
     runCommand('sleep');
     await until('the command on its way', () => $('#output .ssh-pending'));
     const pending = text('#output .ssh-pending').includes('alpha$ sleep') && $('#output .ssh-pending .pk-spinner')
-      && $('#command').disabled && $('#runButton').disabled && $('#command').value === '' && !text('#output').includes('No command run');
+      && $('#command').disabled && $('#runButton').disabled && $('#command').value === '' && !text('#output').includes('No command run')
+      && $('pk-refresh').busy === true;
     runCommand('sleep');  // on the disabled button: nothing
     await choose('beta');
     const otherFree = !$('#command').disabled && !$('#runButton').disabled && !$('#output .ssh-pending');
@@ -110,7 +112,7 @@
     await until('the connection drawn', () => /^\d+ ms$/.test(text('#state')));
     const connected = host.querySelector('.ssh-stdout').textContent === 'alpha.test\n' && $('#state .pk-badge--ok')
       && tab('alpha').querySelector('.pk-dot--ok') && /\d+ ms/.test(tab('alpha').querySelector('.pk-tab-count').textContent)
-      && !tab('beta').querySelector('.pk-tab-count');
+      && !tab('beta').querySelector('.pk-tab-count') && $('pk-refresh').busy === true;  // used: quick again
     return Boolean(blank && pending && otherFree && stillBusy && drawn && connected)
       && await get('/__stub/runs?machine=alpha&command=sleep') === 1 && await get('/__stub/runs?machine=alpha&command=') === 0;
   });

@@ -58,8 +58,9 @@ Idle | connected to before, not used in the last five minutes
 Unreachable (red) | the ping of a click on reload failed; the reason is shown next to it until the next tick
 @{body}
 
-The list reloads every 5 seconds (the menu next to the reload button sets
-another interval or turns it off). A tick only looks at when each machine
+The list reloads every 5 seconds while a machine was used in the last five
+minutes or a command of yours is on its way, else once a minute (the menu
+next to the reload button sets another interval or turns it off). A tick only looks at when each machine
 was last used and never connects. A click on the reload button pings the
 machines connected to before; a machine never connected to is not
 connected to for it, and one whose connections are all busy is judged by

@@ -9,7 +9,8 @@ Seeded in a data directory of its own:
 
 With the cookie ``ev_mode=fails`` the run list answers 500. POST /plugins/agent_eval/runs is answered by the stub
 (never a real run); GET /__stub/started says how many it took; POST /__stub/append adds a 25th run to the two-arm
-run; POST /__stub/stop_one writes a stopped and a refused record (neither counts) into the died run.
+run; POST /__stub/stop_one writes a stopped and a refused record (neither counts) into the died run;
+POST /__stub/revive makes that run's runner this process, so it runs.
 """
 from __future__ import annotations
 
@@ -122,6 +123,13 @@ def panel_app(tmp_path: Path) -> FastAPI:
             "rep": 3, "dir": "runs/0014-base-r3", "scored": False, "status": "refused", "cost": 0.0})
         return {"ok": True}
 
+    @app.post("/__stub/revive")
+    async def revive():
+        # the died run's runner is this process now: it runs
+        from plugins.agent_eval import store
+        store.write_meta("20261022-100000-cccc", {**store.read_meta("20261022-100000-cccc"), "pid": os.getpid()})
+        return {"ok": True}
+
     @app.post("/__stub/append")
     async def append():
         from plugins.agent_eval import store
@@ -166,6 +174,7 @@ EXPECTED = [
     'an arm whose agent fell back to another model says so',
     'starting asks first: cancelled starts nothing, confirmed starts the suite',
     'a failed load of the runs says so',
+    'while a run runs the tick stays quick, with none it slows down',
 ]
 
 

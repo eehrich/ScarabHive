@@ -104,7 +104,9 @@ A run started from the panel whose runner ended before it set the run up
 -- an arm that cannot run, a suite broken since it was offered -- shows the
 runner's reason instead of "starting".
 
-The panel reloads every 10 seconds by itself while it is visible.
+The panel reloads every 10 seconds by itself while it is visible and a run
+is running; with none running, once a minute -- a run started elsewhere
+shows within that.
 @endnode
 
 @node report "Reading a report"

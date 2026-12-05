@@ -55,6 +55,8 @@ async function refresh(event) {
   }
   if (mine !== load) return;
   machines = listed.machines;
+  // quick while a command of the viewer's is on its way or a machine was used in the last five minutes
+  document.querySelector('pk-refresh').busy = running.size > 0 || machines.some((machine) => machine.connected);
   if (!current()) shown = machines[0]?.name ?? null;
   drawMachines();
   const machine = current();
@@ -152,6 +154,7 @@ async function run(event) {
   const command = $('command').value.trim();
   if (!command) return;
   running.set(machine, command);
+  document.querySelector('pk-refresh').busy = true;  // the tick keeps up while it runs
   $('command').value = '';
   drawMachines();
   drawOutput();

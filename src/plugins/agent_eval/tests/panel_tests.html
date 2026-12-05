@@ -50,7 +50,8 @@
     const base = cells(runRow(BASELINE));
     // 6 tasks x 2 repeats: base passes the first repeat only (6 of 12), terse every run (12).
     return two[2] === '18/24' && two[1] === 'done' && two[0].includes('coder-basics')
-      && base[0].includes('baseline') && !two[0].includes('baseline');
+      && base[0].includes('baseline') && !two[0].includes('baseline')
+      && doc().querySelector('pk-refresh').busy === false;  // none running: the tick slows down
   });
 
   await check('a runner that died is shown as died, not running', async () => cells(runRow(DIED))[1] === 'died');
@@ -175,7 +176,8 @@
     await answer(1);
     await until('the run to be asked for', async () => (await started()) === 1);
     await until('the new run to be picked', () => detailText().includes('20261023-100000-dddd is starting'));
-    return cancelled;
+    // not listed yet: the tick keeps up until it is
+    return cancelled && doc().querySelector('pk-refresh').busy === true;
   });
 
   await check('a failed load of the runs says so', async () => {
@@ -184,6 +186,14 @@
     await until('the error', () => $('#runs .pk-empty-title')?.textContent === 'Runs could not be read');
     doc().cookie = 'ev_mode=; path=/';
     return true;
+  });
+
+  await check('while a run runs the tick stays quick, with none it slows down', async () => {
+    const idle = doc().querySelector('pk-refresh').getAttribute('idle') === '60';
+    await fetch('/__stub/revive', { method: 'POST' });
+    refresh();
+    await until('the run running', () => cells(runRow(DIED))[1].startsWith('running'));
+    return idle && doc().querySelector('pk-refresh').busy === true;
   });
 
   await fetch('/__results', { method: 'POST', headers: { 'Content-Type': 'application/json' },

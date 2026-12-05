@@ -6,7 +6,7 @@
   <select class="pk-select" id="suite" aria-label="Suite"></select>
   <button type="button" class="pk-btn pk-btn--primary pk-btn--sm" id="start">{{ icon('play', size='sm') }} Run</button>
 </div>
-<pk-refresh interval="10" auto></pk-refresh>
+<pk-refresh interval="10" auto idle="60"></pk-refresh>
 {% endblock %}
 {% block content %}
 <div class="pk-split">

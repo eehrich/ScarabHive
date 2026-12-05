@@ -1252,6 +1252,38 @@
     return detail && detail.auto === false;
   });
 
+  await check('pk-refresh idle ticks at its own pace while the panel says nothing runs, at the chosen one while something does, and a click always loads', async () => {
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    localStorage.removeItem(`pk.refresh:${location.pathname}`);
+    const control = document.createElement('pk-refresh');
+    control.setAttribute('interval', '1');
+    control.setAttribute('auto', '');
+    control.setAttribute('idle', '3');
+    const ticks = [];
+    let clicks = 0;
+    control.addEventListener('refresh', (event) => { if (event.detail.auto) ticks.push(Date.now()); else clicks++; });
+    document.body.appendChild(control);
+    try {
+      await sleep(2500);
+      const quietAtFirst = ticks.length === 0;
+      control.querySelector('[data-act="now"]').click();
+      control.busy = true;
+      await sleep(2500);
+      const quick = ticks.length >= 2;
+      control.busy = false;
+      const before = ticks.length;
+      await sleep(5000);
+      const idleTicks = ticks.slice(before - 1);
+      const gaps = idleTicks.slice(1).map((t, i) => t - idleTicks[i]);
+      const slow = gaps.length >= 1 && gaps.every((gap) => gap >= 2400);  // idle less half a period of slack
+      if (!(quietAtFirst && clicks === 1 && quick && slow)) console.error('idle', JSON.stringify({ quietAtFirst, clicks, quick, gaps }));
+      return quietAtFirst && clicks === 1 && quick && slow;
+    } finally {
+      control.remove();
+      localStorage.removeItem(`pk.refresh:${location.pathname}`);
+    }
+  });
+
   await check('pk-refresh live refreshes on a run event of the session shown at any depth, once per wave, held while hidden, once on a reopened stream, not while off, and lets go when removed', async () => {
     const before = location.search;
     const saved = { SharedWorker: window.SharedWorker, EventSource: window.EventSource };

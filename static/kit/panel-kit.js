@@ -907,9 +907,21 @@ class RefreshControl extends HTMLElement {
     const fire = (auto, live = false) => this.dispatchEvent(new CustomEvent('refresh', { bubbles: true, detail: { auto, live } }));
     const toggle = this.querySelector('[data-act="auto"]');
     const menu = this.querySelector('.pk-menu');
+    // idle="s": while the panel says nothing runs (this.busy false), the timer asks at most every s seconds --
+    // what it would show changes only when something starts, and that is seen within s
+    const idle = Math.max(Number(this.getAttribute('idle')) || 0, 0) * 1000;
+    let asked = Date.now();
+    let period = 0;
+    const tick = () => {
+      // half a period of slack: a tick a moment early would otherwise wait a whole period more
+      if (idle && !this.busy && Date.now() - asked < idle - period / 2) return;
+      asked = Date.now();
+      fire(true);
+    };
     const set = ({ interval, on }, remember) => {
       if (this.auto) this.auto.stop();
-      this.auto = autoRefresh(() => fire(true), interval * 1000);
+      period = interval * 1000;
+      this.auto = autoRefresh(tick, period);
       if (on) this.auto.start();
       // Off says off: the interval alone, in both states, told a paused panel from a
       // live one by its tint only -- and a paused panel looked like one whose refresh
