@@ -277,7 +277,7 @@ async def list_active_sessions(
                               "elsewhere": False}
     # Off the loop: it lists the user's session directory, which holds every sub-agent's session too (74k entries
     # measured). scandir hands the GIL back on every entry, and with one busy thread beside it the listing took
-    # 7.5 s instead of 0.05 -- a stalled loop every time the sidebar asked, every four seconds.
+    # 7.5 s instead of 0.05 -- a stalled loop every time the sidebar asked (on a run event, else every 15 s).
     await asyncio.to_thread(_add_sessions_running_elsewhere, wanted, user_id, agent, answer)
     return {"active": answer, "background": await _background_runs_below(agent, wanted, user_id)}
 

@@ -3559,6 +3559,133 @@
     }
   });
 
+  await check("a run event that changes what the activity poll answers asks it at once; a heartbeat or a turn's step does not", async () => {
+    // The poll ran every 4 s whether anything changed or not; now a run event asks it, and the tick (15 s) is only
+    // for the runs that report nothing.
+    const pane = win().sessionManager;
+    const proto = Object.getPrototypeOf(pane);
+    const asks = (type, fields = {}) => proto.eventAsksActivity.call(pane, { type, source: 'chat', run_id: 's-1', ...fields });
+    need(asks('run.started') && asks('run.done') && asks('run.failed') && asks('run.step', { source: 'background' }),
+      'a start, an end or a background step of a listed session did not ask');
+    need(asks('run.started', { run_id: 'nowhere-listed' }), 'a chat turn beginning in a session not listed yet did not ask');
+    need(asks('run.done', { source: 'sub_agent', run_id: 'sub-x', parent_session: 's-1' }), 'a sub-agent below a listed session did not ask');
+    need(!asks('run.heartbeat') && !asks('run.step') && !asks('run.step', { source: 'sub_agent' }) && !asks('run.needs_input'),
+      "a heartbeat, a turn's step or a question asked");
+    need(!asks('run.done', { run_id: 'nowhere-listed' }) && !asks('run.started', { source: 'sub_agent', run_id: 'sub-y', parent_session: 'elsewhere' }),
+      'a run of a session not asked about asked');
+    let asked = 0;
+    pane.refreshActivity = async () => { asked += 1; };
+    let seq = 0;
+    try {
+      // Three times over: each event heard is followed by an ask within the gather and the gap (300 ms, 1.5 s) --
+      // the 15 s tick, counted alike, would not land in all three. Said again until heard: the stub's stream ends
+      // every 10 s, and one opened anew without an event seen reads on from the end.
+      for (let round = 0; round < 3; round++) {
+        const heard = [];
+        pane.eventAsksActivity = (said) => { heard.push(said.run_id); return proto.eventAsksActivity.call(pane, said); };
+        const id = `s-act-ev-${round}`;
+        await until('the event heard', async () => {
+          if (heard.includes(id)) return true;
+          await stub('/__stub/agent-run-events', { events: [{ event_id: `act-ev-${++seq}`, seq, ts: new Date().toISOString(),
+            run_id: id, type: 'run.started', state: 'working', agent: 'explorer', source: 'chat', task: 'turn',
+            subject: { title: 'Asked by an event' }, parent_session: '', needs_you: false, payload: null, touching: [], step: null }] });
+          await sleep(150);
+          return heard.includes(id);
+        }, 15000);
+        asked = 0;
+        await until(`the poll asked (round ${round + 1})`, () => asked > 0, 2500);
+      }
+      return true;
+    } finally {
+      delete pane.eventAsksActivity;
+      delete pane.refreshActivity;
+    }
+  });
+
+  await check('a flood of run events asks one poll at a time, and not closer than the gap', async () => {
+    // Parallel sub-agents, a coding CLI's steps: each event asked a poll of its own, a slow answer overtaken by the next.
+    let asked = 0;
+    let running = 0;
+    let most = 0;
+    let slow = true;
+    const pane = {
+      refreshActivity: async () => {
+        asked += 1; running += 1; most = Math.max(most, running);
+        if (slow) await sleep(2000);   // slower than the gap: a second ask beside it would overlap
+        running -= 1;
+      },
+      eventAsksActivity: (said) => said.run_id === 's-flood', active: new Map(),
+    };
+    const timer = Object.getPrototypeOf(win().sessionManager).watchActivity.call(pane, 600000);
+    win().clearInterval(timer);
+    await sleep(2000);   // the first ask of watchActivity, and one for a stream that may just have opened anew
+    asked = 0;
+    const flood = (from) => Array.from({ length: 5 }, (_, i) => ({ event_id: `flood-${from + i}`, seq: from + i,
+      ts: new Date().toISOString(), run_id: 's-flood', type: 'run.started', state: 'working', agent: 'explorer',
+      source: 'chat', task: 'turn', subject: { title: 'Flood' }, parent_session: '', needs_you: false, payload: null,
+      touching: [], step: null }));
+    const waves = async (from) => {
+      for (let wave = 0; wave < 6; wave++) {
+        await stub('/__stub/agent-run-events', { events: flood(from + wave * 5) });
+        await sleep(300);
+      }
+    };
+    await waves(1);
+    await sleep(3000);
+    need(asked >= 1 && asked <= 3 && most === 1, `a slow answer: asked ${asked} times, ${most} at once, for 30 events in 1.8 s`);
+    // answered at once, the gap alone keeps the asks apart: without it one every 300 ms
+    slow = false;
+    await sleep(2000);
+    asked = 0;
+    await waves(101);
+    await sleep(500);
+    return need(asked >= 1 && asked <= 2, `a quick answer: asked ${asked} times for 30 events in 1.8 s`);
+  });
+
+  await check('a run that answered is asked about again until its mark goes', async () => {
+    // Its end is told before its session is saved: asked at once, it still showed working -- until the next tick.
+    let asked = 0;
+    const pane = {
+      active: new Map(),
+      refreshActivity: async () => {
+        asked += 1;
+        // the first answer: answered, still saving; the next one: gone
+        pane.active = asked === 1 ? new Map([['s-settle', { answered: true }]]) : new Map();
+      },
+      eventAsksActivity: (said) => said.run_id === 's-settle',
+    };
+    const timer = Object.getPrototypeOf(win().sessionManager).watchActivity.call(pane, 600000);
+    win().clearInterval(timer);
+    await sleep(2000);   // the first ask of watchActivity, and one for a stream that may just have opened anew
+    asked = 0;
+    pane.active = new Map();
+    let seq = 0;
+    await until('the end heard and asked about', async () => {
+      if (asked) return true;
+      await stub('/__stub/agent-run-events', { events: [{ event_id: `settle-${++seq}`, seq, ts: new Date().toISOString(),
+        run_id: 's-settle', type: 'run.done', state: 'done', agent: 'explorer', source: 'chat', task: 'turn',
+        subject: { title: 'Settle' }, parent_session: '', needs_you: false, payload: null, touching: [], step: null }] });
+      await sleep(400);
+      return asked > 0;
+    }, 15000);
+    await until('asked again while it is answered', () => asked >= 2, 4000);
+    await sleep(3000);
+    return need(asked === 2, `asked ${asked} times: once more after its mark went is once too many`);
+  });
+
+  await check('the activity tick runs for the runs that report nothing', async () => {
+    // Every check above drives the poll itself; without the tick a worker's run would never be marked.
+    let asked = 0;
+    const pane = { refreshActivity: async () => { asked += 1; }, eventAsksActivity: () => false, active: new Map() };
+    const timer = Object.getPrototypeOf(win().sessionManager).watchActivity.call(pane, 200);
+    try {
+      await sleep(900);
+      return need(asked >= 4, `asked ${asked} times in 0.9 s at a 0.2 s tick`);
+    } finally {
+      win().clearInterval(timer);
+    }
+  });
+
   await check('a session that starts working in another process long after its last run is said so by the activity tick', async () => {
     // The chat's own watch asks for a successor only for a few seconds after a run; a session an agent-cli woke
     // later held the screen at its last answer, and its turn showed on the next load only.
@@ -5222,6 +5349,7 @@
       await stub('/__stub/active-runs', { 's-1': 'r-live!' });  // "!": known, not attachable
       sessionButton('s-1', 'open').click();
       await until('the session', () => $('#headerSessionId').textContent === 'Refactor the kit', 4000);
+      win().sessionManager.refreshActivity();  // the tick: a run that reports nothing (a worker's) is seen by it alone
       await until('the pane to mark it', () => {
         const item = $('.session-item[data-id="s-1"]');
         return item && item.classList.contains('is-running');
@@ -5245,6 +5373,7 @@
     const said = (id) => mark(id).querySelector('.session-running-said').textContent.trim();
     try {
       await stub('/__stub/active-runs', { 's-2': 'r-live' });
+      win().sessionManager.refreshActivity();  // the tick: a run that reports nothing (a worker's) is seen by it alone
       await until('the mark on the running session',
         () => mark('s-2') && mark('s-2').classList.contains('is-running'), 8000);
       if (mark('s-1').classList.contains('is-running')) return false;  // only the one that runs
@@ -5263,6 +5392,7 @@
       // long as an agent worked in its parent.
       if (mark('s-2').hasAttribute('aria-busy')) return false;
       await stub('/__stub/active-runs', {});
+      win().sessionManager.refreshActivity();  // the tick: a run that reports nothing (a worker's) is seen by it alone
       await until('the mark gone once the run ends',
         () => !mark('s-2').classList.contains('is-running'), 8000);
       const agentGone = getComputedStyle(mark('s-2').querySelector('.session-agent')).display === 'none';
@@ -5425,13 +5555,17 @@
     try {
       await loadShell();
       await stub('/__stub/active-runs', { 's-2': 'r-live' });
+      win().sessionManager.refreshActivity();  // the tick: a run that reports nothing (a worker's) is seen by it alone
       await until('the mark', () => mark('s-2') && mark('s-2').classList.contains('is-running'), 8000);
       cookie('stub_active', 'broken');
-      await sleep(5000);  // more than one poll interval, all of them failing
+      const pane = win().sessionManager;
+      await pane.refreshActivity();  // two polls, both failing
+      await pane.refreshActivity();
       if (!mark('s-2').classList.contains('is-running')) return false;  // the mark stood
       if ($$('.pk-toast--error').length) return false;  // and said nothing about it
       cookie('stub_active', '');
       await stub('/__stub/active-runs', {});
+      win().sessionManager.refreshActivity();  // the tick: a run that reports nothing (a worker's) is seen by it alone
       await until('the mark gone once the poll works again',
         () => !mark('s-2').classList.contains('is-running'), 8000);
       return true;
@@ -6262,7 +6396,8 @@
     pane.readListIfChanged = () => {};
     await stub('/__stub/sessions', { session_id: 's-refreshed', title: 'Made elsewhere', has_children: false });
     try {
-      await sleep(5000);   // long enough that a timer reloading the list would have fired (the activity tick: 4 s)
+      await pane.refreshActivity();   // the activity poll, which asks on a tick, reads no list
+      await sleep(2000);
       need(!sessionButton('s-refreshed', 'open'), 'the list reloaded by itself');
       $('.sessions-head [data-act="refresh"]').click();
       await until('the new session listed', () => sessionButton('s-refreshed', 'open'));

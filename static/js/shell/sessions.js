@@ -101,14 +101,23 @@ function folderId(name) {
 }
 
 /**
- * How often the pane asks which sessions are running.
+ * How often the pane asks which sessions are running when no run event said so.
  *
- * A run is the thing being watched, and runs last from seconds to hours -- so the
- * mark has to appear soon after Send, not eventually. Four seconds is short enough
- * that it feels immediate and long enough that an idle pane is quiet; the poll is
- * one request with a list of ids in it, and it sleeps while the tab is hidden.
+ * A run that reports (a turn with its person there, a sub-agent's, work that goes on after its turn) is asked about
+ * as soon as it starts, asks, ends or -- a background run -- takes a step (watchActivity). The tick is for the runs
+ * that report nothing: a worker's, a program's in the API (docs/run_events.md, "Turns"). Their mark may come a tick
+ * late; the poll is one request with a list of ids in it, and it sleeps while the tab is hidden.
  */
-const ACTIVITY_POLL_MS = 4000;
+const ACTIVITY_POLL_MS = 15000;
+
+/** How long a wave of run events is gathered before the pane asks once, at least how far apart two asks are, and
+ * when a run that answered is asked about again (its session is saved after its last event: its mark goes then). */
+const ACTIVITY_EVENT_MS = 300;
+const ACTIVITY_GAP_MS = 1500;
+const ACTIVITY_SETTLE_MS = 2000;
+
+/** The events a run ends with (agent_system/run_events.py). */
+const FINAL_EVENTS = new Set(['run.done', 'run.review_ready', 'run.failed', 'run.cancelled', 'run.handed_over']);
 
 /** Whether the list version the stream told is newer than the one shown. Versions are the mark's mtime in ns
  * (session_index.list_version), told and read at different moments: one older than the list shown says nothing --
@@ -613,10 +622,10 @@ export class SessionManager {
   /**
    * Which of the shown sessions an agent is working in right now.
    *
-   * Polled, not pushed. A run's start and end are all this has to catch, the pane
-   * already lives on timers, and a second long-lived stream per tab would need its own
-   * reconnect and backoff to say the same thing. The poll asks only about the rows on
-   * screen, which is also what keeps the answer free of other users' sessions.
+   * Asked when a run event says something changed, and on a slow tick for the runs that report nothing
+   * (watchActivity). Asked, not taken from the events: the answer carries what no event does -- whether this server
+   * can attach to the run, whether it answered, the background runs below a session -- and the runs of a worker. The
+   * poll asks only about the rows on screen, which is also what keeps the answer free of other users' sessions.
    *
    * A failed poll changes nothing: the marks stand until the next one corrects them.
    * Better a mark one tick stale than a list that flickers empty on one bad request.
@@ -701,10 +710,61 @@ export class SessionManager {
     this.loadSessions();
   }
 
-  /** Start the activity poll. The shell owns the cadence, as it does for health. */
+  /** Whether a run event changes what the activity poll answers: a run begins or ends (its mark, whether it can be
+   * joined), or work that goes on after its turn takes a step (its box in the chat shows the steps the answer brings)
+   * -- in a session the poll asks about, or below one. A turn's own steps the chat follows; a question, its answer and
+   * a heartbeat change nothing the poll says. A chat's turn beginning anywhere counts: a session started elsewhere is
+   * asked about once the list shows it, and its mark should be there then. */
+  eventAsksActivity(event) {
+    const begins = event.type === 'run.queued' || event.type === 'run.started';
+    const kind = begins || FINAL_EVENTS.has(event.type) || (event.type === 'run.step' && event.source === 'background');
+    if (!kind) return false;
+    if (begins && event.source === 'chat') return true;
+    // the sessions refreshActivity asks about, without visibleIds' warning on every event
+    const asked = new Set([this.currentSessionId, ...(window.chatModule?.backgroundParents?.() || []),
+      ...this.sessions.map((s) => s.session_id), ...[...this.expanded.values()].flatMap((children) => (children || []).map((c) => c.session_id))]);
+    return asked.has(event.run_id) || asked.has(event.parent_session);
+  }
+
+  /** Start the activity poll: at once on a run event that changes what it answers, else on the tick. The shell owns
+   * the cadence, as it does for health. */
   watchActivity(everyMs = ACTIVITY_POLL_MS) {
     this.refreshActivity();
     document.addEventListener('visibilitychange', () => this.refreshActivity());
+    let soon = null;
+    let asking = false;
+    let again = false;
+    let last = 0;
+    let lost = false;
+    // One ask at a time, and not closer than the gap: a wave of sub-agents or a coding CLI's steps is asked about as
+    // it goes, never once per event -- and a slow answer is not overtaken by the next before it is drawn.
+    const ask = (wait = ACTIVITY_EVENT_MS) => {
+      if (asking) { again = true; return; }
+      if (soon) return;
+      soon = setTimeout(async () => {
+        soon = null;
+        asking = true;
+        last = Date.now();
+        try {
+          await this.refreshActivity();
+        } finally {
+          asking = false;
+          if (again) { again = false; ask(); }
+          // a hidden tab keeps the other rows' marks as they were: those would ask again for good
+          else if (document.visibilityState === 'visible' && [...this.active.values()].some((run) => run.answered)) {
+            ask(ACTIVITY_SETTLE_MS);
+          }
+        }
+      }, Math.max(wait, ACTIVITY_GAP_MS - (Date.now() - last)));
+    };
+    followRuns({
+      onEvent: (event) => { if (this.eventAsksActivity(event)) ask(); },
+      // a stream opened anew is not told what it missed
+      onState: (state) => {
+        if (state === 'lost') lost = true;
+        else if (state === 'open' && lost) { lost = false; ask(); }
+      },
+    });
     return setInterval(() => this.refreshActivity(), everyMs);
   }
 
