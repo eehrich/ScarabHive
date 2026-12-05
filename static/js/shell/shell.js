@@ -8,7 +8,7 @@ import { Picker } from './picker.js';
 import { ServerControls } from './server.js';
 import { AgentRunsPill } from './agent_runs.js';
 import { ActivityTree } from './activity.js';
-import { TURNS } from '/static/kit/run-events.js';
+import { TURNS, followRuns } from '/static/kit/run-events.js';
 import { FULL_VIEW, loadView, shownCatalog, shownPanels, shownWidgets, viewMenu } from './views.js';
 
 const SESSIONS_OPEN_KEY = 'scarabhive.sessionsOpen';
@@ -170,15 +170,19 @@ function closeSheet() {
 /** Set while a restart is watched: the status bar is that watch's to write until the server is back. */
 let serverBusy = false;
 let server;
+let healthAsked = 0;
 
 async function pollHealth() {
   if (serverBusy) return;
   const state = $('connectionState');
+  const mine = ++healthAsked;  // the last one asked tells: an older answer, late, would say what no longer is
   try {
     const health = await api('/health', { quiet: true });
+    if (mine !== healthAsked) return;
     render(state, html`<span class="pk-dot pk-dot--ok"></span> <span>Connected</span>`);
     $('versionLabel').textContent = health.version ? `v${health.version}` : '';
   } catch {
+    if (mine !== healthAsked) return;
     render(state, html`<span class="pk-dot pk-dot--danger"></span> <span>Offline</span>`);
   }
 }
@@ -475,6 +479,9 @@ async function start() {
   await sessions.restore();
   await openFromLink(sessions);
   setInterval(pollHealth, 30000);
+  // the run stream breaks the moment the server goes and opens again when it is back: asked then, the status bar
+  // says so at once; the tick stays for the version and a server that answers the stream but not /health
+  followRuns({ onState: () => pollHealth() });
   // After restore, so the first poll asks about the rows that are actually shown.
   sessions.watchActivity();
   sessions.watchList();

@@ -1491,7 +1491,9 @@ def stub_app() -> FastAPI:
         return {}
 
     @app.get("/health")
-    async def health():
+    async def health(request: Request):
+        if request.cookies.get("stub_health") == "down":
+            return JSONResponse({"detail": "down"}, status_code=503)
         return {"status": "ok", "version": "9.9.9", "uptime_seconds": 60, "python_version": "3.12", "packages": {}}
 
     @app.get("/chat/commands")
@@ -2083,6 +2085,7 @@ EXPECTED = [
     'a server from before the panel settings still has the chat settings shown and saved',
     'logging out forgets the layout of the user who left',
     'an expired or deactivated sign-in goes to the login page and comes back',
+    'the status bar says offline as the run stream breaks and connected as it opens again, before the next health tick',
     'a server failure at start is shown, not a dead page',
     'the login page returns only to this site',
     'without authentication the login page lets the owner straight in',

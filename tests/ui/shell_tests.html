@@ -7397,6 +7397,21 @@
       && !trap;
   });
 
+  await check('the status bar says offline as the run stream breaks and connected as it opens again, before the next health tick', async () => {
+    await go(`/?load=${performance.now()}`);
+    const loaded = performance.now();
+    await until('the health poll', () => $('#connectionState').textContent.includes('Connected'));
+    cookie('stub_health', 'down');  // the stub's stream ends every ten seconds, as it would for a server that went
+    try {
+      await until('offline as the stream breaks', () => $('#connectionState').textContent.includes('Offline'), 20000);
+    } finally {
+      cookie('stub_health', '');
+    }
+    await until('connected as it opens again', () => $('#connectionState').textContent.includes('Connected'), 20000);
+    // the tick asks every 30 s from the start: both came before it could have
+    return need(performance.now() - loaded < 29000, `took ${Math.round(performance.now() - loaded)} ms`);
+  });
+
   await check('a server failure at start is shown, not a dead page', async () => {
     account('broken');
     await go(`/?load=${performance.now()}`);
