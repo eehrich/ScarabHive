@@ -121,8 +121,8 @@ def results(tmp_path_factory):
 
 
 EXPECTED = [
-    'opened on a session, the panel counts its tasks by status and draws each with what can be done to it',
-    'the filters narrow the tasks by status and priority and say how many are shown',
+    'opened on a session, the panel says how far its tasks are and lists the open ones, what moves first, each with what can be done to it',
+    'the view shows the open, the done or all tasks and is kept; the filter narrows by text, tag and priority and says how many are shown',
     'an action acts on the session whose task was clicked, also while the list switches',
     'start and complete change the task on the server, and a completed dependency unblocks the next',
     'deleting asks first: cancelled the task stays, confirmed it goes',

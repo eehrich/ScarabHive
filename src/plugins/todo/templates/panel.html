@@ -1,27 +1,26 @@
 {% extends "kit/panel_base.html" %}
+{% from "kit/macros.html" import icon %}
 {% block title %}Todos{% endblock %}
 {% block head %}<link rel="stylesheet" href="/plugins/{{ plugin }}/static/panel.css">{% endblock %}
 {% block toolbar %}<pk-session></pk-session><pk-refresh interval="60" auto live></pk-refresh>{% endblock %}
 {% block content %}
-<div class="pk-stats" id="stats"><span class="pk-skeleton"></span></div>
-<div class="pk-row">
-  <select id="statusFilter" class="pk-select pk-select--sm td-filter" aria-label="Status">
-    <option value="">Every status</option>
-    <option value="not-started">Not started</option>
-    <option value="in-progress">In progress</option>
-    <option value="blocked">Blocked</option>
-    <option value="completed">Completed</option>
-    <option value="cancelled">Cancelled</option>
-  </select>
-  <select id="priorityFilter" class="pk-select pk-select--sm td-filter" aria-label="Priority">
+<div id="stats" class="td-summary"><span class="pk-skeleton"></span></div>
+<div id="filters" class="pk-filters td-filters" hidden>
+  <div class="pk-segmented" role="radiogroup" aria-label="Show">
+    <label><input type="radio" name="view" value="open" checked> Open <span class="pk-tab-count" data-count="open"></span></label>
+    <label><input type="radio" name="view" value="done"> Done <span class="pk-tab-count" data-count="done"></span></label>
+    <label><input type="radio" name="view" value="all"> All <span class="pk-tab-count" data-count="all"></span></label>
+  </div>
+  <label class="pk-search pk-grow">{{ icon('search') }}<input id="query" class="pk-input pk-input--sm" type="search" placeholder="Filter by title, text or tag" aria-label="Filter"></label>
+  <select id="priorityFilter" class="pk-select pk-select--sm" aria-label="Priority">
     <option value="">Every priority</option>
     <option value="critical">Critical</option>
     <option value="high">High</option>
     <option value="medium">Medium</option>
     <option value="low">Low</option>
   </select>
-  <span class="pk-muted" id="shown"></span>
 </div>
-<div id="tasks" class="pk-stack"><span class="pk-skeleton"></span></div>
+<div class="pk-muted td-shown" id="shown"></div>
+<div id="tasks" class="td-list"><span class="pk-skeleton"></span></div>
 {% endblock %}
 {% block scripts %}<script type="module" src="/plugins/{{ plugin }}/static/panel.js"></script>{% endblock %}

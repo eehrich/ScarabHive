@@ -1,5 +1,14 @@
-/* Memory: only what the kit has no component for -- the memory cell of the table and the content in the drawer.
+/* Memory: only what the kit has no component for -- the figures line, the memory cell of the table and the content in
+   the drawer.
    Tokens only. */
+
+.mm-summary { margin-bottom: var(--space-3); }
+.mm-figures { flex-wrap: wrap; gap: var(--space-1) var(--space-4); font-size: var(--text-sm); }
+.mm-n { color: var(--text-primary); font-weight: 600; font-size: var(--text-lg); font-variant-numeric: tabular-nums; }
+.mm-filters { margin-bottom: var(--space-2); align-items: center; }
+.mm-shown { font-size: var(--text-sm); margin-bottom: var(--space-2); }
+.mm-keyword { font: inherit; font-size: var(--text-xs); cursor: pointer; border: 0; }
+.mm-keyword:hover { color: var(--text-primary); }
 
 .mm-table tbody tr { cursor: pointer; }
 .mm-memory { min-width: 16rem; }

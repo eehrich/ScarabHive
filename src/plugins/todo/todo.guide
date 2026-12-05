@@ -47,13 +47,22 @@ session changes something; the reload button reloads at once.
 
 @{h2}What you see
 
-@{bullet}The figures at the top: all tasks, and how many are not started,
-in progress, blocked, cancelled and completed, with the share completed.
-@{bullet}Two filters, by status and by priority, and how many tasks they
-leave.
-@{bullet}Each task with its status, id, title, priority, age, tags,
-description and progress, what it depends on and what it blocks. A task
-not started that waits on an unfinished one is marked @{i}waiting@{ui}.
+@{bullet}At the top, how far the session is: the tasks completed of those
+still meant to be done (a cancelled one is not), with a bar, and below it
+how many are in progress, blocked or waiting, still to start and cancelled.
+@{bullet}@{b}Open@{ub}, @{b}Done@{ub} and @{b}All@{ub}, each with its count:
+open is everything not completed or cancelled. The panel starts on Open and
+keeps your choice for next time.
+@{bullet}A filter by title, description, id or tag -- a click on a tag puts
+it there -- and one by priority; with either set, the panel says how many
+tasks they leave.
+@{bullet}One row per task: its status as an icon, title, priority (medium,
+the usual one, is left out), description, progress while it is under way,
+its id, when it was created, started or done, the tasks it comes after and
+before by title, and its tags. A task not started that waits on an
+unfinished one is marked @{i}waiting@{ui}. Open tasks are listed in
+progress first, then blocked or waiting, then those to start, the more
+urgent before the less; done ones the latest first.
 
 @{h2}What you can do
 

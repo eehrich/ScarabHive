@@ -1,8 +1,9 @@
 // Todos: the task list the agents keep for the session open in the chat (or the one a link names, ?session_id=).
-import { api, html, render, icon, confirm, session, emptyState, stat } from '/static/kit/panel-kit.js';
+import { api, html, render, icon, confirm, session, emptyState, localTime } from '/static/kit/panel-kit.js';
 
 const BASE = new URL('..', import.meta.url).pathname;  // /plugins/<instance>/
 const $ = (id) => document.getElementById(id);
+const VIEW_KEY = `td.view:${location.pathname}`;
 
 /** The tasks shown, or null: no session open, or they could not be loaded. */
 let tasks = null;
@@ -14,23 +15,24 @@ let rerun = false;  // a run event came while a load was on its way (which may p
 
 // A stored word, not a run: nothing behind it turns, and a priority is no severity.
 const STATUSES = {
-  'not-started': { label: 'Not started', icon: 'square', kind: '' },
-  'in-progress': { label: 'In progress', icon: 'loader-circle', kind: 'info' },
-  blocked: { label: 'Blocked', icon: 'ban', kind: 'warn' },
-  completed: { label: 'Completed', icon: 'circle-check', kind: 'ok' },
-  cancelled: { label: 'Cancelled', icon: 'circle-x', kind: '' },
+  'not-started': { label: 'Not started', icon: 'circle-dashed' },
+  'in-progress': { label: 'In progress', icon: 'loader-circle' },
+  blocked: { label: 'Blocked', icon: 'ban' },
+  completed: { label: 'Completed', icon: 'circle-check' },
+  cancelled: { label: 'Cancelled', icon: 'circle-x' },
 };
-const PRIORITIES = { critical: 'danger', high: 'warn', medium: 'info', low: '' };
+const DONE = new Set(['completed', 'cancelled']);
+const PRIORITIES = { critical: 'danger', high: 'warn', medium: '', low: '' };
+const RANK = { critical: 0, high: 1, medium: 2, low: 3 };
 
 const number = (value) => value.toLocaleString();
 const badge = (kind, content) => html`<span class="pk-badge${kind ? ` pk-badge--${kind}` : ''}">${content}</span>`;
+const when = (stamp) => html`<time datetime="${stamp}" title="${localTime(stamp)}">${localTime(stamp, { relative: true })}</time>`;
+// not started but waiting on another task: started, the server would block it at once; it completes like a blocked one
+const waiting = (task) => task.status === 'not-started' && task.is_blocked;
 
-function ago(stamp) {
-  const seconds = Math.max(0, Math.floor((Date.now() - new Date(stamp)) / 1000));
-  if (seconds < 60) return `${seconds}s ago`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
-  return `${Math.floor(seconds / 86400)}d ago`;
+function chosenView() {
+  try { return localStorage.getItem(VIEW_KEY) || 'open'; } catch { return 'open'; }
 }
 
 // ------------------------------------------------------------------------ data
@@ -72,58 +74,79 @@ async function refresh(event) {
 function show(list, sessionId) {
   tasks = list;
   shownFor = sessionId;
+  $('filters').hidden = !list || !list.length;
   drawTasks();
 }
 
+/** How far the session is: done of what is still meant to be done (a cancelled task is not), and what holds the rest. */
 function drawStats() {
   const count = (status) => tasks.filter((task) => task.status === status).length;
   const done = count('completed');
-  render($('stats'), [
-    stat('Tasks', number(tasks.length), { key: 'total' }),
-    stat('Not started', number(count('not-started')), { key: 'not-started' }),
-    stat('In progress', number(count('in-progress')), { key: 'in-progress' }),
-    stat('Blocked', number(count('blocked')), { key: 'blocked' }),
-    stat('Cancelled', number(count('cancelled')), { key: 'cancelled' }),
-    stat('Completed',
-      html`${number(done)} <span class="pk-muted td-share">${tasks.length ? Math.round((done / tasks.length) * 100) : 0}%</span>`,
-      { key: 'completed', sub: html`<progress class="pk-progress" value="${done}" max="${tasks.length || 1}"></progress>` }),
-  ]);
+  const cancelled = count('cancelled');
+  const meant = tasks.length - cancelled;
+  const share = meant ? Math.round((done / meant) * 100) : 0;
+  const part = (key, value, label) => value
+    ? html`<span data-stat="${key}"><span class="td-n">${number(value)}</span> ${label}</span>` : '';
+  render($('stats'), tasks.length ? html`
+    <div class="pk-row td-headline">
+      <span class="td-done"><span data-stat="completed"><span class="td-n">${number(done)}</span></span> of <span data-stat="planned"><span class="td-n">${number(meant)}</span></span> done</span>
+      <span class="pk-muted" data-stat="share">${share}%</span>
+      <progress class="pk-progress pk-progress--ok pk-grow" value="${done}" max="${meant || 1}"></progress>
+    </div>
+    <div class="pk-row pk-muted td-counts">
+      ${part('in-progress', count('in-progress'), 'in progress')}
+      ${part('blocked', count('blocked') + tasks.filter(waiting).length, 'blocked or waiting')}
+      ${part('not-started', count('not-started') - tasks.filter(waiting).length, 'to start')}
+      ${part('cancelled', cancelled, 'cancelled')}
+    </div>` : '');
 }
 
 // ----------------------------------------------------------------------- tasks
 
-function taskCard(task) {
-  const state = STATUSES[task.status] || { label: task.status, icon: 'square', kind: '' };
-  const button = (act, name, label, ghost = false) =>
-    html`<button type="button" class="pk-btn pk-btn--sm${ghost ? ' pk-btn--ghost' : ''}" data-act="${act}" data-task="${task.task_id}">${icon(name, { size: 'sm' })} ${label}</button>`;
-  // not started but waiting on another task: started, the server would block it at once; it completes like a blocked one
-  const waiting = task.status === 'not-started' && task.is_blocked;
+/** Open work first, what moves before what waits, the more urgent before the less; done work the latest first. */
+function order(list) {
+  const stage = (task) => (task.status === 'in-progress' ? 0 : task.status === 'blocked' || waiting(task) ? 1
+    : task.status === 'not-started' ? 2 : 3);
+  return list.map((task, index) => ({ task, index })).sort((a, b) => stage(a.task) - stage(b.task)
+    || (stage(a.task) === 3
+      ? String(b.task.updated_at).localeCompare(String(a.task.updated_at))
+      : (RANK[a.task.priority] ?? 9) - (RANK[b.task.priority] ?? 9))
+    || a.index - b.index).map(({ task }) => task);
+}
+
+function taskRow(task) {
+  const state = STATUSES[task.status] || { label: task.status, icon: 'circle-dashed' };
+  const titleOf = (id) => tasks.find((one) => one.task_id === id)?.title;
+  const named = (ids) => ids.map((id, i) => html`${i ? ', ' : ''}<span title="${id}">${titleOf(id) || id}</span>`);
+  const button = (act, name, label) => html`<button type="button" class="pk-btn pk-btn--sm" data-act="${act}" data-task="${task.task_id}">${icon(name, { size: 'sm' })} ${label}</button>`;
   const actions = [
-    task.status === 'not-started' && !waiting && button('start', 'play', 'Start'),
-    (task.status === 'in-progress' || task.status === 'blocked' || waiting) && button('complete', 'check', 'Complete'),
-    !task.blocks.length && button('delete', 'trash-2', 'Delete', true),  // the server refuses a task others depend on
+    task.status === 'not-started' && !waiting(task) && button('start', 'play', 'Start'),
+    (task.status === 'in-progress' || task.status === 'blocked' || waiting(task)) && button('complete', 'check', 'Complete'),
+    // the server refuses a task others depend on
+    !task.blocks.length && html`<button type="button" class="pk-btn pk-btn--sm pk-btn--ghost pk-btn--icon" data-act="delete" data-task="${task.task_id}" aria-label="Delete" title="Delete">${icon('trash-2', { size: 'sm' })}</button>`,
   ].filter(Boolean);
-  return html`<article class="pk-card td-task" data-task="${task.task_id}" data-status="${task.status}">
-    <div class="pk-card-head">
-      ${badge(state.kind, html`${icon(state.icon, { size: 'sm' })} ${state.label}`)}
-      ${waiting ? badge('warn', 'waiting') : ''}
-      <span class="pk-mono pk-muted">${task.task_id}</span>
-      <h3 class="pk-card-title pk-grow">${task.title}</h3>
-      ${badge(PRIORITIES[task.priority], task.priority)}
+  const moving = task.status === 'in-progress' || (task.progress > 0 && task.progress < 100 && !DONE.has(task.status));
+  return html`<article class="td-task" data-task="${task.task_id}" data-status="${task.status}">
+    <span class="td-state" title="${state.label}">${icon(state.icon, { size: 'sm', label: state.label })}</span>
+    <div class="td-body">
+      <div class="td-line">
+        <span class="td-title">${task.title}</span>
+        ${waiting(task) ? badge('warn', 'waiting') : ''}
+        ${task.status === 'blocked' ? badge('warn', 'blocked') : ''}
+        ${PRIORITIES[task.priority] || task.priority === 'low' ? badge(PRIORITIES[task.priority], task.priority) : ''}
+      </div>
+      ${task.description ? html`<div class="td-description">${task.description}</div>` : ''}
+      ${moving ? html`<div class="pk-row td-progress"><progress class="pk-progress pk-grow" value="${task.progress}" max="100"></progress><span class="pk-muted">${task.progress}%</span></div>` : ''}
+      <div class="pk-row pk-muted td-meta">
+        <span class="pk-mono">${task.task_id}</span>
+        ${task.completed_at && task.status === 'completed' ? html`<span>done ${when(task.completed_at)}</span>`
+          : task.started_at ? html`<span>started ${when(task.started_at)}</span>` : html`<span>created ${when(task.created_at)}</span>`}
+        ${task.depends_on.length ? html`<span class="td-deps">after ${named(task.depends_on)}</span>` : ''}
+        ${task.blocks.length ? html`<span class="td-deps">before ${named(task.blocks)}</span>` : ''}
+        ${task.tags.map((tag) => html`<button type="button" class="pk-badge td-tag" data-tag="${tag}" title="Filter by ${tag}">${tag}</button>`)}
+      </div>
     </div>
-    <div class="pk-row pk-muted td-meta">
-      <span>created ${ago(task.created_at)}</span>
-      ${task.started_at ? html`<span>started ${ago(task.started_at)}</span>` : ''}
-      ${task.tags.map((tag) => badge('', tag))}
-    </div>
-    ${task.description ? html`<p class="td-description">${task.description}</p>` : ''}
-    <div class="pk-row td-progress">
-      <progress class="pk-progress pk-grow" value="${task.progress}" max="100"></progress>
-      <span class="pk-muted">${task.progress}%</span>
-    </div>
-    ${task.depends_on.length ? html`<div class="pk-muted">Depends on <span class="pk-mono">${task.depends_on.join(', ')}</span></div>` : ''}
-    ${task.blocks.length ? html`<div class="pk-muted">Blocks <span class="pk-mono">${task.blocks.join(', ')}</span></div>` : ''}
-    ${actions.length ? html`<div class="pk-row td-actions">${actions}</div>` : ''}
+    ${actions.length ? html`<div class="td-actions">${actions}</div>` : ''}
   </article>`;
 }
 
@@ -133,27 +156,37 @@ function drawTasks() {
     render($('tasks'), '');
     return;
   }
-  const status = $('statusFilter').value;
+  const view = document.querySelector('input[name="view"]:checked').value;
   const priority = $('priorityFilter').value;
-  const shown = tasks.filter((task) => (!status || task.status === status) && (!priority || task.priority === priority));
-  $('shown').textContent = tasks.length ? `${shown.length} of ${tasks.length} tasks` : '';
-  render($('tasks'), shown.length
-    ? shown.map(taskCard)
-    : emptyState('list-todo', tasks.length ? 'No task matches the filters' : 'No tasks in this session'));
+  const words = $('query').value.trim().toLowerCase();
+  const open = tasks.filter((task) => !DONE.has(task.status));
+  const counts = { open: open.length, done: tasks.length - open.length, all: tasks.length };
+  document.querySelectorAll('[data-count]').forEach((badgeEl) => { badgeEl.textContent = number(counts[badgeEl.dataset.count]); });
+  const inView = view === 'all' ? tasks : view === 'done' ? tasks.filter((task) => DONE.has(task.status)) : open;
+  const matches = (task) => !words || [task.title, task.description, task.task_id, ...task.tags]
+    .some((text) => String(text || '').toLowerCase().includes(words));
+  const shown = order(inView.filter((task) => (!priority || task.priority === priority) && matches(task)));
+  const narrowed = priority || words;
+  $('shown').textContent = narrowed && inView.length ? `${shown.length} of ${inView.length} shown` : '';
+  render($('tasks'), shown.length ? shown.map(taskRow)
+    : !tasks.length ? emptyState('list-todo', 'No tasks in this session', 'The agents add tasks here as they plan their work.')
+      : narrowed && inView.length ? emptyState('filter', 'No task matches the filters')
+        : view === 'open' ? emptyState('circle-check', 'Nothing open', `All ${number(tasks.length)} tasks are done or cancelled.`)
+          : emptyState('list-todo', 'Nothing done yet'));
 }
 
 // --------------------------------------------------------------------- actions
 
 async function act(button) {
   const { act: action, task: taskId } = button.dataset;
-  // the session and task of the card clicked: the list may be another session's by the time the answer is in
+  // the session and task of the row clicked: the list may be another session's by the time the answer is in
   const sessionId = shownFor;
   const task = tasks.find((one) => one.task_id === taskId);
   if (action === 'delete' && !await confirm(`Delete the task “${task.title}”?`,
     { title: 'Delete task', confirmLabel: 'Delete', danger: true })) return;
-  button.disabled = true;  // until the card is drawn anew: a second click would be refused as out of date
+  button.disabled = true;  // until the row is drawn anew: a second click would be refused as out of date
   const [path, method] = { start: ['/start', 'POST'], complete: ['/complete', 'POST'], delete: ['', 'DELETE'] }[action];
-  // api() shows a failure; loaded anew either way, as a refusal means the card was out of date
+  // api() shows a failure; loaded anew either way, as a refusal means the row was out of date
   await api(`${BASE}tasks/${encodeURIComponent(taskId)}${path}?session_id=${encodeURIComponent(sessionId)}`, { method })
     .catch(() => {});
   refresh();
@@ -161,13 +194,27 @@ async function act(button) {
 
 // ---------------------------------------------------------------------- wiring
 
+const view = chosenView();
+const choice = document.querySelector(`input[name="view"][value="${view}"]`);
+if (choice) choice.checked = true;
 document.addEventListener('refresh', refresh);
 document.addEventListener('sessionscope', refresh);
-$('statusFilter').addEventListener('change', drawTasks);
-$('priorityFilter').addEventListener('change', drawTasks);
+$('filters').addEventListener('change', (event) => {
+  if (event.target.name === 'view') {
+    try { localStorage.setItem(VIEW_KEY, event.target.value); } catch { /* kept for this page only */ }
+  }
+  drawTasks();
+});
+$('query').addEventListener('input', drawTasks);
 $('tasks').addEventListener('click', (event) => {
+  const tag = event.target.closest('button[data-tag]');
+  if (tag) {
+    $('query').value = tag.dataset.tag;
+    drawTasks();
+    return;
+  }
   const button = event.target.closest('button[data-act]');
-  // not the second click of a double click: on a card drawn anew in between it would hit the button now in its place
+  // not the second click of a double click: on a row drawn anew in between it would hit the button now in its place
   if (button && event.detail < 2) act(button);
 });
 

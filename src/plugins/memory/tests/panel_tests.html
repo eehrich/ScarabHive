@@ -32,7 +32,7 @@
   const $ = (selector) => doc().querySelector(selector);
   const go = (path) => new Promise((resolve) => { frame.onload = resolve; frame.src = path; });
   const tell = (message) => frame.contentWindow.postMessage(message, location.origin);
-  const statValue = (key) => $(`#stats [data-stat="${key}"] .pk-stat-value`)?.textContent;
+  const statValue = (key) => $(`#stats [data-stat="${key}"] .mm-n`)?.textContent;
   const rows = () => [...doc().querySelectorAll('#memories tbody tr')];
   const ids = () => rows().map((row) => row.dataset.memory).join();
   const row = (id) => $(`#memories tr[data-memory="${id}"]`);
@@ -65,8 +65,11 @@
     const drawn = first.querySelector('.mm-title').textContent === 'Python type hints'
       && first.querySelector('.mm-content').textContent === 'Always annotate function parameters in Python code'
       && [...first.querySelectorAll('.mm-meta .pk-badge')].map((one) => one.textContent).join() === 'python,typing'
-      && first.querySelector('.pk-badge--warn')?.textContent === '9/10' && row('mem_002').querySelector('.pk-badge--info')?.textContent === '6/10'
-      && row('mem_003').textContent.includes('3/10') && !row('mem_003').querySelector('.pk-badge--warn, .pk-badge--info')
+      // a weight, not a warning: only the high ones stand out
+      && first.querySelector('.pk-badge--accent')?.textContent === '9/10' && row('mem_002').textContent.includes('6/10')
+      && !row('mem_002').querySelector('.pk-badge--accent, .pk-badge--warn, .pk-badge--info')
+      && row('mem_003').textContent.includes('3/10') && !row('mem_003').querySelector('.pk-badge--accent')
+      && first.querySelector('.mm-time time').getAttribute('title').length > 0
       && row('mem_003').querySelectorAll('.mm-meta .pk-badge').length === 0
       && cells('accesses') === '1,3,0' && $('#memories thead').textContent.includes('Last accessed');
     return stats && drawn && $('#shown').hidden && !$('#searchForm').hidden && $('#clearSearch').hidden;
@@ -77,6 +80,38 @@
     await until('the memories of s-3', () => statValue('total') === '101' && rows().length === 100);
     return rows()[0].dataset.memory === 'mem_101' && !row('mem_001') && !$('#shown').hidden
       && $('#shown').textContent === 'The 100 most recently accessed of 101 memories';
+  });
+
+  await check('typing narrows the list at once, a keyword clicked or an importance does too, and a search by meaning is not narrowed', async () => {
+    await go('/plugins/memory/?session_id=s-1');
+    await until('the memories of s-1', () => ids() === 'mem_001,mem_002,mem_003');
+    const type = (text) => { $('#query').value = text; $('#query').dispatchEvent(new Event('input')); };
+    type('PEP');
+    const byText = ids() === 'mem_003' && $('#shown').textContent === '1 of 3 shown';
+    type('');
+    const back = ids() === 'mem_001,mem_002,mem_003' && $('#shown').hidden;
+    row('mem_002').querySelector('.mm-keyword[data-keyword="deploy"]').click();
+    const byKeyword = $('#query').value === 'deploy' && ids() === 'mem_002' && !drawer().open;
+    type('');
+    const importance = $('#importanceFilter');
+    importance.value = '5';
+    importance.dispatchEvent(new Event('change'));
+    const byImportance = ids() === 'mem_001,mem_002' && $('#shown').textContent === '2 of 3 shown';
+    importance.value = '8';
+    importance.dispatchEvent(new Event('change'));
+    type('deploy');
+    const none = ids() === '' && $('#memories').textContent.includes('No memory matches the filter');
+    importance.value = '';
+    importance.dispatchEvent(new Event('change'));
+    // Enter searches by meaning: what is typed is then the query, not a filter of the results
+    search('python code');
+    await until('the results', () => $('#shown').textContent === '2 found for “python code”');
+    const searchedAll = ids().split(',').length === 2;
+    type('python code, more');
+    const notNarrowed = ids().split(',').length === 2;
+    type('');  // emptied, the search goes with it
+    await until('the list again', () => ids() === 'mem_001,mem_002,mem_003' && $('#clearSearch').hidden);
+    return byText && back && byKeyword && byImportance && none && searchedAll && notNarrowed;
   });
 
   await check('a session without memories says so', async () => {

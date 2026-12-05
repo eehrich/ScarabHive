@@ -4,13 +4,18 @@
 {% block head %}<link rel="stylesheet" href="/plugins/{{ plugin }}/static/panel.css">{% endblock %}
 {% block toolbar %}<pk-session></pk-session><pk-refresh interval="60" auto live></pk-refresh>{% endblock %}
 {% block content %}
-<div class="pk-stats" id="stats"><span class="pk-skeleton"></span></div>
-<form id="searchForm" class="pk-row" hidden>
-  <label class="pk-search pk-grow">{{ icon('search') }}<input id="query" class="pk-input pk-input--sm" type="search" maxlength="500" placeholder="Search memories by meaning" aria-label="Search" required></label>
-  <button type="submit" class="pk-btn pk-btn--sm">Search</button>
+<div id="stats" class="mm-summary"><span class="pk-skeleton"></span></div>
+<form id="searchForm" class="pk-filters mm-filters" hidden>
+  <label class="pk-search pk-grow">{{ icon('search') }}<input id="query" class="pk-input pk-input--sm" type="search" maxlength="500" placeholder="Filter, or Enter to search by meaning" aria-label="Filter or search" required></label>
+  <select id="importanceFilter" class="pk-select pk-select--sm" aria-label="Importance">
+    <option value="">Any importance</option>
+    <option value="5">5 and up</option>
+    <option value="8">8 and up</option>
+  </select>
+  <button type="submit" class="pk-btn pk-btn--sm">{{ icon('sparkles', size='sm') }} Search by meaning</button>
   <button type="button" id="clearSearch" class="pk-btn pk-btn--sm pk-btn--ghost" hidden>Clear</button>
 </form>
-<div class="pk-muted" id="shown" hidden></div>
+<div class="pk-muted mm-shown" id="shown" hidden></div>
 <div id="memories"></div>
 
 <dialog id="detail" class="pk-dialog pk-drawer mm-drawer" aria-labelledby="detailTitle">

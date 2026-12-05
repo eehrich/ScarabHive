@@ -1,5 +1,5 @@
 // Memory: the long-term memories the agents keep for the session open in the chat (or the one a link names, ?session_id=).
-import { api, html, render, confirm, session, emptyState, stat } from '/static/kit/panel-kit.js';
+import { api, html, render, confirm, session, emptyState, localTime } from '/static/kit/panel-kit.js';
 
 const BASE = new URL('..', import.meta.url).pathname;  // /plugins/<instance>/
 const $ = (id) => document.getElementById(id);
@@ -11,6 +11,9 @@ let shownFor = null;
 /** The search the memories shown answer, '' for the list. */
 let searched = '';
 let drawn = null;
+/** The session whose memories are drawn, and how many it holds in all (the list may be its newest only). */
+let drawnFor = null;
+let listed = 0;
 let load = 0;
 let busy = false;
 let rerun = false;  // a run event came while a load was on its way (which may predate it): once more when it is in
@@ -20,9 +23,10 @@ let deleting = false;
 
 const number = (value) => Number(value ?? 0).toLocaleString();
 const percent = (ratio) => `${Math.round(ratio * 100)}%`;
-const time = (stamp) => new Date(stamp).toLocaleString();
+const time = (stamp) => localTime(stamp);
+const when = (stamp) => html`<time datetime="${stamp}" title="${time(stamp)}">${localTime(stamp, { relative: true })}</time>`;
 const badge = (kind, content) => html`<span class="pk-badge${kind ? ` pk-badge--${kind}` : ''}">${content}</span>`;
-const importance = (value) => badge(value >= 8 ? 'warn' : value >= 5 ? 'info' : '', `${value}/10`);
+const importance = (value) => badge(value >= 8 ? 'accent' : '', `${value}/10`);  // a weight, not a warning: no tone but the high ones
 const rows = () => [...$('memories').querySelectorAll('tr[data-memory]')];
 
 // ------------------------------------------------------------------------ data
@@ -74,31 +78,53 @@ async function refresh(event) {
 }
 
 function drawStats(stats) {
-  render($('stats'), [
-    stat('Memories', number(stats.total_memories), { key: 'total' }),
-    stat('Average importance', stats.avg_importance === null ? '–' : stats.avg_importance.toFixed(1), { key: 'importance' }),
-    stat('Accesses', number(stats.total_accesses), { key: 'accesses' }),
-  ]);
+  const part = (key, value, label) => html`<span data-stat="${key}"><span class="mm-n">${value}</span> ${label}</span>`;
+  render($('stats'), html`<div class="pk-row pk-muted mm-figures">
+    ${part('total', number(stats.total_memories), stats.total_memories === 1 ? 'memory' : 'memories')}
+    ${part('accesses', number(stats.total_accesses), 'accesses')}
+    ${part('importance', stats.avg_importance === null ? '–' : stats.avg_importance.toFixed(1), 'average importance')}
+  </div>`);
 }
 
 // -------------------------------------------------------------------- memories
 
+/** The words the list is narrowed to as they are typed ('' while a search by meaning is shown: they are its query). */
+const filterWords = () => (searched ? '' : $('query').value.trim().toLowerCase());
+const minImportance = () => Number($('importanceFilter').value) || 0;
+
 function show(list, sessionId, query, total = 0) {
-  const sameSession = sessionId === shownFor;  // memory ids repeat across sessions: mem_004 of another is another memory
   memories = list;
   shownFor = sessionId;
+  listed = total;
+  drawMemories(query);
+}
+
+function drawMemories(query = searched) {
+  const list = memories;
+  const sessionId = shownFor;
+  const sameSession = sessionId === drawnFor;  // memory ids repeat across sessions: mem_004 of another is another memory
+  drawnFor = sessionId;
+  const words = filterWords();
+  const least = minImportance();
+  const narrowed = Boolean(words || least);
+  const visible = !list ? null : list.filter((memory) => (memory.importance ?? 0) >= least
+    && (!words || [memory.title, memory.content, memory.memory_id, ...memory.keywords]
+      .some((text) => String(text || '').toLowerCase().includes(words))));
   $('shown').textContent = !list ? ''
-    : query ? `${list.length} found for “${query}”`
-      : list.length < total ? `The ${list.length} most recently accessed of ${number(total)} memories` : '';
+    : query ? `${visible.length} found for “${query}”`
+      : narrowed ? `${visible.length} of ${list.length} shown`
+        : list.length < listed ? `The ${list.length} most recently accessed of ${number(listed)} memories` : '';
   $('shown').hidden = !$('shown').textContent;
-  const key = JSON.stringify([sessionId, query, list]);
+  const key = JSON.stringify([sessionId, query, words, least, visible]);
   if (key === drawn) return;  // unchanged: the rows, and the focus on one, stay
   drawn = key;
   const focused = document.activeElement?.closest?.('#memories tr[data-memory]');
   const place = focused ? rows().indexOf(focused) : -1;
   render($('memories'), !list ? ''
-    : list.length ? table(list, query)
-      : emptyState('database', query ? 'No memory matches the search' : 'No memories in this session'));
+    : visible.length ? table(visible, query)
+      : list.length && narrowed ? emptyState('filter', 'No memory matches the filter')
+        : emptyState('database', query ? 'No memory matches the search' : 'No memories in this session',
+          query ? '' : 'The agents store here what they want to remember across turns.'));
   if (focused) focusRow(sameSession ? focused.dataset.memory : null, place);
 }
 
@@ -117,12 +143,12 @@ function table(list, query) {
       <td class="mm-memory" data-sort-value="${memory.title}">
         <div class="mm-title">${memory.title}</div>
         <div class="mm-content">${memory.content}</div>
-        <div class="pk-row mm-meta"><span class="pk-mono pk-muted">${memory.memory_id}</span>${memory.keywords.map((word) => badge('', word))}</div>
+        <div class="pk-row mm-meta"><span class="pk-mono pk-muted">${memory.memory_id}</span>${memory.keywords.map((word) => html`<button type="button" class="pk-badge mm-keyword" data-keyword="${word}" title="Filter by ${word}">${word}</button>`)}</div>
       </td>
       <td class="pk-num" data-sort-value="${memory.importance ?? ''}">${importance(memory.importance)}</td>
       <td class="pk-num" data-cell="accesses" data-sort-value="${memory.access_count ?? ''}">${number(memory.access_count)}</td>
       ${query ? html`<td class="pk-num" data-cell="match" data-sort-value="${memory.similarity ?? ''}">${percent(memory.similarity)}</td>`
-        : html`<td class="pk-mono mm-time" data-sort-value="${Date.parse(memory.accessed_at) || ''}">${time(memory.accessed_at)}</td>`}
+        : html`<td class="mm-time" data-sort-value="${Date.parse(memory.accessed_at) || ''}">${when(memory.accessed_at)}</td>`}
     </tr>`)}</tbody>
   </table></div>`;
 }
@@ -194,13 +220,35 @@ $('clearSearch').addEventListener('click', () => {
   $('query').focus();  // hidden, the button had let go of it
   refresh();
 });
+$('query').addEventListener('input', () => {
+  // emptied (the field's own clear button too): a search by meaning shown goes with it
+  if (!$('query').value && searched) {
+    clearSearch();
+    refresh();
+    return;
+  }
+  if (!searched) drawMemories();
+});
+$('importanceFilter').addEventListener('change', () => drawMemories());
 $('memories').addEventListener('click', (event) => {
+  const keyword = event.target.closest('button[data-keyword]');
+  if (keyword) {
+    if (searched) {  // the list, not the search, is what a keyword narrows
+      clearSearch();
+      $('query').value = keyword.dataset.keyword;
+      refresh();
+    } else {
+      $('query').value = keyword.dataset.keyword;
+      drawMemories();
+    }
+    return;
+  }
   const row = event.target.closest('tr[data-memory]');
   if (row) openMemory(row);
 });
 $('memories').addEventListener('keydown', (event) => {
   const row = event.target.closest('tr[data-memory]');
-  if (row && (event.key === 'Enter' || event.key === ' ')) {
+  if (row && !event.target.closest('button') && (event.key === 'Enter' || event.key === ' ')) {
     event.preventDefault();
     openMemory(row);
   }

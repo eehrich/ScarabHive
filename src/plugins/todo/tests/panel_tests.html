@@ -30,7 +30,8 @@
   const doc = () => frame.contentDocument;
   const $ = (selector) => doc().querySelector(selector);
   const go = (path) => new Promise((resolve) => { frame.onload = resolve; frame.src = path; });
-  const statValue = (key) => $(`#stats [data-stat="${key}"] .pk-stat-value`)?.textContent;
+  const statValue = (key) => $(`#stats [data-stat="${key}"] .td-n`)?.textContent;
+  const count = (view) => $(`[data-count="${view}"]`)?.textContent;
   const cards = () => [...doc().querySelectorAll('#tasks article[data-task]')];
   const ids = () => cards().map((card) => card.dataset.task).join();
   const card = (id) => $(`#tasks article[data-task="${id}"]`);
@@ -38,8 +39,20 @@
   const setFilter = (id, value) => {
     const select = $(`#${id}`);
     select.value = value;
-    select.dispatchEvent(new Event('change'));
+    select.dispatchEvent(new Event('change', { bubbles: true }));
   };
+  const setView = (value) => {
+    const choice = $(`input[name="view"][value="${value}"]`);
+    choice.checked = true;
+    choice.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  const typeFilter = (text) => {
+    $('#query').value = text;
+    $('#query').dispatchEvent(new Event('input'));
+  };
+  const head = (id) => card(id).querySelector('.td-line').textContent;
+  const sameSet = (list, expected) => [...list].sort().join() === [...expected].sort().join();
+  Object.keys(localStorage).filter((key) => key.startsWith('td.view:')).forEach((key) => localStorage.removeItem(key));
   const question = () => $('dialog.pk-dialog[open]');
   // no tick: what the check waits for has to come from what it drives, not from the next auto refresh
   const autoOff = async () => {
@@ -49,40 +62,57 @@
   const serverTasks = async (session) => (await (await fetch(`/plugins/todo/tasks?session_id=${session}`)).json()).tasks;
   const noCookie = () => { document.cookie = 'td_tasks=; path=/; max-age=0'; };
 
-  await check('opened on a session, the panel counts its tasks by status and draws each with what can be done to it', async () => {
+  await check('opened on a session, the panel says how far its tasks are and lists the open ones, what moves first, each with what can be done to it', async () => {
     await go('/plugins/todo/?session_id=s-1');
-    await until('the tasks of s-1', () => statValue('total') === '6');
-    const counts = statValue('not-started') === '2' && statValue('in-progress') === '1' && statValue('blocked') === '1'
-      && statValue('cancelled') === '1' && statValue('completed') === '1 17%' && $('#shown').textContent === '6 of 6 tasks';
-    // task_006 is not started but waits on task_002: marked so, and completed like a blocked one rather than started
-    const head = (id) => card(id).querySelector('.pk-card-head').textContent;
-    const actions = acts('task_001') === '' && acts('task_002') === 'complete' && acts('task_003') === 'complete,delete'
-      && acts('task_004') === 'delete' && acts('task_005') === 'start,delete' && acts('task_006') === 'complete,delete'
-      && head('task_006').includes('waiting') && !head('task_005').includes('waiting');
+    await until('the tasks of s-1', () => count('all') === '6');
+    // a cancelled task is not meant to be done any more: 1 of 5, not of 6
+    const summary = statValue('completed') === '1' && statValue('planned') === '5' && $('#stats [data-stat="share"]').textContent === '20%'
+      && statValue('in-progress') === '1' && statValue('blocked') === '2' && statValue('not-started') === '1' && statValue('cancelled') === '1';
+    const counts = count('open') === '4' && count('done') === '2' && $('input[name="view"]:checked').value === 'open';
+    // in progress first, then blocked or waiting (task_006 waits on task_002), then to start; the more urgent first
+    const order = ids() === 'task_002,task_003,task_006,task_005';
+    const actions = acts('task_002') === 'complete' && acts('task_003') === 'complete,delete' && acts('task_005') === 'start,delete'
+      && acts('task_006') === 'complete,delete' && head('task_006').includes('waiting') && !head('task_005').includes('waiting');
     const blocked = card('task_003');
-    const drawn = blocked.dataset.status === 'blocked' && blocked.querySelector('.pk-badge').textContent.trim() === 'Blocked'
-      && blocked.textContent.includes('Depends on task_002') && blocked.textContent.includes('Unit and browser tests')
-      && [...blocked.querySelectorAll('.td-meta .pk-badge')].map((tag) => tag.textContent).join() === 'qa,backend';
+    const drawn = blocked.dataset.status === 'blocked' && head('task_003').includes('blocked')
+      && blocked.textContent.includes('after Implement the model') && blocked.textContent.includes('Unit and browser tests')
+      && [...blocked.querySelectorAll('.td-tag')].map((tag) => tag.textContent).join() === 'qa,backend';
     const model = card('task_002');
-    const progress = model.querySelector('.td-progress progress').value === 40 && model.textContent.includes('Blocks task_003, task_006')
-      && model.querySelector('.pk-card-head').textContent.includes('critical')
-      && model.querySelector('.td-meta').textContent.includes('started') && !card('task_005').querySelector('.td-meta').textContent.includes('started');
-    return ids() === 'task_001,task_002,task_003,task_004,task_005,task_006' && counts && actions && drawn && progress;
+    const progress = model.querySelector('.td-progress progress').value === 40
+      && model.textContent.includes('before Write the tests, Update the changelog') && head('task_002').includes('critical')
+      && model.querySelector('.td-meta').textContent.includes('started') && !card('task_005').querySelector('.td-meta').textContent.includes('started')
+      && !card('task_005').querySelector('.td-progress');
+    setView('all');
+    const all = ids().startsWith('task_002,task_003,task_006,task_005,') && sameSet(ids().split(',').slice(4), ['task_001', 'task_004'])
+      && acts('task_001') === '' && acts('task_004') === 'delete';
+    setView('open');
+    return summary && counts && order && actions && drawn && progress && all;
   });
 
-  await check('the filters narrow the tasks by status and priority and say how many are shown', async () => {
-    setFilter('statusFilter', 'blocked');
-    const byStatus = ids() === 'task_003' && $('#shown').textContent === '1 of 6 tasks';
-    setFilter('statusFilter', '');
+  await check('the view shows the open, the done or all tasks and is kept; the filter narrows by text, tag and priority and says how many are shown', async () => {
+    setView('done');
+    const done = sameSet(ids().split(','), ['task_001', 'task_004']);
+    await go('/plugins/todo/?session_id=s-1');
+    await until('the tasks of s-1 again', () => count('all') === '6');
+    const kept = $('input[name="view"]:checked').value === 'done' && sameSet(ids().split(','), ['task_001', 'task_004']);
+    setView('open');
+    typeFilter('TESTS');
+    const byText = ids() === 'task_003' && $('#shown').textContent === '1 of 4 shown';
+    typeFilter('');
+    card('task_003').querySelector('.td-tag[data-tag="qa"]').click();
+    const byTag = $('#query').value === 'qa' && ids() === 'task_003';
+    typeFilter('');
     setFilter('priorityFilter', 'low');
-    const byPriority = ids() === 'task_004,task_006';
-    setFilter('statusFilter', 'not-started');
-    const both = ids() === 'task_006';
-    setFilter('statusFilter', 'completed');
-    const none = ids() === '' && $('#tasks').textContent.includes('No task matches the filters') && $('#shown').textContent === '0 of 6 tasks';
-    setFilter('statusFilter', '');
+    const byPriority = ids() === 'task_006';
+    setView('all');
+    const lowAll = ids() === 'task_006,task_004';
+    typeFilter('nothing like it');
+    const none = ids() === '' && $('#tasks').textContent.includes('No task matches the filters') && $('#shown').textContent === '0 of 6 shown';
+    typeFilter('');
     setFilter('priorityFilter', '');
-    return byStatus && byPriority && both && none && cards().length === 6;
+    const cleared = cards().length === 6 && $('#shown').textContent === '';
+    setView('open');
+    return done && kept && byText && byTag && byPriority && lowAll && none && cleared && cards().length === 4;
   });
 
   await check('an action acts on the session whose task was clicked, also while the list switches', async () => {
@@ -132,8 +162,9 @@
 
   await check('start and complete change the task on the server, and a completed dependency unblocks the next', async () => {
     await go('/plugins/todo/?session_id=s-1');
-    await until('the tasks of s-1', () => statValue('total') === '6');
+    await until('the tasks of s-1', () => count('all') === '6');
     await autoOff();
+    setView('all');  // what is done stays in sight for the checks below
     const twice = (button) => { button.click(); button.click(); };  // two clicks before the card is drawn anew: once
     twice(card('task_005').querySelector('[data-act="start"]'));
     await until('task_005 started', () => card('task_005')?.dataset.status === 'in-progress');
@@ -144,10 +175,10 @@
     await sleep(300);
     const unrefused = !$('.pk-toast--error') && card('task_005').dataset.status === 'in-progress';
     // task_003 was blocked, task_006 waited: both can be started now
-    return unrefused && statValue('in-progress') === '1' && statValue('completed') === '2 33%' && statValue('blocked') === '0'
-      && statValue('not-started') === '2' && card('task_003').dataset.status === 'not-started' && acts('task_003') === 'start,delete'
-      && acts('task_006') === 'start,delete' && !card('task_006').querySelector('.pk-card-head').textContent.includes('waiting')
-      && acts('task_002') === '' && card('task_002').querySelector('.td-progress progress').value === 100;
+    return unrefused && statValue('in-progress') === '1' && statValue('completed') === '2' && statValue('planned') === '5'
+      && statValue('blocked') === undefined && statValue('not-started') === '2' && card('task_003').dataset.status === 'not-started'
+      && acts('task_003') === 'start,delete' && acts('task_006') === 'start,delete' && !head('task_006').includes('waiting')
+      && acts('task_002') === '' && !card('task_002').querySelector('.td-progress') && count('done') === '3' && count('open') === '3';
   });
 
   await check('deleting asks first: cancelled the task stays, confirmed it goes', async () => {
@@ -156,11 +187,11 @@
     const named = asked.textContent.includes('Delete task') && asked.textContent.includes('Drop the legacy importer');
     asked.querySelector('[data-index="0"]').click();  // Cancel
     await sleep(500);
-    const kept = Boolean(card('task_004')) && statValue('total') === '6';
+    const kept = Boolean(card('task_004')) && count('all') === '6';
     card('task_004').querySelector('[data-act="delete"]').click();
     asked = await until('the question again', question);
     asked.querySelector('[data-index="1"]').click();
-    await until('task_004 gone', () => !card('task_004') && statValue('total') === '5');
+    await until('task_004 gone', () => !card('task_004') && count('all') === '5');
     return named && kept && (await serverTasks('s-1')).every((task) => task.task_id !== 'task_004');
   });
 
@@ -197,12 +228,12 @@
       $('pk-refresh [data-act="now"]').click();
       await until('the error', () => $('#stats').textContent.includes('Tasks could not be loaded'));
       const shown = $('#stats').textContent.includes('The task store is locked') && cards().length === 0 && $('#shown').textContent === '';
-      setFilter('statusFilter', 'in-progress');  // the list drawn anew: still nothing, and no word of an empty session
-      const filtered = cards().length === 0 && $('#tasks').textContent.trim() === '';
-      setFilter('statusFilter', '');
+      setView('done');  // the list drawn anew: still nothing, and no word of an empty session
+      const filtered = cards().length === 0 && $('#tasks').textContent.trim() === '' && $('#filters').hidden;
+      setView('all');
       noCookie();
       $('pk-refresh [data-act="now"]').click();
-      await until('the tasks again', () => statValue('total') === '5');
+      await until('the tasks again', () => count('all') === '5' && !$('#filters').hidden);
       return shown && filtered;
     } finally {
       noCookie();
@@ -219,7 +250,7 @@
       document.cookie = 'td_tasks=slow; path=/';
       $('pk-refresh [data-act="now"]').click();  // answered after 1.5 s
       ticking = setInterval(tick, 200);
-      await until('the tasks while the ticks go on', () => statValue('total') === '5', 4000);
+      await until('the tasks while the ticks go on', () => count('all') === '5' && cards().length === 5, 4000);
       return true;
     } finally {
       clearInterval(ticking);
@@ -231,18 +262,18 @@
     await go('/plugins/todo/');  // no shell, no link: no session
     await until('the empty state', () => $('#stats')?.textContent.includes('No session open'));
     await sleep(300);
-    return !statValue('total') && cards().length === 0 && $('#shown').textContent === '' && $('#tasks').textContent.trim() === '';
+    return !count('all') && $('#filters').hidden && cards().length === 0 && $('#shown').textContent === '' && $('#tasks').textContent.trim() === '';
   });
 
   await check('the auto refresh runs from the start and a run event of the session brings a task an agent adds', async () => {
     await go('/plugins/todo/?session_id=s-1');
-    await until('the tasks of s-1', () => statValue('total') === '5');
+    await until('the tasks of s-1', () => count('all') === '5');
     const running = $('pk-refresh').auto.running;
     await fetch('/__stub/add', { method: 'POST' });
     // what <pk-refresh live> fires for a run event of the session shown (the kit's own test follows the stream);
     // the 60 s tick cannot bring it in time
     doc().dispatchEvent(new CustomEvent('refresh', { detail: { auto: true, live: true } }));
-    await until('the added task, brought by the run event', () => statValue('total') === '6', 8000);
+    await until('the added task, brought by the run event', () => count('all') === '6', 8000);
     return running && cards().some((one) => one.textContent.includes('Added by an agent'));
   });
 

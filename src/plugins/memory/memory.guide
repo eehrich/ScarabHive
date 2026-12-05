@@ -46,16 +46,23 @@ the panel once the session holds a memory.
 
 @{h2}What you see
 
-@{bullet}Three figures: how many memories, their average importance, and
-how often agents have recalled them.
+@{bullet}A line of figures: how many memories, how often agents have
+recalled them, and their average importance.
 @{bullet}The 100 most recently used memories with title, the start of the
-text, id, keywords, importance, accesses and last access. A session with
-more says how many there are.
+text, id, keywords, importance, accesses and when last used (the exact
+time on the pointer). A session with more says how many there are. An
+importance of 8 or more stands out.
 
 @{h2}What you can do
 
-@{bullet}@{b}Search@{ub} finds memories by meaning and lists the 20
-closest with how well they match. Switching sessions drops the search.
+@{bullet}What you type narrows the list at once, by title, text, id or
+keyword; a click on a keyword puts it there. @{b}Importance@{ub} keeps
+the memories of 5 or of 8 and up. With either set, the panel says how
+many of the list are left.
+@{bullet}@{b}Enter@{ub} or @{b}Search by meaning@{ub} finds memories by
+meaning instead and lists the 20 closest with how well they match;
+@{b}Clear@{ub}, or emptying the field, brings the list back. Switching
+sessions drops the search.
 The list reloads by itself as a run of the session changes something;
 a search stays and only the figures are brought up to date, the reload
 button runs it again.

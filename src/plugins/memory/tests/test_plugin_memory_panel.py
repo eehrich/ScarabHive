@@ -178,6 +178,7 @@ def results(tmp_path_factory):
 EXPECTED = [
     'opened on a session, the panel counts its memories and lists them most recently accessed first',
     'of more than a hundred memories the hundred most recently accessed are listed, and the total said',
+    'typing narrows the list at once, a keyword clicked or an importance does too, and a search by meaning is not narrowed',
     'a session without memories says so',
     'a memory file that cannot be read is answered 503 with the reason, and shown',
     'a memory opens in the drawer with its figures and content, markup as text',

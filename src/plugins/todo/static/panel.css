@@ -1,10 +1,47 @@
-/* Todos: only what the kit has no component for. Tokens only. */
+/* Todos: only what the kit has no component for -- the summary line and the task rows. Tokens only. */
 
-.td-filter { width: auto; max-width: 14rem; }
-.td-share { font-size: var(--text-sm); font-weight: 400; }
-.td-task[data-status="completed"] .pk-card-title,
-.td-task[data-status="cancelled"] .pk-card-title { color: var(--text-muted); text-decoration: line-through; }
-.td-meta { font-size: var(--text-xs); margin-bottom: var(--space-2); }
-.td-description { margin: 0 0 var(--space-2); color: var(--text-secondary); white-space: pre-wrap; }
-.td-progress { margin-bottom: var(--space-2); }
-.td-actions { margin-top: var(--space-2); }
+.td-summary { display: flex; flex-direction: column; gap: var(--space-1); margin-bottom: var(--space-3); }
+.td-headline { align-items: center; gap: var(--space-3); }
+.td-done { font-size: var(--text-lg); white-space: nowrap; }
+.td-done .td-n { font-weight: 600; }
+.td-headline progress { max-width: 24rem; }
+.td-counts { font-size: var(--text-sm); flex-wrap: wrap; gap: var(--space-1) var(--space-3); }
+.td-n { font-variant-numeric: tabular-nums; }
+.td-counts .td-n { color: var(--text-primary); font-weight: 600; }
+
+.td-filters { margin-bottom: var(--space-2); align-items: center; }
+.td-shown { font-size: var(--text-sm); margin-bottom: var(--space-2); }
+.td-shown:empty { display: none; }
+
+.td-list { display: flex; flex-direction: column; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); overflow: hidden; }
+.td-list:has(> .pk-empty), .td-list:empty { border: 0; }
+.td-task {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--space-2) var(--space-3); align-items: start;
+  padding: var(--space-2) var(--space-3); background: var(--surface-1);
+}
+.td-task + .td-task { border-top: 1px solid var(--border-subtle); }
+.td-task:hover { background: var(--surface-2); }
+
+.td-state { display: inline-flex; padding-top: 2px; color: var(--text-muted); }
+.td-task[data-status="in-progress"] .td-state { color: var(--info); }
+.td-task[data-status="blocked"] .td-state { color: var(--warn); }
+.td-task[data-status="completed"] .td-state { color: var(--ok); }
+
+.td-body { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.td-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.td-title { font-weight: 600; overflow-wrap: anywhere; }
+.td-task[data-status="completed"] .td-title,
+.td-task[data-status="cancelled"] .td-title { color: var(--text-muted); font-weight: 400; }
+.td-task[data-status="cancelled"] .td-title { text-decoration: line-through; }
+.td-description {
+  color: var(--text-secondary); font-size: var(--text-sm); white-space: pre-wrap; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+}
+.td-progress { gap: var(--space-2); font-size: var(--text-xs); }
+.td-progress progress { max-width: 16rem; }
+.td-meta { font-size: var(--text-xs); flex-wrap: wrap; gap: 2px var(--space-3); }
+.td-deps { overflow-wrap: anywhere; }
+.td-tag { font: inherit; font-size: var(--text-xs); cursor: pointer; border: 0; }
+.td-tag:hover { color: var(--text-primary); }
+
+.td-actions { display: flex; gap: var(--space-1); align-items: center; }
