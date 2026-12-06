@@ -45,7 +45,7 @@ MAX_SCHEMA_CHARS = 20_000
 AGY_MAX_TASK_TOKENS = 55_000
 
 
-#: Below this much available memory no run starts: max_parallel counts one instance's runs, nothing counts their
+#: Below this much available memory (the machine's, or the room under the service's own cgroup limit) no run starts: max_parallel counts one instance's runs, nothing counts their
 #: sum, and a run holds about 300 MB; out of memory, the kernel would kill the API and every run with it. Refused
 #: as busy, with the memory available beside it (memory_mb): a model call waits for room (llm_coding_cli) instead
 #: of moving its chain on -- measured on a server, a host short of memory for a night sent every refused run to

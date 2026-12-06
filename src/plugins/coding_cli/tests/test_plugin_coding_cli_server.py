@@ -2586,8 +2586,22 @@ async def test_no_run_starts_below_the_memory_floor(repo, monkeypatch, tmp_path)
 
     meminfo = tmp_path / "meminfo"
     meminfo.write_text("MemTotal:       20971520 kB\nMemFree:         1024 kB\nMemAvailable:    5242880 kB\n")
-    assert read(str(meminfo)) == 5120  # Available, not Free or Total
-    assert read(str(tmp_path / "gone")) is None
+    gone = str(tmp_path / "gone")
+    assert read(str(meminfo), own_cgroup=gone) == 5120  # Available, not Free or Total
+    assert read(gone, own_cgroup=gone) is None
+
+    # A service limit below the machine's: the room under it counts, droppable page cache included.
+    group = tmp_path / "cg" / "system.slice" / "api.service"
+    group.mkdir(parents=True)
+    (tmp_path / "self_cgroup").write_text("0::/system.slice/api.service\n")
+    (group / "memory.max").write_text(f"{16 * 1024 ** 3}\n")
+    (group / "memory.current").write_text(f"{15 * 1024 ** 3}\n")
+    (group / "memory.stat").write_text(f"anon 1\ninactive_file {512 * 1024 ** 2}\nactive_file 1\n")
+    args = dict(cgroup_root=str(tmp_path / "cg"), own_cgroup=str(tmp_path / "self_cgroup"))
+    assert read(str(meminfo), **args) == 1024 + 512
+    assert read(gone, **args) == 1536  # the cgroup alone, where /proc/meminfo is missing
+    (group / "memory.max").write_text("max\n")
+    assert read(str(meminfo), **args) == 5120  # no limit: the machine's figure
 
 
 async def test_each_instance_counts_and_reaches_only_its_own_runs(repo):

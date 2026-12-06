@@ -596,7 +596,7 @@ resume: run <id> left no conversation or worktree to continue -- start a new run
 workdir: one of <names> | unknown workdir, or none given with several configured
 not started: <reason> | the subscription guard (then with @{tt}limit@{utt}), a git or start failure
 not started: <n> run(s) still going (<ids>) -- wait for them or cancel one | @{tt}max_parallel@{utt} reached
-not started: only <n> MB of memory available, a run needs <m> MB free -- wait for runs to end | the machine is nearly out of memory, whatever @{tt}max_parallel@{utt} says
+not started: only <n> MB of memory available, a run needs <m> MB free -- wait for runs to end | the machine, or the service's own memory limit (cgroup), is nearly reached, whatever @{tt}max_parallel@{utt} says
 resume: another run works in that worktree | a resume of a run whose worktree is in use
 @{body}
 

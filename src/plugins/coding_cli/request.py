@@ -28,16 +28,34 @@ from .media import _prepare_media
 logger = logging.getLogger(__name__)
 
 
-def _available_memory_mb(meminfo: str = "/proc/meminfo") -> Optional[int]:
-    """What a new process can still get, in MB; None where the system does not say (no /proc)."""
+def _available_memory_mb(meminfo: str = "/proc/meminfo", cgroup_root: str = "/sys/fs/cgroup",
+                         own_cgroup: str = "/proc/self/cgroup") -> Optional[int]:
+    """What a new process can still get, in MB; None where the system does not say (no /proc).
+
+    The smaller of the machine's MemAvailable and the room left under this process's cgroup v2 limit: a service
+    with a memory limit below the machine's is killed at its own limit, which MemAvailable never shows. Page cache
+    the cgroup can drop (inactive_file) counts as room."""
+    found = []
     try:
         with open(meminfo, encoding="ascii") as file:
-            for line in file:
-                if line.startswith("MemAvailable:"):
-                    return int(line.split()[1]) // 1024
+            found += [int(line.split()[1]) // 1024 for line in file if line.startswith("MemAvailable:")]
     except (OSError, ValueError, IndexError):
         pass
-    return None
+    try:
+        with open(own_cgroup, encoding="ascii") as file:
+            path = next(line.split("::", 1)[1].strip() for line in file if line.startswith("0::"))
+        group = os.path.join(cgroup_root, path.lstrip("/"))
+        with open(os.path.join(group, "memory.max"), encoding="ascii") as file:
+            limit = file.read().strip()
+        if limit != "max":
+            with open(os.path.join(group, "memory.current"), encoding="ascii") as file:
+                current = int(file.read())
+            with open(os.path.join(group, "memory.stat"), encoding="ascii") as file:
+                inactive = next((int(line.split()[1]) for line in file if line.startswith("inactive_file ")), 0)
+            found.append((int(limit) - current + inactive) // (1024 * 1024))
+    except (OSError, ValueError, IndexError, StopIteration):
+        pass
+    return min(found) if found else None
 
 
 @dataclasses.dataclass
