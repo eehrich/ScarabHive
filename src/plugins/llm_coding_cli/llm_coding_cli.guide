@@ -15,7 +15,7 @@ loop -- with the agent's own tools, handed to it through the MCP gateway --
 and its final answer becomes the agent's assistant message.
 
 Ready-made profiles ship with the plugin: pick @{tt}claude-code-sonnet@{utt}
-or @{tt}agy-gemini-flash@{utt} in the chat's profile selector and the agent
+or @{tt}agy-gemini-hydrogen@{utt} in the chat's profile selector and the agent
 you chat with runs on it.
 
 @{code}
@@ -38,7 +38,7 @@ For developers
 @{table}
 Profile | Runs on | Tools
 claude-code-opus, claude-code-sonnet, claude-code-haiku | Claude Code, the operator's subscription | the agent's own
-agy-gemini-flash, agy-gemini-hydrogen, agy-gemini-argon, agy-gemini-carbon, agy-gemini-neon | Antigravity (agy), the operator's Google login | the agent's own, beside agy's web search
+agy-gemini-hydrogen, agy-gemini-carbon, agy-gemini-neon | Antigravity (agy), the operator's Google login | the agent's own, beside agy's web search
 @{body}
 
 Pick one where any profile is picked: the chat's profile selector, @{tt}/model

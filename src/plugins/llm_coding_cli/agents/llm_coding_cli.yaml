@@ -75,9 +75,8 @@ plugins:
           web: true
           gateway: {instance: mcp_gateway_llm, caller: true, with_web: true}
       # One of `agy models`; the level is in the name.
-      model: gemini-3.8-flash-medium
-      models: [gemini-3.8-flash-medium, gemini-3.8-flash-high, gemini-4-hydrogen-medium, gemini-4-hydrogen-high,
-               gemini-4-argon-medium, gemini-4-argon-high, gemini-4-carbon-medium, gemini-4-carbon-high,
+      model: gemini-4-hydrogen-medium
+      models: [gemini-4-hydrogen-medium, gemini-4-hydrogen-high, gemini-4-carbon-medium, gemini-4-carbon-high,
                gemini-4-neon-medium, gemini-4-neon-high]
       wait_s: 300
       max_run_minutes: 1440       # as claude_code_llm's
@@ -116,25 +115,9 @@ llm_system:
         streaming: false
     # Tasks over agy's 55,000-token single-message bound are outsourced via coding_cli's read_task_part gateway tool;
     # later turns of the same session resume the conversation with only the newly added messages.
-    agy-gemini-flash:
-      provider: antigravity
-      model: agy_llm/gemini-3.8-flash-medium
-      context_window: 200000
-      capabilities:
-        image_input: true
-        audio_input: true
-        streaming: false
     agy-gemini-hydrogen:
       provider: antigravity
       model: agy_llm/gemini-4-hydrogen-medium
-      context_window: 200000
-      capabilities:
-        image_input: true
-        audio_input: true
-        streaming: false
-    agy-gemini-argon:
-      provider: antigravity
-      model: agy_llm/gemini-4-argon-medium
       context_window: 200000
       capabilities:
         image_input: true
@@ -167,15 +150,9 @@ llm_system:
     claude-code-haiku:
       model_ref: claude-code-haiku
       description: "Claude Code (Haiku) on the subscription, with the agent's tools"
-    agy-gemini-flash:
-      model_ref: agy-gemini-flash
-      description: "Antigravity (Gemini Flash) on the Google login, with the agent's tools and web search"
     agy-gemini-hydrogen:
       model_ref: agy-gemini-hydrogen
       description: "Antigravity (Gemini Hydrogen) on the Google login, with the agent's tools and web search"
-    agy-gemini-argon:
-      model_ref: agy-gemini-argon
-      description: "Antigravity (Gemini Argon) on the Google login, with the agent's tools and web search"
     agy-gemini-carbon:
       model_ref: agy-gemini-carbon
       description: "Antigravity (Gemini Carbon) on the Google login, with the agent's tools and web search"
