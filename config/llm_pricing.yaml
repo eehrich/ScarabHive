@@ -685,6 +685,17 @@ stepfun/step-5:
   cached_input: 0.10
   output: 2.70
 
+# StepFun Step Plan (api.stepfun.ai/step_plan/v1): a subscription billed in
+# plan credits, not per token -- the bare model names are that endpoint's.
+step-5:
+  input: 0.0
+  cached_input: 0.0
+  output: 0.0
+step-3.7-flash:
+  input: 0.0
+  cached_input: 0.0
+  output: 0.0
+
 # Decision model Jev (decision_models in llm_openrouter.yaml) — the response
 # carries usage.cost itself; this is only the fallback. Alias -> price of the
 # target typesafe/jev-1.13, TypeSafe endpoint: only input tokens cost
