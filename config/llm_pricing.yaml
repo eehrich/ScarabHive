@@ -679,6 +679,12 @@ moonshotai/kimi-k3:
   cached_input: 0.30
   output: 15.00
 
+# Source: https://openrouter.ai/stepfun/step-5
+stepfun/step-5:
+  input: 1.00
+  cached_input: 0.10
+  output: 2.70
+
 # Decision model Jev (decision_models in llm_openrouter.yaml) — the response
 # carries usage.cost itself; this is only the fallback. Alias -> price of the
 # target typesafe/jev-1.13, TypeSafe endpoint: only input tokens cost

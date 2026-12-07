@@ -434,6 +434,13 @@ llm_system:
       capabilities:
         image_input: true
 
+    openrouter-step-5:
+      extends: openrouter-base
+      model: stepfun/step-5
+      context_window: 1048576
+      capabilities:
+        image_input: true
+
     # Special Purpose Models: jev is NOT here -- it answers questions instead
     # of chatting (POST /api/alpha/decisions, "chat completions SDKs will not
     # work with it"), so it lives under decision_models: at the end of this
@@ -631,6 +638,11 @@ llm_system:
     or-kimi-k3:
       model_ref: openrouter-kimi-k3
       description: "OpenRouter Kimi K3.1 Pro"
+      max_steps: 500
+
+    or-step-5:
+      model_ref: openrouter-step-5
+      description: "OpenRouter StepFun Step 5"
       max_steps: 500
 
   # =============================================================================
