@@ -38,7 +38,8 @@ logger = logging.getLogger(__name__)
 _REASONING_PROGRESS_TICK = 2000
 
 
-def _content_filter_as_error(assistant: Any, finish_reason: Optional[str], llm: Any) -> None:
+def _content_filter_as_error(assistant: Any, finish_reason: Optional[str], llm: Any,
+                             refusal: Optional[str] = None) -> None:
     """Mark a provider content-filter stop as an upstream error, in place.
 
     The one rule for both paths of _call_llm_with_streaming. The filter is
@@ -51,13 +52,19 @@ def _content_filter_as_error(assistant: Any, finish_reason: Optional[str], llm: 
     tool calls. Gemini reports a non-standard finish_reason while STILL
     returning usable tool calls; httpx _format_response keeps those, and
     erroring here would throw away a perfectly good turn.
+
+    *refusal* is the provider's own word on why it refused, as a client hands
+    it next to finish_reason (result key ``refusal``: a category, an
+    explanation, a native reason). It goes into the message, so the log and
+    the status say what tripped the filter, not only that one did.
     """
     if (finish_reason != "content_filter" or not isinstance(assistant, dict)
             or "error" in assistant or assistant.get("tool_calls")):
         return
+    why = f": {refusal}" if refusal else ""
     assistant["error"] = {
         "message": (f"Provider content filter blocked the response "
-                    f"(model={getattr(llm, 'model', '?')})"),
+                    f"(model={getattr(llm, 'model', '?')}){why}"),
         "type": "content_filter",
     }
 
@@ -168,6 +175,7 @@ async def _streamed_call(
     final_assistant = None
     final_usage = None  # Store usage data from final chunk
     final_finish_reason = None  # "length", "content_filter", ...
+    final_refusal = None  # the provider's reason for a content filter, see _content_filter_as_error
 
     # Closed when the loop is left early (a ReasoningLoopError, a cancel):
     # the client reports that call's end at once, not when GC finds it.
@@ -222,6 +230,7 @@ async def _streamed_call(
                     final_usage = chunk["usage"]
                 if chunk.get("finish_reason"):
                     final_finish_reason = chunk["finish_reason"]
+                final_refusal = chunk.get("refusal")
 
     # Yield any remaining status events after streaming completes
     for status_event in yield_pending_status_fn():
@@ -233,7 +242,7 @@ async def _streamed_call(
     # unreachable while streaming. A filter is deterministic per
     # content: asking the same model again repeats the refusal, so it is
     # an error. A missing [DONE] (below) is a hiccup, so it is not.
-    _content_filter_as_error(final_assistant, final_finish_reason, llm)
+    _content_filter_as_error(final_assistant, final_finish_reason, llm, final_refusal)
     if final_assistant is not None and "error" not in final_assistant:
         _model = getattr(llm, "model", "?")
         if final_finish_reason == "incomplete_stream":
@@ -354,7 +363,7 @@ async def _polled_call(
         result["finish_reason"] = llm_out["finish_reason"]
     # Not every blocking client turns the filter into an error itself
     # (openai_responses only reports the reason).
-    _content_filter_as_error(result["assistant"], llm_out.get("finish_reason"), llm)
+    _content_filter_as_error(result["assistant"], llm_out.get("finish_reason"), llm, llm_out.get("refusal"))
     yield result
 
 

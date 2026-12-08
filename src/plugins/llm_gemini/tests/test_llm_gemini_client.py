@@ -869,6 +869,36 @@ class TestGeminiClientStreaming:
             assert final_events[0]["usage"]["total_tokens"] == 15
 
     @pytest.mark.asyncio
+    async def test_streaming_blocked_prompt_reaches_the_loop_as_a_content_filter(self, gemini_client):
+        """A refused prompt comes as a chunk without candidates, only ``promptFeedback``. It came back
+        as an empty answer: the loop never moved it on to the fallback chain, the log never said why."""
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+
+        async def mock_aiter_lines():
+            yield "data: " + json.dumps({"promptFeedback": {"blockReason": "SAFETY"}})
+            yield "data: [DONE]"
+
+        mock_response.aiter_lines = mock_aiter_lines
+
+        with patch('httpx.AsyncClient') as mock_client_class:
+            mock_client = MagicMock()
+            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+            mock_client.__aexit__ = AsyncMock(return_value=None)
+            mock_stream = MagicMock()
+            mock_stream.__aenter__ = AsyncMock(return_value=mock_response)
+            mock_stream.__aexit__ = AsyncMock(return_value=None)
+            mock_client.stream = MagicMock(return_value=mock_stream)
+            mock_client_class.return_value = mock_client
+
+            events = [e async for e in gemini_client.chat_tools_streaming(
+                [ChatMessage(role="user", content="Hello")], [])]
+
+        final = [e for e in events if e["type"] == "final"][-1]
+        assert final["finish_reason"] == "content_filter"
+        assert final["refusal"] == "prompt SAFETY"
+
+    @pytest.mark.asyncio
     async def test_streaming_thought_parts_stream_as_thinking_delta(self):
         """Gemini thought summaries (thought=true) stream as thinking_delta, the answer as content_delta.
 

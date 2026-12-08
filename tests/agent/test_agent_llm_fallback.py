@@ -850,24 +850,78 @@ class _FinalBodyErrorLLM(_UpstreamErrorLLM):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("error", [
-    {"message": "blocked by the content filter", "type": "content_filter"},
+@pytest.mark.parametrize("error, primary_calls", [
+    # a filter moves only its step: the second step asks the base again, and once
+    ({"message": "blocked by the content filter", "type": "content_filter"}, 2),
     # httpx names it after the provider's own reason
-    {"message": "Provider content filter blocked response", "type": "content_filter_safety"},
-    # the client already went through its retry cycle with backoff
-    {"message": "Stream failed after 4 attempts: reset", "retried": True},
+    ({"message": "Provider content filter blocked response", "type": "content_filter_safety"}, 2),
+    # the client already went through its retry cycle with backoff: the fallback keeps the run
+    ({"message": "Stream failed after 4 attempts: reset", "retried": True}, 1),
 ], ids=["content_filter", "content_filter_native", "client_retried"])
-async def test_what_a_retry_cannot_fix_switches_at_once(system_config_with_profiles, error):
+async def test_what_a_retry_cannot_fix_switches_at_once(system_config_with_profiles, error, primary_calls):
     """A content filter blocks the same text again; a client that already
-    retried would run its whole cycle a second time. Neither is asked again."""
+    retried would run its whole cycle a second time. Neither is asked again
+    within its step: one call per step, two steps (the fallback's tool call)."""
     primary = _FinalBodyErrorLLM(error)
     fallback = _ScriptedLLM("fallback")
     agent = _chain_agent(system_config_with_profiles, primary, fallback)
 
     await _run(agent)
 
-    assert primary.call_count == 1
+    assert primary.call_count == primary_calls
     assert fallback.call_count >= 1
+
+
+class _RefusesOnceLLM:
+    """Its first call ends in a content filter with the provider's reason, later ones answer."""
+
+    model = "m-primary"
+
+    def __init__(self):
+        self.call_count = 0
+
+    def supports_streaming(self):
+        return False
+
+    async def chat_tools(self, messages, tools, cancellation_token=None, status_scope=None):
+        self.call_count += 1
+        if self.call_count == 1:
+            return {"assistant": {"role": "assistant", "content": ""},
+                    "finish_reason": "content_filter", "refusal": "cyber: looks like malware"}
+        return {"assistant": {"role": "assistant", "content": "FINAL-primary", "tool_calls": None}}
+
+
+@pytest.mark.asyncio
+async def test_a_content_filter_moves_only_its_step_and_says_why(system_config_with_profiles, caplog):
+    """One refused answer moved a whole run off the model it was asked on (19 steps on the fallback):
+    the filter refused that answer, the model is up. The fallback rescues the step, the next step
+    asks the base again -- and the log says what the provider gave as the reason."""
+    primary = _RefusesOnceLLM()
+    fallback = _ScriptedLLM("fallback")   # its call is a tool call: the run takes a second step
+    agent = _chain_agent(system_config_with_profiles, primary, fallback)
+
+    with caplog.at_level("WARNING"):
+        events = await _run(agent)
+
+    assert fallback.call_count == 1, "the refused step was not rescued, or the fallback kept the run"
+    assert _final(events) == "FINAL-primary"
+    assert any("cyber: looks like malware" in r.getMessage() for r in caplog.records), (
+        "the provider's reason did not reach the log")
+
+
+@pytest.mark.asyncio
+async def test_a_refused_step_does_not_come_back_to_the_base(system_config_with_profiles):
+    """The base stays the run's base after a filter, so it is still a candidate of the step's chain:
+    when the fallback fails too, the step asked the base again for the answer it had just refused."""
+    error = {"message": "blocked by the content filter", "type": "content_filter"}
+    primary = _FinalBodyErrorLLM(error)
+    fallback = _FinalBodyErrorLLM(error)
+    agent = _chain_agent(system_config_with_profiles, primary, fallback)
+
+    events = await _run(agent)
+
+    assert primary.call_count == 1, "the base was asked twice for the same refused answer"
+    assert any(e.get("type") == "error" for e in events)
 
 
 @pytest.mark.asyncio

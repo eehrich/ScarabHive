@@ -41,6 +41,7 @@ from agent_system.llm.retry_utils import parse_retry_delay, is_rate_limit_error
 from plugins.llm_common.quota import quota_exhausted
 from .gemini_signatures import signature_b64, signature_bytes, signed_call, text_signature_details
 from .gemini_utils import (
+    content_filter_reason,
     RequestEnd,
     adjust_thinking_for_retry,
     build_thinking_config,
@@ -705,6 +706,7 @@ class GeminiSDKClient(LLMClient):
             accumulated_thoughts = []  # Thought summaries
             accumulated_tool_calls = {}  # id -> tool call
             accumulated_usage = end.usage = None
+            filtered = None  # why a safety filter stopped the answer (content_filter_reason)
             # The signature of the answer's text part (Google: often an empty
             # last part when streaming); a call's signature stays on that call.
             text_sig = None
@@ -782,6 +784,7 @@ class GeminiSDKClient(LLMClient):
                         # are skipped below.
                         if getattr(chunk, 'usage_metadata', None):
                             accumulated_usage = end.usage = self._extract_usage(chunk.usage_metadata)
+                        filtered = content_filter_reason(chunk) or filtered
 
                         # Process chunk
                         if not chunk.candidates:
@@ -1093,7 +1096,11 @@ class GeminiSDKClient(LLMClient):
                 final_result = {"assistant": assistant}
                 if accumulated_usage:
                     final_result["usage"] = accumulated_usage
-                
+                if filtered:
+                    # the agent loop moves a filtered answer on to the fallback chain
+                    final_result["finish_reason"] = "content_filter"
+                    final_result["refusal"] = filtered
+
                 logger.debug("[GeminiSDK] Yielding final result")
                 _finish = None
                 if accumulated_tool_calls:
@@ -1327,7 +1334,9 @@ class GeminiSDKClient(LLMClient):
                 if not response.candidates or not response.candidates[0].content \
                         or not response.candidates[0].content.parts:
                     await end.report(usage=usage, finish_reason=None)
-                    return {"assistant": {"role": "assistant", "content": ""}, "usage": usage}
+                    blocked = content_filter_reason(response)
+                    return {"assistant": {"role": "assistant", "content": ""}, "usage": usage,
+                            **({"finish_reason": "content_filter", "refusal": blocked} if blocked else {})}
 
                 candidate = response.candidates[0]
 
@@ -1380,7 +1389,9 @@ class GeminiSDKClient(LLMClient):
 
                 await end.report(usage=usage, finish_reason="tool_calls" if tool_calls else "stop")
 
-                return {"assistant": assistant, "usage": usage}
+                blocked = content_filter_reason(response)
+                return {"assistant": assistant, "usage": usage,
+                        **({"finish_reason": "content_filter", "refusal": blocked} if blocked else {})}
                 
             except asyncio.CancelledError:
                 logger.info("[GeminiSDK] Request cancelled by user")

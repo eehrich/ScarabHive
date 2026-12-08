@@ -225,6 +225,21 @@ class TestStreamingErrorSurfacing:
         assert "content filter" in errors[0].get("message", "").lower()
 
     @pytest.mark.asyncio
+    async def test_the_filters_error_says_the_providers_reason(self):
+        """A client hands the provider's reason next to finish_reason (key ``refusal``); the error,
+        and so the log line and the status, carries it."""
+        agent = _agent()
+        agent.llm = _streaming_llm({
+            "type": "final",
+            "assistant": {"role": "assistant", "content": ""},
+            "finish_reason": "content_filter",
+            "refusal": "cyber: could enable malware",
+        })
+        events = await _collect(agent)
+        errors = [e for e in events if e.get("type") == "error"]
+        assert errors and "cyber: could enable malware" in errors[0].get("message", "")
+
+    @pytest.mark.asyncio
     async def test_incomplete_stream_does_not_switch_the_profile(self):
         """A missing [DONE] marker is usually a transient hiccup. Turning it
         into an upstream error would move the run onto the fallback profile

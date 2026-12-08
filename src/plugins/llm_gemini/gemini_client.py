@@ -26,6 +26,7 @@ from .gemini_utils import (
     adjust_thinking_for_retry,
     apply_retry_thinking_config,
     build_thinking_config,
+    content_filter_reason,
     convert_openai_tools_to_gemini,
     extract_usage_from_metadata,
     is_refusal,
@@ -233,6 +234,7 @@ class GeminiClient(LLMClient):
             accumulated_tool_calls = {}  # id -> tool call
             accumulated_usage = end.usage = None
             last_finish_reason = None  # Gemini's, reported with the answer
+            filtered = None  # why a safety filter stopped the answer (content_filter_reason)
             # The signature of the answer's text part; a call's stays on that call.
             text_sig = None
             loop_detector.reset()
@@ -341,6 +343,7 @@ class GeminiClient(LLMClient):
                             usage_metadata = chunk.get("usageMetadata")
                             if usage_metadata:
                                 accumulated_usage = end.usage = extract_usage_from_metadata(usage_metadata)
+                            filtered = content_filter_reason(chunk) or filtered
 
                             # Process candidates
                             candidates = chunk.get("candidates", [])
@@ -522,6 +525,10 @@ class GeminiClient(LLMClient):
                         final_result = {"assistant": assistant}
                         if accumulated_usage:
                             final_result["usage"] = accumulated_usage
+                        if filtered:
+                            # the agent loop moves a filtered answer on to the fallback chain
+                            final_result["finish_reason"] = "content_filter"
+                            final_result["refusal"] = filtered
 
                         await end.report(usage=accumulated_usage, finish_reason=last_finish_reason)
 
@@ -789,9 +796,11 @@ class GeminiClient(LLMClient):
                         # A blocked prompt (promptFeedback) is an answer too:
                         # reported, or the debugger shows a request without one.
                         await end.report(usage=usage, response_data=data)
+                        blocked = content_filter_reason(data)
                         return {
                             "assistant": {"role": "assistant", "content": ""},
-                            "usage": usage
+                            "usage": usage,
+                            **({"finish_reason": "content_filter", "refusal": blocked} if blocked else {}),
                         }
 
                     candidate = candidates[0]
@@ -871,7 +880,9 @@ class GeminiClient(LLMClient):
 
                     await end.report(usage=usage, finish_reason=finish_reason, response_data=data)
 
-                    return {"assistant": assistant, "usage": usage}
+                    blocked = content_filter_reason(data)
+                    return {"assistant": assistant, "usage": usage,
+                            **({"finish_reason": "content_filter", "refusal": blocked} if blocked else {})}
 
             except asyncio.CancelledError:
                 logger.info("Gemini request cancelled by user")

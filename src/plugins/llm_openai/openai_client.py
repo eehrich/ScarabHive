@@ -26,6 +26,7 @@ from agent_system.llm.models import (
 from agent_system.config.models import ModelCapabilitiesConfig
 from agent_system.llm.structured_output import JSON_OBJECT, JSON_SCHEMA, ResponseFormat
 from plugins.llm_common import cancellation, openai_utils
+from plugins.llm_common.refusal import refusal_reason
 from plugins.llm_common.network_errors import NETWORK_ERRORS, is_permanent_network_error
 from plugins.llm_common.quota import quota_exhausted
 from plugins.llm_common.structured_output import chat_completions_response_format
@@ -551,6 +552,9 @@ class OpenAIAsyncClient(LLMClient):
                 if isinstance(finish_reason, str):
                     # The agent's truncation guard reads it ("length").
                     result["finish_reason"] = finish_reason
+                    why = refusal_reason(getattr(message, "refusal", None))
+                    if finish_reason == "content_filter" and why:
+                        result["refusal"] = why
                 await report_end(usage=usage, finish_reason=finish_reason)
                 return result
             except (LLMRateLimitError, LLMQuotaExhaustedError, LLMServerError, LLMConnectionError,
@@ -722,6 +726,7 @@ class OpenAIAsyncClient(LLMClient):
                     yield {"type": "stream_restart"}
 
                 accumulated_content = []
+                accumulated_refusal: list[str] = []
                 accumulated_reasoning = []  # the model's thinking, if it sends any
                 accumulated_tool_calls = {}
                 accumulated_usage = None  # usage information from final chunk
@@ -781,6 +786,8 @@ class OpenAIAsyncClient(LLMClient):
                             }
 
                         # Handle content delta
+                        if isinstance(getattr(delta, 'refusal', None), str):
+                            accumulated_refusal.append(delta.refusal)
                         if hasattr(delta, 'content') and delta.content:
                             accumulated_content.append(delta.content)
                             yielded_delta = True
@@ -846,6 +853,9 @@ class OpenAIAsyncClient(LLMClient):
                     if finish_reason:
                         # The agent's truncation guard reads it ("length").
                         final_result["finish_reason"] = finish_reason
+                    why = refusal_reason("".join(accumulated_refusal))
+                    if finish_reason == "content_filter" and why:
+                        final_result["refusal"] = why
 
                     await report_end(usage=accumulated_usage, finish_reason=finish_reason)
                     yield {"type": "final", **final_result}

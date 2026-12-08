@@ -16,6 +16,8 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List, Optional
 
+from plugins.llm_common.refusal import refusal_reason
+
 logger = logging.getLogger(__name__)
 
 
@@ -138,6 +140,16 @@ def finish_reason(stop_reason: Any) -> Optional[str]:
     if not isinstance(stop_reason, str) or not stop_reason:
         return None
     return _FINISH_REASONS.get(stop_reason, stop_reason)
+
+
+def refusal_text(message: Any) -> Optional[str]:
+    """Why the classifiers refused (``stop_details``: category and explanation), or None.
+
+    The agent loop puts it into the content-filter error, so the log says what tripped the filter."""
+    if getattr(message, "stop_reason", None) != "refusal":
+        return None
+    details = getattr(message, "stop_details", None)
+    return refusal_reason(getattr(details, "category", None), getattr(details, "explanation", None))
 
 
 def usage_to_openai(usage: Any) -> Dict[str, Any]:

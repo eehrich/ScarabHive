@@ -23,6 +23,7 @@ from agent_system.llm.models import (
 from agent_system.llm.structured_output import ResponseFormat
 from plugins.llm_common.network_errors import (
     NETWORK_ERRORS, failed_after, is_transient_network_error)
+from plugins.llm_common.refusal import refusal_reason
 from plugins.llm_common.request_end import ending_error as _ending_error
 
 from .httpx_config import _MAX_HEALS
@@ -46,6 +47,9 @@ class _StreamAccumulator:
     usage: Any = None
     routing: Optional[dict[str, Any]] = None
     finish_reason: Optional[str] = None
+    # why a content filter stopped the answer: the provider's native reason, a model's refusal text
+    native_finish_reason: Optional[str] = None
+    refusal: list[str] = field(default_factory=list)
     body_429_msg: Optional[str] = None
     body_400_sig_msg: Optional[str] = None
     body_400_enc_msg: Optional[str] = None
@@ -215,6 +219,11 @@ class HTTPXStreamingMixin:
         # empty response.
         if acc.finish_reason:
             final_result["finish_reason"] = acc.finish_reason
+        if acc.finish_reason == "content_filter":
+            native = acc.native_finish_reason if acc.native_finish_reason != "content_filter" else None
+            why = refusal_reason(native, "".join(acc.refusal))
+            if why:
+                final_result["refusal"] = why
         return final_result
 
     def _salvage_rest_buffer(
@@ -596,6 +605,10 @@ class HTTPXStreamingMixin:
                                     fr = choice.get("finish_reason")
                                     if fr:
                                         acc.finish_reason = fr
+                                    if choice.get("native_finish_reason"):
+                                        acc.native_finish_reason = choice["native_finish_reason"]
+                                    if delta.get("refusal"):
+                                        acc.refusal.append(delta["refusal"])
 
                                     # Handle the thinking delta (DeepSeek: reasoning_content,
                                     # OpenRouter: reasoning). Comes BEFORE content in thinking models.

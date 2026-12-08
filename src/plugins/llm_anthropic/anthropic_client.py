@@ -924,6 +924,7 @@ class AnthropicAsyncClient(LLMClient):
                 current_tool_name: Optional[str] = None
                 current_tool_input: str = ""
                 stop: Optional[str] = None
+                refusal: Optional[str] = None
 
                 try:
                     logger.debug(f"[Anthropic] Starting streaming request to {self.model} (attempt {attempt + 1})")
@@ -1027,6 +1028,7 @@ class AnthropicAsyncClient(LLMClient):
                             accumulated_usage = self._extract_usage(final_message.usage)
                         # why the answer ended: a cut (max_tokens) or a refusal must reach the loop's guards
                         stop = anthropic_utils.finish_reason(getattr(final_message, "stop_reason", None))
+                        refusal = anthropic_utils.refusal_text(final_message)
                         # The accumulated final message is the ONLY place the thinking
                         # blocks' signatures exist — the stream deltas carry text only
                         # (and with display="omitted", the default on Opus 5 / Sonnet 5
@@ -1126,6 +1128,8 @@ class AnthropicAsyncClient(LLMClient):
                     final_result["usage"] = accumulated_usage
                 if stop:
                     final_result["finish_reason"] = stop
+                if refusal:
+                    final_result["refusal"] = refusal
 
                 # Include thinking in final result if present
                 if accumulated_thinking:

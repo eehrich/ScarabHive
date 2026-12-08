@@ -442,6 +442,12 @@ class FallbackMixin:
                 f"LLM error ({error_type}), retrying once",
                 meta={"step": st.step + 1})
             return
+        content_filter = str(error_type).startswith("content_filter")
+        if content_filter and st.current_llm is run.active_llm and not st.escalated:
+            # The base stays the run's base after a filter (below), and so stays the last
+            # candidate of _take_fallback: if the fallbacks fail too, the step would ask the
+            # base again for the answer it just refused. Taken for this step.
+            st.fallback_taken.add(len(st.fallback_profiles))
         taken = self._take_fallback(run, st)
         if taken:
             fallback_profile, fallback_llm = taken
@@ -460,8 +466,12 @@ class FallbackMixin:
             # Also swap the run's base LLM so hooks use the
             # fallback too — when the BASE failed. An escalation
             # model that failed says nothing about the base; only
-            # this step is rescued.
-            self._switch_to_fallback(run, st, fallback_profile, fallback_llm, swap_base=True)
+            # this step is rescued. Nor does a content filter: it
+            # refused one answer, the model is up. Swapped, one
+            # refusal moved a whole run off the model it was asked
+            # on (19 steps); the next step asks the base again.
+            self._switch_to_fallback(run, st, fallback_profile, fallback_llm,
+                                     swap_base=not content_filter)
             return  # Retry LLM call with fallback in same step
         # The chain is used up — hard error
         yield {"type": "error", "message": error_msg, "error_type": error_type}

@@ -20,6 +20,7 @@ from agent_system.llm.models import (
 from agent_system.llm.structured_output import ResponseFormat
 from plugins.llm_common.network_errors import (
     NETWORK_ERRORS, failed_after, is_permanent_network_error)
+from plugins.llm_common.refusal import refusal_reason
 from plugins.llm_common.request_end import ending_error as _ending_error
 
 from .httpx_config import _MAX_HEALS
@@ -432,6 +433,7 @@ class HTTPXNonStreamingMixin:
                     # not transient like MALFORMED_FUNCTION_CALL.
                     if finish_reason == "content_filter":
                         native = native_reason or "content_filter"
+                        why = refusal_reason(message.get("refusal"))
                         return {
                             "assistant": {
                                 "role": "assistant",
@@ -440,6 +442,7 @@ class HTTPXNonStreamingMixin:
                                     "message": (
                                         f"Provider content filter blocked response "
                                         f"({native}, model={self.model})"
+                                        + (f": {why}" if why else "")
                                     ),
                                     "type": f"content_filter_{native.lower()}",
                                 },

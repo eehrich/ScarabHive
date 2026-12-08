@@ -512,6 +512,51 @@ class TestOpenAIClientGeminiStreaming:
         assert carrying[-1]["assistant"]["content"] == "42"
 
 
+    @pytest.mark.asyncio
+    async def test_a_filtered_stream_hands_the_models_refusal_on(self, openai_client):
+        """finish_reason content_filter with the model's refusal text: the agent loop puts it into the
+        filter's error (result key ``refusal``), so the log says why, not only that."""
+        client, mock_instance = openai_client
+
+        def chunk(refusal=None, finish_reason=None):
+            delta = SimpleNamespace(reasoning=None, reasoning_content=None, content=None,
+                                    tool_calls=None, refusal=refusal)
+            return SimpleNamespace(choices=[SimpleNamespace(delta=delta, finish_reason=finish_reason)],
+                                   usage=None)
+
+        async def mock_stream():
+            for one in (chunk(refusal="I can't help "), chunk(refusal="with that."),
+                        chunk(finish_reason="content_filter")):
+                yield one
+
+        mock_stream_obj = MagicMock()
+        mock_stream_obj.__aiter__ = lambda self: mock_stream()
+        mock_instance.chat = MagicMock()
+        mock_instance.chat.completions = MagicMock()
+        mock_instance.chat.completions.create = AsyncMock(return_value=mock_stream_obj)
+
+        events = [e async for e in client.chat_tools_streaming([ChatMessage(role="user", content="Test")], [])]
+
+        final = [e for e in events if e.get("type") == "final"][-1]
+        assert final["finish_reason"] == "content_filter"
+        assert final["refusal"] == "I can't help with that."
+
+    @pytest.mark.asyncio
+    async def test_a_filtered_answer_hands_the_models_refusal_on(self, openai_client):
+        """The blocking route: message.refusal next to finish_reason content_filter."""
+        client, mock_instance = openai_client
+        message = SimpleNamespace(content=None, tool_calls=None, refusal="Not this.",
+                                  reasoning=None, reasoning_content=None)
+        mock_instance.chat = MagicMock()
+        mock_instance.chat.completions = MagicMock()
+        mock_instance.chat.completions.create = AsyncMock(return_value=SimpleNamespace(
+            choices=[SimpleNamespace(message=message, finish_reason="content_filter")], usage=None))
+
+        result = await client.chat_tools([ChatMessage(role="user", content="Test")], [])
+
+        assert result["finish_reason"] == "content_filter"
+        assert result["refusal"] == "Not this."
+
 class TestOpenAIClientRetryExhaustion:
     """Test retry exhaustion handling."""
 

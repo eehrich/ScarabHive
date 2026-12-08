@@ -757,6 +757,35 @@ class TestAnthropicSaysWhyTheAnswerEnded:
         final = next(chunk for chunk in chunks if chunk.get("type") == "final")
         assert final["finish_reason"] == finish_reason
 
+    @pytest.mark.asyncio
+    async def test_a_refusal_hands_on_its_category_and_explanation(self, anthropic_client):
+        """The refusal's stop_details reach the result (key ``refusal``): the agent loop puts them
+        into the filter's error, so the log says what tripped the classifier, not only that it did."""
+        from anthropic.types import RefusalStopDetails, Usage
+
+        final_message = MagicMock()
+        final_message.usage = Usage(input_tokens=10, output_tokens=5)
+        final_message.stop_reason = "refusal"
+        final_message.stop_details = RefusalStopDetails(
+            type="refusal", category="cyber", explanation="could enable malware")
+
+        async def events():
+            return
+            yield
+
+        stream = MagicMock()
+        stream.__aenter__ = AsyncMock(return_value=stream)
+        stream.__aexit__ = AsyncMock(return_value=None)
+        stream.__aiter__ = lambda self: events()
+        stream.get_final_message = AsyncMock(return_value=final_message)
+        anthropic_client._client.messages.stream = MagicMock(return_value=stream)
+
+        chunks = [chunk async for chunk in anthropic_client.chat_tools_streaming(
+            [ChatMessage(role="user", content="Hi")], [])]
+
+        final = next(chunk for chunk in chunks if chunk.get("type") == "final")
+        assert final["refusal"] == "cyber: could enable malware"
+
 
 class TestAnthropicChatCancellation:
     """chat() took the token and never looked at it: a cancelled call kept billing."""

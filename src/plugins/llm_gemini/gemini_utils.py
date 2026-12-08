@@ -23,6 +23,7 @@ from plugins.llm_gemini.gemini_signatures import current_turn_start, replay_sign
 from agent_system.utils.reasoning_artifacts import produced_by_another_model
 
 from plugins.llm_common.network_errors import NETWORK_ERRORS, is_permanent_network_error
+from plugins.llm_common.refusal import refusal_reason
 from plugins.llm_common.schema_sanitize import sanitize_schema_for_gemini
 
 logger = logging.getLogger(__name__)
@@ -1161,6 +1162,37 @@ class ThinkingProgressTracker:
     def reset(self) -> None:
         """Reset the tracker state."""
         self.consecutive_no_progress = 0
+
+
+# Gemini's finish reasons for an answer its safety filters stopped -- what OpenRouter
+# reports as finish_reason "content_filter" for the same model.
+_FILTER_FINISH_REASONS = frozenset({
+    "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY"})
+
+
+def content_filter_reason(response: Any) -> Optional[str]:
+    """Why Gemini's filters stopped this response (a chunk or a whole answer), or None.
+
+    The finish reason with the categories it blocked, or the prompt's block reason
+    (``promptFeedback``: the prompt was refused before any candidate). The agent loop
+    puts it into the content-filter error (plugins/llm_common/refusal.py). The REST shape, or the
+    SDK's response object, which dumps to it.
+    """
+    if hasattr(response, "model_dump"):
+        response = response.model_dump(mode="json", by_alias=True, exclude_none=True)
+    if not isinstance(response, dict):
+        return None
+    candidates = response.get("candidates") or []
+    candidate = candidates[0] if candidates and isinstance(candidates[0], dict) else {}
+    finish = candidate.get("finishReason")
+    if finish in _FILTER_FINISH_REASONS:
+        blocked = ", ".join(str(rating.get("category")) for rating in candidate.get("safetyRatings") or []
+                            if isinstance(rating, dict) and rating.get("blocked"))
+        return refusal_reason(finish, candidate.get("finishMessage"), blocked)
+    feedback = response.get("promptFeedback") or {}
+    if isinstance(feedback, dict) and feedback.get("blockReason"):
+        return refusal_reason(f"prompt {feedback['blockReason']}", feedback.get("blockReasonMessage"))
+    return None
 
 
 def extract_usage_from_metadata(usage_metadata: Any) -> Dict[str, Any]:

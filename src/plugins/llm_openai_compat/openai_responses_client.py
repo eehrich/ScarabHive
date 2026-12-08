@@ -108,6 +108,7 @@ from plugins.llm_common.http_status import retry_after_seconds
 from plugins.llm_common.network_errors import NETWORK_ERRORS, failed_after, is_transient_network_error
 from plugins.llm_common.quota import quota_exhausted
 from plugins.llm_common.openai_utils import convert_audio_to_input_audio
+from plugins.llm_common.refusal import refusal_reason
 from plugins.llm_common.structured_output import responses_text_format
 from agent_system.llm.structured_output import JSON_OBJECT, JSON_SCHEMA, ResponseFormat
 from agent_system.utils.reasoning_artifacts import (
@@ -1051,6 +1052,7 @@ class OpenAIResponsesClient(LLMClient):
 
         output = response_data.get("output") or []
         content_parts: list[str] = []
+        refusal_parts: list[str] = []
         tool_calls: list[dict] = []
 
         for item in output:
@@ -1059,6 +1061,8 @@ class OpenAIResponsesClient(LLMClient):
                 for part in item.get("content") or []:
                     if isinstance(part, dict) and part.get("type") == "output_text":
                         content_parts.append(part.get("text", ""))
+                    elif isinstance(part, dict) and part.get("type") == "refusal":
+                        refusal_parts.append(part.get("refusal", ""))
             elif itype == "function_call":
                 tool_calls.append({
                     "id": item.get("call_id") or item.get("id"),
@@ -1138,6 +1142,10 @@ class OpenAIResponsesClient(LLMClient):
             result["finish_reason"] = _INCOMPLETE_REASON_TO_FINISH.get(
                 reason, reason or "length",
             )
+            if result["finish_reason"] == "content_filter":
+                why = refusal_reason("".join(refusal_parts))
+                if why:
+                    result["refusal"] = why
 
         usage = self._map_usage(response_data.get("usage"))
         if usage:
