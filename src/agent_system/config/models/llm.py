@@ -227,6 +227,10 @@ class TTSModelConfig(BaseModel):
     voice: Optional[str] = None  # default voice when the caller passes none (openai_speech requires one)
     request_timeout: int = 300  # TTS can be slow for long texts
     max_retries: int = Field(3, ge=0)  # negative would silently skip every attempt
+    # Provider-specific voice parameters, sent as given (ElevenLabs:
+    # stability, style, similarity_boost, speed). A provider that has no such
+    # field refuses the entry at build time instead of dropping it.
+    voice_settings: Optional[dict[str, Any]] = None
 
 
 class TTSProfile(BaseModel):

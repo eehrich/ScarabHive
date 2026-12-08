@@ -1195,6 +1195,19 @@
           "minimum": 0,
           "title": "Max Retries",
           "type": "integer"
+        },
+        "voice_settings": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Voice Settings"
         }
       },
       "required": [

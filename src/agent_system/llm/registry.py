@@ -308,7 +308,11 @@ def build_tts_client(cfg) -> "TTSClient":
     Same lazy-SDK caveat as build_client: a missing dependency surfaces at
     the factory call, so it gets the plugin-naming wrapper here too.
     """
-    return _construct(get_tts_provider(cfg.provider), cfg, "provides_tts", "TTS provider")
+    client = _construct(get_tts_provider(cfg.provider), cfg, "provides_tts", "TTS provider")
+    if getattr(cfg, "voice_settings", None) and not client.supports_voice_settings:
+        raise ValueError(f"TTS provider {cfg.provider!r} has no voice settings -- "
+                         f"voice_settings={cfg.voice_settings} would not be applied")
+    return client
 
 
 def known_tts_providers() -> frozenset:

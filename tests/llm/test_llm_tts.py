@@ -104,6 +104,23 @@ class TestRegistryDispatch:
         assert client.default_voice == "loongjohn"
         assert "openrouter.ai" in client.base_url
 
+    def test_voice_settings_a_provider_cannot_send_are_refused(self):
+        """Dropped silently, a run would believe it narrated with them."""
+        from agent_system.config.models import TTSModelConfig
+        from agent_system.llm import registry
+        with pytest.raises(ValueError, match="voice settings"):
+            registry.build_tts_client(TTSModelConfig(
+                provider="openai_speech", model="m", api_key="sk-or-test", voice="v",
+                voice_settings={"stability": 0.65}))
+
+    def test_overrides_replace_fields_for_this_client_only(self):
+        config = TestCreateTTSFromProfile._make_config(None)
+        from agent_system.llm import registry
+        with patch.object(registry, "build_tts_client") as build:
+            create_tts_from_profile(config, "gemini-tts", overrides={"voice": "Kore"})
+        assert build.call_args.args[0].voice == "Kore"
+        assert config.llm_system.tts_models["gemini-tts-flash"].voice != "Kore"
+
 
 class TestTheNotificationCarriesAUsage:
     @pytest.mark.asyncio

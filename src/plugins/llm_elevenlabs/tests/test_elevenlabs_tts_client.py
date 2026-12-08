@@ -72,6 +72,20 @@ async def test_wire_shape_voice_id_pcm_model_and_key(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_voice_settings_of_the_model_entry_go_with_every_request(tmp_path):
+    from agent_system.config.models import TTSModelConfig
+    from agent_system.llm import registry
+    client = registry.build_tts_client(TTSModelConfig(
+        provider="elevenlabs", model="eleven_v4", api_key="xi-test",
+        voice_settings={"stability": 0.65}))
+    client.clone_cache = tmp_path / "clones.json"
+    server = _Server(known={"abc"})
+    with server.patch():
+        await client.synthesize("Hallo", voice=TTSVoice(name="abc"))
+    assert server.calls[0][1]["json"]["voice_settings"] == {"stability": 0.65}
+
+
+@pytest.mark.asyncio
 async def test_a_clone_is_uploaded_once_across_clients(tmp_path):
     server = _Server()
     voice = TTSVoice(name="clone:alex", reference_audio=SAMPLE)
@@ -226,3 +240,22 @@ async def test_a_failed_certificate_is_not_tried_again(tmp_path):
     with patched, pytest.raises(httpx.ConnectError):
         await _client(tmp_path, max_retries=2).synthesize("Eins.", voice=TTSVoice(name="abc"))
     assert len(calls) == 1
+
+
+def test_credits_left_is_the_limit_minus_the_used_characters(tmp_path):
+    seen = {}
+
+    async def fake_get(self, url, **kwargs):
+        seen["url"], seen["key"] = url, kwargs["headers"]["xi-api-key"]
+        return httpx.Response(200, json={"character_limit": 100000, "character_count": 2500},
+                              request=httpx.Request("GET", url))
+    with patch.object(httpx.AsyncClient, "get", fake_get):
+        assert asyncio.run(_client(tmp_path).credits_left()) == 97500
+    assert seen == {"url": "https://api.elevenlabs.io/v1/user/subscription", "key": "xi-test"}
+
+
+def test_credits_left_raises_when_the_account_does_not_answer(tmp_path):
+    async def fake_get(self, url, **kwargs):
+        return httpx.Response(401, json={"detail": "invalid key"}, request=httpx.Request("GET", url))
+    with patch.object(httpx.AsyncClient, "get", fake_get), pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(_client(tmp_path).credits_left())

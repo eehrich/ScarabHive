@@ -201,6 +201,19 @@ class TTSClient:
     #: than record it as if it were.
     supports_style_prompt: bool = True
 
+    #: Whether ``TTSModelConfig.voice_settings`` reaches the provider.
+    supports_voice_settings: bool = False
+
+    #: Characters one request may carry when the model speaks better with the
+    #: whole text than with short pieces -- a caller then sends few long
+    #: requests instead of one per segment. None: segment as usual.
+    max_input_chars: Optional[int] = None
+
+    async def credits_left(self) -> Optional[int]:
+        """Characters the account may still synthesize, or None when the
+        provider does not say. A long paid run checks this before it starts."""
+        return None
+
     def check_voice(self, voice: Optional[TTSVoice]) -> None:
         """Raise ValueError if this client cannot honour ``voice``.
 
@@ -272,6 +285,7 @@ class TTSClient:
 def create_tts_from_profile(
     config: Any,
     tts_profile: str,
+    overrides: Optional[dict[str, Any]] = None,
 ) -> TTSClient:
     """Create a TTS client from a named profile in the system config.
 
@@ -282,6 +296,8 @@ def create_tts_from_profile(
     Args:
         config: AgentSystemConfig instance.
         tts_profile: Profile name (e.g. "gemini-tts-flash").
+        overrides: TTSModelConfig fields replaced for this client only
+            (e.g. ``{"voice_settings": {...}}``).
         
     Returns:
         Configured TTSClient.
@@ -311,6 +327,8 @@ def create_tts_from_profile(
         )
 
     model_cfg = models[model_ref]
+    if overrides:
+        model_cfg = model_cfg.model_copy(update=overrides)
 
     # Late import for the same reason as factory._build_client: the seam
     # stays patchable, and TTS provider plugins load lazily on first use.

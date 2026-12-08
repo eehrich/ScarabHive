@@ -82,6 +82,13 @@ class ElevenLabsTTSClient(TTSClient):
     #: tags in the text. language/seed are not sent either -- a caller's
     #: narrator prompt would otherwise reach a model that cannot read it.
     supports_style_prompt = False
+    supports_voice_settings = True
+    # Each request is spoken without the text around it, so short segments get
+    # stressed as if each one were a new start; a whole scene reads calmer.
+    # The API takes 10k-100k characters depending on the model (GET /v1/models,
+    # maximum_text_length_per_request). 5000 keeps a short scene whole and splits a
+# long one into a few even pieces; only short passages were tried in one piece.
+    max_input_chars = 5000
 
     def __init__(
         self,
@@ -92,6 +99,7 @@ class ElevenLabsTTSClient(TTSClient):
         request_timeout: int = 300,
         max_retries: int = 3,
         clone_cache: Optional[Path] = None,
+        voice_settings: Optional[dict] = None,
     ) -> None:
         self.model = model
         self.api_key = api_key
@@ -100,6 +108,8 @@ class ElevenLabsTTSClient(TTSClient):
         self.request_timeout = request_timeout
         self.max_retries = max_retries
         self.clone_cache = clone_cache
+        #: Sent with every request; None = the voice's own settings at the account.
+        self.voice_settings = voice_settings
         self.supports_inline_ipa = model.startswith("eleven_v4")
 
     def check_voice(self, voice: Optional[TTSVoice]) -> None:
@@ -193,6 +203,15 @@ class ElevenLabsTTSClient(TTSClient):
 
     # -- synthesis ---------------------------------------------------------
 
+    async def credits_left(self) -> Optional[int]:
+        """Character limit minus what this billing period used so far."""
+        async with httpx.AsyncClient(timeout=self.request_timeout, verify=httpx_verify()) as client:
+            response = await client.get(f"{self.base_url}/v1/user/subscription",
+                                        headers={"xi-api-key": self.api_key})
+        response.raise_for_status()
+        body = response.json()
+        return int(body["character_limit"]) - int(body["character_count"])
+
     async def synthesize(
         self,
         text: str,
@@ -223,7 +242,9 @@ class ElevenLabsTTSClient(TTSClient):
 
     async def _speak(self, text: str, voice_id: str, label: str) -> TTSResult:
         url = f"{self.base_url}/v1/text-to-speech/{voice_id}?output_format={OUTPUT_FORMAT}"
-        payload = {"text": text, "model_id": self.model}
+        payload: dict = {"text": text, "model_id": self.model}
+        if self.voice_settings:
+            payload["voice_settings"] = self.voice_settings
         started = time.time()
         await notify_tts_request(provider="elevenlabs", model=self.model, url=url,
                                  payload={**payload, "voice": label, "input_chars": len(text)})
@@ -293,4 +314,5 @@ def build_elevenlabs(cfg: "TTSModelConfig") -> TTSClient:
         default_voice=cfg.voice,
         request_timeout=cfg.request_timeout,
         max_retries=cfg.max_retries,
+        voice_settings=cfg.voice_settings,
     )
