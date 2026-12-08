@@ -189,14 +189,25 @@ class _Budget:
 def _keep(store: Path, content: bytes, digest: str) -> Path:
     path = store / digest
     if not path.exists():
-        _write(path, content)
+        try:
+            _write(path, content)
+        except PermissionError:
+            # Windows refuses a replace onto a file another thread is putting in place that moment: work trees are
+            # looked at side by side, and the same bytes in two of them (a copied tree) have the same digest. The
+            # name is the content's: there now, it holds these bytes.
+            if not path.exists():
+                raise
     return path
 
 
 def _write(path: Path, content: bytes) -> None:
     temp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
-    temp.write_bytes(content)
-    os.replace(temp, path)
+    try:
+        temp.write_bytes(content)
+        os.replace(temp, path)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
 
 
 # --- a work tree ---------------------------------------------------------------

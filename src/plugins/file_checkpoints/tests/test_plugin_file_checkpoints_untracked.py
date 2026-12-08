@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -702,6 +703,62 @@ class TestWhatCouldNotBeRead:
 
         assert [p.name for p in work.iterdir() if p.name.lower() == "foo.txt"], report["text"]
         assert (work / "foo.txt").read_text() == "USER DATA"
+
+
+async def test_a_copy_another_thread_put_in_place_that_moment_is_taken(rig, monkeypatch):
+    """Two work trees are looked at side by side; the same bytes in both (a copied tree) are one copy, and on Windows
+    the replace that comes second is refused while the first puts it in place. Here every replace of a copy is
+    refused, the same bytes put in place by another the moment before."""
+    real = os.replace
+
+    def raced(src, dst):
+        if ".snapshots" in os.fspath(dst) and re.fullmatch("[0-9a-f]{64}", Path(dst).name):   # a copy, named by its digest
+            shutil.copyfile(src, dst)   # the other thread's, in place that moment; this one is refused
+            raise PermissionError(13, "Access is denied", os.fspath(dst))
+        real(src, dst)
+
+    trees = [rig.work / "one", rig.work / "two"]
+    for top in trees:
+        top.mkdir()
+        _repo(top)
+        (top / "same.txt").write_text("base")
+        git(top, "add", ".")
+        git(top, "commit", "-qm", "c")
+        (top / "same.txt").write_text("USER DATA")   # listed by status: copied before the call, alike in both
+
+    def command():
+        for top in trees:
+            (top / "same.txt").write_text("by the shell")
+
+    monkeypatch.setattr(os, "replace", raced)
+    await run(rig, command)
+    monkeypatch.setattr(os, "replace", real)
+    entries = await listing(rig)
+    report = await rewind(rig)
+
+    assert counted(entries) == [], entries
+    assert report["status"] == REWOUND, report["text"]
+    assert [(top / "same.txt").read_text() for top in trees] == ["USER DATA", "USER DATA"]
+    assert not list(rig.store.rglob("*.tmp")), "a temp file of a refused replace was left behind"
+
+
+async def test_a_copy_that_cannot_be_put_in_place_leaves_no_temp_file(rig, monkeypatch):
+    """The kept copies of what lies outside a work tree stay between calls, and their clean-up passes over a
+    name with a dot ahead (a copy being written): a temp file left there would stay for good."""
+    real = os.replace
+
+    def refused(src, dst):
+        if "blobs" in Path(dst).parts:
+            raise PermissionError(13, "Access is denied", os.fspath(dst))
+        real(src, dst)
+
+    (rig.work / "a.txt").write_text("USER DATA")
+    monkeypatch.setattr(os, "replace", refused)
+    await run(rig, lambda: (rig.work / "a.txt").write_text("by the shell"))
+    monkeypatch.setattr(os, "replace", real)
+
+    assert counted(await listing(rig)), "fixture: the look did not fail"
+    assert not list(rig.store.rglob("*.tmp")), "a temp file of a refused replace was left behind"
 
 
 class _BlockingShell(_Shell):
