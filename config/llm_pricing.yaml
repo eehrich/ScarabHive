@@ -119,6 +119,12 @@ gemini-nano-banana-2.1:
   input: 1.50
   output: 30.00
 
+# Nano Banana 3: same rates as 2.1 (8K output ~$0.34/image).
+# Source: https://openrouter.ai/google/gemini-nano-banana-3
+gemini-nano-banana-3:
+  input: 1.50
+  output: 30.00
+
 # =============================================================================
 # Anthropic Claude — Direct API (api.anthropic.com)
 # Cache read = 0.1x of input price (Fable 5.1: $0.25/M flat), cache write premium = 0.25x (5-minute cache)
@@ -390,6 +396,10 @@ google/gemini-4-neon:
 # Nano Banana 2.1 via OpenRouter: OpenRouter returns exact billed `usage.cost`;
 # fallback table uses image-output rate ($30/M, text input $1.50/M).
 google/gemini-nano-banana-2.1:
+  input: 1.50
+  output: 30.00
+
+google/gemini-nano-banana-3:
   input: 1.50
   output: 30.00
 

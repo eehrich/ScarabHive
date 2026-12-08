@@ -96,13 +96,13 @@ in @{tt}config/llm.yaml@{utt} or @{tt}config/llm_openrouter.yaml@{utt}):
 @{code yaml}
 llm_system:
   image_models:
-    gemini-nano-banana-2.1:
+    gemini-nano-banana-3:
       provider: gemini_image
-      model: gemini-nano-banana-2.1
+      model: gemini-nano-banana-3
   image_profiles:
     nano-banana:
-      model_ref: gemini-nano-banana-2.1
-      description: "Google Nano Banana 2.1 (direct Gemini API)"
+      model_ref: gemini-nano-banana-3
+      description: "Google Nano Banana 3 (direct Gemini API)"
 @{body}
 
 Then configure an instance in @{tt}config/plugins.yaml@{utt} or an agent's

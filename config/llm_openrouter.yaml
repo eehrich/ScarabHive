@@ -678,14 +678,14 @@ llm_system:
   # Reached via POST /chat/completions with modalities: ["image", "text"] and
   # image_config. Direct Gemini image models live in llm.yaml; both sections merge.
   image_models:
-    openrouter-nano-banana-2.1:
+    openrouter-nano-banana-3:
       provider: openrouter_image
-      model: google/gemini-nano-banana-2.1
+      model: google/gemini-nano-banana-3
       # api_key: defaults to OPENROUTER_API_KEY (key follows endpoint)
       request_timeout: 180
       max_retries: 3
 
   image_profiles:
     or-nano-banana:
-      model_ref: openrouter-nano-banana-2.1
-      description: "Google Nano Banana 2.1 via OpenRouter - image generation and multi-reference editing"
+      model_ref: openrouter-nano-banana-3
+      description: "Google Nano Banana 3 via OpenRouter - image generation and multi-reference editing"

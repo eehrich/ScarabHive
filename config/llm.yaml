@@ -861,14 +861,14 @@ llm_system:
   # Separate from chat models (provides_image). OpenRouter image models live in
   # llm_openrouter.yaml; both sections are merged.
   image_models:
-    gemini-nano-banana-2.1:
+    gemini-nano-banana-3:
       provider: gemini_image
-      model: gemini-nano-banana-2.1
+      model: gemini-nano-banana-3
       api_key: "${GOOGLE_API_KEY}"
       request_timeout: 180
       max_retries: 3
 
   image_profiles:
     nano-banana:
-      model_ref: gemini-nano-banana-2.1
-      description: "Google Nano Banana 2.1 (direct Gemini API) - image generation and multi-reference editing"
+      model_ref: gemini-nano-banana-3
+      description: "Google Nano Banana 3 (direct Gemini API) - image generation and multi-reference editing"
