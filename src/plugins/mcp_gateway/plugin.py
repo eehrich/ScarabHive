@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import secrets
 from typing import Any, Optional
 
 from fastapi import APIRouter, Request
@@ -23,6 +24,9 @@ from . import grants
 from .gateway import Gateway
 
 logger = logging.getLogger(__name__)
+
+#: Header of the probe with which the app's gateway confirms that its address reaches this process (_confirm).
+PROBE_HEADER = "X-Mcp-Gateway-Probe"
 
 
 def _bearer(header: Optional[str]) -> Optional[str]:
@@ -51,15 +55,56 @@ class McpGatewayPlugin(SchemaBasedPluginWebInterface):
         self.api_address = f"http://{f'[{host}]' if ':' in host else host}:{port}/plugins/{name}/mcp"
         self._listener: Any = None          # the uvicorn server of its own listener, while one runs
         self._listener_task: Optional[asyncio.Task] = None
+        self._listener_address = ""
         self._listening = asyncio.Lock()
         self._stopped = False
+        # Known to this process only: answered by its own route, so a probe tells this process from another one
+        # listening at the configured address (another API on PORT, a uvicorn started with --port alone).
+        self._probe = secrets.token_urlsafe(24)
+        self._confirmed = False
         grants.offer(name, self._listen)
         grants.names_by(name, self.gateway.tool_names)
 
     def router_mounted(self) -> None:
         """The app serves this instance's route (PluginWebRegistry.apply_to_app): grants may be issued."""
         self._mounted = True
-        grants.serve(self.name, True, self.api_address)
+        self._serve_app_address()
+
+    def _serve_app_address(self) -> None:
+        """Serve under the API's port, to be confirmed by the first run that asks where (_confirm)."""
+        self._confirmed = False
+        grants.serve(self.name, True, self.api_address, check=self._confirm)
+
+    async def _confirm(self) -> None:
+        """The address taken from PORT / network.port is the one uvicorn was told, not necessarily the one it
+        listens on: started with --port alone, the API's runs dialled another process there -- refused with 401,
+        a CLI run saw none of the gateway's tools (measured 2026-12-07, hundreds of runs). A probe only this
+        process answers confirms it, once. Until then every run asks again and is sent to a listener of its own,
+        as in a process without the app: a run woken while the API still starts (before uvicorn binds its port)
+        must not settle it for the process's whole life."""
+        async with self._listening:
+            if self._stopped or not self._mounted or self._confirmed:
+                return
+            if await self._reaches_me():
+                self._confirmed = True
+                grants.serve(self.name, True, self.api_address)  # a listener of before keeps its grants' runs
+                return
+            if self._listener is None:
+                logger.warning("mcp_gateway %s: %s does not reach this process (not listening yet, or PORT / "
+                               "network.port differ from the port the API listens on) -- runs go to a listener "
+                               "of its own until it does", self.name, self.api_address)
+                await self._open_listener()
+            grants.serve(self.name, True, self._listener_address, check=self._confirm)
+
+    async def _reaches_me(self) -> bool:
+        import httpx
+
+        try:
+            async with httpx.AsyncClient(timeout=5.0, trust_env=False) as client:
+                answer = await client.get(self.api_address, headers={PROBE_HEADER: self._probe})
+        except httpx.HTTPError:
+            return False
+        return answer.status_code == 204
 
     async def _listen(self) -> None:
         """Serve the route on a listener of this process's own, on loopback and a free port (no app serves it
@@ -70,42 +115,47 @@ class McpGatewayPlugin(SchemaBasedPluginWebInterface):
         async with self._listening:
             if self._mounted or self._stopped or self._listener is not None or app_state.app_registry is not None:
                 return
-            import socket
+            await self._open_listener()
 
-            import uvicorn
-            from fastapi import FastAPI
+    async def _open_listener(self) -> None:
+        """The listener itself; under self._listening."""
+        import socket
 
-            class Server(uvicorn.Server):
-                @contextlib.contextmanager
-                def capture_signals(self):  # the process's own Ctrl-C and SIGTERM stay its own
-                    yield
+        import uvicorn
+        from fastapi import FastAPI
 
-            app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
-            app.include_router(self.get_web_router())
-            # log_config None: uvicorn leaves the process's logging as it is (access_log too: False would empty the
-            # uvicorn.access logger of the whole process). MCP needs no websockets.
-            server = Server(uvicorn.Config(app, log_config=None, lifespan="off", ws="none"))
-            # Bound here: a bind uvicorn makes itself ends the whole process when it fails (sys.exit), this one
-            # raises OSError -- the run is not started, its caller falls back.
-            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            try:
-                sock.bind(("127.0.0.1", 0))
-            except OSError:
-                sock.close()
-                raise
-            port = sock.getsockname()[1]
-            task = asyncio.get_running_loop().create_task(server.serve(sockets=[sock]))
-            while not server.started and not task.done():
-                await asyncio.sleep(0.01)
-            if not server.started:
-                sock.close()
-                with contextlib.suppress(Exception):
-                    await task  # what kept it from starting is in its log
-                raise OSError(f"mcp gateway {self.name}: its listener did not start")
-            self._listener, self._listener_task = server, task
-            task.add_done_callback(lambda _: self._gone(server))
-            grants.serve(self.name, True, f"http://127.0.0.1:{port}/plugins/{self.name}/mcp")
-            logger.info("mcp_gateway %s: no app serves it here, listening on 127.0.0.1:%d", self.name, port)
+        class Server(uvicorn.Server):
+            @contextlib.contextmanager
+            def capture_signals(self):  # the process's own Ctrl-C and SIGTERM stay its own
+                yield
+
+        app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
+        app.include_router(self.get_web_router())
+        # log_config None: uvicorn leaves the process's logging as it is (access_log too: False would empty the
+        # uvicorn.access logger of the whole process). MCP needs no websockets.
+        server = Server(uvicorn.Config(app, log_config=None, lifespan="off", ws="none"))
+        # Bound here: a bind uvicorn makes itself ends the whole process when it fails (sys.exit), this one
+        # raises OSError -- the run is not started, its caller falls back.
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            sock.bind(("127.0.0.1", 0))
+        except OSError:
+            sock.close()
+            raise
+        port = sock.getsockname()[1]
+        task = asyncio.get_running_loop().create_task(server.serve(sockets=[sock]))
+        while not server.started and not task.done():
+            await asyncio.sleep(0.01)
+        if not server.started:
+            sock.close()
+            with contextlib.suppress(Exception):
+                await task  # what kept it from starting is in its log
+            raise OSError(f"mcp gateway {self.name}: its listener did not start")
+        self._listener, self._listener_task = server, task
+        task.add_done_callback(lambda _: self._gone(server))
+        self._listener_address = f"http://127.0.0.1:{port}/plugins/{self.name}/mcp"
+        grants.serve(self.name, True, self._listener_address)
+        logger.info("mcp_gateway %s: listening on a listener of its own, 127.0.0.1:%d", self.name, port)
 
     async def call(self, tool: Optional[str] = None, params: Optional[dict] = None, *args: Any, **kwargs: Any):
         """No tools: the gateway is for outside clients."""
@@ -163,7 +213,9 @@ class McpGatewayPlugin(SchemaBasedPluginWebInterface):
         """Its listener ended (its loop closed, or a stop): no address names it any longer, its grants end."""
         if self._listener is server:
             self._listener = self._listener_task = None
-            if not self._mounted:
+            if self._mounted and not self._stopped and not self._confirmed:
+                self._serve_app_address()       # the next run asks again where this process is reached
+            elif not self._mounted:
                 grants.serve(self.name, False)
 
     def get_web_router(self) -> Any:
@@ -184,6 +236,10 @@ class McpGatewayPlugin(SchemaBasedPluginWebInterface):
 
         @router.api_route("/mcp", methods=["GET", "POST", "DELETE"], include_in_schema=False)
         async def mcp(request: Request) -> Any:
+            probe = request.headers.get(PROBE_HEADER)
+            # As bytes: compare_digest refuses a str with non-ASCII (a header is latin-1), a 500 for anyone.
+            if probe and secrets.compare_digest(probe.encode("latin-1"), plugin._probe.encode()):
+                return Response(status_code=204)
             if grants.lookup(plugin.name, _bearer(request.headers.get("authorization"))) is None:
                 return JSONResponse({"error": "a valid run token is required (Authorization: Bearer ...)"},
                                     status_code=401, headers={"WWW-Authenticate": "Bearer"})
@@ -199,7 +255,7 @@ class McpGatewayPlugin(SchemaBasedPluginWebInterface):
         grants.offer(self.name, self._listen)
         grants.names_by(self.name, self.gateway.tool_names)
         if self._mounted:
-            grants.serve(self.name, True, self.api_address)
+            self._serve_app_address()
 
     async def stop_plugin(self) -> None:
         """Stop serving, and its own listener; a start_plugin afterwards serves again with a new session manager

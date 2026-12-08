@@ -30,6 +30,8 @@ _serving: set[str] = set()
 _addresses: dict[str, str] = {}
 #: Enabled instances that no app serves: the awaitable each starts its own listener with, on the first ask.
 _listeners: dict[str, Callable[[], Awaitable[None]]] = {}
+#: Serving instances whose address is not confirmed yet: what address() awaits before it names one (serve(check=)).
+_checks: dict[str, Callable[[], Awaitable[None]]] = {}
 _namers: dict[str, Callable[..., Awaitable[list[str]]]] = {}
 _grants: dict[str, "Grant"] = {}
 _lock = threading.Lock()
@@ -226,15 +228,20 @@ def _cancel(grant: Grant) -> None:
         grant.cancel.cancel()
 
 
-def serve(gateway: str, serving: bool, address: Optional[str] = None) -> None:
+def serve(gateway: str, serving: bool, address: Optional[str] = None,
+          check: Optional[Callable[[], Awaitable[None]]] = None) -> None:
     """Start serving ``gateway`` at ``address`` (the URL a CLI dials, required then), or stop; stopping ends its
-    grants (a later start serves new ones only)."""
+    grants (a later start serves new ones only). ``check``: awaited by the next address() before it names one --
+    it confirms the address reaches this process, or serves another (the plugin's own listener)."""
     if serving and not address:
         raise ValueError(f"mcp gateway {gateway!r}: serving needs the address a CLI dials")
     with _lock:
+        _checks.pop(gateway, None)
         if serving:
             _serving.add(gateway)
             _addresses[gateway] = address
+            if check is not None:
+                _checks[gateway] = check
             return
         _serving.discard(gateway)
         _addresses.pop(gateway, None)
@@ -299,6 +306,10 @@ def available() -> Optional[str]:
 async def address(gateway: str = "mcp_gateway") -> str:
     """The URL a CLI reaches ``gateway`` at: under the API's port, or a listener of this process's own, started
     now where no app serves it. LookupError when it does not serve in this process (not enabled)."""
+    with _lock:
+        check = _checks.get(gateway) if gateway in _serving else None
+    if check is not None:
+        await check()
     with _lock:
         found, listen = _addresses.get(gateway) if gateway in _serving else None, _listeners.get(gateway)
     if found is None and listen is not None:

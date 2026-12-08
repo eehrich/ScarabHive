@@ -941,10 +941,152 @@ async def test_under_the_app_it_is_dialled_where_the_api_listens(monkeypatch, ho
     plugin = McpGatewayPlugin("mcp_gateway", AgentSystemConfig(), ToolServerConfig(type="mcp_gateway", enabled=True))
     plugin.router_mounted()
     try:
-        assert await grants.address("mcp_gateway") == f"http://{dialled}:8123/plugins/mcp_gateway/mcp"
-        assert plugin._listener is None                 # the app's port: no listener of its own
+        # As served, before a run's ask confirms it (TestTheAppsAddressIsConfirmed dials it for real).
+        assert grants._addresses["mcp_gateway"] == f"http://{dialled}:8123/plugins/mcp_gateway/mcp"
+        assert plugin._listener is None
     finally:
         await plugin.stop_plugin()
+
+
+@asynccontextmanager
+async def app_listening(plugin, port: int = 0, mount: bool = True):
+    """``plugin``'s route in an app on a real loopback port (``port``, else a free one), mounted as the API mounts
+    it: (port)."""
+    import socket
+
+    import uvicorn
+
+    app = FastAPI()
+    app.include_router(plugin.get_web_router())
+    if mount:
+        plugin.router_mounted()
+    server = uvicorn.Server(uvicorn.Config(app, log_config=None, lifespan="off", ws="none"))
+    server.capture_signals = contextlib.nullcontext
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", port))
+    task = asyncio.ensure_future(server.serve(sockets=[sock]))
+    while not server.started:
+        await asyncio.sleep(0.01)
+    try:
+        yield sock.getsockname()[1]
+    finally:
+        server.should_exit = True
+        await task
+
+
+def count_probes(plugin, monkeypatch) -> list[bool]:
+    """The outcomes of ``plugin``'s probes, in order."""
+    seen: list[bool] = []
+    real = plugin._reaches_me
+
+    async def counted() -> bool:
+        seen.append(await real())
+        return seen[-1]
+
+    monkeypatch.setattr(plugin, "_reaches_me", counted)
+    return seen
+
+
+def free_port() -> int:
+    import socket
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+class TestTheAppsAddressIsConfirmed:
+    """PORT / network.port is what uvicorn was told, not necessarily where it listens (a uvicorn started with --port
+    alone): a run handed that address dials another process, gets 401 and sees none of the gateway's tools."""
+
+    @pytest.fixture
+    async def build(self, monkeypatch):
+        with_runner(monkeypatch)
+        monkeypatch.delenv("HOST", raising=False)
+        built = []
+
+        def make():
+            built.append(McpGatewayPlugin("mcp_gateway", AgentSystemConfig(),
+                                          ToolServerConfig(type="mcp_gateway", enabled=True)))
+            return built[-1]
+
+        yield make
+        for plugin in built:
+            await plugin.stop_plugin()
+        grants._grants.clear()
+
+    async def test_the_apps_own_port_is_named(self, build, monkeypatch):
+        port = free_port()
+        monkeypatch.setenv("PORT", str(port))
+        plugin = build()
+        probes = count_probes(plugin, monkeypatch)
+        async with app_listening(plugin, port):
+            # Two runs asking at once: the second waits for the first's probe and takes its answer.
+            both = await asyncio.gather(grants.address("mcp_gateway"), grants.address("mcp_gateway"))
+            assert await grants.address("mcp_gateway") == both[0] == both[1]                 == f"http://127.0.0.1:{port}/plugins/mcp_gateway/mcp"
+            assert plugin._listener is None             # the app's port: no listener of its own
+        assert probes == [True], "confirmed once, not per run"
+
+    async def test_a_run_woken_before_the_api_listens_does_not_settle_it(self, build, monkeypatch, caplog):
+        """The API wakes runs in its lifespan startup, before uvicorn binds the port: that run goes to a listener
+        of its own, a later one -- the API listening now -- is named the API's port."""
+        port = free_port()
+        monkeypatch.setenv("PORT", str(port))
+        plugin = build()
+        plugin.router_mounted()
+        with caplog.at_level("WARNING", logger="plugins.mcp_gateway.plugin"):
+            early = await grants.address("mcp_gateway")
+            async with app_listening(plugin, port, mount=False):
+                assert early != plugin.api_address and plugin._listener is not None
+                assert await grants.address("mcp_gateway") == plugin.api_address
+        assert len([r for r in caplog.records if "does not reach" in r.getMessage()]) == 1
+
+    async def test_another_process_at_the_configured_port_is_not_named(self, build, monkeypatch, caplog):
+        """Another API listens where PORT points (its own gateway, other grants): the run must not be sent there."""
+        other = build()
+        async with app_listening(other) as foreign:
+            monkeypatch.setenv("PORT", str(foreign))
+            plugin = build()                            # this process's app, mounted, listening somewhere else
+            plugin.router_mounted()
+            with caplog.at_level("WARNING", logger="plugins.mcp_gateway.plugin"):
+                url = await grants.address("mcp_gateway")
+            assert url != plugin.api_address and plugin._listener is not None
+            assert any("does not reach this process" in r.getMessage() for r in caplog.records)
+            token = issue()
+            async with httpx2.AsyncClient(headers={"Authorization": f"Bearer {token}"}) as client:
+                assert (await client.post(url, json={"jsonrpc": "2.0", "id": 1, "method": "ping"})).status_code \
+                    != 401, "the run's token is not known where it was sent"
+            assert await grants.address("mcp_gateway") == url    # the same listener for the next run
+
+    async def test_its_listener_ending_is_noticed_by_the_next_run(self, build, monkeypatch):
+        monkeypatch.setenv("PORT", str(free_port()))
+        plugin = build()
+        plugin.router_mounted()
+        first = await grants.address("mcp_gateway")
+        plugin._listener.should_exit = True
+        await plugin._listener_task
+        url = await grants.address("mcp_gateway")
+        async with httpx2.AsyncClient() as client:
+            assert (await client.post(url, json={})).status_code == 401, (first, url)  # answers, not the dead one
+
+    @pytest.mark.parametrize("probe", [bytes([0xE9]), b"wrong"])
+    async def test_a_wrong_probe_is_refused_like_a_missing_token(self, gateway, probe):
+        """The route is open without a login: whatever a stranger sends as the probe is a 401, never a 500."""
+        app, _ = gateway
+        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app)) as client:
+            answer = await client.get(URL, headers={"X-Mcp-Gateway-Probe": probe})
+        assert answer.status_code == 401
+        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app)) as client:
+            assert (await client.get(URL, headers={"X-Mcp-Gateway-Probe": app.state.plugin._probe})).status_code                 == 204
+
+    async def test_nothing_at_the_configured_port_gets_a_listener_of_its_own(self, build, monkeypatch):
+        monkeypatch.setenv("PORT", str(free_port()))
+        plugin = build()
+        plugin.router_mounted()
+        url = await grants.address("mcp_gateway")
+        assert url != plugin.api_address and plugin._listener is not None
+        async with httpx2.AsyncClient() as client:
+            assert (await client.post(url, json={})).status_code == 401  # it answers, and asks for a token
 
 
 def test_serving_needs_the_address_a_cli_dials():

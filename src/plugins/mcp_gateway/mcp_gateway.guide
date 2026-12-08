@@ -78,6 +78,17 @@ The endpoint is @{tt}/plugins/<instance>/mcp@{utt}, by default
 @{tt}http://127.0.0.1:<port>/plugins/mcp_gateway/mcp@{utt} -- the port the API
 listens on (@{tt}PORT@{utt}, else @{tt}network.port@{utt}).
 
+That is the port uvicorn was told, not necessarily the one it listens on: an
+API started with @{tt}uvicorn --port@{utt} alone would send its runs to
+another process there. So the first @{tt}address()@{utt} after the route is
+mounted confirms it with a probe only this process answers
+(@{tt}X-Mcp-Gateway-Probe@{utt}, a secret of the process). If another
+process answers or none, the run goes to a listener of the API's own as
+below, a warning names the address it could not reach, and the next run asks
+again -- a run woken while the API still starts (before uvicorn binds its
+port) does not settle it for the process's life. Once confirmed, no run
+probes again.
+
 A process without the app -- @{tt}agent-run@{utt}, a run of an eval suite --
 serves the same route on a listener of its own: on 127.0.0.1 and a free
 port, started when a run there first asks for the gateway's address, ended
