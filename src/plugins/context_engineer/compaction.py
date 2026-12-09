@@ -468,6 +468,16 @@ class LayeredCompactionStrategy(
     async def _apply_layers(self, result: CompactionResult, current_tokens: int,
                             manual: bool, bytes_exceeded: bool) -> None:
         """Layers 1, 2 and 3, each from its threshold on (see compact)."""
+        # With layers_due_at_start, Layers 2 and 3 are due by the level the layers
+        # start at, on the hook's scale: what the passes before them (T, P, the
+        # media passes) left. Taken here, before Layer 1 -- the baseline may be
+        # P's, taken before the media passes.
+        start = 0
+        if self.config.layers_due_at_start:
+            start = (self._estimate_messages_tokens(result.modified_messages) + self._scale_offset(result)
+                     if result.estimated_before is not None
+                     else result.original_tokens - result.tokens_saved)
+
         layer1_needed = manual or current_tokens >= self.config.layer1_threshold or bytes_exceeded
         if layer1_needed:
             await self._apply_layer1(result, bytes_exceeded=bytes_exceeded)
@@ -485,10 +495,14 @@ class LayeredCompactionStrategy(
         # hysteresis records the deepest layer due on that scale: a reading of
         # 200,085 over an estimate below 200,000 marked Layer 3 as done without
         # running it, and held it back for another min_tokens_between_compactions.
+        # With layers_due_at_start: the level taken above instead.
         offset = self._scale_offset(result)
 
+        def level() -> int:
+            return start if self.config.layers_due_at_start else result.final_tokens + offset
+
         # Layer 2: Only apply if above threshold (turn-based archival)
-        if result.final_tokens + offset >= self.config.layer2_threshold:
+        if level() >= self.config.layer2_threshold:
             await self._apply_layer2(result)
             result.layers_applied.append(2)
 
@@ -496,7 +510,7 @@ class LayeredCompactionStrategy(
                 return
 
         # Layer 3: Only apply if above threshold (turn-based dropping)
-        if result.final_tokens + offset >= self.config.layer3_threshold:
+        if level() >= self.config.layer3_threshold:
             await self._apply_layer3(result)
             result.layers_applied.append(3)
 

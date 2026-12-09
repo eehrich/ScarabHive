@@ -97,6 +97,16 @@ class CompactionConfig:
     # force_above_window_share. 0 keeps every run.
     min_reduction: float = 0.2
 
+    # Layers 2 and 3 are due by the level the layers started at (after Pre-Layer
+    # P and the media passes) instead of what Layer 1 left. Off, a context just
+    # past their threshold is taken back under it by Layer 1 alone, and the
+    # next run comes from there again: run after run of 8-20 %, a cache break
+    # each (measured on a 400k window). On, with the thresholds set equal,
+    # every run is one deep cut down to target_tokens. Off by default: an
+    # agent whose context is mostly preloaded material it needs whole keeps
+    # Layer 1's gentler runs.
+    layers_due_at_start: bool = False
+
     # A call after a pause longer than the provider keeps its prompt cache
     # (the model's prompt_cache_ttl_minutes) pays the whole context at the
     # input price anyway: compacting on it breaks nothing. Then Layer 1 runs

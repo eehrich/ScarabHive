@@ -177,19 +177,23 @@ plugins:
               enabled: true
               only_run_ends: true
             # Long coding sessions overflow the window; without this the run
-            # dies at the context limit instead of compacting. Thresholds for
-            # the 400k window above (55/65/75 % of it, the plugin's window
-            # shares): the plugin-wide ones (140k/170k/200k, 190 messages)
-            # compacted a coding run at a third of it. Larger contexts cost
-            # more per call, mostly as cached reads.
+            # dies at the context limit instead of compacting. For the 400k
+            # window above: the plugin-wide thresholds (140k tokens, 190
+            # messages) compacted a coding run at a third of it. Every layer
+            # from 220k (55 % of the window) and down to 30k: a run cuts about
+            # 80 % once instead of Layer 1 taking 20 % again and again -- each
+            # cut breaks the prompt cache. What leaves goes to the archive with
+            # a checkpoint. Larger contexts cost more per call, mostly as
+            # cached reads.
             context_engineer.engineer_context:
               enabled: true
               layer1_threshold: 220000
-              layer2_threshold: 260000
-              layer3_threshold: 300000
-              target_tokens: 120000
+              layer2_threshold: 220000
+              layer3_threshold: 220000
+              layers_due_at_start: true
+              target_tokens: 30000
               max_messages: 450
-              max_messages_prune_to: 225
+              max_messages_prune_to: 90
             # Summarizes at 80 % of the window (320k) or above max_messages --
             # kept above the engineer's, which prunes first and cheaper.
             context_summarizer.summarize_context:

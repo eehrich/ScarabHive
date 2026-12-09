@@ -614,6 +614,51 @@ class TestLayerThreeCutsDeep:
         assert all(m["tool_call_id"] in issued for m in kept if m.get("role") == "tool")
 
     @pytest.mark.asyncio
+    async def test_layer_three_is_due_by_the_level_the_run_started_at(self, tmp_path):
+        """With layers_due_at_start, Layer 1 taking the context back under layer3_threshold does not hold
+        the deep cut back; without it (the default) it still does."""
+        def conversation():
+            messages = [{"role": "user", "content": "go"}]
+            for i in range(20):
+                messages += [
+                    {"role": "assistant", "content": f"step {i} " + "plan " * 300,
+                     "tool_calls": [_call(f"r{i}")]},
+                    {"role": "tool", "tool_call_id": f"r{i}", "name": "read", "content": BIG},
+                ]
+            return messages
+
+        start = _strategy(tmp_path / "probe")[0]._estimate_messages_tokens(conversation())
+        thresholds = dict(layer1_threshold=start, layer3_threshold=start, target_tokens=start // 10)
+        strategy, _ = _strategy(tmp_path, layers_due_at_start=True, **thresholds)
+        result = await strategy.compact(conversation(), current_tokens=start, force=True)
+
+        assert result.layers_applied[0] == 1 and result.tool_results_stored, "fixture: Layer 1 took nothing"
+        assert 3 in result.layers_applied, "Layer 1 took the context under layer3_threshold and held Layer 3 back"
+        assert strategy._estimate_messages_tokens(result.modified_messages) <= start // 4, "not cut down to target"
+
+        gentle, _ = _strategy(tmp_path / "default", **thresholds)
+        kept = await gentle.compact(conversation(), current_tokens=start, force=True)
+        assert kept.layers_applied == [1], "the default cut deep: agents relying on Layer 1's gentler runs lose context"
+
+    @pytest.mark.asyncio
+    async def test_a_prune_that_took_the_context_under_the_threshold_leaves_layer_three_out(self, tmp_path):
+        """The level the layers start at is what Pre-Layer P left, not the reading before the prune."""
+        messages = [{"role": "user", "content": "go"}]
+        for i in range(60):
+            messages += [
+                {"role": "assistant", "content": f"step {i} " + "plan " * 300, "tool_calls": [_call(f"r{i}")]},
+                {"role": "tool", "tool_call_id": f"r{i}", "name": "read", "content": "x" * 400},
+            ]
+        start = _strategy(tmp_path / "probe")[0]._estimate_messages_tokens(messages)
+        strategy, _ = _strategy(tmp_path, layers_due_at_start=True, layer1_threshold=start,
+                                layer2_threshold=start, layer3_threshold=start, target_tokens=start // 10,
+                                max_messages=100, max_messages_prune_to=30)
+        result = await strategy.compact(messages, current_tokens=start)
+
+        assert "P" in result.layers_applied, "fixture: Pre-Layer P did not prune"
+        assert 3 not in result.layers_applied, "Layer 3 cut deeper although the prune took the context under it"
+
+    @pytest.mark.asyncio
     async def test_a_chat_is_cut_down_to_target_not_by_age(self, tmp_path):
         strategy, _ = _strategy(tmp_path, layer3_threshold=1, target_tokens=5_000,
                                 drop_after_turns=30)
