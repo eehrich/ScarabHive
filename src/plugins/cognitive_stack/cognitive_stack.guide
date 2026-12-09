@@ -180,8 +180,10 @@ A message at the end of the history, from the run (role
 @{tt}injected_by@{utt}, so two instances do not replace each other's
 block):
 
-@{bullet}While the conversation has no stack, or an empty one: a short
-reminder that the tool exists, with an example push, list and pop.
+@{bullet}While the conversation has no stack, or an empty one: nothing. If
+a block was shown earlier, one short note (@{tt}Empty: no frames on the
+stack.@{utt}) says the stack emptied, so the older block stops claiming
+frames.
 @{bullet}With frames: the depth and the top @{tt}max_frames_in_prompt@{utt}
 frames, topmost first, each context cut at 150 characters and followed by
 the names of its data keys (not their values).

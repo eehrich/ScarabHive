@@ -151,9 +151,11 @@ def test_an_agent_without_a_shell_is_not_told_to_run_tests(config):
 
 #: Hooks that append a turn whenever their content changes -- and it changes
 #: MID-TURN. Enabling one adds a duplicate of the transcript to every later
-#: call, and nothing about the run looks wrong.
+#: call, and nothing about the run looks wrong. The todo list is not among
+#: them on purpose: the coder runs it so the plan of a long run stays in view
+#: after the calls that built it scrolled away (appended, never at the head --
+#: the todo plugin's test_plugin_todo_duplicate_injection).
 _PREFIX_CHURNING_HOOKS = [
-    "todo.inject_todo_tasks",
     "sequential_thinking.inject_active_sessions",
     "coder_sam.inject_sub_agent_context",
 ]
@@ -178,10 +180,9 @@ def test_no_hook_rewrites_the_cached_prefix_mid_turn(config, agent, hook):
         else getattr(override, "enabled", None)
     )
     assert enabled is not True, (
-        f"{agent} enables {hook}, which rewrites the cached system-prompt "
-        "prefix whenever a task, a thought or a sub-agent changes -- so every "
-        "later call in the turn pays full price for context the agent already "
-        "has in its transcript"
+        f"{agent} enables {hook}, which appends a new block whenever a thought "
+        "or a sub-agent changes, mid-turn -- so every later call in the turn "
+        "pays for a duplicate of what the agent already has in its transcript"
     )
 
 

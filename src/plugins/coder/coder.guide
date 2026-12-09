@@ -341,12 +341,16 @@ project_instructions.inject_project_instructions | on, root @{tt}.@{utt} | on
 file_checkpoints.record_before_change, _after_change | on | on
 tool_preload.preload | on, grep and semantic search of the message | --
 coder_fs.changed_files_notice | on, files changed since the previous turn | --
-todo.inject_todo_tasks, sequential_thinking.inject_active_sessions, coder_sam.inject_sub_agent_context | off | off
+todo.inject_todo_tasks | on, open tasks only | --
+coder_sam.inject_sub_agent_context | off | off
 @{body}
 
-The last three are off on purpose: each would append the agent's own tool
+The todo list is appended at the end of the history, only while a task is
+open and only when it changed, so the cached prefix stays as it was. The
+sub-agent context is off on purpose: it would append the agent's own tool
 results again whenever they change, which is mid-turn, for content that is
-in the transcript already. The sub-agents switch on the checkpoint hooks
+in the transcript already. Sequential thinking is not in the coder's tool
+list, so its hook has nothing to show. The sub-agents switch on the checkpoint hooks
 although they write nothing, so the coder's checkpoint does not name them
 as spawns whose changes go unrecorded.
 

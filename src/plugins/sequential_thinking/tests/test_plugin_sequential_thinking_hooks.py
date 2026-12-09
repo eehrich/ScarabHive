@@ -91,8 +91,8 @@ async def test_hook_no_session_id(server):
 
 
 @pytest.mark.asyncio
-async def test_hook_inject_reminder_no_active_session(server):
-    """Test hook injects tool reminder when no active session exists."""
+async def test_hook_with_no_active_session_injects_nothing(server):
+    """No session, no block: the hook does not advertise the tool."""
     context = HookContext(
         hook_type=HookType.PRE_LLM_CALL,
         request_id="test-req",
@@ -107,14 +107,8 @@ async def test_hook_inject_reminder_no_active_session(server):
     result = await server.on_pre_llm_call(context)
     
     assert result.success is True
-    assert result.modified is True
-    assert len(context.messages) == 3  # Original 2 + 1 injection
-    
-    # Check injection content
-    injected = context.messages[-1]  # appended as the last turn
-    assert injected.role == DEVELOPER
-    assert "Sequential Thinking Tool Available" in injected.content
-    assert "sequential_thinking()" in injected.content
+    assert result.modified is False
+    assert [m.content for m in context.messages] == ["You are a helpful assistant", "Hello"]
 
 
 @pytest.mark.asyncio

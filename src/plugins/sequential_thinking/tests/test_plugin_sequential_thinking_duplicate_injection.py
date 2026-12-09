@@ -33,6 +33,14 @@ def server(tmp_path):
     return SequentialThinkingServer("sequential_thinking", config, server_config)
 
 
+async def think(server, session_id, thought="First thought about the problem"):
+    result = await server.execute({
+        "thought": thought, "thought_number": 1, "total_thoughts": 3,
+        "next_thought_needed": True, "_session_id": session_id})
+    assert result["status"] == "success", result
+    return result
+
+
 def blocks(context):
     return [msg for msg in context.messages
             if getattr(msg, "injected_by", None) == MARKER]
@@ -51,6 +59,7 @@ async def test_an_unchanged_state_is_not_written_again(server):
         ]
     )
 
+    await think(server, "test_agent_session_1")
     first = await server.on_pre_llm_call(context)
     assert first.modified is True
     assert len(blocks(context)) == 1
@@ -63,8 +72,8 @@ async def test_an_unchanged_state_is_not_written_again(server):
 
 
 @pytest.mark.asyncio
-async def test_a_started_session_is_appended_behind_the_reminder(server):
-    """The reminder stays where it is; the session state follows it."""
+async def test_no_session_writes_nothing_and_a_started_one_is_appended(server):
+    """No advert for the tool: the first block is the first session."""
     context = HookContext(
         hook_type="inject_active_sessions",
         request_id="test_req_002",
@@ -75,25 +84,16 @@ async def test_a_started_session_is_appended_behind_the_reminder(server):
         ]
     )
 
-    await server.on_pre_llm_call(context)
-    reminder = blocks(context)[0]
-    assert "## Sequential Thinking Tool Available" in reminder.content
+    first = await server.on_pre_llm_call(context)
+    assert first.modified is False
+    assert blocks(context) == []
 
-    result = await server.execute({
-        "thought": "First thought about the problem",
-        "thought_number": 1,
-        "total_thoughts": 3,
-        "next_thought_needed": True,
-        "_session_id": "test_agent_session_2"
-    })
-    assert result["status"] == "success"
-
+    await think(server, "test_agent_session_2")
     second = await server.on_pre_llm_call(context)
 
     assert second.modified is True
     current = blocks(context)
-    assert len(current) == 2
-    assert current[0] is reminder and current[0].content == reminder.content
+    assert len(current) == 1
     assert "## Active Sequential Thinking Session" in current[-1].content
     assert context.messages[-1] is current[-1], "the newest state is the last word"
 
@@ -108,6 +108,7 @@ async def test_a_block_that_compaction_removed_comes_back(server):
         messages=[ChatMessage(role="system", content="You are a helpful assistant.")]
     )
 
+    await think(server, "test_agent_session_3")
     await server.on_pre_llm_call(context)
     assert len(blocks(context)) == 1
 
@@ -130,6 +131,7 @@ async def test_five_calls_with_nothing_happening_write_one_block(server):
         messages=[ChatMessage(role="system", content="You are a helpful assistant.")]
     )
 
+    await think(server, "test_agent_session_4")
     for i in range(5):
         context.messages.append(ChatMessage(role="user", content=f"Message {i}"))
         result = await server.on_pre_llm_call(context)
@@ -152,9 +154,33 @@ async def test_the_block_goes_to_the_end_not_behind_the_system_prompt(server):
         ]
     )
 
+    await think(server, "test_agent_session_5")
     await server.on_pre_llm_call(context)
 
     assert context.messages[-1] is blocks(context)[-1]
     assert [msg.content for msg in context.messages[:3]] == [
         "Main system prompt.", "Hello", "Hi there!"], \
         "everything that was there before must stay byte-identical"
+
+
+@pytest.mark.asyncio
+async def test_an_ended_session_says_so_once_and_then_falls_silent(server):
+    """The old block would keep showing the session; one note supersedes it."""
+    context = HookContext(
+        hook_type="inject_active_sessions",
+        request_id="test_req_006",
+        session_id="test_agent_session_6",
+        messages=[ChatMessage(role="user", content="Hello")]
+    )
+    session_id = (await think(server, "test_agent_session_6", "Ship it"))["session_id"]
+    await server.on_pre_llm_call(context)
+    assert "Ship it" in blocks(context)[-1].content
+
+    cleared = await server.clear_history({"session_id": session_id})
+    assert cleared["status"] == "success", cleared
+    for _ in range(3):
+        await server.on_pre_llm_call(context)
+
+    current = blocks(context)
+    assert len(current) == 2, [b.content for b in current]
+    assert current[-1].content == SequentialThinkingServer.NOTHING_OPEN

@@ -1002,9 +1002,7 @@ class SequentialThinkingServer(SchemaBasedToolServer):
                     f"with {total_thoughts} total thoughts"
                 )
             else:
-                # No active session - inject reminder about tool
-                session_prompt = self._format_thinking_reminder()
-                logger.info("[SequentialThinkingHook] No active session - injecting tool reminder")
+                session_prompt = None
 
             # Append-only: the block is a turn in the history, not a text
             # at the head rebuilt on every call. At the head it changed the
@@ -1015,6 +1013,14 @@ class SequentialThinkingServer(SchemaBasedToolServer):
             previous = next(
                 (msg for msg in reversed(context.messages)
                  if getattr(msg, 'injected_by', None) == self.name), None)
+            if session_prompt is None:
+                # Nothing to show: no block at all, no advert for the tool.
+                # Only when an earlier block stands in the history does one
+                # short note say it is over -- that block would keep claiming
+                # otherwise.
+                if previous is None:
+                    return HookResult(success=True, modified=False, context=context)
+                session_prompt = self.NOTHING_OPEN
             if previous is not None and previous.content == session_prompt:
                 return HookResult(success=True, modified=False, context=context)
 
@@ -1031,32 +1037,8 @@ class SequentialThinkingServer(SchemaBasedToolServer):
             # Don't fail the entire LLM call if hook fails
             return HookResult(success=True, modified=False, context=context)
 
-    def _format_thinking_reminder(self) -> str:
-        """Format sequential thinking tool reminder when no active session.
-
-        The tool is named after the plugin instance, so the texts use
-        self.name rather than a fixed "sequential_thinking".
-        """
-        return f"""## Sequential Thinking Tool Available
-
-Use `{self.name}()` for complex, multi-step reasoning. Break down problems into thoughts, revise earlier insights, and explore alternatives via branching.
-
-**Start new session:**
-```
-{self.name}(
-    thought="First, let's analyze the requirements...",
-    thought_number=1,
-    total_thoughts=5,
-    next_thought_needed=true
-)
-```
-
-**Parameter groups:**
-- **Core**: thought, thought_number, total_thoughts, next_thought_needed
-- **Session**: session_id (auto-generated on first call, required for continuation)
-- **Revise**: is_revision=true, revises_thought=<N> (update earlier thought)
-- **Branch**: branch_from_thought=<N>, branch_id='name' (explore alternatives)
-"""
+    #: Said once when the last session is gone, so an older block stops showing it.
+    NOTHING_OPEN = "## Sequential Thinking\n\nNo active thinking session."
 
     def _format_session_for_prompt(
         self,

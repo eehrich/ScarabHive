@@ -1125,15 +1125,15 @@ async def test_hook_inject_tasks_into_prompt(server: TodoServer, mock_context: D
     # The state is the last turn, not a block behind the system prompt
     injected_msg = result.context.messages[-1]
     assert injected_msg.role == DEVELOPER
-    assert "TODO Tool Available" in injected_msg.content
+    assert "## Todo list" in injected_msg.content
     assert "Task 1: Implement feature" in injected_msg.content
     assert "Task 2: Write tests" in injected_msg.content
     assert "HIGH" in injected_msg.content
 
 
 @pytest.mark.asyncio
-async def test_hook_no_tasks_injects_reminder(server: TodoServer, mock_context: Dict[str, Any]):
-    """Test that hook injects TODO tool reminder even when no tasks exist"""
+async def test_hook_with_no_open_tasks_injects_nothing(server: TodoServer, mock_context: Dict[str, Any]):
+    """No list, no block: the hook does not advertise the tool in every session."""
     from agent_system.hooks.plugin_hook import HookContext, HookType
     from agent_system.llm.models import ChatMessage
     
@@ -1152,16 +1152,10 @@ async def test_hook_no_tasks_injects_reminder(server: TodoServer, mock_context: 
     
     result = await server.on_pre_llm_call(hook_context)
     
-    # Now we ALWAYS inject a reminder, even when no tasks exist
     assert result.success is True
-    assert result.modified is True  # Changed: now injects TODO tool reminder
-    assert len(result.context.messages) == 3  # system + user + appended reminder
-    
-    # Verify reminder was injected
-    injected_msg = result.context.messages[-1]
-    assert injected_msg.role == DEVELOPER
-    assert "TODO Tool Available" in injected_msg.content
-    assert "todo()" in injected_msg.content
+    assert result.modified is False
+    assert [m.content for m in result.context.messages] == [
+        "You are a helpful assistant.", "Hello"]
 
 
 @pytest.mark.asyncio
@@ -1259,7 +1253,7 @@ async def test_hook_format_markdown(server: TodoServer, mock_context: Dict[str, 
     injected = result.context.messages[1].content
     
     # Check markdown formatting
-    assert "## TODO Tool Available" in injected
+    assert "## Todo list" in injected
     assert "**task_" in injected  # Bold task IDs
 
 

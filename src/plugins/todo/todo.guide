@@ -212,19 +212,17 @@ where it stands. It is off until an agent switches it on.
 
 @{h2}What the model gets
 
-A message at the end of the history, from the plugin: a short reminder of
-the tool and the tasks, one line each with status, id, title, priority and
-progress, and what they depend on and block. With no tasks yet only the
-reminder. It is added only when it differs from the last one the hook
-added -- the conversation grows by a list when the list changes, and the
-cached prompt in front of it stays as it was.
+A message at the end of the history, from the plugin: the open tasks, one
+line each with status, id, title, priority and progress, and what they
+depend on and block. While no task is open nothing is added at all. When
+the list empties after a block was shown, one short note says so
+(@{tt}## Todo list@{utt} / @{tt}Nothing open.@{utt}), so the older block
+stops claiming tasks. A message is added only when it differs from the last
+one the hook added -- the conversation grows by a list when the list
+changes, and the cached prompt in front of it stays as it was.
 
 @{code markdown}
-## TODO Tool Available
-
-Use `todo()` to break down and track your work. ...
-
-**Current active tasks:**
+## Todo list
 
 - ⏳ **task_002**: Implement the model [🔴 CRIT, 40%]
   - Depends on: task_001

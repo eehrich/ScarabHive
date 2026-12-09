@@ -1949,18 +1949,24 @@ class TodoServer(SchemaBasedHookToolServer):
                 context={"session_id": context.session_id}
             )
 
-            # Always inject TODO tool reminder, with or without tasks
             from agent_system.llm.message_roles import DEVELOPER
             from agent_system.llm.models import ChatMessage
 
             tasks_list = result.get("tasks", []) if result else []
+            previous = next(
+                (msg for msg in reversed(context.messages)
+                 if getattr(msg, 'injected_by', None) == "todo"), None)
 
-            if tasks_list and len(tasks_list) > 0:
-                # Format existing tasks with reminder
+            # Only what is open, and nothing at all while nothing is: no
+            # advert for the tool in every session. The one exception is a
+            # list that emptied -- an older block in the history would keep
+            # claiming open tasks, so one short note says they are done.
+            if tasks_list:
                 task_prompt = self._format_tasks_for_prompt(tasks_list, format_type)
+            elif previous is not None:
+                task_prompt = self.NOTHING_OPEN
             else:
-                # No tasks yet - inject reminder about todo tool
-                task_prompt = self._format_todo_reminder()
+                return HookResult(success=True, modified=False, context=context)
 
             # Append-only: the list is a turn in the history, not a block at
             # the head rebuilt on every call. Rebuilt at the head it changed
@@ -1969,12 +1975,7 @@ class TodoServer(SchemaBasedHookToolServer):
             # byte-identical. The previous block stays where it is and is
             # superseded by this one, which is the last of them; and a block
             # compaction has taken away simply comes back, which is the same
-            # branch as a first one. An emptied list is not silence either --
-            # the reminder below takes its place and says there is nothing
-            # open, which an older list would otherwise keep claiming.
-            previous = next(
-                (msg for msg in reversed(context.messages)
-                 if getattr(msg, 'injected_by', None) == "todo"), None)
+            # branch as a first one.
             if previous is not None and previous.content == task_prompt:
                 return HookResult(success=True, modified=False, context=context)
 
@@ -1991,21 +1992,15 @@ class TodoServer(SchemaBasedHookToolServer):
             # Don't fail the entire LLM call if hook fails
             return HookResult(success=True, modified=False, context=context)
 
-    def _format_todo_reminder(self) -> str:
-        """Format TODO tool reminder when no tasks exist yet."""
-        return """## TODO Tool Available
-
-Use `todo()` to break down and track your work. Create tasks to organize complex problems into manageable steps.
-
-Example: `todo(operation="create", title="Analyze data and create report", priority="high")`
-"""
+    #: Said once when nothing is left to show, so an older block stops
+    #: claiming tasks. Neutral on purpose: the list may have emptied by
+    #: completion, cancellation or deletion, or a configured filter matches none.
+    NOTHING_OPEN = "## Todo list\n\nNothing open."
 
     def _format_tasks_for_prompt(self, tasks: list, format_type: str = "markdown") -> str:
         """Format task list for injection into prompt."""
         if format_type == "markdown":
-            # Start with reminder
-            lines = [self._format_todo_reminder().rstrip()]
-            lines.append("\n**Current active tasks:**\n")
+            lines = ["## Todo list\n"]
 
             for task in tasks:
                 status_icon = self._get_status_icon(task["status"])
@@ -2025,7 +2020,7 @@ Example: `todo(operation="create", title="Analyze data and create report", prior
             return "\n".join(lines)
 
         else:  # text format
-            lines = ["=== TODO Tool Available ===\n"]
+            lines = ["=== Todo list ===\n"]
 
             for task in tasks:
                 lines.append(

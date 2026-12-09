@@ -135,28 +135,14 @@ plugins:
         hooks:
           enabled: true
           overrides:
-            # OFF on purpose, all three of them below.
-            #
-            # Each appends a turn whenever its content changes -- and it
-            # changes MID-TURN: a task gets updated, a thought is added, a
-            # sub-agent finishes. Every such turn is paid for again on every
-            # later call, for a context the agent already has.
-            #
-            # Nothing is lost. The sources are the agent's OWN tool calls, so
-            # they sit in the transcript already, and the tools are in its
-            # allowlist to re-read on demand:
-            #   todo                -> `todo` (operation: list)
-            #   live sub-agents     -> `coder_sam_manage_sub_agent` (list)
-            # The thinking-sessions hook has no source here: sequential_thinking
-            # is not offered (a tool input field for thoughts makes Claude
-            # refuse the request). It stays off should the tool come back.
-            # The three sub-agent NAMES are in the prompt anyway, so the
-            # injected "available agents" line was a duplicate of a line that
-            # is already in the cached prefix for free.
+            # The open task list, appended as a developer note at the END of
+            # the history whenever it changes (never rebuilt at the head, so
+            # the cached prefix stays intact). In a long run the todo calls
+            # that built the list scroll far back or are compacted away; this
+            # keeps the plan in front of the model. A list that did not change
+            # appends nothing.
             todo.inject_todo_tasks:
-              enabled: false
-            sequential_thinking.inject_active_sessions:
-              enabled: false
+              enabled: true
             # Without this the agent starts every session at zero. It is the
             # piece every comparable harness has (CLAUDE.md, AGENTS.md,
             # HERMES.md): durable facts about this project, carried forward.
@@ -166,7 +152,7 @@ plugins:
             # bundle can grow past what would fit in a prompt.
             #
             # This one stays ON although it appends the same way, because it
-            # does not churn the way the three above do: it keys on the last
+            # does not churn the way the sub-agent hook below does: it keys on the last
             # USER message, so the block is byte-identical across every LLM
             # call within a turn and a new one is appended only when the user
             # speaks. The one exception is the agent writing a concept
@@ -183,7 +169,12 @@ plugins:
             coder_okf.okf_context_injection:
               enabled: true
               hook_bundle: data/okf/coder
-            # Off for the same reason as the two above.
+            # Off on purpose (it defaults to off; spelled out because the coder
+            # does use sub-agents). It appends a turn whenever a sub-agent's
+            # state changes, for what the agent already has: its own spawn
+            # calls, and `coder_sam_manage_sub_agent` (list) to re-read. The
+            # three sub-agent NAMES are in the prompt anyway, in the cached
+            # prefix for free.
             coder_sam.inject_sub_agent_context:
               enabled: false
             # Long coding sessions overflow the window; without this the run
@@ -191,7 +182,7 @@ plugins:
             context_engineer.engineer_context:
               enabled: true
             # The project's AGENTS.md -- the file every other coding agent
-            # reads. Unlike the three hooks switched off above it does not
+            # reads. Unlike the todo list above it does not
             # churn: it is read once per session and stands behind the system
             # prompt unchanged until the session ends. `root: "."` is
             # coder_fs's own "." -- the directory the command was started in

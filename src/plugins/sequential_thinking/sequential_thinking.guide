@@ -285,8 +285,9 @@ A message at the end of the history, from the run (role
 @{tt}developer@{utt}, marked with the instance name in @{tt}injected_by@{utt}, so two
 instances do not replace each other's block):
 
-@{bullet}While the conversation has no session: a short reminder that the
-tool exists, with an example call and the parameter groups.
+@{bullet}While the conversation has no session: nothing. If a block was
+shown earlier, one short note (@{tt}No active thinking session.@{utt}) says
+the session ended, so the older block stops claiming one.
 @{bullet}With one session: its ID, the progress (thoughts so far / estimate),
 the last @{tt}max_thoughts_in_prompt@{utt} thoughts cut at 150 characters,
 the branches, and the hints and examples.
@@ -341,7 +342,7 @@ format | markdown | anything else: plain lines with shorter thoughts and no hint
 A key in the agent's override wins; otherwise the key in the plugin's
 server entry; otherwise the default above. The range in the schema (1 to
 20, 1 to 5) is not enforced: @{tt}max_sessions_in_prompt: 0@{utt} shows
-only the reminder, and a value that is not a whole number makes the hook
+nothing (or the one-time note), and a value that is not a whole number makes the hook
 fail (logged) and add nothing once the conversation has a thinking session.
 @endnode
 

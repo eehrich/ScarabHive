@@ -649,13 +649,9 @@ class CognitiveStackServer(SchemaBasedToolServer):
                         f"[CognitiveStackHook] Injecting stack with {len(stack.frames)} frame(s)"
                     )
                 else:
-                    # Empty stack - show reminder
-                    stack_prompt = self._format_stack_reminder()
-                    logger.info("[CognitiveStackHook] Empty stack - injecting reminder")
+                    stack_prompt = None
             else:
-                # No active stack - inject reminder about tool
-                stack_prompt = self._format_stack_reminder()
-                logger.info("[CognitiveStackHook] No active stack - injecting tool reminder")
+                stack_prompt = None
 
             # Append-only: the block is a turn in the history, not a text
             # at the head rebuilt on every call. At the head it changed the
@@ -669,6 +665,14 @@ class CognitiveStackServer(SchemaBasedToolServer):
             previous = next(
                 (msg for msg in reversed(context.messages)
                  if getattr(msg, 'injected_by', None) == self.name), None)
+            if stack_prompt is None:
+                # Nothing to show: no block at all, no advert for the tool.
+                # Only when an earlier block stands in the history does one
+                # short note say it is over -- that block would keep claiming
+                # otherwise.
+                if previous is None:
+                    return HookResult(success=True, modified=False, context=context)
+                stack_prompt = self.NOTHING_OPEN
             if previous is not None and previous.content == stack_prompt:
                 return HookResult(success=True, modified=False, context=context)
 
@@ -685,22 +689,8 @@ class CognitiveStackServer(SchemaBasedToolServer):
             # Don't fail the entire LLM call if hook fails
             return HookResult(success=True, modified=False, context=context)
 
-    def _format_stack_reminder(self) -> str:
-        """Format cognitive stack tool reminder when no active stack."""
-        return f"""## Cognitive Stack Available
-
-You have no active stack. Use `{self.name}(operation="push_batch", items=[...])` to start tracking contexts.
-
-**Example - multiple tasks to solve systematically:**
-```
-{self.name}(operation="push_batch", items=[
-  {{"context": "Task 1: Fix login bug", "data": {{"priority": "high"}}}},
-  {{"context": "Task 2: Update UI styling", "data": {{"priority": "low"}}}}
-])
-{self.name}(operation="list")
-{self.name}(operation="pop_batch", count=1)
-```
-"""
+    #: Said once when the stack empties, so an older block stops showing frames.
+    NOTHING_OPEN = "## Active Cognitive Stack\n\nEmpty: no frames on the stack."
 
     def _format_stack_for_prompt(self, stack: CognitiveStack, shown: int) -> str:
         """Format active stack for injection into prompt."""

@@ -157,11 +157,6 @@ async def test_the_hook_reads_the_agents_override():
 @pytest.mark.asyncio
 async def test_the_hints_name_the_tools_of_this_instance():
     server = make_server(name="deep_think", max_sessions_in_prompt=2)
-    context = hook_context("conv")
-    await server.on_pre_llm_call(context)
-    assert "`deep_think()`" in context.messages[-1].content
-    assert "sequential_thinking" not in context.messages[-1].content
-
     await server.execute({**BASE, "thought": "a", "_session_id": "conv"})
     context = hook_context("conv")
     await server.on_pre_llm_call(context)
@@ -288,6 +283,8 @@ async def test_flags_sent_as_text_are_parsed():
 @pytest.mark.asyncio
 async def test_two_instances_with_the_hook_do_not_append_on_every_step():
     first, second = make_server(name="think_a"), make_server(name="think_b")
+    for server in (first, second):
+        await server.execute({**BASE, "thought": "a", "_session_id": "conv"})
     context = hook_context("conv")
     for _ in range(3):
         await first.on_pre_llm_call(context)

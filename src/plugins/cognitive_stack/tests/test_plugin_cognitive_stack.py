@@ -533,7 +533,7 @@ async def test_agent_session_mapping(server, mock_status):
 
 @pytest.mark.asyncio
 async def test_hook_no_active_stack(server):
-    """Test hook injects reminder when no active stack."""
+    """No stack, no block: the hook does not advertise the tool."""
     context = HookContext(
         hook_type="pre_llm_call",
         request_id="test_req_123",
@@ -548,11 +548,34 @@ async def test_hook_no_active_stack(server):
     result = await server.on_pre_llm_call(context)
 
     assert result.success
-    assert result.modified
+    assert not result.modified
+    assert [m.content for m in result.context.messages] == ["You are an assistant", "Help me"]
 
-    # Should have injected reminder
-    injected = [m for m in result.context.messages if "Cognitive Stack Available" in m.content]
-    assert len(injected) == 1
+
+@pytest.mark.asyncio
+async def test_an_emptied_stack_says_so_once_and_then_falls_silent(server, mock_status):
+    """The old block would keep showing frames; one note supersedes it."""
+    await server.push_batch({"items": [{"context": "Ship it"}],
+                             "_status": mock_status, "_session_id": "test_session"})
+    context = HookContext(
+        hook_type="pre_llm_call",
+        request_id="test_req_456",
+        messages=[ChatMessage(role="user", content="Help me")],
+        session_id="test_session",
+        agent=MagicMock()
+    )
+    await server.on_pre_llm_call(context)
+    assert "Ship it" in context.messages[-1].content
+
+    popped = await server.pop_batch({"count": 1, "_status": mock_status,
+                                     "_session_id": "test_session"})
+    assert popped["status"] == "success", popped
+    for _ in range(3):
+        await server.on_pre_llm_call(context)
+
+    blocks = [m for m in context.messages if getattr(m, "injected_by", None) == server.name]
+    assert len(blocks) == 2, [b.content for b in blocks]
+    assert blocks[-1].content == server.NOTHING_OPEN
 
 
 @pytest.mark.asyncio

@@ -32,6 +32,11 @@ def server(tmp_path):
     return TodoServer("todo", config, server_config)
 
 
+async def open_task(server, session_id, title="Open task"):
+    return await server.create_todo(title=title, priority="high",
+                                     context={"session_id": session_id})
+
+
 def todo_blocks(context):
     return [msg for msg in context.messages
             if getattr(msg, "injected_by", None) == "todo"]
@@ -50,6 +55,7 @@ async def test_an_unchanged_list_is_not_written_again(server):
         ]
     )
 
+    await open_task(server, "test_session_123")
     first = await server.on_pre_llm_call(context)
     assert first.modified is True
     assert len(todo_blocks(context)) == 1
@@ -74,6 +80,7 @@ async def test_the_block_is_a_turn_at_the_end_not_a_block_at_the_head(server):
         ]
     )
 
+    await open_task(server, "test_session_pos")
     await server.on_pre_llm_call(context)
 
     assert context.messages[-1] is todo_blocks(context)[-1]
@@ -96,9 +103,10 @@ async def test_a_changed_list_is_appended_behind_the_old_one(server):
         ]
     )
 
+    await open_task(server, "test_session_456", title="First task")
     await server.on_pre_llm_call(context)
-    reminder = todo_blocks(context)[0]
-    assert "## TODO Tool Available" in reminder.content
+    first = todo_blocks(context)[0]
+    assert "First task" in first.content
 
     await server.create_todo(
         title="Test task",
@@ -111,8 +119,8 @@ async def test_a_changed_list_is_appended_behind_the_old_one(server):
     assert result.modified is True
     blocks = todo_blocks(context)
     assert len(blocks) == 2, "the new state is appended, the old one is not touched"
-    assert blocks[0] is reminder and blocks[0].content == reminder.content
-    assert "Current active tasks:" in blocks[-1].content
+    assert blocks[0] is first and "Test task" not in blocks[0].content
+    assert "Test task" in blocks[-1].content
     assert context.messages[-1] is blocks[-1], "the newest state is the last word"
 
 
@@ -126,6 +134,7 @@ async def test_a_block_that_compaction_removed_comes_back(server):
         messages=[ChatMessage(role="system", content="You are a helpful assistant.")]
     )
 
+    await open_task(server, "test_session_789")
     await server.on_pre_llm_call(context)
     assert len(todo_blocks(context)) == 1
 
@@ -149,12 +158,54 @@ async def test_five_calls_with_nothing_happening_write_one_block(server):
         messages=[ChatMessage(role="system", content="You are a helpful assistant.")]
     )
 
+    await open_task(server, "test_session_stable")
     for i in range(5):
         context.messages.append(ChatMessage(role="user", content=f"Message {i}"))
         result = await server.on_pre_llm_call(context)
         assert result.success is True
 
     assert len(todo_blocks(context)) == 1
+
+
+@pytest.mark.asyncio
+async def test_no_list_ever_means_no_block(server):
+    """Nothing open: the hook stays silent instead of advertising the tool."""
+    context = HookContext(
+        hook_type="inject_todo_tasks",
+        request_id="test_req_006",
+        session_id="test_session_none",
+        messages=[ChatMessage(role="user", content="Hello")]
+    )
+    for _ in range(3):
+        result = await server.on_pre_llm_call(context)
+        assert result.modified is False
+
+    assert todo_blocks(context) == []
+
+
+@pytest.mark.asyncio
+async def test_an_emptied_list_says_so_once_and_then_falls_silent(server):
+    """The old block would keep claiming an open task; one note supersedes it."""
+    session = "test_session_done"
+    context = HookContext(
+        hook_type="inject_todo_tasks",
+        request_id="test_req_007",
+        session_id=session,
+        messages=[ChatMessage(role="user", content="Hello")]
+    )
+    task = await open_task(server, session, title="Ship it")
+    await server.on_pre_llm_call(context)
+    assert "Ship it" in todo_blocks(context)[-1].content
+
+    await server.update_todo(task["task_id"], new_status="completed",
+                             context={"session_id": session})
+    for _ in range(3):
+        await server.on_pre_llm_call(context)
+
+    blocks = todo_blocks(context)
+    assert len(blocks) == 2, [b.content for b in blocks]
+    assert blocks[-1].content == TodoServer.NOTHING_OPEN
+    assert "Ship it" not in blocks[-1].content
 
 
 class TestTheHookConfiguration:
@@ -190,7 +241,7 @@ class TestTheHookConfiguration:
         await server.on_pre_llm_call(context)
 
         block = todo_blocks(context)[-1].content
-        assert block.startswith("=== TODO Tool Available ==="), (
+        assert block.startswith("=== Todo list ==="), (
             f"the markdown default was used although format=text was set: {block}")
         assert "Write the report" in block
 
