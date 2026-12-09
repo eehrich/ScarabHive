@@ -1935,19 +1935,29 @@ export function keepInSight(row, item) {
   if (fonts?.status === 'loading') fonts.ready.then(() => { if (item.isConnected) keepInSight(row, item); });
 }
 
+const tabKey = (list) => `pk.tab:${location.pathname}#${list.id}`;
+
 /**
  * Makes every [data-pk-tabs] under root work: click and arrow keys switch
  * panels and fire `tabchange` ({detail: {tab}}). Listeners sit on the list
  * and read its tabs at event time, so tabs rendered later work too; calling
  * this again only brings the panels in line with the selected tab.
+ *
+ * A list with data-pk-tabs-keep and an id keeps the tab chosen on this panel page through a reload: wired, it
+ * shows that tab again and fires `tabchange` for it once the page's own script is in (a later task), as if the
+ * viewer had chosen it. Opt-in: a panel that keeps its tab itself (in its URL, per item it shows) leaves it off.
  */
 export function initTabs(root = document) {
   root.querySelectorAll('[data-pk-tabs]').forEach((list) => {
     if (!list.dataset.pkTabsReady) {
       list.dataset.pkTabsReady = 'true';
       wireTabRow(list);
+      const keep = list.hasAttribute('data-pk-tabs-keep') && list.id;
       const choose = (tab) => {
         showTab(list, tab);
+        if (keep) {
+          try { localStorage.setItem(tabKey(list), tab.dataset.tab); } catch { /* the choice lasts this page only */ }
+        }
         list.dispatchEvent(new CustomEvent('tabchange', { detail: { tab: tab.dataset.tab }, bubbles: true }));
       };
       list.addEventListener('click', (event) => {
@@ -1964,6 +1974,14 @@ export function initTabs(root = document) {
         next.focus();
         choose(next);
       });
+      let kept = null;
+      try { kept = keep && localStorage.getItem(tabKey(list)); } catch { /* storage unavailable */ }
+      const again = kept && [...list.querySelectorAll('[role="tab"]')].find((tab) => tab.dataset.tab === kept && !tab.hidden);
+      if (again) {
+        again.setAttribute('aria-selected', 'true');  // shown below, with the others' state
+        list.querySelectorAll('[role="tab"]').forEach((tab) => { if (tab !== again) tab.setAttribute('aria-selected', 'false'); });
+        setTimeout(() => list.dispatchEvent(new CustomEvent('tabchange', { detail: { tab: kept }, bubbles: true })));
+      }
     }
     const tabs = [...list.querySelectorAll('[role="tab"]')];
     if (tabs.length) showTab(list, tabs.find((t) => t.getAttribute('aria-selected') === 'true') || tabs[0]);

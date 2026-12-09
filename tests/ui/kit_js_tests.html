@@ -232,6 +232,42 @@
     return onward && round && back && told === 0;
   });
 
+  await check('a tab row with data-pk-tabs-keep keeps the tab chosen through a reload and says so; one without keeps nothing', async () => {
+    const row = (id, keep) => {
+      const box = document.createElement('div');
+      box.innerHTML = `<div class="pk-tabs" id="${id}" role="tablist" data-pk-tabs ${keep ? 'data-pk-tabs-keep' : ''}>
+        <button class="pk-tab" role="tab" aria-selected="true" aria-controls="${id}-a" data-tab="a">A</button>
+        <button class="pk-tab" role="tab" aria-selected="false" aria-controls="${id}-b" data-tab="b">B</button></div>
+        <div id="${id}-a" role="tabpanel">a</div><div id="${id}-b" role="tabpanel" hidden>b</div>`;
+      document.body.append(box);
+      return box;
+    };
+    const key = (id) => `pk.tab:${location.pathname}#${id}`;
+    const chosen = (box) => box.querySelector('[aria-selected="true"]').dataset.tab;
+    localStorage.removeItem(key('kept'));
+    localStorage.removeItem(key('plain'));
+    const first = row('kept', true);
+    pk.initTabs(first);
+    first.querySelector('[data-tab="b"]').click();
+    const stored = localStorage.getItem(key('kept')) === 'b';
+    first.remove();
+    // the page loaded anew: the same row wired again, before the page's own script listens
+    const again = row('kept', true);
+    const told = [];
+    pk.initTabs(again);
+    again.addEventListener('tabchange', (event) => told.push(event.detail.tab));
+    const shown = chosen(again) === 'b' && again.querySelector('#kept-a').hidden && !again.querySelector('#kept-b').hidden;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    again.remove();
+    const plain = row('plain', false);
+    pk.initTabs(plain);
+    plain.querySelector('[data-tab="b"]').click();
+    const nothing = localStorage.getItem(key('plain')) === null;
+    plain.remove();
+    localStorage.removeItem(key('kept'));
+    return stored && shown && told.join() === 'b' && nothing;
+  });
+
   await check('tabs are as wide as their text while they fit, give way down to five characters, then the row scrolls; the wheel turns it and a chosen tab comes into sight', async () => {
     await document.fonts.load('500 13px Inter');  // the widths below are Inter's: with a stand-in font they measure that one
     const box = document.createElement('div');
