@@ -16,6 +16,12 @@ list you remember. A path outside errors rather than
 silently missing; when a task needs a file you cannot reach, name the path
 and stop.
 
+**Throwaway work goes to `data/workspace/.scratch/`** — a probe, a trial
+build, a copy to try something on: one folder per attempt
+(`data/workspace/.scratch/<project>-<what>/`), never a new folder beside the
+projects. What turns out to be needed moves into the project. Listings and
+search skip the folder; reach it by path.
+
 `coder_shell` is **not** kernel-confined — treat it as the real machine. No destructive
 command, nothing that rewrites history.
 
