@@ -242,16 +242,70 @@ async def test_a_failed_certificate_is_not_tried_again(tmp_path):
     assert len(calls) == 1
 
 
-def test_credits_left_is_the_limit_minus_the_used_characters(tmp_path):
-    seen = {}
+def _account(history):
+    """Fake GET: the subscription and the request history of the account."""
+    seen = []
 
     async def fake_get(self, url, **kwargs):
-        seen["url"], seen["key"] = url, kwargs["headers"]["xi-api-key"]
+        seen.append((url, kwargs["headers"]["xi-api-key"]))
+        body = ({"history": history} if url.endswith("/v1/history")
+                else {"character_limit": 100000, "character_count": 2500})
+        return httpx.Response(200, json=body, request=httpx.Request("GET", url))
+    return fake_get, seen
+
+
+def _item(model, text, billed, start=0):
+    return {"model_id": model, "text": None, "dialogue": [{"text": text}],
+            "character_count_change_from": start, "character_count_change_to": start + billed}
+
+
+def test_credits_left_without_history_counts_one_credit_per_character(tmp_path):
+    fake_get, seen = _account([])
+    with patch.object(httpx.AsyncClient, "get", fake_get):
+        assert asyncio.run(_client(tmp_path).credits_left()) == 97500
+    assert ("https://api.elevenlabs.io/v1/user/subscription", "xi-test") in seen
+
+
+def test_credits_left_divides_by_the_rate_this_model_was_billed(tmp_path):
+    # eleven_v4 billed half a credit per character; another model's dearer
+    # requests in the same history must not count.
+    history = [_item("eleven_multilingual_v2", "z" * 4000, 4000),
+               _item("eleven_v4", "x" * 1500, 750), _item("eleven_v4", "y" * 1000, 500)]
+    fake_get, _ = _account(history)
+    with patch.object(httpx.AsyncClient, "get", fake_get):
+        assert asyncio.run(_client(tmp_path).credits_left()) == 195000
+
+
+def test_credits_left_takes_the_newest_rate_when_a_price_changes(tmp_path):
+    # Newest first: the price went back to 1.0; the older half-price items
+    # must not lift the result above what the account can pay.
+    history = [_item("eleven_v4", "n" * 2500, 2500)] + [_item("eleven_v4", "o" * 4000, 2000)] * 20
+    fake_get, _ = _account(history)
+    with patch.object(httpx.AsyncClient, "get", fake_get):
+        assert asyncio.run(_client(tmp_path).credits_left()) == 97500
+
+
+def test_credits_left_skips_items_that_took_no_credits(tmp_path):
+    history = [_item("eleven_v4", "f" * 3000, 0), _item("eleven_v4", "x" * 3000, 1500)]
+    fake_get, _ = _account(history)
+    with patch.object(httpx.AsyncClient, "get", fake_get):
+        assert asyncio.run(_client(tmp_path).credits_left()) == 195000
+
+
+def test_credits_left_counts_one_to_one_when_the_history_does_not_answer(tmp_path):
+    async def fake_get(self, url, **kwargs):
+        if url.endswith("/v1/history"):
+            return httpx.Response(503, text="down", request=httpx.Request("GET", url))
         return httpx.Response(200, json={"character_limit": 100000, "character_count": 2500},
                               request=httpx.Request("GET", url))
     with patch.object(httpx.AsyncClient, "get", fake_get):
         assert asyncio.run(_client(tmp_path).credits_left()) == 97500
-    assert seen == {"url": "https://api.elevenlabs.io/v1/user/subscription", "key": "xi-test"}
+
+
+def test_credits_left_ignores_a_history_too_short_to_measure(tmp_path):
+    fake_get, _ = _account([_item("eleven_v4", "Kapitel 1", 4)])
+    with patch.object(httpx.AsyncClient, "get", fake_get):
+        assert asyncio.run(_client(tmp_path).credits_left()) == 97500
 
 
 def test_credits_left_raises_when_the_account_does_not_answer(tmp_path):

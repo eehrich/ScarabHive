@@ -67,6 +67,34 @@ def _upload_name(data: bytes) -> tuple[str, str]:
                      f"use WAV, FLAC, OGG or MP3")
 
 
+# Below this many characters of history the measured rate is noise (a few
+# chapter titles); 1.0 then.
+MIN_RATE_SAMPLE = 2000
+
+
+def _billed_rate(history: list[dict], model: str) -> float:
+    """Credits per character over the NEWEST billed items of ``model`` (the
+    history comes newest first), just enough of them for MIN_RATE_SAMPLE
+    characters; 1.0 when there are too few. Only the newest: when a cheaper
+    price ends, an average over older items would keep the old rate and report
+    more characters than the account can pay. Not capped at 1.0: a dearer model
+    shows its own rate."""
+    chars = credits = 0
+    for item in history:
+        if item.get("model_id") != model:
+            continue
+        text = item.get("text") or "".join(d.get("text") or "" for d in item.get("dialogue") or [])
+        before, after = item.get("character_count_change_from"), item.get("character_count_change_to")
+        # An item that took no credits says nothing about the price.
+        if not text or before is None or after is None or after <= before:
+            continue
+        chars += len(text)
+        credits += after - before
+        if chars >= MIN_RATE_SAMPLE:
+            return credits / chars
+    return 1.0
+
+
 def _clone_cache_file() -> Path:
     """Anchored on the project: a run started in another directory must find
     the same clones, or it makes its own and takes another account slot."""
@@ -204,13 +232,25 @@ class ElevenLabsTTSClient(TTSClient):
     # -- synthesis ---------------------------------------------------------
 
     async def credits_left(self) -> Optional[int]:
-        """Character limit minus what this billing period used so far."""
+        """Characters this model may still speak: the credits left in this
+        billing period divided by what one character of this model costs.
+
+        The subscription counts credits, not characters, and a character may
+        cost less than one: eleven_v4 was billed ~0.49 per character over two
+        whole books, while GET /v1/models still said 1.0. The rate is therefore
+        read from the account's own recent requests of this model (each history
+        item has its text and the credits it took); with too little history it
+        stays 1.0, which can only refuse a run that would have fit."""
+        headers = {"xi-api-key": self.api_key}
         async with httpx.AsyncClient(timeout=self.request_timeout, verify=httpx_verify()) as client:
-            response = await client.get(f"{self.base_url}/v1/user/subscription",
-                                        headers={"xi-api-key": self.api_key})
-        response.raise_for_status()
-        body = response.json()
-        return int(body["character_limit"]) - int(body["character_count"])
+            response = await client.get(f"{self.base_url}/v1/user/subscription", headers=headers)
+            response.raise_for_status()
+            body = response.json()
+            history = await client.get(f"{self.base_url}/v1/history", headers=headers,
+                                       params={"page_size": 100})
+        credits = int(body["character_limit"]) - int(body["character_count"])
+        rate = _billed_rate(history.json().get("history", []) if history.is_success else [], self.model)
+        return int(credits / rate)
 
     async def synthesize(
         self,
