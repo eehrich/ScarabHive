@@ -81,6 +81,9 @@ tools:
           newString:
             type: string
             description: "Exact literal replacement text, unescaped"
+          regex:
+            type: boolean
+            description: "Read oldString as a Python regex instead (still exactly one match; newString stays literal, no backreferences). For text that is hard to type exactly, e.g. a control character shown as \\u0001."
         required: ["filePath", "oldString", "newString"]
         additionalProperties: false
 {% endif %}

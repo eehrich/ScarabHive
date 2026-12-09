@@ -12,11 +12,13 @@ import functools
 import logging
 import os
 import secrets
+import time
 import weakref
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence
 
 import aiofiles
+import regex as _regex
 
 from agent_system.utils.path_sandbox import holds_secrets, is_link, is_secret
 
@@ -71,6 +73,31 @@ def _utf16_codec(path: Path) -> Optional[str]:
     except OSError:
         return None
     return {codecs.BOM_UTF16_LE: "utf-16-le", codecs.BOM_UTF16_BE: "utf-16-be"}.get(head)
+
+
+#: Wall clock a regex edit may take on one file. The stdlib `re` holds the GIL for a whole match, so a
+#: pattern that backtracks badly froze every run in the process even off the event loop; `regex` releases
+#: the GIL (concurrent) and stops at a deadline.
+_REGEX_SECONDS = 5.0
+
+
+def _nonempty_matches(pattern: Any, text: str) -> list:
+    """Every non-empty match, overlapping ones included -- the exact path counts them too, and "q\nq\nq\n"
+    holds two of "\nq\n" although finditer sees one. Raises TimeoutError past _REGEX_SECONDS."""
+    found: list = []
+    deadline = time.monotonic() + _REGEX_SECONDS
+    pos = 0
+    while pos <= len(text):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError
+        m = pattern.search(text, pos, concurrent=True, timeout=left)
+        if m is None:
+            break
+        if m.end() > m.start():
+            found.append(m)
+        pos = m.start() + 1
+    return found
 
 
 def _occurrences(text: str, part: str) -> int:
@@ -417,10 +444,15 @@ class FileOperations:
         path: Path,
         old_string: str,
         new_string: str,
-        encoding: str = "utf-8"
+        encoding: str = "utf-8",
+        regex: bool = False,
     ) -> Dict[str, Any]:
         """
         Replace text in an existing file — the one edit primitive.
+
+        With ``regex`` the old string is a Python pattern that must match
+        exactly once; the new string stays literal (no backreferences), so a
+        ``\\1`` meant for the file lands in the file.
 
         Line-number modes (insert, replace_lines) and append used to live here
         with no tool exposing them. They were removed rather than exposed: a
@@ -463,10 +495,52 @@ class FileOperations:
                     "error_type": "ValidationError"
                 }
 
-            # Try exact match first. Overlapping matches count: str.count saw one in "q\nq\nq\n" for "\nq\n"
+            # Where the match starts in the LF view of the file; the exact paths find it again below.
+            flat_at: Optional[int] = None
+            # Exact match first. Overlapping matches count: str.count saw one in "q\nq\nq\n" for "\nq\n"
             # and the edit went to the first of two places.
-            replacements = _occurrences(current_content, old_string)
-            if replacements == 1:
+            replacements = 0 if regex else _occurrences(current_content, old_string)
+            if regex:
+                # Matched on the LF view, so a pattern written with \n finds CRLF lines too; the edit
+                # then goes back to the original span in that span's own line endings.
+                try:
+                    pattern = _regex.compile(old_string.replace('\r\n', '\n'))
+                except _regex.error as e:
+                    return {
+                        "status": "error",
+                        "error": f"oldString is not a valid regex: {e}",
+                        "error_type": "RegexError",
+                        "file_path": str(path),
+                    }
+                flat_content = current_content.replace('\r\n', '\n')
+                try:
+                    matches = await asyncio.to_thread(_nonempty_matches, pattern, flat_content)
+                except TimeoutError:
+                    return {
+                        "status": "error",
+                        "error": f"The regex took over {_REGEX_SECONDS:g} s on this file and was stopped.",
+                        "error_type": "RegexError",
+                        "file_path": str(path),
+                        "hint": "Use a narrower pattern: no repeated group whose branches overlap, such as (a|aa)+.",
+                    }
+                replacements = len(matches)
+                if replacements == 0:
+                    return {
+                        "status": "error",
+                        "error": "The regex matches no text in the file.",
+                        "error_type": "StringNotFoundError",
+                        "file_path": str(path),
+                        "hint": "Read the file and loosen the pattern; escape regex characters such as . ( [ \\ "
+                                "that are meant literally.",
+                    }
+                if replacements == 1:
+                    flat_at = matches[0].start()
+                    start, end = _lf_span_in_original(current_content, flat_at, matches[0].end())
+                    ending = _line_ending_at(current_content, start, end)
+                    new_content = (current_content[:start]
+                                   + new_string.replace('\r\n', '\n').replace('\n', ending)
+                                   + current_content[end:])
+            elif replacements == 1:
                 # The new text in the line endings of where it lands: the model writes \n, and pasted as it
                 # came it put LF lines into a CRLF file.
                 at = current_content.find(old_string)
@@ -646,7 +720,9 @@ class FileOperations:
             # starts that many lines further down. A closing newline ends its
             # last line, it does not start another.
             lead = len(added) - len(added.lstrip('\n'))
-            first = flat.count('\n', 0, max(flat.find(old_string.replace('\r\n', '\n')), 0)) + 1 + lead
+            if flat_at is None:
+                flat_at = max(flat.find(old_string.replace('\r\n', '\n')), 0)
+            first = flat.count('\n', 0, flat_at) + 1 + lead
             added = added[lead:]
             added = added[:-1] if added.endswith('\n') else added
             changes = {

@@ -458,6 +458,17 @@ characters are never swapped silently.
 there are lines like the first line of @{tt}oldString@{utt}. When
 @{tt}newString@{utt} -- more than a word -- is in the file already, also
 @{tt}new_string_present@{utt} and a hint that the edit may have been made.
+@{bullet}With @{tt}regex: true@{utt}, @{tt}oldString@{utt} is a Python
+regex matched against the file with @{tt}\\n@{utt} line endings (no
+flags: @{tt}^@{utt} is the start of the file unless the pattern says
+@{tt}(?m)@{utt}); it must match exactly once, overlapping matches counted
+and empty ones not, otherwise @{tt}AmbiguousMatchError@{utt},
+@{tt}StringNotFoundError@{utt} or @{tt}RegexError@{utt} -- for a pattern
+that does not compile or runs longer than 5 s. @{tt}newString@{utt}
+stays literal: no backreferences, so a @{tt}\\1@{utt} meant for the file
+lands in the file. Made for text that is hard to type exactly -- a control
+character reaches the model as the JSON escape @{tt}\\u0001@{utt}, and as a
+regex those six characters match it.
 
 @{code json}
 {"operation": "create", "path": "E:/work/app/notes.md", "content": "# Notes\n"}

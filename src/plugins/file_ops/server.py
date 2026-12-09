@@ -760,6 +760,11 @@ class FileOpsServer(SchemaBasedToolServer):
             file_path = _required(params, "filePath")  # Note: Copilot uses camelCase
             old_string = _required(params, "oldString")
             new_string = _required(params, "newString")
+            regex = params.get("regex")
+            regex = False if regex is None else regex
+            if not isinstance(regex, bool):
+                return {"status": "error", "error": "regex must be true or false",
+                        "error_type": "ValidationError"}
 
             if status:
                 await status.progress(f"Replacing in: {Path(file_path).name}")
@@ -770,7 +775,8 @@ class FileOpsServer(SchemaBasedToolServer):
             result = await self.operations.edit_file_safe(
                 safe_path,
                 old_string=old_string,
-                new_string=new_string
+                new_string=new_string,
+                regex=regex,
             )
 
             # Check if operation failed
