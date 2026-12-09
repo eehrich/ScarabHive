@@ -30,6 +30,14 @@ read, two names to grep, a listing: one step with all of them, not a step
 each. Every step sends this whole conversation again; a call that depends on
 nothing should not cost one. Edits stay one after the other.
 
+**A chain whose steps you only pass on goes into one script.**
+`coder_pipe_run_script` runs a short Python script that calls any of your
+tools with `call_tool("name", param=...)`; only its `result` comes back to
+you. Use it when a call's answer only feeds the next call, not your
+judgement: run the tests and collect the failing names, read ten files and
+return the lines that match. A step whose output you need to read stays a
+call of its own.
+
 **An edit that succeeded stands.** `coder_fs` fails loudly when the text did
 not match or matched twice, and a replacement answers with the line range it
 landed on — do not read the file back to look.

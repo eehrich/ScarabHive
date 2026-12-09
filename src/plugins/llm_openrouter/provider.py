@@ -65,7 +65,7 @@ def build_openrouter_sdk(cfg: "LLMModelConfig",
         max_tokens=cfg.max_tokens,
         service_tier=cfg.service_tier,
         provider_routing=cfg.provider_routing,
-        provider_affinity_minutes=affinity_minutes(cfg),
+        provider_affinity_minutes=affinity_minutes(cfg, sends_anthropic_markers=False),  # sends no ttl
         prompt_cache_key=cfg.prompt_cache_key,
         prompt_cache_mode=cfg.prompt_cache_mode,
         temperature=cfg.temperature,

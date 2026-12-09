@@ -136,6 +136,16 @@ class TestResolveCallCost:
         assert without == pytest.approx(1.0)
         assert with_writes == pytest.approx(1.25)
 
+    def test_writes_for_an_hour_cost_twice_the_input(self, table):
+        """Anthropic bills a 1 h write 2x input, not 1.25x: the part written for an hour carries the input rate
+        as its premium. The native client reports that part beside the writes (anthropic_utils.usage_to_openai)."""
+        cost, _ = resolve_call_cost(
+            {"prompt_tokens": 1_000_000,
+             "prompt_tokens_details": {"cache_creation_tokens": 1_000_000,
+                                       "cache_creation_1h_tokens": 600_000}},
+            "with_writes", path=table)
+        assert cost == pytest.approx(1.0 + 0.4 * 0.25 + 0.6 * 1.0)
+
     def test_no_cache_write_rate_means_no_extra_charge(self, table):
         """Models without the rate must cost exactly what they did before."""
         plain, _ = resolve_call_cost({"prompt_tokens": 1_000_000}, "cheap", path=table)

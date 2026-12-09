@@ -59,6 +59,7 @@ from agent_system.llm.cache_key import (
     mark_last_text_block,
     mark_last_tool,
     messages_have_history,
+    stamp_cache_ttl,
     strip_cache_breakpoints,
 )
 from agent_system.utils.json_utils import repair_json
@@ -218,6 +219,7 @@ class AnthropicAsyncClient(LLMClient):
         thinking_budget: Optional[int] = None,
         enable_prompt_caching: bool = True,
         prompt_cache_mode: Optional[str] = None,
+        prompt_cache_ttl: Optional[str] = None,
         reasoning_details_mode: Optional[str] = None,
         thinking_request_shape: Optional[str] = None,
         thinking_level: Optional[str] = None,
@@ -266,6 +268,10 @@ class AnthropicAsyncClient(LLMClient):
         # controls whether the growing conversation tail is marked as a
         # cache_control breakpoint in addition to system/tools (multi-turn).
         self.prompt_cache_mode = prompt_cache_mode
+        # The ttl every cache_control marker asks for (agent, via llm_params "*"),
+        # and whether it goes out at all (build_client reads it for the cache's life).
+        self.prompt_cache_ttl = prompt_cache_ttl
+        self.sends_anthropic_markers = bool(enable_prompt_caching)
         # Governs the thinking-block replay below. keep_all is what this
         # client has always done and what a tool round trip needs: the blocks
         # of the latest assistant turn must come back complete, and the
@@ -680,11 +686,13 @@ class AnthropicAsyncClient(LLMClient):
         policy (cache_key.cap_cache_control)."""
         if not self.enable_prompt_caching:
             return
-        cap_cache_control([
+        groups = [
             tools or [],
             system_prompt if isinstance(system_prompt, list) else [],
             converted_messages,
-        ])
+        ]
+        cap_cache_control(groups)
+        stamp_cache_ttl(groups, self.prompt_cache_ttl)
 
     def _add_sampling(self, request_kwargs: Dict[str, Any], *also: str) -> None:
         """temperature/top_p/top_k where the model takes them.

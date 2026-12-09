@@ -12,6 +12,11 @@ plugins:
         llm_profile_advanced: []
         max_steps: 60
         system_template: "./prompts/okf_agent_prompt.md"
+        llm_params:
+          "*":
+            # Minutes may pass between its calls (basic_operations wait): on Claude
+            # the cache holds the prefix 1 h instead of 5 min (cache_key.ANTHROPIC_TTL).
+            prompt_cache_ttl: long
 
         tools:
           allowed:

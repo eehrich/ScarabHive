@@ -26,6 +26,7 @@ from agent_system.llm.cache_key import (
     mark_message_tail as _shared_mark_message_tail,
     messages_have_history,
     plan_cache_blocks,
+    stamp_cache_ttl,
     strip_cache_breakpoints,
 )
 from agent_system.llm.message_roles import (
@@ -777,6 +778,9 @@ class HTTPXPayloadMixin:
                 payload["temperature"] = self.temperature
 
         self._apply_tool_fields(payload, tools, message_dicts)
+        if self._marker_style() == MARKER_STYLE_ANTHROPIC:
+            # After every marker is placed and capped: one ttl on all of them.
+            stamp_cache_ttl([payload.get("tools"), message_dicts], self.prompt_cache_ttl)
         if response_format is not None:
             payload["response_format"] = chat_completions_response_format(response_format)
 

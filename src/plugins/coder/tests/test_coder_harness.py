@@ -452,6 +452,32 @@ def test_the_coder_may_call_antigravity_deferred(config):
     assert config.plugins.servers["agy_cli"].enabled
 
 
+@pytest.mark.parametrize("agent_name", ["coder", "coder_ultra", "coder_tester"])
+def test_the_coders_keep_the_claude_cache_an_hour(config, agent_name):
+    """A build, a test run or a script outlasts Anthropic's default 5 min: the next call wrote the whole
+    prefix again. "long" (1 h on Claude) costs 2x instead of 1.25x on the new tokens of a call only."""
+    params = _agent_config(config, agent_name).llm_params or {}
+    assert params.get("*", {}).get("prompt_cache_ttl") == "long", agent_name
+
+
+@pytest.mark.parametrize("agent_name", ["coder", "coder_ultra"])
+def test_a_coder_script_reaches_every_tool_of_its_agent(config, agent_name):
+    """One script chains the coder's calls. A narrowing list on the instance left out tools the agent has (a
+    script was refused todo); only the agent's allowlist fences it. A call outliving per_call_timeout fails in
+    the script, and its clock starts before the shell's: it waits longer than the shell lets a command run, or
+    the shell's own timeout answer is cut off. Sent with every call, not deferred: a tool behind tool_search
+    was not reached for."""
+    tools = _agent_config(config, agent_name).tools
+    assert tool_matches_patterns("coder_pipe_run_script", "coder_pipe", tools.allowed), agent_name
+    assert "coder_pipe/*" not in (tools.deferred or []), agent_name
+    pipe = get_tool_server_config("coder_pipe", config)
+    assert pipe.enabled and pipe.type == "tool_script"
+    assert not pipe.config.get("allowed_tools") and not pipe.config.get("blocked_tools"), pipe.config
+    shell = get_tool_server_config("coder_shell", config)
+    assert pipe.config["per_call_timeout"] > shell.limits["max_timeout_seconds"]
+    assert pipe.config["timeout"] >= pipe.config["per_call_timeout"]
+
+
 @pytest.mark.parametrize("agent_name", ["coder", "coder_ultra"])
 def test_coder_has_web_search_scrape_and_download_tools(config, agent_name):
     """The coder (and coder_ultra) can search the web, read pages, and download files into the workspace."""

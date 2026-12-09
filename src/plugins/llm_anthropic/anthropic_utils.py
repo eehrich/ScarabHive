@@ -173,6 +173,10 @@ def usage_to_openai(usage: Any) -> Dict[str, Any]:
     read = get("cache_read_input_tokens") or 0
     write = get("cache_creation_input_tokens") or 0
     output = get("output_tokens") or 0
+    # The part of the writes made for 1 h (prompt_cache_ttl long): billed 2x input instead of 1.25x.
+    split = get("cache_creation")
+    long_write = (split.get("ephemeral_1h_input_tokens") if isinstance(split, dict)
+                  else getattr(split, "ephemeral_1h_input_tokens", None)) or 0
     prompt = uncached + read + write
     result: Dict[str, Any] = {
         "prompt_tokens": prompt,
@@ -184,6 +188,8 @@ def usage_to_openai(usage: Any) -> Dict[str, Any]:
             "cached_tokens": read,
             "cache_creation_tokens": write,
         }
+        if long_write:
+            result["prompt_tokens_details"]["cache_creation_1h_tokens"] = long_write
     return result
 
 

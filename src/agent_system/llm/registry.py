@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Callable, Dict, Optional, TYPE_CHECKING, cast
 
 from ..plugins.plugin_manifest import read_manifest_table
+from .cache_key import cache_life_minutes
 
 if TYPE_CHECKING:
     from agent_system.config.models import LLMModelConfig
@@ -436,8 +437,11 @@ def build_client(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None) -> "L
                         ssl_verify=ssl_verify)
     # Read by the agent loop, not by the client: set here, once for every provider
     client.rate_limit_retry_seconds = cfg.rate_limit_retry_seconds
-    # Read by whoever judges whether a paused session's prefix is still cached (context_engineer)
-    client.prompt_cache_ttl_minutes = cfg.prompt_cache_ttl_minutes
+    # Read by whoever judges whether a paused session's prefix is still cached (context_engineer).
+    # A client whose cache markers carry a ttl (prompt_cache_ttl long on Claude) keeps the prefix that
+    # long: judged by the entry's 5 min, a warm 1 h prefix was compacted as cold.
+    client.prompt_cache_ttl_minutes = cache_life_minutes(
+        cfg, sends_anthropic_markers=getattr(client, "sends_anthropic_markers", False) is True)
     return client
 
 

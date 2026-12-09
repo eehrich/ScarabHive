@@ -13,6 +13,7 @@ from typing import Any, Optional
 import httpx
 
 from agent_system.core.cancellation import CancellationToken
+from agent_system.llm.cache_key import MARKER_STYLE_ANTHROPIC
 from agent_system.llm.models import LLMClient
 from agent_system.llm.structured_output import JSON_OBJECT, JSON_SCHEMA, ResponseFormat
 from agent_system.llm.tls import httpx_verify
@@ -131,6 +132,10 @@ class HTTPXOpenAIClient(
             self.extra_params.pop("prompt_cache_marker_style", None),
             default=None, allowed=MARKER_STYLES,
             field="prompt_cache_marker_style", model=model)
+        # The ttl the cache_control markers ask for (agent, via llm_params "*").
+        self.prompt_cache_ttl: str | None = self.extra_params.pop("prompt_cache_ttl", None)
+        # Whether that ttl goes out at all (build_client reads it for the cache's life).
+        self.sends_anthropic_markers: bool = self.prompt_cache_marker_style == MARKER_STYLE_ANTHROPIC
 
         # Which tool schema the endpoint accepts. "json_schema" (default) sends
         # the schema as it is; "gemini_function_declarations" strips what

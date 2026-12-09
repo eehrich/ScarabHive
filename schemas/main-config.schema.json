@@ -1541,6 +1541,22 @@
           "default": null,
           "title": "Provider Affinity Minutes"
         },
+        "prompt_cache_ttl": {
+          "anyOf": [
+            {
+              "enum": [
+                "short",
+                "long"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prompt Cache Ttl"
+        },
         "prompt_cache_ttl_minutes": {
           "anyOf": [
             {

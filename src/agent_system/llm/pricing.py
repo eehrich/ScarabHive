@@ -63,6 +63,7 @@ def estimate_cost(
     cached_tokens: int = 0,
     *,
     cache_write_tokens: int = 0,
+    cache_write_1h_tokens: int = 0,
     is_batch: bool = False,
     path: Optional[Path] = None,
 ) -> Optional[float]:
@@ -77,6 +78,8 @@ def estimate_cost(
     already billed at ``input`` through ``prompt_tokens``; the ``cache_write``
     rate is only the PREMIUM on top (0.25× input for Anthropic's 5-minute
     ephemeral cache), and without a rate in the table they cost nothing extra.
+    ``cache_write_1h_tokens`` is the part of the writes made for one hour
+    (Anthropic's 1 h ttl, billed 2x input): its premium is the ``input`` rate.
     """
     p = load_pricing(path).get(model)
     if not p:
@@ -85,10 +88,12 @@ def estimate_cost(
     cached_tokens = cached_tokens or 0
     uncached = max(0, prompt_tokens - cached_tokens)
     cached_rate = p.get("cached_input", p.get("input", 0.0))
+    long_writes = min(cache_write_1h_tokens or 0, cache_write_tokens or 0)
     cost = (
         uncached * p.get("input", 0.0)
         + cached_tokens * cached_rate
-        + (cache_write_tokens or 0) * p.get("cache_write", 0.0)
+        + ((cache_write_tokens or 0) - long_writes) * p.get("cache_write", 0.0)
+        + long_writes * p.get("input", 0.0)
         + (completion_tokens or 0) * p.get("output", 0.0)
     ) / 1_000_000
     if is_batch:
@@ -111,6 +116,7 @@ class CallUsage:
     completion_tokens: int = 0
     cached_tokens: int = 0        # cache READS
     cache_write_tokens: int = 0   # cache WRITES (billed extra)
+    cache_write_1h_tokens: int = 0  # the part of the writes made for 1 h (billed more)
     provider_cost: Optional[float] = None  # billed figure, when the API sends one
 
     @property
@@ -167,6 +173,7 @@ def normalize_usage(usage: Any) -> CallUsage:
 
     cost = usage.get("cost")
     return CallUsage(
+        cache_write_1h_tokens=_first_int(details, "cache_creation_1h_tokens"),
         prompt_tokens=prompt,
         completion_tokens=completion,
         cached_tokens=cached,
@@ -199,6 +206,7 @@ def resolve_call_cost(
         return None, False
     estimate = estimate_cost(
         model, call.prompt_tokens, call.completion_tokens, call.cached_tokens,
-        cache_write_tokens=call.cache_write_tokens, is_batch=is_batch, path=path,
+        cache_write_tokens=call.cache_write_tokens, cache_write_1h_tokens=call.cache_write_1h_tokens,
+        is_batch=is_batch, path=path,
     )
     return (estimate, True) if estimate is not None else (None, False)

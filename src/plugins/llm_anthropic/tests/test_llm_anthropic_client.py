@@ -720,6 +720,71 @@ class TestAnthropicMultiTurnCaching:
         assert system_prompt == "You are helpful."
 
 
+@pytest.mark.parametrize("ttl, marker", [
+    ("long", {"type": "ephemeral", "ttl": "1h"}),
+    ("short", {"type": "ephemeral"}),
+    (None, {"type": "ephemeral"}),
+])
+async def test_the_cache_ttl_reaches_every_marker_on_the_wire(ttl, marker):
+    """An agent that waits minutes between calls asks for 1 h: system and conversation tail carry it
+    alike (no 1 h breakpoint may follow a 5 min one), and the client says it sends markers at all."""
+    import json
+
+    import httpx
+    from anthropic import AsyncAnthropic
+
+    from plugins.llm_anthropic.anthropic_client import AnthropicAsyncClient
+
+    sent = []
+
+    def handler(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={
+            "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-x",
+            "content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn", "stop_sequence": None,
+            "usage": {"input_tokens": 3, "output_tokens": 1}})
+
+    client = AnthropicAsyncClient(model="claude-x", api_key="k", max_retries=0, rate_limit_max_retries=0,
+                                  prompt_cache_mode="multi_turn", prompt_cache_ttl=ttl)
+    client._client = AsyncAnthropic(api_key="k", max_retries=0,
+                                    http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    await client.chat([ChatMessage(role="system", content="You are helpful."), ChatMessage(role="user", content="Q1"),
+                       ChatMessage(role="assistant", content="A1"), ChatMessage(role="user", content="Q2")])
+
+    wire = json.dumps(sent[0])
+    markers = [json.loads(m.split("}")[0] + "}") for m in wire.split('"cache_control": ')[1:]]
+    assert len(markers) == 2, wire
+    assert all(m == marker for m in markers), markers
+    assert client.sends_anthropic_markers is True
+
+
+def test_the_tool_marker_carries_the_ttl_too():
+    """The tools stand first in Anthropic's prefix order: a 5 min tool marker ahead of 1 h ones is refused."""
+    from plugins.llm_anthropic.anthropic_client import AnthropicAsyncClient
+
+    client = AnthropicAsyncClient(model="claude-x", api_key="k", prompt_cache_mode="multi_turn",
+                                  prompt_cache_ttl="long")
+    tools = client._convert_tools([{"type": "function", "function": {
+        "name": "t", "description": "d", "parameters": {"type": "object", "properties": {}}}}])
+    system_prompt, converted = client._convert_messages([
+        ChatMessage(role="system", content="You are helpful."), ChatMessage(role="user", content="Q1")])
+    client._cap_anthropic_cache(system_prompt, converted, tools)
+    assert tools[-1]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}, tools
+
+
+def test_the_part_written_for_an_hour_is_reported_beside_the_writes():
+    """Anthropic splits its writes by ttl (cache_creation); the 1 h part costs 2x input, not 1.25x."""
+    from plugins.llm_anthropic.anthropic_utils import usage_to_openai
+
+    usage = {"input_tokens": 10, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 1000,
+             "output_tokens": 5,
+             "cache_creation": {"ephemeral_1h_input_tokens": 800, "ephemeral_5m_input_tokens": 200}}
+    details = usage_to_openai(usage)["prompt_tokens_details"]
+    assert details == {"cached_tokens": 0, "cache_creation_tokens": 1000, "cache_creation_1h_tokens": 800}
+    without = dict(usage, cache_creation={"ephemeral_1h_input_tokens": 0, "ephemeral_5m_input_tokens": 1000})
+    assert "cache_creation_1h_tokens" not in usage_to_openai(without)["prompt_tokens_details"]
+
+
 class TestAnthropicSaysWhyTheAnswerEnded:
     """The stream's stop_reason reaches the agent loop in its words: a cut answer
     (max_tokens) as "length" for the truncation guard, a refusal as

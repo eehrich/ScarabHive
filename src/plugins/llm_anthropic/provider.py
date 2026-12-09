@@ -65,6 +65,7 @@ def build_anthropic(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None) ->
         enable_prompt_caching=(cfg.enable_prompt_caching
                                if cfg.enable_prompt_caching is not None else True),
         prompt_cache_mode=cfg.prompt_cache_mode,
+        prompt_cache_ttl=cfg.prompt_cache_ttl,
         reasoning_details_mode=cfg.reasoning_details_mode,
         thinking_request_shape=cfg.thinking_request_shape,
         thinking_level=effort,  # output_config.effort

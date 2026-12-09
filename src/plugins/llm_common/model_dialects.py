@@ -23,6 +23,7 @@ from agent_system.llm.cache_key import (
     MARKER_STYLE_ANTHROPIC,
     MARKER_STYLE_NONE,
     MARKER_STYLE_OPENAI,
+    cache_life_minutes,
 )
 
 from plugins.llm_common.schema_sanitize import sanitize_schema_for_gemini
@@ -120,13 +121,17 @@ DIALECT_KEYS = ("tool_schema_dialect", "assistant_reasoning_field",
                 "provider_affinity_minutes")
 
 
-def affinity_minutes(config: Any) -> Optional[float]:
+def affinity_minutes(config: Any, *, sends_anthropic_markers: bool) -> Optional[float]:
     """The backend pin's window: the entry's own, else as long as its prompt cache lives.
 
+    *sends_anthropic_markers* comes from the factory, which knows whether its client
+    stamps prompt_cache_ttl on cache_control markers -- the same answer build_client
+    reads off the client, so the pin and the context engineer agree on the cache's life.
     Neither set leaves the core default (backend_affinity.DEFAULT_WINDOW_MINUTES).
     """
     own = getattr(config, "provider_affinity_minutes", None)
-    return own if own is not None else getattr(config, "prompt_cache_ttl_minutes", None)
+    return own if own is not None else cache_life_minutes(
+        config, sends_anthropic_markers=sends_anthropic_markers)
 
 
 def warn_unwired(config: Any, *, provider: str, wired: Sequence[str], logger: Any) -> None:

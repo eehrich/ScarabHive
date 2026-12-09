@@ -42,6 +42,9 @@ plugins:
             # cache breakpoint on Anthropic profiles, implicit continuation
             # caching on GPT profiles.
             prompt_cache_mode: multi_turn
+            # Minutes pass between its calls (long tools, waits): on Claude the
+            # cache holds the prefix 1 h instead of 5 min (cache_key.ANTHROPIC_TTL).
+            prompt_cache_ttl: long
 
         # A real change is many turns: read, edit, run tests, react to a
         # failure, review, fix. 300 is a safety net, not a target.
@@ -79,6 +82,7 @@ plugins:
             - "+coder_sam/*"                # explorer, reviewer, tester
             - "+skills/*"                   # read the bundled reference files
             - "+todo/*"                     # the task list, visible across turns
+            - "+coder_pipe/*"               # one script chains its tool calls (tools.yaml)
             - "+coder_okf/*"                # durable project knowledge it wrote
             - "+datetime/*"
             # Claude Code, where it is installed: without the claude executable

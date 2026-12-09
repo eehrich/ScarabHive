@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 from typing import Optional, TYPE_CHECKING
 
+from agent_system.llm.cache_key import MARKER_STYLE_ANTHROPIC
 from plugins.llm_common.api_keys import resolve_api_key, targets_openai
 from plugins.llm_common.model_dialects import affinity_minutes, warn_unwired
 
@@ -82,7 +83,8 @@ def build_openai_httpx(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None)
         safety_settings=cfg.safety_settings,
         service_tier=cfg.service_tier,
         provider_routing=cfg.provider_routing,
-        provider_affinity_minutes=affinity_minutes(cfg),
+        provider_affinity_minutes=affinity_minutes(
+            cfg, sends_anthropic_markers=cfg.prompt_cache_marker_style == MARKER_STYLE_ANTHROPIC),
         reasoning_details_mode=cfg.reasoning_details_mode,
         tool_schema_dialect=cfg.tool_schema_dialect,
         assistant_reasoning_field=cfg.assistant_reasoning_field,
@@ -90,6 +92,7 @@ def build_openai_httpx(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None)
         prompt_cache_key=cfg.prompt_cache_key,
         prompt_cache_mode=cfg.prompt_cache_mode,
         prompt_cache_marker_style=cfg.prompt_cache_marker_style,
+        prompt_cache_ttl=cfg.prompt_cache_ttl,
         plugins=cfg.plugins,
         prompt_cache_options=cfg.prompt_cache_options,
     )
@@ -136,7 +139,7 @@ def build_openai_responses(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = N
         max_tokens=cfg.max_tokens,
         service_tier=cfg.service_tier,
         provider_routing=cfg.provider_routing,
-        provider_affinity_minutes=affinity_minutes(cfg),
+        provider_affinity_minutes=affinity_minutes(cfg, sends_anthropic_markers=False),  # sends no ttl
         safety_settings=cfg.safety_settings,
         reasoning_details_mode=cfg.reasoning_details_mode,  # the same round trip as on the chat route
         tool_schema_dialect=cfg.tool_schema_dialect,

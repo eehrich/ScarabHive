@@ -1300,6 +1300,31 @@ class TestAnthropicViaOpenRouterCaching:
         assert payload["tools"][-1]["cache_control"] == {"type": "ephemeral"}
 
     @pytest.mark.asyncio
+    async def test_a_1h_ttl_reaches_every_marker_and_its_life_is_60_minutes(self):
+        """An agent that waits minutes between calls says "long", Claude gets 1 h: every marker of the request carries it
+        (Anthropic wants no 1 h breakpoint after a 5 min one), and the client says so -- build_client reads
+        that for the cache's life, or a warm prefix was judged cold after the entry's 5 minutes."""
+        client = HTTPXOpenAIClient(model="m", api_key="sk-or-test", base_url="https://openrouter.ai/api/v1",
+                                   max_retries=1, retry_backoff=0.01, prompt_cache_marker_style="anthropic",
+                                   prompt_cache_mode="multi_turn", prompt_cache_ttl="long")
+        payload = await captured_payload(
+            client, tools=get_dialect_tools(),
+            messages=[{"role": "system", "content": "BASE"}, {"role": "user", "content": "hi"},
+                      {"role": "assistant", "content": "ok"}, {"role": "user", "content": "go on"}])
+        wire = json.dumps(payload)
+        assert wire.count('"cache_control"') == 3, wire
+        assert wire.count('"cache_control": {"type": "ephemeral", "ttl": "1h"}') == 3, wire
+        assert "prompt_cache_ttl" not in payload
+        assert client.sends_anthropic_markers is True
+
+    @pytest.mark.asyncio
+    async def test_without_a_ttl_the_markers_stay_as_they_were(self, anthropic_or_client):
+        payload = await captured_payload(
+            anthropic_or_client, tools=get_dialect_tools(),
+            messages=[{"role": "system", "content": "BASE"}, {"role": "user", "content": "hi"}])
+        assert '"ttl"' not in json.dumps(payload)
+
+    @pytest.mark.asyncio
     async def test_without_the_style_nothing_is_marked(self, non_anthropic_or_client):
         """Same endpoint, no declared style: the payload carries no cache_control."""
         payload = await captured_payload(

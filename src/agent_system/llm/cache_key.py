@@ -614,3 +614,44 @@ def cap_cache_control(
     excess = len(carriers) - max_blocks
     for c in carriers[:excess] if excess > 0 else []:
         c.pop("cache_control", None)
+
+
+#: prompt_cache_ttl says how long the agent pauses between calls, not a
+#: provider's number: "short" (the default) or "long" -- minutes pass (long
+#: tools, waits, sleeps). Each marker style turns it into what its provider
+#: offers. Anthropic: "long" asks for 1 h (writes 2x input instead of 1.25x,
+#: only on the tokens new since the last call), "short" sends no ttl (its 5 min
+#: default). GPT-5.6+ keeps 30 min by itself, Gemini's implicit cache has no
+#: setting: neither needs one.
+ANTHROPIC_TTL = {"long": "1h"}
+
+#: Minutes such a ttl keeps the prefix after its last write or hit.
+ANTHROPIC_TTL_MINUTES = {"1h": 60}
+
+
+def cache_life_minutes(config: Any, *, sends_anthropic_markers: bool) -> Any:
+    """How long the prompt cache of a model config lives: what its markers ask
+    for where they carry a ttl, else the entry's prompt_cache_ttl_minutes.
+
+    The one rule for everyone who needs the number (context_engineer through
+    the client, the backend pin), so that a 1 h cache never meets a reader of 5."""
+    ttl = ANTHROPIC_TTL.get(getattr(config, "prompt_cache_ttl", None) or "")
+    if sends_anthropic_markers and ttl:
+        return ANTHROPIC_TTL_MINUTES[ttl]
+    return getattr(config, "prompt_cache_ttl_minutes", None)
+
+
+def stamp_cache_ttl(ordered_groups: list, setting: str | None) -> None:
+    """Put the ttl ``setting`` (prompt_cache_ttl) asks for on every
+    cache_control marker of the request, in place.
+
+    All markers get the same one: Anthropic wants every 1 h breakpoint before
+    any 5 min one, and one ttl for all keeps that true. "short" or None leaves
+    the markers as they are (5 min is Anthropic's default)."""
+    ttl = ANTHROPIC_TTL.get(setting or "")
+    if ttl is None:
+        return
+    for group in ordered_groups:
+        for container in group or []:
+            for carrier in _iter_cache_carriers(container):
+                carrier["cache_control"] = {**carrier["cache_control"], "ttl": ttl}

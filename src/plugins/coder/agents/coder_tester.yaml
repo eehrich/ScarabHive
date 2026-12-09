@@ -30,6 +30,9 @@ plugins:
         llm_params:
           "*":
             context_window: 200000
+            # Minutes pass between its calls (long tools, waits): on Claude the
+            # cache holds the prefix 1 h instead of 5 min (cache_key.ANTHROPIC_TTL).
+            prompt_cache_ttl: long
 
         max_steps: 40
 

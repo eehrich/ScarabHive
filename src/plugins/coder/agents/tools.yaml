@@ -166,6 +166,22 @@ plugins:
         max_timeout_seconds: 1800
         max_concurrent_background: 5
 
+    # Scripted tool chains (tool_script): one Python script calls tools one
+    # after the other, and only what it returns reaches the model. No
+    # allowed_tools: a script reaches every tool its agent has and nothing
+    # more -- the agent's allowlist decides, tool_script never widens it, and
+    # no script starts another. A call waits a minute longer than the shell
+    # lets a command run (max_timeout_seconds 1800): the script's clock starts
+    # first, and an equal one cut the shell's own timeout answer off.
+    coder_pipe:
+      type: tool_script
+      enabled: true
+      description: "coder harness: scripted chains of the coder's tool calls"
+      config:
+        timeout: 1860
+        per_call_timeout: 1860
+        max_tool_calls: 50
+
     # The harness's own knowledge bundle (OKF: git-versioned markdown concepts
     # with a link graph, agent-writable).
     #
