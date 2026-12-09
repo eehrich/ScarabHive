@@ -132,6 +132,7 @@ EXPECTED = [
     'with no session open the panel says so',
     'the auto refresh runs from the start and a run event of the session brings a task an agent adds',
     'run events while a load is on its way start no second one, and read once more when it is in',
+    'a task the user adds goes on the list of the session shown, marked as theirs, and not twice',
 ]
 
 

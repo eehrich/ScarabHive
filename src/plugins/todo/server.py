@@ -646,8 +646,8 @@ class TodoServer(SchemaBasedHookToolServer):
         similar: List[Tuple[str, float, Task]] = []
 
         for task_id, task in collection.tasks.items():
-            # Skip completed tasks if requested
-            if exclude_completed and task.status == TaskStatus.COMPLETED:
+            # Skip finished tasks if requested: a cancelled one is no open task to point a new one at
+            if exclude_completed and task.status in (TaskStatus.COMPLETED, TaskStatus.CANCELLED):
                 continue
 
             # Calculate similarity ratio
@@ -949,6 +949,7 @@ class TodoServer(SchemaBasedHookToolServer):
         allow_duplicates: bool = False,
         idempotency_key: Optional[str] = None,
         context: Optional[Dict[str, Any]] = None,
+        by_user: bool = False,
     ) -> Dict[str, Any]:
         """
         Create a new task with optional duplicate detection.
@@ -962,6 +963,7 @@ class TodoServer(SchemaBasedHookToolServer):
             allow_duplicates: Allow creating duplicate tasks (default: False)
             idempotency_key: Optional key to prevent duplicate creation on retries
             context: tool call context
+            by_user: a person added it in the panel (not reachable from the tool): the agents' list says so
 
         Returns:
             Created task details with task_id OR existing task if duplicate found
@@ -1083,6 +1085,8 @@ class TodoServer(SchemaBasedHookToolServer):
             # Store idempotency key in metadata (not as tag)
             if idempotency_key:
                 task_metadata["idempotency_key"] = idempotency_key
+            if by_user:
+                task_metadata["added_by"] = "user"
 
             # Create task: validated (title, description) before it takes an id, so a refused create takes none
             task = Task(
@@ -1530,6 +1534,7 @@ class TodoServer(SchemaBasedHookToolServer):
                     "depends_on": t.depends_on,
                     "blocks": t.blocks,
                     "tags": t.tags,
+                    **({"added_by": "user"} if t.metadata.get("added_by") == "user" else {}),
                 }
                 for t in tasks_page
             ]
@@ -1945,9 +1950,17 @@ class TodoServer(SchemaBasedHookToolServer):
             # Query tasks from current session
             result = await self.list_todos(
                 filter_status=filter_status if not include_completed else None,
-                limit=max_tasks,
                 context={"session_id": context.session_id}
             )
+            if result and len(result.get("tasks", [])) > max_tasks:
+                # The oldest first, as before -- but a task the user added is shown whatever its age: it is the
+                # newest, and the limit would cut exactly the work they asked for.
+                listed = result["tasks"]
+                users = [t for t in listed if t.get("added_by") == "user"][:max_tasks]
+                room = max_tasks - len(users)
+                agents = [t for t in listed if t.get("added_by") != "user"][:room]
+                keep = {t["task_id"] for t in users + agents}
+                result = {**result, "tasks": [t for t in listed if t["task_id"] in keep]}
 
             from agent_system.llm.message_roles import DEVELOPER
             from agent_system.llm.models import ChatMessage
@@ -2008,8 +2021,11 @@ class TodoServer(SchemaBasedHookToolServer):
 
                 lines.append(
                     f"- {status_icon} **{task['task_id']}**: {task['title']} "
-                    f"[{priority_label}, {task['progress']}%]"
+                    f"[{priority_label}, {task['progress']}%]{self._by_user(task)}"
                 )
+                if task.get("added_by") == "user" and task.get("description"):
+                    # every line indented: a line of its own would read as a task of the list
+                    lines.append("  - " + task["description"].replace("\n", "\n    "))
 
                 if task.get("depends_on"):
                     lines.append(f"  - Depends on: {', '.join(task['depends_on'])}")
@@ -2025,10 +2041,15 @@ class TodoServer(SchemaBasedHookToolServer):
             for task in tasks:
                 lines.append(
                     f"{task['task_id']}: {task['title']} "
-                    f"[{task['status']}, {task['priority']}, {task['progress']}%]"
+                    f"[{task['status']}, {task['priority']}, {task['progress']}%]{self._by_user(task)}"
                 )
 
             return "\n".join(lines)
+
+    @staticmethod
+    def _by_user(task: dict) -> str:
+        """The mark of a task a person put on the list: work they asked for, not a step the agent planned."""
+        return " (added by the user)" if task.get("added_by") == "user" else ""
 
     def _get_status_icon(self, status: str) -> str:
         """Map status to emoji/icon."""

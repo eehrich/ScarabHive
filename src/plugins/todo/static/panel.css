@@ -9,6 +9,10 @@
 .td-n { font-variant-numeric: tabular-nums; }
 .td-counts .td-n { color: var(--text-primary); font-weight: 600; }
 
+.td-add { display: flex; flex-direction: column; gap: var(--space-1); margin-bottom: var(--space-3); }
+.td-add .pk-row { gap: var(--space-2); align-items: center; }
+.td-add textarea { font-size: var(--text-xs); resize: vertical; }
+
 .td-filters { margin-bottom: var(--space-2); align-items: center; }
 .td-shown { font-size: var(--text-sm); margin-bottom: var(--space-2); }
 .td-shown:empty { display: none; }

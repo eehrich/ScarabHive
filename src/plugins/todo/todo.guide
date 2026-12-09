@@ -66,6 +66,16 @@ urgent before the less; done ones the latest first.
 
 @{h2}What you can do
 
+Above the list, @{b}Add@{ub} puts a task of your own on the session's list:
+a title, optionally a description and a priority. With the hook
+@{tt}inject_todo_tasks@{utt} on, the agents see it in their list on their
+next step, marked @{i}added by the user@{ui} and with your description
+beside it, also when more tasks are open than the list shows; without the
+hook they see it only when they list their tasks themselves. The panel
+marks it @{i}you@{ui}. An open task of nearly the same title is not added a
+second time: the panel says so and points to it. An agent that is not
+running sees the task when the session goes on.
+
 @{table}
 Button | Shown on | Does
 Start | a task not started that waits on nothing | sets it in progress
@@ -214,7 +224,10 @@ where it stands. It is off until an agent switches it on.
 
 A message at the end of the history, from the plugin: the open tasks, one
 line each with status, id, title, priority and progress, and what they
-depend on and block. While no task is open nothing is added at all. When
+depend on and block. A task the user added in the panel ends in
+@{tt}(added by the user)@{utt}, with its description on the next line; it
+is shown even when more than @{tt}max_tasks@{utt} tasks are open.
+While no task is open nothing is added at all. When
 the list empties after a block was shown, one short note says so
 (@{tt}## Todo list@{utt} / @{tt}Nothing open.@{utt}), so the older block
 stops claiming tasks. A message is added only when it differs from the last
@@ -229,6 +242,8 @@ changes, and the cached prompt in front of it stays as it was.
   - Blocks: task_003
 - 🚫 **task_003**: Write the tests [🟡 MED, 0%]
   - Depends on: task_002
+- ☐ **task_004**: Check the German texts [🟠 HIGH, 0%] (added by the user)
+  - Umlauts in the dialogs are broken
 @{body}
 
 @{h2}Switching it on
@@ -291,7 +306,8 @@ one dependency, send the old ones with it. The code also takes
 used only without @{tt}depends_on@{utt}), but the schema does not offer
 them to the model.
 @{bullet}With more open tasks than @{tt}max_tasks@{utt}, the hook shows
-the oldest; the newest wait until older ones are done.
+the user's and then the oldest; the newest of the agents' wait until older
+ones are done.
 @endnode
 
 @node setup "Setting it up"

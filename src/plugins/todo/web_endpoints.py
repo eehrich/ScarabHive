@@ -6,9 +6,10 @@ id they knew.
 """
 
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, ConfigDict, Field
 
 from agent_system.auth.dependencies import get_optional_user
 from agent_system.auth.models import User
@@ -28,6 +29,15 @@ def answered(result: dict) -> dict:
     if result["status"] == "rejected":  # the server's message offers cascade=True, which these endpoints do not take
         raise HTTPException(status_code=409, detail=f"Other tasks depend on {result['task_id']}: {', '.join(result['dependent_tasks'])}")
     return result
+
+
+class TaskForm(BaseModel):
+    """A task as a person adds it in the panel: the limits are the store's, checked here so a refusal names the field."""
+
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    title: str = Field(min_length=1, max_length=200)
+    description: Optional[str] = Field(default=None, max_length=2000)
+    priority: Literal["low", "medium", "high", "critical"] = "medium"
 
 
 #: What list_todos answers for a session without tasks (all of its defaults): another user's session answers so.
@@ -60,6 +70,20 @@ class TodoWebFactory:
         if not await may_see_session(request, current_user, session_id):
             return dict(NO_TASKS)
         return await self.server.list_todos(context={"session_id": session_id})
+
+    async def add_task(self, request: Request, form: TaskForm, session_id: str = SESSION,
+                       current_user: Optional[User] = Depends(get_optional_user)) -> dict:
+        """A task the user puts on the agents' list; the hook shows it to them marked as the user's.
+
+        Not into another user's session: refused as a session that is not there."""
+        if not await may_see_session(request, current_user, session_id):
+            raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
+        result = await self.server.create_todo(title=form.title, description=form.description or None,
+                                               priority=form.priority, by_user=True,
+                                               context={"session_id": session_id})
+        if result["status"] in ("limit_reached", "validation_failed"):
+            raise HTTPException(status_code=409, detail=result["message"])
+        return result  # "exists": an open task of nearly that title is there already, and is not added twice
 
     # only from the statuses the panel offers the action in: a card out of date must not reopen a task an agent finished
     # (a task not started that came to wait on another meanwhile is started and blocked at once, as for an agent)

@@ -5,6 +5,19 @@
 {% block toolbar %}<pk-session></pk-session><pk-refresh interval="60" auto live></pk-refresh>{% endblock %}
 {% block content %}
 <div id="stats" class="td-summary"><span class="pk-skeleton"></span></div>
+<form id="add" class="td-add" hidden>
+  <div class="pk-row">
+    <input id="addTitle" class="pk-input pk-input--sm pk-grow" name="title" maxlength="200" required placeholder="A task for the agents" aria-label="Title">
+    <select id="addPriority" class="pk-select pk-select--sm" name="priority" aria-label="Priority">
+      <option value="low">Low</option>
+      <option value="medium" selected>Medium</option>
+      <option value="high">High</option>
+      <option value="critical">Critical</option>
+    </select>
+    <button type="submit" class="pk-btn pk-btn--sm pk-btn--primary">{{ icon('plus', size='sm') }} Add</button>
+  </div>
+  <textarea id="addDescription" class="pk-textarea" name="description" maxlength="2000" rows="2" placeholder="What the agents should know (optional)" aria-label="Description"></textarea>
+</form>
 <div id="filters" class="pk-filters td-filters" hidden>
   <div class="pk-segmented" role="radiogroup" aria-label="Show">
     <label><input type="radio" name="view" value="open" checked> Open <span class="pk-tab-count" data-count="open"></span></label>

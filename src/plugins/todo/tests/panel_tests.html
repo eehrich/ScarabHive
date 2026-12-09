@@ -262,7 +262,7 @@
     await go('/plugins/todo/');  // no shell, no link: no session
     await until('the empty state', () => $('#stats')?.textContent.includes('No session open'));
     await sleep(300);
-    return !count('all') && $('#filters').hidden && cards().length === 0 && $('#shown').textContent === '' && $('#tasks').textContent.trim() === '';
+    return !count('all') && $('#filters').hidden && cards().length === 0 && $('#shown').textContent === '' && $('#tasks').textContent.trim() === '' && $('#add').hidden;
   });
 
   await check('the auto refresh runs from the start and a run event of the session brings a task an agent adds', async () => {
@@ -294,6 +294,45 @@
     } finally {
       noCookie();
     }
+  });
+
+  await check('a task the user adds goes on the list of the session shown, marked as theirs, and not twice', async () => {
+    await go('/plugins/todo/?session_id=s-2');
+    const before = Number(await until('the tasks of s-2', () => count('all')));  // earlier checks changed s-2
+    await autoOff();
+    const shown = !$('#add').hidden;
+    $('#addTitle').value = 'Check the German texts';
+    $('#addDescription').value = 'Umlauts are broken';
+    $('#addPriority').value = 'high';
+    $('#add').requestSubmit();
+    await until('the added task', () => count('all') === String(before + 1));
+    const added = cards().find((one) => one.textContent.includes('Check the German texts'));
+    const marked = Boolean(added.querySelector('.td-you'));
+    const cleared = $('#addTitle').value === '' && $('#addDescription').value === '';
+    const stored = (await serverTasks('s-2')).find((task) => task.title === 'Check the German texts');
+    const others = cards().filter((one) => one !== added).every((one) => !one.querySelector('.td-you'));
+    $('#addTitle').value = 'Check the German texts';
+    $('#add').requestSubmit();
+    await until('the warning that it is there', () => [...doc().querySelectorAll('.pk-toast')]
+      .some((toast) => toast.textContent.includes(`Already on the list: ${stored.task_id}`)));
+    await sleep(300);
+    const kept = count('all') === String(before + 1) && (await serverTasks('s-2')).length === before + 1;
+    // typed for one session, not sent to the next one: switching empties the form, a reload of the same keeps it
+    await go('/plugins/todo/');
+    await autoOff();
+    const tell = (message) => frame.contentWindow.postMessage(message, location.origin);
+    tell({ type: 'pk:init', theme: 'light', visible: true, session: { id: 's-2', title: 'Second' } });
+    await until('the tasks of s-2 again', () => count('all') === String(before + 1));
+    $('#addTitle').value = 'Meant for s-2';
+    $('pk-refresh [data-act="now"]').click();
+    await sleep(800);
+    const sameKept = $('#addTitle').value === 'Meant for s-2';
+    tell({ type: 'pk:session', session: { id: 's-3', title: 'Third' } });
+    await until('the tasks of s-3', () => cards().some((one) => one.textContent.includes('Third session task')));
+    const switchedEmpty = $('#addTitle').value === '';
+    return kept && sameKept && switchedEmpty && shown && marked && cleared && others && stored.added_by === 'user' && stored.priority === 'high'
+      && stored.description === 'Umlauts are broken' && count('all') === String(before + 1)
+      && (await serverTasks('s-2')).length === before + 1;
   });
 
   await fetch('/__results', {

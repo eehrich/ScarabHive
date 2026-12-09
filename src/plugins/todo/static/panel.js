@@ -1,5 +1,5 @@
 // Todos: the task list the agents keep for the session open in the chat (or the one a link names, ?session_id=).
-import { api, html, render, icon, confirm, session, emptyState, localTime } from '/static/kit/panel-kit.js';
+import { api, html, render, icon, confirm, toast, session, emptyState, localTime } from '/static/kit/panel-kit.js';
 
 const BASE = new URL('..', import.meta.url).pathname;  // /plugins/<instance>/
 const $ = (id) => document.getElementById(id);
@@ -72,8 +72,11 @@ async function refresh(event) {
 }
 
 function show(list, sessionId) {
+  // what was typed for one session is not sent to the next one shown
+  if (sessionId !== shownFor) $('add').reset();
   tasks = list;
   shownFor = sessionId;
+  $('add').hidden = !sessionId;
   $('filters').hidden = !list || !list.length;
   drawTasks();
 }
@@ -134,6 +137,7 @@ function taskRow(task) {
         ${waiting(task) ? badge('warn', 'waiting') : ''}
         ${task.status === 'blocked' ? badge('warn', 'blocked') : ''}
         ${PRIORITIES[task.priority] || task.priority === 'low' ? badge(PRIORITIES[task.priority], task.priority) : ''}
+        ${task.added_by === 'user' ? html`<span class="pk-badge pk-badge--info td-you" title="Added by you in this panel">you</span>` : ''}
       </div>
       ${task.description ? html`<div class="td-description">${task.description}</div>` : ''}
       ${moving ? html`<div class="pk-row td-progress"><progress class="pk-progress pk-grow" value="${task.progress}" max="100"></progress><span class="pk-muted">${task.progress}%</span></div>` : ''}
@@ -192,6 +196,32 @@ async function act(button) {
   refresh();
 }
 
+/** A task of the user's own for the session shown: the agents see it, marked as the user's, on their next step. */
+async function add(event) {
+  event.preventDefault();
+  const form = $('add');
+  const sessionId = shownFor;  // the session shown (the form is emptied when it changes), also if it changes meanwhile
+  const title = $('addTitle').value.trim();
+  if (!sessionId || !title) return;
+  const button = form.querySelector('button[type="submit"]');
+  button.disabled = true;
+  try {
+    const result = await api(`${BASE}tasks?session_id=${encodeURIComponent(sessionId)}`, {
+      method: 'POST',
+      json: { title, description: $('addDescription').value.trim() || null, priority: $('addPriority').value },
+    });
+    if (result.status === 'exists') {
+      toast(`Already on the list: ${result.task_id} “${result.task?.title ?? title}”`, { kind: 'warn' });
+    } else {
+      form.reset();
+    }
+  } catch { /* api() showed it; the form keeps what was typed */ }
+  finally {
+    button.disabled = false;
+  }
+  refresh();
+}
+
 // ---------------------------------------------------------------------- wiring
 
 const view = chosenView();
@@ -206,6 +236,7 @@ $('filters').addEventListener('change', (event) => {
   drawTasks();
 });
 $('query').addEventListener('input', drawTasks);
+$('add').addEventListener('submit', add);
 $('tasks').addEventListener('click', (event) => {
   const tag = event.target.closest('button[data-tag]');
   if (tag) {

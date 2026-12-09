@@ -27,6 +27,12 @@ web_ui:
       response_type: "json"
       description: "The tasks of a session (session_id)"
 
+    - path: "/tasks"
+      method: "POST"
+      handler: "add_task"
+      response_type: "json"
+      description: "Add a task for the agents (session_id); marked as the user's"
+
     - path: "/tasks/{task_id}/start"
       method: "POST"
       handler: "start_task"
