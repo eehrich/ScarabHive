@@ -127,7 +127,7 @@ gemini-nano-banana-3:
 
 # =============================================================================
 # Anthropic Claude — Direct API (api.anthropic.com)
-# Cache read = 0.1x of input price (Fable 5.1: $0.25/M flat), cache write premium = 0.25x (5-minute cache)
+# Cache read = 0.1x of input price (Opus/Sonnet 5.5: 0.05x, Fable 5.1/5.2: 0.025x), cache write premium = 0.25x (5-minute cache)
 # Batch API = 50% discount (https://docs.anthropic.com/en/docs/build-with-claude/batch-processing)
 # Pricing: https://platform.claude.com/docs/en/about-claude/pricing
 # =============================================================================
