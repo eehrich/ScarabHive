@@ -306,7 +306,8 @@ class UsableToolsMixin:
         none: the caller is the framework or a person (slash commands,
         preloads, state machines), not the model. ``cancellation_token`` is
         the caller's; the hooks get it, so one that waits stops on a cancel,
-        and so does the tool (as ``_cancellation_token``, as on the model's path).
+        and so does the tool (as ``_cancellation_token``: a child of it, as on
+        the model's path each call gets its own).
         With a hook_source, a tool that raises is handed on the way the model's
         own loop hands a failure on: as an error result
         (``{"status": "error", ...}``), which passes the post_tool_call hooks
@@ -399,7 +400,11 @@ class UsableToolsMixin:
             # stops its work on a cancel -- a build a script started kills its
             # process tree instead of running to its own deadline. Set after
             # drop_runtime_params, so nobody handing in arguments supplies it.
-            params["_cancellation_token"] = cancellation_token
+            # A child, as the model's path gives each call its own: a tool
+            # that cancels its token must not cancel the caller's whole run.
+            child = getattr(cancellation_token, "child", None)
+            params["_cancellation_token"] = (
+                child(request_id or tool_name) if callable(child) else cancellation_token)
         if request_id:
             params["request_id"] = params["requestId"] = request_id
 

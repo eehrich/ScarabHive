@@ -528,7 +528,9 @@ class TestSecurityAndCaps:
                         'result = {"went_on": True}',
                         _cancellation_token=token)
         assert res["status"] == "error", res
-        assert "cancel" in res["error"].lower()
+        # Stopped at the call, not caught and noticed a statement later.
+        assert "while a tool call ran" in res["error"], res
+        assert res["calls"][-1]["error"] == "cancelled"
 
     @pytest.mark.asyncio
     async def test_cancelling_the_script_cancels_the_call_it_waits_on(self, agent):
@@ -723,23 +725,87 @@ class TestSecurityAndCaps:
         assert "max_tool_calls" in res["error"]
 
     @pytest.mark.asyncio
-    async def test_a_cancel_stops_a_script_that_only_computes(self, agent):
-        # The cancel came while the call ran; the call returned normally and
-        # the script computed on, with no further call to notice it.
+    async def test_a_tool_parameter_called_name_reaches_the_tool(self, agent):
+        seen = []
+        agent.add_tool("named", lambda p: seen.append(p.get("name")) or {"status": "ok"},
+                       {"type": "object", "properties": {"name": {"type": "string"}}})
+        res = await run(make_server(), agent, 'call_tool("named", name="sprite")\nresult = 1')
+        assert res["status"] == "ok", res
+        assert seen == ["sprite"]
+
+    @pytest.mark.asyncio
+    async def test_a_tool_that_returns_on_the_cancel_ends_the_script_as_a_cancel(self, agent):
+        # A build that watches its token returns an error dict on the cancel;
+        # that is the run's cancel, not a failed build the script may catch.
         token = MagicMock(is_cancelled=False)
 
-        def cancelling(params):
+        def build(params):
+            token.is_cancelled = True
+            return {"error": "build stopped", "cancelled": True}
+
+        agent.add_tool("build", build, {"type": "object", "properties": {}})
+        res = await run(make_server(), agent, (
+            'try:\n    call_tool("build")\nexcept ToolCallError:\n    pass\nresult = 1'),
+            _cancellation_token=token)
+        assert res["status"] == "error", res
+        assert "cancel" in res["error"].lower()
+        assert res["calls"][-1]["error"] == "cancelled"
+
+    @pytest.mark.asyncio
+    async def test_a_call_that_succeeded_during_the_cancel_stays_ok(self, agent):
+        # Its effect happened (a write): reported as failed, the model would
+        # repeat it. The script still ends as a cancel.
+        token = MagicMock(is_cancelled=False)
+
+        def write(params):
             token.is_cancelled = True
             return {"status": "ok"}
 
-        agent.add_tool("cancelling", cancelling, {"type": "object", "properties": {}})
-        server = make_server()
-        res = await run(server, agent, (
-            'call_tool("cancelling")\n'
+        agent.add_tool("write", write, {"type": "object", "properties": {}})
+        res = await run(make_server(), agent, 'call_tool("write")\nresult = 1',
+                        _cancellation_token=token)
+        assert res["status"] == "error", res
+        assert "cancel" in res["error"].lower()
+        assert res["calls"] == [{"tool": "write", "ok": True, "ms": res["calls"][0]["ms"]}]
+
+    @pytest.mark.asyncio
+    async def test_a_tool_letting_out_a_cancelled_error_on_its_own_is_a_failed_call(self, agent):
+        # No cancel of the run: the script may catch it and go on.
+        async def broken(params):
+            raise asyncio.CancelledError()
+
+        agent.add_tool("broken", broken, {"type": "object", "properties": {}})
+        res = await run(make_server(), agent, (
+            'try:\n    call_tool("broken")\n    result = "no error"\n'
+            'except ToolCallError as e:\n    result = str(e)'))
+        assert res["status"] == "ok", res
+        assert "broken -> CancelledError" in str(res["result"])
+
+    @pytest.mark.asyncio
+    async def test_a_cancel_stops_a_script_that_only_computes(self, agent):
+        # The cancel comes after the last call: the script computes on, with
+        # no further call to notice it. Unnoticed, it ran into its timeout.
+        token = MagicMock(is_cancelled=False)
+        computing = asyncio.Event()
+
+        class Status:
+            # The script's log() reaches here: it signals from inside the
+            # script, after the call has returned.
+            async def progress(self, message):
+                if "computing" in message:
+                    computing.set()
+
+        agent.add_tool("started", lambda p: {"status": "ok"}, {"type": "object", "properties": {}})
+        task = asyncio.ensure_future(run(make_server(timeout=5), agent, (
+            'call_tool("started")\n'
+            'log("computing")\n'
             'n = 0\n'
-            'for i in range(1000):\n'
-            '    n += 1\n'
-            'result = n'), _cancellation_token=token)
+            'for i in range(100000):\n'
+            '    for j in range(100000):\n'
+            '        n += 1\n'), _cancellation_token=token, _status=Status()))
+        await asyncio.wait_for(computing.wait(), 5)
+        token.is_cancelled = True
+        res = await task
         assert res["status"] == "error", res
         assert "cancel" in res["error"].lower()
 

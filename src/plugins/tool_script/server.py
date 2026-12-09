@@ -86,6 +86,7 @@ def _clip(text: str, limit: int) -> str:
 
 #: dispatch() answers this when the script was stopped before the call went out.
 _NOT_DISPATCHED = object()
+_CANCELLED_DURING_CALL = "Request cancelled — script aborted while a tool call ran."
 
 
 class ToolCallError(Exception):
@@ -339,7 +340,9 @@ class ToolScriptServer(SchemaBasedToolServer):
                         timeout: float, session_id: Optional[str], user_id: Optional[str],
                         request_id: Optional[str], cancellation_token: Any,
                         status: Any):
-        def call_tool(name: Any, **tool_params: Any) -> Any:
+        # Positional-only: a tool with a parameter called "name" got it
+        # twice ("got multiple values for argument 'name'").
+        def call_tool(name: Any, /, **tool_params: Any) -> Any:
             # --- pre-flight guards (between hops) ---------------------------
             if ctx.stopped.is_set() or (cancellation_token is not None and getattr(
                     cancellation_token, "is_cancelled", False)):
@@ -436,16 +439,13 @@ class ToolScriptServer(SchemaBasedToolServer):
                     if ctx.in_flight is asyncio.current_task():
                         ctx.in_flight = None
 
+            def cancelled() -> bool:
+                return ctx.stopped.is_set() or (cancellation_token is not None and getattr(
+                    cancellation_token, "is_cancelled", False))
+
             future = asyncio.run_coroutine_threadsafe(dispatch(), loop)
             try:
                 raw = future.result(timeout=self._per_call_timeout)
-            except concurrent.futures.CancelledError:
-                # Cancelled from run_script (its task was cancelled): ends the
-                # script as a cancel, not as a catchable failed call.
-                entry["ms"] = int((time.monotonic() - t0) * 1000)
-                entry["error"] = "cancelled"
-                raise ctx.abort("Request cancelled — script aborted while "
-                                "a tool call ran.")
             except concurrent.futures.TimeoutError:
                 future.cancel()
                 entry["ms"] = int((time.monotonic() - t0) * 1000)
@@ -453,17 +453,19 @@ class ToolScriptServer(SchemaBasedToolServer):
                 raise ToolCallError(
                     f"{name_s} timed out after {self._per_call_timeout:.0f}s.")
             except Exception as e:
+                # concurrent.futures.CancelledError is an Exception: the call's
+                # task was cancelled (by run_script's cancel, or a tool let one
+                # out on its own -- then it is just a failed call).
                 entry["ms"] = int((time.monotonic() - t0) * 1000)
-                entry["error"] = _clip(str(e), _CALL_ERROR_LIMIT)
-                if cancellation_token is not None and getattr(
-                        cancellation_token, "is_cancelled", False):
-                    # Cancelled while the call waited (a tool hook asking a
-                    # person): as uncatchable as a cancel between hops.
-                    raise ctx.abort("Request cancelled — script aborted while "
-                                    "a tool call waited.") from e
+                if cancelled():
+                    # A cancel while the call ran or waited (a tool hook asking
+                    # a person): as uncatchable as a cancel between hops.
+                    entry["error"] = "cancelled"
+                    raise ctx.abort(_CANCELLED_DURING_CALL) from e
                 # ToolDispatchError and transport errors arrive here — the
                 # message is already agent-actionable.
-                raise ToolCallError(f"{name_s} -> {e}") from e
+                entry["error"] = _clip(str(e) or type(e).__name__, _CALL_ERROR_LIMIT)
+                raise ToolCallError(f"{name_s} -> {entry['error']}") from e
             entry["ms"] = int((time.monotonic() - t0) * 1000)
             if raw is _NOT_DISPATCHED:
                 entry["error"] = "not run: the script was cancelled"
@@ -495,6 +497,14 @@ class ToolScriptServer(SchemaBasedToolServer):
                 status_val = clean.get("status")
                 error_val = clean.get("error")
                 if status_val == "error" or (error_val and status_val is None):
+                    if cancelled():
+                        # A tool that watched the token returns on the cancel
+                        # (a build answers {"error": ..., "cancelled": true}):
+                        # the script's cancel, not a failed call to catch. A
+                        # call that succeeded stays ok -- its effect happened,
+                        # and the next statement ends the script.
+                        entry["error"] = "cancelled"
+                        raise ctx.abort(_CANCELLED_DURING_CALL)
                     entry["error"] = _clip(str(error_val), _CALL_ERROR_LIMIT)
                     raise ToolCallError(f"{name_s} -> {error_val}")
 

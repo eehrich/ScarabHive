@@ -242,12 +242,23 @@ class TestDispatchToolCall:
         # ran on to its own deadline after the run was cancelled.
         srv = FakeServer()
         agent = make_agent({"app_json": srv}, allowed=["app_json/*"])
-        token = object()
+        # A child per call, as on the model's path: the tool sees the run's
+        # cancel, and its own cancel does not end the caller's whole run.
+        from agent_system.core.cancellation import CancellationToken
+        token = CancellationToken("run")
         await agent.dispatch_tool_call("app_json_manage_json", {"_cancellation_token": "forged"},
                                        cancellation_token=token)
         await agent.dispatch_tool_call("app_json_manage_json", {"_cancellation_token": "forged"})
-        assert srv.calls[0][2]["_cancellation_token"] is token
+        given = srv.calls[0][2]["_cancellation_token"]
+        assert isinstance(given, CancellationToken) and given is not token
+        token.cancel()
+        assert given.is_cancelled
         assert "_cancellation_token" not in srv.calls[1][2]
+
+        # A caller's token without child() is handed on as it is.
+        plain = object()
+        await agent.dispatch_tool_call("app_json_manage_json", {}, cancellation_token=plain)
+        assert srv.calls[2][2]["_cancellation_token"] is plain
 
     @pytest.mark.asyncio
     async def test_caller_supplied_runtime_params_stripped_without_session(self):

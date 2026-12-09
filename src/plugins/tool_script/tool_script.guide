@@ -308,9 +308,12 @@ script per session)."
 A cancel of the run is checked at every step of the script, before every
 call and while a call waits; the script then ends with "Request cancelled —
 script aborted ...". A tool that is already running gets the cancel through
-its @{tt}_cancellation_token@{utt}; one that does not watch it is cancelled
-with the script when the run's cleanup timeout ends it, as the model's own
-calls are.
+its @{tt}_cancellation_token@{utt} (a token of its own under the run's, as
+the model's calls get); one that returns on it ends the script as a cancel,
+not as a failed call the script could catch. One that does not watch it is
+cancelled with the script when the run's cleanup timeout ends it, as the
+model's own calls are. A tool parameter called @{tt}name@{utt} is passed on
+like any other: @{tt}call_tool("t", name="x")@{utt}.
 @endnode
 
 @node model "What the model sees"

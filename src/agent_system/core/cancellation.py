@@ -77,6 +77,34 @@ class CancellationToken:
             return False
         return (time.time() - self._cancel_time) > self.cleanup_timeout
 
+    def child(self, request_id: str) -> "CancellationToken":
+        """A token for one call under this one: it sees this token's cancel
+        and force, and its own cancel stays its own."""
+        return _ChildToken(self, request_id)
+
+
+class _ChildToken(CancellationToken):
+    def __init__(self, parent: CancellationToken, request_id: str):
+        super().__init__(request_id, parent.cleanup_timeout)
+        self._parent = parent
+
+    @property
+    def is_cancelled(self) -> bool:
+        return self._cancelled.is_set() or self._parent.is_cancelled
+
+    @property
+    def is_forced(self) -> bool:
+        return self._forced.is_set() or self._parent.is_forced
+
+    async def wait_for_cancellation(self) -> None:
+        waits = [asyncio.ensure_future(self._cancelled.wait()),
+                 asyncio.ensure_future(self._parent.wait_for_cancellation())]
+        try:
+            await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for w in waits:
+                w.cancel()
+
 
 class CancellationManager:
     """Manages cancellation tokens and enforces timeouts."""

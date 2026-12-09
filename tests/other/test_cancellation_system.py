@@ -94,6 +94,23 @@ class TestCancellationToken:
         time.sleep(0.2)
         assert token.should_force()
 
+    @pytest.mark.asyncio
+    async def test_a_child_follows_its_parent_and_keeps_its_own_cancel(self):
+        parent = CancellationToken("run")
+        child = parent.child("run_ts01")
+        child.cancel()
+        assert child.is_cancelled and not parent.is_cancelled
+
+        other = parent.child("run_ts02")
+        waiter = asyncio.ensure_future(other.wait_for_cancellation())
+        await asyncio.sleep(0)
+        assert not other.is_cancelled and not waiter.done()
+        parent.cancel()
+        await asyncio.wait_for(waiter, 1)
+        assert other.is_cancelled and not other.is_forced
+        parent.force()
+        assert other.is_forced
+
 
 class TestCancellationManager:
     """Test CancellationManager functionality."""
