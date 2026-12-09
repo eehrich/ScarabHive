@@ -283,13 +283,20 @@ class PromptRenderer:
         system prompt is the stable cache prefix, so a deterministic order keeps
         it byte-identical between calls.
 
+        A run handed skills of its own (``run_events(skills=...)``) has them
+        after the configured ``always`` ones, as if they were configured so.
+
         Skill bodies are taken verbatim (Agent Skills standard — see
         ``skills/registry.py``). ``on_demand`` skills contribute only their
         one-line description: without that index the agent would never know
         they exist and would never fetch them.
         """
+        from agent_system.core.request_context import current_run_skills
+
         skills_cfg = getattr(context.agent_config, "skills", None)
         wanted = list(getattr(skills_cfg, "always", []) or []) if skills_cfg else []
+        # The run's own on top (run_events(skills=...)), after the configured ones: the same every call of the run.
+        wanted += [name for name in current_run_skills.get() or () if name not in wanted]
         on_demand = list(getattr(skills_cfg, "on_demand", []) or []) if skills_cfg else []
         if not wanted and not on_demand:
             return system_prompt

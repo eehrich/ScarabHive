@@ -290,6 +290,17 @@ def _tool_names(tools: Any) -> list[str]:
     return names
 
 
+def _in_scope(names: list[str], scope: Any, agent: Any) -> list[str]:
+    """The tools of ``names`` the agent run's tool scope lets through (servers/agent/components/tool_scope.py): the CLI
+    is handed only those, as the agent's own tool loop refuses the others. Without a scope, all of them."""
+    if scope is None:
+        return names
+    from agent_system.servers.agent.components.tool_scope import admits
+
+    resolve = getattr(agent, "_resolve_flat_tool_name", None)
+    return [name for name in names if admits(scope, name, resolve(name)[1] if resolve else None)]
+
+
 def _content(value: Any) -> Any:
     """coding_cli hands the CLI's words over as {"untrusted": true, "content": ...}: here they are the answer."""
     return value.get("content") if isinstance(value, dict) and value.get("untrusted") else value
@@ -340,7 +351,7 @@ class CodingCliClient(LLMClient):
 
     async def chat_tools(self, messages, tools, cancellation_token=None, status_scope=None) -> dict:
         from agent_system.core.request_context import (current_run_agent, current_run_session, current_run_user,
-                                                        current_tool_bindings)
+                                                        current_tool_bindings, current_tool_scope)
         from agent_system.tools.status import current_request_id
 
         request_id, user, session = current_request_id.get(), current_run_user.get(), current_run_session.get()
@@ -357,7 +368,7 @@ class CodingCliClient(LLMClient):
         args = self._going_on(messages, key, allow_images=allow_images, allow_audio=allow_audio) or fresh
         # The tools of this call, by name: a workdir that hands its caller's tools on (gateway caller) gives the
         # run exactly these -- what the agent would have sent an API model. Another workdir passes them over.
-        args["_tools"] = _tool_names(tools)
+        args["_tools"] = _in_scope(_tool_names(tools), current_tool_scope.get(), current_run_agent.get())
         # The run is this call: it ends with it, and its view shows that instead of the whole conversation --
         # coding_cli keeps no background run for it (a sub-session per model call, the prompt in each).
         agent = getattr(current_run_agent.get(), "name", None)

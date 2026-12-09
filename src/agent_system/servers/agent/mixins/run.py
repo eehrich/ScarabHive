@@ -52,6 +52,8 @@ class RunMixin:
         use_advanced_model: bool = False,
         response_format: Optional[ResponseFormat] = None,
         tool_bindings: Optional[dict] = None,
+        tool_scope: Optional[list] = None,
+        skills: Optional[list] = None,
     ):
         """Run the agent and yield structured events for UI streaming.
 
@@ -70,6 +72,11 @@ class RunMixin:
             tool_bindings: ``{tool pattern: {parameter: value}}`` this run's tool calls are held to
                 (components/tool_bindings.py) -- also those of a model call that is a run of its own. None: none.
                 The caller that resumes a session passes them again; a run never takes over its caller's.
+            tool_scope: layers of tool patterns this run's tool calls are narrowed to (components/tool_scope.py):
+                a call runs only when every layer has a pattern that matches its tool. None: the allowlist alone.
+                Like tool_bindings, the caller passes it again for every run, and no run takes over its caller's.
+            skills: skill names this run has on top of the agent's configured ``always`` skills: their bodies
+                are appended to the system prompt of each of its model calls. An unknown name is refused.
         """
         if response_format is not None and not isinstance(response_format, ResponseFormat):
             # A dict would pass for "no field" at every client and then fail deep in the loop.
@@ -81,6 +88,14 @@ class RunMixin:
             if problem:
                 # Ignored, they would leave the run free where its caller meant to hold it.
                 raise ValueError(problem)
+        if tool_scope is not None:
+            from ..components.tool_scope import form_problem as scope_problem
+
+            problem = scope_problem(tool_scope)
+            if problem:
+                raise ValueError(problem)
+        if skills is not None:
+            skills = self._run_skills(skills)
 
         # Generate request ID if not provided
         if request_id is None:
@@ -191,14 +206,18 @@ class RunMixin:
         # were is what they are again when this generator ends -- and at "end", its
         # last event: a consumer that stops there (app, agent_service) never closes
         # it, and the garbage collector closes it in another task.
-        from ....core.request_context import (current_run_agent, current_run_session, current_run_user,
-                                              current_tool_bindings)
+        from ....core.request_context import (current_run_agent, current_run_session, current_run_skills,
+                                              current_run_user, current_tool_bindings, current_tool_scope)
+        from ..components.tool_scope import scope_of
         request_before, user_before = current_request_id.get(), current_run_user.get()
         session_before, bindings_before = current_run_session.get(), current_tool_bindings.get()
+        scope_before, skills_before = current_tool_scope.get(), current_run_skills.get()
         agent_before = current_run_agent.get()
         # Set here, before anything of the run can call a tool, and to None for a run without: a run started in a
         # copy of this context binds its own (a SAM sub-agent takes these over explicitly, tool_bindings.inherited).
         current_tool_bindings.set(tool_bindings or None)
+        current_tool_scope.set(scope_of(tool_scope))
+        current_run_skills.set(tuple(skills) if skills else None)
         try:
             # Pass status_scope parameters to _run_events which will open them AFTER
             # sending the 'start' event - this ensures frontend has currentRequestId
@@ -224,6 +243,8 @@ class RunMixin:
                         current_run_session.set(session_before)
                         current_run_agent.set(agent_before)
                         current_tool_bindings.set(bindings_before)
+                        current_tool_scope.set(scope_before)
+                        current_run_skills.set(skills_before)
                     yield event
         except GeneratorExit:
             # Generator is being closed early - clean exit without error
@@ -247,6 +268,27 @@ class RunMixin:
             current_run_session.set(session_before)
             current_run_agent.set(agent_before)
             current_tool_bindings.set(bindings_before)
+            current_tool_scope.set(scope_before)
+            current_run_skills.set(skills_before)
+
+    def _run_skills(self: Agent, skills: list) -> list[str]:
+        """The skill names a run asks for, checked: each a known skill's name, or ``<plugin>/<skill>`` for the skill
+        of that name that lies in that plugin's ``skills/`` folder. Raises ValueError naming one that is not
+        installed -- a run that silently lacked the knowledge it was handed would answer without it."""
+        from agent_system.skills.registry import configured_skill_registry
+
+        if not isinstance(skills, (list, tuple)) or not all(isinstance(name, str) and name for name in skills):
+            raise ValueError("skills must be a list of skill names")
+        registry = configured_skill_registry(self.system_config)
+        names: list[str] = []
+        for ref in skills:
+            plugin, _, name = ref.rpartition("/")
+            skill = registry.get(name)
+            if skill is None or (plugin and skill.path.parent.parent.name != plugin):
+                raise ValueError(f"skill {ref!r} is not installed (known: {', '.join(registry.names()) or 'none'})")
+            if name not in names:
+                names.append(name)
+        return names
 
     async def _run_events(
         self: Agent,

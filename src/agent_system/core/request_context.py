@@ -68,6 +68,12 @@ current_run_agent: ContextVar[Optional[Any]] = ContextVar("current_run_agent", d
 #: without, so a sub-agent's run never takes over its caller's. The run's tool calls are held to them, and so
 #: are those of a model call that is a run of its own (llm_coding_cli hands them on).
 current_tool_bindings: ContextVar[Optional[dict]] = run_value(ContextVar("current_tool_bindings", default=None))
+#: The tool scope of that run (layers of tool patterns, servers/agent/components/tool_scope.py), set and reset
+#: beside current_tool_bindings -- None for a run without: its calls reach every tool its allowlist gives.
+current_tool_scope: ContextVar[Optional[tuple]] = run_value(ContextVar("current_tool_scope", default=None))
+#: Skills that run has on top of its agent's configured ``always`` ones (names), set and reset beside it -- None
+#: for a run without. The system prompt of each of its model calls appends them (prompt_strategies).
+current_run_skills: ContextVar[Optional[tuple]] = run_value(ContextVar("current_run_skills", default=None))
 
 
 @dataclass(frozen=True)

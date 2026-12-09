@@ -197,6 +197,13 @@ class ToolInvoker:
         """Run one call of the model: on its external server when the name is
         dotted (``<server>.<tool>``), else as a plugin tool -- held to the run's
         tool bindings first (components/tool_bindings.py)."""
+        refusal = self._outside_scope(tool_name, openai_tool_name)
+        if refusal:
+            logger.info("Tool call %s refused by the run's tool scope: %s", openai_tool_name, refusal)
+            return tool_error_message(
+                call_id_or(tc, "blocked-call"), openai_tool_name,
+                json.dumps({"status": "error", "error": refusal, "type": BLOCKED_CALL_TYPE}, ensure_ascii=False),
+            ), [{"type": "tool_error", "tool": openai_tool_name, "error": refusal}], []
         params, refusal = await self._held_to_bindings(tool_name, openai_tool_name, params, session_id)
         if refusal:
             logger.info("Tool call %s refused by the run's tool bindings: %s", openai_tool_name, refusal)
@@ -207,6 +214,20 @@ class ToolInvoker:
         if "." in tool_name:
             return await self.execute_external_tool(tc, tool_name, openai_tool_name, params, step, request_id, session_id, user_id)
         return await self.execute_plugin_tool(tc, tool_name, openai_tool_name, params, step, request_id, session_id, user_id)
+
+    def _outside_scope(self, tool_name: str, openai_tool_name: str) -> Optional[str]:
+        """Why the run's tool scope (components/tool_scope.py) refuses this call, or None. Matched as the
+        bindings are: by the name the model called, with its plugin's server or an external tool's dotted name."""
+        from ....core.request_context import current_tool_scope
+        from .tool_scope import refusal
+
+        scope = current_tool_scope.get()
+        if scope is None:
+            return None
+        external = "." in tool_name
+        server_name = tool_name if external else (
+            self._agent._resolve_flat_tool_name(openai_tool_name)[1] if self._agent is not None else None)
+        return refusal(scope, openai_tool_name, server_name)
 
     async def _held_to_bindings(self, tool_name: str, openai_tool_name: str, params: Dict[str, Any],
                                 session_id: str | None) -> Tuple[Dict[str, Any], Optional[str]]:

@@ -344,6 +344,12 @@ class UsableToolsMixin:
         denial = self.tool_dispatch_denial(tool_name, server_name)
         if denial is not None:
             raise ToolDispatchError(denial)
+        from ....core.request_context import current_tool_scope
+        from ..components.tool_scope import refusal as scope_refusal
+
+        narrowed = scope_refusal(current_tool_scope.get(), tool_name, server_name)
+        if narrowed is not None:
+            raise ToolDispatchError(narrowed)
 
         # SECURITY: strip caller-supplied runtime params BEFORE injecting the
         # real ones — same guarantee the LLM tool path gives. This path is

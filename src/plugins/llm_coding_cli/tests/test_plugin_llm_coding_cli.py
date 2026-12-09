@@ -397,6 +397,26 @@ class TestCalls:
         # the run is the call: no background run of its own, and its view names it instead of the conversation
         assert (named["_background"], named["_label"]) == (False, "model call")
 
+    async def test_a_runs_tool_scope_hands_the_cli_only_the_tools_it_lets_through(self, instance):
+        """The agent run's tool scope (run_events(tool_scope=...)): the CLI gets only the tools every layer matches --
+        the agent's tool loop would refuse the others -- by bare name or as the agent resolves the tool's server."""
+        from types import SimpleNamespace
+
+        from agent_system.core.request_context import current_run_agent, current_tool_scope
+
+        server = instance(done(), done())
+        tools = [{"type": "function", "function": {"name": name}} for name in ("files_read", "files_write", "web_get")]
+        agent = SimpleNamespace(_resolve_flat_tool_name=lambda name: (name, name.partition("_")[0]))
+        tokens = (current_tool_scope.set((("files/*", "web_get"), ("files_read", "web/*"))), current_run_agent.set(agent))
+        try:
+            await client().chat_tools(MESSAGES, tools)
+        finally:
+            current_tool_scope.reset(tokens[0])
+            current_run_agent.reset(tokens[1])
+        await client().chat_tools([*MESSAGES, {"role": "user", "content": "another conversation"}], tools)
+        assert [p["_tools"] for _, p in server.calls] == [["files_read", "web_get"],
+                                                           ["files_read", "files_write", "web_get"]]
+
     async def test_a_conversation_is_one_models_and_one_efforts(self, instance):
         """coding_cli resumes a run on the model and effort that run asked for. A chat switched back from
         thinking_level max -- its entry now asks for none, the instance's own -- went on at max: a call that asks
