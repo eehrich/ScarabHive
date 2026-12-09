@@ -328,3 +328,17 @@ async def test_a_save_does_not_hide_a_machine_with_an_upper_case_suffix(server):
     with pytest.raises(ServiceError, match="would hide machine 'kept'"):
         server.service.save_machine("mine", {"mine.yaml": MACHINE.format(id="mine"), "kept.YAML": MACHINE.format(id="kept")},
                                     {"mine.yaml": version}, force=True)
+
+
+async def test_an_interface_anyone_may_write_runs_nothing_and_holds_no_runner_back(server):
+    """An ``implements`` interface is checked against, never run: a writable one does not stop a richer runner."""
+    shipped = Path(server.machines.find("kept").path).parent
+    own = Path(server.machines.find("mine").path).parent
+    (own / "iface.yaml").write_text("stategraph: 1\nid: iface\ninitial: done\nstates:\n  done: {type: final}\n",
+                                    encoding="utf-8")
+    (shipped / "boss.yaml").write_text(MACHINE.format(id="boss").replace("initial: put", "implements: iface\n"
+                                                                         "initial: put"), encoding="utf-8")
+
+    assert not any("writable folder" in p for p in sg007(server.service.get_machine("boss")))
+    tree, why = server.service.find_chosen_machine("boss", "shipped_runner")
+    assert why is None and tree is not None, why

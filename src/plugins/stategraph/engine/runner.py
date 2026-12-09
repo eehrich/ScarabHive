@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, NoReturn, Optional
 
+from agent_system.core.request_context import current_run_skills, current_tool_scope
 from plugins.stategraph.kinds import ActivityError
 from plugins.stategraph.model.code import fingerprint, jsonable
 from plugins.stategraph.model.loader import MachineTree, load_snapshot
@@ -464,6 +465,13 @@ class RunContext:
         # "<frame>s<N>" -> the guards that step's dispatch evaluated, in order (its transition or discard row)
         self.step_guards: dict[str, list[dict[str, Any]]] = {}
         self.var_snapshots: dict[str, dict[str, Any]] = {}
+        #: machine id -> the definition of a machine chosen at run time, as the run recorded it when it first started
+        #: it (a machine_def row): what a resume, a replay and a fork run, whatever its file or the store say now
+        self.machine_defs: dict[str, dict[str, Any]] = {}
+        self._chosen: dict[str, Machine] = {}
+        #: finds a machine for this run by id: ``(its validated tree, None)``, or ``(None, why it cannot run here)``
+        #: -- set by whoever launches the run (the plugin's service); None: the run can choose no machine
+        self.find_machine: Optional[Callable[[str], tuple[Optional[MachineTree], Optional[str]]]] = None
         self.deadlines: dict[str, float] = {}
         self.wait_since: dict[str, float] = {}  # since when a wait state waits, per entry (a resume keeps it)
         self.fork_step: Optional[int] = None    # a fork: the top-level step it runs live from
@@ -574,6 +582,8 @@ class RunContext:
                     self.step_guards[f"{data.get('frame', '')}s{data.get('step')}"] = _deduplicated(data["guards"])
                 elif row["status"] == "vars_from":
                     self.var_snapshots[data.get("agent", "")] = data.get("vars") or {}
+                elif row["status"] == "machine_def":
+                    self.machine_defs[str(data.get("id", ""))] = data
                 elif row["status"] == "wait":  # (a wait that asked its mock counted above)
                     if data.get("deadline") is not None:
                         self.deadlines[key] = float(data["deadline"])
@@ -791,6 +801,48 @@ class RunContext:
                           data={"agent": agent, "vars": values})
         return dict(values)
 
+    async def chosen_machine(self, machine_id: str, interface: str) -> Machine:
+        """The machine ``machine_id`` names, compiled, for an activity that chose it at run time and bound it to the
+        interface machine ``interface`` (its id). The first start records its definition in the journal (with
+        everything it imports); every later one -- and a resume, a replay, a fork -- compiles that record. Raises
+        ``machine_rejected`` naming the id and the reason: no such machine, one this run's runner may not run, one
+        with errors, or one that does not implement the interface."""
+
+        def rejected(reason: str) -> ActivityError:
+            return ActivityError("machine_rejected", f"machine {machine_id!r} cannot run here: {reason}",
+                                 data={"machine": machine_id, "reason": reason})
+
+        def check(machine: Machine) -> Machine:
+            if machine.id != interface and machine.interfaces.get(machine.spec.implements or "") != interface:
+                declared = f"it implements {machine.spec.implements}" if machine.spec.implements else "it declares none"
+                raise rejected(f"it does not implement {interface} ({declared})")
+            return machine
+
+        machine = self._chosen.get(machine_id)
+        if machine is None:
+            recorded = self.machine_defs.get(machine_id)
+            if recorded is not None:
+                tree = await asyncio.to_thread(load_snapshot, recorded["definition"])
+                local = recorded.get("local")
+            else:
+                if self.find_machine is None:
+                    raise rejected("this run finds no machines by id (it was not started through the plugin)")
+                found, why = await asyncio.to_thread(self.find_machine, machine_id)
+                if found is None:
+                    raise rejected(why or "not found")
+                tree, local = found, (machine_id.partition(".")[2] or None)
+            try:
+                machine = compile_tree(tree, f"{tree.root}#{local}" if local else None)
+            except Exception as exc:  # a record a later engine cannot load, a tree with errors
+                raise rejected(f"it does not compile: {exc}") from exc
+            check(machine)  # before it is recorded: a machine that does not fit leaves nothing behind
+            if recorded is None:
+                self.write("trace", f"machine_def:{machine_id}", status="machine_def",
+                           data={"id": machine_id, "local": local, "definition": tree.snapshot()})
+                self.machine_defs[machine_id] = {"id": machine_id, "local": local}
+            self._chosen[machine_id] = machine
+        return check(machine)  # another activity may bind the same machine to another interface
+
     async def hook(self, point: str, frame: Frame, node: Any, event: Any = None) -> None:
         at = f"{frame.prefix}s{frame.step}:"
         # a set on a stopped run waits at the exit of its in-flight activity (service._frontier): that activity may
@@ -917,7 +969,7 @@ class RunContext:
         from plugins.stategraph.engine.backend import validate_answer
 
         frame = self.frame_by_prefix(target) if target is not None else None
-        machines = [frame.machine] if frame is not None else self._machines()
+        machines = [frame.machine] if frame is not None else self.machines()
         schemas = [m.spec.events[name].data for m in machines if name in m.spec.events and m.spec.events[name].data]
         for schema in schemas:
             problem = validate_answer(jsonable(data), schema)
@@ -925,7 +977,8 @@ class RunContext:
                 return f"event {name!r}: data does not match its declared schema: {problem}"
         return None
 
-    def _machines(self) -> list[Machine]:
+    def machines(self) -> list[Machine]:
+        """The run's machine, every machine it chose at run time, and what they import."""
         found: list[Machine] = []
 
         def walk(machine: Machine) -> None:
@@ -935,23 +988,21 @@ class RunContext:
             for child in machine.imports.values():
                 walk(child)
 
-        walk(self.machine)
+        # a resume replays a chosen machine that already ended without starting it again: its record says it
+        for machine_id, recorded in self.machine_defs.items():
+            if machine_id not in self._chosen and "definition" in recorded:
+                try:
+                    tree = load_snapshot(recorded["definition"])
+                    local = recorded.get("local")
+                    self._chosen[machine_id] = compile_tree(tree, f"{tree.root}#{local}" if local else None)
+                except Exception:  # a record a later engine cannot load: chosen_machine says so when it starts
+                    logger.debug("machine_def %s of run %s not compiled", machine_id, self.id, exc_info=True)
+        for machine in (self.machine, *self._chosen.values()):
+            walk(machine)
         return found
 
     def _declared_everywhere(self) -> set[str]:
-        names: set[str] = set()
-        seen: set[int] = set()
-
-        def walk(machine: Machine) -> None:
-            if id(machine) in seen:
-                return
-            seen.add(id(machine))
-            names.update(machine.spec.events)
-            for child in machine.imports.values():
-                walk(child)
-
-        walk(self.machine)
-        return names
+        return {name for machine in self.machines() for name in machine.spec.events}
 
     async def wait_event(self, frame: Frame, leaf: Any, timeout: Optional[float]) -> tuple[str, Any, bool, bool]:
         """``(name, data, replayed, timed_out)`` for a frame in a wait state."""
@@ -1343,6 +1394,9 @@ class RunManager:
         self._heartbeat: Optional[threading.Thread] = None
         self._heartbeat_stop = threading.Event()  # the running thread's own: a new thread gets a new one
         self._controls: Optional[asyncio.Task] = None
+        #: ``(machine id, the run's runner) -> (validated tree, None) | (None, why not)``: how a run finds a machine it
+        #: chooses at run time (RunContext.find_machine); the plugin's service sets it. None: runs choose none
+        self.machine_finder: Optional[Callable[..., tuple[Optional[MachineTree], Optional[str]]]] = None
 
     # ------------------------------------------------------------ lifecycle
     async def start(self, tree: MachineTree, *, params: Optional[dict[str, Any]] = None,
@@ -1411,7 +1465,7 @@ class RunManager:
                      backend if backend is not None else (backend_factory(run_id) if backend_factory else None),
                      token_factory(run_id) if token_factory else None, origin=self._origin(parent_run) or run_id,
                      fork_step=fork_step if parent_run else None, live=live,
-                     null_params_kept=journal_format == 1)
+                     null_params_kept=journal_format == 1, runner=runner)
         return run_id
 
     def _refuse_while_stopping(self) -> None:
@@ -1485,7 +1539,7 @@ class RunManager:
                          token_factory(run_id) if token_factory else None, origin=self._origin(run_id),
                          running_seconds=float((row.get("view") or {}).get("running_seconds") or 0.0),
                          fork_step=row.get("fork_step") if row.get("parent_run") else None, live=live,
-                         null_params_kept=null_params_kept(row))
+                         null_params_kept=null_params_kept(row), runner=row.get("runner"))
         except BaseException:  # nothing runs it here: the lease goes back, so another process may take it at once
             try:
                 self.store.update_run(run_id, fence=self.owner, lease_until=_utc(-1), status=row["status"],
@@ -1550,7 +1604,7 @@ class RunManager:
             kind, key = journal_row["kind"], journal_row["key"]
             # not a wait's deadline: it is absolute, the source's may have expired long ago -- the fork's wait at
             # the fork point starts afresh (a replayed wait reads its consumed event or fired timer, never it)
-            if kind == "trace" and journal_row["status"] not in ("step", "vars_from"):
+            if kind == "trace" and journal_row["status"] not in ("step", "vars_from", "machine_def"):
                 continue
             if kind == "activity" and journal_row["status"] not in ("done", "error"):
                 continue
@@ -1562,7 +1616,7 @@ class RunManager:
             steps = key_steps(_head(anchor) if kind != "activity" else anchor)
             if steps and steps[0][1] >= at_step and not (stands and kind == "edit" and steps[0][1] == at_step):
                 continue
-            if kind == "trace" and journal_row["status"] == "vars_from":
+            if kind == "trace" and journal_row["status"] in ("vars_from", "machine_def"):  # what its replay ran
                 keep.append(journal_row)
                 continue
             if steps:
@@ -1588,7 +1642,7 @@ class RunManager:
                 mocks: Optional[dict[str, Any]], mock_only: bool, debugger: Debugger, backend: Any,
                 token: Any, *, origin: Optional[str] = None, running_seconds: float = 0.0,
                 fork_step: Optional[int] = None, live: Optional[dict[str, Any]] = None,
-                null_params_kept: bool = False) -> None:
+                null_params_kept: bool = False, runner: Optional[str] = None) -> None:
         ctx = RunContext(run_id=run_id, store=self.store, machine=machine, backend=backend, mocks=mocks,
                          mock_only=mock_only, debugger=debugger, token=token,
                          owner=self.owner, origin=origin, live=live)
@@ -1597,6 +1651,9 @@ class RunManager:
         ctx.callback_base = self.callback_base
         ctx.semaphores = lambda: (self.semaphores, self.semaphore_hold)
         ctx.fork_step = fork_step
+        finder = self.machine_finder
+        if finder is not None:  # a chosen machine runs with this run's runner, as its imports do
+            ctx.find_machine = lambda machine_id: finder(machine_id, runner)
         root = Frame(ctx, machine, params)
         ctx.root = root
         ctx.on_lost = self._drop
@@ -1604,6 +1661,11 @@ class RunManager:
         # LLM spend: its own activities count what they cost (backend.CALL_SPEND).
         context = contextvars.copy_context()
         context.run(CALL_SPEND.set, None)
+        # Nor is it held to the tool scope or skills of the agent run that started it (a machine called as a tool,
+        # through a SAM): it runs with its runner's allowlist -- as a resume, which has neither, does. Tool bindings
+        # stay: they pin values (a grant's), and dropped they would loosen what the caller was held to.
+        for held in (current_tool_scope, current_run_skills):
+            context.run(held.set, None)
         task = asyncio.get_running_loop().create_task(self._execute(ctx, root), context=context)
         ctx.task = task
         self.live[run_id] = LiveRun(ctx, task, root)
@@ -1888,7 +1950,7 @@ class RunManager:
                 live.task.cancel()  # would stay 'running': it carries the terminate out itself when it begins
             return
         if action == "run_to":
-            check_points(live.ctx.machine, run_to=state, run_to_machine=machine)
+            check_points(live.ctx.machines(), run_to=state, run_to_machine=machine)
         live.ctx.debugger.command(action, state=state, machine=machine)
         self._persist_control(run_id, live)
 
@@ -1909,7 +1971,7 @@ class RunManager:
     def set_points(self, run_id: str, *, breakpoints: Any = None, watchpoints: Any = None) -> None:
         if run_id in self.live:
             live = self._live(run_id)
-            check_points(live.ctx.machine, breakpoints)
+            check_points(live.ctx.machines(), breakpoints)
             live.ctx.debugger.set_points(breakpoints=breakpoints, watchpoints=watchpoints)
             self._persist_control(run_id, live)
             return
@@ -1917,11 +1979,24 @@ class RunManager:
         if row is None:
             raise KeyError(run_id)
         try:
-            machine = compile_tree(load_snapshot(row["definition"]))
+            machines = [compile_tree(load_snapshot(row["definition"]))]
         except Exception:  # a definition that no longer loads: its points cannot be checked, only stored
-            machine = None
-        if machine is not None:
-            check_points(machine, breakpoints)
+            machines = None
+        if machines is not None:
+            points, broken = breakpoints, False
+            for chosen in self.store.rows(run_id, ["trace"]):  # and the ones it chose at run time
+                if chosen.get("status") != "machine_def":
+                    continue
+                try:
+                    local = chosen["data"].get("local")
+                    tree = load_snapshot(chosen["data"]["definition"])
+                    machines.append(compile_tree(tree, f"{tree.root}#{local}" if local else None))
+                except Exception:  # a record that no longer loads: a point may name one of its states
+                    broken = True
+            if broken and isinstance(breakpoints, (list, tuple)):  # checked: those naming a machine that loaded
+                loaded = set(known_states(*machines))
+                points = [p for p in breakpoints if isinstance(p, dict) and p.get("machine") in loaded]
+            check_points(machines, points)
         debug = row.get("debug") or {}
         debugger = Debugger.from_state(debug, run_id)
         debugger.set_points(breakpoints=breakpoints, watchpoints=watchpoints)

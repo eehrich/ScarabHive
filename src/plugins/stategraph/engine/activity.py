@@ -277,6 +277,19 @@ class ActivityRun:
         machine = self.frame.machine.imports.get(alias)
         if machine is None:
             raise ActivityError("config", f"{alias!r} is not an import of {self.frame.machine.id}")
+        return await self._run_machine(machine, alias, params)
+
+    async def run_chosen_machine(self, machine_id: str, interface: str, params: dict[str, Any]) -> Any:
+        """The machine ``machine_id`` names, chosen at run time: found, checked against the interface the activity
+        names (``interface``, its ref as the machine file writes it) and run in its own frame. Its definition is the
+        one the run recorded when it first started it (a resume, a replay and a fork run that one)."""
+        interface_id = self.frame.machine.interfaces.get(interface)
+        if interface_id is None:
+            raise ActivityError("config", f"{interface!r} is no interface {self.frame.machine.id} loaded")
+        machine = await self.run.chosen_machine(machine_id, interface_id)
+        return await self._run_machine(machine, machine_id, params)
+
+    async def _run_machine(self, machine: Any, alias: str, params: dict[str, Any]) -> Any:
         from .interpreter import Frame  # a submachine is a nested frame of the same run
 
         child = Frame(self.run, machine, params, prefix=self.child_key("m") + "/", path=self.path, parent=self.frame,

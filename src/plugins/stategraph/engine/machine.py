@@ -106,6 +106,8 @@ class Machine:
     nodes: dict[str, Node]
     top: dict[str, Node]
     imports: dict[str, "Machine"]
+    #: implements ref (as this machine's file writes it) -> the id of the interface machine it names
+    interfaces: dict[str, str] = field(default_factory=dict)
 
     @property
     def id(self) -> str:
@@ -116,7 +118,9 @@ class Machine:
         return self.top[self.spec.initial]
 
 
-def compile_tree(tree: MachineTree) -> Machine:
+def compile_tree(tree: MachineTree, entry: Optional[str] = None) -> Machine:
+    """The machine at ``entry`` (a path of the tree, ``<file>#<name>`` for a machine inside a file; default: the
+    tree's root) compiled, with everything it imports."""
     if not tree.ok:
         errors = [p for p in tree.problems if p.level == "error"]
         raise CompileError("; ".join(f"{p.file}:{p.line or '?'} {p.path} {p.message}" for p in errors[:5]))
@@ -144,13 +148,16 @@ def compile_tree(tree: MachineTree) -> Machine:
             return made
 
         top = make(spec.states, None, 0)
-        machine = Machine(path=path, spec=spec, namespace=loaded.namespace, nodes=nodes, top=top, imports={})
+        interfaces = {ref: tree.files[target].spec.id for ref, target in loaded.interfaces.items()
+                      if target in tree.files and tree.files[target].spec is not None}
+        machine = Machine(path=path, spec=spec, namespace=loaded.namespace, nodes=nodes, top=top, imports={},
+                          interfaces=interfaces)
         compiled[path] = machine
         for alias, target in loaded.imports.items():
             machine.imports[alias] = build(target)
         return machine
 
-    return build(tree.root)
+    return build(entry or tree.root)
 
 
 #: Keys whose value is an activity's function reference; keys whose value is data are not searched.

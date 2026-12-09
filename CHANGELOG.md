@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Agents: a run can be narrowed to some of its tools and handed skills of its own --
+  `run_events(tool_scope=[[patterns], ...], skills=[...])`. A tool call runs only when every layer of the scope has
+  a matching pattern (the allowlist stays the ceiling); a refused call is answered like one outside the allowlist,
+  naming the scope. It holds the model's tool loop, `dispatch_tool_call` and a coding CLI as the model, which is
+  handed only the tools the scope lets through. The skills (`<plugin>/<skill>` or a name) come after the configured
+  `always` ones; an unknown one refuses the run. Both are the run's own: a run it starts has its own allowlist.
+- stategraph: interfaces. A machine declares `implements: <ref>` and the validator checks the fit (SG008): the
+  interface's parameters with the same types, no extra required parameter, each root final's output against the
+  interface's `output_schema`. A `machine` activity can choose its machine at run time
+  (`machine: "{{ expr }}"` with `implements`): the id must exist, may run with the run's runner, validate and
+  implement the interface, else `machine_rejected` naming id and reason; `null` runs nothing. The run records the
+  chosen definition, so a resume, a replay and a fork run that one. A `type: machine` parameter is checked the same
+  way before any state runs. `output_schema` holds a machine's non-failed root final (`schema_invalid`, naming the
+  path).
+- stategraph: an agent activity's `tools` (patterns, or one template) narrow its call -- a `continue` stays narrowed
+  and may narrow further -- and `skills` add skills to its instance; a literal pattern no allowed tool can match is
+  an SG007 warning.
 - context_engineer: profiles -- named sets of hook values (`profiles:` in the plugin config) an agent picks with
   `profile: <name>` in its `hooks.overrides`, between the plugin's values and its own. `keep_context` ships with the
   former gentle values for agents whose context is mostly preloaded material they need whole.

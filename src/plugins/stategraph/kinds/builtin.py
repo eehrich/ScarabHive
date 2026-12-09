@@ -66,6 +66,13 @@ class AgentSpec(KindSpec):
         default_factory=dict, description="{tool pattern: {parameter: value (template)}}: the call's tool calls are "
                                           "held to these values, and so are the sub-agents it spawns through a SAM")
     advanced: bool = Field(False, description="use the agent's advanced model profile")
+    tools: Union[list[str], str, None] = Field(
+        None, description="tool patterns (fnmatch, as the allowlist's) this call is narrowed to: a tool call none of "
+                          "them matches is refused; never more than the agent's allowlist. A list, or one template "
+                          "that renders to one. A continue keeps the narrowing of its create and may narrow further")
+    skills: Union[list[str], str, None] = Field(
+        None, description="skills (<plugin>/<skill> or a skill's name) this call's instance has on top of its "
+                          "configured ones, as if configured always: a list, or one template that renders to one")
     continue_: Optional[str] = Field(
         None, alias="continue", description="instance id (template) of this agent to follow up instead of spawning")
 
@@ -88,6 +95,15 @@ class AgentSpec(KindSpec):
         problem = form_problem(value) if value else None
         if problem:
             raise ValueError(problem)
+        return value
+
+    @field_validator("tools", "skills")
+    @classmethod
+    def _names(cls, value: Union[list[str], str, None], info: Any) -> Union[list[str], str, None]:
+        if isinstance(value, str) and "{{" not in value:
+            raise ValueError(f"{info.field_name}: a list, or one template ({{{{ ... }}}}) that renders to a list")
+        if isinstance(value, list) and not all(isinstance(item, str) and item.strip() for item in value):
+            raise ValueError(f"{info.field_name}: every entry is a non-empty text")
         return value
 
     @model_validator(mode="after")
@@ -120,7 +136,8 @@ class AgentKind(ActivityKind):
     spends = True
     external = True
     spec_model = AgentSpec
-    template_fields = ("agent", "task", "vars", "llm_profile", "llm_params", "tool_bindings", "continue")
+    template_fields = ("agent", "task", "vars", "llm_profile", "llm_params", "tool_bindings", "tools", "skills",
+                       "continue")
     title = "Agent"
     icon = "brain"
     summary = ("Run an agent (a new instance, or continue one) with a task; out = its answer (parsed with "
@@ -158,6 +175,10 @@ class AgentKind(ActivityKind):
         # passed only when set: a backend written before them runs every other machine as it did
         tuned = {key: value for key, value in (("llm_profile", profile), ("llm_params", llm_params),
                                                ("tool_bindings", bindings)) if value}
+        if spec.tools is not None:  # [] too: a call that may use no tool
+            tuned["tools"] = _texts(act.render(spec.tools, "tools"), f"{act.path}.tools")
+        if spec.skills is not None:
+            tuned["skills"] = _texts(act.render(spec.skills, "skills"), f"{act.path}.skills")
         act.meta["agent"] = agent
         if spec.continue_:
             instance: Optional[str] = str(act.render(spec.continue_, "continue"))
@@ -174,6 +195,13 @@ class AgentKind(ActivityKind):
         return await usable_answer(act, agent=agent, instance=instance, text=text, parser=parser,
                                    schema=spec.schema_, retries=spec.parse_retries, advanced=spec.advanced,
                                    variables=variables, checker=checker, tuned=tuned)
+
+
+def _texts(value: Any, where: str) -> list[str]:
+    """A rendered ``tools``/``skills`` value: a list of non-empty texts, or ``config``."""
+    if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
+        raise ActivityError("config", f"{where}: renders to {value!r}, not a list of names")
+    return value
 
 
 async def usable_answer(act: "ActivityRun", *, agent: str, instance: Optional[str], text: str, parser: Any,
@@ -809,31 +837,60 @@ class ReleaseKind(ActivityKind):
 # ---------------------------------------------------------------------- machine
 
 class SubmachineSpec(KindSpec):
-    machine: str = Field(description="import alias of the submachine")
+    machine: str = Field(description="import alias of the submachine, or a template that renders to a machine id "
+                                     "(then implements is required)")
+    implements: Optional[str] = Field(
+        None, description="the interface the machine must implement (./x.yaml, a machine id, <id>.<name>, an import "
+                          "alias): required with a templated machine, which is checked against it at run time")
     params: dict[str, Any] = Field(default_factory=dict, description="parameters (templates)")
 
     @field_validator("machine")
     @classmethod
     def _machine(cls, value: str) -> str:
-        return check_name(value, "submachine reference")
+        return value if "{{" in value else check_name(value, "submachine reference")
+
+    @model_validator(mode="after")
+    def _bound(self) -> "SubmachineSpec":
+        if self.dynamic and self.implements is None:
+            raise ValueError("a machine chosen at run time ({{ ... }}) needs implements: the interface it is checked "
+                             "against -- its params and its output")
+        return self
+
+    @property
+    def dynamic(self) -> bool:
+        return "{{" in self.machine
 
 
 @register
 class MachineKind(ActivityKind):
     key = "machine"
     spec_model = SubmachineSpec
-    template_fields = ("params",)
+    template_fields = ("machine", "params")
     title = "Submachine"
     icon = "layers"
-    summary = ("Run an imported machine with parameters in its own frame; out = the output of its final "
-               "state (a failed final raises error submachine_failed with error.data = that output)")
+    summary = ("Run an imported machine -- or one chosen at run time by id, checked against an interface -- with "
+               "parameters in its own frame; out = the output of its final state (a failed final raises error "
+               "submachine_failed with error.data = that output); a chosen id that renders to null runs nothing")
 
     def submachine(self, spec: SubmachineSpec) -> Optional[str]:
         return spec.machine
 
+    def label(self, spec: SubmachineSpec) -> str:
+        return f"{spec.implements} (chosen at run time)" if spec.dynamic else spec.machine
+
     async def run(self, spec: SubmachineSpec, act: "ActivityRun") -> Any:
         params = act.render(spec.params, "params")
-        return await act.run_submachine(spec.machine, params)
+        if not spec.dynamic:
+            return await act.run_submachine(spec.machine, params)
+        chosen = act.render(spec.machine, "machine")
+        if chosen is None or chosen == "":
+            act.meta["machine"] = None  # the slot was empty: the journal says so, and nothing ran
+            return None
+        if not isinstance(chosen, str):
+            raise ActivityError("machine_rejected", f"{act.path}: machine renders to {chosen!r}, not a machine id",
+                                data={"machine": jsonable(chosen), "reason": "not a machine id"})
+        act.meta["machine"] = chosen
+        return await act.run_chosen_machine(chosen, spec.implements or "", params)
 
 
 # --------------------------------------------------------------------- parallel

@@ -331,7 +331,8 @@ class MachineAgent(Agent):
         a reply, why it did not move the run (``since``: the journal's last row before it)."""
         waits = [frame for frame in (row.get("view") or {}).get("frames") or [] if frame.get("accepts")]
         names = sorted({name for frame in waits for name in frame["accepts"]})
-        events, states = declared(row, [(frame.get("machine"), frame.get("state")) for frame in waits])
+        events, states = declared(row, [(frame.get("machine"), frame.get("state")) for frame in waits],
+                                  server.run_store)
         lines = [f"Not sent: {problem}." if problem else "", *discarded(server.run_store, row["id"], since),
                  f"{self.machine_id} waits for an answer in {', '.join(f'{name!r}' for name, _ in states) or 'a wait state'}."]
         lines += [f"{name}: {description}" for name, description in states if description]

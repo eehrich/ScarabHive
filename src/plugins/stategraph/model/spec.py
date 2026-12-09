@@ -107,14 +107,20 @@ _PARAM_TYPES: dict[str, Any] = {"string": str, "integer": int, "number": (int, f
 class ParamSpec(Strict):
     """One machine parameter (run input or submachine parameter)."""
 
-    type: Literal["string", "integer", "number", "boolean", "object", "array", "any"] = "any"
+    type: Literal["string", "integer", "number", "boolean", "object", "array", "any", "machine"] = "any"
     required: bool = False
     default: Any = None
     enum: Optional[list[Any]] = None
     description: str = ""
+    implements: Optional[str] = Field(
+        None, description="type machine: the interface (a machine: ./x.yaml, a machine id, <id>.<name>) the machine "
+                          "the value names must implement -- checked when the run starts or the submachine is called")
 
     def misfit(self, value: Any) -> Optional[str]:
-        """Why a (non-null) value does not fit this parameter's type or enum, or None."""
+        """Why a (non-null) value does not fit this parameter's type or enum, or None. A machine id's machine is
+        checked by the engine (it has to be found first): here only that it is a text."""
+        if self.type == "machine" and not isinstance(value, str):
+            return f"{value!r} is not a machine id"
         expected = _PARAM_TYPES.get(self.type)
         wrong_bool = isinstance(value, bool) and self.type in ("integer", "number")
         if expected is not None and (wrong_bool or not isinstance(value, expected)):
@@ -128,18 +134,21 @@ class ParamSpec(Strict):
         problem = None if self.default is None else self.misfit(self.default)
         if problem:
             raise ValueError(f"default {problem}")
+        if (self.type == "machine") != (self.implements is not None):
+            raise ValueError("type: machine and implements go together: a machine id is checked against the "
+                             "interface its machine must implement")
         return self
 
 
 #: Every error type the engine raises (docs/stategraph_design.md §3.5); plugins' kinds may add their own.
 KNOWN_ERROR_TYPES = frozenset({
     "agent_failed", "schema_invalid", "parse_failed", "check_failed", "tool_failed", "tool_denied", "decision_failed",
-    "call_failed", "submachine_failed", "join_failed", "activity_failed", "timeout", "interrupted", "template_failed", "params_invalid", "unmocked",
+    "call_failed", "submachine_failed", "machine_rejected", "join_failed", "activity_failed", "timeout", "interrupted", "template_failed", "params_invalid", "unmocked",
     "no_backend", "config", "loop_limit", "no_transition", "guard_failed", "action_failed", "wait_timeout",
     "not_serialisable", "budget_exceeded"})
 
 #: Error types a retry never repeats unless ``errors`` lists them (docs/stategraph_design.md §2.5).
-NOT_RETRIED = frozenset({"cancelled", "interrupted", "timeout", "template_failed", "params_invalid",
+NOT_RETRIED = frozenset({"cancelled", "interrupted", "timeout", "template_failed", "params_invalid", "machine_rejected",
                          "not_serialisable", "unmocked", "no_backend", "config", "tool_denied",
                          "budget_exceeded"})
 
@@ -325,6 +334,8 @@ class LocalMachineSpec(Strict):
     limits: LimitsSpec = Field(default_factory=LimitsSpec)
     resources: dict[str, "ResourceSpec"] = Field(default_factory=dict)
     finally_: Optional[dict[str, Any]] = Field(None, alias="finally")
+    implements: Optional[str] = None
+    output_schema: Optional[dict[str, Any]] = None
     initial: str
     states: dict[str, StateSpec]
 
@@ -412,6 +423,12 @@ class MachineSpec(Strict):
     resume: Literal["manual", "auto"] = Field(
         "manual", description="auto: the API resumes an interrupted run of this machine by itself (a run its caller "
                               "handed live objects excepted); manual: only a caller or an operator does")
+    implements: Optional[str] = Field(
+        None, description="the interface this machine implements: a machine (./x.yaml, a machine id, <id>.<name>, "
+                          "an import alias) whose params it accepts and whose output_schema its finals' output fits; "
+                          "nothing of it is copied")
+    output_schema: Optional[dict[str, Any]] = Field(
+        None, description="JSON schema the output of a non-failed root final must fit; a mismatch fails the frame")
     initial: str
     states: dict[str, StateSpec]
 

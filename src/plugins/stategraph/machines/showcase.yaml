@@ -46,6 +46,11 @@ params:                                    # bound by whoever starts the run
   style:     {type: object, default: {}, description: "Free-form hints; no state reads them"}
   reviewer:  {type: string, enum: [stategraph_example_agent], default: stategraph_example_agent}
   note:      {type: any, default: null, description: Anything; any is the default type}
+  second_opinion:                          # the id of a machine, checked before any state runs
+    type: machine
+    implements: critique_round             # ... against this interface: its params, its output_schema
+    default: null
+    description: A machine that implements critique_round, for a second critique; null asks none
 
 events:                                    # the named events this machine accepts
   approve: {description: The reviewer accepts (also what the callback URL sends)}
@@ -217,6 +222,10 @@ states:
             critique:                      # an imported submachine
               machine: critique_round
               params: {text: "{{ article_text(ctx) }}", strict: "{{ params.tone == 'formal' }}"}
+            second:                        # a machine chosen at run time, by id; null runs nothing (out null)
+              machine: "{{ params.second_opinion }}"
+              implements: critique_round
+              params: {text: "{{ article_text(ctx) }}"}
             facts:                         # a map inside a parallel: section by section, in order ...
               map: ctx.sections
               as: section
@@ -224,6 +233,7 @@ states:
               until: needs_source(out)     # ... until the first section with a claim to source
               each:
                 agent: "{{ params.reviewer }}"   # the agent comes from a param with an enum
+                tools: []                  # this call may use no tool (patterns narrow the agent's allowlist)
                 task: "List every claim in this section that needs a source, or answer NONE.\n\n{{ section['text'] }}"
             clarity:
               decide: score

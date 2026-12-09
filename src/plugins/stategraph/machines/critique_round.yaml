@@ -15,6 +15,13 @@ params:
   text:   {type: string, required: true, description: The text to critique}
   strict: {type: boolean, default: false, description: Judge by the standard of a publisher}
 
+output_schema:                   # what a done final returns -- checked at run time, and the contract of
+  type: object                   # every machine that implements critique_round
+  required: [notes, blocking]
+  properties:
+    notes: {type: string}
+    blocking: {type: boolean}
+
 context:
   notes: null
   blocking: false

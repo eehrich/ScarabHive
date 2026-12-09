@@ -91,6 +91,7 @@ class LoadedFile:
     python_path: Optional[str] = None
     python_text: Optional[str] = None
     imports: dict[str, str] = field(default_factory=dict)   # alias -> path
+    interfaces: dict[str, str] = field(default_factory=dict)  # implements ref -> path of the machine it names
     local_of: Optional[str] = None       # a machine inside another's file (machines:): that file's path
     within: list[Any] = field(default_factory=list)  # ... and where it lies in it (["machines", name])
 
@@ -113,6 +114,19 @@ class MachineTree:
     @property
     def root_file(self) -> LoadedFile:
         return self.files[self.root]
+
+    def running_files(self) -> set[str]:
+        """The files whose machines can run: the root and what it imports (a file imports the machines inside it
+        by name) -- not a file loaded only as an ``implements`` interface (checked against, never run)."""
+        running: set[str] = set()
+        pending = [self.root]
+        while pending:
+            path = pending.pop()
+            if path in running or path not in self.files:
+                continue
+            running.add(path)
+            pending.extend(self.files[path].imports.values())
+        return running
 
     def snapshot(self) -> dict[str, Any]:
         """Everything needed to load this tree again later: texts and machine ids.
@@ -431,7 +445,92 @@ def _load(path: str, sources: Sources, tree: MachineTree, stack: list[str], exec
         loaded.imports[alias] = target
         _load(target, sources, tree, stack, execute)
     _load_locals(loaded, data, tree)
+    for local in [f for f in tree.files.values() if f.local_of == path]:
+        _load_interfaces(local, data["machines"][local.within[-1]], tree, sources, execute)
+    _load_interfaces(loaded, {k: v for k, v in data.items() if k != "machines"}, tree, sources, execute)
     return loaded
+
+
+def interface_refs(data: Any, path: Optional[list[Any]] = None) -> Iterable[tuple[str, list[Any]]]:
+    """Every ``implements`` ref of a machine's data with where it stands: the machine's own, a ``type: machine``
+    param's, and a ``machine:`` activity's -- found where activities stand (a state's ``do`` and ``finally``, the
+    machine's ``finally`` and resources, nested in a kind's ``each`` or branches), never in data (an output, args)."""
+    from plugins.stategraph.kinds import KindLookupError, kind_of
+
+    if not isinstance(data, dict):
+        return
+    path = path or []
+
+    def ref_of(mapping: Any, at: list[Any]) -> Iterable[tuple[str, list[Any]]]:
+        if isinstance(mapping, dict) and isinstance(mapping.get("implements"), str):
+            yield mapping["implements"], at + ["implements"]
+
+    def activity(raw: Any, at: list[Any]) -> Iterable[tuple[str, list[Any]]]:
+        try:
+            kind = kind_of(raw)
+        except KindLookupError:  # the validator says so
+            return
+        if kind.key == "machine":
+            yield from ref_of(raw, at)
+        for key in kind.nested_one:
+            yield from activity(raw.get(key), at + [key])
+        for key in kind.nested_map:
+            for label, child in (raw.get(key) or {}).items() if isinstance(raw.get(key), dict) else ():
+                yield from activity(child, at + [key, label])
+
+    def states(mapping: Any, at: list[Any]) -> Iterable[tuple[str, list[Any]]]:
+        for name, state in (mapping or {}).items() if isinstance(mapping, dict) else ():
+            if isinstance(state, dict):
+                for key in ("do", "finally"):
+                    yield from activity(state.get(key), at + [name, key])
+                yield from states(state.get("states"), at + [name, "states"])
+
+    yield from ref_of(data, path)
+    for name, param in (data.get("params") or {}).items() if isinstance(data.get("params"), dict) else ():
+        yield from ref_of(param, path + ["params", name])
+    yield from activity(data.get("finally"), path + ["finally"])
+    for name, resource in (data.get("resources") or {}).items() if isinstance(data.get("resources"), dict) else ():
+        for key in ("open", "fork", "close"):
+            if isinstance(resource, dict):
+                yield from activity(resource.get(key), path + ["resources", name, key])
+    yield from states(data.get("states"), path + ["states"])
+
+
+def _load_interfaces(loaded: LoadedFile, data: dict[str, Any], tree: MachineTree, sources: Sources,
+                     execute: bool) -> None:
+    """The machines ``implements`` refs name, loaded into the tree as imports are -- the validator checks against
+    them, and a run's snapshot holds them -- and found under ``loaded.interfaces``. Nothing of them runs."""
+    owner = tree.files[loaded.local_of] if loaded.local_of else loaded
+    for ref, where in interface_refs(data):
+        if ref in loaded.interfaces:
+            continue
+        try:
+            loaded.interfaces[ref] = _interface_path(ref, owner, sources, tree, execute)
+        except LookupError as exc:
+            tree.add("error", "SG006", f"implements {ref}: {exc}", file=owner.path, path=dotted(loaded.within + where),
+                     line=owner.line_of(loaded.within + where))
+
+
+def _interface_path(ref: str, owner: LoadedFile, sources: Sources, tree: MachineTree, execute: bool) -> str:
+    """The path of the machine ``ref`` names, seen from the file ``owner``: one of its import aliases or the name of
+    a machine inside it, a relative path, a machine id, or ``<id>.<name>`` -- a machine inside that machine's file.
+    Raises LookupError."""
+    if ref in owner.imports:
+        return owner.imports[ref]
+    if ref == (owner.spec.id if owner.spec else None):
+        return owner.path
+    relative = _reference(ref)
+    if relative is None:
+        raise LookupError(f"{ref} is absolute; write it relative to this file, or name the machine id")
+    file_ref, _, local = (relative, "", "") if "/" in relative or relative.endswith(".yaml")         else relative.partition(".")
+    target = sources.resolve(file_ref, owner.path)
+    if target != owner.path:
+        _load(target, sources, tree, [], execute)
+    if not local:
+        return target
+    if f"{target}#{local}" not in tree.files:
+        raise LookupError(f"{file_ref} has no machine {local!r} inside it (machines:)")
+    return f"{target}#{local}"
 
 
 def _file_name(path: str) -> str:

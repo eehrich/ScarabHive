@@ -42,6 +42,8 @@ no `on`, `yes` or `no` key, so YAML 1.1 readers cannot corrupt a file.
 | `group` | string | | Its folder in the panel's machine list, nested by `/` (`Reviews/nightly`). Empty: the folder of where it comes from ("My machines" for the first writable root, where new machines go, else the plugin that ships it). |
 | `python` | path | | Companion module, relative to this file (`\` reads as `/`; not an absolute path). |
 | `imports` | alias → ref | | Submachines: `./file.yaml` (relative; `\` reads as `/`, not an absolute path) or a machine id. |
+| `implements` | ref | | The interface this machine implements: another machine (a relative path, a machine id, `<id>.<name>` for a machine inside a file, an import alias). The validator checks the fit (SG008): every parameter of the interface with the same type, no required parameter the interface lacks, and each non-failed root final's output -- as far as its literals show -- accepted by the interface's `output_schema`. Nothing is copied: the machine has its own states. |
+| `output_schema` | JSON schema | | What a non-failed root final returns: the rendered output is validated as the machine ends; one that does not fit fails the machine with `schema_invalid`, naming the first failing path (a caller sees `submachine_failed`). For an interface, the contract of every machine that implements it. One that is not a valid JSON schema is SG001. |
 | `machines` | name → machine | | Machines inside this file (keys of a machine without `stategraph`, `id`, `python`, `imports`, `group`, `machines`, `agent`, `notes`, `meta`): `do: {machine: <name>}` runs one; they share the companion module and the imports, and run no other machine of the file. |
 | `params` | name → field | | The machine's parameters (run input, or a submachine's `params:`). |
 | `events` | name → `{description, data}` | | The named events this machine accepts (§7). |
@@ -71,7 +73,11 @@ params:
 ```
 
 Field keys: `type` (`string`, `integer`, `number`, `boolean`, `object`, `array`,
-`any` = default), `required`, `default`, `enum`, `description`. A required
+`any` = default, `machine`), `required`, `default`, `enum`, `description`, `implements`. A `machine`
+parameter holds a machine id and names the interface it must implement (`implements`, required
+for it): the value is checked when the frame starts -- the machine exists, may run here,
+validates and implements the interface -- before any state runs (`params_invalid`, naming
+the parameter); `null` and `""` are no machine. A required
 parameter without a default must be given. A wrong type, a value outside `enum`, a
 missing required or an unknown parameter is `params_invalid`: the run does not start
 (or, for a submachine, its calling state fails). `true` is not an `integer`. Code
@@ -309,7 +315,7 @@ their fields, including kinds other plugins add.
 
 Without `errors`, every error type is retried except `cancelled`, `interrupted`,
 `timeout`, `template_failed`, `params_invalid`, `not_serialisable`, `unmocked`,
-`no_backend`, `config` and `tool_denied`. A timeout is retried only if `errors` lists it.
+`no_backend`, `config`, `tool_denied` and `machine_rejected`. A timeout is retried only if `errors` lists it.
 The engine is the only retry layer.
 
 A retry of a composite (`machine`, `parallel`, `map`) runs its children again, so two more
@@ -352,6 +358,8 @@ instance session of its own; there is no list of spawnable agents to add it to.
 | `llm_profile` | The LLM profile this call runs on instead of the agent's own, as `--llm` does; the agent's chain stays its fallback. A literal, or `"{{ params.x }}"` with an `enum` -- every value must be a configured profile (SG007). Not together with `advanced`. |
 | `llm_params` | LLM params for this call -- `service_tier`, `thinking_level`, `max_tokens` ... -- over the agent's own for the model it runs on (`llm_profile`, or its advanced one with `advanced`), in the feedback rounds too; a fallback model the agent switches to after an error, and its advanced model when it escalates a stuck run, run with the agent's own params. A map of templates, or one template that renders to an object. Only `service_tier`, `thinking_level`, `thinking_budget`, `include_thoughts`, `max_tokens`, `temperature`, `provider_affinity_minutes`: which model and where the request goes stay the agent's (SG005, or `config` for one template). Example: `llm_params: {service_tier: "{{ params.service_tier }}"}`. |
 | `tool_bindings` | `{tool pattern: {parameter: value}}` the call's tool calls are held to -- in its feedback rounds too, and kept with the instance: a later `continue` that names none runs bound, one naming others fails (`config`); and in every sub-agent it spawns through a SAM, which can hold it tighter but never looser. Patterns as in the allowlist; the values are templates, rendered per call, a value that renders to no string, number or boolean fails the step (`config`) before the agent runs. Example: `tool_bindings: {"store/*": {namespace: "{{ ctx.store }}"}}`. |
+| `tools` | Tool patterns this call is narrowed to (as the allowlist's: `server/*`, `server/server_tool`, a bare tool name), or one template that renders to a list. A tool call none of them matches is refused; it never grants more than the allowlist; `[]` allows no tool. Kept with the instance: a `continue` stays narrowed and may narrow further with its own `tools`. A literal pattern no tool of the agent can match is an SG007 warning. The rendered list is journaled with the call. Sub-agents it spawns run with their own allowlist. |
+| `skills` | Skills added to this call's instance as if configured `always`: `<plugin>/<skill>` or a skill's name, a list or one template. An unknown one fails the call (`config`), naming it. Kept for the instance's `continue`s; another call without them does not have them. `tool_bindings`, `tools` and `skills` on an agent name that is a machine (its facade) fail the call with `config`: its steps run agents of their own. |
 | `advanced` | `true` uses the agent's advanced model profile. |
 | `continue` | Template: an instance id (of this run, and of the agent `agent` names) to follow up instead of starting a new instance. The instance keeps its conversation, also across a resume. One call per instance at a time: a second concurrent `continue` of it fails with `config`. |
 
@@ -687,16 +695,19 @@ it again; it runs in a mock-only run too.
 
 ### machine
 
-Runs an imported machine as a submachine, in its own frame (§12).
+Runs an imported machine as a submachine, in its own frame (§12) -- or one chosen at run time.
 
 | Key | Meaning |
 |---|---|
-| `machine` | An import alias (always literal) |
+| `machine` | An import alias, or a template that renders to a machine id |
+| `implements` | The interface (a ref as in `imports`): required with a template; with an alias, the import must implement it (SG008) |
 | `params` | Its parameters (a template map) |
 
 `out` is the `output` of the final it ends in. A final with `status: failed` raises
 `submachine_failed` with `error.data` = that output; an unhandled error inside raises
 `submachine_failed` with `error.cause` = the inner error.
+
+A machine chosen at run time: `do: {machine: "{{ expr }}", implements: <ref>, params: …}`. `implements` is required then; the params are checked against the interface (SG006). At run time the template renders to a machine id (`<id>` or `<id>.<name>`), and the machine must exist, be one the run's runner may run (the rule for imports), validate without errors and implement the interface (be it, or declare `implements` naming it) -- else `machine_rejected`, with `error.data` = `{machine, reason}`. `null` or `""` runs nothing: `out` is `null` and the journal records the empty slot (`activity.machine` = `null`). The journal and the frame name the chosen id. The run records the machine's definition (with its imports) when it first starts it; a resume, a replay and a fork run that recorded definition, whatever the store holds by then. A parameter `{type: machine, implements: <ref>}` holds such an id: it is checked the same way when the frame starts, before any state runs (`params_invalid`, naming the parameter); `null` and `""` are no machine.
 
 ```yaml
 imports:
@@ -803,7 +814,7 @@ contains them -- a dict literal, a string with a colon -- goes into a block scal
 
 ### Template fields
 
-Exactly these: `task`, `args`, `params`, `vars`, `llm_params`, the values of `tool_bindings`, `question`, `questions`,
+Exactly these: `task`, `args`, `params`, `vars`, `llm_params`, the values of `tool_bindings`, an agent's `tools` and `skills` (one template for the list), a `machine` bound to an interface, `question`, `questions`,
 `criteria`, `input`, `continue`, `emit`, a callback's `frame`, a final's `output`, and
 the kind value (`agent`, `tool`, `by`, `llm_profile`) of the form
 `"{{ params.<name> }}"`. `max_visits`, a `timeout` and a timer's `after` may be a
@@ -955,7 +966,7 @@ events:
 
 | Group | Types |
 |---|---|
-| activities | `agent_failed`, `schema_invalid`, `parse_failed`, `tool_failed`, `tool_denied`, `decision_failed`, `check_failed`, `call_failed`, `submachine_failed`, `join_failed`, `activity_failed` (an unexpected exception in a kind from another plugin), `timeout`, `interrupted`, `template_failed`, `params_invalid`, `unmocked`, `no_backend`, `config` |
+| activities | `agent_failed`, `schema_invalid`, `parse_failed`, `tool_failed`, `tool_denied`, `decision_failed`, `check_failed`, `call_failed`, `submachine_failed`, `machine_rejected`, `join_failed`, `activity_failed` (an unexpected exception in a kind from another plugin), `timeout`, `interrupted`, `template_failed`, `params_invalid`, `unmocked`, `no_backend`, `config` |
 | engine | `loop_limit`, `no_transition`, `guard_failed`, `action_failed`, `wait_timeout`, `not_serialisable`, `budget_exceeded` (§10) |
 
 - **Handling.** An error is dispatched as the `error` event of the state where it was
@@ -1104,6 +1115,11 @@ imported under an alias and run with `do: {machine: <alias>, params: …}`.
   `parallel` and `map`, and nested to any depth. Import cycles are refused.
 - A variant is a parameter, or a submachine for the part that varies. There is no
   inheritance and no text include: the graph you see is the graph that runs.
+- **Interfaces.** A machine says which interface it implements (`implements: ./review_round.yaml`):
+  another machine, whose params and `output_schema` are the contract. A caller that
+  lets the user (or the data) pick the machine binds the pick to the interface --
+  `do: {machine: "{{ params.reviewer }}", implements: ./review_round.yaml}` or a
+  `type: machine` parameter -- and imports none of the candidates (§5 machine).
 
 **Composite states** group states that share transitions: one `error` transition on
 the composite covers everything inside; an event transition on it is offered while
@@ -1117,13 +1133,14 @@ any state inside waits.
 
 | Code | Level | Check |
 |---|---|---|
-| SG001 | error | A duration (`timeout`, `after`, `backoff`) that is infinite, not a number, or longer than ten years; YAML syntax, duplicate keys, a non-string mapping key (an unquoted `{{ … }}`, or a `true`/`yes` key read as a boolean), a format version other than the integer `1`, schema (unknown key, wrong type, a param default that does not fit its type or enum, a param default or enum that is no JSON data such as an unquoted date), an `events.<name>.data` that is not a valid JSON schema, YAML nested more than 100 levels deep or expanding through its aliases to more than 100,000 values or 10,000,000 characters of text (an alias inside the node it names counts as too deep), a machine whose file is not `<id>.yaml` |
+| SG001 | error | A duration (`timeout`, `after`, `backoff`) that is infinite, not a number, or longer than ten years; YAML syntax, duplicate keys, a non-string mapping key (an unquoted `{{ … }}`, or a `true`/`yes` key read as a boolean), a format version other than the integer `1`, schema (unknown key, wrong type, a param default that does not fit its type or enum, a param default or enum that is no JSON data such as an unquoted date), an `events.<name>.data` or `output_schema` that is not a valid JSON schema, YAML nested more than 100 levels deep or expanding through its aliases to more than 100,000 values or 10,000,000 characters of text (an alias inside the node it names counts as too deep), a machine whose file is not `<id>.yaml` |
 | SG002 | error | Unknown or duplicate state name; unknown target or `initial`; an undeclared event trigger; a state name code compares with that is no state of the machine (`run.visits["x"]`, `run.visits.get("x", …)`, `"x" in run.visits`, `run.state == "x"`, `run.state in (…)`) |
 | SG003 | error | Structure: a choice without `else`; `else` not last; triggers on choice/junction; a final with other keys; `status` on a nested final; a composite with `do` or without `initial`; an internal completion or error transition; a wait state that accepts no event; a cycle of pseudostates only |
 | SG004 | error | Python does not compile, or is nested too deeply for Python's parser; unknown name; a name not bound at that place; `{{ }}` in a code field; `params.<name>` not declared; `out.value` (write `out["value"]`), `ctx.a.b` (write `ctx.a["b"]`), `ctx.get(...)` (namespaces have no dict methods); assigning or deleting a field of `params`, `run`, `resources`, `error`, `event`, `activity` or `ending`; `error.cause.type` and the like below any namespace (write `error.cause["type"]`); a companion function that does not exist; a `call` whose `args` the function does not take (no `**kwargs`) or that leaves a required parameter out, a `parse` or `check` function that cannot take the one value -- read from the function's source, a companion's or `module:function`'s, following `from … import`; `python:` outside the machine roots, missing or not UTF-8 |
 | SG005 | error | Activity: unknown kind, several kind keys, invalid fields (including decide criteria shapes, per-question keys, a map `as` that shadows a scope name, `by` together with `profile`), a `schema` that is not a valid JSON schema, a computed `agent:`/`tool:`/`by:`/`llm_profile:` other than `{{ params.<name> }}` with an enum, or with a param that is neither required nor has a default; a `map:` expression that is a dict, a set or a text |
-| SG006 | error | Submachine: unknown alias, import cycle, an absolute import path, an import outside the machine roots, a machine file that is missing or not UTF-8, missing required or unknown parameter |
-| SG007 | error | Configuration: an agent (`agent:`, `decide`'s `by:`) that is not configured, not enabled or not an agent, or one that reaches machines (the runner, a machine facade -- use it as a submachine --, an agent that may save, run or control machines, or start such an agent through a SAM), the runner may not call the tool, the tool is a SAM's (use an agent activity), the tool is stategraph's own, an unknown decision profile, a `vars_from` agent that is not configured; (a warning) a semaphore the instance's `semaphores` does not name; two runners claim the machine's folder; a file of the tree lies in a writable folder while the machine runs with another folder's runner (import it from the machine's own folder) |
+| SG006 | error | Submachine: unknown alias, import cycle, an absolute import path, an import outside the machine roots, a machine file that is missing or not UTF-8, missing required or unknown parameter -- for a machine chosen at run time, of its interface; an `implements` ref that does not load |
+| SG007 | error | Configuration: an agent (`agent:`, `decide`'s `by:`) that is not configured, not enabled or not an agent, or one that reaches machines (the runner, a machine facade -- use it as a submachine --, an agent that may save, run or control machines, or start such an agent through a SAM), the runner may not call the tool, the tool is a SAM's (use an agent activity), the tool is stategraph's own, an unknown decision profile, a `vars_from` agent that is not configured; (a warning) a semaphore the instance's `semaphores` does not name; two runners claim the machine's folder; a file of the tree lies in a writable folder while the machine runs with another folder's runner (import it from the machine's own folder); (a warning) an agent's literal `tools` pattern that no tool it may call can match |
+| SG008 | error | Interface: the machine does not fit the interface it `implements` -- a parameter of the interface missing or of another type, a required parameter the interface does not declare, a root final's output the interface's `output_schema` refuses (the message names it); an imported submachine bound with `implements` that does not implement it |
 | SG101 | warning | A state is unreachable from `initial` |
 | SG102 | warning | No path leads from a state to a root final |
 | SG103 | warning | A loop without `max_visits` on any of its states (a counter guard does not count, §10) |

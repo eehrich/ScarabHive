@@ -63,16 +63,20 @@ class Backend(Protocol):
     async def agent_create(self, act: "ActivityRun", *, agent: str, task: str, advanced: bool,
                            vars: dict[str, Any], llm_profile: Optional[str] = None,
                            llm_params: Optional[dict[str, Any]] = None,
-                           tool_bindings: Optional[dict[str, Any]] = None) -> tuple[str, Optional[str]]:
+                           tool_bindings: Optional[dict[str, Any]] = None, tools: Optional[list[str]] = None,
+                           skills: Optional[list[str]] = None) -> tuple[str, Optional[str]]:
         """Run a new instance of an agent: ``(answer text, instance id)``. ``llm_profile``, ``llm_params``: the
         model this call runs on, and params over the agent's own for it; ``tool_bindings``: what its tool calls are
-        held to (each passed only when an activity sets it)."""
+        held to; ``tools``: the tool patterns its calls are narrowed to; ``skills``: skills it has on top of its
+        configured ones (each passed only when an activity sets it)."""
 
     async def agent_continue(self, act: "ActivityRun", *, agent: str, instance_id: str, message: str,
                              advanced: bool, vars: dict[str, Any], llm_profile: Optional[str] = None,
                              llm_params: Optional[dict[str, Any]] = None,
-                             tool_bindings: Optional[dict[str, Any]] = None) -> str:
-        """Follow up an instance of ``agent``: its answer text."""
+                             tool_bindings: Optional[dict[str, Any]] = None, tools: Optional[list[str]] = None,
+                             skills: Optional[list[str]] = None) -> str:
+        """Follow up an instance of ``agent``: its answer text. It keeps the narrowing and the skills of its create;
+        ``tools`` narrows this call further, ``skills`` adds to them for this call."""
 
     async def call_tool(self, act: "ActivityRun", *, tool: str, args: dict[str, Any]) -> Any:
         """The tool's result; an error-shaped result raises ``ActivityError``."""
@@ -213,9 +217,9 @@ class ScarabHiveBackend:
         """The run's token -- none for a finally or close activity: it runs on after a terminate (§3.10)."""
         return None if act.finalizer else self.token
 
-    async def _instance_of_this_run(self, service: Any, user: str, instance_id: str, agent: str) -> Optional[dict]:
-        """A continue reaches only an instance this run created, of the agent the activity names: its tool
-        bindings (those of its create), or None."""
+    async def _instance_of_this_run(self, service: Any, user: str, instance_id: str, agent: str) -> dict:
+        """A continue reaches only an instance this run created, of the agent the activity names: what its create
+        gave it -- ``tool_bindings``, ``tool_scope``, ``skills`` (each only when set)."""
         try:
             data = await service.session_manager.load_session(user, instance_id)
         except Exception:  # unknown, another user's, or not a session id at all
@@ -226,7 +230,8 @@ class ScarabHiveBackend:
         if data.get("agent_name") != agent:
             raise ActivityError("config", f"continue: instance {instance_id!r} belongs to agent "
                                           f"{data.get('agent_name')!r}, not {agent!r}")
-        return (data.get("metadata") or {}).get("tool_bindings") or None
+        metadata = data.get("metadata") or {}
+        return {key: metadata[key] for key in ("tool_bindings", "tool_scope", "skills") if metadata.get(key)}
 
     def _llm_for(self, agent: Any, advanced: bool, profile: Optional[str],
                  params: Optional[dict[str, Any]]) -> tuple[Any, Optional[str]]:
@@ -260,8 +265,9 @@ class ScarabHiveBackend:
     async def _run_agent(self, act: "ActivityRun", agent: Any, service: Any, *, instance_id: str, message: str,
                          advanced: bool, variables: dict[str, Any], new: bool,
                          llm: tuple[Any, Optional[str]] = (None, None),
-                         tool_bindings: Optional[dict[str, Any]] = None) -> str:
-        """One run of ``agent`` on its instance session: the run's final answer.
+                         grants: Optional[dict[str, Any]] = None) -> str:
+        """One run of ``agent`` on its instance session: the run's final answer. ``grants``: what the run is held to
+        and given (``tool_bindings``, ``tool_scope``, ``skills`` of run_events), each only when set.
 
         The instance session holds exactly this call's effective vars -- replaced, never accumulated
         (§3.9); the agent's own template_vars stay under them. A continue loads the instance's
@@ -303,7 +309,7 @@ class ScarabHiveBackend:
             # process that held it, and this one resumed the machine: the task copies the context as it is now.
             with turn_runs.telling_below(self.caller_session):
                 work = asyncio.ensure_future(self._answer(agent, instance_id, message, request_id, advanced, spend,
-                                                          *llm, tool_bindings=tool_bindings))
+                                                          *llm, grants=grants))
             try:
                 text = await self._guarded(act, agent.name, work)
             except asyncio.CancelledError:  # a timeout, a terminate, a failed parallel sibling
@@ -340,7 +346,7 @@ class ScarabHiveBackend:
     @staticmethod
     async def _answer(agent: Any, instance_id: str, message: str, request_id: str, advanced: bool,
                       spend: _Spend, llm: Any = None, label: Optional[str] = None,
-                      tool_bindings: Optional[dict[str, Any]] = None) -> str:
+                      grants: Optional[dict[str, Any]] = None) -> str:
         """Consume the run's events to its end; the final summary is the answer, an error or cancel a failure.
         ``spend`` adds up what its calls cost. ``llm``: the client of a call with llm_params, ``label`` its name."""
         from contextlib import aclosing
@@ -348,8 +354,7 @@ class ScarabHiveBackend:
         text = ""
         async with aclosing(agent.run_events(task=message, request_id=request_id, session_id=instance_id,
                                              llm_override=llm, llm_profile_info_override=label,
-                                             use_advanced_model=advanced,
-                                             **({"tool_bindings": tool_bindings} if tool_bindings else {}))) as events:
+                                             use_advanced_model=advanced, **(grants or {}))) as events:
             async for event in events:
                 spend.add(event)
                 kind = event.get("type")
@@ -404,8 +409,13 @@ class ScarabHiveBackend:
     async def agent_create(self, act: "ActivityRun", *, agent: str, task: str, advanced: bool,
                            vars: dict[str, Any], llm_profile: Optional[str] = None,
                            llm_params: Optional[dict[str, Any]] = None,
-                           tool_bindings: Optional[dict[str, Any]] = None) -> tuple[str, Optional[str]]:
+                           tool_bindings: Optional[dict[str, Any]] = None, tools: Optional[list[str]] = None,
+                           skills: Optional[list[str]] = None) -> tuple[str, Optional[str]]:
         target = self._agent(agent)
+        self._no_grants_for_a_machine(target, agent, tool_bindings, tools, skills)
+        grants = {key: value for key, value in (("tool_bindings", tool_bindings),
+                                                ("tool_scope", [list(tools)] if tools is not None else None),
+                                                ("skills", self._skills(target, skills))) if value}
         service = self._sessions(target)
         llm = self._llm_for(target, advanced, llm_profile, llm_params)  # refused before an instance exists
         budget = (self.nesting or {}).get("depth_budget")
@@ -421,16 +431,36 @@ class ScarabHiveBackend:
                 created["depth"] = int(self.nesting.get("depth") or 1) + 1  # instance calls counts on from there
                 if budget is not None:
                     created["depth_budget"] = budget - 1
-            if tool_bindings:  # kept with the instance: a continue that names none runs with them
-                created.setdefault("metadata", {})["tool_bindings"] = tool_bindings
-            if self.nesting or tool_bindings:
+            if grants:  # kept with the instance: a continue runs with them
+                created.setdefault("metadata", {}).update(grants)
+            if self.nesting or grants:
                 await service.session_manager.save_session(created)
         except Exception as exc:
             raise ActivityError("agent_failed", f"{agent}: its session could not be created: {exc}") from exc
         instance = created["session_id"]
         text = await self._run_agent(act, target, service, instance_id=instance, message=task, advanced=advanced,
-                                     variables=vars, new=True, llm=llm, tool_bindings=tool_bindings)
+                                     variables=vars, new=True, llm=llm, grants=grants)
         return text, instance
+
+    @staticmethod
+    def _no_grants_for_a_machine(target: Any, agent: str, *grants: Any) -> None:
+        """A machine behind an agent name (its facade) runs agents of its own in its steps: tool bindings, tools or
+        skills given to it would hold nothing -- a configuration error, not a failed (retried) agent run."""
+        from plugins.stategraph.facade import MachineAgent
+
+        if isinstance(target, MachineAgent) and any(grant is not None for grant in grants):
+            raise ActivityError("config", f"{agent} is a machine: tool_bindings, tools and skills hold nothing "
+                                          "there -- its steps run agents of their own")
+
+    def _skills(self, agent: Any, skills: Optional[list[str]]) -> Optional[list[str]]:
+        """``skills`` checked as the agent run checks them (installed, ``<plugin>/<skill>`` in that plugin): an
+        unknown one fails the activity, naming it, before an instance exists."""
+        if not skills:
+            return None
+        try:
+            return agent._run_skills(list(skills))
+        except ValueError as exc:
+            raise ActivityError("config", f"{agent.name}: {exc}") from None
 
     # ------------------------------------------------------------ the run's own session
     def _run_sessions(self) -> Any:
@@ -557,18 +587,23 @@ class ScarabHiveBackend:
     async def agent_continue(self, act: "ActivityRun", *, agent: str, instance_id: str, message: str,
                              advanced: bool, vars: dict[str, Any], llm_profile: Optional[str] = None,
                              llm_params: Optional[dict[str, Any]] = None,
-                             tool_bindings: Optional[dict[str, Any]] = None) -> str:
+                             tool_bindings: Optional[dict[str, Any]] = None, tools: Optional[list[str]] = None,
+                             skills: Optional[list[str]] = None) -> str:
         target = self._agent(agent)
+        self._no_grants_for_a_machine(target, agent, tool_bindings, tools, skills)
         service = self._sessions(target)
-        kept = await self._instance_of_this_run(service, self.user_id or "anonymous", instance_id, target.name)
-        if tool_bindings is not None and tool_bindings != kept:  # they would loosen or change what it may touch
+        grants = await self._instance_of_this_run(service, self.user_id or "anonymous", instance_id, target.name)
+        if tool_bindings is not None and tool_bindings != grants.get("tool_bindings"):  # they would loosen or change
             raise ActivityError("config", f"continue: instance {instance_id!r} holds other tool bindings than this "
                                           "step names -- the instance keeps those of its create")
-        tool_bindings = kept
+        if tools is not None:  # a layer on top: it can only take tools away (tool_scope.admits)
+            grants["tool_scope"] = [*(grants.get("tool_scope") or []), list(tools)]
+        added = self._skills(target, skills)
+        if added:
+            grants["skills"] = [*(grants.get("skills") or []), *(n for n in added if n not in (grants.get("skills") or []))]
         llm = self._llm_for(target, advanced, llm_profile, llm_params)
         return await self._run_agent(act, target, service, instance_id=instance_id, message=message,
-                                     advanced=advanced, variables=vars, new=False, llm=llm,
-                                     tool_bindings=tool_bindings)
+                                     advanced=advanced, variables=vars, new=False, llm=llm, grants=grants)
 
     def agent_template_vars(self, agent: str) -> dict[str, Any]:
         from agent_system.config.settings import get_tool_server_config
@@ -757,6 +792,30 @@ def _unprotect(act: "ActivityRun", request_id: str) -> None:
         get_cancellation_manager().unprotect(request_id)
 
 
+def scope_pattern_problem(agent: str, pattern: str, config: Any) -> Optional[str]:
+    """Why an agent activity's ``tools`` pattern can match no tool the agent may call, as far as its configuration
+    shows (its tool names are known only once its servers run): a ``server/tool`` pattern whose server no allowlist
+    entry reaches, or whose tool name lacks that server's prefix -- tool names carry it (``files/files_read``)."""
+    import fnmatch
+
+    if config is None or "/" not in pattern:
+        return None
+    server_part, _, tool_part = pattern.partition("/")
+    tools = getattr(getattr(config, "agent_config", None), "tools", None)
+    allowed = [str(entry) for entry in getattr(tools, "allowed", None) or []]
+    servers = [entry.partition("/")[0] if "/" in entry else entry for entry in allowed]
+    # a wildcard without a slash matches bare tool names (tool_matches_patterns): any server's tools may pass it
+    any_server = any("/" not in entry and "*" in entry for entry in allowed)
+    if not any_server and not any(fnmatch.fnmatchcase(server_part, entry) or fnmatch.fnmatchcase(entry, server_part)
+                                  for entry in servers):
+        return (f"tools: {pattern!r} matches no tool {agent} may call -- its allowlist reaches no server "
+                f"{server_part!r} ({', '.join(allowed) or 'nothing allowed'})")
+    if not any(ch in pattern for ch in "*?[") and not tool_part.startswith(f"{server_part}_"):
+        return (f"tools: {pattern!r} matches no tool -- tool names carry their server's prefix "
+                f"({server_part}/{server_part}_{tool_part})")
+    return None
+
+
 def make_config_check(system_config: Any, *, runner: str, own_instance: str,
                       is_agent: Optional[Callable[[str], Optional[bool]]] = None, default_runner: Optional[str] = None,
                       semaphores: Optional[Callable[[], dict[str, Any]]] = None, caller: Optional[str] = None):
@@ -933,6 +992,8 @@ def make_config_check(system_config: Any, *, runner: str, own_instance: str,
             if name not in profiles:
                 return f"decision profile {name!r} is not configured (known: {', '.join(profiles) or 'none'})"
             return None
+        if what == "tool_scope":  # a warning: an agent activity's literal tools pattern that can reach no tool
+            return scope_pattern_problem(name, extra["pattern"], server(name))
         if what == "semaphore":  # the acquire and release kinds: the instance's semaphores setting (FEAT-2)
             known = semaphores() if semaphores is not None else semaphores_of(server(own_instance))
             if name not in known:

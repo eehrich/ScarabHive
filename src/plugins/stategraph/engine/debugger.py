@@ -97,10 +97,10 @@ class UnknownState(ValueError):
     """A breakpoint or run_to names no state of the run's machines."""
 
 
-def known_states(machine: "Machine") -> dict[str, dict[str, "Node"]]:
-    """The states of a machine and of every submachine it imports, by machine id and name."""
+def known_states(*machines: "Machine") -> dict[str, dict[str, "Node"]]:
+    """The states of machines and of every submachine they import, by machine id and name."""
     states: dict[str, dict[str, "Node"]] = {}
-    pending = [machine]
+    pending = list(machines)
     while pending:
         current = pending.pop()
         if current.id not in states:
@@ -122,10 +122,10 @@ def hooks_of(node: "Node") -> tuple[str, ...]:
     return HOOKS
 
 
-def check_points(machine: "Machine", breakpoints: Any = None, run_to: Optional[str] = None,
+def check_points(machines: "Machine | list[Machine]", breakpoints: Any = None, run_to: Optional[str] = None,
                  run_to_machine: Optional[str] = None) -> None:
-    """Refuse (UnknownState) breakpoints or a run_to that name no state of ``machine`` or its submachines."""
-    states = known_states(machine)
+    """Refuse (UnknownState) breakpoints or a run_to that name no state of ``machines`` or their submachines."""
+    states = known_states(*(machines if isinstance(machines, list) else [machines]))
     wanted = [(p.state, p.machine, p.at, f"breakpoint {p.state}@{p.at}")
               for p in parse_points(breakpoints, Breakpoint)]
     if run_to:

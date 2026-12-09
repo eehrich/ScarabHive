@@ -49,6 +49,9 @@ LEFT_OUT = {
     ("release", "release"): "names a semaphore of the instance's config, which another installation lacks",
     ("acquire", "key"): "belongs to an acquire, which the showcase leaves out",
     ("release", "key"): "belongs to a release, which the showcase leaves out",
+    ("MachineSpec", "implements"): "belongs to another machine file: one that second_opinion could name",
+    ("MachineSpec", "output_schema"): "critique_round.yaml, the interface second_opinion names, declares one",
+    ("agent", "skills"): "adds a skill to the agent's prompt; the shipped skills are about machines, not articles",
 }
 
 

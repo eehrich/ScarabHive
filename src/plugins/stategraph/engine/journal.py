@@ -134,7 +134,7 @@ CREATE INDEX IF NOT EXISTS run_tags_value ON run_tags(name, value);
 """
 #: Trace rows that only keep the engine's books (step hashes, request counters, joins): a reader's default leaves
 #: them out (DBG-7).
-BOOKKEEPING = ("step", "request_seq", "vars_from", "wait", "joined")
+BOOKKEEPING = ("step", "request_seq", "vars_from", "machine_def", "wait", "joined")
 
 
 def tag_text(value: Any) -> str:

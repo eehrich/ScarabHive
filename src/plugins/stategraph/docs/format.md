@@ -22,10 +22,13 @@ title: My machine
 # imports: {sub: ./sub.yaml}        # submachines, by alias: do: {machine: sub, params: {...}}
 # machines: {step: {initial: ..., states: ...}}  # machines inside this file: do: {machine: step}
 # agent: {visibility: tool}         # offer the machine as an agent (plugin stategraph_machine)
+# implements: ./review_round.yaml   # the interface it implements: its params and output_schema (SG008)
+# output_schema: {type: object, required: [notes]}  # what a non-failed root final returns, checked at the end
 params:                             # run input / submachine parameters
   text: {type: string, required: true}
   rounds: {type: integer, default: 3}
   tone: {type: string, enum: [plain, lively], default: plain}
+  # reviewer: {type: machine, implements: ./review_round.yaml, default: null}  # a machine id, checked at start
 events:                             # named events this machine accepts
   approve: {description: go on}
 context: {draft: null, round: 0}    # ctx: the machine's variables (JSON)
@@ -65,12 +68,12 @@ states:
 
 | Kind (`do:`) | Keys | `out` |
 |---|---|---|
-| `agent: <name>` | `task`, `schema`, `parse`, `check`, `parse_retries`, `vars`, `llm_profile`, `llm_params`, `tool_bindings`, `advanced`, `continue` | answer text or parsed value |
+| `agent: <name>` | `task`, `schema`, `parse`, `check`, `parse_retries`, `vars`, `llm_profile`, `llm_params`, `tool_bindings`, `tools`, `skills`, `advanced`, `continue` | answer text or parsed value |
 | `tool: <flat tool name>` | `args`, `error_if` | the tool's result |
 | `decide: noul\|choice\|score` | `question`, `input`, `criteria`, `profile` -- or `by` (an agent decides), `advanced`, `parse_retries` | `{value, confidence, probabilities}` |
 | `decide: questions` | `questions: {name: {type, question, criteria}}`, `input`, `profile` or `by` | `{name: {...}}` |
 | `call: <function>` | `args` | return value; `fn(sg, …)` gets `sg.tool()` (journaled tool calls), `sg.Error` and `sg.live` (objects a Python caller handed, read-only, empty without them); a sync function runs in a worker thread (a timeout or terminate drops its late result and sets `sg.cancelled`, a `threading.Event` a long one checks; `sg.tool()` only from an async one, or returned) |
-| `machine: <alias>` | `params` | the submachine's final output |
+| `machine: <alias>` or `"{{ expr }}"` | `params`, `implements` (required with a template) | the submachine's final output; a chosen id that renders to null runs nothing (null) |
 | `parallel: {branch: activity}` | `fail: fast\|collect`, or `join: first\|{count: n}` | `{branch: out}` |
 | `map: <expression>` | `each`, `as`, `concurrency`, `fail`, `until` | list in item order |
 | `emit: <text>` | -- | the text (a status line for the caller, a message in the run's session) |
@@ -89,7 +92,7 @@ resumes an interrupted run by itself, unless its caller handed it `live` objects
 | Field kind | Fields | Syntax |
 |---|---|---|
 | code (Python, no braces) | `guard`, `effect`, `entry`, `exit`, `map`, `until`, `error_if` | `ctx.round < params.rounds` |
-| template (literal unless `{{ }}`) | `task`, `args`, `params`, `vars`, `llm_params`, `tool_bindings` values, `question`, `questions`, `criteria`, `input`, `continue`, `emit`, `frame`, `output`; `agent`/`tool`/`by`/`llm_profile` only as `"{{ params.x }}"` (an enum, and required or a default) | `"{{ ctx.draft }}"` keeps the type; mixed text interpolates |
+| template (literal unless `{{ }}`) | `task`, `args`, `params`, `vars`, `llm_params`, `tool_bindings` values, an agent's `tools`/`skills`, a `machine` with `implements`, `question`, `questions`, `criteria`, `input`, `continue`, `emit`, `frame`, `output`; `agent`/`tool`/`by`/`llm_profile` only as `"{{ params.x }}"` (an enum, and required or a default) | `"{{ ctx.draft }}"` keeps the type; mixed text interpolates |
 
 | Bound | Where |
 |---|---|

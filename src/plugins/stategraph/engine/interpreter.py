@@ -18,6 +18,8 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional
 
+import jsonschema
+
 from plugins.stategraph.kinds import ActivityError, parse_activity
 from plugins.stategraph.kinds.base import vars_object
 from plugins.stategraph.model.code import NAMESPACE_FIELDS, CodeError, Scope, jsonable, namespace_of, plain
@@ -99,6 +101,16 @@ class _TransitionFailed(Exception):
 
 def _activity_view(meta: Optional[dict[str, Any]]) -> dict[str, Any]:
     return {**ACTIVITY_DEFAULTS, **{k: v for k, v in (meta or {}).items() if k not in _HIDDEN_META}}
+
+
+def output_misfit(output: Any, schema: dict[str, Any]) -> Optional[str]:
+    """Why a final's output does not fit ``output_schema``, naming the first failing path; None when it fits."""
+    try:
+        jsonschema.validate(output, schema)
+    except jsonschema.ValidationError as exc:
+        where = "/".join(str(part) for part in exc.absolute_path) or "(the output itself)"
+        return f"{where}: {exc.message}"
+    return None
 
 
 def bind_params(declared: dict[str, ParamSpec], given: Optional[dict[str, Any]], machine_id: str, *,
@@ -273,6 +285,7 @@ class Frame:
         self.run.frame_started(self)
         try:
             try:
+                await self._check_machine_params()
                 await self._open_resources()
                 self._init_vars()
                 await self._enter_initial()
@@ -627,9 +640,29 @@ class Frame:
             raise MachineFailed(self._error(failed.type, failed.message, failed.state, data=self._guard_data(),
                                             location=failed.location)) from None
 
+    async def _check_machine_params(self) -> None:
+        """Each ``type: machine`` param's value checked as a chosen machine is (Run.chosen_machine) -- found, one
+        this run may run, valid, implementing the param's interface -- before anything of the frame runs: an error
+        in the data shows where it is handed in, not halfway through. A null or empty value is no machine."""
+        for name, param in self.machine.spec.params.items():
+            value = self.params.get(name)
+            if param.type != "machine" or value in (None, ""):
+                continue
+            try:
+                await self.run.chosen_machine(value, self.machine.interfaces.get(param.implements or "", ""))
+            except ActivityError as exc:
+                raise MachineFailed(self._error("params_invalid", f"{self.machine.id}.{name}: {exc.message}", None,
+                                                data=exc.data)) from exc
+
     def _finish(self, leaf: Node) -> FrameResult:
         status = leaf.spec.status or "succeeded"
         output = self._final_output(leaf)
+        schema = self.machine.spec.output_schema
+        if status == "succeeded" and schema is not None:
+            problem = output_misfit(output, schema)
+            if problem:
+                raise MachineFailed(self._error("schema_invalid", f"{leaf.name}.output does not fit the machine's "
+                                                f"output_schema: {problem}", leaf.name, data=output))
         self.run.trace(self, "final", state=leaf.name, data={"status": status})
         error = None if status == "succeeded" else self._error("final", f"ended in the failed final state "
                                                                         f"{leaf.name}", leaf.name)

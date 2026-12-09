@@ -248,6 +248,25 @@
           "description": "JSON schema: the answer is parsed as JSON and validated",
           "title": "Schema"
         },
+        "skills": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "skills (<plugin>/<skill> or a skill's name) this call's instance has on top of its configured ones, as if configured always: a list, or one template that renders to one",
+          "title": "Skills"
+        },
         "task": {
           "description": "the task text (template)",
           "title": "Task"
@@ -279,6 +298,25 @@
           "description": "{tool pattern: {parameter: value (template)}}: the call's tool calls are held to these values, and so are the sub-agents it spawns through a SAM",
           "title": "Tool Bindings",
           "type": "object"
+        },
+        "tools": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "tool patterns (fnmatch, as the allowlist's) this call is narrowed to: a tool call none of them matches is refused; never more than the agent's allowlist. A list, or one template that renders to one. A continue keeps the narrowing of its create and may narrow further",
+          "title": "Tools"
         },
         "vars": {
           "anyOf": [
@@ -684,8 +722,21 @@
           "description": "may a resumed run start it again if it was in flight at the crash? default: true, tool: false",
           "title": "Idempotent"
         },
+        "implements": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "the interface the machine must implement (./x.yaml, a machine id, <id>.<name>, an import alias): required with a templated machine, which is checked against it at run time",
+          "title": "Implements"
+        },
         "machine": {
-          "description": "import alias of the submachine",
+          "description": "import alias of the submachine, or a template that renders to a machine id (then implements is required)",
           "title": "Machine",
           "type": "string"
         },
@@ -1292,12 +1343,37 @@
           "default": null,
           "title": "Finally"
         },
+        "implements": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Implements"
+        },
         "initial": {
           "title": "Initial",
           "type": "string"
         },
         "limits": {
           "$ref": "#/$defs/LimitsSpec"
+        },
+        "output_schema": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output Schema"
         },
         "params": {
           "additionalProperties": {
@@ -1489,6 +1565,19 @@
           "default": null,
           "title": "Enum"
         },
+        "implements": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "type machine: the interface (a machine: ./x.yaml, a machine id, <id>.<name>) the machine the value names must implement -- checked when the run starts or the submachine is called",
+          "title": "Implements"
+        },
         "required": {
           "default": false,
           "title": "Required",
@@ -1503,7 +1592,8 @@
             "boolean",
             "object",
             "array",
-            "any"
+            "any",
+            "machine"
           ],
           "title": "Type",
           "type": "string"
@@ -1969,6 +2059,19 @@
       "title": "Id",
       "type": "string"
     },
+    "implements": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "the interface this machine implements: a machine (./x.yaml, a machine id, <id>.<name>, an import alias) whose params it accepts and whose output_schema its finals' output fits; nothing of it is copied",
+      "title": "Implements"
+    },
     "imports": {
       "additionalProperties": {
         "type": "string"
@@ -2005,6 +2108,20 @@
       "description": "name -> free text for the reader, drawn as a note on the canvas; the engine ignores it",
       "title": "Notes",
       "type": "object"
+    },
+    "output_schema": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "JSON schema the output of a non-failed root final must fit; a mismatch fails the frame",
+      "title": "Output Schema"
     },
     "params": {
       "additionalProperties": {

@@ -25,7 +25,7 @@ from .engine.runner import (LEASE_SECONDS, REMOTE_CONTROLS, RunManager, ended_wi
                             NotRewindable, failed_transiently, key_steps, rewound_rows)
 from .kinds import describe_kinds
 from .model.loader import MachineTree, load_snapshot
-from .model.spec import agent_entry
+from .model.spec import agent_entry, check_name
 from .model.validate import validate_tree
 from .runners import merged_inject_params, runner_inject_params, runner_of
 from .store import FileInTheWay, MachineStore, NotUtf8, VersionConflict, version_of
@@ -120,6 +120,8 @@ class StateGraphService:
         self.store: MachineStore = server.machines
         self.runs: RunManager = server.run_manager
         self.run_store: RunStore = server.run_store
+        if self.runs is not None:  # (a server without runs: a panel-only stand-in)
+            self.runs.machine_finder = self.find_chosen_machine
         #: The live child runs a caller's pause halted (_control_children): only those does its continue release.
         self._paused_by_caller: set[str] = set()
         #: A machine's problem counts while its tree's files stand as they stood (_check): id -> (stamp, counts).
@@ -152,13 +154,50 @@ class StateGraphService:
                 # the whole tree runs with the root's runner: a file anyone may write (an import by machine id finds
                 # the writable root first) must not get its tools and its params -- unless its folder is that
                 # runner's too
-                for path in sorted({getattr(loaded, "local_of", None) or path for path, loaded in tree.files.items()}):
+                for path in sorted({tree.files[path].local_of or path for path in tree.running_files()}):
                     if self.store.is_writable(Path(path)) and runner_of(config, path, default)[0] != name:
                         checked.add("error", "SG007", f"{path} lies in a writable folder, and this machine runs with "
                                     f"{name}, the runner of its folder: import the machines of its tree from that "
                                     "folder (./x.yaml)", file=tree.root)
                         break
         return checked
+
+    def find_chosen_machine(self, machine_id: str, runner: Optional[str]) -> tuple[Optional[MachineTree], Optional[str]]:
+        """A machine a run chose at run time by id (``<id>`` or ``<id>.<name>``, a machine inside that file): its tree
+        validated as the run's own tree is -- under the run's runner, with the rule for files anyone may write --
+        and loaded from its snapshot, or None and why it cannot run in that run."""
+        file_id, _, local = machine_id.partition(".")
+        try:
+            check_name(file_id, "machine id")
+            if local:
+                check_name(local, "machine name")
+        except ValueError as exc:
+            return None, str(exc)
+        try:
+            tree = self.store.load(file_id)
+        except KeyError:
+            return None, "no machine has this id"
+        runner = runner or self.server.runner_agent
+        base = self.config_check(runner=runner)
+        # its tool activities go through the run's runner, not the one of its own folder: asked without the root
+        check = None
+        if base is not None:
+            def check(what: str, name: str, extra: dict[str, Any]) -> Any:
+                return base(what, name, {k: v for k, v in extra.items() if k != "root"})
+        checked = validate_tree(tree, check)
+        config = getattr(self.server, "system_config", None)
+        if config is not None and getattr(config, "plugins", None) is not None and runner != self.server.runner_agent:
+            for path in sorted({tree.files[path].local_of or path for path in tree.running_files()}):
+                if self.store.is_writable(Path(path)) and runner_of(config, path, self.server.runner_agent)[0] != runner:
+                    return None, (f"{path} lies in a writable folder, and this run runs with {runner}: a machine "
+                                  "anyone may write gets no runner's tools")
+        if local and f"{tree.root}#{local}" not in tree.files:
+            return None, f"{file_id} has no machine {local!r} inside it"
+        errors = [p for p in checked.problems if p.level == "error"]
+        if errors:
+            return None, f"it has {len(errors)} error(s): " + "; ".join(f"{p.code} {p.path} {p.message}"
+                                                                     for p in errors[:3])
+        return load_snapshot(checked.snapshot()), None
 
     def _hides_a_machine(self, machine_id: str, files: dict[str, str]) -> Optional[str]:
         """Why a file of a save would hide another machine: an ``<x>.yaml`` written into a machine root is machine x

@@ -187,7 +187,7 @@ class WaitAsker:
 
     def _open(self, row: Dict[str, Any]) -> WaitQuestion:
         waiting = [frame for frame in (row.get("view") or {}).get("frames") or [] if frame.get("accepts")]
-        events, states = declared(row, [(frame.get("machine"), frame.get("state")) for frame in waiting])
+        events, states = declared(row, [(frame.get("machine"), frame.get("state")) for frame in waiting], self.store)
         takers: Dict[str, list] = {}
         for frame in waiting:
             for name in frame["accepts"]:
@@ -290,25 +290,34 @@ def discarded(store: Any, run_id: str, since: Optional[int]) -> list[str]:
     return lines
 
 
-def declared(row: Dict[str, Any], waits: list[tuple[Any, Any]]) -> tuple[dict[str, dict[str, Any]],
-                                                                         list[tuple[str, str]]]:
+def declared(row: Dict[str, Any], waits: list[tuple[Any, Any]], store: Any = None) -> tuple[
+        dict[str, dict[str, Any]], list[tuple[str, str]]]:
     """The events each machine of the run declares ({machine id: {name: {description, data}}}; see event_spec),
-    and the waiting states with their descriptions -- from the run's own definition."""
+    and the waiting states with their descriptions -- from the run's own definition and, with ``store``, the
+    definitions of the machines it chose at run time (its machine_def rows)."""
     from .model.loader import load_snapshot
 
     events: dict[str, dict[str, Any]] = {}
     specs: dict[str, Any] = {}
-    try:
-        tree = load_snapshot(row.get("definition") or {}, execute_python=False)  # descriptions only
-        for loaded in tree.files.values():
-            spec = loaded.spec
-            if spec is None:
-                continue
-            specs[spec.id] = spec
-            events[spec.id] = {name: {"description": event.description, "data": event.data}
-                               for name, event in spec.events.items()}
-    except Exception:  # a definition that no longer loads: the question names the events without their text
-        logger.debug("definition of run %s not read", row.get("id"), exc_info=True)
+    definitions = [row.get("definition") or {}]
+    if store is not None:
+        try:
+            definitions += [r["data"]["definition"] for r in store.rows(row["id"], ["trace"])
+                            if r.get("status") == "machine_def" and isinstance(r.get("data"), dict)]
+        except Exception:  # descriptions only: the question goes out without the chosen machines' texts
+            logger.debug("machine_def rows of run %s not read", row.get("id"), exc_info=True)
+    for definition in definitions:
+        try:
+            tree = load_snapshot(definition, execute_python=False)  # descriptions only
+            for loaded in tree.files.values():
+                spec = loaded.spec
+                if spec is None:
+                    continue
+                specs[spec.id] = spec
+                events[spec.id] = {name: {"description": event.description, "data": event.data}
+                                   for name, event in spec.events.items()}
+        except Exception:  # a definition that no longer loads: the question names the events without their text
+            logger.debug("a definition of run %s not read", row.get("id"), exc_info=True)
 
     def described(states: dict[str, Any], name: str) -> Optional[str]:
         for state_name, state in (states or {}).items():

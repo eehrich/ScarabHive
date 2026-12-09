@@ -133,6 +133,9 @@ def _validate_file(fc: _FileContext) -> None:
                                              "quote it)", ["params", name, key])
     for name, event in spec.events.items():
         _check_schema(fc, event.data, ["events", name, "data"], "SG001")
+    _check_schema(fc, spec.output_schema, ["output_schema"], "SG001")
+    if spec.implements is not None:
+        _check_implements(fc, spec.implements)
     for index, (name, resource) in enumerate(spec.resources.items()):
         fc.open_resources = set(list(spec.resources)[:index])
         _check_activity(fc, resource.open, ["resources", name, "open"], set())
@@ -598,8 +601,12 @@ def _check_activity(fc: _FileContext, raw: Any, path: list[Any], extra: set[str]
                                        "first, so a resume renders it differently and ends diverged -- read it in a "
                                        "guard (replayed as recorded), or before the " + kind.key, path)
     alias = kind.submachine(spec)
-    if alias is not None:
+    if alias is not None and getattr(spec, "dynamic", False):
+        _check_chosen_machine(fc, spec, path)
+    elif alias is not None:
         _check_submachine(fc, alias, getattr(spec, "params", {}) or {}, path)
+        if getattr(spec, "implements", None):
+            _check_import_implements(fc, alias, spec.implements, path)
     _check_references(fc, kind, spec, path)
     if spec.retry is not None and spec.retry.errors:
         for name in spec.retry.errors:
@@ -693,6 +700,112 @@ def _check_submachine(fc: _FileContext, alias: str, params: dict[str, Any], path
             fc.problem("error", "SG006", f"{alias} requires parameter {name!r}", path + ["params"])
 
 
+def _interface(fc: _FileContext, ref: str) -> Optional[LoadedFile]:
+    """The loaded interface machine ``ref`` names (None: its load problem is reported already)."""
+    target = fc.tree.files.get(fc.loaded.interfaces.get(ref, ""))
+    return target if target is not None and target.spec is not None else None
+
+
+def interface_problems(machine: Any, interface: Any) -> list[tuple[str, list[Any]]]:
+    """Why ``machine`` (a spec) does not fit ``interface`` (a spec), each with the path in the machine to report it
+    at: a param of the interface it lacks or types otherwise, a param it requires that the interface does not
+    declare, a non-failed root final whose output the interface's output_schema refuses -- as far as a template
+    lets that be seen: the keys an object output must have, the literal values it has."""
+    problems: list[tuple[str, list[Any]]] = []
+    for name, wanted in interface.params.items():
+        param = machine.params.get(name)
+        if param is None:
+            problems.append((f"lacks parameter {name!r} of the interface {interface.id}", ["params"]))
+        elif param.type != wanted.type:
+            problems.append((f"parameter {name!r} is {param.type}, the interface {interface.id} has it {wanted.type}",
+                             ["params", name, "type"]))
+    for name, param in machine.params.items():
+        if name not in interface.params and param.required and param.default is None:
+            problems.append((f"requires parameter {name!r}, which the interface {interface.id} does not declare: "
+                             "a caller of the interface cannot pass it", ["params", name]))
+    if interface.output_schema is not None:
+        for name, state in machine.states.items():
+            if state.type == "final" and state.status != "failed":
+                problem = _static_output_misfit(state.output, interface.output_schema)
+                if problem:
+                    problems.append((f"final {name}: its output does not fit the output_schema of the interface "
+                                     f"{interface.id}: {problem}", ["states", name, "output"]))
+    return problems
+
+
+def _static_output_misfit(output: Any, schema: dict[str, Any]) -> Optional[str]:
+    """What of ``output`` (a final's raw output, templates unrendered) ``schema`` refuses for certain: a missing
+    required key of an object, a literal value that does not fit its property; a template decides nothing."""
+    if isinstance(output, str) and "{{" in output:
+        return None
+    if not isinstance(output, dict):
+        try:
+            jsonschema.validate(output, schema)
+        except (jsonschema.ValidationError, jsonschema.SchemaError) as exc:
+            return exc.message
+        return None
+    missing = [key for key in schema.get("required") or () if key not in output]
+    if missing:
+        return f"it lacks {', '.join(repr(key) for key in missing)}"
+    for key, value in output.items():
+        sub = (schema.get("properties") or {}).get(key)
+        if isinstance(sub, dict) and not _templated(value):
+            try:
+                jsonschema.validate(value, sub)
+            except (jsonschema.ValidationError, jsonschema.SchemaError) as exc:
+                return f"{key}: {exc.message}"
+    return None
+
+
+def _templated(value: Any) -> bool:
+    if isinstance(value, str):
+        return "{{" in value
+    if isinstance(value, dict):
+        return any(_templated(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_templated(item) for item in value)
+    return False
+
+
+def _check_implements(fc: _FileContext, ref: str) -> None:
+    """``implements:`` -- the machine fits the interface it names (SG008)."""
+    interface = _interface(fc, ref)
+    if interface is None or interface.path == fc.loaded.path:
+        return
+    for message, where in interface_problems(fc.spec, interface.spec):
+        fc.problem("error", "SG008", f"implements {ref}: this machine {message}", where)
+
+
+def _check_chosen_machine(fc: _FileContext, spec: Any, path: list[Any]) -> None:
+    """A machine chosen at run time: its params fit the interface it is bound to (which machine runs is the
+    run's to check)."""
+    interface = _interface(fc, spec.implements)
+    if interface is None:
+        return
+    declared = interface.spec.params
+    for name in spec.params:
+        if name not in declared:
+            fc.problem("error", "SG006", f"the interface {interface.spec.id} has no parameter {name!r} (it declares: "
+                                         f"{', '.join(declared) or 'none'})", path + ["params", name])
+    for name, param in declared.items():
+        if param.required and param.default is None and name not in spec.params:
+            fc.problem("error", "SG006", f"the interface {interface.spec.id} requires parameter {name!r}",
+                       path + ["params"])
+
+
+def _check_import_implements(fc: _FileContext, alias: str, ref: str, path: list[Any]) -> None:
+    """``implements`` on an imported submachine: it is the interface, or declares it (SG008)."""
+    interface = _interface(fc, ref)
+    target = fc.tree.files.get(fc.loaded.imports.get(alias, ""))
+    if interface is None or target is None or target.spec is None or target.path == interface.path:
+        return
+    declared = target.interfaces.get(target.spec.implements or "")
+    if declared != interface.path:
+        fc.problem("error", "SG008", f"{alias} does not implement {ref}"
+                   + (f" (it implements {target.spec.implements})" if target.spec.implements else ""),
+                   path + ["implements"])
+
+
 def _check_references(fc: _FileContext, kind: ActivityKind, spec: KindSpec, path: list[Any]) -> None:
     value = getattr(spec, kind.key, None)
     if kind.key == "callback" and value not in fc.spec.events:
@@ -720,6 +833,12 @@ def _check_references(fc: _FileContext, kind: ActivityKind, spec: KindSpec, path
         problem = fc.config_check("semaphore", refs["semaphore"], {})
         if problem:
             fc.problem("warning", "SG007", problem, path + [kind.key])
+    tools = getattr(spec, "tools", None)
+    if "agent" in refs and isinstance(tools, list):  # a warning: a call narrowed to nothing still runs
+        for index, pattern in enumerate(tools):
+            problem = fc.config_check("tool_scope", refs["agent"], {"pattern": pattern})
+            if problem:
+                fc.problem("warning", "SG007", problem, path + ["tools", index])
     checks: list[tuple[str, str, dict[str, Any]]] = []
     if "agent" in refs:
         checks.append(("agent", refs["agent"], {}))
