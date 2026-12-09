@@ -681,3 +681,19 @@ async def test_the_changed_files_notice_is_registered_and_on_for_the_coder(confi
     assert search.get("enable_semantic_search") and search.get("enable_indexing", True), \
         "the notice reads the journal of an index coder_fs must build"
 
+
+def test_the_engineer_compacts_before_the_summarizer_and_uses_the_window(config):
+    """The coder runs with a large window: the engineer's thresholds come from it, not
+    from the plugin-wide ones that compacted a coding run at a third of it. And both of
+    its triggers stay below the summarizer's -- the summarizer folds whole spans into
+    a summary, the engineer prunes and archives first."""
+    agent_config = _agent_config(config, "coder")
+    window = agent_config.llm_params["*"]["context_window"]
+    overrides = agent_config.hooks.overrides
+    engineer = overrides["context_engineer.engineer_context"]
+    summarizer = overrides["context_summarizer.summarize_context"]
+    trigger = float((config.plugins.servers["context_summarizer"].config or {})
+                    .get("summarization_trigger_percentage", 0.60))
+    assert engineer["layer1_threshold"] >= window // 2, "compacts before half the window is used"
+    assert engineer["layer3_threshold"] < window * trigger, "the summarizer would fold first"
+    assert engineer["max_messages"] < summarizer["max_messages"], "the summarizer would fold first"

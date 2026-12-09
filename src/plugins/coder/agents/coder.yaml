@@ -177,9 +177,24 @@ plugins:
               enabled: true
               only_run_ends: true
             # Long coding sessions overflow the window; without this the run
-            # dies at the context limit instead of compacting.
+            # dies at the context limit instead of compacting. Thresholds for
+            # the 400k window above (55/65/75 % of it, the plugin's window
+            # shares): the plugin-wide ones (140k/170k/200k, 190 messages)
+            # compacted a coding run at a third of it. Larger contexts cost
+            # more per call, mostly as cached reads.
             context_engineer.engineer_context:
               enabled: true
+              layer1_threshold: 220000
+              layer2_threshold: 260000
+              layer3_threshold: 300000
+              target_tokens: 120000
+              max_messages: 450
+              max_messages_prune_to: 225
+            # Summarizes at 80 % of the window (320k) or above max_messages --
+            # kept above the engineer's, which prunes first and cheaper.
+            context_summarizer.summarize_context:
+              enabled: true
+              max_messages: 500
             # The project's AGENTS.md -- the file every other coding agent
             # reads. Unlike the todo list above it does not
             # churn: it is read once per session and stands behind the system

@@ -325,7 +325,6 @@ label.question-choice {
 
 .response-text.streaming { white-space: pre-wrap; }
 .response-text.error { color: var(--danger); }
-.response-text.reconnect-info { color: var(--text-secondary); font-size: var(--text-sm); }
 .typing-cursor { display: inline-block; margin-left: 1px; color: var(--accent-text); animation: chat-blink 1s steps(1) infinite; }
 @keyframes chat-blink { 50% { opacity: 0; } }
 

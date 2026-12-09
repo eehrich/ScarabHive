@@ -172,7 +172,7 @@
     await until(`the shell to ask for ${key}`, async () => await hits(key) !== before, 5000);
   }
   /** The server has named the run the chat follows after a reload. */
-  const reattached = () => $('#chat .reconnect-info');
+  const reattached = () => $('#chat [data-reattached]');
 
   // Started means start() ran through: the welcome (or the restored session) is
   // drawn only after the catalogue and the sessions have arrived.
@@ -5271,7 +5271,7 @@
     }
   });
 
-  await check('an answer the load showed is neither shown again nor left under a reconnect note', async () => {
+  await check('an answer the load showed is not shown again', async () => {
     await stub('/__stub/sessions', { session_id: 's-join-shown', title: 'Its answer loaded', has_children: false,
                                      live_events_seen: 2 });
     await stub('/__stub/active-runs', { 's-join-shown': 'r-live-late-final' });
@@ -5279,8 +5279,7 @@
       await win().sessionManager.loadSession('s-join-shown');
       await until('the run joined', async () => await hits('catch-up:r-live-late-final') === 'skip/2', 4000);
       await until('its end', () => !win().chatModule.hasActiveRequest(), 6000);
-      need(!$('#chat').textContent.includes('Done later'), 'the run\'s final answer came below the one loaded');
-      return need(!$('#chat .reconnect-info'), 'the note that the run is running stands under its answer');
+      return need(!$('#chat').textContent.includes('Done later'), 'the run\'s final answer came below the one loaded');
     } finally {
       await stub('/__stub/active-runs', {});
       forgetRun();

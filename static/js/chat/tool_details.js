@@ -501,9 +501,8 @@
         endThinking(view.steps);
         // Only when nothing streamed: a streamed answer is already in the box, and
         // this is the same text -- as is one the session load showed (answerLoaded: a run
-        // joined past its answer's stream). A reconnect's note in the box is no answer.
-        if (!view.answerLoaded
-            && (!view.t.innerHTML.trim() || view.t.querySelector(':scope > .reconnect-info'))) {
+        // joined past its answer's stream).
+        if (!view.answerLoaded && !view.t.innerHTML.trim()) {
           showAnswer(view, data.summary || data.content || '');
         }
         settleView(view);

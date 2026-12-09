@@ -1989,7 +1989,7 @@ EXPECTED = [
     'an answer delta the server slimmed leaves the answer shown so far standing',
     "a run followed again after a reload that ends before the session's own join answers is joined once",
     'a run joined past its streamed answer shows that answer when the load did not have it',
-    'an answer the load showed is neither shown again nor left under a reconnect note',
+    'an answer the load showed is not shown again',
     'a run followed again after a reload comes back with the conversation before it',
     'a run works on while another session is read, and the chat picks it up again on return',
     'leaving a session with a file run does not cut that run short',

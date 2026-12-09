@@ -406,11 +406,10 @@
 
         updateRequestId();
 
-        // Show reconnect info in response area (taken down at the run's end if nothing took its place)
-        showSection(blk.t);
-        // Both escaped: last_status is a plugin's status line and carries
-        // tool arguments the model chose ("Searching: <query>").
-        blk.t.innerHTML = `<div class="response-text reconnect-info">${escapeHtml(data.message)}${data.last_status ? '<br><em>Last status: ' + escapeHtml(data.last_status) + '</em>' : ''}</div>`;
+        // Marked, not said: a note in the answer box stood there until the agent wrote text -- for a
+        // run in tool loops its whole length, with a "last status" frozen at the join. What the run
+        // does, its status tree shows.
+        blk.t.dataset.reattached = 'true';
         break;
       case 'reasoning_delta':
       case 'reasoning_reset':
@@ -520,12 +519,6 @@
         S.run.over = true;
         blk.streamEnded = true;   // this block's stream, not the run followed since (placeStatus)
         S.pendingAppendRebind = false;
-        // A reconnect's note nothing took the place of -- a run joined past its answer, which
-        // the load shows: it said "running", and would stand under that answer for good.
-        if (blk.t.children.length === 1 && blk.t.firstElementChild.classList.contains('reconnect-info')) {
-          blk.t.replaceChildren();
-          blk.t.closest('.container-section').style.display = 'none';
-        }
         // Before the stream goes: whatever is still open stops being updated
         // the moment it closes, so the row has to say so rather than freeze.
         markOpenScopesUnfinished();
