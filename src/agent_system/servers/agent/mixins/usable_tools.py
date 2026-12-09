@@ -460,16 +460,23 @@ class UsableToolsMixin:
         # branch. The live entry is refreshed too -- it outlives the previous
         # turn and is what stats-style readers see first.
         tracker = getattr(self, "_session_tracker", None)
-        if session_id and tracker is not None:
-            compacted = tracker.get_compacted_messages(session_id)
-            if compacted is not None and not tracker.check_session_locked(session_id)[0]:
-                tracker.set_session_messages(session_id, compacted)
-                tracker.clear_compacted_messages(session_id)
-                self._set_live_messages(session_id, compacted)
-                try:
-                    await self._save_session_to_disk(session_id)
-                except Exception:
-                    logger.warning(
-                        "Compacted history for %s applied in memory but the "
-                        "disk save failed", session_id, exc_info=True)
+        if session_id and tracker is not None and not tracker.check_session_locked(session_id)[0]:
+            await self.apply_staged_history(session_id)
         return result
+
+    async def apply_staged_history(self: Agent, session_id: str) -> None:
+        """Make a history a tool staged (set_compacted_messages) the session's, and save it. For a caller that
+        holds the session itself -- dispatch_tool_call applies it only while nobody holds the lock."""
+        tracker = self._session_tracker
+        compacted = tracker.get_compacted_messages(session_id)
+        if compacted is None:
+            return
+        tracker.set_session_messages(session_id, compacted)
+        tracker.clear_compacted_messages(session_id)
+        self._set_live_messages(session_id, compacted)
+        try:
+            await self._save_session_to_disk(session_id)
+        except Exception:
+            logger.warning(
+                "Compacted history for %s applied in memory but the "
+                "disk save failed", session_id, exc_info=True)

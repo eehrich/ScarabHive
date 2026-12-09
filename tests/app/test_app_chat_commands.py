@@ -397,6 +397,166 @@ class TestPluginCommands:
 
         assert response.status_code == 403, response.text
 
+    @pytest.fixture
+    def stats_on_disk(self, client, auth_headers, tmp_path, monkeypatch):
+        """An agent offering the read-only /stats, a session store on tmp_path behind the app and that agent,
+        and ``store(messages, by=)`` putting a session of that agent on disk. The agent's tracker is cleared of
+        every session made here afterwards."""
+        import asyncio
+
+        from agent_system.services.session_manager import SessionManager
+        from agent_system.services.session_service import SessionService
+
+        registry = client.app.state.tool_registry
+        agent_name = spelling = None
+        for name in registry.list():
+            listed = client.get(f"/chat/commands?surface=web&agent={name}", headers=auth_headers).json()
+            spelling = next((c["spelling"] for c in listed.get("plugin_commands", [])
+                             if c["qualified"].endswith(":stats")), None)
+            if spelling:
+                agent_name = name
+                break
+        assert agent_name, "fixture: no agent offers the stats command"
+        agent = registry.get(agent_name)
+        root = str(tmp_path / "sessions")
+        manager = SessionManager(storage_path=root)
+        service = SessionService(manager, checkpoint_interval_seconds=0)
+        monkeypatch.setattr(app_state, "session_service", service)
+        monkeypatch.setattr(agent, "_session_service", service)
+        made = []
+
+        def store(messages, *, by=None, sid=None):
+            writer = by or SessionManager(storage_path=root)
+
+            async def write() -> str:
+                if sid is None:
+                    record = await writer.create_session("admin", agent_name=agent_name)
+                else:
+                    record = await writer.load_session("admin", sid)
+                record["messages"] = list(messages)
+                await writer.save_session(record)
+                return record["session_id"]
+
+            made.append(asyncio.run(write()))
+            return made[-1]
+
+        def command(sid, **extra):
+            return client.post("/chat/command", json={"name": spelling, "agent_name": agent_name,
+                                                      "session_id": sid, **extra}, headers=auth_headers)
+
+        yield SimpleNamespace(agent=agent, tracker=agent._session_tracker, manager=manager, service=service,
+                              store=store, command=command, run=asyncio.run)
+        for sid in made:
+            agent._session_tracker._sessions.pop(sid, None)
+            agent._session_tracker._session_metadata.pop(sid, None)
+            agent._session_tracker.clear_session_template_vars(sid)
+            agent._session_tracker.clear_compacted_messages(sid)
+
+    TURN = [{"role": "user", "content": "question"}, {"role": "assistant", "content": "answer"}]
+
+    @pytest.mark.parametrize("written_by", ["another process", "this process", "continued elsewhere"])
+    def test_a_command_sees_a_session_no_run_has_loaded_yet(self, written_by, stats_on_disk):
+        """After a restart the agent's copy of a session is empty until a run loads it, and a command read that:
+        /compact answered "No messages in conversation" for a conversation on disk. The same for one this
+        process saved and let go of, and for a copy in memory that another process continued since: compacted,
+        that copy was saved over the newer turns."""
+        s = stats_on_disk
+        sid = s.store(self.TURN, by=s.manager if written_by == "this process" else None)
+        if written_by == "continued elsewhere":
+            s.run(s.service.load_and_restore_session(s.agent, "admin", sid))
+            s.store([*self.TURN, *self.TURN[:1]], sid=sid)
+        assert len(s.tracker.get_session_messages(sid)) == (2 if written_by == "continued elsewhere" else 0)
+
+        response = s.command(sid)
+
+        assert response.status_code == 200, response.text
+        on_disk = 3 if written_by == "continued elsewhere" else 2
+        assert f"message_count: {on_disk}" in response.json()["text"], response.json()["text"]
+
+    def test_a_command_runs_on_the_agent_the_session_ran_with(self, stats_on_disk, client, auth_headers):
+        """Loaded into the agent the caller named, the session counted as seen there, and the agent that holds
+        it kept its stale copy -- and saved it over what another process wrote."""
+        s = stats_on_disk
+        sid = s.store(self.TURN)
+        other = client.app.state.tool_registry.get(client.get("/agents", headers=auth_headers).json()["default"])
+        assert other is not s.agent, "fixture: the entry agent must be another one"
+
+        response = s.command(sid, agent_name=other.name)
+
+        assert response.status_code == 200, response.text
+        assert "message_count: 2" in response.json()["text"], response.json()["text"]
+        assert not other._session_tracker.has_session(sid)
+
+    def test_a_session_another_process_runs_is_refused(self, stats_on_disk, monkeypatch):
+        """Its copy here is stale, and a compaction saved back would drop what that run writes."""
+        s = stats_on_disk
+        sid = s.store(self.TURN)
+        monkeypatch.setattr("agent_system.api.session_writes.session_held",
+                            lambda *_args: _done("running"))
+
+        response = s.command(sid)
+
+        assert response.status_code == 409, response.text
+        assert not s.tracker.has_session(sid)
+
+    def test_a_live_list_left_from_an_earlier_command_is_not_read(self, stats_on_disk):
+        """A manual compaction leaves its list as the session's live one, and the compaction tools read that
+        first: compacted again after another process continued, it was saved over the newer turns."""
+        from agent_system.llm.models import ChatMessage
+
+        s = stats_on_disk
+        sid = s.store(self.TURN)
+        s.agent._set_live_messages(sid, [ChatMessage(role="user", content="an older list")])
+        try:
+            response = s.command(sid)
+        finally:
+            s.agent._drop_live_state(sid)
+
+        assert "message_count: 2" in response.json()["text"], response.json()["text"]
+
+    def test_a_run_of_this_process_keeps_its_session_open_to_commands(self, stats_on_disk, monkeypatch):
+        """Its copy is the live one and it takes up what a tool stages: /stats mid-run answers, not 409."""
+        s = stats_on_disk
+        sid = s.store(self.TURN)
+        s.run(s.service.load_and_restore_session(s.agent, "admin", sid))
+        monkeypatch.setattr(s.tracker, "run_has", lambda session_id: session_id == sid)
+        monkeypatch.setattr("agent_system.api.session_writes.session_held", lambda *_args: _done("running"))
+
+        response = s.command(sid)
+
+        assert response.status_code == 200, response.text
+        assert "message_count: 2" in response.json()["text"], response.json()["text"]
+
+    def test_a_session_that_is_not_the_callers_to_read_is_refused(self, stats_on_disk, monkeypatch):
+        """With auth off nobody owns anything, and a session read for the anonymous viewer that lies under
+        another user's name raised out of the route: a 500."""
+        from agent_system.services.session_manager import SessionPermissionError
+
+        s = stats_on_disk
+        sid = s.store(self.TURN)
+
+        async def refuse(*_args, **_kwargs):
+            raise SessionPermissionError("not yours")
+
+        monkeypatch.setattr(s.service, "load_and_restore_session", refuse)
+
+        assert s.command(sid).status_code == 403
+
+    def test_what_the_tool_staged_is_saved_while_the_session_is_held(self, stats_on_disk):
+        """Under the hold the dispatch leaves a staged history alone (the lock is taken); left lying, the next
+        run took it up over its own turn."""
+        from agent_system.llm.models import ChatMessage
+
+        s = stats_on_disk
+        sid = s.store(self.TURN)
+        staged = [ChatMessage(role="user", content="summary")]
+        s.tracker.set_compacted_messages(sid, staged)
+
+        assert s.command(sid).status_code == 200
+
+        assert s.tracker.get_compacted_messages(sid) is None
+        assert [m["content"] for m in s.run(s.manager.load_session("admin", sid))["messages"]] == ["summary"]
+
     def test_it_requires_authentication(self, client):
         assert client.post("/chat/command", json={"name": "compact"}).status_code == 401
 
@@ -762,3 +922,7 @@ class TestVarsEndpoint:
                                                    vars_session))["context_vars"]
         assert on_disk == {"lang": "de", "record_id": "7"}, \
             f"the other variables were wiped: {on_disk}"
+
+
+async def _done(value):
+    return value

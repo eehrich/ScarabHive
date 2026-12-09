@@ -329,18 +329,19 @@ async def chat_command(request: Request, ctx: AppContext = Depends(app_context))
                             detail="'name' and 'payload' must be strings")
     _refuse_overlong("Payload", command_payload)
 
-    agent = chat_agent(request, body.get("agent_name"))
-    if agent is None:
-        raise HTTPException(status_code=404, detail="no such agent")
-    # The command runs ON a session -- compaction rewrites it -- so the
-    # same ownership rule the other session-taking endpoints apply holds
-    # here: without it any authenticated user could hand in a foreign
-    # session id and have a tool act on it. Checked against THIS agent's
-    # tracker, the one the command acts on (verify_session_owner says why).
+    # The command runs ON a session -- compaction rewrites it -- so it runs on the agent whose tracker holds
+    # that session, with the ownership rule the other session-taking endpoints apply: without it any
+    # authenticated user could hand in a foreign session id and have a tool act on it. Loaded into another
+    # agent's tracker, the session counted as seen there, and the agent that holds it kept a stale copy.
     session_id = body.get("session_id")
+    user_id = viewer(current_user)
     if session_id:
-        await ctx.verify_session_owner(str(session_id), current_user,
-                                       getattr(agent, "_session_tracker", None))
+        session_id = str(session_id)
+        agent = await _session_agent_for(ctx, request, session_id, user_id, body.get("agent_name"), current_user)
+    else:
+        agent = chat_agent(request, body.get("agent_name"))
+        if agent is None:
+            raise HTTPException(status_code=404, detail="no such agent")
     # Its tools run with this agent's authorization, so its role gate holds
     # here as it holds for /run -- answered as an agent that does not exist.
     if ctx.gate_refuses(agent, current_user):
@@ -351,10 +352,24 @@ async def chat_command(request: Request, ctx: AppContext = Depends(app_context))
             status_code=404,
             detail=f"'{name}' is not a command this agent can run")
 
-    text = await run_plugin_command(
-        agent, match, command_payload,
-        session_id=session_id,
-        user_id=viewer(current_user))
+    if not session_id or agent._session_tracker.run_has(session_id):
+        # A run of this process has the session: its copy is the live one, and the run takes up what the
+        # tool stages (dispatch_tool_call).
+        text = await run_plugin_command(agent, match, command_payload, session_id=session_id, user_id=user_id)
+        return {"name": match.qualified, "text": text}
+    # Else held as /undo holds it -- refused while another process runs it, the copy brought up to date from
+    # disk (after a restart it was empty, and /compact answered "No messages in conversation"), the lock kept
+    # until what the tool staged is saved: a compaction that took minutes was saved over the turns a run
+    # wrote meanwhile.
+    with session_errors_as_http(session_id):
+        async with held_for_a_write(agent, session_id, user_id, False,
+                                    "a command changing it would race what that writes"):
+            # No run has it: a live list still kept (the last manual compaction leaves one) is older than the
+            # copy just brought up to date, and the compaction tools read it first.
+            agent._drop_live_state(session_id)
+            text = await run_plugin_command(agent, match, command_payload, session_id=session_id,
+                                            user_id=user_id)
+            await agent.apply_staged_history(session_id)
     return {"name": match.qualified, "text": text}
 
 
