@@ -84,7 +84,7 @@ is refused when the client is built.
 @{code yaml}
 llm_system:
   models:
-    claude-opus-thinking:
+    claude-opus:
       provider: anthropic
       model: claude-opus-5-5
       api_key: ${ANTHROPIC_API_KEY}
