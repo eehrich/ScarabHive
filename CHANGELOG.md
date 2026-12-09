@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- context_engineer: profiles -- named sets of hook values (`profiles:` in the plugin config) an agent picks with
+  `profile: <name>` in its `hooks.overrides`, between the plugin's values and its own. `keep_context` ships with the
+  former gentle values for agents whose context is mostly preloaded material they need whole.
+- context_engineer: `cold_cache_deep_share` -- after the prompt cache expired, Layers 2/3 are due from that share of
+  their thresholds (0.5 in `plugins.yaml`), so a call that pays the whole context anyway cuts deep.
+
+### Changed
+
+- context_engineer: the shipped values cut deep -- all three layers from 140k down to 25k in one run
+  (`layers_due_at_start`), a prune from 190 down to 40 messages; the window shares follow.
+- context_engineer: after a model switch the target model's cache is cold when the agent never called it in the
+  session or its last call is older than the ttl (`UsageTracker.last_call_time`, coding CLI calls included). A token
+  count another model took is read on a scale learned per session and model, or stands as is, and never moves the
+  hysteresis base.
+- context_summarizer: a token count another model took is ignored; its own estimate decides.
+
 ## [0.7.3] - 2026-12-04
 
 ### Added
