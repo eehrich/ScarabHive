@@ -459,6 +459,32 @@ class TestNobodyToAsk:
         assert server.broker.pending() == []
         assert not any((e.get("meta") or {}).get("ask_user") for e in lines)
 
+    async def test_the_models_call_through_the_gateway_is_asked(self, watched):
+        """A coding CLI the agent runs on calls the agent's tools through the
+        mcp_gateway, with hook_source="model": the model's own call, so the
+        question is asked, not refused as a script's would be."""
+        server = _server(ask_timeout=30)
+        agent = _agent(server)
+        root = watched("gateway1")
+        stream = StatusEventForwarder()
+        await stream.start_forwarding(root)
+        token = get_cancellation_manager().create_token(root)
+        call = asyncio.ensure_future(agent.dispatch_tool_call(
+            "ask_user", {"question": "Which database?", "options": ["Postgres", "SQLite"]},
+            session_id="s", request_id=f"{root}_001_gw01", hook_source="model", cancellation_token=token))
+        try:
+            for _ in range(100):
+                if server.broker.pending() or call.done():
+                    break
+                await asyncio.sleep(0.05)
+            assert not call.done(), call.result()
+            assert server.broker.pending(), "the question was not put"
+        finally:
+            token.cancel()
+            await asyncio.wait_for(call, 10)
+            await stream.stop_forwarding()
+            get_cancellation_manager().unregister_request(root)
+
     async def test_a_call_without_its_status_row_is_refused(self, watched):
         """The model's own call comes through call_with_status, with a row of its own
         to carry the question. A plain call() with a token -- another in-process

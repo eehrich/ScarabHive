@@ -84,17 +84,25 @@ def test_the_gamedev_bundle_is_injected_and_the_coders_is_not(config):
     assert bundle in root, "the hook's bundle must lie inside the instance's sandbox, or it injects nothing"
 
 
-@pytest.mark.parametrize("hook", [
-    "todo.inject_todo_tasks",
-    "sequential_thinking.inject_active_sessions",
-    "coder_sam.inject_sub_agent_context",
-    "gamedev_sam.inject_sub_agent_context",
-])
-def test_the_state_injection_hooks_stay_off(config, hook):
-    """gamedev asks for its todos, thinking sessions and sub-agents with a tool call."""
+def test_the_state_hooks_run_as_in_the_coder(config):
+    """The open todos appended when they change, a background run of its own manager that ended unread appended
+    once; the coder's manager hook stays off -- its tools are removed, its runs are none of gamedev's."""
     overrides = resolved(config, "gamedev").agent_config.hooks.overrides
-    assert hook in overrides and hook_field(overrides, hook, "enabled") is False, \
-        f"{hook} is on: it would append a turn whenever its state changes"
+    assert hook_field(overrides, "todo.inject_todo_tasks", "enabled") is True
+    assert hook_field(overrides, "gamedev_sam.inject_sub_agent_context", "enabled") is True
+    assert hook_field(overrides, "gamedev_sam.inject_sub_agent_context", "only_run_ends") is True,         "without only_run_ends the hook appends the whole sub-agent list whenever it changes"
+    assert hook_field(overrides, "coder_sam.inject_sub_agent_context", "enabled") is False
+
+
+def test_gamedev_has_no_sequential_thinking(config):
+    """Neither the tool nor its hook: Claude refuses the offered thinking tool."""
+    gamedev = resolved(config, "gamedev")
+    overrides = gamedev.agent_config.hooks.overrides
+    hook = "sequential_thinking.inject_active_sessions"
+    assert hook not in overrides or hook_field(overrides, hook, "enabled") is False
+    assert not any("sequential" in pattern for pattern in gamedev.agent_config.tools.allowed)
+    # the tool is named after its instance ({{ name }} in its schema)
+    assert not allows(gamedev, "sequential_thinking/sequential_thinking")
 
 
 def test_gamedev_has_its_own_loop_and_the_coders_on_demand_skills(config):

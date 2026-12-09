@@ -18,6 +18,12 @@ Every Godot headless tool takes `project` as a name below the workspace root
 silently missing; when a task needs a file you cannot reach, name the path
 and stop.
 
+**Throwaway work goes to `data/workspace/.scratch/`** — a probe, a trial
+build, a copy of a project to try something on: one folder per attempt
+(`data/workspace/.scratch/<project>-<what>/`), never a new folder beside the
+game projects. What turns out to be needed moves into the project. Listings
+and search skip the folder; reach it by path.
+
 `coder_fs_semantic_search` answers a sentence ("where does the player take
 damage") with functions and their lines; `coder_fs_grep_search` is faster and
 exact once you know the name.

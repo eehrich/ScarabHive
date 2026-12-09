@@ -401,6 +401,13 @@ class UsableToolsMixin:
         params = inject_runtime_params(
             params, session_id=session_id, user_id=user_id,
             request_id=request_id, agent=self)
+        # Not the model's own call: a tool that must not run outside it (ask_user, whose question a
+        # caller's timeout would cut off) tells it by this, not by a missing token. "model" is a call
+        # the model itself made through another loop (the mcp_gateway, for a coding CLI the agent runs
+        # on) and gets no mark. Set after drop_runtime_params, so nobody handing in arguments supplies
+        # or removes it.
+        if hook_source != "model":
+            params["_dispatched"] = True
         if cancellation_token is not None:
             # As on the model's path (tool_execution): a tool that watches it
             # stops its work on a cancel -- a build a script started kills its

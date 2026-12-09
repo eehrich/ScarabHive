@@ -171,10 +171,11 @@ class AskUserServer(SchemaBasedToolServer):
             if status is not None:
                 await status.error(status_line(f"question not asked: {exc}"))
             return {"status": "error", "error": str(exc)}
-        if token is None or status is None:
+        if token is None or status is None or params.get("_dispatched"):
             # The model's own calls carry the run's token and a status row of their
             # own (tool_execution, call_with_status); a script's, a state machine's
-            # or a slash command's carry no token, and their callers cut a call off
+            # or a slash command's come through dispatch_tool_call, which marks them
+            # (they may carry the caller's token), and their callers cut a call off
             # after their own timeout.
             if status is not None:
                 await status.error(status_line(f"not asked, not the model's own call: {text}"))

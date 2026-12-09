@@ -1022,19 +1022,27 @@ def test_a_run_keeps_its_arms_expected_models_for_the_report(tmp_path, monkeypat
     assert store.read_meta(run_id)["expected_models"] == {"base": _expect("a", a=("m-1", None))}
 
 
+# every suite loads the configuration with its own layer (~0.6 s each, 90 suites): past the 120 s default under a
+# parallel run, where the timeout's thread method takes the whole worker down
+@pytest.mark.timeout(400)
 def test_check_arms_passes_every_suite_in_the_repository():
     """Every suite the repository carries can run against the shipped configuration: its arms' and its judge's
     overlays merged over their agents, with the suite's own config layer -- what tests/config's scan of
     agent_config blocks leaves to this check, an overlay being no agent_config of its own (`key: null` removes an
     inherited key)."""
-    import yaml
+    from agent_system.utils import yaml_io
     from plugins.agent_eval.suite import load_suite
 
     root = Path(runner.__file__).resolve().parents[2]       # src/
     found, refused = [], []
     for path in sorted(root.rglob("*.yaml")):
+        # src/ holds ~100 MB of YAML: the pure-Python parser spent ~30 s on it, half a minute of a test that went
+        # past its timeout under a parallel run. libyaml, and only files that name tasks.
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if "tasks:" not in text:
+            continue
         try:
-            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+            data = yaml_io.safe_load(text)
         except Exception:  # noqa: BLE001 - not YAML this test reads
             continue
         if not (isinstance(data, dict) and isinstance(data.get("tasks"), list) and isinstance(data.get("agent"), str)):

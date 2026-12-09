@@ -92,7 +92,7 @@ tools | adds @{tt}godot/*@{utt} and @{tt}media_ops/*@{utt}; @{tt}gamedev_sam@{ut
 sub-agents | via @{tt}gamedev_sam@{utt}: @{tt}coder_explorer@{utt}, @{tt}coder_reviewer@{utt}, @{tt}gamedev_tester@{utt}, @{tt}blender_agent@{utt}, @{tt}image_agent@{utt}
 skills | always @{tt}gamedev-loop@{utt}; on demand @{tt}godot-conventions@{utt}, @{tt}asset-pipeline@{utt}, @{tt}adversarial-review@{utt}, @{tt}diagnosing-bugs@{utt}, @{tt}tdd@{utt}
 knowledge | its own OKF bundle @{tt}data/okf/gamedev@{utt}, injected by the @{tt}gamedev_okf@{utt} hook; the coder's bundle hook is off
-hooks off | @{tt}gamedev_sam.inject_sub_agent_context@{utt} (the agent asks for its sub-agents with a tool call instead of getting a list appended each time it changes)
+hooks | as in the coder: @{tt}todo.inject_todo_tasks@{utt} (the open tasks, appended when they change) and @{tt}gamedev_sam.inject_sub_agent_context@{utt} with @{tt}only_run_ends@{utt} (a background run that ended unread, once); the coder's @{tt}coder_sam@{utt} hook is off
 prompt | @{tt}agents/prompts/gamedev.md@{utt}
 @{body}
 

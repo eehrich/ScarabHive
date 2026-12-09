@@ -287,12 +287,12 @@ sub-agent whose answer a coordinator reads should not
 
 @{h2}Scripts, state machines, slash commands
 
-Only a call the model makes itself, in its own turn, asks. Such a call
-carries the run's cancellation token. A call from a tool_script script, a
-state machine activity or a slash command has a status row but no
-cancellation token, and its caller would cut the question off with its own
-timeout (tool_script: 60 s per call). It is refused at once with
-@{tt}not_own_call@{utt}, and its row says so.
+Only a call the model makes itself asks: in its own turn, or through the
+mcp_gateway when the agent runs on a coding CLI. A call from a tool_script
+script, a state machine activity or a slash command goes through the
+agent's dispatch, which marks it, and its caller would cut the question off
+with its own timeout (tool_script: 60 s per call). It is refused at once
+with @{tt}not_own_call@{utt}, and its row says so.
 @endnode
 
 @node model "What the model sees"

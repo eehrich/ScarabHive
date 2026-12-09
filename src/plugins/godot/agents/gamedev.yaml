@@ -62,12 +62,13 @@ plugins:
             gamedev_okf.okf_context_injection:
               enabled: true
               hook_bundle: data/okf/gamedev
-            # Off, the coder's inherited one included: the agent lists its
-            # sub-agents with a tool call when it needs to. Switched on, the
-            # hook appends a developer turn whenever that list changes; it
-            # no longer touches the cached prefix.
+            # As in the coder: a background sub-agent run that ended and was not
+            # read yet is appended once, at the end of the history -- nothing on a
+            # spawn, a blocking run or one the agent waited for. gamedev's own
+            # manager; the coder's inherited one is off, its tools are removed above.
             gamedev_sam.inject_sub_agent_context:
-              enabled: false
+              enabled: true
+              only_run_ends: true
             coder_sam.inject_sub_agent_context:
               enabled: false
 

@@ -223,7 +223,7 @@ class JsonStoreServer(SchemaBasedToolServer):
                 self._doc_history.pop(k, None)
                 self._ns_last_access.pop(k, None)
                 self._file_sigs.pop(k, None)
-                logger.info("json_store: evicted idle namespace '%s' (TTL)", k)
+                logger.info("json_store: evicted idle namespace %r (TTL)", k)  # %r: a lone surrogate stays writable
         self._ns_last_access[ns] = now
         if ns not in self._docs:
             self._sync_namespace(ns)
@@ -280,7 +280,7 @@ class JsonStoreServer(SchemaBasedToolServer):
                 self._write_payload(path, payload), name)
             return None
         except (OSError, UnicodeError, ValueError, TypeError) as e:
-            logger.error("json_store: persisting '%s' (ns '%s') failed: %s",
+            logger.error("json_store: persisting %r (ns %r) failed: %s",
                          name, ns, e)
             return f"document saved in memory, but writing it to disk failed: {e}"
 
@@ -317,7 +317,7 @@ class JsonStoreServer(SchemaBasedToolServer):
         try:
             _retry_sharing_violation(lambda: path.unlink(missing_ok=True))
         except OSError as e:
-            logger.error("json_store: removing persisted '%s' failed: %s", name, e)
+            logger.error("json_store: removing persisted %r failed: %s", name, e)
             return f"document deleted in memory, but removing its file failed: {e}"
         self._file_sigs.get(ns, {}).pop(path.name, None)
         return None
@@ -397,8 +397,8 @@ class JsonStoreServer(SchemaBasedToolServer):
             sigs[fname] = (sig, name)
             loaded += 1
         if loaded:
-            logger.info("json_store: loaded %d doc(s) for namespace '%s' "
-                        "from disk", loaded, ns)
+            # %r: a name parsed from model output may hold a lone surrogate, which a UTF-8 log handler cannot write
+            logger.info("json_store: loaded %d doc(s) for namespace %r from disk", loaded, ns)
         if moved:
             self._sync_namespace(ns, migrate=False)
 

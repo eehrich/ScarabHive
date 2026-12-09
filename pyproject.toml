@@ -102,7 +102,11 @@ ignore_missing_imports = true
 follow_imports = "silent"
 warn_unreachable = true
 disable_error_code = ["misc"]
+plugins = ["pydantic.mypy"]
 # Explicitly set namespace_packages to avoid duplicate module detection
 namespace_packages = true
 explicit_package_bases = true
+# Eval case folders are named with hyphens, so they are no packages: each script in them would be a
+# top-level module, and two of the same name (build_suite.py) stop the whole run as duplicates.
+exclude = ['/evals/[^/]*-[^/]*/']
 
