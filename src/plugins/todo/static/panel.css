@@ -9,9 +9,15 @@
 .td-n { font-variant-numeric: tabular-nums; }
 .td-counts .td-n { color: var(--text-primary); font-weight: 600; }
 
-.td-add { display: flex; flex-direction: column; gap: var(--space-1); margin-bottom: var(--space-3); }
-.td-add .pk-row { gap: var(--space-2); align-items: center; }
-.td-add textarea { font-size: var(--text-xs); resize: vertical; }
+.td-adder { width: min(520px, calc(100vw - 32px)); }
+.td-adder .pk-dialog-head { align-items: flex-start; gap: var(--space-3); }
+.td-adder-icon {
+  display: inline-flex; padding: var(--space-2); border-radius: var(--radius-md);
+  color: var(--accent-text); background: var(--accent-subtle);
+}
+.td-adder-body { max-width: none; gap: var(--space-3); }
+.td-adder-body textarea { resize: vertical; min-height: 5rem; }
+.td-adder-note { display: flex; align-items: center; gap: var(--space-2); margin: 0; font-size: var(--text-xs); }
 
 .td-filters { margin-bottom: var(--space-2); align-items: center; }
 .td-shown { font-size: var(--text-sm); margin-bottom: var(--space-2); }

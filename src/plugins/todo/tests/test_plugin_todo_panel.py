@@ -8,7 +8,8 @@ task_002 after its creation: waiting on it without being blocked). Sessions ``s-
 task_003, "Second session task 1" to 3 and "Third session task 1" to 3, none started. Behind the panel's back in
 ``s-1``: POST /__stub/gone deletes task_003, POST /__stub/depend adds task_007 depending on task_005, POST
 /__stub/finish completes task_006, POST /__stub/cancel cancels task_007, POST /__stub/add adds a task. GET /__stub/asked counts the task lists asked for,
-per session. With the cookie ``td_tasks=fails`` the task list fails, with ``td_tasks=slow`` it takes 1.5 s.
+per session. With the cookie ``td_tasks=fails`` the task list fails, with ``td_tasks=slow`` it takes 1.5 s; with
+``td_add=slow`` adding a task takes 1.5 s.
 """
 from __future__ import annotations
 
@@ -75,6 +76,8 @@ def panel_app(tmp_path: Path):
                 return JSONResponse({"detail": "The task store is locked"}, status_code=500)
             if mode == "slow":
                 await asyncio.sleep(1.5)
+        if request.method == "POST" and request.url.path == "/plugins/todo/tasks" and request.cookies.get("td_add") == "slow":
+            await asyncio.sleep(1.5)
         return await call_next(request)
 
     @app.get("/__stub/asked")
@@ -132,7 +135,7 @@ EXPECTED = [
     'with no session open the panel says so',
     'the auto refresh runs from the start and a run event of the session brings a task an agent adds',
     'run events while a load is on its way start no second one, and read once more when it is in',
-    'a task the user adds goes on the list of the session shown, marked as theirs, and not twice',
+    'a task the user adds in a dialog goes on the list of the session shown, marked as theirs, and not twice',
 ]
 
 

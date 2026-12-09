@@ -2,22 +2,9 @@
 {% from "kit/macros.html" import icon %}
 {% block title %}Todos{% endblock %}
 {% block head %}<link rel="stylesheet" href="/plugins/{{ plugin }}/static/panel.css">{% endblock %}
-{% block toolbar %}<pk-session></pk-session><pk-refresh interval="60" auto live></pk-refresh>{% endblock %}
+{% block toolbar %}<button type="button" id="addTask" class="pk-btn pk-btn--sm pk-btn--primary" hidden>{{ icon('plus', size='sm') }} Add task</button><pk-session></pk-session><pk-refresh interval="60" auto live></pk-refresh>{% endblock %}
 {% block content %}
 <div id="stats" class="td-summary"><span class="pk-skeleton"></span></div>
-<form id="add" class="td-add" hidden>
-  <div class="pk-row">
-    <input id="addTitle" class="pk-input pk-input--sm pk-grow" name="title" maxlength="200" required placeholder="A task for the agents" aria-label="Title">
-    <select id="addPriority" class="pk-select pk-select--sm" name="priority" aria-label="Priority">
-      <option value="low">Low</option>
-      <option value="medium" selected>Medium</option>
-      <option value="high">High</option>
-      <option value="critical">Critical</option>
-    </select>
-    <button type="submit" class="pk-btn pk-btn--sm pk-btn--primary">{{ icon('plus', size='sm') }} Add</button>
-  </div>
-  <textarea id="addDescription" class="pk-textarea" name="description" maxlength="2000" rows="2" placeholder="What the agents should know (optional)" aria-label="Description"></textarea>
-</form>
 <div id="filters" class="pk-filters td-filters" hidden>
   <div class="pk-segmented" role="radiogroup" aria-label="Show">
     <label><input type="radio" name="view" value="open" checked> Open <span class="pk-tab-count" data-count="open"></span></label>
@@ -35,5 +22,36 @@
 </div>
 <div class="pk-muted td-shown" id="shown"></div>
 <div id="tasks" class="td-list"><span class="pk-skeleton"></span></div>
+
+<dialog id="adder" class="pk-dialog td-adder" aria-labelledby="adderTitle">
+  <form id="add">
+    <div class="pk-dialog-head">
+      <span class="td-adder-icon">{{ icon('list-todo') }}</span>
+      <div>
+        <h2 id="adderTitle" class="pk-dialog-title">New task for the agents</h2>
+        <div class="pk-help" id="adderFor"></div>
+      </div>
+    </div>
+    <div class="pk-dialog-body pk-form td-adder-body">
+      <label class="pk-field"><span class="pk-label">Task</span>
+        <input id="addTitle" class="pk-input" name="title" maxlength="200" required autocomplete="off" placeholder="What should be done"></label>
+      <label class="pk-field"><span class="pk-label">Details <span class="pk-muted">(optional)</span></span>
+        <textarea id="addDescription" class="pk-textarea" name="description" maxlength="2000" rows="4" placeholder="What the agents should know: where, why, what counts as done"></textarea></label>
+      <div class="pk-field"><span class="pk-label" id="addPriorityLabel">Priority</span>
+        <div class="pk-segmented" role="radiogroup" aria-labelledby="addPriorityLabel">
+          <label><input type="radio" name="priority" value="low"> Low</label>
+          <label><input type="radio" name="priority" value="medium" checked> Medium</label>
+          <label><input type="radio" name="priority" value="high"> High</label>
+          <label><input type="radio" name="priority" value="critical"> Critical</label>
+        </div>
+      </div>
+      <p class="pk-callout pk-callout--info td-adder-note">{{ icon('info', size='sm') }} The agents see it in their todo list on their next step, marked as yours.</p>
+    </div>
+    <div class="pk-dialog-actions">
+      <button type="button" class="pk-btn" data-pk-close>Cancel</button>
+      <button type="submit" class="pk-btn pk-btn--primary" id="addSubmit">{{ icon('plus', size='sm') }} Add task</button>
+    </div>
+  </form>
+</dialog>
 {% endblock %}
 {% block scripts %}<script type="module" src="/plugins/{{ plugin }}/static/panel.js"></script>{% endblock %}

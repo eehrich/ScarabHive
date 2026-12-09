@@ -262,7 +262,7 @@
     await go('/plugins/todo/');  // no shell, no link: no session
     await until('the empty state', () => $('#stats')?.textContent.includes('No session open'));
     await sleep(300);
-    return !count('all') && $('#filters').hidden && cards().length === 0 && $('#shown').textContent === '' && $('#tasks').textContent.trim() === '' && $('#add').hidden;
+    return !count('all') && $('#filters').hidden && cards().length === 0 && $('#shown').textContent === '' && $('#tasks').textContent.trim() === '' && $('#addTask').hidden;
   });
 
   await check('the auto refresh runs from the start and a run event of the session brings a task an agent adds', async () => {
@@ -296,43 +296,82 @@
     }
   });
 
-  await check('a task the user adds goes on the list of the session shown, marked as theirs, and not twice', async () => {
+  await check('a task the user adds in a dialog goes on the list of the session shown, marked as theirs, and not twice', async () => {
     await go('/plugins/todo/?session_id=s-2');
     const before = Number(await until('the tasks of s-2', () => count('all')));  // earlier checks changed s-2
     await autoOff();
-    const shown = !$('#add').hidden;
+    const adder = () => $('#adder');
+    const toastSays = (text) => until(`the toast "${text}"`, () => [...doc().querySelectorAll('.pk-toast')]
+      .some((one) => one.textContent.includes(text)));
+    const offered = !$('#addTask').hidden && !adder().open;
+    $('#addTask').click();
+    await until('the dialog', () => adder().open);
+    const named = $('#adderFor').textContent.includes('s-2') && doc().activeElement === $('#addTitle');
+    // cancelled, nothing is added
+    $('#addTitle').value = 'Not meant';
+    adder().querySelector('[data-pk-close]').click();
+    const cancelled = !adder().open;
+    $('#addTask').click();
+    await until('the dialog again', () => adder().open);
+    const emptied = $('#addTitle').value === '';
     $('#addTitle').value = 'Check the German texts';
     $('#addDescription').value = 'Umlauts are broken';
-    $('#addPriority').value = 'high';
+    adder().querySelector('input[name="priority"][value="high"]').click();
     $('#add').requestSubmit();
-    await until('the added task', () => count('all') === String(before + 1));
+    await until('the dialog closed and the added task', () => !adder().open && count('all') === String(before + 1));
+    await toastSays('the agents see it on their next step');
     const added = cards().find((one) => one.textContent.includes('Check the German texts'));
     const marked = Boolean(added.querySelector('.td-you'));
-    const cleared = $('#addTitle').value === '' && $('#addDescription').value === '';
     const stored = (await serverTasks('s-2')).find((task) => task.title === 'Check the German texts');
     const others = cards().filter((one) => one !== added).every((one) => !one.querySelector('.td-you'));
+    // the same title again: the dialog says so and stays, nothing is added
+    $('#addTask').click();
+    await until('the dialog for the second', () => adder().open);
     $('#addTitle').value = 'Check the German texts';
     $('#add').requestSubmit();
-    await until('the warning that it is there', () => [...doc().querySelectorAll('.pk-toast')]
-      .some((toast) => toast.textContent.includes(`Already on the list: ${stored.task_id}`)));
+    await toastSays(`Already on the list of session s-2: ${stored.task_id}`);
     await sleep(300);
+    const stays = adder().open && $('#addTitle').value === 'Check the German texts';
     const kept = count('all') === String(before + 1) && (await serverTasks('s-2')).length === before + 1;
-    // typed for one session, not sent to the next one: switching empties the form, a reload of the same keeps it
+    adder().close();
+    // an answer for a dialog closed with Escape and opened anew leaves the new one alone
+    document.cookie = 'td_add=slow; path=/';
+    let untouched = false;
+    try {
+      $('#addTask').click();
+      await until('the dialog for the slow one', () => adder().open);
+      $('#addTitle').value = 'Sent before closing';
+      $('#add').requestSubmit();
+      await sleep(200);
+      adder().close();
+      $('#addTask').click();
+      await until('the dialog opened anew', () => adder().open);
+      $('#addTitle').value = 'Typed after';
+      await until('the slow one stored', async () => (await serverTasks('s-2')).length === before + 2, 8000);
+      await sleep(500);  // its answer is in by now
+      untouched = adder().open && $('#addTitle').value === 'Typed after';
+      adder().close();
+    } finally {
+      document.cookie = 'td_add=; path=/; max-age=0';
+    }
+    await until('the slow one listed', () => count('all') === String(before + 2));
+    // opened for one session, not sent to the next one: another session shown closes it, a reload of the same not
     await go('/plugins/todo/');
     await autoOff();
     const tell = (message) => frame.contentWindow.postMessage(message, location.origin);
     tell({ type: 'pk:init', theme: 'light', visible: true, session: { id: 's-2', title: 'Second' } });
-    await until('the tasks of s-2 again', () => count('all') === String(before + 1));
-    $('#addTitle').value = 'Meant for s-2';
+    await until('the tasks of s-2 again', () => count('all') === String(before + 2));
+    $('#addTask').click();
+    await until('the dialog for s-2', () => adder().open);
     $('pk-refresh [data-act="now"]').click();
     await sleep(800);
-    const sameKept = $('#addTitle').value === 'Meant for s-2';
+    const sameKept = adder().open;
     tell({ type: 'pk:session', session: { id: 's-3', title: 'Third' } });
     await until('the tasks of s-3', () => cards().some((one) => one.textContent.includes('Third session task')));
-    const switchedEmpty = $('#addTitle').value === '';
-    return kept && sameKept && switchedEmpty && shown && marked && cleared && others && stored.added_by === 'user' && stored.priority === 'high'
-      && stored.description === 'Umlauts are broken' && count('all') === String(before + 1)
-      && (await serverTasks('s-2')).length === before + 1;
+    const switchedClosed = !adder().open;
+    return offered && named && cancelled && emptied && marked && others && stays && kept && untouched && sameKept && switchedClosed
+      && stored.added_by === 'user' && stored.priority === 'high' && stored.description === 'Umlauts are broken'
+      && (await serverTasks('s-2')).length === before + 2;
   });
 
   await fetch('/__results', {

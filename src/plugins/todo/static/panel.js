@@ -73,10 +73,10 @@ async function refresh(event) {
 
 function show(list, sessionId) {
   // what was typed for one session is not sent to the next one shown
-  if (sessionId !== shownFor) $('add').reset();
+  if (sessionId !== shownFor && $('adder').open) $('adder').close();
   tasks = list;
   shownFor = sessionId;
-  $('add').hidden = !sessionId;
+  $('addTask').hidden = !sessionId;
   $('filters').hidden = !list || !list.length;
   drawTasks();
 }
@@ -196,30 +196,53 @@ async function act(button) {
   refresh();
 }
 
-/** A task of the user's own for the session shown: the agents see it, marked as the user's, on their next step. */
+/** The session the dialog adds to: the one shown when it was opened (it closes when another is shown). */
+let addingFor = null;
+/** Counts the openings: an answer for an earlier one leaves the dialog as it is now. */
+let opened = 0;
+
+function openAdder() {
+  if (!shownFor) return;
+  addingFor = shownFor;
+  opened += 1;
+  $('add').reset();
+  $('adderFor').textContent = `To the list of session ${shownFor}`;
+  $('adder').showModal();
+  $('addTitle').focus();
+}
+
+/** A task of the user's own: the agents see it, marked as the user's, on their next step. */
 async function add(event) {
   event.preventDefault();
-  const form = $('add');
-  const sessionId = shownFor;  // the session shown (the form is emptied when it changes), also if it changes meanwhile
   const title = $('addTitle').value.trim();
-  if (!sessionId || !title) return;
-  const button = form.querySelector('button[type="submit"]');
+  if (!addingFor || !title) return;
+  const sessionId = addingFor;
+  const mine = opened;
+  const button = $('addSubmit');
   button.disabled = true;
   try {
     const result = await api(`${BASE}tasks?session_id=${encodeURIComponent(sessionId)}`, {
       method: 'POST',
-      json: { title, description: $('addDescription').value.trim() || null, priority: $('addPriority').value },
+      json: {
+        title,
+        description: $('addDescription').value.trim() || null,
+        priority: $('add').elements.priority.value,
+      },
     });
-    if (result.status === 'exists') {
-      toast(`Already on the list: ${result.task_id} “${result.task?.title ?? title}”`, { kind: 'warn' });
-    } else {
-      form.reset();
+    // closed with Escape and opened anew meanwhile: what is in it now is another task, left as it is
+    const still = mine === opened && $('adder').open;
+    if (result.status === 'exists') {  // the dialog stays, with what was typed: a title of its own adds it
+      toast(`Already on the list of session ${sessionId}: ${result.task_id} “${result.task?.title ?? title}”`, { kind: 'warn' });
+      if (still) $('addTitle').select();
+      return;
     }
-  } catch { /* api() showed it; the form keeps what was typed */ }
+    if (still) $('adder').close();
+    toast(`Added ${result.task_id} to session ${sessionId}: the agents see it on their next step`, { kind: 'ok' });
+    refresh();
+  } catch { /* api() showed it; the dialog stays open with what was typed */ }
   finally {
     button.disabled = false;
   }
-  refresh();
 }
 
 // ---------------------------------------------------------------------- wiring
@@ -237,6 +260,7 @@ $('filters').addEventListener('change', (event) => {
 });
 $('query').addEventListener('input', drawTasks);
 $('add').addEventListener('submit', add);
+$('addTask').addEventListener('click', openAdder);
 $('tasks').addEventListener('click', (event) => {
   const tag = event.target.closest('button[data-tag]');
   if (tag) {
