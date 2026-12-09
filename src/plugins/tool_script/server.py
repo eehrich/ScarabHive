@@ -35,6 +35,7 @@ import json
 import logging
 import fnmatch
 import math
+import re
 import threading
 import time
 from typing import Any, Dict, List, Optional, TYPE_CHECKING
@@ -51,6 +52,9 @@ logger = logging.getLogger(__name__)
 
 # Callables seeded into the sandbox — excluded from variable snapshots/results.
 _SEEDED_NAMES = ("call_tool", "log", "ToolCallError", "parse_json")
+
+# The prefix an MCP client puts before a gateway tool's name (_flat_name).
+_MCP_CLIENT_PREFIX = re.compile(r"^(?:mcp__.+?__|mcp_gateway_)")
 
 
 def _parse_json(text: Any) -> Any:
@@ -361,7 +365,7 @@ class ToolScriptServer(SchemaBasedToolServer):
             if not isinstance(name, str) or not name.strip():
                 raise ToolCallError("call_tool: first argument must be the tool "
                                     "name (string) from your tool list.")
-            name_s = name.strip()
+            name_s = self._flat_name(agent, name.strip(), session_id)
 
             # tool_script instances are never callable from scripts (their only
             # tool is <instance>_run_script — the suffix identifies them all).
@@ -584,6 +588,24 @@ class ToolScriptServer(SchemaBasedToolServer):
         if callable(run_schemas):
             return run_schemas(session_id) or []
         return getattr(agent, "_current_tools_schema", None) or []
+
+    @staticmethod
+    def _flat_name(agent: Any, name: str, session_id: Optional[str] = None) -> str:
+        """The agent's own name of a tool a script names with an MCP client's
+        prefix. A coding CLI that answers as the agent's model (llm_coding_cli)
+        gets the agent's tools through mcp_gateway, and its tool list spells
+        them with its client's prefix -- Claude Code mcp__<server>__<tool>, agy
+        mcp_gateway_<tool> -- so a script written from that list names them
+        so. Taken off only when the name as written is not in the run's tool
+        list and the rest is. Asked of the list, not of the agent's resolver:
+        that one matches any registered server's name as a prefix, and the
+        gateway instances are called mcp_gateway_<purpose>."""
+        flat = _MCP_CLIENT_PREFIX.sub("", name, count=1)
+        if flat == name:
+            return name
+        listed = {(t.get("function") or {}).get("name")
+                  for t in ToolScriptServer._run_schemas(agent, session_id) if isinstance(t, dict)}
+        return flat if name not in listed and flat in listed else name
 
     @staticmethod
     def _agent_denial(agent: Any, tool_name: str, session_id: Optional[str] = None) -> Optional[str]:

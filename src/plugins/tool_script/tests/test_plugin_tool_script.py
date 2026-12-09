@@ -206,6 +206,35 @@ class TestRunScript:
                   _cancellation_token=token)
         assert agent.hook_sources == [("tool_script", token), ("tool_script", token)]
 
+    @pytest.mark.asyncio
+    async def test_names_from_a_coding_cli_tool_list_reach_the_tool(self, agent):
+        """A coding CLI answering as the agent's model lists the agent's tools
+        through mcp_gateway under its client's prefix (Claude Code
+        mcp__gateway__<tool>, agy mcp_gateway_<tool>); a script written from
+        that list reaches the tool. A real tool spelled like a prefix keeps
+        its name, and a prefixed name of no tool stays unknown. The agent's
+        resolver matches a registered server's name as a prefix, as the real
+        one does, and gateway instances are named mcp_gateway_<purpose>: it
+        resolves every agy name, so it cannot tell which is a tool."""
+        agent.add_tool("mcp_gateway_ping", lambda p: {"status": "ok"})
+        agent.add_tool("ping", lambda p: {"status": "ok"})  # where stripping it would land
+        resolve = agent._resolve_flat_tool_name
+        agent._resolve_flat_tool_name = lambda n: (
+            (agent._server, "mcp_gateway") if n.startswith("mcp_gateway_") else resolve(n))
+        agent.get_run_tool_schemas = lambda session_id: [
+            {"type": "function", "function": {"name": n}} for n in agent.handlers]
+        server = make_server()
+        res = await run(server, agent, (
+            'call_tool("mcp__gateway__forum_post", content="a")\n'
+            'call_tool("mcp_gateway_forum_post", content="b")\n'
+            'call_tool("mcp_gateway_ping")\n'
+            'result = 1'))
+        assert res["status"] == "ok", res
+        assert [d[0] for d in agent.dispatched] == ["forum_post", "forum_post", "mcp_gateway_ping"]
+        res = await run(server, agent, 'call_tool("mcp__gateway__nope")\nresult = 1')
+        assert res["status"] == "error"
+        assert "mcp__gateway__nope" in json.dumps(res)
+
 
 # ---------------------------------------------------------------------------
 # Error contract

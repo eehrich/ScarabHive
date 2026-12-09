@@ -155,6 +155,13 @@ The plugin's own @{tt}allowed_tools@{utt} and @{tt}blocked_tools@{utt}
 (patterns on the tool name, as in a shell) narrow this further. They never
 widen it.
 
+A coding CLI that answers as the agent's model (llm_coding_cli) sees the
+agent's tools through mcp_gateway under its client's prefix:
+@{tt}mcp__gateway__todo@{utt} in Claude Code,
+@{tt}mcp_gateway_todo@{utt} in agy. A script may name them so: the
+prefix is taken off when the name as written is no tool of the agent and the
+rest is one.
+
 @{h2}What happens on a call
 
 @{bullet}Checked in the script: a cancel, the time left, the call
