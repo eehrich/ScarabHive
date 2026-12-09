@@ -2699,6 +2699,31 @@
     }
   });
 
+  await check("a session read back shows a hook's notes between the steps they came before, not piled under the answer", async () => {
+    // A hook's note mid-run was drawn below the run's block while the run's later steps went on inside it:
+    // every version of a todo list a turn got stood stacked under its answer, three alike to the eye.
+    try {
+      await stub('/__stub/sessions', { session_id: 's-noted', title: 'Noted', run: 'noted', has_children: false });
+      await loadShell();
+      sessionButton('s-noted', 'open').click();
+      await until('the noted session', () => $('#headerSessionId').textContent === 'Noted');
+      await until('its answer', () => $('#chat .response-text')?.textContent.includes('Planned.'));
+      const order = $$('#chat > .row').map((row) => row.querySelector(':scope > .msg.note') ? 'note'
+        : row.querySelector(':scope > .msg.assistant') ? 'run' : row.querySelector(':scope > .msg.user') ? 'user' : '?');
+      need(order.join(' ') === 'user run note run note run', `rows in the chat: ${order.join(' ')}`);
+      const notes = $$('#chat .msg.note .note-text').map((n) => n.textContent);
+      need(notes[0].includes('first version') && notes[1].includes('second version'), `notes out of order: ${notes}`);
+      const blocks = $$('#chat .msg.assistant');
+      need(blocks.at(-1).textContent.includes('Planned.'), 'the answer is not in the last block, below the last note');
+      const second = blocks[1].querySelector('.step-section');
+      need(second && second.dataset.step === '2', `the step after the first note was numbered anew: ${second && second.dataset.step}`);
+      const open = blocks.map((b, i) => b.querySelector('.steps[data-settled]') ? '' : i).filter((i) => i !== '');
+      return need(!open.length, `blocks of the answered run left open: ${open}`);
+    } finally {
+      await loadShell();
+    }
+  });
+
   await check('a session read back shows thinking the server kept only in reasoning_details', async () => {
     // The server stores a message's thinking ONCE: on reasoning_content, or inside
     // reasoning_details when that artifact is kept verbatim anyway. Read back from

@@ -254,8 +254,12 @@
             row.appendChild(note);
             chatEl.appendChild(row);
             // A wake opens a turn just as a typed line does (message_roles.
-            // opens_a_turn), so what follows is a run of its own.
+            // opens_a_turn), so what follows is a run of its own. A note the run or
+            // a hook left inside a turn stands where the model got it: the run goes on
+            // in a fresh block below it, as the live view does (runGoesOnBelow) --
+            // left in the block above, every note of a turn piled up under its answer.
             if (!msg.injected_by) endRun();
+            else runBlk = null;
           }
         });
         if (answered) runBlocks.forEach(settleView);

@@ -385,6 +385,17 @@ STORED_RUNS = {
         {"role": "user", "content": "Keep going.", "injected_by": "agent_continuation.followup"},
         {"role": "assistant", "content": "All done.", "content_format": "text"},
     ],
+    # a run a hook left notes in, between its steps: each note stands where the model got it
+    "noted": [
+        {"role": "user", "content": "Plan it"},
+        {"role": "assistant", "content": "", "tool_calls": [_call("call_1", "file_ops_read_file")]},
+        {"role": "tool", "tool_call_id": "call_1", "content": '{"status": "success"}'},
+        {"role": "developer", "content": "## Todo list\n\n- first version", "injected_by": "todo"},
+        {"role": "assistant", "content": "", "tool_calls": [_call("call_2", "file_ops_read_file")]},
+        {"role": "tool", "tool_call_id": "call_2", "content": '{"status": "success"}'},
+        {"role": "developer", "content": "## Todo list\n\n- second version", "injected_by": "todo"},
+        {"role": "assistant", "content": "Planned.", "content_format": "text"},
+    ],
     # read back while the continued run goes on: its last word so far is an interim
     "continuing": [
         {"role": "user", "content": "Look around"},
@@ -2025,6 +2036,7 @@ EXPECTED = [
     'a session read back shows each call as the run showed it: what it did, and how it ended',
     'a session read back shows thinking the server kept only in reasoning_details',
     'a session read back keeps a run a hook continued as one run, not two turns',
+    "a session read back shows a hook's notes between the steps they came before, not piled under the answer",
     'two runs of a session read back keep their calls apart, whatever id the provider gave them',
     'steps stay open while the run works and fold once it has answered; one opened by hand stays open',
     "a sub-agent's run stays in the step that started it and shows its own steps, one level in",
