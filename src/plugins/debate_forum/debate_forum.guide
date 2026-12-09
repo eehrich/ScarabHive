@@ -524,7 +524,7 @@ agent_config:
 The debate agents bring their own sub-agent manager (and
 debate_panel_moderator its task_switch) in their YAMLs. Both moderators
 and the participants of debate_panel_moderator also use context_engineer;
-debate_panel_moderator sequential_thinking as well, its participants
+the participants of debate_panel_moderator use
 tavily_search; panel_participant has no tools.
 Direct messages need
 session presence (see @{" Direct messages between sessions " link direct}).

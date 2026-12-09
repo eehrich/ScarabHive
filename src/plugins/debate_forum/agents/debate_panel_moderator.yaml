@@ -76,7 +76,6 @@ plugins:
             - "debate_switch/debate_switch_set_context"
 
             # Reasoning support
-            - "sequential_thinking/*"
             - "context_engineer/*"
         hooks:
           enabled: true
@@ -85,8 +84,6 @@ plugins:
             #debate_forum.inject_debate_context:
             #  enabled: true              
             debate_sam.inject_sub_agent_context:
-              enabled: true
-            sequential_thinking.inject_active_sessions:
               enabled: true
             context_engineer.engineer_context:
               enabled: true              

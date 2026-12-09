@@ -147,7 +147,7 @@ Wait for a sub-agent | 3600 s
 Agent | Does | Tools | Models
 coder | the change: plans, edits, runs, gets reviewed | everything below, writable files | code, code_fallback
 coder_explorer | "where is X, who calls Y" -- paths and lines, no judgement | read-only files | structured, structured_fallback
-coder_reviewer | attacks a finished change, reports only findings that survived a refutation attempt | read-only files, skills, sequential_thinking | code, code_fallback
+coder_reviewer | attacks a finished change, reports only findings that survived a refutation attempt | read-only files, skills | code, code_fallback
 coder_tester | runs tests, lint, types; reports only the failing lines; mutation probe | shell, read-only files | structured, structured_fallback
 @{body}
 
@@ -298,7 +298,7 @@ todo | @{" todo " link todo/main}
 ask_user | @{" ask_user " link ask_user/main}
 context_engineer_list, _read, _store_fact, _compact | @{" context_engineer " link context_engineer/main}
 coder_okf_search, _read_concept, _neighbors, _subgraph, _list, _write_concept, _append_log, _validate, _reindex | deferred; OKF, instance @{tt}coder_okf@{utt}
-sequential_thinking and its two helpers, datetime_operations | deferred
+datetime_operations | deferred
 coding_cli_run_task, _get_run, _cancel_run, _quota | deferred; only where Claude Code is installed
 agy_cli_run_task, _get_run, _cancel_run | deferred; only where Antigravity (@{tt}agy@{utt}) is installed
 forge_repo, _issue, _pr, _ci | deferred; @{" Forge " link forge/main}, each with an operation; without a usable repository only forge_repo status
@@ -312,8 +312,7 @@ of @{tt}tool_search@{utt}; it loads them before the first call (see
 @{tt}bundle@{utt} to every OKF call -- there is no default.
 
 The explorer has @{tt}coder_fs_ro@{utt}'s five read tools and the
-context engineer's; the reviewer adds the skills tools and
-sequential_thinking; the tester has @{tt}coder_shell@{utt}, the read
+context engineer's; the reviewer adds the skills tools; the tester has @{tt}coder_shell@{utt}, the read
 tools and the context engineer's.
 
 @{h2}Semantic search
@@ -376,7 +375,7 @@ skills/coding-harness, skills/adversarial-review, skills/web-testing | @{tt}skil
 @{h2}What it needs
 
 The shared instances in @{tt}config/plugins.yaml@{utt}: @{tt}skills@{utt},
-@{tt}todo@{utt}, @{tt}ask_user@{utt}, @{tt}sequential_thinking@{utt},
+@{tt}todo@{utt}, @{tt}ask_user@{utt},
 @{tt}datetime@{utt}, @{tt}context_engineer@{utt},
 @{tt}project_instructions@{utt},
 @{tt}file_checkpoints@{utt}, @{tt}tool_preload@{utt}; optionally @{tt}coding_cli@{utt},

@@ -52,7 +52,6 @@ plugins:
           allowed:
             - "+coder_fs_ro/*"
             - "+skills/*"
-            - "+sequential_thinking/*"
             
         hooks:
           enabled: true

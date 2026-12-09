@@ -19,6 +19,9 @@ from agent_system.tools.base import ToolServerRegistry
 
 ANSWER = "Done. Shall I push?"
 TAGGED = f"{ANSWER}\n<suggested_reply>yes, push</suggested_reply>\n"
+# The tag in the parameter syntax of a model's own tool-call format: as seen, and with the format's prefix.
+PARAMETER = f'{ANSWER}\n\n<parameter name="suggested_reply">yes, push</｜DSML｜ parameter>\n'
+DSML_PARAMETER = f'{ANSWER}\n<｜DSML｜parameter name="suggested_reply" string="true">yes</｜DSML｜parameter>'
 
 
 def _agent(**agent_config):
@@ -73,6 +76,19 @@ def test_only_a_tag_at_the_end_comes_off(text, expected):
     assert reply_suggestion.split(text) == (expected or (text, None))
 
 
+def test_the_tag_written_as_a_tool_call_parameter_comes_off_too():
+    # A model that writes the tag in the parameter syntax of its own tool-call format.
+    text = f'{ANSWER}\n\n<parameter name="suggested_reply">yes, push</｜DSML｜ parameter>'
+    assert reply_suggestion.split(text) == (ANSWER, "yes, push")
+    # Not at the end: the answer stays as it is.
+    middle = 'Write <parameter name="suggested_reply">x</｜DSML｜ parameter> at the end.'
+    assert reply_suggestion.split(middle) == (middle, None)
+    assert reply_suggestion.split(DSML_PARAMETER) == (ANSWER, "yes")
+    # Cut off inside it: the opened form goes, with no reply.
+    for begun in ('<parameter name="suggested_reply">ye', "<parameter name=", "<｜DSML｜par"):
+        assert reply_suggestion.split(f"{ANSWER}\n{begun}", "length") == (ANSWER, None), begun
+
+
 def test_a_model_stuck_in_a_loop_of_tags_loses_them_all():
     assert reply_suggestion.split(ANSWER + "<suggested_reply>yes</suggested_reply>" * 3000) == (ANSWER, "yes")
 
@@ -88,7 +104,8 @@ def test_an_answer_cut_off_inside_the_tag_loses_the_tag_and_suggests_nothing():
     assert reply_suggestion.split(cut, "stop") == (cut, None)
 
 
-@pytest.mark.parametrize("tagged", [TAGGED, f"{TAGGED}<suggested_reply>no</suggested_reply>"], ids=["one", "two"])
+@pytest.mark.parametrize("tagged", [TAGGED, f"{TAGGED}<suggested_reply>no</suggested_reply>", PARAMETER, DSML_PARAMETER],
+                         ids=["one", "two", "parameter", "dsml_parameter"])
 def test_the_stream_never_shows_the_tag_and_stays_a_prefix_of_the_answer(tagged):
     for size in range(1, len(tagged) + 1):
         held, shown = reply_suggestion.StreamFilter(), ""

@@ -80,7 +80,6 @@ plugins:
             - "+skills/*"                   # read the bundled reference files
             - "+todo/*"                     # the task list, visible across turns
             - "+coder_okf/*"                # durable project knowledge it wrote
-            - "+sequential_thinking/*"      # think a hard step through
             - "+datetime/*"
             # Claude Code, where it is installed: without the claude executable
             # the instance offers no tools, and the prompt's section on it is
@@ -121,7 +120,6 @@ plugins:
             - "duckduckgo_search/*"
             - "web_scraper/*"
             - "datetime/*"
-            - "sequential_thinking/*"
             - "playwright.*"
 
           # semantic_search is ON since 18.09.2026 and no longer blocked here:
@@ -140,12 +138,14 @@ plugins:
             # sub-agent finishes. Every such turn is paid for again on every
             # later call, for a context the agent already has.
             #
-            # Nothing is lost. All three sources are the agent's OWN tool
-            # calls, so they sit in the transcript already, and the tools are
-            # in its allowlist to re-read on demand:
+            # Nothing is lost. The sources are the agent's OWN tool calls, so
+            # they sit in the transcript already, and the tools are in its
+            # allowlist to re-read on demand:
             #   todo                -> `todo` (operation: list)
-            #   thinking sessions   -> the thoughts are its own tool results
             #   live sub-agents     -> `coder_sam_manage_sub_agent` (list)
+            # The thinking-sessions hook has no source here: sequential_thinking
+            # is not offered (a tool input field for thoughts makes Claude
+            # refuse the request). It stays off should the tool come back.
             # The three sub-agent NAMES are in the prompt anyway, so the
             # injected "available agents" line was a duplicate of a line that
             # is already in the cached prefix for free.

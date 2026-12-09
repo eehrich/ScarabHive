@@ -97,7 +97,6 @@ plugins:
           allowed:
             - "+basic_operations/*"
             - "+datetime/*"
-            - "+sequential_thinking/*"
             - "+todo/*"
             - "+tavily_search/*"
             - "+context_engineer/*"
@@ -112,8 +111,6 @@ plugins:
         hooks:
           enabled: true
           overrides:
-            sequential_thinking.inject_active_sessions:
-              enabled: true
             todo.inject_todo_tasks:
               enabled: true
             # OKF context injection: fold relevant infra knowledge (hosts,

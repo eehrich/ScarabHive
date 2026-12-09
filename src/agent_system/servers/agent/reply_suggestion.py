@@ -31,6 +31,16 @@ _TRAILING = re.compile(re.escape(OPEN) + r"((?:(?!" + re.escape(CLOSE) + r").)*)
 #: The answer was cut off (the output cap, a stream that ended early): an opened tag may lack its end.
 _CUT = ("length", "incomplete_stream")
 
+#: The tag as a model writes it in the parameter syntax of its own tool-call format
+#: (``<parameter name="suggested_reply">yes</｜DSML｜ parameter>``), at the end of the answer.
+_PARAMETER_OPEN = r'<[^<>]{0,40}?parameter\s+name="suggested_reply"[^<>]*>'
+_AS_PARAMETER = re.compile(_PARAMETER_OPEN + r'([^<]*)</[^<>]*parameter>(\s*)\Z')
+#: That form opened and not followed by anything else (yet): a streaming answer may still end on it.
+_PARAMETER_PENDING = re.compile(r'<[^<>]{0,40}?parameter\s+name="suggested_reply"'
+                                r'(?:[^<>]*\Z|[^<>]*>[^<]*(?:<(?:/[^<>]*>?)?)?\s*\Z)')
+#: How the parameter form begins, for an answer that ends on the beginning of one.
+_PARAMETER_STARTS = ('<parameter name="suggested_reply">', '<｜DSML｜parameter name="suggested_reply">')
+
 
 def enabled(agent_config: Any) -> bool:
     """Whether the agent suggests replies (agent_config may be None, or absent on a test stand-in)."""
@@ -45,12 +55,14 @@ def split(text: str, finish_reason: Optional[str] = None) -> tuple[str, Optional
     suggestion, and the tag must not reach the user. Only on a cut -- an answer that merely ends
     on a mention of the opening tag is left alone.
     """
+    text = _AS_PARAMETER.sub(lambda m: f"{OPEN}{m.group(1)}{CLOSE}{m.group(2)}", text)
     end = len(text)
     if finish_reason in _CUT:
         opened = _opened_at(text)
         # A beginning of the tag ("<s") may be anything else the answer was cut in: the tag's only after another
         # tag, or with enough of it there.
-        if text.startswith("<sugg", opened) or _tags_from(text, opened) < opened:
+        if (text.startswith(("<sugg", "<parameter", "<｜DSML"), opened) or _PARAMETER_PENDING.match(text, opened)
+                or _tags_from(text, opened) < opened):
             end = opened
     start = _tags_from(text, end)
     if start == len(text):
@@ -75,9 +87,15 @@ def _opened_at(text: str) -> int:
     start = text.rfind(OPEN)
     if start >= 0 and CLOSE not in text[start:]:
         return start
+    # The tag in the parameter syntax of a model's tool-call format (_AS_PARAMETER), nothing after it.
+    name = text.rfind('name="suggested_reply"')
+    if name >= 0:
+        start = text.rfind("<", 0, name)
+        if start >= 0 and _PARAMETER_PENDING.match(text, start):
+            return start
     # The answer ends on the beginning of an opening tag ("<sugg"): it may become one.
-    for length in range(min(len(OPEN) - 1, len(text)), 0, -1):
-        if OPEN.startswith(text[-length:]):
+    for length in range(min(max(map(len, (OPEN, *_PARAMETER_STARTS))) - 1, len(text)), 0, -1):
+        if any(opening.startswith(text[-length:]) for opening in (OPEN, *_PARAMETER_STARTS)):
             return len(text) - length
     return len(text)
 
