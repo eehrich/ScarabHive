@@ -154,10 +154,11 @@ def test_an_agent_without_a_shell_is_not_told_to_run_tests(config):
 #: call, and nothing about the run looks wrong. The todo list is not among
 #: them on purpose: the coder runs it so the plan of a long run stays in view
 #: after the calls that built it scrolled away (appended, never at the head --
-#: the todo plugin's test_plugin_todo_duplicate_injection).
+#: the todo plugin's test_plugin_todo_duplicate_injection). Nor is the
+#: sub-agent hook: with only_run_ends it appends only a background run that
+#: ended unread, news the transcript does not hold (guarded below).
 _PREFIX_CHURNING_HOOKS = [
     "sequential_thinking.inject_active_sessions",
-    "coder_sam.inject_sub_agent_context",
 ]
 
 
@@ -183,6 +184,20 @@ def test_no_hook_rewrites_the_cached_prefix_mid_turn(config, agent, hook):
         f"{agent} enables {hook}, which appends a new block whenever a thought "
         "or a sub-agent changes, mid-turn -- so every later call in the turn "
         "pays for a duplicate of what the agent already has in its transcript"
+    )
+
+
+@pytest.mark.parametrize("agent", HARNESS_AGENTS)
+def test_the_sub_agent_hook_runs_only_on_run_ends(config, agent):
+    """The full sub-agent list appends whenever a sub-agent changes, mid-turn,
+    like the hooks above; only_run_ends appends just an ending nobody read."""
+    hooks = getattr(_agent_config(config, agent), "hooks", None)
+    override = (getattr(hooks, "overrides", None) or {}).get("coder_sam.inject_sub_agent_context")
+    if not isinstance(override, dict) or override.get("enabled") is not True:
+        return
+    assert override.get("only_run_ends") is True, (
+        f"{agent} runs the sub-agent hook without only_run_ends, so every status "
+        "change mid-turn appends a new copy of the list"
     )
 
 

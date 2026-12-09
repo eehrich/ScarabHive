@@ -210,6 +210,10 @@ config:
       # Shows N: the open ones first, then the most recently created
       max_sub_agents_shown: 10
       show_completed: false  # true = archived ones too (failed and cancelled are always shown)
+      # true = append only a background run that ended (done, failed, cancelled)
+      # and was not read yet, once; a spawn, a blocking run, a run the agent read
+      # with wait/poll or cancelled itself append nothing
+      only_run_ends: false
       format: markdown
   # Phase-based agent filtering (optional, top-level key of the server entry)
   # Filters the "Available agents" list based on a session template variable

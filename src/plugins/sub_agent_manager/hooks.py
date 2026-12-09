@@ -46,6 +46,7 @@ class SubAgentContextInjector:
         phase_filtering_config: Optional[Dict[str, Any]] = None,
         *,
         status_of: Callable[[Dict[str, Any]], Awaitable[str]],
+        announce_ending: Optional[Callable[[str], bool]] = None,
     ):
         """Initialize the context injector.
 
@@ -70,6 +71,11 @@ class SubAgentContextInjector:
         self.max_sub_agents_shown = self.config.get("max_sub_agents_shown", 10)
         self.show_completed = self.config.get("show_completed", False)
         self.format = self.config.get("format", "markdown")
+        # Announce only a run that ended, not a spawn or a continue. Whether an
+        # ending is unread and not yet announced is the server's to say (its job
+        # table), as the injector is built anew for every call.
+        self.only_run_ends = bool(self.config.get("only_run_ends", False))
+        self.announce_ending = announce_ending or (lambda _instance_id: False)
         # Marks the injected message so this instance recognises exactly its
         # own previous block -- never a tool result or user text that quotes
         # the header. Recognises, not replaces: the old block stays.
@@ -145,6 +151,9 @@ class SubAgentContextInjector:
                     logger.warning(f"[SubAgentContext] Unexpected error listing sub-agents: {e}")
                 return HookResult(success=True, modified=False, context=context)
 
+            if self.only_run_ends:
+                return await self._announce_run_ends(context, sub_agents, phase_allowed_agents, current_phase)
+
             messages = context.messages
             previous = next((m for m in reversed(messages)
                              if self._is_own_block(m)), None)
@@ -208,6 +217,28 @@ class SubAgentContextInjector:
                 context=context,
                 metadata={"error": str(e)}
             )
+
+    async def _announce_run_ends(
+        self,
+        context: HookContext,
+        sub_agents: List[Dict[str, Any]],
+        phase_allowed_agents: Optional[List[str]],
+        current_phase: Optional[str],
+    ) -> HookResult:
+        """Append the sub-agents whose background run ended unread, each once, and nothing else.
+
+        A blocking run is never announced: the call waited for it, so the caller has its
+        answer. Nor is one the caller already read (poll, wait, continue) or ended itself."""
+        ended = [{**s, "status": await self.status_of(s)} for s in sub_agents
+                 if self.announce_ending(s.get("instance_id", ""))]
+        if not ended:
+            return HookResult(success=True, modified=False, context=context)
+        content = self._build_context_message(ended, phase_allowed_agents, current_phase,
+                                              title="Sub-Agent Runs Ended")
+        context.messages.append(ChatMessage(role=DEVELOPER, content=content, injected_by=self.marker))
+        logger.info(f"[SubAgentContext] {len(ended)} sub-agent run(s) ended in session {context.session_id}")
+        return HookResult(success=True, modified=True, context=context,
+                          metadata={"sub_agents_count": len(ended)})
 
     def _is_own_block(self, msg: Any) -> bool:
         """This instance's injected block, or an unmarked one persisted before the marker."""
@@ -277,7 +308,8 @@ class SubAgentContextInjector:
         self, 
         sub_agents: List[Dict[str, Any]],
         phase_allowed_agents: Optional[List[str]] = None,
-        current_phase: Optional[str] = None
+        current_phase: Optional[str] = None,
+        title: str = "Sub-Agents",
     ) -> str:
         """Build the context message content from sub-agent metadata.
 
@@ -290,18 +322,19 @@ class SubAgentContextInjector:
             Formatted context message string
         """
         if self.format == "markdown":
-            return self._build_markdown_context(sub_agents, phase_allowed_agents, current_phase)
+            return self._build_markdown_context(sub_agents, phase_allowed_agents, current_phase, title)
         else:
-            return self._build_text_context(sub_agents)
+            return self._build_text_context(sub_agents, title)
 
     def _build_markdown_context(
         self, 
         sub_agents: List[Dict[str, Any]],
         phase_allowed_agents: Optional[List[str]] = None,
-        current_phase: Optional[str] = None
+        current_phase: Optional[str] = None,
+        title: str = "Sub-Agents",
     ) -> str:
         """Build compact Markdown table context message with phase-aware agent list."""
-        lines = ["## Sub-Agents\n"]
+        lines = [f"## {title}\n"]
 
         # Show phase-allowed agents if configured
         if phase_allowed_agents and current_phase:
@@ -328,9 +361,9 @@ class SubAgentContextInjector:
 
         return "\n".join(lines)
 
-    def _build_text_context(self, sub_agents: List[Dict[str, Any]]) -> str:
+    def _build_text_context(self, sub_agents: List[Dict[str, Any]], title: str = "Sub-Agents") -> str:
         """Build plain text context message."""
-        lines = ["SUB-AGENTS:", ""]
+        lines = [f"{title.upper()}:", ""]
 
         for i, sub_agent in enumerate(sub_agents, 1):
             instance_id = sub_agent.get("instance_id", "unknown")

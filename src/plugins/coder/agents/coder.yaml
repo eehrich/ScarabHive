@@ -169,14 +169,13 @@ plugins:
             coder_okf.okf_context_injection:
               enabled: true
               hook_bundle: data/okf/coder
-            # Off on purpose (it defaults to off; spelled out because the coder
-            # does use sub-agents). It appends a turn whenever a sub-agent's
-            # state changes, for what the agent already has: its own spawn
-            # calls, and `coder_sam_manage_sub_agent` (list) to re-read. The
-            # three sub-agent NAMES are in the prompt anyway, in the cached
-            # prefix for free.
+            # A background sub-agent run that ended (done, failed, cancelled)
+            # and was not read yet, appended once as a turn at the end of the
+            # history: seen without a `coder_sam_manage_sub_agent` poll. A
+            # spawn, a blocking run or one the agent waited for appends nothing.
             coder_sam.inject_sub_agent_context:
-              enabled: false
+              enabled: true
+              only_run_ends: true
             # Long coding sessions overflow the window; without this the run
             # dies at the context limit instead of compacting.
             context_engineer.engineer_context:

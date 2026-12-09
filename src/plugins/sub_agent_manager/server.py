@@ -503,6 +503,7 @@ class SubAgentManagerServer(
                 self.allowed_agents,
                 phase_filtering_config,
                 status_of=status_of,
+                announce_ending=self._announce_ending,
             )
 
             # Delegate to injector

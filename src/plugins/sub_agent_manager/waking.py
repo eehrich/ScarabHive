@@ -104,6 +104,19 @@ class ParentWaking:
         job = self._async_jobs.get(instance_id)
         return bool(job and job.get("_awaiting_poll"))
 
+    def _announce_ending(self: SubAgentManagerServer, instance_id: str) -> bool:
+        """Whether the sub-agent hook (only_run_ends) should announce this ending now, once.
+
+        An unread ending the caller did not bring about itself; the mark sits on the job, so
+        it goes when the job is read. Marked when asked: a pre_llm_call whose LLM call then
+        fails has spent it, and the ending still waits for a poll or wait.
+        """
+        job = self._async_jobs.get(instance_id)
+        if not job or not job.get("_awaiting_poll") or job.get("_ended_by_caller") or job.get("_announced"):
+            return False
+        job["_announced"] = True
+        return True
+
     async def _ending_still_unread(self: SubAgentManagerServer, instance_id: str, manager: Optional[SubAgentManager],
                                    parent_session_id: str, user_id: str, stored: bool) -> bool:
         """`_ending_is_unread`, and for an ending stored unread, the stored state too -- the guard

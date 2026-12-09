@@ -62,11 +62,13 @@ plugins:
             gamedev_okf.okf_context_injection:
               enabled: true
               hook_bundle: data/okf/gamedev
-            # Off, like coder_sam's in the coder: the agent lists its
+            # Off, the coder's inherited one included: the agent lists its
             # sub-agents with a tool call when it needs to. Switched on, the
             # hook appends a developer turn whenever that list changes; it
             # no longer touches the cached prefix.
             gamedev_sam.inject_sub_agent_context:
+              enabled: false
+            coder_sam.inject_sub_agent_context:
               enabled: false
 
       metadata:
