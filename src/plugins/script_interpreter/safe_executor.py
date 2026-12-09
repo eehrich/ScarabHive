@@ -6,7 +6,9 @@ This allows for loops and if statements while maintaining security.
 import ast
 import time
 import builtins
+import inspect
 import math
+import operator
 import re
 from .errors import UnsupportedFeatureError
 
@@ -40,6 +42,19 @@ _SEEDED_BY_TYPE = {t: n for n, t in _SEEDED_TYPES.items()}
 #: and `%` grows quadratically from there -- the event loop of the whole
 #: process stood still for seconds.
 _MAX_INT_BITS = 200_000
+
+#: The binary operators a script may use, for `a op b` and `a op= b` alike (on sets, | & ^ are union and so on).
+_BINOPS = {
+    ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod, ast.Pow: operator.pow,
+    ast.BitOr: operator.or_, ast.BitAnd: operator.and_, ast.BitXor: operator.xor,
+    ast.LShift: operator.lshift, ast.RShift: operator.rshift,
+}
+#: `s |= t` and the like change a set or dict in place, as in Python (another name for it sees the change). Not
+#: lists: `l += x` extends with any iterable, past the size guard, which checks only what `+` would take.
+_INPLACE_ON_CONTAINERS = {
+    ast.BitOr: operator.ior, ast.BitAnd: operator.iand, ast.BitXor: operator.ixor, ast.Sub: operator.isub,
+}
 #: Three-argument pow(): the exponent's and the modulus's bit lengths. 1024/1024
 #: took ~2 ms, 8192/8192 over 700 ms.
 _MAX_POWMOD_BITS = 2048
@@ -178,6 +193,10 @@ class SafeExecutor:
         # for anyone who REPORTS variables.
         self.variables = dict(_SEEDED_TYPES)
         self.user_functions = {}  # Store user-defined functions
+        self._global_stack = []  # see _enter_frame
+        self._module_scope = self.variables
+        self._global_seq = 0  # counts writes to globals; _global_written: name -> the count at its last write
+        self._global_written = {}
         self.output_buffer = []
         self._output_len = 0  # length of "\n".join(output_buffer), kept running
         self.start_time = None
@@ -229,6 +248,12 @@ class SafeExecutor:
                         f"avoid blocking the interpreter"
                     )
             return
+        if (isinstance(op, ast.LShift) and isinstance(left, int) and isinstance(right, int)
+                and right > 0 and left.bit_length() + right > _MAX_INT_BITS):
+            raise ValueError(
+                f"'<<' result too large ({left.bit_length() + right} bits exceeds the "
+                f"{_MAX_INT_BITS}-bit limit); rejected to avoid blocking the interpreter"
+            )
         if (isinstance(op, (ast.Mult, ast.FloorDiv, ast.Mod))
                 and isinstance(left, int) and isinstance(right, int)):
             bits = left.bit_length() + right.bit_length()
@@ -736,14 +761,18 @@ class SafeExecutor:
         for child in ast.iter_child_nodes(node):
             self.validate_ast_security(child)
 
+    @staticmethod
+    def _check_variable_name(var_name):
+        """A name a script may bind: '_' alone as a throwaway, no other leading underscore, no builtin hook."""
+        if (var_name.startswith('_') and var_name != '_') or var_name in ['__builtins__', '__import__', 'eval', 'exec']:
+            raise RuntimeError(f"Variable name '{var_name}' is not allowed")
+
     def assign_target(self, target, value):
         """Assign a value to a potentially complex target (supports unpacking)"""
         if isinstance(target, ast.Name):
             # Simple variable assignment with security check
             var_name = target.id
-            # Allow single underscore '_' as throwaway variable, but block other underscore patterns
-            if (var_name.startswith('_') and var_name != '_') or var_name in ['__builtins__', '__import__', 'eval', 'exec']:
-                raise RuntimeError(f"Variable name '{var_name}' is not allowed")
+            self._check_variable_name(var_name)
             self.variables[var_name] = value
             
         elif isinstance(target, (ast.Tuple, ast.List)):
@@ -848,23 +877,13 @@ class SafeExecutor:
             rhs_value = self.eval_expression(node.value)
             
             # Perform the operation
-            self._guard_binop_size(node.op, current_value, rhs_value)
-            if isinstance(node.op, ast.Add):
-                new_value = current_value + rhs_value
-            elif isinstance(node.op, ast.Sub):
-                new_value = current_value - rhs_value
-            elif isinstance(node.op, ast.Mult):
-                new_value = current_value * rhs_value
-            elif isinstance(node.op, ast.Div):
-                new_value = current_value / rhs_value
-            elif isinstance(node.op, ast.FloorDiv):
-                new_value = current_value // rhs_value
-            elif isinstance(node.op, ast.Mod):
-                new_value = current_value % rhs_value
-            elif isinstance(node.op, ast.Pow):
-                new_value = current_value ** rhs_value
-            else:
+            binop = _BINOPS.get(type(node.op))
+            if binop is None:
                 raise RuntimeError(f"Unsupported augmented assignment operator: {type(node.op).__name__}")
+            if isinstance(current_value, (set, dict)) and type(node.op) in _INPLACE_ON_CONTAINERS:
+                binop = _INPLACE_ON_CONTAINERS[type(node.op)]
+            self._guard_binop_size(node.op, current_value, rhs_value)
+            new_value = binop(current_value, rhs_value)
             
             # Assign the new value back
             if isinstance(node.target, ast.Name):
@@ -955,21 +974,26 @@ class SafeExecutor:
             if func_name.startswith('_') or func_name in ['__builtins__', '__import__', 'eval', 'exec']:
                 raise RuntimeError(f"Function name '{func_name}' is not allowed")
             
-            # Store function definition (AST node and parameter names with defaults)
-            param_names = [arg.arg for arg in node.args.args]
-            # Handle default values for parameters
-            defaults = []
-            if node.args.defaults:
-                # Evaluate default values
-                for default_node in node.args.defaults:
-                    defaults.append(self.eval_expression(default_node))
-            
+            # Defaults are evaluated here, once, as Python does. The signature binds a call by Python's own rules:
+            # keywords, *args, **kwargs, keyword-only -- keywords were dropped silently before, f(1, b=5) ran as f(1).
+            signature = self._signature(node.args)
+            global_names = self._global_names(node.body)
+            # a parameter or a global binds a name as an assignment does, under the same rule
+            for name in [*signature.parameters, *global_names]:
+                self._check_variable_name(name)
+            both = sorted(set(signature.parameters) & global_names)
+            if both:
+                raise RuntimeError(f"name '{both[0]}' is parameter and global")
             self.user_functions[func_name] = {
                 'node': node,
-                'params': param_names,
-                'defaults': defaults,
-                'num_required': len(param_names) - len(defaults)  # number of required parameters
+                'signature': signature,
+                # names a `global` in the body writes through to (not those of a nested def or lambda)
+                'globals': global_names,
             }
+            return None
+
+        elif isinstance(node, ast.Global):
+            # The names are collected when the function is defined (see call_user_function); nothing to do here.
             return None
             
         elif isinstance(node, ast.Return):
@@ -1127,42 +1151,11 @@ class SafeExecutor:
         elif isinstance(node, ast.BinOp):
             left = self.eval_expression(node.left)
             right = self.eval_expression(node.right)
-            self._guard_binop_size(node.op, left, right)
-
-            if isinstance(node.op, ast.Add):
-                return left + right
-            elif isinstance(node.op, ast.Sub):
-                return left - right
-            elif isinstance(node.op, ast.Mult):
-                return left * right
-            elif isinstance(node.op, ast.Div):
-                return left / right
-            elif isinstance(node.op, ast.Mod):
-                return left % right
-            elif isinstance(node.op, ast.Pow):
-                return left ** right
-            elif isinstance(node.op, ast.FloorDiv):
-                return left // right
-            elif isinstance(node.op, ast.BitOr):
-                # Set union: {1, 2} | {2, 3} or bitwise OR for integers
-                if isinstance(left, set) and isinstance(right, set):
-                    return left | right
-                else:
-                    return left | right  # Bitwise OR for integers
-            elif isinstance(node.op, ast.BitAnd):
-                # Set intersection: {1, 2} & {2, 3} or bitwise AND for integers
-                if isinstance(left, set) and isinstance(right, set):
-                    return left & right
-                else:
-                    return left & right  # Bitwise AND for integers
-            elif isinstance(node.op, ast.BitXor):
-                # Set symmetric difference: {1, 2} ^ {2, 3} or bitwise XOR for integers
-                if isinstance(left, set) and isinstance(right, set):
-                    return left ^ right
-                else:
-                    return left ^ right  # Bitwise XOR for integers
-            else:
+            binop = _BINOPS.get(type(node.op))
+            if binop is None:
                 raise RuntimeError(f"Unsupported binary operator: {type(node.op).__name__}")
+            self._guard_binop_size(node.op, left, right)
+            return binop(left, right)
                 
         elif isinstance(node, ast.UnaryOp):
             operand = self.eval_expression(node.operand)
@@ -1172,6 +1165,8 @@ class SafeExecutor:
                 return -operand
             elif isinstance(node.op, ast.Not):
                 return not operand
+            elif isinstance(node.op, ast.Invert):
+                return ~operand
             else:
                 raise RuntimeError(f"Unsupported unary operator: {type(node.op).__name__}")
 
@@ -1231,10 +1226,7 @@ class SafeExecutor:
             if isinstance(node.func, ast.Attribute):
                 obj = self.eval_expression(node.func.value)
                 method_name = node.func.attr
-                args = [self.eval_expression(arg) for arg in node.args]
-                kwargs = {}
-                for keyword in node.keywords:
-                    kwargs[keyword.arg] = self.eval_expression(keyword.value)
+                args, kwargs = self._call_arguments(node)
                 self._guard_method_size(obj, method_name, args, kwargs)
 
                 # Allow safe list methods
@@ -1274,14 +1266,11 @@ class SafeExecutor:
             if not func_name:
                 raise RuntimeError("Only simple function calls are supported")
             
-            args = [self.eval_expression(arg) for arg in node.args]
-            kwargs = {}
-            for keyword in node.keywords:
-                kwargs[keyword.arg] = self.eval_expression(keyword.value)
+            args, kwargs = self._call_arguments(node)
             
             # Check if it's a user-defined function
             if func_name in self.user_functions:
-                return self.call_user_function(func_name, args)
+                return self.call_user_function(func_name, args, kwargs)
             # Check if it's a lambda or callable variable
             elif func_name in self.variables:
                 func_obj = self.variables[func_name]
@@ -1384,6 +1373,7 @@ class SafeExecutor:
                 for name in target_names:
                     if name in self.variables:
                         saved_vars[name] = self.variables[name]
+                mark = self._global_seq
                 
                 try:
                     for item in iterable:
@@ -1404,11 +1394,7 @@ class SafeExecutor:
                 
                 finally:
                     # Restore target variables
-                    for name in target_names:
-                        if name in saved_vars:
-                            self.variables[name] = saved_vars[name]
-                        elif name in self.variables:
-                            del self.variables[name]
+                    self._restore_loop_vars(target_names, saved_vars, mark)
             
             eval_comprehension(node.generators, result)
             return result
@@ -1447,6 +1433,7 @@ class SafeExecutor:
                 for name in target_names:
                     if name in self.variables:
                         saved_vars[name] = self.variables[name]
+                mark = self._global_seq
                 
                 try:
                     for item in iterable:
@@ -1465,11 +1452,7 @@ class SafeExecutor:
                 
                 finally:
                     # Restore target variables  
-                    for name in target_names:
-                        if name in saved_vars:
-                            self.variables[name] = saved_vars[name]
-                        elif name in self.variables:
-                            del self.variables[name]
+                    self._restore_loop_vars(target_names, saved_vars, mark)
             
             eval_dict_comprehension(node.generators, result)
             return result
@@ -1512,6 +1495,7 @@ class SafeExecutor:
                 for name in target_names:
                     if name in self.variables:
                         saved_vars[name] = self.variables[name]
+                mark = self._global_seq
                 
                 try:
                     for item in iterable:
@@ -1530,11 +1514,7 @@ class SafeExecutor:
                 
                 finally:
                     # Restore target variables  
-                    for name in target_names:
-                        if name in saved_vars:
-                            self.variables[name] = saved_vars[name]
-                        elif name in self.variables:
-                            del self.variables[name]
+                    self._restore_loop_vars(target_names, saved_vars, mark)
             
             eval_set_comprehension(node.generators, result)
             return result
@@ -1573,6 +1553,7 @@ class SafeExecutor:
                 for name in target_names:
                     if name in self.variables:
                         saved_vars[name] = self.variables[name]
+                mark = self._global_seq
                 
                 try:
                     for item in iterable:
@@ -1591,11 +1572,7 @@ class SafeExecutor:
                 
                 finally:
                     # Restore target variables  
-                    for name in target_names:
-                        if name in saved_vars:
-                            self.variables[name] = saved_vars[name]
-                        elif name in self.variables:
-                            del self.variables[name]
+                    self._restore_loop_vars(target_names, saved_vars, mark)
             
             eval_generator_expression(node.generators, result)
             return result
@@ -1619,7 +1596,7 @@ class SafeExecutor:
                         raise RuntimeError(f"Lambda takes {len(self.param_names)} arguments but {len(args)} were given")
                     
                     # Save current state
-                    saved_vars = self.executor.variables.copy()
+                    saved_vars = self.executor._enter_frame(frozenset())  # a frame without globals of its own
                     
                     try:
                         # Set parameters
@@ -1631,7 +1608,7 @@ class SafeExecutor:
                     
                     finally:
                         # Restore state
-                        self.executor.variables = saved_vars
+                        self.executor._leave_frame(frozenset(), saved_vars)
             
             return LambdaFunction(self, param_names, node.body)
             
@@ -1865,55 +1842,143 @@ class SafeExecutor:
                 "error": error_info
             }
     
-    def call_user_function(self, func_name, args):
-        """Call a user-defined function safely."""
+    def _call_arguments(self, node: ast.Call) -> tuple:
+        """The positional and keyword arguments of a call, with f(*seq) and f(**mapping) unpacked."""
+        args: list = []
+        for arg in node.args:
+            if isinstance(arg, ast.Starred):
+                value = self.eval_expression(arg.value)
+                # a list or tuple only: they are built under the sandbox's size limits, a range(10**9) is not
+                if not isinstance(value, (list, tuple)):
+                    raise RuntimeError("* needs a list or tuple")
+                args.extend(value)
+            else:
+                args.append(self.eval_expression(arg))
+        kwargs: dict = {}
+        for keyword in node.keywords:
+            value = self.eval_expression(keyword.value)
+            if keyword.arg is not None:
+                if keyword.arg in kwargs:
+                    raise RuntimeError(f"got multiple values for keyword argument '{keyword.arg}'")
+                kwargs[keyword.arg] = value
+                continue
+            if not isinstance(value, dict) or not all(isinstance(k, str) for k in value):
+                raise RuntimeError("** needs a dict with string keys")
+            twice = sorted(kwargs.keys() & value.keys())
+            if twice:
+                raise RuntimeError(f"got multiple values for keyword argument '{twice[0]}'")
+            kwargs.update(value)
+        return args, kwargs
+
+    def _signature(self, spec: ast.arguments) -> inspect.Signature:
+        """The signature of a def, its defaults evaluated now."""
+        P = inspect.Parameter
+        positional = spec.posonlyargs + spec.args
+        defaults = [self.eval_expression(d) for d in spec.defaults]
+        first_default = len(positional) - len(defaults)
+        params = []
+        for i, arg in enumerate(positional):
+            kind = P.POSITIONAL_ONLY if i < len(spec.posonlyargs) else P.POSITIONAL_OR_KEYWORD
+            default = defaults[i - first_default] if i >= first_default else P.empty
+            params.append(P(arg.arg, kind, default=default))
+        if spec.vararg:
+            params.append(P(spec.vararg.arg, P.VAR_POSITIONAL))
+        for arg, default in zip(spec.kwonlyargs, spec.kw_defaults):
+            params.append(P(arg.arg, P.KEYWORD_ONLY,
+                            default=P.empty if default is None else self.eval_expression(default)))
+        if spec.kwarg:
+            params.append(P(spec.kwarg.arg, P.VAR_KEYWORD))
+        return inspect.Signature(params)
+
+    @staticmethod
+    def _global_names(body) -> set:
+        names: set = set()
+        todo = list(body)
+        while todo:
+            node = todo.pop()
+            if isinstance(node, ast.Global):
+                names.update(node.names)
+            elif not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+                todo.extend(ast.iter_child_nodes(node))
+        return names
+
+    def call_user_function(self, func_name, args, kwargs=None):
+        """Call a user-defined function safely.
+
+        The function runs on a copy of the variables, which is dropped afterwards -- its assignments are local --
+        except for the names it declares `global`: those are written back.
+        """
         if func_name not in self.user_functions:
             raise RuntimeError(f"Function '{func_name}' is not defined")
-        
+
         func_def = self.user_functions[func_name]
-        func_node = func_def['node']
-        param_names = func_def['params']
-        defaults = func_def.get('defaults', [])
-        num_required = func_def.get('num_required', len(param_names))
-        
-        # Check argument count - must have at least required args, at most total params
-        if len(args) < num_required or len(args) > len(param_names):
-            if defaults:
-                raise RuntimeError(f"Function '{func_name}' takes {num_required}-{len(param_names)} arguments but {len(args)} were given")
-            else:
-                raise RuntimeError(f"Function '{func_name}' takes {len(param_names)} arguments but {len(args)} were given")
-        
-        # Save current variable state
-        saved_vars = self.variables.copy()
-        
         try:
-            # Set function parameters as local variables
-            # First set provided arguments
-            for i, arg_value in enumerate(args):
-                self.variables[param_names[i]] = arg_value
-            
-            # Then set default values for remaining parameters
-            if len(args) < len(param_names):
-                for i in range(len(args), len(param_names)):
-                    default_index = i - num_required
-                    if default_index >= 0 and default_index < len(defaults):
-                        self.variables[param_names[i]] = defaults[default_index]
-            
-            # Execute function body
-            for stmt in func_node.body:
+            bound = func_def['signature'].bind(*args, **(kwargs or {}))
+        except TypeError as e:
+            raise RuntimeError(f"{func_name}(): {e}") from None
+        bound.apply_defaults()
+
+        globals_here = func_def['globals']
+        saved_vars = self._enter_frame(globals_here)
+        try:
+            self.variables.update(bound.arguments)
+            self._read_globals(globals_here)
+            for stmt in func_def['node'].body:
                 try:
                     self.execute_ast_node(stmt)
                 except FunctionReturn as ret:
-                    # Function returned a value
                     return ret.value
-            
-            # If no return statement was executed, return None
             return None
-            
         finally:
-            # Restore previous variable state
-            self.variables = saved_vars
-    
+            self._leave_frame(globals_here, saved_vars)
+
+    # A user function or lambda runs on a copy of the variables, dropped when it returns: its assignments are local.
+    # The names it declares `global` are the module's -- the variables restored after the outermost call. A write
+    # reaches the module when the frame is left, and before it calls another (which may read it); a frame reads its
+    # globals from the module on entry and again when a call returns.
+
+    def _enter_frame(self, globals_here):
+        saved_vars = self.variables.copy()
+        stack = self._global_stack  # the global names of each frame running, the innermost last
+        if not stack:  # called from the module: what is restored afterwards IS the module's scope
+            self._module_scope = saved_vars
+        else:
+            self._write_globals(stack[-1])
+        stack.append(globals_here)
+        return saved_vars
+
+    def _leave_frame(self, globals_here, saved_vars):
+        stack = self._global_stack
+        stack.pop()
+        self._write_globals(globals_here)  # to the module -- not into the caller's own variables
+        self.variables = saved_vars
+        if stack:
+            self._read_globals(stack[-1])
+
+    def _write_globals(self, names):
+        for name in names:
+            if name in self.variables:
+                self._module_scope[name] = self.variables[name]
+                self._global_seq += 1
+                self._global_written[name] = self._global_seq
+
+    def _read_globals(self, names):
+        for name in names:
+            if name in self._module_scope:
+                self.variables[name] = self._module_scope[name]
+            else:  # not a local of the caller that happens to share the name: the module has none
+                self.variables.pop(name, None)
+
+    def _restore_loop_vars(self, names, saved_vars, mark):
+        """After a comprehension: its loop variables as they were -- unless a function wrote one as a global since."""
+        for name in names:
+            if self._global_written.get(name, 0) > mark:
+                continue
+            if name in saved_vars:
+                self.variables[name] = saved_vars[name]
+            elif name in self.variables:
+                del self.variables[name]
+
     def reset(self):
         """Reset the executor state."""
         self.variables.clear()
@@ -1929,6 +1994,10 @@ class SafeExecutor:
             'set': set,
         })
         self.user_functions.clear()
+        self._global_stack = []
+        self._module_scope = self.variables
+        self._global_seq = 0
+        self._global_written = {}
         self.output_buffer.clear()
         self._output_len = 0
         self.start_time = None

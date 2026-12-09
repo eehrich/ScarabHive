@@ -187,43 +187,20 @@ level1()"""
 # === NEW ERROR HANDLER TESTS ===
 
 @pytest.mark.asyncio
-async def test_bitshift_operator_error(server, mock_status):
-    """Test that bitshift operators report correct error message."""
+async def test_an_unsupported_operator_is_named_in_the_error(server, mock_status):
+    """An operator the sandbox does not run (`@`) is named, not reported as "def not allowed"."""
     code = """
-def test_bitshift():
+def test_matmul():
     x = 8
-    return x >> 1
-test_bitshift()
+    return x @ 1
+test_matmul()
 """
     result = await server.call("script_interpreter_execute", {"code": code, "_status": mock_status})
-    
+
     assert "error" in result
     error = result["error"]
-    
-    # Should get specific bitshift error, not generic "def not allowed"
     assert error["type"] == "RuntimeError"
-    assert "Unsupported binary operator: RShift" in error["message"]
-    assert "category" in error
-    assert "line_number" in error
-
-
-@pytest.mark.asyncio 
-async def test_left_shift_operator_error(server, mock_status):
-    """Test that left shift operators report correct error message."""
-    code = """
-def test_lshift():
-    x = 4
-    return x << 2
-test_lshift()
-"""
-    result = await server.call("script_interpreter_execute", {"code": code, "_status": mock_status})
-    
-    assert "error" in result
-    error = result["error"]
-    
-    # Should get specific left shift error
-    assert error["type"] == "RuntimeError"  
-    assert "Unsupported binary operator: LShift" in error["message"]
+    assert "Unsupported binary operator: MatMult" in error["message"]
     assert "category" in error
     assert "line_number" in error
 
@@ -425,7 +402,7 @@ async def test_error_includes_line_numbers_and_context(server, mock_status):
     code = """
 x = 5
 y = 10
-result = x >> 2  # This should fail on line 4
+result = x @ 2  # This should fail on line 4
 z = 20
 """
     result = await server.call("script_interpreter_execute", {"code": code, "_status": mock_status})
@@ -439,7 +416,7 @@ z = 20
     
     # Should include problematic line
     assert "problematic_line" in error
-    assert "x >> 2" in error["problematic_line"]
+    assert "x @ 2" in error["problematic_line"]
     
     # Should include code context
     assert "code_context" in error
@@ -497,7 +474,7 @@ def fibonacci_fast(n):
     def helper(k):
         if k == 0:
             return (0, 1)
-        m, n = helper(k >> 1)  # Unsupported operator in nested context
+        m, n = helper(k @ 1)  # Unsupported operator in nested context
         c = m * (2 * n - m)
         d = m * m + n * n
         return (c, d) if k % 2 == 0 else (d, c + d)
@@ -510,8 +487,7 @@ result = fibonacci_fast(10)
     assert "error" in result
     error = result["error"]
     
-    # Should identify the bitshift operator error
-    assert "Unsupported binary operator: RShift" in error["message"]
+    assert "Unsupported binary operator: MatMult" in error["message"]
     # Note: The exact line context may vary based on when the error is detected
 
 
@@ -540,8 +516,7 @@ result = outer_function([1, 2, 3])
 async def test_error_message_consistency(server, mock_status):
     """Test that error messages are consistent in format and content."""
     test_cases = [
-        ("x = 5\ny = x >> 1", "Unsupported binary operator: RShift"),
-        ("x = 4\ny = x << 1", "Unsupported binary operator: LShift"), 
+        ("x = 5\ny = x @ 1", "Unsupported binary operator: MatMult"),
         ("result = repr([1,2,3])", "Function 'repr' is not allowed"),
         ("result = all([True, False])", "Function 'all' is not allowed"),
         ("_bad_var = 1", "Variable name '_bad_var' is not allowed"),

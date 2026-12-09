@@ -230,6 +230,11 @@ bin oct chr ord@{utt}, math (@{tt}sqrt floor ceil pow log exp sin cos
 @{tt}max@{utt} take @{tt}key=@{utt} (a @{tt}lambda@{utt}) and
 @{tt}default=@{utt}.
 
+Functions take keywords, defaults, @{tt}*args@{utt}, @{tt}**kwargs@{utt}
+and keyword-only parameters; @{tt}global@{utt} in a function writes the
+name at the script's top level, also from a nested call. Integers take @{tt}<< >> ~ | & ^@{utt}, also as @{tt}<<=@{utt}
+and the like.
+
 @{h2}What does not
 
 @{bullet}@{tt}import@{utt} -- there is no json module; use
@@ -237,7 +242,7 @@ bin oct chr ord@{utt}, math (@{tt}sqrt floor ceil pow log exp sin cos
 @{bullet}@{tt}break@{utt} and @{tt}continue@{utt}: use a flag, or a
 function that returns.
 @{bullet}@{tt}del@{utt}, @{tt}with@{utt}, @{tt}class@{utt},
-@{tt}assert@{utt}, @{tt}global@{utt}.
+@{tt}assert@{utt}, @{tt}nonlocal@{utt}.
 @{bullet}@{tt}zip any all map filter reversed@{utt}, @{tt}str.format@{utt}
 (use f-strings), @{tt}str.encode@{utt}.
 @{bullet}Names starting with @{tt}_@{utt} (@{tt}_@{utt} alone is allowed).

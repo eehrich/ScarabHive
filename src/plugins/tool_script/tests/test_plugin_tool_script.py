@@ -1084,3 +1084,24 @@ class TestInjectParams:
                         'result = call_tool("issues_op", operation="x")')
         assert res["status"] == "ok"
         assert agent.dispatched[0][1]["write_key"] == "SECRET_OK"
+
+
+class TestWrappedToolCalls:
+    @pytest.mark.asyncio
+    async def test_a_wrapper_adds_a_fixed_argument_and_passes_the_rest_on(self, agent):
+        """The shape a debugging script reached for: def dbg(**k) that sets the session and calls the tool."""
+        seen = []
+        agent.add_tool("probe_debug", lambda p: seen.append(dict(p)) or {"status": "ok", "value": 7},
+                       {"type": "object", "properties": {"action": {"type": "string"},
+                                                         "session": {"type": "string"}}})
+        res = await run(make_server(), agent, (
+            'S = "wfix"\n'
+            'def dbg(**k):\n'
+            '    k["session"] = S\n'
+            '    return call_tool("probe_debug", **k)\n'
+            'result = dbg(action="eval")["value"] << 1'
+        ))
+        assert res["status"] == "ok", res
+        assert res["result"] == 14
+        assert [{k: v for k, v in p.items() if not k.startswith("_")} for p in seen] == [
+            {"action": "eval", "session": "wfix"}]
