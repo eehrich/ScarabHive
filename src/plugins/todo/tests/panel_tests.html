@@ -35,7 +35,9 @@
   const cards = () => [...doc().querySelectorAll('#tasks article[data-task]')];
   const ids = () => cards().map((card) => card.dataset.task).join();
   const card = (id) => $(`#tasks article[data-task="${id}"]`);
-  const acts = (id) => [...card(id).querySelectorAll('button[data-act]')].map((button) => button.dataset.act).join();
+  // every card can be edited (its own check): the others name what else can be done
+  const acts = (id) => [...card(id).querySelectorAll('button[data-act]')].map((button) => button.dataset.act)
+    .filter((act) => act !== 'edit').join();
   const setFilter = (id, value) => {
     const select = $(`#${id}`);
     select.value = value;
@@ -372,6 +374,50 @@
     return offered && named && cancelled && emptied && marked && others && stays && kept && untouched && sameKept && switchedClosed
       && stored.added_by === 'user' && stored.priority === 'high' && stored.description === 'Umlauts are broken'
       && (await serverTasks('s-2')).length === before + 2;
+  });
+
+  await check('every task can be edited in the dialog: only what was changed is saved, the add dialog opens empty again', async () => {
+    await go('/plugins/todo/?session_id=s-3');
+    await until('the tasks of s-3', () => card('task_002'));
+    await autoOff();
+    const adder = () => $('#adder');
+    setView('all');
+    const everywhere = cards().length > 0 && cards().every((one) => one.querySelector('[data-act="edit"]'));
+    card('task_002').querySelector('[data-act="edit"]').click();
+    await until('the edit dialog', () => adder().open);
+    const filled = $('#addTitle').value === 'Third session task 2' && $('#addDescription').value === ''
+      && adder().querySelector('input[name="priority"]:checked').value === 'medium'
+      && $('#adderTitle').textContent.includes('task_002') && $('#adderNote').hidden;
+    await fetch('/__stub/prioritize', { method: 'POST' });  // an agent changes the priority while the dialog is open
+    $('#addTitle').value = 'Renamed in the panel';
+    $('#addDescription').value = 'New details';
+    $('#add').requestSubmit();
+    await until('the dialog closed and the renamed task', () => !adder().open && head('task_002').includes('Renamed in the panel'));
+    const saved = (await serverTasks('s-3')).find((task) => task.task_id === 'task_002');
+    const kept = saved.title === 'Renamed in the panel' && saved.description === 'New details' && saved.priority === 'critical';
+    card('task_002').querySelector('[data-act="edit"]').click();
+    await until('the edit dialog again', () => adder().open);
+    $('#addDescription').value = '';
+    $('#add').requestSubmit();
+    await until('the details cleared', async () => !adder().open
+      && (await serverTasks('s-3')).find((task) => task.task_id === 'task_002').description === null);
+    // deleted by an agent while its dialog is open: the save is refused, the dialog closes and the list loses it
+    card('task_003').querySelector('[data-act="edit"]').click();
+    await until('the edit dialog for the one deleted', () => adder().open);
+    await fetch('/__stub/drop', { method: 'POST' });
+    $('#addTitle').value = 'Saved into nothing';
+    $('#add').requestSubmit();
+    await until('the dialog closed and the deleted task gone', () => !adder().open && !card('task_003'));
+    $('#addTask').click();
+    await until('the add dialog', () => adder().open);
+    const fresh = $('#addTitle').value === '' && !$('#adderTitle').textContent.includes('task_') && !$('#adderNote').hidden;
+    $('#addTitle').value = 'Added after an edit';  // added, not saved over the task edited before
+    $('#add').requestSubmit();
+    await until('the task added after the edit', async () => !adder().open
+      && (await serverTasks('s-3')).some((task) => task.title === 'Added after an edit'));
+    const untouched = (await serverTasks('s-3')).find((task) => task.task_id === 'task_002').title === 'Renamed in the panel';
+    setView('open');
+    return everywhere && filled && kept && fresh && untouched;
   });
 
   await fetch('/__results', {

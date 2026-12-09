@@ -7,7 +7,7 @@ the pull request" (medium, not started) and task_006 "Update the changelog" (low
 task_002 after its creation: waiting on it without being blocked). Sessions ``s-2`` and ``s-3``: task_001 to
 task_003, "Second session task 1" to 3 and "Third session task 1" to 3, none started. Behind the panel's back in
 ``s-1``: POST /__stub/gone deletes task_003, POST /__stub/depend adds task_007 depending on task_005, POST
-/__stub/finish completes task_006, POST /__stub/cancel cancels task_007, POST /__stub/add adds a task. GET /__stub/asked counts the task lists asked for,
+/__stub/finish completes task_006, POST /__stub/cancel cancels task_007, POST /__stub/add adds a task; POST /__stub/prioritize makes task_002 of ``s-3`` critical, POST /__stub/drop deletes its task_003. GET /__stub/asked counts the task lists asked for,
 per session. With the cookie ``td_tasks=fails`` the task list fails, with ``td_tasks=slow`` it takes 1.5 s; with
 ``td_add=slow`` adding a task takes 1.5 s.
 """
@@ -109,6 +109,16 @@ def panel_app(tmp_path: Path):
         await plugin.server.create_todo("Added by an agent", context=S1)
         return {}
 
+    @app.post("/__stub/prioritize")
+    async def prioritize():
+        await plugin.server.update_todo("task_002", priority="critical", context={"session_id": "s-3"})
+        return {}
+
+    @app.post("/__stub/drop")
+    async def drop():
+        await plugin.server.delete_todo("task_003", context={"session_id": "s-3"})
+        return {}
+
     registry = PluginWebRegistry()  # the plugin's router and static files, mounted as the app mounts them
     registry.register_web_plugin("todo", plugin)
     registry.apply_to_app(app)
@@ -136,6 +146,7 @@ EXPECTED = [
     'the auto refresh runs from the start and a run event of the session brings a task an agent adds',
     'run events while a load is on its way start no second one, and read once more when it is in',
     'a task the user adds in a dialog goes on the list of the session shown, marked as theirs, and not twice',
+    'every task can be edited in the dialog: only what was changed is saved, the add dialog opens empty again',
 ]
 
 

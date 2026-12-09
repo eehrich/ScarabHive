@@ -575,8 +575,14 @@ class TodoServer(SchemaBasedHookToolServer):
         priority: Optional[str],
         set_depends_on: Optional[List[str]],
         add_depends_on: Optional[List[str]],
+        title: Optional[str] = None,
+        description: Optional[str] = None,
     ) -> Optional[str]:
         """Why an update would be refused, before it changes anything; None when it may go ahead."""
+        if title is not None and not 1 <= len(title.strip()) <= 200:
+            return "Title must be 1 to 200 characters"
+        if description is not None and len(description.strip()) > 2000:
+            return "Description must be at most 2000 characters"
         if progress is not None and not 0 <= progress <= 100:
             return "Progress must be between 0 and 100"
         if priority and priority.lower() not in {p.value for p in TaskPriority}:
@@ -1167,6 +1173,8 @@ class TodoServer(SchemaBasedHookToolServer):
         remove_depends_on: Optional[List[str]] = None,
         only_from: Optional[List[str]] = None,
         context: Optional[Dict[str, Any]] = None,
+        title: Optional[str] = None,
+        description: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Update task fields.
@@ -1185,6 +1193,8 @@ class TodoServer(SchemaBasedHookToolServer):
             only_from: Statuses the task must be in, else nothing changes and the answer is
                 ``status_changed`` -- for a change decided on a view of the task that may be out of date
             context: tool call context
+            title: New title (the panel's edit; not offered to the tool)
+            description: New description, "" clears it (the panel's edit; not offered to the tool)
 
         Returns:
             Updated task with change summary
@@ -1233,7 +1243,8 @@ class TodoServer(SchemaBasedHookToolServer):
             old_progress = task.progress if progress is not None else None
 
             # Decided before anything changes: a refused update must leave the task as it was
-            refusal = self._update_refusal(task, collection, progress, priority, set_depends_on, add_depends_on)
+            refusal = self._update_refusal(task, collection, progress, priority, set_depends_on, add_depends_on,
+                                           title, description)
             if refusal:
                 logger.info(f"Update rejected: {task_id}: {refusal}")
                 if status:
@@ -1289,6 +1300,15 @@ class TodoServer(SchemaBasedHookToolServer):
                 task.updated_at = datetime.now(UTC)
 
                 changes["progress"] = f"{old_progress} → {progress}"
+
+            if title is not None and title.strip() != task.title:
+                changes["title"] = f"{task.title} → {title.strip()}"
+                task.title = title.strip()
+                task.updated_at = datetime.now(UTC)
+            if description is not None and (description.strip() or None) != task.description:
+                task.description = description.strip() or None
+                task.updated_at = datetime.now(UTC)
+                changes["description"] = "changed" if task.description else "cleared"
 
             # Update priority
             if priority:

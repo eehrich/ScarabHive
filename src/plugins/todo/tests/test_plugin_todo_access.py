@@ -46,7 +46,7 @@ def test_her_own_session_s_tasks_and_not_another_users(served):
     assert foreign == client.get(f"{BASE}/tasks?session_id=s-nobody").json()
 
 
-@pytest.mark.parametrize("change", ["start", "complete", "delete"])
+@pytest.mark.parametrize("change", ["start", "complete", "delete", "edit"])
 def test_another_users_task_is_not_changed(served, change):
     client, viewer, _app, ids = served
     viewer["user"] = user("alice")
@@ -54,6 +54,8 @@ def test_another_users_task_is_not_changed(served, change):
     def ask(task_id):
         if change == "delete":
             return client.delete(f"{BASE}/tasks/{task_id}?session_id=s-bob")
+        if change == "edit":
+            return client.patch(f"{BASE}/tasks/{task_id}?session_id=s-bob", json={"title": "hijacked"})
         return client.post(f"{BASE}/tasks/{task_id}/{change}?session_id=s-bob")
 
     refused = ask(ids["s-bob"])

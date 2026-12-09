@@ -125,6 +125,7 @@ function taskRow(task) {
   const actions = [
     task.status === 'not-started' && !waiting(task) && button('start', 'play', 'Start'),
     (task.status === 'in-progress' || task.status === 'blocked' || waiting(task)) && button('complete', 'check', 'Complete'),
+    html`<button type="button" class="pk-btn pk-btn--sm pk-btn--ghost pk-btn--icon" data-act="edit" data-task="${task.task_id}" aria-label="Edit" title="Edit">${icon('pencil', { size: 'sm' })}</button>`,
     // the server refuses a task others depend on
     !task.blocks.length && html`<button type="button" class="pk-btn pk-btn--sm pk-btn--ghost pk-btn--icon" data-act="delete" data-task="${task.task_id}" aria-label="Delete" title="Delete">${icon('trash-2', { size: 'sm' })}</button>`,
   ].filter(Boolean);
@@ -186,6 +187,10 @@ async function act(button) {
   // the session and task of the row clicked: the list may be another session's by the time the answer is in
   const sessionId = shownFor;
   const task = tasks.find((one) => one.task_id === taskId);
+  if (action === 'edit') {
+    openAdder(task);
+    return;
+  }
   if (action === 'delete' && !await confirm(`Delete the task “${task.title}”?`,
     { title: 'Delete task', confirmLabel: 'Delete', danger: true })) return;
   button.disabled = true;  // until the row is drawn anew: a second click would be refused as out of date
@@ -198,17 +203,50 @@ async function act(button) {
 
 /** The session the dialog adds to: the one shown when it was opened (it closes when another is shown). */
 let addingFor = null;
+/** The task the dialog edits, as it was when opened; null when it adds one. */
+let editing = null;
 /** Counts the openings: an answer for an earlier one leaves the dialog as it is now. */
 let opened = 0;
 
-function openAdder() {
+function openAdder(task = null) {
   if (!shownFor) return;
   addingFor = shownFor;
+  editing = task;
   opened += 1;
   $('add').reset();
-  $('adderFor').textContent = `To the list of session ${shownFor}`;
+  if (task) {
+    $('addTitle').value = task.title;
+    $('addDescription').value = task.description || '';
+    const choice = $('add').querySelector(`input[name="priority"][value="${task.priority}"]`);
+    if (choice) choice.checked = true;
+  }
+  $('adderTitle').textContent = task ? `Edit ${task.task_id}` : 'New task for the agents';
+  $('adderFor').textContent = task ? `In the list of session ${shownFor}` : `To the list of session ${shownFor}`;
+  render($('addSubmit'), html`${icon(task ? 'check' : 'plus', { size: 'sm' })} ${task ? 'Save' : 'Add task'}`);
+  $('adderNote').hidden = Boolean(task);
   $('adder').showModal();
   $('addTitle').focus();
+}
+
+/** Only what was changed is sent: what an agent changed meanwhile in another field stays. */
+async function save(sessionId, task, mine) {
+  const now = { title: $('addTitle').value.trim(), description: $('addDescription').value.trim(),
+    priority: $('add').elements.priority.value };
+  const was = { title: task.title, description: task.description || '', priority: task.priority };
+  const changed = Object.fromEntries(Object.entries(now).filter(([key, value]) => value !== was[key]));
+  try {
+    if (Object.keys(changed).length) {
+      await api(`${BASE}tasks/${encodeURIComponent(task.task_id)}?session_id=${encodeURIComponent(sessionId)}`,
+        { method: 'PATCH', json: changed });
+      toast(`Saved ${task.task_id}`, { kind: 'ok' });
+    }
+  } catch (error) {
+    if (error.status !== 404) throw error;  // api() showed it; a refusal keeps the dialog with what was typed
+    // gone meanwhile (an agent deleted it): there is nothing left to save into
+  } finally {
+    refresh();
+  }
+  if (mine === opened && $('adder').open) $('adder').close();
 }
 
 /** A task of the user's own: the agents see it, marked as the user's, on their next step. */
@@ -221,6 +259,10 @@ async function add(event) {
   const button = $('addSubmit');
   button.disabled = true;
   try {
+    if (editing) {
+      await save(sessionId, editing, mine);
+      return;
+    }
     const result = await api(`${BASE}tasks?session_id=${encodeURIComponent(sessionId)}`, {
       method: 'POST',
       json: {
@@ -260,7 +302,7 @@ $('filters').addEventListener('change', (event) => {
 });
 $('query').addEventListener('input', drawTasks);
 $('add').addEventListener('submit', add);
-$('addTask').addEventListener('click', openAdder);
+$('addTask').addEventListener('click', () => openAdder());
 $('tasks').addEventListener('click', (event) => {
   const tag = event.target.closest('button[data-tag]');
   if (tag) {

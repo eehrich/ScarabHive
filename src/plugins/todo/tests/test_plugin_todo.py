@@ -227,6 +227,24 @@ async def test_update_todo_only_from_changes_nothing_in_another_status(server: T
 
 
 @pytest.mark.asyncio
+async def test_update_todo_title_and_description(server: TodoServer, mock_context: Dict[str, Any]):
+    """The panel's edit: a new title and details, "" clears the details; an empty title is refused and changes nothing."""
+    task_id = (await server.create_todo(title="Old title", description="Old details", context=mock_context))["task_id"]
+
+    refused = await server.update_todo(task_id=task_id, title="  ", description="", context=mock_context)
+    assert refused["status"] == "validation_failed"
+    task = (await server.get_todo(task_id, context=mock_context))["task"]
+    assert (task["title"], task["description"]) == ("Old title", "Old details")
+
+    edited = await server.update_todo(task_id=task_id, title=" New title ", description="New details", context=mock_context)
+    assert (edited["task"]["title"], edited["task"]["description"]) == ("New title", "New details")
+    assert set(edited["changes"]) == {"title", "description"}
+    cleared = await server.update_todo(task_id=task_id, description="", context=mock_context)
+    task = (await server.get_todo(task_id, context=mock_context))["task"]
+    assert (cleared["changes"], task["title"], task["description"]) == ({"description": "cleared"}, "New title", None)
+
+
+@pytest.mark.asyncio
 async def test_update_todo_progress(server: TodoServer, mock_context: Dict[str, Any]):
     """Test progress update"""
     created = await server.create_todo(title="Test", context=mock_context)

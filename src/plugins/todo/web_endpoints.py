@@ -40,6 +40,15 @@ class TaskForm(BaseModel):
     priority: Literal["low", "medium", "high", "critical"] = "medium"
 
 
+class TaskEdit(BaseModel):
+    """What the panel changes in a task: only the fields sent, so a change an agent made meanwhile to another one stays."""
+
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    title: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    description: Optional[str] = Field(default=None, max_length=2000)  # "" clears it
+    priority: Optional[Literal["low", "medium", "high", "critical"]] = None
+
+
 #: What list_todos answers for a session without tasks (all of its defaults): another user's session answers so.
 NO_TASKS = {"total_count": 0, "filtered_count": 0, "returned_count": 0, "offset": 0, "limit": None,
             "has_more": False, "next_offset": None, "tasks": [], "filters_applied": {}}
@@ -99,6 +108,15 @@ class TodoWebFactory:
         return answered(await self.server.update_todo(task_id=task_id, new_status="completed",
                                                       only_from=["not-started", "in-progress", "blocked"],
                                                       context={"session_id": session_id}))
+
+    async def edit_task(self, request: Request, task_id: str, form: TaskEdit, session_id: str = SESSION,
+                        current_user: Optional[User] = Depends(get_optional_user)) -> dict:
+        await not_there(request, current_user, session_id, task_id)
+        result = answered(await self.server.update_todo(task_id=task_id, title=form.title, description=form.description,
+                                                        priority=form.priority, context={"session_id": session_id}))
+        if result["status"] == "validation_failed":
+            raise HTTPException(status_code=409, detail=result["message"])
+        return result
 
     async def delete_task(self, request: Request, task_id: str, session_id: str = SESSION,
                           current_user: Optional[User] = Depends(get_optional_user)) -> dict:

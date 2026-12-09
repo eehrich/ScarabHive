@@ -46,6 +46,12 @@ web_ui:
       description: "Complete a task"
 
     - path: "/tasks/{task_id}"
+      method: "PATCH"
+      handler: "edit_task"
+      response_type: "json"
+      description: "Change a task's title, details or priority (only the fields sent)"
+
+    - path: "/tasks/{task_id}"
       method: "DELETE"
       handler: "delete_task"
       response_type: "json"
