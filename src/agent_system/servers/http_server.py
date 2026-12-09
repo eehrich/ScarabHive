@@ -1,7 +1,6 @@
 """Serve one tool server over HTTP: ``GET /health`` and ``POST /call``.
 
-Used by the ``__main__`` of several plugins and by the http_server plugin. The
-guards here are shared by both:
+Used by the ``__main__`` of several plugins. Its guards:
 
 - without an API key the server binds only a loopback address, and ``/call``
   answers only requests whose Host header names a loopback host (a web page

@@ -60,7 +60,6 @@ Senior Python/YAML architect for the **AgentSystem Core Framework** – a modula
 | `duckduckgo_search/` | Web search |
 | `sqlite_query/` | Database queries |
 | `llm_router/` | Multi-LLM routing |
-| `http_server/` | HTTP server utilities |
 | ... | See `src/plugins/` for full list |
 
 ### Key Design Patterns

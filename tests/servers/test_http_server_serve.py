@@ -1,9 +1,8 @@
 """serve_tool_server and its guards (agent_system.servers.http_server).
 
-The plugins' __main__ serve themselves through it, and the http_server plugin
-builds on the same functions: /call must refuse a foreign Host header when no
-key is set (DNS rebinding), drop the runtime's `_` parameters, and refuse a
-non-loopback bind without a key.
+The plugins' __main__ serve themselves through it: /call must refuse a
+foreign Host header when no key is set (DNS rebinding), drop the runtime's
+`_` parameters, and refuse a non-loopback bind without a key.
 """
 
 from unittest.mock import AsyncMock, patch

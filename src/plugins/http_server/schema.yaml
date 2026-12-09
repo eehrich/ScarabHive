@@ -1,8 +1,0 @@
-# No tools: the plugin serves another plugin over HTTP from the command line
-# (python -m plugins.http_server). The API never wraps a plugin, so a tool
-# here could only fail -- and one that worked would bypass the agent's allowlist.
-tools: []
-
-config:
-  host: 127.0.0.1
-  port: 9000

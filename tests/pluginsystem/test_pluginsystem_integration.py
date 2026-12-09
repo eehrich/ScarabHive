@@ -161,10 +161,6 @@ def create_test_config(workspace_path: Path):
                 "web_scraper": {
                     "type": "web_scraper",
                     "enabled": True
-                },
-                "http_server": {
-                    "type": "http_server",
-                    "enabled": True
                 }
             }
         }
@@ -259,7 +255,7 @@ class TestPluginDiscoveryIntegration:
         plugins = discover_all_plugins([temp_workspace / "plugins"])
 
         # Should find our converted plugins
-        expected_plugins = ["llm_router", "web_scraper", "http_server", "twitter_search"]
+        expected_plugins = ["llm_router", "web_scraper", "twitter_search"]
 
         for plugin_name in expected_plugins:
             assert plugin_name in plugins, f"Plugin {plugin_name} not discovered"
@@ -367,16 +363,6 @@ class TestIndividualPluginClis:
         assert result.returncode == 0, f"CLI help failed: {result.stderr}"
         assert "Web Scraper Tool Server" in result.stdout, "Help text not found"
 
-    def test_http_server_cli_help(self, temp_workspace):
-        """Test http_server plugin CLI help."""
-        result = run_cli_command(
-            temp_workspace,
-            ["python", "-m", "plugins.http_server", "--help"]
-        )
-
-        assert result.returncode == 0, f"CLI help failed: {result.stderr}"
-        assert "HTTP Server Tool plugin" in result.stdout, "Help text not found"
-
 
         def test_plugin_server_startup_shutdown(self, temp_workspace):
             """Sanity check that the llm_router plugin exposes a callable factory.
@@ -414,10 +400,9 @@ class TestPluginConfigurationIntegration:
 
         # Build servers mapping with enabled flags
         servers = {}
-        # Plugins expected in test workspace: llm_router, web_scraper, http_server
+        # Plugins expected in test workspace: llm_router, web_scraper
         servers["llm_router"] = {"enabled": True}
         servers["web_scraper"] = {"enabled": False}
-        servers["http_server"] = {"enabled": False}
 
         # Place under mcp_system -> servers to match AgentSystemConfig schema
         mcp_block = config.get("mcp", {})
@@ -460,7 +445,7 @@ class TestPluginConfigurationIntegration:
                     if servers_block.get("llm_router", {}).get("enabled", False):
                         enabled_in_file = True
                     assert enabled_in_file, "llm_router reported disabled by CLI and not enabled in mcp.yaml"
-            elif plugin["name"] in ["web_scraper", "http_server"]:
+            elif plugin["name"] == "web_scraper":
                 assert not plugin["enabled"], f"Plugin {plugin['name']} should be disabled"
 
     def test_plugin_directory_configuration(self, temp_workspace):

@@ -102,8 +102,7 @@ runs one search in the terminal and prints the posts;
 @{tt}--lang@{utt} (default en) is added to the query as X's
 @{tt}lang:@{utt} operator.
 With @{tt}--server --port 9004@{utt} it serves the tool over HTTP instead,
-bound to 127.0.0.1 (see
-@{" HTTP server: starting it " link http_server/cli}).
+bound to 127.0.0.1; with @{tt}HTTP_SERVER_AUTH_KEY@{utt} set, /call needs that key.
 @endnode
 
 @node tweets "Searching posts"

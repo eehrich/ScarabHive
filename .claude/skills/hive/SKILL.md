@@ -71,7 +71,6 @@ Over 60 general-purpose plugins. Key plugins:
 | `script_interpreter/` | Script execution |
 | `sqlite_query/` | SQLite database queries |
 | `todo/` | Task management |
-| `http_server/` | HTTP server utilities |
 | `audio_ops/` | Audio file operations |
 | `duckduckgo_search/` | DuckDuckGo web search |
 | `tavily_search/` | Tavily web search |
