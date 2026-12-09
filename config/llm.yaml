@@ -216,11 +216,11 @@ llm_system:
 
     # Anthropic has no -latest aliases: the entries are named by family and
     # name its newest model; the next one is a `model:` line.
-    # The entries without -thinking leave the thinking request out, and a 5.x
-    # model then thinks adaptively all the same (billed as output; Opus cannot
+    # claude-sonnet leaves the thinking request out, and a 5.x model then
+    # thinks adaptively all the same (billed as output; Opus cannot
     # switch it off). How much it thinks is thinking_level (output_config.effort).
     claude-sonnet:
-      extends: claude-opus-thinking
+      extends: claude-opus
       model: claude-sonnet-5-5
       request_timeout: 180
       thinking_budget: null
@@ -232,14 +232,10 @@ llm_system:
       thinking_budget: 8192
       include_thoughts: true
 
+    # One Opus entry: it thinks adaptively whatever the request says, so an
+    # entry "without thinking" only cut its budget -- with 16384 max_tokens it
+    # spent all of it thinking and answered nothing (finish_reason=length).
     claude-opus:
-      extends: claude-opus-thinking
-      request_timeout: 300
-      max_tokens: 16384
-      thinking_budget: null
-      include_thoughts: false
-
-    claude-opus-thinking:
       provider: anthropic
       # Anthropic's default cache ttl, what our cache_control sends; every hit
       # renews it. 1 h (2x input per write instead of 1.25x) is not wired.
@@ -264,13 +260,13 @@ llm_system:
         default_api_type: chat_completions
 
     claude-fable:
-      extends: claude-opus-thinking
+      extends: claude-opus
       model: claude-fable-5-2
       thinking_budget: null
       include_thoughts: false
 
     claude-haiku:
-      extends: claude-opus-thinking      # adaptive: budget_tokens returns 400 on Haiku 5.5
+      extends: claude-opus      # adaptive: budget_tokens returns 400 on Haiku 5.5
       model: claude-haiku-5-5
       context_window: 100000      # window 1M, but above 100K prompt tokens it costs 5x
       request_timeout: 120
