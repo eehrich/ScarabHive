@@ -189,9 +189,9 @@ class Gateway:
             name, arguments, session_id=grant.session_id, user_id=grant.user_id, request_id=request_id,
             hook_source=MODEL_SOURCE if grant.runner is not None else SOURCE, cancellation_token=grant.cancel),
             context=context)
-        # The tool does not watch the grant's cancellation token (dispatch hands it to the hooks only): a revoked
-        # grant, or one whose time runs out while the call runs, stops the call here, as a client that goes away
-        # does.
+        # Not every tool watches the grant's cancellation token (dispatch hands it to the hooks and the tool): a
+        # revoked grant, or one whose time runs out while the call runs, stops the call here, as a client that
+        # goes away does.
         revoked = asyncio.ensure_future(grant.cancel.wait_for_cancellation())
         try:
             await asyncio.wait({call, revoked}, timeout=max(0.0, grant.expires_at - time.monotonic()),

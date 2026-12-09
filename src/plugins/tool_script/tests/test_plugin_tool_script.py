@@ -531,6 +531,72 @@ class TestSecurityAndCaps:
         assert "cancel" in res["error"].lower()
 
     @pytest.mark.asyncio
+    async def test_cancelling_the_script_cancels_the_call_it_waits_on(self, agent):
+        """The model's loop cancels a tool task that outlives its cleanup
+        timeout. A script's call ran in a task registered nowhere: cancelling
+        run_script left it running to its own end."""
+        started, cancelled = asyncio.Event(), asyncio.Event()
+
+        async def long_build(params):
+            started.set()
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+            return {"status": "ok"}
+
+        agent.add_tool("long_build", long_build, {"type": "object", "properties": {}})
+        task = asyncio.ensure_future(run(make_server(), agent, 'call_tool("long_build")\nresult = 1'))
+        await asyncio.wait_for(started.wait(), 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.wait_for(cancelled.wait(), 5)
+
+    @pytest.mark.asyncio
+    async def test_a_timed_out_calls_late_cleanup_keeps_the_next_call_cancellable(self, agent):
+        """A call past per_call_timeout may still be cleaning up (killing a
+        process tree) when the script's next call starts. Its end must not
+        unregister that next call, or cancelling the script leaves it running."""
+        second_started, release_cleanup = asyncio.Event(), asyncio.Event()
+        cleanup_done, second_cancelled = asyncio.Event(), asyncio.Event()
+
+        async def slow_cleanup(params):
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                await release_cleanup.wait()
+                cleanup_done.set()
+                raise
+            return {"status": "ok"}
+
+        async def long_build(params):
+            second_started.set()
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                second_cancelled.set()
+                raise
+            return {"status": "ok"}
+
+        agent.add_tool("slow", slow_cleanup, {"type": "object", "properties": {}})
+        agent.add_tool("long_build", long_build, {"type": "object", "properties": {}})
+        script = ('try:\n    call_tool("slow")\nexcept ToolCallError:\n    pass\n'
+                  'call_tool("long_build")\nresult = 1')
+        # The second call's own deadline (2 s) would cancel it too: the wait
+        # below stays well under it, so only the script's cancel can pass.
+        task = asyncio.ensure_future(run(make_server(per_call_timeout=2), agent, script))
+        await asyncio.wait_for(second_started.wait(), 5)
+        release_cleanup.set()
+        await asyncio.wait_for(cleanup_done.wait(), 5)
+        await asyncio.sleep(0)  # let the first call's dispatch run its finally
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.wait_for(second_cancelled.wait(), 1)
+
+    @pytest.mark.asyncio
     async def test_per_call_timeout(self, agent):
         async def hang(params):
             await asyncio.sleep(5)

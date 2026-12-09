@@ -236,6 +236,20 @@ class TestDispatchToolCall:
         assert params["operation"] == "list"
 
     @pytest.mark.asyncio
+    async def test_the_tool_gets_the_callers_cancellation_token_and_no_forged_one(self):
+        # A tool stops its work on a cancel through _cancellation_token (a build
+        # kills its process tree). Handed to the hooks only, a script's build
+        # ran on to its own deadline after the run was cancelled.
+        srv = FakeServer()
+        agent = make_agent({"app_json": srv}, allowed=["app_json/*"])
+        token = object()
+        await agent.dispatch_tool_call("app_json_manage_json", {"_cancellation_token": "forged"},
+                                       cancellation_token=token)
+        await agent.dispatch_tool_call("app_json_manage_json", {"_cancellation_token": "forged"})
+        assert srv.calls[0][2]["_cancellation_token"] is token
+        assert "_cancellation_token" not in srv.calls[1][2]
+
+    @pytest.mark.asyncio
     async def test_caller_supplied_runtime_params_stripped_without_session(self):
         # Finding C: inject_runtime_params overwrites _session_id only when one
         # is set, so WITHOUT a session a forged _session_id would survive and

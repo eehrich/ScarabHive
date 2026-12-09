@@ -305,7 +305,8 @@ class UsableToolsMixin:
         must not get past them inside a script. None (the default) fires
         none: the caller is the framework or a person (slash commands,
         preloads, state machines), not the model. ``cancellation_token`` is
-        the caller's; the hooks get it, so one that waits stops on a cancel.
+        the caller's; the hooks get it, so one that waits stops on a cancel,
+        and so does the tool (as ``_cancellation_token``, as on the model's path).
         With a hook_source, a tool that raises is handed on the way the model's
         own loop hands a failure on: as an error result
         (``{"status": "error", ...}``), which passes the post_tool_call hooks
@@ -393,6 +394,12 @@ class UsableToolsMixin:
         params = inject_runtime_params(
             params, session_id=session_id, user_id=user_id,
             request_id=request_id, agent=self)
+        if cancellation_token is not None:
+            # As on the model's path (tool_execution): a tool that watches it
+            # stops its work on a cancel -- a build a script started kills its
+            # process tree instead of running to its own deadline. Set after
+            # drop_runtime_params, so nobody handing in arguments supplies it.
+            params["_cancellation_token"] = cancellation_token
         if request_id:
             params["request_id"] = params["requestId"] = request_id
 

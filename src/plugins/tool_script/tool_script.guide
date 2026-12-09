@@ -187,9 +187,9 @@ Its parameters, plus what the framework adds: @{tt}_session_id@{utt},
 @{tt}_ts01@{utt}, @{tt}_ts02@{utt}, ... per call -- as
 @{tt}_request_id@{utt} and also as @{tt}request_id@{utt} and
 @{tt}requestId@{utt}, without an underscore. A tool whose server reports
-status gets its own @{tt}_status@{utt} line. It does not get a
-@{tt}_cancellation_token@{utt}; a cancel reaches the script between calls
-(see @{" Limits " link limits}).
+status gets its own @{tt}_status@{utt} line. It gets the run's
+@{tt}_cancellation_token@{utt}, as on the model's own calls: a tool that
+watches it stops its work on a cancel (see @{" Limits " link limits}).
 @endnode
 
 @node language "The script language"
@@ -307,7 +307,10 @@ script per session)."
 
 A cancel of the run is checked at every step of the script, before every
 call and while a call waits; the script then ends with "Request cancelled —
-script aborted ...". A tool that is already running is not stopped by it.
+script aborted ...". A tool that is already running gets the cancel through
+its @{tt}_cancellation_token@{utt}; one that does not watch it is cancelled
+with the script when the run's cleanup timeout ends it, as the model's own
+calls are.
 @endnode
 
 @node model "What the model sees"

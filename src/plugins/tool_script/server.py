@@ -118,6 +118,11 @@ class _ScriptContext:
         # Set when the awaiting task is cancelled: the worker thread cannot be
         # killed, so it has to notice and stop by itself.
         self.stopped = threading.Event()
+        # The task of the tool call the worker waits on. A cancel of the
+        # awaiting task cancels it too, as the model's loop cancels a tool task
+        # that outlives its cleanup timeout -- otherwise it ran on, registered
+        # nowhere. Read and written on the loop thread only.
+        self.in_flight: Optional[asyncio.Task] = None
 
     def abort(self, reason: str) -> "_ScriptAbort":
         if self.abort_reason is None:
@@ -304,6 +309,8 @@ class ToolScriptServer(SchemaBasedToolServer):
                 ctx.abort(str(e))
             except asyncio.CancelledError:
                 ctx.stopped.set()
+                if ctx.in_flight is not None:
+                    ctx.in_flight.cancel()
                 raise
             if ctx.abort_reason is not None:
                 return self._failure(
@@ -409,18 +416,36 @@ class ToolScriptServer(SchemaBasedToolServer):
                 # task could be cancelled, and the call still went out.
                 if ctx.stopped.is_set():
                     return _NOT_DISPATCHED
-                return await agent.dispatch_tool_call(
-                    name_s, dict(tool_params), session_id=session_id,
-                    user_id=user_id, request_id=child_rid,
-                    # The model wrote the script: its calls pass the same
-                    # pre_tool_call / post_tool_call hooks as the model's own.
-                    hook_source="tool_script",
-                    cancellation_token=cancellation_token,
-                    injected_params=injected or None)
+                # Registered here, on the loop thread like the cancel that
+                # reads it: from the worker, a cancel arriving before the
+                # worker got to it found nothing and the call ran on.
+                ctx.in_flight = asyncio.current_task()
+                try:
+                    return await agent.dispatch_tool_call(
+                        name_s, dict(tool_params), session_id=session_id,
+                        user_id=user_id, request_id=child_rid,
+                        # The model wrote the script: its calls pass the same
+                        # pre_tool_call / post_tool_call hooks as the model's own.
+                        hook_source="tool_script",
+                        cancellation_token=cancellation_token,
+                        injected_params=injected or None)
+                finally:
+                    # A call that timed out may finish its cancel cleanup
+                    # (killing a process tree) after the next call registered:
+                    # it must not clear that one.
+                    if ctx.in_flight is asyncio.current_task():
+                        ctx.in_flight = None
 
             future = asyncio.run_coroutine_threadsafe(dispatch(), loop)
             try:
                 raw = future.result(timeout=self._per_call_timeout)
+            except concurrent.futures.CancelledError:
+                # Cancelled from run_script (its task was cancelled): ends the
+                # script as a cancel, not as a catchable failed call.
+                entry["ms"] = int((time.monotonic() - t0) * 1000)
+                entry["error"] = "cancelled"
+                raise ctx.abort("Request cancelled — script aborted while "
+                                "a tool call ran.")
             except concurrent.futures.TimeoutError:
                 future.cancel()
                 entry["ms"] = int((time.monotonic() - t0) * 1000)
