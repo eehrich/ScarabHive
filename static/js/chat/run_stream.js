@@ -416,6 +416,7 @@
       case 'reasoning_reset':
       case 'tool_call':
       case 'tool_result':
+      case 'dispatched_call':
       case 'tool_error':
         renderRunEvent(blk, data);
         break;

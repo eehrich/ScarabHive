@@ -6,6 +6,7 @@ Events are pushed directly to the list by the StatusBus handler - no queue, no t
 The run events of runs started under this one are appended to the same list, as `sub_run`
 envelopes, by relay_run_event (called from Agent.run_events).
 """
+import json
 import logging
 import re
 from typing import Any, Callable, Dict, List, Optional, Set
@@ -123,6 +124,41 @@ def run_streams(request_id: str) -> bool:
     not counting runs whose ids merely extend it: a client may name its next
     run "job_002" after "job", and that one streaming says nothing about "job"."""
     return bool(request_id) and any(f.request_id == request_id for f in list(_live_forwarders))
+
+
+#: How much of a dispatched call's arguments or result its status line keeps for the session read back, as JSON.
+MAX_CALL_CHARS = 8000
+
+
+def _kept(value: Any) -> Any:
+    """``value`` as a status line keeps it: whole while short, else its JSON cut, saying how much is missing."""
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+    if len(text) <= MAX_CALL_CHARS:
+        return value if isinstance(value, str) else json.loads(text)
+    return f"{text[:MAX_CALL_CHARS]}\n… {len(text) - MAX_CALL_CHARS} more characters"
+
+
+def report_dispatched_call(request_id: str, action: str, arguments: Any, result: Any) -> None:
+    """What a call made in process (Agent.dispatch_tool_call: a script's call) was asked and answered, to the
+    run it was made in, as ``dispatched_call`` -- the page shows it as it shows the model's own calls.
+
+    Its status line reached the stream over the status bus, its arguments and result went nowhere: the line
+    of a script's call opened nothing. Said after the call, as the loop says the model's, so the line is
+    there to hang them on. Queued with the nearest run streaming now whose id ``request_id`` extends -- the
+    one that keeps the call's line (keep_line); its stream relays them further up -- and kept on that line,
+    cut to MAX_CALL_CHARS, for the session read back, where the call is in no message's tool_calls.
+    """
+    if not request_id:
+        return
+    forwarder = max((f for f in list(_live_forwarders) if f.request_id and in_request_tree(request_id, f.request_id)),
+                    key=lambda f: len(f.request_id or ""), default=None)
+    if forwarder is None:
+        return
+    # A type of its own, not tool_call/tool_result: those the run's readers count as the MODEL's calls
+    # (result["calls"], an eval's tool_calls, a sub-agent's activity), and a script is one call of the model.
+    forwarder.status_events_to_forward.append(
+        {"type": "dispatched_call", "action": action, "params": arguments, "result": result, "request_id": request_id})
+    forwarder.keep_call(request_id, {"arguments": _kept(arguments), "result": _kept(result)})
 
 
 def _is_above(forwarder: "StatusEventForwarder", request_id: str) -> bool:
@@ -247,6 +283,19 @@ class StatusEventForwarder:
             line.update(said)
         if event.get("phase") in _FINAL_PHASES:
             del self._open_lines[request_id]
+
+    def keep_call(self, request_id: str, call: Dict[str, Any]) -> None:
+        """Put what the call ``request_id`` was asked and answered on its kept line (report_dispatched_call).
+
+        A new line in the old one's place rather than a key added to it: the session is saved from another
+        thread, which may be reading the old one just now."""
+        for lines in self._lines.values():
+            for index, line in enumerate(lines):
+                if line["request_id"] == request_id:
+                    lines[index] = {**line, "call": call}
+                    if self._open_lines.get(request_id) is line:
+                        self._open_lines[request_id] = lines[index]
+                    return
 
     def begin_step(self, step: int, messages: List[Any]) -> None:
         """The run goes on to step ``step`` (numbered as ChatMessage.step): the lines said from here on are that

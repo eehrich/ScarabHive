@@ -1858,6 +1858,12 @@
       // a big result is capped rather than poured into the page, and says it was
       const result = parts[1].textContent;
       if (result.length > 4300 || !parts[1].querySelector('pre').textContent.includes('more characters')) return false;
+      // a call a script made: its own line opens on what it was asked and answered, like the model's calls
+      const scripted = step('1').querySelector('.operation-progress[data-request-id$="_003_ts01"]');
+      const own = scripted && [...scripted.querySelectorAll(':scope > .tool-detail-body > .tool-detail-part')];
+      need(own && own.map((p) => p.dataset.kind).join() === 'arguments,result'
+        && own[0].textContent.includes('UTC') && own[1].textContent.includes('10:00'),
+      `the script's call holds ${own && own.map((p) => p.textContent)}`);
       // and a result is DATA: tags in it are shown, not parsed. Rendered as markup the
       // angle brackets would be gone from textContent -- and a tool could put anything
       // it liked into the page.
@@ -2040,7 +2046,10 @@
         { role: 'tool', tool_call_id: 'c7', content: '{"is_error": true, "content": "exit 2"}' },   // as a coding CLI's are kept
         // its model ran two tools by itself: the step has no call of its own, only what they said
         { role: 'assistant', content: 'Done.', step: 2,
-          status_lines: [line('r9_010', 'end', 'run finished'), line('r9_010_001', 'end', 'datetime: current', 'r9_010'),
+          status_lines: [line('r9_010', 'end', 'run finished'),
+            // a call a script made: in no message's tool_calls, its line keeps what it was asked and answered
+            { ...line('r9_010_001', 'end', 'datetime: current', 'r9_010'),
+              call: { arguments: { tz: 'UTC' }, result: { status: 'ok', now: '10:00' } } },
             // one id, two operations one after the other: a coding CLI as the model starts its run and waits
             // for it under the run's own id -- in every step
             { ...line('r9', 'end', 'run started'), tree: { parent_id: null, depth_level: 0 } },
@@ -2077,8 +2086,17 @@
         'the step without a call of its own shows nothing of what ran in it');
       need(rows('r9_010')[0].dataset.depth === '0' && rows('r9_010_001')[0].dataset.depth === '1'
         && !box.querySelector('.operation-progress.virtual-parent'), 'the lines do not stand as the run nested them');
-      // the one under the other: folded away with it, by the arrow the row above shows for that
+      // the script's call opens on what it was asked and answered, by its own line, like the model's calls
       unfold(second);
+      const scripted = rows('r9_010_001')[0];
+      const parts = [...scripted.querySelectorAll(':scope > .tool-detail-body > .tool-detail-part')];
+      need(parts.map((part) => part.dataset.kind).join() === 'arguments,result'
+        && parts[0].textContent.includes('UTC') && parts[1].textContent.includes('10:00'),
+      `the script's call holds ${parts.map((part) => part.textContent)}`);
+      scripted.querySelector('.progress-message').click();
+      need(!scripted.querySelector(':scope > .tool-detail-body').hidden, "a click on the script's call opens nothing");
+      scripted.querySelector('.progress-message').click();
+      // the one under the other: folded away with it, by the arrow the row above shows for that
       const arrow = rows('r9_010')[0].querySelector('.tree-expand-btn');
       need(arrow.style.display !== 'none', 'the row above shows no arrow for the one below it');
       arrow.click();

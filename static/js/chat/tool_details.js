@@ -81,8 +81,10 @@
     // it by the provider's id, which another run may use too.
     const scope = live ? D.chatContainer : blk.steps;
     const known = key && scope.querySelector(`.tool-detail[data-key="${key}"] > .tool-detail-body, `
-      + `.operation-progress[data-request-id="${key}"] > .tool-detail-body`);
-    const row = key && !known ? scope.querySelector(`.operation-progress[data-request-id="${key}"]`) : null;
+      + `.operation-progress:not(.virtual-parent)[data-request-id="${key}"] > .tool-detail-body`);
+    // not the stand-in a child's line made before its parent's came (addStatusEvent): it has no line to click
+    const row = key && !known
+      ? scope.querySelector(`.operation-progress:not(.virtual-parent)[data-request-id="${key}"]`) : null;
     // No row means the call opened no status scope -- an unknown tool, say. What it was
     // asked still belongs to the call that asked, rather than nowhere; with no line to
     // click it brings a line of its own, naming the tool.
@@ -286,6 +288,13 @@
         const nth = seen.get(line.request_id) || 0;
         seen.set(line.request_id, nth + 1);
         replayLine(blk, line, kept, nth);
+        // a call made in process (a script's), in no message's tool_calls: its line keeps what it was asked
+        // and answered (status_forwarding.report_dispatched_call)
+        if (line.call) {
+          const data = { action: line.server || 'tool', request_id: line.request_id };
+          toolDetail(blk, data, 'arguments', line.call.arguments);
+          toolDetail(blk, data, 'result', line.call.result);
+        }
       });
       calls.forEach((tc) => {
         const fn = tc.function || {};
@@ -475,6 +484,11 @@
         toolDetail(view, data, 'arguments', data.params, true);
         break;
       case 'tool_result':
+        toolDetail(view, data, 'result', data.result, true);
+        break;
+      case 'dispatched_call':
+        // a call a script made, both halves at once (status_forwarding.report_dispatched_call)
+        toolDetail(view, data, 'arguments', data.params, true);
         toolDetail(view, data, 'result', data.result, true);
         break;
       case 'tool_error':

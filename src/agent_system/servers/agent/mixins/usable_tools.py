@@ -434,6 +434,19 @@ class UsableToolsMixin:
                 # The call ran; raising now would report a done job as failed.
                 logger.exception("post_tool_call hooks failed for %s; the result stays as "
                                  "the tool returned it", tool_name)
+        if request_id and hook_source is not None:
+            # A call the model wrote (a script's): its line on the page opens on what it was asked and answered,
+            # as the model's own calls do. The arguments as the hooks left them, without the injected values;
+            # the result as the hooks left it. Not a caller's own call (a state machine's, a preload): one hands
+            # its secrets in among the arguments and redacts the result only after this returns.
+            from ..components.status_forwarding import report_dispatched_call
+            from ..components.tool_call_contract import make_params_serializable
+            try:
+                shown = make_params_serializable(result) if isinstance(result, dict) else result
+                report_dispatched_call(request_id, tool_name, make_params_serializable(tool_call["arguments"]), shown)
+            except Exception:
+                # what the page shows must not turn a call that ran into one that failed
+                logger.exception("The call %s ran, but what it was asked and answered was not reported", tool_name)
 
         # A tool may stage a rewritten history via set_compacted_messages
         # (the summarizer's manual path does). During a run the request's own

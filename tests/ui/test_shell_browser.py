@@ -843,6 +843,15 @@ def stub_app() -> FastAPI:
                              "action": "file_ops_read_file", "request_id": f"{request_id}_003",
                              "result": {"status": "success", "note": "<b>not markup</b>",
                                         "content": "x" * 5000}})
+                # A call a script made under that call (tool_script: `_tsNN`): its line over the status bus, what it
+                # was asked and answered as ONE event after it (status_forwarding.report_dispatched_call).
+                yield event({"type": "status", "server": "datetime.now()", "phase": "end",
+                             "request_id": f"{request_id}_003_ts01", "message": "scripted: 10:00", "meta": {},
+                             "tree": {"parent_id": f"{request_id}_003", "depth_level": 2, "child_count": 0,
+                                      "is_leaf": True}})
+                yield event({"type": "dispatched_call", "action": "datetime_now",
+                             "request_id": f"{request_id}_003_ts01", "params": {"tz": "UTC"},
+                             "result": {"status": "ok", "now": "10:00"}})
                 yield event({"type": "thinking", "step": 2})
                 # A sub-agent spawned by the SECOND call, reporting ITS first step. Its
                 # `meta.step` is a step of the sub-run -- taken at face value it would
