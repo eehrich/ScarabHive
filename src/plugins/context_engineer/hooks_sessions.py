@@ -19,6 +19,7 @@ from .compaction import (
     compaction_config_from,
     unknown_config_keys,
 )
+from .compaction_config import PROFILE_KEY
 from .core_memory import CoreMemory
 from .hooks_shared_vectors import _shared_vector_store
 from .media_store import MediaStore
@@ -62,7 +63,8 @@ class SessionComponents:
         """Plugin values with an agent's overrides on top, by field name."""
         # Mapping by name drops a misspelled key without a word; plugins.yaml is
         # checked in apply_config, an agent's hooks.overrides only here.
-        unknown = unknown_config_keys(overrides)
+        # `profile` is an agent's key alone: in plugins.yaml it would pick nothing.
+        unknown = unknown_config_keys({k: v for k, v in overrides.items() if k != PROFILE_KEY})
         if unknown:
             logger.warning(
                 "[ContextEngineer] agent override keys that reach no setting "
@@ -76,15 +78,30 @@ class SessionComponents:
         # Read as a value, a blank tool_result_summary_tools became the empty
         # list -- every tool -- over the plugin's own patterns.
         set_here = {k: v for k, v in overrides.items()
-                    if k not in PLUGIN_LEVEL_KEYS and v is not None}
+                    if k not in PLUGIN_LEVEL_KEYS and k != PROFILE_KEY and v is not None}
+        # A named profile (plugins.yaml, profiles) lies between the plugin's
+        # values and the agent's own: one line keeps a family of agents on a
+        # set of values the plugin-wide ones have moved away from. A name that
+        # is not there gets the plugin's values -- said loudly, since those
+        # may be the ones the profile was meant to keep the agent off.
+        name = overrides.get(PROFILE_KEY)
+        if name is not None and not isinstance(name, str):
+            logger.warning("[ContextEngineer] agent override profile %r is not a name -- the plugin's values apply", name)
+            name = None
+        profile = self._profiles.get(name, {}) if name else {}
+        if name and name not in self._profiles:
+            logger.warning(
+                "[ContextEngineer] agent override names profile %r, which plugins.yaml does not "
+                "define (profiles: %s) -- the plugin's values apply", name, ", ".join(self._profiles) or "none")
         # Who writes tokens means tokens: an agent's own threshold is not bound
-        # to the window by a share it merely inherited. A launcher agent's 800k on
-        # a 1M model, or a test agent's 9,000,000 for "never", would otherwise
-        # come down to the plugin's share of the window.
+        # to the window by a share it merely inherited -- from the plugin or a
+        # profile. A launcher agent's 800k on a 1M model, or a test agent's
+        # 9,000,000 for "never", would otherwise come down to a share of the window.
         unbound = {share: 0.0 for tokens, share in WINDOW_SHARES.items()
                    if tokens in set_here and share not in set_here}
         return compaction_config_from({
             **{f.name: getattr(self, f.name) for f in fields(CompactionConfig)},
+            **{k: v for k, v in profile.items() if v is not None},
             **set_here,
             **unbound,
         })

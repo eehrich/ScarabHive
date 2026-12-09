@@ -251,7 +251,7 @@ class EngineerContextPipeline:
             # In a thread: the usage tracker's reading is SQLite with a 10 s busy timeout,
             # which stalled every session on the event loop.
             current_tokens, reading_is_whole = await asyncio.to_thread(
-                self._read_tokens, context, messages_as_dicts, strategy)
+                self._read_tokens, context, messages_as_dicts, strategy, True)
 
             # A new tool result too big for the window (Pre-Layer T) is stored
             # whatever the thresholds and the hysteresis below say. Those decide

@@ -1038,26 +1038,38 @@ plugins:
         # Token thresholds for layered compaction.
         # Cache hysteresis: ANY mutation before the end of the prefix breaks
         # provider prompt caching completely. So compact rarely and deep
-        # (high watermark -> low watermark, ~140k -> 70k), never incrementally.
+        # (high watermark -> low watermark, 140k -> 25k), never incrementally.
+        # All three layers from one threshold, due by the level a run starts
+        # at (layers_due_at_start): a run cuts about 80 % once -- Layer 1
+        # stores, Layer 3 archives down to the target with a checkpoint --
+        # instead of Layer 1 alone taking 20 % again and again, a cache break
+        # each time. The target counts the messages only; tool schemas and the
+        # system prompt come on top. Agents that need their context whole pick
+        # the gentler profile keep_context (below).
         # The token values are the ceiling, whatever the model's window: every
         # call pays for what the context carries, cached or not, and a cache
         # that expires (5 minutes) re-bills all of it at the input price.
         layer1_threshold: 140000  # Start reversible compaction (tool refs, variables)
-        layer2_threshold: 170000  # Start semi-reversible compaction (archival with summaries)
-        layer3_threshold: 200000  # Start irreversible compaction (drop old messages)
-        target_tokens: 70000      # Target token count after compaction (low watermark, large drop)
+        layer2_threshold: 140000  # Start semi-reversible compaction (archival with summaries)
+        layer3_threshold: 140000  # Start irreversible compaction (archive old messages down to the target)
+        target_tokens: 25000      # Target token count after compaction (low watermark, large drop)
+        layers_due_at_start: true # Layers 2/3 due by the level the run starts at, not by what Layer 1 left
         min_tokens_between_compactions: 20000  # Growth since the last compaction; avoids compacting on every turn just above a threshold
         # A run of layers 1-3 is tried on a copy and kept only when it takes
         # this share of the context; a shallower one would break the cache for
         # nothing (measured: 2-5 % saved, the next call at ten times its cached price).
         min_reduction: 0.2
+        # A call after the prompt cache expired pays the whole context anyway:
+        # Layers 2/3 are then due from half their thresholds (70k), so such a
+        # call cuts deep instead of Layer 1 alone.
+        cold_cache_deep_share: 0.5
         # For a model with a smaller window the thresholds come down to these
-        # shares of it (128k: 70k / 83k / 96k, target 38k). An agent that sets
+        # shares of it (128k: 70k for all three, target 15k). An agent that sets
         # a token threshold of its own is not bound by the share for it.
         layer1_window_share: 0.55
-        layer2_window_share: 0.65
-        layer3_window_share: 0.75
-        target_window_share: 0.30
+        layer2_window_share: 0.55
+        layer3_window_share: 0.55
+        target_window_share: 0.12
         force_above_window_share: 0.85  # past this share of the window a run is kept however little it takes
 
         store_media_before_compaction: true  # Enables the media store
@@ -1096,13 +1108,13 @@ plugins:
         # Runs BEFORE token-based layers to prevent excessive message counts
         # Counts ALL messages including tool calls/results, not just user messages
         # Every prune breaks the prompt cache, so what matters is how rarely:
-        # pruning from 190 to 100 means one break per ~90 messages and one
+        # pruning from 190 to 40 means one break per ~150 messages and one
         # checkpoint call (prune_checkpoint_profile); removed messages go to the archive. Must stay BELOW the
         # context_summarizer's max_messages (200), or it summarizes first.
         # A context_summarizer instance set to 150 for its agents
         # still triggers first there.
         max_messages: 190              # 0 = off
-        max_messages_prune_to: 100     # messages kept after a prune; 0 = max_messages // 2
+        max_messages_prune_to: 40      # messages kept after a prune; 0 = max_messages // 2
         # The prune note carries a checkpoint of what the leaving messages
         # established (objective, decisions, work state). A fast profile: one
         # that thinks first missed the 25 s budget in about three of ten prunes.
@@ -1126,6 +1138,27 @@ plugins:
         # tokens of images); past this many pictures it runs anyway (Anthropic:
         # over 20 images per request at most 2000 px a side).
         always_compact_media_max: 20
+
+        # Named sets of values an agent picks with `profile: <name>` in its
+        # hooks.overrides block, between the values above and the agent's own.
+        # keep_context: the plugin-wide values before the deep cut became the
+        # default -- Layer 1 from 140k on its own, Layers 2/3 by what it left,
+        # down to 70k -- for agents whose context is mostly preloaded material
+        # they need whole (measured: such agents run past 140k thousands of
+        # times a month).
+        profiles:
+          keep_context:
+            layer1_threshold: 140000
+            layer2_threshold: 170000
+            layer3_threshold: 200000
+            target_tokens: 70000
+            layers_due_at_start: false
+            cold_cache_deep_share: 1.0
+            layer1_window_share: 0.55
+            layer2_window_share: 0.65
+            layer3_window_share: 0.75
+            target_window_share: 0.30
+            max_messages_prune_to: 100
 
     context_usage_tracker:
       type: context_usage_tracker

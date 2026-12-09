@@ -21,6 +21,7 @@ from agent_system.llm.models import ChatMessage
 from agent_system.plugins.tool_adapter import PluginToolAdapter, plugin_tool_registry
 from plugins.context_engineer import hooks as hooks_mod
 from plugins.context_engineer import hooks_tokens
+from plugins.context_engineer.compaction import CompactionConfig, LayeredCompactionStrategy, estimate_messages_tokens
 from plugins.context_engineer.hooks import ContextEngineerPlugin
 from plugins.context_usage_tracker.tracker import UsageTracker
 
@@ -60,28 +61,32 @@ def _messages(results: int = 8) -> list[dict]:
     return messages
 
 
-def _last_call(tracker, session: str) -> None:
+def _last_call(tracker, session: str, model: str = "", prompt_tokens: int = 8_000, message_count: int = 0) -> None:
     """The session's last LLM call as the usage tracker's hook writes it."""
-    tracker.record_usage(agent_id="a", agent_name="a", session_id=session, total_tokens=8_000,
-                         prompt_tokens=8_000, context_window=200_000).result(timeout=10)
+    tracker.record_usage(agent_id="a", agent_name="a", session_id=session, total_tokens=prompt_tokens,
+                         prompt_tokens=prompt_tokens, context_window=200_000, model=model,
+                         message_count=message_count).result(timeout=10)
 
 
 async def _call(plugin, monkeypatch, *, session="s", tracker=None, pause_min=0.0, ttl="unset",
-                reading=None, agent_config=None, **config):
+                reading=None, agent_config=None, model=None, **config):
     """One pre-LLM call ``pause_min`` minutes after the tracker's last call of ``session``."""
     if reading is not None:
         monkeypatch.setattr(plugin, "_read_tokens", lambda *a: (reading, True))
     now = time.time() + pause_min * 60
     monkeypatch.setattr(hooks_tokens, "time", SimpleNamespace(time=lambda: now, monotonic=time.monotonic))
     llm = SimpleNamespace(context_window=200_000)
+    if model is not None:
+        llm.model = model
     if ttl != "unset":
         llm.prompt_cache_ttl_minutes = ttl   # build_client sets it, None included
     # Registered where the runtime puts an enabled instance (plugin_tool_registry.get_plugin).
     monkeypatch.setattr(plugin_tool_registry, "plugin_servers", {} if tracker is None else {
         "context_usage_tracker": PluginToolAdapter("context_usage_tracker", SimpleNamespace(tracker=tracker))})
+    # A real Agent has no agent_id: the tracker books its calls under the agent name.
     agent = SimpleNamespace(system_config=AgentSystemConfig(), agent_config=agent_config)
     return await plugin.engineer_context(HookContext(
-        hook_type=HookType.PRE_LLM_CALL, request_id="r", session_id=session, llm=llm, agent=agent,
+        hook_type=HookType.PRE_LLM_CALL, request_id="r", session_id=session, llm=llm, agent=agent, agent_name="a",
         messages=[ChatMessage(**m) for m in _messages()], hook_config={**CONFIG, **config}))
 
 
@@ -166,3 +171,132 @@ async def test_a_client_without_a_lifetime_reads_the_agents_model(plugin, tracke
     answer = await _call(plugin, monkeypatch, tracker=tracker, pause_min=10,   # no ttl on the client
                          agent_config=object())
     assert _stored(answer) > 0, answer.metadata
+
+
+# --- a switch of model: the cache and the count that matter are the ones of the model this call goes to ---
+
+
+@pytest.mark.asyncio
+async def test_a_model_the_session_never_called_has_a_cold_cache(plugin, tracker, monkeypatch):
+    _last_call(tracker, "s", model="m-a")
+    answer = await _call(plugin, monkeypatch, tracker=tracker, pause_min=1, ttl=60, model="m-b")
+    assert _stored(answer) > 0, answer.metadata
+
+
+@pytest.mark.asyncio
+async def test_back_from_a_fallback_the_models_own_cache_is_still_warm(plugin, tracker, monkeypatch):
+    _last_call(tracker, "s", model="m-b")
+    _last_call(tracker, "s", model="m-a")   # one step on the fallback
+    answer = await _call(plugin, monkeypatch, tracker=tracker, pause_min=1, ttl=5, model="m-b")
+    assert answer.metadata["reason"] == "below_threshold", answer.metadata
+
+
+@pytest.mark.asyncio
+async def test_back_after_the_models_own_cache_expired_it_is_cold(plugin, tracker, monkeypatch):
+    from plugins.context_usage_tracker import tracker as tracker_mod
+
+    ten_minutes_ago = time.time() - 600
+    with monkeypatch.context() as past:
+        past.setattr(tracker_mod.time, "time", lambda: ten_minutes_ago)
+        _last_call(tracker, "s", model="m-b")   # 10 min ago
+    _last_call(tracker, "s", model="m-a")
+    answer = await _call(plugin, monkeypatch, tracker=tracker, pause_min=1, ttl=5, model="m-b")
+    assert _stored(answer) > 0, answer.metadata
+
+
+@pytest.mark.asyncio
+async def test_a_client_without_a_model_name_keeps_the_pause_rule(plugin, tracker, monkeypatch):
+    _last_call(tracker, "s", model="m-a")
+    answer = await _call(plugin, monkeypatch, tracker=tracker, pause_min=1, ttl=5)   # no model on the client
+    assert answer.metadata["reason"] == "below_threshold", answer.metadata
+
+
+def _reading(plugin, tracker, monkeypatch, model: str, messages: list[dict], remember: bool = True,
+             session: str = "s") -> tuple[int, bool]:
+    """The hook's reading of ``messages`` for a call to ``model``, remembered as the hook's main reading is."""
+    monkeypatch.setattr(plugin_tool_registry, "plugin_servers", {
+        "context_usage_tracker": PluginToolAdapter("context_usage_tracker", SimpleNamespace(tracker=tracker))})
+    strategy = LayeredCompactionStrategy(tool_store=None, core_memory=None, archival_memory=None,
+                                         config=CompactionConfig())
+    context = HookContext(hook_type=HookType.PRE_LLM_CALL, request_id="r", session_id=session,
+                          llm=SimpleNamespace(model=model), messages=[])
+    return plugin._read_tokens(context, messages, strategy, remember)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grown,learned", [(2, True), (5, False)])
+async def test_a_count_of_another_model_is_read_on_this_models_scale(plugin, tracker, monkeypatch, grown, learned):
+    """m-b counts 1.5x the estimate, m-a about the estimate: back on m-b after a step on m-a, the reading is
+    the estimate on m-b's scale, not m-a's count -- and does not move the hysteresis base. The scale is learned
+    from the hook's own call that went out unchanged, and only from the count of that call: one that came back
+    more than the answer longer (a summary, a cut in between) teaches nothing."""
+    first = _messages()
+    answer = await _call(plugin, monkeypatch, tracker=tracker, model="m-b")   # below threshold: goes out unchanged
+    assert answer.metadata["reason"] == "below_threshold", answer.metadata
+    _reading(plugin, tracker, monkeypatch, "m-b", first, remember=False)   # a second reading of that call (the gate's)
+    est = estimate_messages_tokens(first)
+    _last_call(tracker, "s", model="m-b", prompt_tokens=round(est * 1.5), message_count=len(first) + grown)
+    second, third = _messages(12), _messages(14)   # longer than the count recorded: a shorter list is a cut one
+    est2, _ = _reading(plugin, tracker, monkeypatch, "m-a", second)       # m-b's count arrives: the scale
+    counted = round(est2 * 1.3)   # over the estimate of the next list, under m-b's scaled value
+    _last_call(tracker, "s", model="m-a", prompt_tokens=counted, message_count=len(second) + 2)
+
+    reading, whole = _reading(plugin, tracker, monkeypatch, "m-b", third)
+
+    estimate = estimate_messages_tokens(third)
+    expected = round(estimate * 1.5) if learned else counted
+    assert abs(reading - expected) <= estimate * 0.02, (reading, expected)
+    assert whole is False, "another model's count moved the hysteresis base"
+
+    # The scale is this session's: its count carries what is appended after the hook, a constant another
+    # session's scale would multiply into this one.
+    _last_call(tracker, "t", model="m-a", prompt_tokens=counted, message_count=len(second) + 2)
+    other, _ = _reading(plugin, tracker, monkeypatch, "m-b", third, session="t")
+    assert abs(other - counted) <= estimate * 0.02, "another session's scale was applied"
+
+
+@pytest.mark.asyncio
+async def test_a_coding_cli_step_after_an_api_step_reads_its_own_last_call(plugin, tracker, monkeypatch):
+    """A coding CLI's run records no context size, so the conversation reading never sees it; its last call
+    is still there to tell the pause by -- read from the sized calls alone, it was cold a second after."""
+    _last_call(tracker, "s", model="m-a")
+    tracker.record_usage(agent_id="a", agent_name="a", session_id="s", total_tokens=10, prompt_tokens=10,
+                         context_window=200_000, model="cli/m", message_count=5,
+                         reflects_context=False).result(timeout=10)
+    answer = await _call(plugin, monkeypatch, tracker=tracker, pause_min=1, ttl=5, model="cli/m")
+    assert answer.metadata["reason"] == "below_threshold", answer.metadata
+    late = await _call(plugin, monkeypatch, tracker=tracker, pause_min=6, ttl=5, model="cli/m")
+    assert _stored(late) > 0, late.metadata
+
+
+@pytest.mark.asyncio
+async def test_a_call_without_an_agent_on_the_target_model_warms_nothing(plugin, tracker, monkeypatch):
+    """A decision booked under the session's id with the target's model string caches no conversation."""
+    _last_call(tracker, "s", model="m-a")
+    tracker.record_usage(agent_id="provider", agent_name="provider", session_id="s", total_tokens=10,
+                         prompt_tokens=10, context_window=0, model="m-b").result(timeout=10)
+    answer = await _call(plugin, monkeypatch, tracker=tracker, pause_min=1, ttl=5, model="m-b")
+    assert _stored(answer) > 0, answer.metadata
+
+
+@pytest.mark.asyncio
+async def test_a_count_from_before_the_remembered_call_teaches_no_scale(plugin, tracker, monkeypatch):
+    """The remembered call never came back (failed, its record lost): the count read is an older call's, and
+    paired with this list it would teach a scale off by the difference."""
+    first = _messages()
+    _last_call(tracker, "s", model="m-b", prompt_tokens=round(estimate_messages_tokens(first) * 2.5),
+               message_count=len(first) + 1)   # before it, and a scale that would show
+    answer = await _call(plugin, monkeypatch, tracker=tracker, model="m-b", pause_min=0.5, ttl=5)
+    assert answer.metadata["reason"] == "below_threshold", answer.metadata
+    second, third = _messages(12), _messages(14)
+    _reading(plugin, tracker, monkeypatch, "m-a", second)   # the older m-b count is the latest here
+    _last_call(tracker, "s", model="m-a", prompt_tokens=20_000, message_count=len(second) + 2)
+    reading, _ = _reading(plugin, tracker, monkeypatch, "m-b", third)
+    assert reading == max(20_000, estimate_messages_tokens(third)), "a scale was learned from an older count"
+
+
+def test_without_a_learned_scale_the_other_models_count_stands_but_moves_no_base(plugin, tracker, monkeypatch):
+    _last_call(tracker, "s", model="m-a", prompt_tokens=50_000, message_count=3)
+    reading, whole = _reading(plugin, tracker, monkeypatch, "m-b", _messages(1))
+    assert (reading, whole) == (50_000, False)
+

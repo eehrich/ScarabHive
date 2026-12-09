@@ -155,7 +155,7 @@ Field | Means
 message_count | messages, the prompts included
 estimated_tokens | estimate of the messages plus the tool definitions
 tool_definition_tokens | the tool definitions' share of it
-actual_tokens | the prompt tokens of the session's last LLM call, from context_usage_tracker; 0 without one, or when a compaction since made it stale
+actual_tokens | the prompt tokens of the session's last LLM call, from context_usage_tracker; 0 without one, when a compaction since made it stale, or when another model counted it (a fallback, an account switch)
 total_tokens | the larger of the two
 context_window | the window of the model answering the session
 utilization_percentage | total_tokens as a share of the window
@@ -185,7 +185,9 @@ Either condition is enough:
 sets 200.
 @{bullet}@{b}The tokens@{ub}: the larger of the session's last measured
 prompt tokens (from context_usage_tracker, unless a compaction made them
-stale) and an estimate of the messages plus the tool definitions reaches
+stale or another model counted them -- another tokenizer: the estimate
+alone then, as a count that runs high would summarize too early, and a
+summary does not come back; context_engineer reacts before it) and an estimate of the messages plus the tool definitions reaches
 @{tt}summarization_trigger_percentage@{utt} of the answering model's
 context window. The shipped configuration sets 80%.
 

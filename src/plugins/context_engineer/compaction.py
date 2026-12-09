@@ -340,7 +340,7 @@ class LayeredCompactionStrategy(
             return self._finalize(result)
         if manual or cache_cold or min_reduction <= 0 or self.window_is_tight(current_tokens, context_window):
             await self._apply_rewrites(result, current_tokens, manual or cache_cold, bytes_exceeded,
-                                       media_event, rewrite_layers)
+                                       media_event, rewrite_layers, cache_cold=cache_cold)
             return self._finalize(result)
         if forced_media:
             # The layers are weighed after them, from the first message they
@@ -359,7 +359,7 @@ class LayeredCompactionStrategy(
 
     async def _apply_rewrites(self, result: CompactionResult, current_tokens: int, manual: bool,
                               bytes_exceeded: bool, media_event: str | None, layers: bool,
-                              media: bool = True) -> None:
+                              media: bool = True, cache_cold: bool = False) -> None:
         """The passes that rewrite sent messages: (``media``) the media passes, then (``layers``) 1-3."""
         if media:
             await self._apply_media_passes(result, bytes_exceeded, media_event)
@@ -388,7 +388,7 @@ class LayeredCompactionStrategy(
         bytes_exceeded = bytes_exceeded and (
             self._estimate_request_bytes(result.modified_messages)
             > self.config.max_request_bytes)
-        await self._apply_layers(result, current_tokens, manual, bytes_exceeded)
+        await self._apply_layers(result, current_tokens, manual, bytes_exceeded, cache_cold=cache_cold)
 
     def window_is_tight(self, current_tokens: int, context_window: int | None) -> bool:
         """Whether the context is past force_above_window_share of the model's window."""
@@ -466,8 +466,12 @@ class LayeredCompactionStrategy(
         return free
 
     async def _apply_layers(self, result: CompactionResult, current_tokens: int,
-                            manual: bool, bytes_exceeded: bool) -> None:
-        """Layers 1, 2 and 3, each from its threshold on (see compact)."""
+                            manual: bool, bytes_exceeded: bool, cache_cold: bool = False) -> None:
+        """Layers 1, 2 and 3, each from its threshold on (see compact).
+
+        On a cold cache Layers 2 and 3 are due from cold_cache_deep_share of
+        their thresholds: the call pays the whole context anyway.
+        """
         # With layers_due_at_start, Layers 2 and 3 are due by the level the layers
         # start at, on the hook's scale: what the passes before them (T, P, the
         # media passes) left. Taken here, before Layer 1 -- the baseline may be
@@ -501,8 +505,10 @@ class LayeredCompactionStrategy(
         def level() -> int:
             return start if self.config.layers_due_at_start else result.final_tokens + offset
 
+        deep = self.config.cold_cache_deep_share if cache_cold else 1.0
+
         # Layer 2: Only apply if above threshold (turn-based archival)
-        if level() >= self.config.layer2_threshold:
+        if level() >= self.config.layer2_threshold * deep:
             await self._apply_layer2(result)
             result.layers_applied.append(2)
 
@@ -510,7 +516,7 @@ class LayeredCompactionStrategy(
                 return
 
         # Layer 3: Only apply if above threshold (turn-based dropping)
-        if level() >= self.config.layer3_threshold:
+        if level() >= self.config.layer3_threshold * deep:
             await self._apply_layer3(result)
             result.layers_applied.append(3)
 

@@ -112,9 +112,14 @@ class CompactionConfig:
     # input price anyway: compacting on it breaks nothing. Then Layer 1 runs
     # whatever the token count, and neither min_reduction nor
     # min_tokens_between_compactions holds it -- whoever opens the call: a
-    # person, a wake, a tool that ran long. Layers 2 and 3 keep their
-    # thresholds: they take messages out of the view, cache or not.
+    # person, a wake, a tool that ran long. Layers 2 and 3 are due from
+    # cold_cache_deep_share of their thresholds: at their full ones a context
+    # of 170k under a 200k Layer 3 got Layer 1 alone, and the next warm call
+    # paid the cut again as a break of its own. 1.0 keeps the thresholds: they
+    # take messages out of the view, and an agent whose context is material it
+    # needs whole keeps them.
     compact_when_cache_cold: bool = True
+    cold_cache_deep_share: float = 1.0
     # The pause for a model that names no prompt_cache_ttl_minutes. 30:
     # measured on the server (27.08.-17.11.2026), most routes keep a
     # session's prefix 15-30 min (DeepSeek V4 Flash on OpenRouter 7 % cached
@@ -227,7 +232,12 @@ PLUGIN_LEVEL_KEYS = frozenset({
     "core_memory_max_tokens",
     "storage_path",
     "session_data_ttl_days",
+    "profiles",
 })
+
+#: The key an agent's override names a profile with: a set of values under
+#: ``profiles`` in plugins.yaml, between the plugin's values and the agent's own.
+PROFILE_KEY = "profile"
 
 
 #: What an unreadable filter falls back to: the empty pattern, which matches no

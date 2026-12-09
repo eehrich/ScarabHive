@@ -23,6 +23,7 @@ from .compaction import (
     _coerce,
     unknown_config_keys,
 )
+from .compaction_config import PLUGIN_LEVEL_KEYS
 from .hooks_context_tools import ContextTools, _one_line, _ref_kind  # noqa: F401 - re-exported
 from .hooks_engineer import (  # noqa: F401 - re-exported
     HISTORY_LIMIT,
@@ -185,3 +186,20 @@ class ContextEngineerPlugin(
         self.enable_semantic_search = bool(merged.get("enable_semantic_search", False))
         self.core_memory_max_tokens = int(merged.get("core_memory_max_tokens", 2000))
         self._storage_base = Path(merged.get("storage_path") or data_path("context_engineer"))
+        # Named sets of values an agent's override picks with `profile:`
+        # (_compaction_config). A profile's keys are checked like the plugin's:
+        # a misspelled one would keep nothing it was meant to keep.
+        profiles = merged.get("profiles") or {}
+        if not isinstance(profiles, dict):
+            logger.warning("[ContextEngineer] config 'profiles' is not a mapping and is ignored: %r", profiles)
+            profiles = {}
+        self._profiles: dict[str, dict[str, Any]] = {}
+        for name, values in profiles.items():
+            if not isinstance(values, dict):
+                logger.warning("[ContextEngineer] profile %r is not a mapping and is ignored", name)
+                continue
+            bad = sorted(set(unknown_config_keys(values)) | (set(values) & PLUGIN_LEVEL_KEYS))
+            if bad:
+                logger.warning("[ContextEngineer] profile %r: keys that reach no setting are ignored: %s",
+                               name, ", ".join(bad))
+            self._profiles[str(name)] = {k: v for k, v in values.items() if k not in bad}

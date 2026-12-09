@@ -58,6 +58,7 @@ def _effective(srv: ContextEngineerServer, session: str = "probe") -> dict:
     values["max_tracked_sessions"] = srv._hooks_impl._max_tracked_sessions
     values["storage_path"] = str(srv._hooks_impl._storage_base)
     values["session_data_ttl_days"] = srv._hooks_impl._session_data_ttl_days
+    values["profiles"] = srv._hooks_impl._profiles
     return values
 
 
@@ -128,6 +129,7 @@ class TestShippedConfigArrives:
                     yield from blocks(value)
 
         found, dead = [], []
+        profiles = set(_shipped_config().get("profiles") or {})
         for path in [*Path("config").rglob("*.yaml"), *Path("src").rglob("*.yaml")]:
             text = path.read_text(encoding="utf-8", errors="replace")
             if "context_engineer.engineer_context" not in text:
@@ -138,9 +140,11 @@ class TestShippedConfigArrives:
                 continue
             for block in blocks(data):
                 found.append(path.name)
-                keys = set(block) - {"enabled", "timeout", "order"}
+                keys = set(block) - {"enabled", "timeout", "order", "profile"}
                 # Plugin-level keys are known to plugins.yaml but dropped per agent.
                 dead += [f"{path}: {key}" for key in unknown_config_keys(keys) + sorted(keys & PLUGIN_LEVEL_KEYS)]
+                if "profile" in block and block["profile"] not in profiles:
+                    dead.append(f"{path}: profile {block['profile']!r} (plugins.yaml defines {sorted(profiles)})")
 
         # One anchor per scanned root (config/, src/), both public, so they hold with and without further plugin roots.
         assert {"context_browse_test_agent.yaml", "coder.yaml"} <= set(found), f"fixture: the scan found only {found}"
@@ -202,6 +206,76 @@ class TestPerAgentOverrides:
             assert got == probe, (
                 f"per-agent override for {f.name} was swallowed "
                 f"(set {probe}, effective {got})")
+
+
+class TestProfiles:
+    """A profile lies between the plugin's values and the agent's own."""
+
+    @staticmethod
+    def _plugin(profiles: dict):
+        from plugins.context_engineer.hooks import ContextEngineerPlugin
+
+        plugin = ContextEngineerPlugin(PLUGIN_DIR)
+        plugin.apply_config({"layer3_threshold": 140000, "layer3_window_share": 0.55, "target_tokens": 25000,
+                             "profiles": profiles})
+        return plugin
+
+    def test_a_profile_sets_what_the_agent_leaves_open(self):
+        plugin = self._plugin({"gentle": {"layer3_threshold": 200000, "layer3_window_share": 0.75,
+                                          "target_tokens": 50000}})
+
+        config = plugin._compaction_config({"profile": "gentle", "target_tokens": 70000})
+
+        assert (config.layer3_threshold, config.layer3_window_share) == (200000, 0.75)
+        assert config.target_tokens == 70000, "the agent's own key lost to the profile"
+        assert plugin._compaction_config({}).layer3_threshold == 140000, "the profile reached an agent without it"
+
+    def test_an_agents_own_threshold_is_not_bound_by_the_profiles_share(self):
+        plugin = self._plugin({"gentle": {"layer3_threshold": 200000, "layer3_window_share": 0.75}})
+
+        config = plugin._compaction_config({"profile": "gentle", "layer3_threshold": 800000})
+
+        assert (config.layer3_threshold, config.layer3_window_share) == (800000, 0.0)
+
+    def test_an_undefined_profile_gets_the_plugins_values_and_says_so(self, caplog):
+        plugin = self._plugin({"gentle": {"layer3_threshold": 200000}})
+
+        with caplog.at_level("WARNING"):
+            config = plugin._compaction_config({"profile": "gentel"})
+
+        assert config.layer3_threshold == 140000
+        assert "gentel" in caplog.text
+
+    def test_a_misspelled_key_in_a_profile_is_dropped_and_said(self, caplog):
+        with caplog.at_level("WARNING"):
+            plugin = self._plugin({"gentle": {"layer3_treshold": 200000, "target_tokens": 70000}})
+
+        config = plugin._compaction_config({"profile": "gentle"})
+
+        assert config.target_tokens == 70000
+        assert "layer3_treshold" in caplog.text
+
+    def test_a_profile_name_that_is_no_name_gets_the_plugins_values(self, caplog):
+        plugin = self._plugin({"gentle": {"layer3_threshold": 200000}})
+
+        with caplog.at_level("WARNING"):
+            config = plugin._compaction_config({"profile": ["gentle"]})
+
+        assert config.layer3_threshold == 140000
+        assert "not a name" in caplog.text
+
+    def test_a_profile_key_in_the_plugin_config_is_reported(self):
+        assert unknown_config_keys({"profile": "keep_context"}) == ["profile"]
+
+    def test_the_shipped_keep_context_profile_is_the_gentle_compaction(self):
+        """keep_context holds the agents that need their context whole on the gentle values; the
+        plugin-wide ones may move, the profile must keep Layer 1 apart from Layers 2 and 3."""
+        keep = _shipped_config()["profiles"]["keep_context"]
+
+        assert keep["layers_due_at_start"] is False
+        assert keep["cold_cache_deep_share"] == 1.0, "a cold call cuts these agents deep"
+        assert keep["layer1_threshold"] < keep["layer2_threshold"] < keep["layer3_threshold"]
+        assert not unknown_config_keys(keep)
 
 
 class TestSemanticSearchActuallyRuns:

@@ -32,6 +32,26 @@ def _usage_tracker() -> Any:
     return getattr(plugin_tool_registry.get_plugin("context_usage_tracker"), "tracker", None)
 
 
+def _client_model(llm: Any) -> str:
+    """The model string the usage tracker records for a call through ``llm``."""
+    model = getattr(llm, "model", None) or getattr(llm, "model_name", "")
+    return model if isinstance(model, str) else ""
+
+
+def _provider_count(latest: dict | None, model: str) -> int:
+    """The provider's prompt count of the session's last call, 0 where it does not hold for this one.
+
+    Not when stale (measured before a summary or a compaction), and not when another model counted it -- a
+    fallback or an account switch: another tokenizer, its count is not this model's (1.5x apart measured).
+    The estimate stands then."""
+    if not latest or latest.get("is_stale"):
+        return 0
+    counted_by = latest.get("model") or ""
+    if model and counted_by and counted_by != model:
+        return 0
+    return latest.get("prompt_tokens", 0) or 0
+
+
 class ContextSummarizerPlugin(SchemaBasedPluginHook):
     """Schema-based plugin for intelligent context summarization.
 
@@ -675,20 +695,12 @@ class ContextSummarizerPlugin(SchemaBasedPluginHook):
                 # Get latest snapshot FOR THIS SESSION (not global _latest_snapshot!)
                 # This filters by session_id to avoid interference from sub-agents
                 latest = tracker.get_latest(session_id=context.session_id, message_count=len(messages))
-                if latest:
-                    # Check if data is stale (context was optimized since last LLM call)
-                    # Stale data doesn't reflect current message list, so ignore it
-                    if latest.get('is_stale'):
-                        logger.debug(
-                            f"[ContextSummarizer] Ignoring stale usage_tracker data for session "
-                            f"{context.session_id} (context was already optimized)"
-                        )
-                    else:
-                        actual_tokens = latest.get('prompt_tokens', 0)
-                        logger.debug(
-                            f"[ContextSummarizer] Got actual tokens from usage_tracker: {actual_tokens} "
-                            f"(estimated: {estimated_tokens})"
-                        )
+                # Stale or counted by another model: not this list on this model's scale (_provider_count).
+                actual_tokens = _provider_count(latest, _client_model(context.llm))
+                logger.debug(
+                    f"[ContextSummarizer] Got actual tokens from usage_tracker: {actual_tokens} "
+                    f"(estimated: {estimated_tokens})"
+                )
         except Exception as e:
             logger.debug(f"[ContextSummarizer] Could not get actual tokens from usage_tracker: {e}")
 

@@ -288,7 +288,7 @@ async def test_a_provider_count_from_before_the_arrival_is_not_undercut(plugin, 
     estimate from max(count, estimate) put a due Layer 1 under its threshold."""
     real = plugin._read_tokens
     monkeypatch.setattr(plugin, "_read_tokens",
-                        lambda ctx, msgs, strategy: (max(110_000, real(ctx, msgs, strategy)[0]), True))
+                        lambda ctx, msgs, strategy, *rest: (max(110_000, real(ctx, msgs, strategy, *rest)[0]), True))
     big = "chapter text " * 8_900                # ~35k tokens, over 128k * 0.25
     messages = [ChatMessage(role="user", content="Read the book."),
                 _call("c1"), _result("c1", big)]

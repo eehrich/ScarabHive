@@ -641,6 +641,31 @@ class TestLayerThreeCutsDeep:
         assert kept.layers_applied == [1], "the default cut deep: agents relying on Layer 1's gentler runs lose context"
 
     @pytest.mark.asyncio
+    async def test_a_cold_cache_brings_the_deep_layers_down_by_its_share(self, tmp_path):
+        """On a cold cache Layers 2 and 3 are due from cold_cache_deep_share of their thresholds;
+        at 1.0 (the default) a cold call below them still gets Layer 1 alone."""
+        messages = [{"role": "user", "content": "go"}]
+        for i in range(20):
+            messages += [
+                {"role": "assistant", "content": f"step {i} " + "plan " * 300, "tool_calls": [_call(f"r{i}")]},
+                {"role": "tool", "tool_call_id": f"r{i}", "name": "read", "content": BIG},
+            ]
+        start = _strategy(tmp_path / "probe")[0]._estimate_messages_tokens(messages)
+        thresholds = dict(layer1_threshold=2 * start, layer2_threshold=2 * start, layer3_threshold=2 * start,
+                          target_tokens=start // 10, layers_due_at_start=True)
+
+        cold, _ = _strategy(tmp_path / "cold", cold_cache_deep_share=0.5, **thresholds)
+        result = await cold.compact(list(messages), current_tokens=start, cache_cold=True)
+        assert 3 in result.layers_applied, f"a cold call under the thresholds did not cut deep: {result.layers_applied}"
+
+        warm = await cold.compact(list(messages), current_tokens=start, manual=True)
+        assert warm.layers_applied == [1], f"the share reached a warm call: {warm.layers_applied}"
+
+        default, _ = _strategy(tmp_path / "default", **thresholds)
+        kept = await default.compact(list(messages), current_tokens=start, cache_cold=True)
+        assert kept.layers_applied == [1], f"share 1.0 changed the cold run: {kept.layers_applied}"
+
+    @pytest.mark.asyncio
     async def test_a_prune_that_took_the_context_under_the_threshold_leaves_layer_three_out(self, tmp_path):
         """The level the layers start at is what Pre-Layer P left, not the reading before the prune."""
         messages = [{"role": "user", "content": "go"}]

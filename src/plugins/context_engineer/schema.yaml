@@ -261,6 +261,11 @@ config:
     minimum: 10
     maximum: 1000
 
+  profiles:
+    type: object
+    default: {}
+    description: "Named sets of compaction values an agent picks with `profile: <name>` in its hooks.overrides block: they lie between the plugin's values and the agent's own. One line keeps a family of agents on values the plugin-wide ones have moved away from (e.g. gentler compaction for agents whose context is preloaded material they need whole). Keys as the plugin's; an agent's own token threshold stays unbound from an inherited window share. A name that is not defined gets the plugin's values, with a warning."
+
   session_data_ttl_days:
     type: integer
     default: 0
@@ -354,7 +359,14 @@ config:
   compact_when_cache_cold:
     type: boolean
     default: true
-    description: "A call after a pause longer than the provider keeps its prompt cache (the model's prompt_cache_ttl_minutes, else cache_cold_after_minutes) pays the whole context at the input price anyway, so compacting on it breaks nothing: Layer 1 runs whatever the token count, and neither min_reduction nor min_tokens_between_compactions holds it -- whoever opens the call (a person, a wake, a tool that ran long). Layers 2 and 3 keep their thresholds. The pause is read from the context_usage_tracker; without it nothing happens. Per agent overridable."
+    description: "A call after a pause longer than the provider keeps its prompt cache (the model's prompt_cache_ttl_minutes, else cache_cold_after_minutes) pays the whole context at the input price anyway, so compacting on it breaks nothing: Layer 1 runs whatever the token count, and neither min_reduction nor min_tokens_between_compactions holds it -- whoever opens the call (a person, a wake, a tool that ran long). Layers 2 and 3 are due from cold_cache_deep_share of their thresholds. The pause since the last call of the model this call goes to is read from the context_usage_tracker; without it nothing happens. Per agent overridable."
+
+  cold_cache_deep_share:
+    type: number
+    default: 1.0
+    minimum: 0
+    maximum: 1
+    description: "On a call on a cold cache (compact_when_cache_cold) layers 2 and 3 are due from this share of their thresholds: the call pays the whole context anyway, so it cuts deep instead of Layer 1 alone. 1.0 keeps the thresholds. Per agent overridable."
 
   cache_cold_after_minutes:
     type: number

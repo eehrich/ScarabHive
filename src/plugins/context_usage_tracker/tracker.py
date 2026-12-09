@@ -288,6 +288,10 @@ class UsageTracker:
         return self.db.recent_snapshots(limit, session_id=session_id, tree=tree, agent_id=agent_id,
                                         agent_name=agent_name)
 
+    def last_call_time(self, session_id: str, model: str, agent_id: str) -> Optional[float]:
+        """When ``agent_id`` last called ``model`` in ``session_id`` (see UsageDatabase.last_call_time)."""
+        return self.db.last_call_time(session_id, model, agent_id)
+
     def get_latest(self, session_id: Optional[str] = None,
                    message_count: Optional[int] = None) -> Optional[Dict[str, Any]]:
         """Get the latest usage snapshot.

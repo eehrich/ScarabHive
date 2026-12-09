@@ -324,16 +324,38 @@ agent_config:
 @{body}
 
 Every compaction setting of @{"  Setting it up  " link setup} can be set
-here for one agent; a key left blank keeps the plugin's value. Six are
+here for one agent; a key left blank keeps the plugin's value. Seven are
 the plugin's alone and are ignored here (logged): session_ttl_seconds,
 max_tracked_sessions, session_data_ttl_days, enable_semantic_search,
-core_memory_max_tokens, storage_path. A misspelled key is logged too.
+core_memory_max_tokens, storage_path, profiles. A misspelled key is logged too.
 
 Where a setting comes from: the plugin's default, the @{tt}config:@{utt}
-block of the server entry over it, the agent's override over both. A
+block of the server entry over it, a profile the override names over
+that, the agent's own keys over all. A
 @{tt}hook_config:@{utt} block in the server entry carries no settings for
 this plugin; only its @{tt}enabled: false@{utt} is read, and switches
 the hook off for that instance. The compact tool reads the same override.
+
+@{h2}Profiles
+
+A profile is a named set of settings under @{tt}profiles:@{utt} in the
+server entry's config; an agent picks one with a single key and keeps
+its own keys over it:
+
+@{code yaml}
+      context_engineer.engineer_context:
+        enabled: true
+        profile: keep_context
+@{body}
+
+The shipped config has one: @{tt}keep_context@{utt}, the gentler
+compaction the plugin-wide values had before the deep cut became the
+default (Layer 1 from 140k on its own, Layers 2 and 3 from 170k and
+200k by what Layer 1 left, down to 70k). It is for agents whose context
+is mostly material they were handed and need whole. An agent's own
+token threshold stays unbound from a share the profile sets, as from
+the plugin's. A profile name that is not defined gets the plugin's
+values, with a warning in the log.
 
 @{h2}The reading
 
@@ -341,6 +363,12 @@ The hook measures the call as the larger of the prompt tokens of the
 session's last LLM call (from context_usage_tracker, unless a compaction
 has made that stale) and an estimate of the messages plus the tool
 definitions. The window is the answering model's.
+
+A count another model took -- a fallback, an account switch: another
+tokenizer -- is not this model's. Read instead as the estimate times this
+model's scale in the session (its count against the estimate, learned on a
+call the hook let through unchanged); without one the other count stands.
+Either way it does not move the hysteresis base.
 
 @{h2}When it does something
 
@@ -410,12 +438,20 @@ nothing. With @{tt}compact_when_cache_cold@{utt} (on) such a call runs
 Layer 1 whatever the token count, as a /compact does, and neither the
 hysteresis nor @{tt}min_reduction@{utt} holds it. Whoever opens the call
 does not matter: a person, a wake, a tool that ran long. Layers 2 and 3
-keep their thresholds -- they take messages out of the view, cache or
-not.
+are due from @{tt}cold_cache_deep_share@{utt} of their thresholds (1.0 in
+the code, 0.5 in the shipped config, 1.0 in keep_context): at their full
+thresholds a context just under them got Layer 1 alone, and the next warm
+call paid the deeper cut as a cache break of its own.
 
-The pause is the time since the session's last call in the
-@{tt}context_usage_tracker@{utt} (its database: a wake in a new process
-reads it too); without the tracker nothing happens. The cache's lifetime
+The pause is the time since the session's last call of the model this
+call goes to, read from the @{tt}context_usage_tracker@{utt} (its
+database: a wake in a new process reads it too); without the tracker
+nothing happens. A fallback or an account switch starts on a cold cache;
+the way back within the cache's lifetime is still warm. The switch is told
+by the calls that carry the conversation; the target's last call is any
+call this agent made on it, a coding CLI's run included, never a call
+without an agent. A session with no call that carries a conversation
+(only coding CLI runs) is never taken as cold. The cache's lifetime
 is the model's @{tt}prompt_cache_ttl_minutes@{utt} in @{tt}llm.yaml@{utt},
 for a model that names none @{tt}cache_cold_after_minutes@{utt} (30:
 measured, most routes keep a session's prefix 15 to 30 minutes, past 30
@@ -425,11 +461,13 @@ own value). The log line says @{tt}CACHE_COLD@{utt}.
 @{h2}The window of the model
 
 The token thresholds are a ceiling. For a model with a smaller window
-they come down to shares of it: @{tt}layer1_window_share@{utt} (0.55),
-@{tt}layer2_window_share@{utt} (0.65), @{tt}layer3_window_share@{utt}
-(0.75) and @{tt}target_window_share@{utt} (0.30) -- on a 128k model
-70k, 83k, 96k and a target of 38k, on a 1M model the token values. An
-agent that overrides a token threshold is not bound by the plugin's
+they come down to shares of it: @{tt}layer1_window_share@{utt},
+@{tt}layer2_window_share@{utt}, @{tt}layer3_window_share@{utt} and
+@{tt}target_window_share@{utt}. The shipped config sets 0.55 for all
+three and 0.12 for the target -- on a 128k model 70k and a target of
+15k, on a 1M model the token values; the profile keep_context keeps
+0.55, 0.65, 0.75 and 0.30 (70k, 83k, 96k, target 38k). An agent that
+overrides a token threshold is not bound by the plugin's or a profile's
 share for it; it sets a share of its own if it wants one.
 
 Where Layer 1 comes down, @{tt}min_tokens_between_compactions@{utt}
@@ -685,15 +723,17 @@ plugins:
       enabled: true
       config:
         layer1_threshold: 140000
-        layer2_threshold: 170000
-        layer3_threshold: 200000
-        target_tokens: 70000
+        layer2_threshold: 140000
+        layer3_threshold: 140000
+        target_tokens: 25000
+        layers_due_at_start: true
         min_tokens_between_compactions: 20000
         min_reduction: 0.2
+        cold_cache_deep_share: 0.5
         layer1_window_share: 0.55
-        layer2_window_share: 0.65
-        layer3_window_share: 0.75
-        target_window_share: 0.30
+        layer2_window_share: 0.55
+        layer3_window_share: 0.55
+        target_window_share: 0.12
         force_above_window_share: 0.85
         store_media_before_compaction: true
         media_store_ttl_seconds: 604800
@@ -711,13 +751,26 @@ plugins:
         drop_after_turns: 30
         max_summary_tokens: 100
         max_messages: 190
-        max_messages_prune_to: 100
+        max_messages_prune_to: 40
         deduplicate_media: true
         compact_media_after_user_message: true
         compact_media_after_final_response: true
         always_compact_media_keep_last: 12
         always_compact_media_headroom: 10
         always_compact_media_max: 20
+        profiles:
+          keep_context:
+            layer1_threshold: 140000
+            layer2_threshold: 170000
+            layer3_threshold: 200000
+            target_tokens: 70000
+            layers_due_at_start: false
+            cold_cache_deep_share: 1.0
+            layer1_window_share: 0.55
+            layer2_window_share: 0.65
+            layer3_window_share: 0.75
+            target_window_share: 0.30
+            max_messages_prune_to: 100
 @{body}
 
 The hook runs for an agent that switches it on (see
@@ -759,9 +812,11 @@ max_summary_tokens | 100 | length of an archive placeholder's summary
 max_messages | 0 | Pre-Layer P: message limit; 0 off
 max_messages_prune_to | 0 | Pre-Layer P: messages kept; 0: half the limit
 min_tokens_between_compactions | 20000 | the hysteresis
+profiles | {} | named sets of settings an agent picks with profile: <name> in its override
 layers_due_at_start | false | layers 2 and 3 due by the reading the run started at, not by what Layer 1 left
 min_reduction | 0.2 | share of the context a run of layers 1-3 must take to be kept; 0: every run
 compact_when_cache_cold | true | Layer 1 on a call after a pause longer than the prompt cache lives
+cold_cache_deep_share | 1.0 | on such a call layers 2 and 3 due from this share of their thresholds
 cache_cold_after_minutes | 30 | that pause for a model without prompt_cache_ttl_minutes
 layer1_window_share | 0.55 | layer1_threshold as a share of the model's window, where that is less; 0 off
 layer2_window_share | 0.65 | the same for layer2_threshold

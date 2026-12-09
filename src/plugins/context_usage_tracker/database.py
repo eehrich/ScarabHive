@@ -661,6 +661,20 @@ class UsageDatabase:
             return None
         return _row_to_snapshot(row) if row else None
 
+    def last_call_time(self, session_id: str, model: str, agent_id: str) -> Optional[float]:
+        """When ``agent_id`` last called ``model`` in the session -- any of its calls, one without a conversation
+        included (a coding CLI's run records context_window 0 and is not in latest_for_session). The agent's own:
+        a call without an agent (a decision, booked under its provider) may carry the session's id and the same
+        model string, and caches no conversation. None for none."""
+        try:
+            row = self._get_conn().execute(
+                "SELECT timestamp FROM usage_snapshots WHERE session_id = ? AND model = ? AND agent_id = ? "
+                "ORDER BY id DESC LIMIT 1", (session_id, model, agent_id)).fetchone()
+        except sqlite3.Error as e:
+            logger.error(f"Failed to read the last call of {model} for {session_id}: {e}")
+            return None
+        return row[0] if row else None
+
     def has_session(self, session_id: str) -> bool:
         """Whether a call of ``session_id`` was recorded -- any, a call without a conversation included, as the
         panel's history lists those too. One indexed lookup (idx_usage_session)."""

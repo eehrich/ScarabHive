@@ -210,6 +210,36 @@ async def test_check_stats_ignores_a_measurement_taken_before_a_compaction(plugi
     assert (await check_stats(plugin, agent))["recommendation"] == "summarize"
 
 
+async def test_check_stats_ignores_a_count_another_model_took(plugin):
+    """After a fallback or an account switch the last count is another tokenizer's, not this model's."""
+    agent = agent_with(conversation(10), latest={"prompt_tokens": 900_000, "model": "m-a"})
+    agent.llm_for_session = Mock(return_value=SimpleNamespace(context_window=1_000_000, model="m-b"))
+
+    assert (await check_stats(plugin, agent))["actual_tokens"] == 0
+
+    TRACKER.get_latest.return_value = {"prompt_tokens": 900_000, "model": "m-b"}
+    assert (await check_stats(plugin, agent))["actual_tokens"] == 900_000
+
+
+def test_the_gate_reads_no_count_another_model_took(plugin, monkeypatch, tmp_path):
+    """The hook's reading: a count of the model this call goes to holds, another model's does not."""
+    tracker = UsageTracker(max_history=10, storage_path=tmp_path / "tracker.json")
+    tracker.record_usage(agent_id="a", agent_name="A", session_id="s-1", total_tokens=900_000,
+                         prompt_tokens=900_000, completion_tokens=0, message_count=4, context_window=1_000_000,
+                         model="m-a").result(timeout=10)
+    monkeypatch.setattr(plugin_tool_registry, "plugin_servers", {
+        "context_usage_tracker": PluginToolAdapter("context_usage_tracker", SimpleNamespace(tracker=tracker))})
+    reading = plugin.server._hooks_impl._get_actual_or_estimated_tokens
+    listed = [m.model_dump() for m in conversation(20)]
+
+    def on(model):
+        return HookContext(hook_type=HookType.PRE_LLM_CALL, request_id="r", session_id="s-1", messages=[],
+                           llm=SimpleNamespace(model=model))
+
+    assert reading(on("m-b"), listed) < 900_000
+    assert reading(on("m-a"), listed) == 900_000
+
+
 @pytest.fixture
 def registered(monkeypatch):
     """The hook as the registry holds it once the instance is enabled: on by default (schema.yaml)."""

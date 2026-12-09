@@ -364,17 +364,19 @@ class ContextSummarizerServer(SchemaBasedHookToolServer):
                 )
 
             actual_tokens = 0
+            answering = (agent.llm_for_session(session_id) if hasattr(agent, 'llm_for_session')
+                         else getattr(agent, 'llm', None))
 
             # Try to get actual tokens from context_usage_tracker (more accurate)
             try:
-                from .hooks import _usage_tracker
+                from .hooks import _client_model, _provider_count, _usage_tracker
                 tracker = _usage_tracker()
                 if tracker is not None:
                     latest = tracker.get_latest(session_id=session_id)
-                    # Stale: measured before a compaction, so it counts messages that are gone. The hook
-                    # ignores it; counted here, it recommended summarizing again right after a summary.
-                    if latest and not latest.get('is_stale'):
-                        actual_tokens = latest.get('prompt_tokens', 0) or 0
+                    # Stale (measured before a compaction: counted here, it recommended summarizing again
+                    # right after a summary) or counted by another model: as the hook reads it.
+                    actual_tokens = _provider_count(latest, _client_model(answering))
+                    if actual_tokens:
                         logger.debug(
                             f"[check_stats] Got actual tokens from usage_tracker: {actual_tokens} "
                             f"(estimated: {estimated_tokens})"
@@ -387,8 +389,6 @@ class ContextSummarizerServer(SchemaBasedHookToolServer):
 
             # Get context window
             context_window = 0
-            answering = (agent.llm_for_session(session_id) if hasattr(agent, 'llm_for_session')
-                         else getattr(agent, 'llm', None))
             if answering:
                 context_window = getattr(answering, 'context_window', 0)
 
