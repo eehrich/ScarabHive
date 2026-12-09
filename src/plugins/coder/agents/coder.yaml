@@ -37,7 +37,7 @@ plugins:
 
         llm_params:
           "*":
-            context_window: 200000
+            context_window: 400000
             # Interactive multi-turn work: marks the conversation end as a
             # cache breakpoint on Anthropic profiles, implicit continuation
             # caching on GPT profiles.
