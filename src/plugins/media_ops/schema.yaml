@@ -10,6 +10,10 @@ tools:
         The file is attached to this tool's answer and stays in the conversation for
         the rest of the run — that costs context, audio and video far more than a
         single image. Load only files you actually need to inspect, one per call.
+        Audio comes as a part at up to {{ audio_khz }} kHz, its channels kept: without start
+        and duration the first {{ audio_clip_seconds }} s, and the answer says how long the file is and where
+        the next part starts. Listen part by part instead of loading several whole
+        files: once a request grows too large, older media leaves the conversation.
         Only files inside the configured media directories can be loaded; anything
         else is refused. Supported: image (png, jpg, jpeg, gif, webp, bmp), audio
         (wav, mp3, ogg, flac, m4a, aac), video (mp4, webm, avi, mov).
@@ -19,6 +23,12 @@ tools:
           path:
             type: string
             description: "File path — absolute, or relative to the project root."
+          start:
+            type: number
+            description: "Audio only: second to start at (default 0)."
+          duration:
+            type: number
+            description: "Audio only: seconds to load (default {{ audio_clip_seconds }})."
         required: [path]
         additionalProperties: false
 
@@ -101,6 +111,18 @@ config:
         Keep this list as small as possible: the path comes from LLM arguments,
         every readable file ends up base64-encoded in the model context, and
         every writable path can be overwritten.
+    audio_clip_seconds:
+      type: number
+      default: 60
+      description: >
+        Seconds of audio one load gives without start/duration. Audio is loaded
+        in parts so a few long renders do not push a request over its byte limit.
+    audio_sample_rate:
+      type: integer
+      default: 16000
+      description: >
+        Highest sample rate an audio part is cut at (never upsampled); the
+        source's channels are kept.
     max_file_size_mb:
       type: number
       default: 20

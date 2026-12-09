@@ -37,6 +37,8 @@ attaches one file to its answer, for the model to see or hear.
 @{table}
 Parameter | Meaning
 path | the file; absolute, or relative to the folder the server was started in (the project); data/... names the data directory
+start | audio only: the second to start at (default 0)
+duration | audio only: seconds to load (default @{tt}audio_clip_seconds@{utt}, 60)
 @{body}
 
 The file must lie inside @{tt}allowed_directories@{utt} (see
@@ -50,8 +52,28 @@ audio | .wav .mp3 .ogg .flac .m4a .aac
 video | .mp4 .webm .avi .mov
 @{body}
 
-The kind and the mime type come from the extension alone; the file's
-content is not looked at, and nothing is decoded.
+The kind and the mime type come from the extension alone. Images and
+videos go in as they are.
+
+@{h2}Audio comes in parts
+
+A sound goes in as a part: from @{tt}start@{utt}, @{tt}duration@{utt}
+seconds long, cut with ffmpeg into a WAV at no more than
+@{tt}audio_sample_rate@{utt} (16 kHz), its channels kept -- stereo stays
+stereo. The answer carries @{tt}clip@{utt} (source, start, end,
+total_seconds) and a message that names where the next part starts. A file
+that already fits (the whole of it asked for, at 16 kHz or less) goes in
+as it is; a lower rate is never raised. The same part of the same file
+comes back under the same path, under @{tt}data/media_ops/clips@{utt}.
+
+Whole renders at 22 kHz stereo were megabytes per load: a few of them
+pushed a request over the context engineer's byte limit, the older ones
+were taken out, and the model loaded them again -- 73 loads in one run.
+
+Without ffmpeg the whole file goes in as before, and a call with
+@{tt}start@{utt} or @{tt}duration@{utt} is refused. A start past the end,
+a negative start, a duration of 0 or less, a value that is not a number,
+or start/duration on an image or video: @{tt}ValidationError@{utt}.
 
 @{h2}The size limit
 
@@ -345,8 +367,11 @@ Key | Default | Meaning
 allowed_directories | the data directory | the folders load reads and save writes; an empty list allows nothing
 max_file_size_mb | 20 | the largest file load takes, at most 20 for images and videos and 25 for sound
 read_only | false | true: save is not offered and refuses
+audio_clip_seconds | 60 | how much of a sound load takes without duration
+audio_sample_rate | 16000 | the highest rate a loaded sound comes at
 @{body}
 
-The plugin keeps no data of its own; it writes only the files
-@{tt}save@{utt} is told to write.
+The plugin writes the files @{tt}save@{utt} is told to write, and the
+audio parts of load under @{tt}data/media_ops/clips@{utt} (never swept;
+about 64 KB a second in stereo).
 @endnode

@@ -22,8 +22,11 @@ as a write, so a ``read_only`` sandbox refuses it without a second flag.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
+import shutil
+import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
@@ -88,6 +91,9 @@ class MediaOpsServer(SchemaBasedToolServer):
 
         project_root = Path.cwd()
         self.max_file_size_mb: float = float(cfg.get("max_file_size_mb", 20))
+        # Audio is loaded as a part: this much by default, at no more than this rate, channels kept.
+        self.audio_clip_seconds: float = float(cfg.get("audio_clip_seconds", 60))
+        self.audio_sample_rate: int = int(cfg.get("audio_sample_rate", 16000))
         # Deliberately NO self.project_root: the base lives in the sandbox. A
         # second attribute beside it can be set without taking effect — a test
         # walked straight past that and stayed green.
@@ -117,6 +123,8 @@ class MediaOpsServer(SchemaBasedToolServer):
         """
         vars = super().get_template_vars()
         vars["read_only"] = self.sandbox.read_only
+        vars["audio_clip_seconds"] = f"{self.audio_clip_seconds:g}"
+        vars["audio_khz"] = f"{self.audio_sample_rate / 1000:g}"
         return vars
 
     @property
@@ -156,6 +164,21 @@ class MediaOpsServer(SchemaBasedToolServer):
             )
         content_type, mime_type = entry
 
+        clip_info: Optional[Dict[str, Any]] = None
+        if content_type == "audio":
+            try:
+                clip = await self._audio_clip(full, params.get("start"), params.get("duration"))
+            except ValueError as e:
+                return await _fail(status, str(e), "ValidationError")
+            except RuntimeError as e:
+                return await _fail(status, str(e), "ProcessingError")
+            if clip is not None:
+                if clip[0] != full:
+                    mime_type = "audio/wav"
+                full, clip_info = clip
+        elif params.get("start") is not None or params.get("duration") is not None:
+            return await _fail(status, "start and duration apply to audio only", "ValidationError")
+
         size_bytes = full.stat().st_size
         size_mb = size_bytes / (1024 * 1024)
         # The attachment is encoded per request by multimodal_tool_content,
@@ -172,12 +195,15 @@ class MediaOpsServer(SchemaBasedToolServer):
                 "FileTooLarge",
             )
 
+        description = f"Loaded {content_type}: {full.name}"
+        if clip_info:
+            description = f"Loaded audio: {clip_info['source']} {clip_info['start']:g}-{clip_info['end']:g} s"
         if status:
             await status.end(
-                f"Loaded {full.name} [{content_type}, {_fmt_size(size_bytes)}]",
+                f"{description} [{_fmt_size(size_bytes)}]",
                 meta={"path": str(full)},
             )
-        return {
+        result: Dict[str, Any] = {
             "status": "success",
             "path": str(full),
             "type": content_type,
@@ -187,9 +213,89 @@ class MediaOpsServer(SchemaBasedToolServer):
                 "type": content_type,
                 "path": str(full),
                 "mime_type": mime_type,
-                "description": f"Loaded {content_type}: {full.name}",
+                "description": description,
             }],
         }
+        if clip_info:
+            result["clip"] = {k: clip_info[k] for k in ("source", "start", "end", "total_seconds")}
+            rest = clip_info["total_seconds"] - clip_info["end"]
+            result["message"] = (
+                f"Loaded {clip_info['start']:g}-{clip_info['end']:g} s of {clip_info['total_seconds']:g} s, "
+                f"{clip_info['channels']} channel(s), {clip_info['rate']} Hz."
+                + (f" {rest:g} s follow: start={clip_info['end']:g} loads the next part." if rest > 0.05 else ""))
+        return result
+
+    async def _audio_clip(self, source: Path, start: Any, duration: Any) -> Optional[tuple[Path, Dict[str, Any]]]:
+        """The part of ``source`` to hear, as a WAV at no more than ``audio_sample_rate`` with the source's
+        channels (stereo stays: where an instrument sits is part of the music), or None when there is no
+        ffmpeg (the file then goes in whole, as before). A file that already fits goes in as it is.
+
+        A whole render at 22 kHz stereo was megabytes per load; a few of them pushed a request over the
+        byte limit, the context engineer evicted the older ones, and the model loaded them again --
+        a loop of 73 loads in one run. A part of a minute at 16 kHz is a fraction of that.
+        """
+        for name, value in (("start", start), ("duration", duration)):
+            if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))):
+                raise ValueError(f"{name} must be a number of seconds")
+        start_s = float(start or 0)
+        if start_s < 0:
+            raise ValueError("start must be 0 or more")
+        dur_s = float(duration) if duration is not None else self.audio_clip_seconds
+        if dur_s <= 0:
+            raise ValueError("duration must be more than 0")
+        if not (shutil.which("ffprobe") and shutil.which("ffmpeg")):
+            if start is not None or duration is not None:
+                raise RuntimeError("Cutting audio needs ffmpeg, which is not installed: load the whole file "
+                                   "without start and duration.")
+            return None
+
+        probe = await _run(["ffprobe", "-v", "error", "-select_streams", "a:0",
+                            "-show_entries", "stream=sample_rate,channels:format=duration",
+                            "-of", "default=noprint_wrappers=1", str(source)])
+        info = dict(line.split("=", 1) for line in probe.splitlines() if "=" in line)
+        try:
+            total = float(info["duration"])
+            rate, channels = int(info["sample_rate"]), int(info["channels"])
+        except (KeyError, ValueError):
+            raise RuntimeError(f"Not readable as audio: {source.name}") from None
+        if start_s >= total:
+            raise ValueError(f"start {start_s:g} s is past the end: {source.name} is {total:g} s long")
+        end_s = min(total, start_s + dur_s)
+        whole = start_s == 0 and end_s == total
+        if whole and rate <= self.audio_sample_rate:
+            return source, {"rate": rate, "channels": channels, "source": source.name, "start": 0.0,
+                            "end": round(total, 2), "total_seconds": round(total, 2)}
+        rate = min(rate, self.audio_sample_rate)  # never upsample: it only adds bytes
+        # A part above the attachment limit would be cut, then refused: say so before ffmpeg runs.
+        limit_mb = min(self.max_file_size_mb, DEFAULT_MAX_AUDIO_SIZE_MB)
+        max_seconds = limit_mb * 1024 * 1024 / (rate * channels * 2)
+        if end_s - start_s > max_seconds:
+            raise ValueError(f"A part of {end_s - start_s:g} s at {rate} Hz, {channels} channel(s) is over "
+                             f"the {limit_mb:g} MB limit: take a duration of at most {int(max_seconds)} s.")
+
+        st = source.stat()
+        key = hashlib.sha256(f"{source}|{st.st_mtime_ns}|{st.st_size}|{start_s}|{end_s}|"
+                             f"{rate}".encode()).hexdigest()[:12]
+        # Same file, same part: the same clip path, so a second load is recognised as a duplicate.
+        # ponytail: clips are never swept; they are small (64 KB/s stereo), add a TTL if the folder grows.
+        clip = data_path("media_ops", "clips") / f"{source.stem}_{start_s:g}-{end_s:g}s_{key}.wav"
+        if not clip.is_file():
+            clip.parent.mkdir(parents=True, exist_ok=True)
+            # Own temp name per call: two loads of the same part at once must not share one.
+            tmp = clip.with_name(f"{clip.stem}.{uuid.uuid4().hex[:8]}.part.wav")
+            try:
+                await _run(["ffmpeg", "-v", "error", "-y", "-ss", f"{start_s}", "-t", f"{end_s - start_s}",
+                            "-i", str(source), "-ar", str(rate),
+                            "-c:a", "pcm_s16le", str(tmp)])
+                try:
+                    tmp.replace(clip)
+                except OSError:
+                    if not clip.is_file():  # another load did not win the race either
+                        raise RuntimeError(f"Could not store the part of {source.name}") from None
+            finally:
+                tmp.unlink(missing_ok=True)
+        return clip, {"rate": rate, "channels": channels, "source": source.name, "start": round(start_s, 2), "end": round(end_s, 2),
+                      "total_seconds": round(total, 2)}
 
     def _live_messages(self, params: Dict[str, Any]) -> List[Any]:
         """Current conversation of the calling agent.
@@ -465,6 +571,25 @@ def _context_media(messages: Any) -> List[Dict[str, Any]]:
                 seen.add(entry["id"])
             entries.append(entry)
     return entries
+
+
+#: ffprobe/ffmpeg on one clip; a stuck decoder must not hold the tool call forever.
+_FFMPEG_SECONDS = 60
+
+
+async def _run(cmd: List[str]) -> str:
+    """Run ffmpeg or ffprobe; stdout on success, RuntimeError with the tail of stderr otherwise."""
+    proc = await asyncio.create_subprocess_exec(
+        *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), _FFMPEG_SECONDS)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise RuntimeError(f"{cmd[0]} took over {_FFMPEG_SECONDS} s and was stopped") from None
+    if proc.returncode != 0:
+        raise RuntimeError(f"{cmd[0]} failed: {err.decode(errors='replace')[-300:].strip()}")
+    return out.decode(errors="replace")
 
 
 def _fmt_size(n: int) -> str:
