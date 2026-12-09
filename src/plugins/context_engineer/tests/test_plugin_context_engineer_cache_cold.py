@@ -14,10 +14,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_system.config.models import LLMModelConfig
+from agent_system.config.models import AgentSystemConfig, LLMModelConfig
 from agent_system.hooks import HookContext, HookType
 from agent_system.llm import registry
 from agent_system.llm.models import ChatMessage
+from agent_system.plugins.tool_adapter import PluginToolAdapter, plugin_tool_registry
 from plugins.context_engineer import hooks as hooks_mod
 from plugins.context_engineer import hooks_tokens
 from plugins.context_engineer.hooks import ContextEngineerPlugin
@@ -75,9 +76,10 @@ async def _call(plugin, monkeypatch, *, session="s", tracker=None, pause_min=0.0
     llm = SimpleNamespace(context_window=200_000)
     if ttl != "unset":
         llm.prompt_cache_ttl_minutes = ttl   # build_client sets it, None included
-    registry_ = SimpleNamespace(get_server=lambda name: SimpleNamespace(tracker=tracker)
-                                if name == "context_usage_tracker" and tracker is not None else None)
-    agent = SimpleNamespace(system_config=SimpleNamespace(tool_registry=registry_), agent_config=agent_config)
+    # Registered where the runtime puts an enabled instance (plugin_tool_registry.get_plugin).
+    monkeypatch.setattr(plugin_tool_registry, "plugin_servers", {} if tracker is None else {
+        "context_usage_tracker": PluginToolAdapter("context_usage_tracker", SimpleNamespace(tracker=tracker))})
+    agent = SimpleNamespace(system_config=AgentSystemConfig(), agent_config=agent_config)
     return await plugin.engineer_context(HookContext(
         hook_type=HookType.PRE_LLM_CALL, request_id="r", session_id=session, llm=llm, agent=agent,
         messages=[ChatMessage(**m) for m in _messages()], hook_config={**CONFIG, **config}))

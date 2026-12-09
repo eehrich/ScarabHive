@@ -288,12 +288,17 @@ class UsageTracker:
         return self.db.recent_snapshots(limit, session_id=session_id, tree=tree, agent_id=agent_id,
                                         agent_name=agent_name)
 
-    def get_latest(self, session_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    def get_latest(self, session_id: Optional[str] = None,
+                   message_count: Optional[int] = None) -> Optional[Dict[str, Any]]:
         """Get the latest usage snapshot.
         
         If the session has been invalidated (after context optimization), the
         returned snapshot will include 'is_stale': True to indicate the data
         may not reflect the current message list.
+
+        ``message_count``: the length of the list the caller is about to send. Fewer messages than that call
+        had means the list was cut since (an undo, a rewind, a compaction nobody reported): stale too. The
+        list only grows between two calls otherwise, so no path that shortens it has to know the tracker.
         
         Returns:
             Snapshot dict with optional 'is_stale' flag, or None if no data
@@ -302,7 +307,8 @@ class UsageTracker:
             result = self.db.latest_for_session(session_id)
             if result is None:
                 return None
-            if session_id in self._pending_invalidations or self.db.is_invalidated(session_id):
+            if (session_id in self._pending_invalidations or self.db.is_invalidated(session_id)
+                    or (message_count is not None and message_count < (result.get("message_count") or 0))):
                 result['is_stale'] = True
                 logger.debug(
                     f"Session {session_id} usage data marked as stale - "

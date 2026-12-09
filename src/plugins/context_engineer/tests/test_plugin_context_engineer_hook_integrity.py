@@ -12,12 +12,15 @@ import pytest
 
 from agent_system.llm.message_roles import DEVELOPER
 
+from agent_system.config.models import AgentSystemConfig
 from agent_system.hooks import HookContext, HookType
+from agent_system.plugins.tool_adapter import PluginToolAdapter, plugin_tool_registry
 from agent_system.llm.models import ChatMessage
 from plugins.context_engineer import hooks as hooks_mod
 from plugins.context_engineer import hooks_engineer
 from plugins.context_engineer.compaction import LayeredCompactionStrategy
 from plugins.context_engineer.hooks import ContextEngineerPlugin
+from plugins.context_usage_tracker.tracker import UsageTracker
 
 PLUGIN_DIR = Path(hooks_mod.__file__).parent
 
@@ -421,16 +424,18 @@ class TestHysteresis:
         assert rewrites[-1] is False, "released by the gap between two scales, not by growth"
 
     @staticmethod
-    def _tracked(*snapshots):
-        """An agent whose usage tracker hands out these snapshots, one per reading."""
+    def _tracked(monkeypatch, *snapshots):
+        """An agent whose usage tracker hands out these snapshots, one per reading -- registered where the
+        runtime puts an enabled instance (plugin_tool_registry.get_plugin)."""
         latest = iter(snapshots)
-        tracker = SimpleNamespace(get_latest=lambda session_id: next(latest))
-        registry = SimpleNamespace(get_server=lambda name: SimpleNamespace(tracker=tracker))
-        return SimpleNamespace(system_config=SimpleNamespace(tool_registry=registry))
+        tracker = SimpleNamespace(get_latest=lambda session_id, message_count=None: next(latest))
+        monkeypatch.setattr(plugin_tool_registry, "plugin_servers", {
+            "context_usage_tracker": PluginToolAdapter("context_usage_tracker", SimpleNamespace(tracker=tracker))})
+        return SimpleNamespace(system_config=AgentSystemConfig())
 
-    def test_a_stale_provider_count_is_not_a_whole_reading(self, plugin):
+    def test_a_stale_provider_count_is_not_a_whole_reading(self, plugin, monkeypatch):
         strategy = plugin._get_session_components("read")["strategy"]
-        agent = self._tracked({"prompt_tokens": 150_000},
+        agent = self._tracked(monkeypatch, {"prompt_tokens": 150_000},
                               {"prompt_tokens": 150_000, "is_stale": True})
         context = HookContext(hook_type=HookType.PRE_LLM_CALL, request_id="r",
                               session_id="read", messages=[], agent=agent)
@@ -441,6 +446,21 @@ class TestHysteresis:
 
         assert fresh == (150_000, True)
         assert stale[1] is False and stale[0] < 150_000, stale
+
+    def test_a_count_measured_on_a_longer_list_is_not_read(self, plugin, monkeypatch, tmp_path):
+        """An undo cut the list since the last call: its count is the cut turn's, not this list's."""
+        tracker = UsageTracker(max_history=10, storage_path=tmp_path / "tracker.json")
+        tracker.record_usage(agent_id="a", agent_name="A", session_id="undo", total_tokens=150_000,
+                             prompt_tokens=150_000, completion_tokens=0, message_count=3, context_window=200_000)
+        monkeypatch.setattr(plugin_tool_registry, "plugin_servers", {
+            "context_usage_tracker": PluginToolAdapter("context_usage_tracker", SimpleNamespace(tracker=tracker))})
+        strategy = plugin._get_session_components("undo")["strategy"]
+        context = HookContext(hook_type=HookType.PRE_LLM_CALL, request_id="r", session_id="undo", messages=[],
+                              agent=SimpleNamespace(system_config=AgentSystemConfig()))
+        turn = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]
+
+        assert plugin._read_tokens(context, turn[:1], strategy)[0] < 150_000
+        assert plugin._read_tokens(context, [*turn, *turn], strategy) == (150_000, True)
 
     @pytest.mark.asyncio
     async def test_a_tracker_that_stopped_recording_does_not_hold_for_good(

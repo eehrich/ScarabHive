@@ -402,6 +402,14 @@ class PluginToolRegistry:
         """Get a plugin tool server by name"""
         return self.plugin_servers.get(name)
 
+    def get_plugin(self, name: str) -> Any:
+        """The running plugin instance registered as *name*, None where it is not loaded.
+
+        How one plugin reaches another without importing it: by instance name, and a missing plugin is
+        an answer, not an ImportError.
+        """
+        return getattr(self.plugin_servers.get(name), "plugin_server", None)
+
     def list_servers(self) -> List[str]:
         """List all registered plugin tool servers"""
         return list(self.plugin_servers.keys())

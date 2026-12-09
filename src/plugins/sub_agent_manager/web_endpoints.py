@@ -97,8 +97,7 @@ def get_session_service():
 def _usage_tracker():
     """The context_usage_tracker's UsageTracker, or None where it is not loaded."""
     from agent_system.plugins.tool_adapter import plugin_tool_registry
-    plugin = getattr(plugin_tool_registry.get_server("context_usage_tracker"), "plugin_server", None)
-    tracker = getattr(plugin, "tracker", None)
+    tracker = getattr(plugin_tool_registry.get_plugin("context_usage_tracker"), "tracker", None)
     return tracker if hasattr(tracker, "get_latest") else None
 
 

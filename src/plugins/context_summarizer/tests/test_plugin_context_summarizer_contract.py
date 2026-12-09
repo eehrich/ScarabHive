@@ -12,9 +12,12 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from agent_system.config.models import AgentSystemConfig, ToolServerConfig
+from agent_system.hooks import HookContext, HookType
 from agent_system.llm.message_roles import opens_a_turn
 from agent_system.llm.models import ChatMessage
+from agent_system.plugins.tool_adapter import PluginToolAdapter, plugin_tool_registry
 from plugins.context_summarizer.plugin import PLUGIN_FACTORY
+from plugins.context_usage_tracker.tracker import UsageTracker
 
 PROMPT = "You are the agent."
 PENDING = {"id": "call-1", "type": "function",
@@ -24,6 +27,18 @@ PENDING = {"id": "call-1", "type": "function",
 def conversation(count: int) -> list[ChatMessage]:
     return [ChatMessage(role="user" if i % 2 == 0 else "assistant", content=f"Message {i} " + "words " * 100)
             for i in range(count)]
+
+
+#: The usage tracker every test's agent reads, registered where the runtime puts an enabled instance.
+TRACKER = Mock()
+
+
+@pytest.fixture(autouse=True)
+def usage_tracker(monkeypatch):
+    TRACKER.reset_mock()
+    TRACKER.get_latest = Mock(return_value=None)
+    monkeypatch.setattr(plugin_tool_registry, "plugin_servers", {
+        "context_usage_tracker": PluginToolAdapter("context_usage_tracker", SimpleNamespace(tracker=TRACKER))})
 
 
 @pytest.fixture
@@ -40,8 +55,8 @@ def agent_with(messages, *, overrides=None, latest=None):
     agent.llm_for_session = Mock(return_value=Mock(context_window=1_000_000))
     agent.agent_config = SimpleNamespace(hooks=SimpleNamespace(overrides=overrides or {}))
     agent.get_live_tools_schema = Mock(return_value=[])
-    tracker = Mock(get_latest=Mock(return_value=latest))
-    agent.system_config = SimpleNamespace(tool_registry=Mock(get_server=Mock(return_value=Mock(tracker=tracker))))
+    TRACKER.get_latest.return_value = latest
+    agent.system_config = AgentSystemConfig()
     return agent
 
 
@@ -88,6 +103,30 @@ async def test_summaries_are_marked_as_written_by_the_plugin_not_a_person(plugin
     summaries = [m for m in staged(agent) if m.name == "__context_summary__"]
     assert summaries
     assert all(m.injected_by == "context_summarizer" and not opens_a_turn(m) for m in summaries)
+
+
+async def test_a_summary_marks_the_last_measurement_stale(plugin):
+    """The provider's last count still holds the messages a summary took out; read as current, the next gate
+    summarized (or compacted) again right after."""
+    await summarize(plugin, agent_with(conversation(30)))
+
+    TRACKER.invalidate_session.assert_called_once_with("s-1", "context_summarizer")
+
+
+def test_a_count_measured_on_a_longer_list_is_not_read(plugin, monkeypatch, tmp_path):
+    """An undo cut the list since the last call: its count is the cut turn's, and the gate summarized a list far
+    below the threshold."""
+    tracker = UsageTracker(max_history=10, storage_path=tmp_path / "tracker.json")
+    tracker.record_usage(agent_id="a", agent_name="A", session_id="s-1", total_tokens=900_000,
+                         prompt_tokens=900_000, completion_tokens=0, message_count=20, context_window=1_000_000)
+    monkeypatch.setattr(plugin_tool_registry, "plugin_servers", {
+        "context_usage_tracker": PluginToolAdapter("context_usage_tracker", SimpleNamespace(tracker=tracker))})
+    context = HookContext(hook_type=HookType.PRE_LLM_CALL, request_id="r", session_id="s-1", messages=[])
+    reading = plugin.server._hooks_impl._get_actual_or_estimated_tokens
+    listed = [m.model_dump() for m in conversation(20)]
+
+    assert reading(context, listed[:4]) < 900_000
+    assert reading(context, listed) == 900_000
 
 
 async def test_the_overrides_of_a_manual_run_stay_in_that_run(plugin):
@@ -167,8 +206,7 @@ async def test_check_stats_ignores_a_measurement_taken_before_a_compaction(plugi
     assert answer["actual_tokens"] == 0
     assert answer["recommendation"] == "ok"
 
-    agent.system_config.tool_registry.get_server.return_value.tracker.get_latest.return_value = {
-        "prompt_tokens": 900_000}
+    TRACKER.get_latest.return_value = {"prompt_tokens": 900_000}
     assert (await check_stats(plugin, agent))["recommendation"] == "summarize"
 
 

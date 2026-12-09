@@ -519,6 +519,19 @@ def test_tracker_invalidate_session(tmp_path):
     assert "is_stale" not in latest_fresh
 
 
+def test_a_list_shorter_than_the_measured_one_makes_the_measurement_stale(tmp_path):
+    """An undo or a rewind cuts the list without telling the tracker; read as current, the count of the cut
+    turn set off a compaction of a list far below it."""
+    tracker = UsageTracker(max_history=10, storage_path=tmp_path / "tracker.json")
+    tracker.record_usage(agent_id="a", agent_name="A", session_id="s", total_tokens=150_000,
+                         prompt_tokens=150_000, completion_tokens=0, message_count=40, context_window=200_000)
+
+    assert tracker.get_latest(session_id="s", message_count=12).get("is_stale") is True
+    assert "is_stale" not in tracker.get_latest(session_id="s", message_count=40)
+    assert "is_stale" not in tracker.get_latest(session_id="s", message_count=41)
+    assert "is_stale" not in tracker.get_latest(session_id="s")
+
+
 def test_a_call_without_a_context_leaves_the_stale_flag(tmp_path):
     """A decision or synthesis call on the session (context_window 0) is not a new reading of the conversation:
     after a compaction, the snapshot from before it must stay stale until the conversation is measured again."""

@@ -367,25 +367,18 @@ class ContextSummarizerServer(SchemaBasedHookToolServer):
 
             # Try to get actual tokens from context_usage_tracker (more accurate)
             try:
-                if hasattr(agent, 'system_config') and hasattr(agent.system_config, 'tool_registry'):
-                    registry = agent.system_config.tool_registry
-                    usage_tracker = registry.get_server('context_usage_tracker')
-                    if usage_tracker and hasattr(usage_tracker, 'tracker'):
-                        # get_latest(session_id=...) instead of the tracker's
-                        # private _latest_snapshot: that attribute was the
-                        # process's own last call and is gone since the tracker
-                        # moved to a shared store. Reaching into it kept
-                        # "working" — the AttributeError landed in the except
-                        # below and this silently fell back to the estimate.
-                        latest = usage_tracker.tracker.get_latest(session_id=session_id)
-                        # Stale: measured before a compaction, so it counts messages that are gone. The hook
-                        # ignores it; counted here, it recommended summarizing again right after a summary.
-                        if latest and not latest.get('is_stale'):
-                            actual_tokens = latest.get('prompt_tokens', 0) or 0
-                            logger.debug(
-                                f"[check_stats] Got actual tokens from usage_tracker: {actual_tokens} "
-                                f"(estimated: {estimated_tokens})"
-                            )
+                from .hooks import _usage_tracker
+                tracker = _usage_tracker()
+                if tracker is not None:
+                    latest = tracker.get_latest(session_id=session_id)
+                    # Stale: measured before a compaction, so it counts messages that are gone. The hook
+                    # ignores it; counted here, it recommended summarizing again right after a summary.
+                    if latest and not latest.get('is_stale'):
+                        actual_tokens = latest.get('prompt_tokens', 0) or 0
+                        logger.debug(
+                            f"[check_stats] Got actual tokens from usage_tracker: {actual_tokens} "
+                            f"(estimated: {estimated_tokens})"
+                        )
             except Exception as e:
                 logger.debug(f"[check_stats] Could not get actual tokens from usage_tracker: {e}")
 

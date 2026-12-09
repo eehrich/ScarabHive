@@ -57,11 +57,14 @@ def _cache_ttl_minutes(context: HookContext) -> float | None:
     return float(ttl) if isinstance(ttl, (int, float)) and ttl > 0 else None
 
 
-def _usage_tracker(context: HookContext) -> Any:
-    """The context_usage_tracker's tracker, None without one."""
-    registry = getattr(getattr(context.agent, "system_config", None), "tool_registry", None)
-    plugin = registry.get_server("context_usage_tracker") if registry else None
-    return getattr(plugin, "tracker", None)
+def _usage_tracker() -> Any:
+    """The context_usage_tracker's tracker, None without one.
+
+    Through the plugin registry, by instance name: ``agent.system_config.tool_registry``, asked here before,
+    is an attribute no config carries -- every reading came back None, the gates ran on estimates alone and
+    the cold-cache trigger never fired."""
+    from agent_system.plugins.tool_adapter import plugin_tool_registry
+    return getattr(plugin_tool_registry.get_plugin("context_usage_tracker"), "tracker", None)
 
 
 class TokenReading:
@@ -130,11 +133,12 @@ class TokenReading:
         # This uses the previous LLM call's token count as baseline - if it was already high,
         # the next call will be at least as large (probably larger with new messages)
         try:
-            tracker = _usage_tracker(context)
+            tracker = _usage_tracker()
             # The latest snapshot FOR THIS SESSION: sub-agents' calls stay out
-            latest = tracker.get_latest(session_id=context.session_id) if tracker is not None else None
+            latest = (tracker.get_latest(session_id=context.session_id, message_count=len(messages))
+                      if tracker is not None else None)
             if latest:
-                # Stale: the context was optimized since that call, its count is not the current list's
+                # Stale: the context was optimized or cut since that call, its count is not the current list's
                 if latest.get('is_stale'):
                     stale = True
                     logger.debug(
@@ -168,7 +172,7 @@ class TokenReading:
         process reads it too. None there (no tracker, the session's first call): not cold -- nothing is cached,
         and nothing says how long ago."""
         try:
-            tracker = _usage_tracker(context)
+            tracker = _usage_tracker()
             latest = tracker.get_latest(session_id=context.session_id) if tracker is not None else None
         except Exception as e:
             logger.debug(f"[ContextEngineer] Could not read the last call from usage_tracker: {e}")
@@ -201,7 +205,7 @@ class TokenReading:
             reason: Reason for invalidation (for logging)
         """
         try:
-            tracker = _usage_tracker(context)
+            tracker = _usage_tracker()
             if tracker is not None:
                 tracker.invalidate_session(session_id, reason)
         except Exception as e:

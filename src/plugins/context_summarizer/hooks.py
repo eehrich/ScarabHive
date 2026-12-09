@@ -21,8 +21,15 @@ from agent_system.llm.message_roles import opens_a_turn
 from agent_system.llm.models import ChatMessage
 from agent_system.utils.reasoning_artifacts import invalidate_reasoning_artifacts
 from agent_system.tools.status import status_bus, StatusScope
+from agent_system.plugins.tool_adapter import plugin_tool_registry
 
 logger = logging.getLogger(__name__)
+
+
+def _usage_tracker() -> Any:
+    """The context_usage_tracker's tracker, None without one -- through the plugin registry, by instance name
+    (``agent.system_config.tool_registry``, asked before, is an attribute no config carries)."""
+    return getattr(plugin_tool_registry.get_plugin("context_usage_tracker"), "tracker", None)
 
 
 class ContextSummarizerPlugin(SchemaBasedPluginHook):
@@ -663,34 +670,25 @@ class ContextSummarizerPlugin(SchemaBasedPluginHook):
         # This uses the previous LLM call's token count as baseline - if it was already high,
         # the next call will be at least as large (probably larger with new messages)
         try:
-            # Access the plugin registry via agent's system_config
-            if context.agent and hasattr(context.agent, 'system_config'):
-                system_config = context.agent.system_config
-                if hasattr(system_config, 'tool_registry') and system_config.tool_registry:
-                    registry = system_config.tool_registry
-
-                    # Get context_usage_tracker plugin
-                    usage_tracker_plugin = registry.get_server('context_usage_tracker')
-                    if usage_tracker_plugin and hasattr(usage_tracker_plugin, 'tracker'):
-                        tracker = usage_tracker_plugin.tracker
-
-                        # Get latest snapshot FOR THIS SESSION (not global _latest_snapshot!)
-                        # This filters by session_id to avoid interference from sub-agents
-                        latest = tracker.get_latest(session_id=context.session_id)
-                        if latest:
-                            # Check if data is stale (context was optimized since last LLM call)
-                            # Stale data doesn't reflect current message list, so ignore it
-                            if latest.get('is_stale'):
-                                logger.debug(
-                                    f"[ContextSummarizer] Ignoring stale usage_tracker data for session "
-                                    f"{context.session_id} (context was already optimized)"
-                                )
-                            else:
-                                actual_tokens = latest.get('prompt_tokens', 0)
-                                logger.debug(
-                                    f"[ContextSummarizer] Got actual tokens from usage_tracker: {actual_tokens} "
-                                    f"(estimated: {estimated_tokens})"
-                                )
+            tracker = _usage_tracker()
+            if tracker is not None:
+                # Get latest snapshot FOR THIS SESSION (not global _latest_snapshot!)
+                # This filters by session_id to avoid interference from sub-agents
+                latest = tracker.get_latest(session_id=context.session_id, message_count=len(messages))
+                if latest:
+                    # Check if data is stale (context was optimized since last LLM call)
+                    # Stale data doesn't reflect current message list, so ignore it
+                    if latest.get('is_stale'):
+                        logger.debug(
+                            f"[ContextSummarizer] Ignoring stale usage_tracker data for session "
+                            f"{context.session_id} (context was already optimized)"
+                        )
+                    else:
+                        actual_tokens = latest.get('prompt_tokens', 0)
+                        logger.debug(
+                            f"[ContextSummarizer] Got actual tokens from usage_tracker: {actual_tokens} "
+                            f"(estimated: {estimated_tokens})"
+                        )
         except Exception as e:
             logger.debug(f"[ContextSummarizer] Could not get actual tokens from usage_tracker: {e}")
 
@@ -722,13 +720,9 @@ class ContextSummarizerPlugin(SchemaBasedPluginHook):
             reason: Reason for invalidation (for logging)
         """
         try:
-            if context.agent and hasattr(context.agent, 'system_config'):
-                system_config = context.agent.system_config
-                if hasattr(system_config, 'tool_registry') and system_config.tool_registry:
-                    registry = system_config.tool_registry
-                    usage_tracker_plugin = registry.get_server('context_usage_tracker')
-                    if usage_tracker_plugin and hasattr(usage_tracker_plugin, 'tracker'):
-                        usage_tracker_plugin.tracker.invalidate_session(session_id, reason)
+            tracker = _usage_tracker()
+            if tracker is not None:
+                tracker.invalidate_session(session_id, reason)
         except Exception as e:
             logger.debug(f"[ContextSummarizer] Could not invalidate usage_tracker session: {e}")
 
