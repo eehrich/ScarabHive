@@ -12,6 +12,8 @@
 </div>
 <script type="module">
   import { render, html } from '/static/kit/panel-kit.js';
+  // column widths dragged in a wide frame earlier: a phone's cards still fit it (the widths wait for a wider frame)
+  localStorage.setItem(`pk.cols:${location.pathname}`, JSON.stringify({ wide: { Name: 600, Value: 600 } }));
   const long = 'a-value-that-will-not-break-anywhere-'.repeat(4);
   const rows = [['one', long, '1,234'], ['two', 'short', '5']];
   // a value kept on one line by the panel's own style, a column name that wraps, a cell to edit that is empty

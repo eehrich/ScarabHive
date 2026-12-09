@@ -809,6 +809,8 @@
           // an empty cell to edit stays, and its long column name makes it taller instead of running into the next
           note: style(note).display !== 'none' && note.getBoundingClientRect().height >= 30,
           sideways: body.scrollWidth > body.clientWidth + 1,
+          // the table itself fits the body: a box that clips would hide a table wider than it, scrolling nothing
+          inside: table.getBoundingClientRect().width <= body.clientWidth + 1,
           kept: page.querySelector('#kept table').classList.contains('pk-table--cards'),
           keptHead: frame.contentWindow.getComputedStyle(page.querySelector('#kept thead')).display,
         });
@@ -827,7 +829,7 @@
     const desktop = await cardsAt(1000);
     const labelled = JSON.stringify(phone.labels) === JSON.stringify(
       [null, 'Name', 'Value', 'Count', 'A column name long enough to wrap over several lines in a card']);
-    return phone.cards && labelled && phone.detail && phone.headUsable && phone.fits && phone.note && !phone.sideways
+    return phone.cards && labelled && phone.detail && phone.headUsable && phone.fits && phone.note && !phone.sideways && phone.inside
       // a table that says so stays a table, and a desktop keeps its tables
       && !phone.kept && phone.keptHead !== 'none' && desktop.head === 'table-header-group';
   });
@@ -1720,6 +1722,12 @@
       && note().getBoundingClientRect().width < text.getBoundingClientRect().width * 1.5;
     const fitted = note().style.width;
     press(x(), x() + 200);
+    // a table widened past its room: its box grows with it, so the panel body scrolls to its last column -- a box
+    // left at the room's width clipped that column off with nothing to scroll
+    const wrapBox = box.querySelector('.pk-table-wrap').getBoundingClientRect().width;
+    const tableBox = table().getBoundingClientRect().width;
+    if (tableBox <= box.clientWidth) throw new Error('fixture: the widened table fits its room');
+    const unclipped = wrapBox >= tableBox;
     fit();  // and back down from wider
     const narrowsToo = note().style.width === fitted;
     // the first column fits its names, not the detail row whose one cell stands in its place
@@ -1757,7 +1765,7 @@
     const optedOut = !box.querySelector('.pk-col-grip');
     box.remove();
     localStorage.removeItem(`pk.cols:${location.pathname}`);
-    const all = { gripsButLast, clickSetsNothing, narrowed, cut, wraps, held, stored, fits, narrowsToo, detailIgnored, twins, blocksFit, noRatchet, optedOut };
+    const all = { gripsButLast, clickSetsNothing, narrowed, cut, wraps, held, stored, fits, unclipped, narrowsToo, detailIgnored, twins, blocksFit, noRatchet, optedOut };
     if (Object.values(all).some((v) => !v)) throw new Error(JSON.stringify(all));
     return true;
   });

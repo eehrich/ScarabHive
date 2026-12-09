@@ -2424,7 +2424,9 @@ function applyCols(table, heads, widths) {
   });
   heads[last].style.width = '';
   table.classList.toggle('pk-table--sized', sized);
-  table.style.width = sized ? `max(100%, ${sum}px)` : '';
+  // a floor in px, not max(100%, …) as the width: a percentage counts for nothing in what the table box measures
+  // of its content, so a fit-content box stayed narrower than the table and its clip cut the last column off
+  table.style.minWidth = sized ? `${sum}px` : '';
 }
 
 function sizeTable(table) {

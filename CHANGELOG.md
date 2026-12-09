@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   former gentle values for agents whose context is mostly preloaded material they need whole.
 - context_engineer: `cold_cache_deep_share` -- after the prompt cache expired, Layers 2/3 are due from that share of
   their thresholds (0.5 in `plugins.yaml`), so a call that pays the whole context anyway cuts deep.
+- todo: a task can be edited in the panel -- title, description and priority, in the dialog that adds one
+  (`PATCH /tasks/{task_id}`).
 
 ### Changed
 
@@ -41,6 +43,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   count another model took is read on a scale learned per session and model, or stands as is, and never moves the
   hysteresis base.
 - context_summarizer: a token count another model took is ignored; its own estimate decides.
+
+### Fixed
+
+- A panel table whose column widths had been dragged lost its last column when the table was wider than the panel:
+  its box stayed at the panel's width and clipped the rest, with nothing left to scroll to.
 
 ## [0.7.3] - 2026-12-04
 

@@ -562,7 +562,7 @@ button.pk-stat[aria-pressed="true"] { border-color: var(--accent); background: v
 @media (max-width: 640px) {
   .pk-table-wrap:has(> .pk-table--cards) { width: auto; }
   :is(.pk-table--cards, .pk-table--cards > :is(thead, tbody), .pk-table--cards > :is(thead, tbody) > tr) {
-    display: block; width: auto !important;
+    display: block; width: auto !important; min-width: 0 !important;
   }
   .pk-table--cards > thead > tr { display: flex; flex-wrap: wrap; gap: 0 var(--space-1); border-bottom: 1px solid var(--border-subtle); }
   .pk-table--cards > thead > tr > th { position: static; display: block; width: auto !important; border: 0; padding: var(--space-1) var(--space-2); }
