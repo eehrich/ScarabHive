@@ -10,7 +10,7 @@
 {% block content %}
 <div class="pk-stats" id="stats"><span class="pk-skeleton"></span></div>
 
-<div class="pk-tabs" role="tablist" data-pk-tabs>
+<div class="pk-tabs" id="tabs" role="tablist" data-pk-tabs data-pk-tabs-keep>
   <button class="pk-tab" role="tab" aria-selected="true" aria-controls="tab-overview" data-tab="overview">Overview</button>
   <button class="pk-tab" role="tab" aria-selected="false" aria-controls="tab-agents" data-tab="agents">Agents <span class="pk-tab-count" id="agentsCount"></span></button>
   <button class="pk-tab" role="tab" aria-selected="false" aria-controls="tab-llms" data-tab="llms">LLMs <span class="pk-tab-count" id="llmsCount"></span></button>

@@ -54,24 +54,21 @@ class ContextUsageWebFactory:
             return JSONResponse({"latest": {}, "agents": {}, "statistics": {}})
         tree = await self._tree(current_user, session_id)
         latest = self.tracker.get_latest(session_id=session_id)  # the session's own last call: its context
-        agent_stats = self.tracker.get_agent_stats(session_id=session_id, tree=tree)
-        statistics = self.tracker.get_statistics(session_id=session_id, tree=tree)
+        # every call of the scope added up in SQL -- off the loop, a session of many calls takes a moment
+        usage = await asyncio.to_thread(self.tracker.get_usage, session_id, tree)
+        return JSONResponse({"latest": latest or {}, **usage})
 
-        return JSONResponse({
-            "latest": latest or {},
-            "agents": agent_stats,
-            "statistics": statistics,
-        })
-    
     async def get_history(self, request: Request, last_n: int | None = None, session_id: str | None = None,
-                          agent_id: str | None = None,
+                          agent_id: str | None = None, agent_name: str | None = None,
                           current_user: Optional[User] = Depends(get_optional_user)) -> JSONResponse:
-        """Get usage history (optionally filtered by session and/or agent): the newest ``last_n`` calls of the
-        tracker's window, the whole window without it -- the calls the statistics are computed over."""
+        """The newest ``last_n`` calls (the tracker's ``max_history`` without it), optionally of a session and its
+        sub-agents, of one agent -- a list to show; the figures over every call are /usage."""
         if not await may_see_session(request, current_user, session_id):
             return JSONResponse({"history": []})
-        history = self.tracker.get_history(last_n=last_n, session_id=session_id, agent_id=agent_id,
-                                           tree=await self._tree(current_user, session_id))
+        tree = await self._tree(current_user, session_id)
+        # off the loop like /usage: an agent filter over all sessions walks the table until it has its calls
+        history = await asyncio.to_thread(self.tracker.get_history, last_n=last_n, session_id=session_id,
+                                          agent_id=agent_id, agent_name=agent_name, tree=tree)
         return JSONResponse({"history": history})
     
     async def _tree(self, current_user: Optional[User], session_id: Optional[str]) -> list[str]:

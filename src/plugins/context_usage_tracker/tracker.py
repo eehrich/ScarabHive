@@ -135,23 +135,6 @@ class AgentStats:
     latency_calls: int = 0  # How many calls carried a latency measurement
 
 
-def _series(values: List[float]) -> Dict[str, Any]:
-    """Current, min, max and average over a series that may be empty.
-
-    Empty is not an error here: a window in which nothing carried a context
-    (only decisions or synthesis calls) has no context series, and zeros say
-    that. The panel draws the row either way.
-    """
-    if not values:
-        return {"current": 0, "min": 0, "max": 0, "avg": 0.0}
-    return {
-        "current": values[-1],
-        "min": min(values),
-        "max": max(values),
-        "avg": sum(values) / len(values),
-    }
-
-
 class UsageTracker:
     """Tracks context usage over time.
 
@@ -161,9 +144,9 @@ class UsageTracker:
     whichever wrote last destroyed the other's runs. Nothing here is cached
     between calls — a read sees what every process has written.
 
-    ``max_history`` is now the QUERY WINDOW, not a storage cap: the panel keeps
-    looking at the last N calls exactly as before, while the database retains
-    far more for retention and later analysis.
+    ``max_history`` is how many calls a history asked for without a count gets
+    -- a list to show. The figures add up every call (``get_statistics``), and
+    the database keeps them all for its retention window.
     """
 
     def __init__(self, max_history: int = 1000, storage_path: Optional[Path] = None, name: str = "context_usage_tracker"):
@@ -293,34 +276,17 @@ class UsageTracker:
             logger.warning("The sessions below %s could not be read", session_id, exc_info=True)
             return []
 
-    def _window(self, session_id: Optional[str] = None, tree: Sequence[str] = ()) -> List[Dict[str, Any]]:
-        """The query window: the newest ``max_history`` snapshots, oldest first.
-
-        This is what the deque used to be. It is a WINDOW now, not a cap — the
-        database keeps more, but the panel keeps reasoning about the same span.
-
-        A session is narrowed in SQL, so its own window is ``max_history`` of
-        ITS calls. Filtering a global window afterwards would hide a quiet
-        session behind a busy one, which the process-local deque never did.
-        """
-        return self.db.recent_snapshots(self.max_history, session_id=session_id, tree=tree)
-
     def get_history(self, last_n: Optional[int] = None, session_id: Optional[str] = None,
-                    agent_id: Optional[str] = None, tree: Sequence[str] = ()) -> List[Dict[str, Any]]:
-        """Get usage history as a list of dictionaries (optionally filtered).
-
-        The session filter includes the session's sub-agent calls (see
-        UsageDatabase.recent_snapshots).
-        """
-        history_list = self._window(session_id, tree)
-        if agent_id is not None:
-            history_list = [s for s in history_list if s.get("agent_id") == agent_id]
-
-        if last_n is not None:
-            # [-0:] is the whole list: asked for none, answer none.
-            history_list = history_list[-last_n:] if last_n > 0 else []
-
-        return history_list
+                    agent_id: Optional[str] = None, tree: Sequence[str] = (),
+                    agent_name: Optional[str] = None) -> List[Dict[str, Any]]:
+        """The newest ``last_n`` calls (``max_history`` without it), oldest first, of a session and its sub-agents'
+        calls, of one agent -- filtered in SQL before the limit (UsageDatabase.recent_snapshots). A list to show;
+        what the calls add up to is ``get_statistics``, over all of them."""
+        limit = self.max_history if last_n is None else max(last_n, 0)
+        if not limit:
+            return []
+        return self.db.recent_snapshots(limit, session_id=session_id, tree=tree, agent_id=agent_id,
+                                        agent_name=agent_name)
 
     def get_latest(self, session_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Get the latest usage snapshot.
@@ -397,59 +363,30 @@ class UsageTracker:
             # All-time totals, held in their own table so retention can prune
             # snapshots without rewriting history.
             return self.db.agent_stats()
-
-        # Per session: accumulated over the window, including sub-agent calls.
-        session_snapshots = self._window(session_id, tree)
-
-        session_agent_stats: Dict[str, Dict[str, Any]] = {}
-        for snapshot in session_snapshots:
-            agent_id = snapshot.get("agent_id", "")
-            if agent_id not in session_agent_stats:
-                session_agent_stats[agent_id] = {
-                    "agent_id": agent_id,
-                    "agent_name": snapshot.get("agent_name", ""),
-                    "total_calls": 0,
-                    "total_tokens": 0,
-                    "peak_tokens": 0,
-                    "message_count": snapshot.get("message_count", 0),
-                    "last_activity": snapshot.get("timestamp", 0),
-                    "total_cached_tokens": 0,
-                    "total_prompt_tokens": 0,
-                    "total_completion_tokens": 0,
-                    "total_cache_write_tokens": 0,
-                    "total_cost": 0.0,
-                    "cost_known_calls": 0,
-                    "cost_estimated_calls": 0,
-                    "total_latency_ms": 0.0,
-                    "latency_calls": 0,
-                }
-
-            stats = session_agent_stats[agent_id]
-            stats["total_calls"] += 1
-            stats["total_tokens"] += snapshot.get("total_tokens", 0)
-            stats["peak_tokens"] = max(stats["peak_tokens"], snapshot.get("total_tokens", 0))
-            stats["message_count"] = snapshot.get("message_count", 0)
-            stats["last_activity"] = max(stats["last_activity"], snapshot.get("timestamp", 0))
-            stats["total_cached_tokens"] += snapshot.get("cached_tokens", 0)
-            stats["total_prompt_tokens"] += snapshot.get("prompt_tokens", 0)
-            stats["total_completion_tokens"] += snapshot.get("completion_tokens", 0)
-            stats["total_cache_write_tokens"] += snapshot.get("cache_write_tokens", 0)
-            if snapshot.get("cost") is not None:
-                stats["total_cost"] += snapshot["cost"]
-                stats["cost_known_calls"] += 1
-                if snapshot.get("cost_is_estimate"):
-                    stats["cost_estimated_calls"] += 1
-            if snapshot.get("latency_ms") is not None:
-                stats["total_latency_ms"] += snapshot["latency_ms"]
-                stats["latency_calls"] += 1
-
-        return session_agent_stats
+        # Per session: every call of it and its sub-agents, added up in SQL.
+        return (self.db.summary(session_id, tree) or {}).get("agents", {})
 
     def get_statistics(self, session_id: Optional[str] = None, tree: Sequence[str] = ()) -> Dict[str, Any]:
-        """Get overall usage statistics."""
-        history_list = self._window(session_id, tree)
+        """What every call of the scope adds up to -- a session's including its sub-agents', or all sessions' --
+        counted in SQL over all of them (UsageDatabase.summary), not over the newest ``max_history``."""
+        summary = self.db.summary(session_id, tree)
+        if summary is None:
+            return {"error": "The usage data could not be read"}
+        return self._statistics(summary)
 
-        if not history_list:
+    def get_usage(self, session_id: Optional[str] = None, tree: Sequence[str] = ()) -> Dict[str, Any]:
+        """``statistics`` and ``agents`` from ONE read (UsageDatabase.summary): the panel's figures agree with each
+        other while calls are added. All sessions take the all-time agent table, as ``get_agent_stats``."""
+        summary = self.db.summary(session_id, tree)
+        if summary is None:
+            return {"statistics": {"error": "The usage data could not be read"}, "agents": {}}
+        return {"statistics": self._statistics(summary),
+                "agents": summary["agents"] if session_id is not None else self.db.agent_stats()}
+
+    @staticmethod
+    def _statistics(summary: Dict[str, Any]) -> Dict[str, Any]:
+        totals, context = summary["totals"], summary["context"]
+        if not totals["calls"]:
             return {"error": "No usage data available"}
 
         # "Context tokens" and "Context used" are one series the panel reads
@@ -461,40 +398,35 @@ class UsageTracker:
         # the smallest stray call forever, and puts audio tokens on the same
         # line as a conversation. Those tokens are real SPEND and stay in
         # `totals` below, which is where spend is read.
-        in_context = [s for s in history_list if s.get("context_window", 0) > 0]
-        token_counts = [s.get("total_tokens", 0) for s in in_context]
-        percentages = [s.get("usage_percentage", 0.0) for s in in_context]
+        def series(name: str) -> Dict[str, Any]:
+            if not context["calls"]:
+                return {"current": 0, "min": 0, "max": 0, "avg": 0.0}
+            return {"current": context[f"{name}_now"], "min": context[f"{name}_min"],
+                    "max": context[f"{name}_max"], "avg": context[f"{name}_avg"]}
 
-        stats = {
+        prompt = totals["prompt_tokens"]
+        return {
             "timespan": {
-                "start": history_list[0].get("timestamp", 0),
-                "end": history_list[-1].get("timestamp", 0),
-                "duration_seconds": (history_list[-1].get("timestamp", 0)
-                                     - history_list[0].get("timestamp", 0)),
-                "sample_count": len(history_list)
+                "start": totals["start"],
+                "end": totals["end"],
+                "duration_seconds": totals["end"] - totals["start"],
+                "sample_count": totals["calls"],
             },
-            "tokens": _series(token_counts),
-            "usage_percentage": _series(percentages),
+            "tokens": series("tokens"),
+            "usage_percentage": series("share"),
+            "totals": {
+                "cost": totals["cost"],
+                "cost_known_calls": totals["cost_known_calls"],
+                "cost_estimated_calls": totals["cost_estimated_calls"],
+                "prompt_tokens": prompt,
+                "completion_tokens": totals["completion_tokens"],
+                "cached_tokens": totals["cached_tokens"],
+                "cache_write_tokens": totals["cache_write_tokens"],
+                "cache_hit_rate": (totals["cached_tokens"] / prompt * 100) if prompt > 0 else 0.0,
+            },
+            "models": summary["models"],
+            "agent_calls": totals["agent_calls"],
         }
-
-        # Cost / cache aggregates over the (filtered) window — the analysis
-        # numbers the panel's overview cards are built from.
-        costs = [s["cost"] for s in history_list if s.get("cost") is not None]
-        prompt_sum = sum(s.get("prompt_tokens", 0) for s in history_list)
-        completion_sum = sum(s.get("completion_tokens", 0) for s in history_list)
-        cached_sum = sum(s.get("cached_tokens", 0) for s in history_list)
-        stats["totals"] = {
-            "cost": sum(costs),
-            "cost_known_calls": len(costs),
-            "cost_estimated_calls": sum(1 for s in history_list if s.get("cost_is_estimate")),
-            "prompt_tokens": prompt_sum,
-            "completion_tokens": completion_sum,
-            "cached_tokens": cached_sum,
-            "cache_write_tokens": sum(s.get("cache_write_tokens", 0) for s in history_list),
-            "cache_hit_rate": (cached_sum / prompt_sum * 100) if prompt_sum > 0 else 0.0,
-        }
-
-        return stats
 
     def clear_history(self) -> None:
         """Clear all usage history."""

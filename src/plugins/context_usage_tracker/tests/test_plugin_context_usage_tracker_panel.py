@@ -6,7 +6,7 @@ of the sub-agent ``helper`` in ``s-1-sub`` (model ``m-cheap``, request ``r-1_sub
 ``coder`` (``m-fast``, no cost, no latency); session ``s-3`` with 120 calls of ``bulk`` (more than the history's former default of 100); from a pre-SQLite usage file,
 the all-time totals of ``archivist``, whose calls predate the cache-rate pair. POST /__stub/latencies records 20 calls
 of ``timer`` (``m-p95``, 100 ms to 2 s) in ``s-4``. POST /__stub/call records one more call
-of ``reviewer`` in ``s-1``, POST /__stub/cli_run a call of ``checker`` in ``s-cli`` and then a coding CLI's run there (no context fill). With the cookie ``cu_usage=fails`` the usage answer fails, with ``cu_usage=slow`` both
+of ``reviewer`` in ``s-1``, POST /__stub/many 600 calls of ``many`` (``m-many``, 0.1¢ each) in ``s-5``, POST /__stub/cli_run a call of ``checker`` in ``s-cli`` and then a coding CLI's run there (no context fill). With the cookie ``cu_usage=fails`` the usage answer fails, with ``cu_usage=slow`` both
 answers take 1.5 s.
 """
 from __future__ import annotations
@@ -85,6 +85,14 @@ def panel_app(tmp_path: Path):
                                         request_id=f"r-4-{i}", latency_ms=100 * i)
         return {}
 
+    @app.post("/__stub/many")
+    async def add_many():  # more than the newest 500 the panel lists
+        for i in range(600):
+            plugin.tracker.record_usage("many-1", "many", "s-5", total_tokens=10, prompt_tokens=8,
+                                        completion_tokens=2, context_window=10000, cost=0.001, model="m-many",
+                                        request_id=f"r-5-{i}")
+        return {}
+
     @app.post("/__stub/cli_run")
     async def add_cli_run():
         plugin.tracker.record_usage("checker-1", "checker", "s-cli", total_tokens=3000, prompt_tokens=2500,
@@ -128,6 +136,7 @@ EXPECTED = [
     'the auto refresh runs from the start and a run event of the session brings a new call',
     'keyboard focus stays on its call when the table draws anew, also after the drawer closes',
     "a coding CLI's run shows no context fill, in the table and in the drawer, and sorts last by it",
+    'a session of more calls than the list shows is counted whole: its calls and its cost',
     'with no session open the panel says so instead of counting every session',
     'clearing asks first and, confirmed, empties the panel',
     'the chart takes real colours from the theme and a theme change draws it in the new ones',

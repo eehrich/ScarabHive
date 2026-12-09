@@ -1188,6 +1188,67 @@ class TestCrossProcessStorage:
         assert tracker.db.count() == 12, (
             "the database dropped rows — max_history is capping storage again")
 
+    def test_a_session_adds_up_every_call_not_the_newest_max_history(self, tmp_path):
+        """The figures of a session -- cost, tokens, per agent, per model -- count every call of it and its
+        sub-agents, however many: added up over the newest max_history, a long session's cost read too low."""
+        from plugins.context_usage_tracker.tracker import UsageTracker
+        tracker = UsageTracker(max_history=5, storage_path=tmp_path / "u.json")
+        for i in range(20):
+            tracker.record_usage("a", "A", "s", total_tokens=100, prompt_tokens=90, completion_tokens=10,
+                                 context_window=1000, cached_tokens=45, cost=0.01, model="m", request_id="r",
+                                 latency_ms=100 * (i + 1))
+        tracker.record_usage("b", "B", "s-sub", total_tokens=50, prompt_tokens=40, completion_tokens=10,
+                             context_window=1000, cost=0.5, cost_is_estimate=True, model="m-sub",
+                             request_id="r_sub_x")
+        tracker.record_usage("c", "C", "other", total_tokens=7, prompt_tokens=7, completion_tokens=0,
+                             context_window=1000, cost=9.0, model="m", request_id="o")
+
+        usage = tracker.get_usage("s")
+        stats, agents = usage["statistics"], usage["agents"]
+        models = {m["model"]: m for m in stats["models"]}
+
+        assert len(tracker.get_history(session_id="s")) == 5, "fixture: the session is not longer than the list"
+        assert stats["timespan"]["sample_count"] == 21
+        assert stats["totals"]["cost"] == pytest.approx(0.70)
+        assert stats["totals"]["cost_known_calls"] == 21 and stats["totals"]["cost_estimated_calls"] == 1
+        assert stats["totals"]["prompt_tokens"] == 20 * 90 + 40 and stats["totals"]["cached_tokens"] == 20 * 45
+        assert agents["a"]["total_calls"] == 20 and agents["a"]["total_cost"] == pytest.approx(0.20)
+        assert agents["b"]["cost_estimated_calls"] == 1 and set(agents) == {"a", "b"}
+        assert models["m"]["calls"] == 20 and models["m"]["cost"] == pytest.approx(0.20) and models["m"]["estimated_calls"] == 0
+        assert models["m"]["p95_latency_ms"] == 1900, "the nearest rank of 20 is the 19th, not the slowest"
+        assert models["m"]["avg_latency_ms"] == pytest.approx(1050)
+        assert models["m-sub"]["estimated_calls"] == 1 and models["m-sub"]["p95_latency_ms"] is None
+        assert stats["agent_calls"] == {"A": 20, "B": 1}
+        assert tracker.get_usage()["statistics"]["agent_calls"] == {"A": 20, "B": 1, "C": 1}
+        assert tracker.get_statistics("s") == stats and tracker.get_agent_stats("s") == agents
+
+    def test_a_connection_that_fails_to_open_reads_as_no_data_not_an_error(self, tmp_path, monkeypatch):
+        """A thread's first connect sets pragmas, which a locked file refuses: the figures say they could not be
+        read instead of raising out of /usage."""
+        import sqlite3
+        from plugins.context_usage_tracker.tracker import UsageTracker
+        tracker = UsageTracker(storage_path=tmp_path / "u.json")
+
+        def locked():
+            raise sqlite3.OperationalError("database is locked")
+        monkeypatch.setattr(tracker.db, "_get_conn", locked)
+
+        assert tracker.db.summary("s") is None
+        assert "error" in tracker.get_usage("s")["statistics"]
+
+    def test_an_agents_newest_calls_are_its_own_not_those_among_everyones(self, tmp_path):
+        """A history of one agent is filtered before the limit: another agent's newer calls do not crowd it out."""
+        from plugins.context_usage_tracker.tracker import UsageTracker
+        tracker = UsageTracker(max_history=5, storage_path=tmp_path / "u.json")
+        for i in range(3):
+            self._record(tracker, "quiet", request_id=f"q{i}")
+        for i in range(20):
+            self._record(tracker, "busy", request_id=f"b{i}")
+
+        quiet = tracker.get_history(last_n=2, agent_name="quiet")
+
+        assert [s["request_id"] for s in quiet] == ["q1", "q2"], quiet
+
     def test_retention_prunes_by_age_and_keeps_the_totals(self, tmp_path):
         """Pruning snapshots must not touch the all-time accumulators.
 
@@ -1214,6 +1275,8 @@ class TestCrossProcessStorage:
         assert db.count() == 1, "old snapshots were not pruned"
         assert db.agent_stats()["a"]["total_calls"] == 4, (
             "retention reset the all-time totals along with the snapshots")
+        assert db.summary()["totals"]["agent_calls"] == {"A": 1}, (
+            "an agent's calls over all sessions counted what retention dropped: the list can never reach that")
 
 
 class TestSharedStoreRegressions:

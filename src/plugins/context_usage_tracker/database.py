@@ -489,19 +489,10 @@ class UsageDatabase:
     # ------------------------------------------------------------------
     # Read
     # ------------------------------------------------------------------
-    def recent_snapshots(self, limit: int, session_id: Optional[str] = None,
-                         tree: Sequence[str] = ()) -> List[Dict[str, Any]]:
-        """The newest ``limit`` snapshots, oldest first.
-
-        Oldest-first because every caller treats the list as a timeline —
-        `[-1]` is "now" and `[0]` is the start of the window.
-
-        With ``session_id`` the filter runs BEFORE the limit — including the
-        session's sub-agent calls. That ordering matters now that the store is
-        shared: taking the newest N rows globally and filtering afterwards
-        drops a quiet session out of view as soon as another process, or a
-        coordinator fanning out to sub-agents, fills the window. The rows are
-        still there; they just fall outside it.
+    @staticmethod
+    def _scope(conn: sqlite3.Connection, session_id: Optional[str],
+               tree: Sequence[str]) -> tuple[str, tuple]:
+        """(a WHERE condition, its parameters): every call, or a session's including its sub-agents' calls.
 
         A sub-agent's calls are found two ways. ``tree``: the sessions below
         ``session_id`` in the session store (SessionManager.subtree_ids) — a
@@ -515,33 +506,120 @@ class UsageDatabase:
         lets the index find the candidates: ``_`` is LIKE's wildcard, and the
         prefixes are full of underscores.
         """
+        if session_id is None:
+            return "1", ()
+        sessions = json.dumps(list(dict.fromkeys([session_id, *tree])))
+        own = sorted(r[0] + "_" for r in conn.execute(
+            "SELECT DISTINCT request_id FROM usage_snapshots "
+            "WHERE session_id IN (SELECT value FROM json_each(?)) AND request_id != ''",
+            (sessions,)).fetchall())
+        # a prefix that extends one kept already finds nothing new (its ids sort right behind it)
+        prefixes: list[str] = []
+        for prefix in own:
+            if not prefixes or not prefix.startswith(prefixes[-1]):
+                prefixes.append(prefix)
+        return ("(session_id IN (SELECT value FROM json_each(?)) "
+                "OR id IN (SELECT u.id FROM json_each(?) AS p JOIN usage_snapshots AS u "
+                "  ON u.request_id >= p.value AND u.request_id < p.value || char(1114111) "
+                "  AND substr(u.request_id, 1, length(p.value)) = p.value))"), (sessions, json.dumps(prefixes))
+
+    def recent_snapshots(self, limit: int, session_id: Optional[str] = None,
+                         tree: Sequence[str] = (), agent_id: Optional[str] = None,
+                         agent_name: Optional[str] = None) -> List[Dict[str, Any]]:
+        """The newest ``limit`` snapshots, oldest first -- of a session and its sub-agents (``_scope``), of one agent.
+
+        Oldest-first because every caller treats the list as a timeline —
+        `[-1]` is "now" and `[0]` is the start of the window.
+
+        The filters run BEFORE the limit. Taking the newest N rows globally and
+        filtering afterwards drops a quiet session (or agent) out of view as
+        soon as another process, or a coordinator fanning out to sub-agents,
+        fills the window. The rows are still there; they just fall outside it.
+        """
         try:
             conn = self._get_conn()
-            if session_id is None:
-                rows = conn.execute(
-                    "SELECT * FROM usage_snapshots ORDER BY id DESC LIMIT ?",
-                    (limit,)).fetchall()
-            else:
-                sessions = json.dumps(list(dict.fromkeys([session_id, *tree])))
-                own = sorted(r[0] + "_" for r in conn.execute(
-                    "SELECT DISTINCT request_id FROM usage_snapshots "
-                    "WHERE session_id IN (SELECT value FROM json_each(?)) AND request_id != ''",
-                    (sessions,)).fetchall())
-                # a prefix that extends one kept already finds nothing new (its ids sort right behind it)
-                prefixes: list[str] = []
-                for prefix in own:
-                    if not prefixes or not prefix.startswith(prefixes[-1]):
-                        prefixes.append(prefix)
-                rows = conn.execute(
-                    "SELECT * FROM usage_snapshots WHERE session_id IN (SELECT value FROM json_each(?1)) "
-                    "OR id IN (SELECT u.id FROM json_each(?2) AS p JOIN usage_snapshots AS u "
-                    "  ON u.request_id >= p.value AND u.request_id < p.value || char(1114111) "
-                    "  AND substr(u.request_id, 1, length(p.value)) = p.value) "
-                    "ORDER BY id DESC LIMIT ?3", (sessions, json.dumps(prefixes), limit)).fetchall()
+            where, params = self._scope(conn, session_id, tree)
+            for column, value in (("agent_id", agent_id), ("agent_name", agent_name)):
+                if value is not None:
+                    where, params = f"{where} AND {column} = ?", (*params, value)
+            rows = conn.execute(f"SELECT * FROM usage_snapshots WHERE {where} ORDER BY id DESC LIMIT ?",
+                                (*params, limit)).fetchall()
         except sqlite3.Error as e:
             logger.error(f"Failed to read usage snapshots: {e}")
             return []
         return [_row_to_snapshot(r) for r in reversed(rows)]
+
+    def summary(self, session_id: Optional[str] = None, tree: Sequence[str] = ()) -> Optional[Dict[str, Any]]:
+        """What every call of the scope (``_scope``) adds up to, counted in SQL over all of them -- not over the newest
+        N, which made the cost of a long session too low. ``totals``, the ``context`` series (only calls that carry a
+        conversation: a decision or a coding CLI's run has no window to fill), per ``models`` and -- for a session --
+        per ``agents`` (all sessions take the all-time table, ``agent_stats``). One read transaction, so the parts
+        agree with each other while a writer adds calls. None when the read fails."""
+        try:
+            conn = self._get_conn()  # inside: a thread's first connect sets pragmas, which a locked file refuses
+            began = not conn.in_transaction  # one already open on this thread's connection is its owner's to end
+            if began:
+                conn.execute("BEGIN")
+            try:
+                where, params = self._scope(conn, session_id, tree)
+                scoped = f"WITH scoped AS (SELECT * FROM usage_snapshots WHERE {where}) "
+                totals = dict(conn.execute(
+                    scoped + "SELECT COUNT(*) AS calls, MIN(timestamp) AS start, MAX(timestamp) AS end, "
+                    "TOTAL(cost) AS cost, COUNT(cost) AS cost_known_calls, "
+                    "COALESCE(SUM(cost_is_estimate), 0) AS cost_estimated_calls, "
+                    "COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens, "
+                    "COALESCE(SUM(completion_tokens), 0) AS completion_tokens, "
+                    "COALESCE(SUM(cached_tokens), 0) AS cached_tokens, "
+                    "COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens FROM scoped", params).fetchone())
+                context = dict(conn.execute(
+                    scoped + "SELECT COUNT(*) AS calls, MIN(total_tokens) AS tokens_min, MAX(total_tokens) AS tokens_max, "
+                    "AVG(total_tokens) AS tokens_avg, MIN(usage_percentage) AS share_min, "
+                    "MAX(usage_percentage) AS share_max, AVG(usage_percentage) AS share_avg, "
+                    "(SELECT total_tokens FROM scoped WHERE context_window > 0 ORDER BY id DESC LIMIT 1) AS tokens_now, "
+                    "(SELECT usage_percentage FROM scoped WHERE context_window > 0 ORDER BY id DESC LIMIT 1) AS share_now "
+                    "FROM scoped WHERE context_window > 0", params).fetchone())
+                models = [dict(r) for r in conn.execute(
+                    scoped + "SELECT model, COUNT(*) AS calls, COALESCE(SUM(total_tokens), 0) AS total_tokens, "
+                    "COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens, "
+                    "COALESCE(SUM(completion_tokens), 0) AS completion_tokens, "
+                    "COALESCE(SUM(cached_tokens), 0) AS cached_tokens, TOTAL(cost) AS cost, COUNT(cost) AS cost_calls, "
+                    "COALESCE(SUM(cost IS NOT NULL AND cost_is_estimate), 0) AS estimated_calls, "
+                    "AVG(latency_ms) AS avg_latency_ms FROM scoped GROUP BY model", params)]
+                # p95 by the nearest rank, ceil(0.95 n) in integers -- ranked once for every model: asked per model
+                # in the query above, the ranking ran once per model (88 of them over all sessions: 9 s)
+                p95 = dict(conn.execute(
+                    scoped + "SELECT model, latency_ms FROM (SELECT model, latency_ms, "
+                    "ROW_NUMBER() OVER (PARTITION BY model ORDER BY latency_ms) AS rank, "
+                    "COUNT(*) OVER (PARTITION BY model) AS n FROM scoped WHERE latency_ms IS NOT NULL) "
+                    "WHERE rank = (95 * n + 99) / 100", params).fetchall())
+                for model in models:
+                    model["p95_latency_ms"] = p95.get(model["model"])
+                # calls per agent name over the scope -- all sessions too, whose agent table is the all-time one
+                # and still counts calls retention has dropped
+                totals["agent_calls"] = dict(conn.execute(
+                    scoped + "SELECT agent_name, COUNT(*) FROM scoped GROUP BY agent_name", params).fetchall())
+                agents = {} if session_id is None else {r["agent_id"]: dict(r) for r in conn.execute(
+                    scoped + "SELECT g.*, last.agent_name, last.message_count FROM ("
+                    "SELECT agent_id, MAX(id) AS last_id, COUNT(*) AS total_calls, "
+                    "COALESCE(SUM(total_tokens), 0) AS total_tokens, COALESCE(MAX(total_tokens), 0) AS peak_tokens, "
+                    "MAX(timestamp) AS last_activity, COALESCE(SUM(cached_tokens), 0) AS total_cached_tokens, "
+                    "COALESCE(SUM(prompt_tokens), 0) AS total_prompt_tokens, "
+                    "COALESCE(SUM(completion_tokens), 0) AS total_completion_tokens, "
+                    "COALESCE(SUM(cache_write_tokens), 0) AS total_cache_write_tokens, TOTAL(cost) AS total_cost, "
+                    "COUNT(cost) AS cost_known_calls, "
+                    "COALESCE(SUM(cost IS NOT NULL AND cost_is_estimate), 0) AS cost_estimated_calls, "
+                    "TOTAL(latency_ms) AS total_latency_ms, COUNT(latency_ms) AS latency_calls "
+                    "FROM scoped GROUP BY agent_id) AS g JOIN usage_snapshots AS last ON last.id = g.last_id",
+                    params)}
+            finally:
+                if began:
+                    conn.rollback()  # a read: nothing to keep, the snapshot is let go
+        except sqlite3.Error as e:
+            logger.error(f"Failed to add up usage snapshots: {e}")
+            return None
+        for agent in agents.values():
+            agent.pop("last_id")
+        return {"totals": totals, "context": context, "models": models, "agents": agents}
 
     def agent_stats(self) -> Dict[str, Dict[str, Any]]:
         try:

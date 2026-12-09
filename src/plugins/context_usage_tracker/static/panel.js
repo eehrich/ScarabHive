@@ -5,7 +5,11 @@ import { api, html, render, trusted, confirm, session, onThemeChange, emptyState
 const BASE = new URL('..', import.meta.url).pathname;  // /plugins/<instance>/
 const $ = (id) => document.getElementById(id);
 
-let usage = { latest: null, agents: {}, statistics: {}, history: [] };
+/** The newest calls loaded to list and draw -- as many as the calls tab offers; the figures count every call. */
+const LIST = 500;
+const empty = () => ({ latest: null, agents: {}, statistics: {}, calls: new Map() });
+/** the figures of every call (/usage), and per agent name ('' all of them) its newest LIST calls, oldest first */
+let usage = empty();
 let load = 0;
 let busy = false;
 let rerun = false;  // a run event came while a load was on its way (which may predate it): once more when it is in
@@ -47,13 +51,17 @@ async function refresh(event) {
     return;
   }
   busy = true;
-  const query = id ? `?session_id=${encodeURIComponent(id)}` : '';
+  const scope = id ? `session_id=${encodeURIComponent(id)}` : '';
+  // the agents the two selects ask for, besides all of them: each its own newest calls, not those among all
+  const names = [...new Set(['', $('chartAgent').value, $('callAgent').value])];
+  const history = (name) => api(`${BASE}history?last_n=${LIST}&${scope}${name ? `&agent_name=${encodeURIComponent(name)}` : ''}`,
+    { quiet: true });
   let answers;
   try {
-    answers = await Promise.all([api(`${BASE}usage${query}`, { quiet: true }), api(`${BASE}history${query}`, { quiet: true })]);
+    answers = await Promise.all([api(`${BASE}usage${scope && `?${scope}`}`, { quiet: true }), ...names.map(history)]);
   } catch (error) {
     if (mine === load) {  // nothing of the scope shown before stays, as if it were this one's
-      usage = { latest: null, agents: {}, statistics: {}, history: [] };
+      usage = empty();
       drawAll({ stats: false });
       render($('stats'), emptyState('circle-alert', 'Usage could not be loaded', error.message));
     }
@@ -65,18 +73,18 @@ async function refresh(event) {
     }
   }
   if (mine !== load) return;  // another session or scope was asked for since
-  const [current, { history }] = answers;
+  const [current, ...lists] = answers;
   usage = {
     latest: current.latest && Object.keys(current.latest).length ? current.latest : null,
     agents: current.agents || {},
     statistics: current.statistics || {},
-    history: history || [],
+    calls: new Map(names.map((name, i) => [name, lists[i].history || []])),
   };
   drawAll();
 }
 
 function drawNoSession() {
-  usage = { latest: null, agents: {}, statistics: {}, history: [] };
+  usage = empty();
   drawAll({ stats: false });
   render($('stats'), emptyState('message-square', 'No session open', 'Open a session in the chat, or show all sessions.'));
 }
@@ -90,11 +98,23 @@ function drawAll({ stats = true } = {}) {
   drawChart();  // last: the numbers do not wait for the drawing
 }
 
+/** The newest calls of an agent ('' all), as loaded. */
+const callsOf = (name) => usage.calls.get(name) || [];
+/** How many calls the figures count: every call of the scope, of one agent. */
+const callCount = (name) => (name
+  ? usage.statistics.agent_calls?.[name] || 0
+  : usage.statistics.timespan?.sample_count || 0);
+
+/** A select's agent changed: drawn from what is loaded, or loaded first. */
+function chosen(draw) {
+  return (event) => (usage.calls.has(event.target.value) ? draw() : refresh());
+}
+
 // ---------------------------------------------------------------- stat cards
 
 function drawStats() {
   const totals = usage.statistics.totals || {};
-  const calls = usage.history.length;
+  const calls = callCount('');
   const estimated = totals.cost_estimated_calls || 0;
   const billed = (totals.cost_known_calls || 0) - estimated;
   const latest = usage.latest;
@@ -117,7 +137,7 @@ function drawStats() {
  */
 function fillAgents(select) {
   const chosen = select.value;
-  const names = [...new Set(usage.history.map((call) => call.agent_name))].sort();
+  const names = [...new Set([...Object.values(usage.agents), ...callsOf('')].map((call) => call.agent_name))].sort();
   const all = chosen && !names.includes(chosen) ? [chosen, ...names] : names;
   const key = JSON.stringify(all);
   if (select.dataset.options === key || document.activeElement === select) return;
@@ -158,7 +178,7 @@ function token(name) {
 function drawChart() {
   const select = $('chartAgent');
   fillAgents(select);
-  const calls = usage.history.filter((call) => !select.value || call.agent_name === select.value).slice(-60);
+  const calls = callsOf(select.value).slice(-60);
   const line = (label, values, color, dashes = []) => ({
     label, data: values, borderColor: color, backgroundColor: color, borderWidth: 1.5, pointRadius: 0,
     tension: 0.25, borderDash: dashes, yAxisID: 'tokens',
@@ -258,35 +278,18 @@ function drawAgents() {
 // ------------------------------------------------------------------------ LLMs
 
 function drawLlms() {
-  const models = new Map();
-  for (const call of usage.history) {
-    const name = call.model || '–';
-    if (!models.has(name)) models.set(name, { name, calls: 0, total: 0, prompt: 0, output: 0, cached: 0, cost: 0, costCalls: 0, estimated: 0, latencies: [] });
-    const model = models.get(name);
-    model.calls += 1;
-    model.total += call.total_tokens || 0;
-    model.prompt += call.prompt_tokens || 0;
-    model.output += call.completion_tokens || 0;
-    model.cached += call.cached_tokens || 0;
-    if (call.cost != null) {
-      model.cost += call.cost;
-      model.costCalls += 1;
-      if (call.cost_is_estimate) model.estimated += 1;
-    }
-    if (call.latency_ms != null) model.latencies.push(call.latency_ms);
-  }
-  const rows = [...models.values()];
+  // every call of the scope added up per model by the server, latencies included
+  const models = (usage.statistics.models || []).map((model) => ({
+    name: model.model || '–', calls: model.calls, total: model.total_tokens, prompt: model.prompt_tokens,
+    output: model.completion_tokens, cached: model.cached_tokens, cost: model.cost, costCalls: model.cost_calls,
+    estimated: model.estimated_calls, mean: model.avg_latency_ms, slow: model.p95_latency_ms,
+  }));
+  const rows = models;
   $('llmsCount').textContent = rows.length || '';
   if (!rows.length) {
     render($('llms'), emptyState('cpu', 'No LLM calls recorded'));
     return;
   }
-  const average = (values) => (values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null);
-  const p95 = (values) => {
-    if (!values.length) return null;
-    const sorted = [...values].sort((a, b) => a - b);
-    return sorted[Math.ceil(0.95 * sorted.length) - 1];  // nearest rank
-  };
   // the most used first, until the viewer picks another column
   render($('llms'), html`<div class="pk-table-wrap"><table class="pk-table cu-table" data-pk-sort="llms">
     <thead><tr><th>Model</th><th class="pk-num" aria-sort="descending">Calls</th><th class="pk-num">Σ Tokens</th><th class="pk-num">Σ Prompt</th>
@@ -295,7 +298,7 @@ function drawLlms() {
     <tbody>${rows.map((model) => {
       const spent = model.costCalls ? model.cost : null;
       const each = model.costCalls ? model.cost / model.costCalls : null;
-      const [mean, slow] = [average(model.latencies), p95(model.latencies)];
+      const { mean, slow } = model;
       return html`<tr>
         <td class="pk-mono">${model.name}</td>
         ${cell(model.calls, number(model.calls))}
@@ -318,10 +321,9 @@ function drawCalls() {
   const select = $('callAgent');
   fillAgents(select);
   const limit = Number($('callLimit').value);
-  const matching = usage.history.filter((call) => !select.value || call.agent_name === select.value);
-  callRows = matching.slice(-limit).reverse();  // newest first
-  $('callsCount').textContent = usage.history.length || '';
-  $('callsShown').textContent = matching.length ? `${callRows.length} of ${matching.length}` : '';
+  callRows = callsOf(select.value).slice(-limit).reverse();  // newest first
+  $('callsCount').textContent = callCount('') || '';
+  $('callsShown').textContent = callRows.length ? `${callRows.length} of ${number(Math.max(callCount(select.value), callRows.length))}` : '';
   if (!callRows.length) {
     render($('calls'), emptyState('history', 'No calls recorded'));
     return;
@@ -389,8 +391,8 @@ async function clearHistory() {
 document.addEventListener('refresh', refresh);
 document.addEventListener('sessionscope', refresh);  // another session, or all of them: <pk-session> says when
 $('clearButton').addEventListener('click', clearHistory);
-$('chartAgent').addEventListener('change', drawChart);
-$('callAgent').addEventListener('change', drawCalls);
+$('chartAgent').addEventListener('change', chosen(drawChart));
+$('callAgent').addEventListener('change', chosen(drawCalls));
 $('callLimit').addEventListener('change', drawCalls);
 $('calls').addEventListener('click', (event) => {
   const row = event.target.closest('tr[data-index]');

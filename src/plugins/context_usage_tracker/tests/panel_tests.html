@@ -88,8 +88,9 @@
       && chart.data.datasets[0].data[0] === 10 && chart.data.datasets.every((set) => String(set.borderColor).startsWith('rgb'));
     const select = $('#chartAgent');
     select.value = 'reviewer';
-    select.dispatchEvent(new Event('change'));
-    const reviewer = chart.data.labels.length === 2 && series().join('|') === '1200,1800|1000,1500|200,300|800,0|0.2,0.3';
+    select.dispatchEvent(new Event('change'));  // the reviewer's own newest calls, loaded for the choice
+    await until("the reviewer's calls", () => chart.data.labels.length === 2);
+    const reviewer = series().join('|') === '1200,1800|1000,1500|200,300|800,0|0.2,0.3';
     select.value = '';
     select.dispatchEvent(new Event('change'));
     return all && reviewer;
@@ -116,6 +117,7 @@
     const select = $('#chartAgent');
     select.value = 'reviewer';
     select.dispatchEvent(new Event('change'));
+    await until("the reviewer's chart", () => chart.data.labels.length === 2);
     const afterAgent = visible() === 'total,,output,cached,cost ¢';
     select.value = '';
     select.dispatchEvent(new Event('change'));
@@ -209,7 +211,8 @@
     const select = $('#callAgent');
     select.value = 'reviewer';
     select.dispatchEvent(new Event('change'));
-    const reviewerOnly = rows('calls').length === 2 && $('#callsShown').textContent === '2 of 2';
+    await until("the reviewer's calls", () => rows('calls').length === 2);
+    const reviewerOnly = $('#callsShown').textContent === '2 of 2';
     const fill = cells(rows('calls')[0])[8];
     rows('calls')[0].click();  // the newest: 0.3¢
     await until('the drawer', () => $('#detail').open);
@@ -290,6 +293,26 @@
     $('#detail [data-close]').click();
     return newestFirst === '–,30.0%' && oneWay === '30.0%,–' && otherWay === '30.0%,–'
       && facts.Context === '–' && facts['Total tokens'] === n(84496);
+  });
+
+  await check('a session of more calls than the list shows is counted whole: its calls and its cost', async () => {
+    await fetch('/__stub/many', { method: 'POST' });
+    await go('/plugins/context_usage_tracker/?session_id=s-5');
+    await until('every call of s-5', () => statValue('calls') === n(600));
+    tab('calls');
+    const select = $('#callLimit');
+    select.value = '500';
+    select.dispatchEvent(new Event('change'));
+    const everyone = $('#callsShown').textContent;
+    const agent = $('#callAgent');
+    agent.value = 'many';
+    $('#callsShown').textContent = '';  // so the wait sees the line drawn for the agent, not the one before
+    agent.dispatchEvent(new Event('change'));  // the agent's own newest, loaded for the choice
+    const own = await until("the agent's calls", () => $('#callsShown').textContent);
+    tab('llms');
+    const many = rows('llms').map(cells).find((row) => row[0] === 'm-many');
+    return statValue('cost') === '60.000¢' && rows('calls').length === 500 && everyone === `500 of ${n(600)}`
+      && own === `500 of ${n(600)}` && $('#callsCount').textContent === '600' && many[1] === n(600) && many[6] === '60.000¢';
   });
 
   await check('with no session open the panel says so instead of counting every session', async () => {

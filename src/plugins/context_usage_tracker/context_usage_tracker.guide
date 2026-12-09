@@ -57,9 +57,9 @@ starts with the request id of a run in them. So a session that makes no
 call of its own, a machine's run or an agent that only runs a machine,
 shows what its agents spent.
 
-The figures look at the newest calls only -- 1000 by default, the
-server's @{tt}max_history@{utt} -- per session, or over all sessions. The
-database keeps more (see @{" Setting it up " link setup}). The panel
+The figures count every call the database keeps (see @{" Setting it up " link setup}),
+per session or over all sessions -- however long a session ran. The
+chart and the calls list show the newest calls. The panel
 reloads by itself as a run of the session changes something; the reload
 button reloads at once.
 
@@ -98,14 +98,14 @@ figures.
 @{bullet}@{b}LLMs@{ub}: calls, token sums, cached share and cost per model,
 with the average and the 95th percentile latency. Most used first.
 @{bullet}@{b}Calls@{ub}: the newest 50, 100, 250 or 500 calls, newest
-first, for all agents or one: time, agent, session and request, model,
+first, for all agents or one (that agent's own newest): time, agent, session and request, model,
 tokens, share of the window, latency and cost. In a session's view, a
 call of a sub-agent is marked ↳. A row -- click, Enter or Space -- opens the call with everything
 recorded about it, including the estimated size of the tool definitions
 and the number of messages sent.
 
 A click on a column head sorts a table by it, a second click the other
-way; the order holds through the reloads.
+way; the order holds through the reloads, and so does the tab open.
 
 @{h2}Clearing
 
@@ -293,7 +293,7 @@ line -- there is no tool -- and both hooks run without being switched on
 @{table}
 Key | Default | Meaning
 storage_path | context_usage_tracker.json in the data directory | names the store; the database is usage.db in a folder of the same name without the suffix. A relative path counts from the working directory of the process, not from the data directory
-max_history | 1000 | how many of the newest calls the figures and the panel look at
+max_history | 1000 | how many of the newest calls a history asked for without a count returns; the figures count every call
 @{body}
 
 With the defaults the calls are in
