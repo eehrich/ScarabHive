@@ -38,7 +38,7 @@ from agent_system.core.request_context import get_request_user
 from agent_system.core.run_questions import (CANCELLED, GONE, TIMEOUT, is_read, put_to_person, status_line,
                                              wait_for_answer)
 from agent_system.run_events import reporter_for
-from agent_system.servers.agent.components.session_tracking import message_waits_for
+from agent_system.servers.agent.components.session_tree import message_waits_for, runs_above
 from agent_system.tools.schema_based import SchemaBasedToolServer
 
 from .questions import ArgumentError, AskUserBroker, UserAnswer, UserQuestion, parse_arguments
@@ -111,11 +111,10 @@ def _written_to(request_id: str) -> Optional[Callable[[], Optional[str]]]:
     that call). The runs are looked up in every agent's tracker: a sub-agent
     runs on an agent of its own, the conversation the person watches on
     another. None for a call that belongs to no run."""
-    run_id = _run_of(request_id)
-    if run_id == request_id:
+    runs = runs_above(request_id)
+    if not runs:
         return None
-    parts = run_id.split("_")
-    above = ["_".join(parts[:end]) for end in range(len(parts) - 1, 0, -1)]
+    run_id, above = runs[0], runs[1:]
 
     def written() -> Optional[str]:
         if message_waits_for(run_id):

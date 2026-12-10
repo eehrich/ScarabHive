@@ -660,9 +660,10 @@ class TestSubRuns:
         own) asks in the stream of the run the person watches. The person writes
         into that conversation instead: the parent sits blocked on the sub-agent
         and nobody would read the message until the question timed out. The
-        question ends, the sub-agent is told to finish with what it has, and the
-        parent reads the message once the sub-agent returned. A message waiting
-        for a run outside the chain ends nothing."""
+        question ends with replied_above, the sub-agent -- one the parent waits
+        for -- pauses before its next step instead of going on, and the parent
+        reads the message at once. A message waiting for a run outside the chain
+        ends nothing."""
         server = _server(ask_timeout=30)
         parent = _agent(server, name="parent_agent")
         registry = parent.registry
@@ -695,13 +696,14 @@ class TestSubRuns:
         assert time.monotonic() - started < 12, "the question waited out a message to the conversation"
         [question] = asked
         assert question["request_id"].startswith(f"{root}_") and "_sub_" in question["request_id"]
-        [result] = child.llm.results()
-        assert result["status"] == "error" and result["reason"] == "replied_above", result
-        assert "main conversation" in result["error"] and "what you assumed" in result["error"]
+        # Paused before its next step (Agent.run_events(pauses_for)): it did not go on with its task.
+        assert child.llm.results() == [], "the sub-agent went on working after the person wrote above"
         assert not any(m["content"] == message for request in child.llm.requests for m in request), \
             "the sub-agent read the parent's message"
         after = parent.llm.requests[-1]
         assert [m["role"] for m in after[-2:]] == ["tool", "user"] and after[-1]["content"] == message
+        spawned = json.loads(after[-2]["content"])
+        assert spawned["outcome"] == "paused" and spawned["result"].startswith("Paused:"), spawned
         last = _last(events)
         assert last["phase"] == "end" and "main conversation" in last["message"], last
         assert server.broker.pending() == []

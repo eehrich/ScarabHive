@@ -54,6 +54,7 @@ class RunMixin:
         tool_bindings: Optional[dict] = None,
         tool_scope: Optional[list] = None,
         skills: Optional[list] = None,
+        pauses_for: Optional[str] = None,
     ):
         """Run the agent and yield structured events for UI streaming.
 
@@ -77,6 +78,10 @@ class RunMixin:
                 Like tool_bindings, the caller passes it again for every run, and no run takes over its caller's.
             skills: skill names this run has on top of the agent's configured ``always`` skills: their bodies
                 are appended to the system prompt of each of its model calls. An unknown name is refused.
+            pauses_for: the id of the tool call whose caller waits for this run (a blocking sub-agent's). The run
+                pauses at its next step once the person wrote to that call's run, or to the run that one is waited
+                for by (and so on up, session_tree.written_above): it ends with an answer starting "Paused:", its
+                session kept, and the caller is free to read the message. None: never.
         """
         if response_format is not None and not isinstance(response_format, ResponseFormat):
             # A dict would pass for "no field" at every client and then fail deep in the loop.
@@ -207,17 +212,22 @@ class RunMixin:
         # last event: a consumer that stops there (app, agent_service) never closes
         # it, and the garbage collector closes it in another task.
         from ....core.request_context import (current_run_agent, current_run_session, current_run_skills,
-                                              current_run_user, current_tool_bindings, current_tool_scope)
+                                              current_run_pauses_for, current_run_user, current_tool_bindings,
+                                              current_tool_scope)
+        from ..components.session_tree import pauses_for_caller, stops_pausing
         from ..components.tool_scope import scope_of
         request_before, user_before = current_request_id.get(), current_run_user.get()
         session_before, bindings_before = current_run_session.get(), current_tool_bindings.get()
         scope_before, skills_before = current_tool_scope.get(), current_run_skills.get()
-        agent_before = current_run_agent.get()
+        agent_before, pauses_before = current_run_agent.get(), current_run_pauses_for.get()
         # Set here, before anything of the run can call a tool, and to None for a run without: a run started in a
         # copy of this context binds its own (a SAM sub-agent takes these over explicitly, tool_bindings.inherited).
         current_tool_bindings.set(tool_bindings or None)
         current_tool_scope.set(scope_of(tool_scope))
         current_run_skills.set(tuple(skills) if skills else None)
+        current_run_pauses_for.set(pauses_for or None)
+        if pauses_for:
+            pauses_for_caller(request_id, pauses_for)
         try:
             # Pass status_scope parameters to _run_events which will open them AFTER
             # sending the 'start' event - this ensures frontend has currentRequestId
@@ -245,6 +255,9 @@ class RunMixin:
                         current_tool_bindings.set(bindings_before)
                         current_tool_scope.set(scope_before)
                         current_run_skills.set(skills_before)
+                        current_run_pauses_for.set(pauses_before)
+                        if pauses_for:
+                            stops_pausing(request_id)
                     yield event
         except GeneratorExit:
             # Generator is being closed early - clean exit without error
@@ -270,6 +283,9 @@ class RunMixin:
             current_tool_bindings.set(bindings_before)
             current_tool_scope.set(scope_before)
             current_run_skills.set(skills_before)
+            current_run_pauses_for.set(pauses_before)
+            if pauses_for:
+                stops_pausing(request_id)
 
     def _run_skills(self: Agent, skills: list) -> list[str]:
         """The skill names a run asks for, checked: each a known skill's name, or ``<plugin>/<skill>`` for the skill

@@ -79,10 +79,9 @@ class AnswerMixin:
         # On the final call no step is left: the message stays in the
         # history behind the answer, persisted for the session's next run.
         pre_drain_count = len(run.messages)
-        run.messages = await self._drain_appended_messages(run.request_id, run.messages)
+        run.messages = await self._drain_appended_messages(run.request_id, run.messages, run.session_id)
         if len(run.messages) > pre_drain_count and not st.final_call:
             run.context.messages = run.messages
-            self._set_live_messages(run.session_id, run.messages.copy())
             run.consecutive_no_tool_calls = 0
             st.end = StepEnd.NEXT_STEP
             return

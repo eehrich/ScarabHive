@@ -81,12 +81,21 @@ class LiveStateMixin:
         """
         return await self._session_tracker.append_to_session(session_id, content)
 
-    async def _drain_appended_messages(self: Agent, request_id: str, messages: List[ChatMessage]) -> List[ChatMessage]:
+    async def _drain_appended_messages(self: Agent, request_id: str, messages: List[ChatMessage],
+                                       session_id: Optional[str] = None) -> List[ChatMessage]:
         """
         Drain any appended messages for a request and add them to the conversation.
         Returns the updated messages list.
+
+        With ``session_id``, the live copy is refreshed once anything came: out of the waiting list (the session
+        load's pending_messages), a message is in the live copy at once -- a load during the model call that follows
+        found it in neither, and the chat lost it from view.
         """
-        return await self._session_tracker.drain_appended_messages(request_id, messages)
+        held = len(messages)
+        messages = await self._session_tracker.drain_appended_messages(request_id, messages)
+        if session_id is not None and len(messages) > held:
+            self._set_live_messages(session_id, messages.copy())
+        return messages
 
     async def _take_in_late_messages(self: Agent, request_id: str, session_id: Optional[str],
                                      messages: List[ChatMessage]) -> List[ChatMessage]:

@@ -274,7 +274,18 @@ run above -- the parent, which sits waiting on the sub-agent -- not for the
 sub-agent. So the sub-agent's question ends with @{tt}replied_above@{utt}:
 the sub-agent is told it cannot see the message and should finish with what
 it has, say what it assumed and return, so the parent can read the message.
+A sub-agent the parent waits for (a waiting create or continue) does not go
+on at all: it pauses before its next step (outcome @{tt}paused@{utt}, see the
+sub_agent_manager guide), the parent reads the message at once and may
+continue it with the answer -- the tool result above is what it finds then.
 A message waiting for a run outside this chain ends nothing.
+
+Known gap: an agent that asks as a step of a state machine, or as a
+sub-agent a script started, is in this chain as well, though the run above
+it does not wait for it. A message to the main chat ends its question with
+@{tt}replied_above@{utt}, yet the machine's or the script's run reads the
+message only once it is done -- nothing routes the message to the agent
+that asked.
 
 An @{b}async@{ub} sub-agent keeps asking in the parent's stream while the
 parent streams. After the parent's run ended nobody can be asked. While the

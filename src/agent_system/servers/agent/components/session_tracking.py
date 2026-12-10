@@ -287,6 +287,12 @@ class SessionTracker(SessionLocks):
         entry = self._active_requests.get(request_id)
         return isinstance(entry, dict) and bool(entry.get('appended'))
 
+    def appended_waiting(self, request_id: str) -> List[ChatMessage]:
+        """The messages appended to the active request that wait for its next step, oldest first -- a copy. A
+        reader loading the session meanwhile shows them: they are in neither its file nor the live messages."""
+        entry = self._active_requests.get(request_id)
+        return list(entry.get('appended') or []) if isinstance(entry, dict) else []
+
     def register_request(self, request_id: str, session_id: str, request_entry: Dict[str, Any]) -> None:
         """
         Register a new active request's session mapping.

@@ -446,6 +446,7 @@
         // event emitted at the END of a text-only step carries `content` --
         // rebinding on that one would strand an empty block when a continuation
         // hook fires right after.
+        if (!data.assistant && !data.content) blk.answersBeforeWaiting = false;
         if (!data.assistant && S.pendingAppendRebind && !data.content) {
           S.pendingAppendRebind = false;
           rebindLiveBlock(blk);
@@ -491,13 +492,14 @@
         break;
       case 'final':
         S.run.over = true;
-        if (S.pendingAppendRebind === 'message') {
+        if (S.pendingAppendRebind === 'message' || blk.answersBeforeWaiting) {
           // The run answered without another step, so the message came after the last
           // one had begun: this answer is not the reply to it. The server keeps it in the
           // session, and the next run answers it -- which the viewer has to be told, or the
           // answer below reads as that reply. (Moved below the message, the answer showed
           // twice: it was in the block already.)
           S.pendingAppendRebind = false;
+          blk.answersBeforeWaiting = false;
           addNote(D.chatContainer, LATE_MESSAGE);
         } else {
           // The reply the agent suggests to this answer. Not to one a message already came after.
@@ -610,6 +612,7 @@
         if (!chatModule.hasActiveRequest()) {
           S.joinedLoad = S.sessionLoads;
           attachRun(stored, { catchUp: 'skip', seen: S.shownSession?.live_events_seen,
+            pending: S.shownSession?.pending_messages,
             answered: Boolean(S.shownSession?.live_run_answered),
             answerLoaded: endsInAnswer(S.shownSession?.messages) });
         }
@@ -623,7 +626,7 @@
   }
 
   function attachRun({ requestId, sessionId: session },
-                     { catchUp = 'replay', seen = null, answered = false, answerLoaded = false } = {}) {
+                     { catchUp = 'replay', seen = null, pending = null, answered = false, answerLoaded = false } = {}) {
     // The live run takes the chat -- after a reload, over a session that was not there to
     // load (a read-only one too: the run's session takes messages). A chat that shows that
     // session keeps it.
@@ -641,7 +644,17 @@
     // mark would linger for seconds and a check on it would measure the timer.
     showWorkingElsewhere(false);
     withdrawNewSteps();
+    // What the person wrote into the run that waits for its next step (the load's pending_messages): in neither
+    // the session file nor the run's live messages, so a chat loaded meanwhile showed it nowhere and it read as
+    // taken. Above the block the run goes on in -- where a message sent before the block had anything in it
+    // ends up as well (handleSSEEvent): the run's next step, which reads it, comes below it.
+    const waiting = (Array.isArray(pending) ? pending : [])
+      .map((message) => message && message.content).filter((text) => typeof text === 'string' && text);
+    waiting.forEach((text) => C.addUser(D.chatContainer, text));
     const blk = addAssistantBlock(D.chatContainer);
+    // An answer of the step under way when the page loaded is not the reply to them (LATE_MESSAGE at 'final');
+    // the next step's marker clears it.
+    blk.answersBeforeWaiting = waiting.length > 0;
     // The session load shows the run's answer already: its final is not shown a second time.
     blk.answerLoaded = answerLoaded;
     S.runActive = true; updateActionButton();
@@ -788,7 +801,8 @@
     // conversation takes its answer only after the post-LLM hooks, the stream sends it
     // before them -- so a load in between counts the answer as seen without showing it.
     attachRun({ requestId: active.request_id, sessionId },
-      { ...(join || { catchUp: 'skip', seen: session.live_events_seen }), answered: Boolean(active.answered),
+      { ...(join || { catchUp: 'skip', seen: session.live_events_seen, pending: session.pending_messages }),
+        answered: Boolean(active.answered),
         answerLoaded: !join && endsInAnswer(session.messages) });
   }
 

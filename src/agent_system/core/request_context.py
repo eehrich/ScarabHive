@@ -74,6 +74,11 @@ current_tool_scope: ContextVar[Optional[tuple]] = run_value(ContextVar("current_
 #: Skills that run has on top of its agent's configured ``always`` ones (names), set and reset beside it -- None
 #: for a run without. The system prompt of each of its model calls appends them (prompt_strategies).
 current_run_skills: ContextVar[Optional[tuple]] = run_value(ContextVar("current_run_skills", default=None))
+#: The tool call whose caller waits for this run (a blocking sub-agent's: its caller's call id), set and reset
+#: beside current_tool_scope -- None for a run nobody waits on. The run pauses at its next step once the person
+#: wrote to a run above that call (session_tree.written_above): the caller is free to read it. Not a value of the
+#: run (run_value): a run it starts is waited on by it, not by this caller.
+current_run_pauses_for: ContextVar[Optional[str]] = ContextVar("current_run_pauses_for", default=None)
 
 
 @dataclass(frozen=True)

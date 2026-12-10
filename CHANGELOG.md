@@ -48,6 +48,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A panel table whose column widths had been dragged lost its last column when the table was wider than the panel:
   its box stayed at the panel's width and clipped the rest, with nothing left to scroll to.
+- A message written into a run that waited for a sub-agent was read only when the sub-agent was done -- hours, for one
+  at work. A blocking `create`/`continue` now pauses the sub-agent at its next step (outcome `paused`, result
+  "Paused: ...", the instance open for a `continue`), and a `wait` answers that the background run goes on, once the
+  person wrote above (`Agent.run_events(pauses_for=...)`).
+- A message waiting for the run's next step vanished from the chat when its session was loaded again (another chat
+  and back, a reload): it is in neither the session file nor the live messages. `GET /api/sessions/{id}` hands it
+  out as `pending_messages`, and the chat shows it above the run's block.
 
 ## [0.7.3] - 2026-12-04
 

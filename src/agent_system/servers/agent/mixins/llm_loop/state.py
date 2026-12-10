@@ -97,6 +97,9 @@ class LoopState:
     #: Fingerprint of the tool list the run's last call sent
     #: (fallback._prepare_llm_call); its answer keeps it as ChatMessage.tools_key.
     tools_key: Optional[str] = None
+    #: The tool call whose caller waits for this run (Agent.run_events(pauses_for=...)): the run pauses at its
+    #: next step once the person wrote to a run above it. None for a run nobody waits on.
+    pauses_for: Optional[str] = None
 
     # -- safeguards against infinite loops
     consecutive_no_tool_calls: int = 0

@@ -5287,6 +5287,61 @@
     }
   });
 
+  await check('a message waiting for the run\'s next step is shown again when its session is loaded', async () => {
+    // Written into the run, it is in neither the session file nor the run's live messages until the run's
+    // next step takes it: a chat loaded meanwhile showed it nowhere, and the person took it for read.
+    await stub('/__stub/sessions', { session_id: 's-join-waiting', title: 'A message waits', has_children: false,
+                                     // the run is still at work: no answer loaded yet
+                                     messages: [{ role: 'user', content: 'Build the level' }],
+                                     live_events_seen: 2,
+                                     pending_messages: [{ role: 'user', content: 'Look at this first' }] });
+    await stub('/__stub/active-runs', { 's-join-waiting': 'r-live-late-final' });
+    try {
+      await win().sessionManager.loadSession('s-join-waiting');
+      await until('the run joined', async () => await hits('catch-up:r-live-late-final') === 'skip/2', 4000);
+      need($$('#chat .msg.user').at(-1)?.textContent.includes('Look at this first'),
+        'the waiting message is not shown');
+      // the run goes on below it, where its next step answers it
+      await until('the run\'s answer', () => $$('#chat .msg.assistant').at(-1)?.textContent.includes('Done later'),
+        6000);
+      const rows = $$('#chat .row');
+      const asked = rows.findIndex((row) => row.textContent.includes('Look at this first'));
+      need(asked >= 0 && rows.findIndex((row) => row.textContent.includes('Done later')) > asked,
+        'the run\'s answer came above the waiting message');
+      // with no step between, that answer is the step's under way at the load, not the reply to the message
+      return await until('the late note', () => $$('#chat .msg.note').some((el) => el.textContent.includes('already answered')), 2000);
+    } finally {
+      await stub('/__stub/active-runs', {});
+      forgetRun();
+      await loadShell();
+    }
+  });
+
+  await check('a waiting message the run\'s next step reads gets its answer below it and no late note', async () => {
+    await stub('/__stub/sessions', { session_id: 's-join-next', title: 'A message waits', has_children: false,
+                                     // the run is still at work: no answer loaded yet
+                                     messages: [{ role: 'user', content: 'Build the level' }],
+                                     live_events_seen: 2,
+                                     pending_messages: [{ role: 'user', content: 'Read this next' }] });
+    await stub('/__stub/active-runs', { 's-join-next': 'r-live-next-step' });
+    try {
+      await win().sessionManager.loadSession('s-join-next');
+      await until('the run joined', async () => await hits('catch-up:r-live-next-step') === 'skip/2', 4000);
+      await until('the run\'s answer', () => $$('#chat .msg.assistant').at(-1)?.textContent.includes('Answered it'),
+        6000);
+      const rows = $$('#chat .row');
+      const asked = rows.findIndex((row) => row.textContent.includes('Read this next'));
+      need(asked >= 0 && rows.findIndex((row) => row.textContent.includes('Answered it')) > asked,
+        'the answer came above the message it answers');
+      return need(!$$('#chat .msg.note').some((el) => el.textContent.includes('already answered')),
+        'the answer to the message was marked as given before it');
+    } finally {
+      await stub('/__stub/active-runs', {});
+      forgetRun();
+      await loadShell();
+    }
+  });
+
   await check('a run followed again after a reload comes back with the conversation before it', async () => {
     // Followed from its buffer alone, the chat came back with the run and nothing of the
     // session: not the earlier turns, not the question the run answers.

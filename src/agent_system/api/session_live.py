@@ -74,6 +74,15 @@ async def serve_live_state(session: Dict[str, Any], session_id: str, session_age
         except Exception as live_err:
             logger.debug(f"Could not read live messages for {session_id}: {live_err}")
             live = None
+        # Messages the person wrote into the run that wait for its next step: in neither the session file nor the
+        # live copy, so a chat loaded meanwhile lost them from view -- the person took the message for read when it
+        # vanished. Read with the live copy, no await between: the step that takes them refreshes that copy at once
+        # (_begin_step), so each message is in exactly one of the two.
+        try:
+            waiting = tracker.appended_waiting(owner_request_id) if owner_request_id else []
+        except Exception as waiting_err:
+            logger.debug(f"Could not read the waiting messages of {owner_request_id}: {waiting_err}")
+            waiting = []
         if live:
             from agent_system.services.session_service import _msg_to_dict, _add_estimated_tokens
             messages = [_msg_to_dict(m) for m in live]
@@ -95,6 +104,9 @@ async def serve_live_state(session: Dict[str, Any], session_id: str, session_age
             session["messages"] = messages
             session["live_events_seen"] = events_seen
             session["live_run_answered"] = answered
+        if waiting:
+            from agent_system.services.session_service import _msg_to_dict
+            session["pending_messages"] = [_msg_to_dict(m) for m in waiting]
 
     # Inject live runtime template_vars from the agent's session tracker.
     # save_session persists context_vars only after messages are committed

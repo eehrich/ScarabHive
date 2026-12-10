@@ -287,6 +287,7 @@ class SubAgentLifecycle:
                 parent_session_id=parent_session_id, instance_id=sub_session_id,
                 task=task, request_id=sub_request_id,
                 use_advanced_model=use_advanced_model, run=run, tool_bindings=tool_bindings,
+                pauses_for=parent_request_id,
             )
             refused = await self._answer_refused_run(run, manager, parent_session_id, sub_session_id, status,
                                                      agent=agent, created=True, params=params)
@@ -316,12 +317,14 @@ class SubAgentLifecycle:
                 status=_blocking_ending(result_text),
             )
             settled = True
+            # paused: stopped for a message to the caller, the instance open for a continue (_consume_run)
+            outcome = "paused" if run.get("paused") else _outcome_status(result_text)
 
             if status:
                 # result_text carries the outcome ("Error: ..."/"Cancelled: ...").
                 # The end line reported "Created ..." either way, so an aborted
                 # run was the green line that stayed in the WebUI.
-                if _outcome_status(result_text) != "completed":
+                if outcome not in ("completed", "paused"):
                     await status.error(
                         f"Sub-agent {sub_session_id} ({agent_name}): "
                         f"{result_text[:70]}")
@@ -333,7 +336,7 @@ class SubAgentLifecycle:
             return {
                 "instance_id": sub_session_id,
                 "status": "completed",          # lifecycle: the run is over
-                "outcome": _outcome_status(result_text),  # verdict: how it ended
+                "outcome": outcome,  # verdict: how it ended
                 "result": result_text,
                 "message_count": 2,  # user + assistant
                 "agent_type": agent_name
@@ -595,6 +598,7 @@ class SubAgentLifecycle:
                 parent_session_id=parent_session_id, instance_id=instance_id,
                 task=message, request_id=sub_request_id,
                 use_advanced_model=use_advanced_model, run=run, tool_bindings=tool_bindings,
+                pauses_for=parent_request_id,
             )
             refused = await self._answer_refused_run(run, manager, parent_session_id, instance_id, status)
             if refused is not None:
@@ -629,11 +633,13 @@ class SubAgentLifecycle:
                 status=_blocking_ending(result_text),
             )
             settled = True
+            # paused: stopped for a message to the caller, the instance open for a continue (_consume_run)
+            outcome = "paused" if run.get("paused") else _outcome_status(result_text)
 
             if status:
                 # Same as the create path: an aborted continuation must
                 # not leave a green line behind.
-                if _outcome_status(result_text) != "completed":
+                if outcome not in ("completed", "paused"):
                     await status.error(
                         f"Sub-agent {instance_id} ({agent_type}): "
                         f"{result_text[:70]}")
@@ -645,7 +651,7 @@ class SubAgentLifecycle:
             return {
                 "instance_id": instance_id,
                 "status": "completed",          # lifecycle: the run is over
-                "outcome": _outcome_status(result_text),  # verdict: how it ended
+                "outcome": outcome,  # verdict: how it ended
                 "result": result_text,
                 "message_count": len(messages) + 2,  # existing + user + assistant
                 "agent_type": agent_type

@@ -1155,6 +1155,12 @@ def stub_app() -> FastAPI:
                 await asyncio.sleep(3)
                 yield event({"type": "final", "content": "Done later"})
                 yield event({"type": "end"})
+            elif request_id == "r-live-next-step":  # a new step begins, then its answer
+                await asyncio.sleep(1)
+                yield event({"type": "thinking", "step": 2})
+                await asyncio.sleep(0.5)
+                yield event({"type": "final", "content": "Answered it"})
+                yield event({"type": "end"})
             elif request_id == "r-live-answered":  # the final answer, then the save and the hooks take 3 s
                 await asyncio.sleep(0.5)
                 yield event({"type": "final", "content": "Done"})
@@ -1990,6 +1996,8 @@ EXPECTED = [
     "a run followed again after a reload that ends before the session's own join answers is joined once",
     'a run joined past its streamed answer shows that answer when the load did not have it',
     'an answer the load showed is not shown again',
+    "a message waiting for the run's next step is shown again when its session is loaded",
+    "a waiting message the run's next step reads gets its answer below it and no late note",
     'a run followed again after a reload comes back with the conversation before it',
     'a run works on while another session is read, and the chat picks it up again on return',
     'leaving a session with a file run does not cut that run short',

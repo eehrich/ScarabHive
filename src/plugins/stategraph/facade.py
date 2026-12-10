@@ -108,7 +108,10 @@ class MachineAgent(Agent):
                          session_id: Optional[str] = None, llm_override: Any = None,
                          llm_profile_info_override: Optional[str] = None,
                          use_advanced_model: bool = False,
-                         tool_bindings: Optional[dict] = None) -> AsyncIterator[dict[str, Any]]:
+                         tool_bindings: Optional[dict] = None,
+                         pauses_for: Optional[str] = None) -> AsyncIterator[dict[str, Any]]:
+        # pauses_for (a caller that waits, Agent.run_events) is not taken: a machine has no step of its own
+        # to pause between -- it runs to its end, as before.
         request_id = request_id or short_id()
         # The role gate Agent.run_events asks first -- this override does not call it.
         refusal = self._refusal_event(request_id, session_id)

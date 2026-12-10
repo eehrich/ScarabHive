@@ -20,12 +20,20 @@ from .....llm.message_roles import DEVELOPER
 from .....llm.models import ChatMessage
 from .....utils.json_utils import history_safe_tool_calls
 from .....utils.reasoning_artifacts import unsigned_tool_calls
+from ...components.session_tree import written_above
 from .state import LoopState, StepEnd, StepState, broken_answer_asked_again
 
 if TYPE_CHECKING:
     from ...server import Agent
 
 logger = logging.getLogger(__name__)
+
+
+def paused_answer(step: int) -> str:
+    """The answer of a run paused before *step* (StepMixin._begin_step). "Paused:" is what a caller reads
+    the ending from (sub_agent_manager: outcome "paused")."""
+    return (f"Paused: stopped before step {step + 1} because the user wrote to the conversation this run "
+            "was started from. Its work so far is kept in its session; continue it to go on from here.")
 
 
 class StepMixin:
@@ -86,7 +94,7 @@ class StepMixin:
         run.prev_step_all_errored = False
 
         # Drain any appended user messages before each step
-        run.messages = await self._drain_appended_messages(run.request_id, run.messages)
+        run.messages = await self._drain_appended_messages(run.request_id, run.messages, run.session_id)
         # the status lines said from here on are this step's (ChatMessage.status_lines)
         run.context.status_forwarder.begin_step(step + 1, run.messages)
         # Sync context.messages after draining
@@ -97,6 +105,17 @@ class StepMixin:
             async with contextlib.aclosing(self._cancelled_events(run, step)) as events:
                 async for event in events:
                     yield event
+            st.end = StepEnd.RUN
+            return
+
+        # The person wrote to the conversation this run's caller belongs to, and the caller waits for this
+        # run: it pauses here, between two steps, so the caller reads the message now and not when this run
+        # is done -- hours, for a sub-agent at work. Its session is saved as after any answer; a continue
+        # takes it on from here.
+        if run.pauses_for and written_above(run.pauses_for):
+            logger.info("Request %s paused at step %d: the person wrote above it", run.request_id, step + 1)
+            await run.status_coordinator.end(f"paused at step {step + 1}: the user wrote above")
+            yield {**self._final_answer(run, st, paused_answer(step)), "paused": True}
             st.end = StepEnd.RUN
             return
 
@@ -477,6 +496,6 @@ class StepMixin:
         self._set_live_messages(run.session_id, run.messages.copy())
 
         # Drain any final appended messages before next step
-        run.messages = await self._drain_appended_messages(run.request_id, run.messages)
+        run.messages = await self._drain_appended_messages(run.request_id, run.messages, run.session_id)
         # Sync context.messages after draining
         run.context.messages = run.messages

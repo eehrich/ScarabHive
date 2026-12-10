@@ -175,9 +175,18 @@ _tool_bindings | create, continue | framework code only (a model's or a script's
 @{bullet}@{b}create@{ub} (waiting) and @{b}continue@{ub}: @{tt}instance_id@{utt},
 @{tt}status: completed@{utt} (the run is over), @{tt}outcome@{utt}
 (@{tt}completed@{utt}, or @{tt}error@{utt}/@{tt}cancelled@{utt} when the run
-aborted -- @{tt}result@{utt} then starts with "Error:" or "Cancelled:"),
+aborted -- @{tt}result@{utt} then starts with "Error:" or "Cancelled:"; or
+@{tt}paused@{utt}, see below),
 @{tt}result@{utt} (the sub-agent's answer), @{tt}message_count@{utt} and
 @{tt}agent_type@{utt}.
+@{bullet}The user writes to the conversation while it waits: a waiting
+@{b}create@{ub} or @{b}continue@{ub} stops at the sub-agent's next step with
+outcome @{tt}paused@{utt} -- @{tt}result@{utt} starts with "Paused:", the
+work so far is in the instance's session, and @{tt}continue@{utt} takes it
+on. A @{b}wait@{ub} (and so @{b}wait_all@{ub}) stops with
+@{tt}status: running@{utt} and a @{tt}message@{utt} saying so; the background
+run goes on. Either way the caller reads the message now, not when the
+sub-agent is done. A background run is nobody's wait and does not stop.
 @{bullet}@{b}create@{ub} with @{tt}blocking: false@{utt}: @{tt}instance_id@{utt},
 @{tt}status: running@{utt}, @{tt}agent_type@{utt} and a @{tt}message@{utt}
 that says whether this session will be woken.
@@ -444,7 +453,10 @@ its type was taken off the list.
 @{bullet}An agent missing from the "Available" list because it is private
 can still be started by its exact name when the SAM allows it.
 @{bullet}How long @{tt}wait@{utt} waits is the server's
-@{tt}default_wait_timeout@{utt}; a call cannot ask for another.
+@{tt}default_wait_timeout@{utt}; a call cannot ask for another. A message
+from the user ends it sooner.
+@{bullet}A waiting create or continue pauses only between two steps: a tool
+call of the sub-agent that is running (an emulator, a build) finishes first.
 @{bullet}The limits are counted under a lock per process: two processes
 starting sub-agents in the same session at the same moment can pass them.
 @endnode

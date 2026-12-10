@@ -105,3 +105,48 @@ def message_waits_for(request_id: str) -> bool:
     """Whether a message the person wrote into the active run ``request_id``
     waits for that run's next step, whichever agent runs it."""
     return bool(request_id) and any(tracker.has_appended(request_id) for tracker in list(_trackers))
+
+
+def runs_above(call_request_id: str) -> list[str]:
+    """The runs a tool call belongs to, nearest first: the call's own run (a call runs as ``<run>_<nnn>``,
+    Agent.next_internal_tool_request_id), then every run above it by request-id ancestry -- ``<call>_sub_<id>``
+    is a sub-agent's run started by that call. Empty for an id that is no call of a run."""
+    run_id = call_request_id.rsplit("_", 1)[0] if "_" in call_request_id else call_request_id
+    if run_id == call_request_id:
+        return []
+    parts = run_id.split("_")
+    return [run_id] + ["_".join(parts[:end]) for end in range(len(parts) - 1, 0, -1)]
+
+
+# Runs whose caller waits for them, by request id -> the id of the caller's tool call (Agent.run_events(pauses_for)).
+_pausing: dict[str, str] = {}
+
+
+def pauses_for_caller(request_id: str, call_request_id: str) -> None:
+    """Record that the run ``request_id`` is waited for by the tool call ``call_request_id`` and pauses when
+    the person writes above it (written_above follows these links up)."""
+    _pausing[request_id] = call_request_id
+
+
+def stops_pausing(request_id: str) -> None:
+    """Forget pauses_for_caller for a run that ended."""
+    _pausing.pop(request_id, None)
+
+
+def written_above(call_request_id: Optional[str]) -> bool:
+    """Whether the person wrote to the run of ``call_request_id``, or to a run its run is waited for by (and
+    so on up), and the message waits for that run's next step (message_waits_for) -- whichever agent runs each.
+
+    Only waiting links count: a run above that does not wait for this one (a background job, a machine's
+    step, a script's sub-run) is not freed by stopping here, so a message to it gives no reason to stop."""
+    seen: set[str] = set()
+    while call_request_id:
+        runs = runs_above(call_request_id)
+        if not runs or runs[0] in seen:
+            return False
+        run = runs[0]
+        if message_waits_for(run):
+            return True
+        seen.add(run)
+        call_request_id = _pausing.get(run)
+    return False

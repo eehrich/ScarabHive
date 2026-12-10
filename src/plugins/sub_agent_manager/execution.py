@@ -238,6 +238,7 @@ class RunExecution:
         use_advanced_model: bool = False,
         run: Optional[dict[str, Any]] = None,
         tool_bindings: Optional[dict[str, Any]] = None,
+        pauses_for: Optional[str] = None,
     ) -> str:
         """One run of a sub-agent, from its first event to its last, and the text it ends with.
 
@@ -256,6 +257,10 @@ class RunExecution:
 
         `tool_bindings` are the instance's (`_tool_bindings` of its create, kept in its metadata):
         every run of it -- create, continue, a background job -- is held to them.
+
+        `pauses_for` is the caller's call id when the caller waits for the run (create and continue, not a
+        background job): the run pauses at its next step once the person wrote to the caller's conversation,
+        and its text starts "Paused:" (Agent.run_events).
         """
         async def track(activity: Optional[str]) -> None:
             try:
@@ -274,7 +279,9 @@ class RunExecution:
         result_text, over = "", False
         # Only when there are any: an agent of its own kind whose run_events lacks the parameter is called as
         # before when unbound, and fails loudly when bound instead of running unbound.
-        bound = {"tool_bindings": tool_bindings} if tool_bindings else {}
+        bound: dict[str, Any] = {"tool_bindings": tool_bindings} if tool_bindings else {}
+        if pauses_for:
+            bound["pauses_for"] = pauses_for
         events = agent.run_events(
             task=task,
             request_id=request_id,
@@ -312,6 +319,10 @@ class RunExecution:
                 # Collect final result (can be "final", "error", or "cancelled")
                 if event_type == "final":
                     result_text = event.get("summary", "")
+                    # stopped for a message to its caller (Agent.run_events(pauses_for=...)): told by the event, not
+                    # read from the text -- an answer of the model may start with any word
+                    if event.get("paused") and run is not None:
+                        run["paused"] = True
                     # DON'T break here - continue iterating to get "end" event
                     # This ensures _finalize_request runs and messages are persisted
                 elif event_type == "end":

@@ -14,6 +14,7 @@ import logging
 from typing import TYPE_CHECKING, Optional
 
 from .....core import turn_runs
+from .....core.request_context import current_run_pauses_for
 from .....llm.models import LLMClient
 from .....llm.structured_output import (
     STRUCTURED_OUTPUT_INVALID, STRUCTURED_OUTPUT_UNAVAILABLE, STRUCTURED_OUTPUT_UNSUPPORTED,
@@ -190,6 +191,7 @@ class LLMLoopMixin(LLMCallMixin, StepLLMMixin, FallbackMixin, StepMixin, AnswerM
             display_profile_info=display_profile_info,
             max_cut_off_notes=max_cut_off_notes,
             max_outage_seconds=max_outage_seconds,
+            pauses_for=current_run_pauses_for.get(),
         )
 
         # One iteration past the budget: the final call. It used to be a bare

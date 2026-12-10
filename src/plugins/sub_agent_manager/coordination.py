@@ -8,9 +8,15 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Optional
 
 from agent_system.llm import network_state, room_waits
+from agent_system.servers.agent.components.session_tree import written_above
 
 from . import constants, transcript
 from .common import _left_mid_run, _without_status
+
+#: What a wait answers when the person wrote to the conversation it held up (`_handle_wait`).
+WROTE_WHILE_WAITING = ("The user wrote to this conversation while you waited; their message follows. The "
+                       "sub-agent goes on in the background -- wait for it again or poll it once you have "
+                       "answered them.")
 
 if TYPE_CHECKING:
     from .server import SubAgentManagerServer
@@ -346,6 +352,14 @@ class JobCoordination:
                                 await status_ctx.error(f"Instance {instance_id} {job_status}")
 
                         return job
+
+                # The person wrote to the conversation this wait holds up: answered now, the run going on in
+                # the background, so the caller reads the message instead of waiting the run out first --
+                # up to default_wait_timeout. Its ending is taken by a wait or poll later, as always.
+                if written_above(params.get("_request_id")):
+                    if status_ctx:
+                        await status_ctx.end(f"Stopped waiting for {instance_id}: the user wrote")
+                    return {"instance_id": instance_id, "status": "running", "message": WROTE_WHILE_WAITING}
 
                 # Check timeout -- not while the process sees the network gone: the sub-agent then
                 # only waits for it (llm/network_state.py), and an answer of "timeout" would read

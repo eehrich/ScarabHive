@@ -89,6 +89,21 @@ triggers the same move (`'note'` instead of `'message'`), but never on `final`.
 
 ## Limitations
 
+- The message is read at the run's next step boundary: a tool call that is
+  running finishes first. Two kinds of tool call stop for it on their own:
+  `ask_user` (the question is answered by the message), and a wait for a
+  sub-agent -- a blocking `create`/`continue` of the sub_agent_manager hands
+  its call id to the run (`Agent.run_events(pauses_for=...)`), which pauses at
+  ITS next step once a message waits for the caller's run, or for a run
+  that waits for the caller in turn (`session_tree.written_above`; a
+  background job or a machine's step between breaks the chain) and ends "Paused: ..." with its session kept;
+  a `wait` answers that the background run goes on. Any other long tool call
+  (a shell command, an emulator run) holds the message until it is done.
+- A message that waits for the next step is in neither the session file nor
+  the run's live messages; `GET /api/sessions/{id}` hands it out as
+  `pending_messages`, and the chat joining the run shows it above the run's
+  block, where the run's next step answers it below.
+
 - Text only, and only once the run's `start` event has named it: a message with
   files, or one sent before that, waits in the composer, since a second run in
   the same session would be refused. An append that is not confirmed -- the
