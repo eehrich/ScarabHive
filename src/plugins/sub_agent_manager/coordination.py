@@ -471,7 +471,7 @@ class JobCoordination:
     ) -> Optional[dict[str, Any]]:
         """Stop an in-flight blocking run for ``instance_id``; returns ``None`` if none is active."""
         run = self._blocking_runs.get(instance_id)
-        if run is None:
+        if run is None or run.get("background"):  # a continue(blocking=false): stopped as its job
             return None
         # ownership, as for an async job below -- a caller without a session owns no sub-agent
         if run["parent_session_id"] != params.get("_session_id"):

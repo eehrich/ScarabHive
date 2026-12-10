@@ -2008,15 +2008,15 @@ class TestCancelReachesABlockingRun:
 
     @pytest.mark.asyncio
     async def test_a_continue_leaves_a_background_run_that_has_not_ended_alone(self, server):
-        """Only a started background run is marked running; one whose task has not begun yet is not."""
+        """A background job that has not ended holds its instance, also before its task took the slot: a
+        continue then ran beside it on the same transcript. It is refused, and the job's entry stays."""
         server._async_jobs["sub_slow"] = {"instance_id": "sub_slow", "status": "running", "task_handle": None,
                                           "parent_session_id": "parent1"}
         agent = SlowAgent()
         self.wire(server, agent)
-        run = self.start(server, "continue")
-        await agent.started(1)
-        agent.releases[0].set()
-        await self.finish(run)
+        answer = await self.finish(self.start(server, "continue"))
+        assert answer["status"] == "error" and "already running" in answer["error"], answer
+        assert not agent.requests, "the refused continue ran"
         assert server._async_jobs["sub_slow"]["status"] == "running"
 
     @pytest.mark.asyncio

@@ -9,7 +9,7 @@ tools:
 
         Operations (required):
         - create: Spawn+execute (blocking=true default, false=async)
-        - continue: Send new message to an existing agent, with its history (always blocking)
+        - continue: Send new message to an existing agent, with its history (blocking=true default, false=async)
         - poll: Check async status (NON-BLOCKING) -> Do not poll too frequently!
         - wait/wait_all: Wait for completion (BLOCKING)
         - cancel: Stop running agent
@@ -24,6 +24,8 @@ tools:
 
         Async: create(blocking=false) + wait_all for parallel execution, or
         create(blocking=false, wake_when_done=true) and end your turn.
+        The same for existing agents: several continue(blocking=false) run side by
+        side, then wait_all -- or wake_when_done=true and end your turn.
         Same instance_id cannot run concurrently.
 
         Important!: Do **not** recreate agents (delete+create) - use existing ones via continue. They have the useful history. Recreate only on Major-Errors.
@@ -54,17 +56,17 @@ tools:
 
           blocking:
             type: boolean
-            description: "Wait for completion (create, default=true). false=async"
+            description: "Wait for completion (create/continue, default=true). false=async"
             default: true
 
           wake_when_done:
             type: boolean
             description: |
-              Only with create(blocking=false): you may end your turn after
+              Only with create/continue(blocking=false): you may end your turn after
               starting the sub-agent -- this session is woken when it finishes,
               however it ends, and you poll the instance then. The one ending
               that does not wake you is a cancel or delete of your own: that
-              says you are not waiting for it. Read the create answer before you
+              says you are not waiting for it. Read the answer before you
               sleep: it says whether the wake is armed for THIS session, and
               when it says it is not, stay awake and poll.
               Without the flag you stay awake and poll or wait yourself.

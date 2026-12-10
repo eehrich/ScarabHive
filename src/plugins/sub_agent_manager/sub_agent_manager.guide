@@ -157,8 +157,8 @@ Parameter | Used by | Meaning
 agent_type | create | the name of the agent's server entry; must be allowed by this SAM (see @{" Making an agent spawnable " link register})
 task | create | the first message; continue takes it when message is missing
 instance_label | create | goes into the instance id: sub_<label>_<number>, characters other than letters, digits, _ and - become _; without it sub_<agent_type>_<number>
-blocking | create | true (default): the answer comes when the run is over; false: the run goes on in the background, answer status running
-wake_when_done | create | with blocking false: the session is woken when the run ends (see @{" Instances, limits and waking " link rules}); default false
+blocking | create, continue | true (default): the answer comes when the run is over; false: the run goes on in the background, answer status running
+wake_when_done | create, continue | with blocking false: the session is woken when the run ends (see @{" Instances, limits and waking " link rules}); default false
 use_advanced_model | create, continue | runs the agent on its advanced model chain; default false; ignored when the SAM sets allow_advanced_model false, on continue for the agent types in advanced_create_only_agents, and on create for those in advanced_continue_only_agents
 instance_id | continue, poll, wait, cancel, info, delete | the id an answer returned
 instance_ids | wait_all, delete | a list; duplicates count once. delete also takes a single id given as a string, and instance_id and instance_ids together
@@ -287,11 +287,12 @@ depth exceeded".
 
 @{h2}Background runs and waking
 
-@{tt}create@{utt} with @{tt}blocking: false@{utt} starts the run and answers
-at once. The caller then polls or waits, or -- with
+@{tt}create@{utt} or @{tt}continue@{utt} with @{tt}blocking: false@{utt}
+starts the run and answers at once -- several instances continued that way
+run side by side, one instance still once at a time. The caller then polls or waits, or -- with
 @{tt}wake_when_done: true@{utt} -- ends its turn and is woken when the run
 ends, however it ends, except by its own cancel or delete. The answer of
-the create says whether the wake is armed. It is not when session presence
+the create or continue says whether the wake is armed. It is not when session presence
 is switched off, when the call runs on a session nobody continues, when
 the caller is itself a sub-agent (its caller takes its answer), or when the
 chain of wakes is already as deep as it may go; the answer names the

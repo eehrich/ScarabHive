@@ -51,6 +51,7 @@ class _ValidatedContinue:
     agent: Any
     use_advanced_model: bool
     tool_bindings: Optional[dict[str, Any]]
+    blocking: bool
 
 
 class SubAgentLifecycle:
@@ -494,6 +495,7 @@ class SubAgentLifecycle:
             session_service=session_service, manager=manager, user_id=user_id,
             sub_session_data=sub_session_data, agent_type=agent_type, agent=agent,
             use_advanced_model=use_advanced_model, tool_bindings=tool_bindings,
+            blocking=as_bool(params.get("blocking"), True),
         )
 
     async def _run_blocking_continue(
@@ -512,20 +514,21 @@ class SubAgentLifecycle:
         status: Any,
         use_advanced_model: bool,
         tool_bindings: Optional[dict[str, Any]],
+        background: bool = False,
     ) -> dict[str, Any]:
-        """Acquire slot + session lock, reopen, refresh vars, execute blocking continue, and clean up."""
+        """Acquire slot + session lock, reopen, refresh vars, execute the continue, and clean up.
+
+        *background*: the run of a continue(blocking=false), in the task of its job
+        (`_execute_async_continue`): nobody waits for it, so it does not pause for the caller's
+        conversation, and a cancel reaches it through its job."""
         # CRITICAL: Use single try-finally to ensure _running_agents is ALWAYS cleaned up
         async with self._running_lock:
-            if instance_id in self._running_agents:
-                raise (CallerMistake if self._slot_has_a_run(instance_id) else ValueError)(
-                    f"Sub-agent '{instance_id}' is already running. "
-                    "Cannot execute the same sub-agent instance concurrently. "
-                    "Wait for current execution to complete."
-                )
+            self._refuse_if_running(instance_id, own_job=background)
             # Mark as running -- and cancellable from here on, not only once the run has begun
             self._take_slot(instance_id)
             run = self._blocking_runs[instance_id] = {
-                "agent": None, "request_id": None, "parent_session_id": parent_session_id}
+                "agent": None, "request_id": None, "parent_session_id": parent_session_id,
+                "background": background}
 
         # Generate hierarchical request ID for continue operation -- before anything else: the
         # session's lock is taken under it, and the run takes it again under the same id
@@ -534,6 +537,9 @@ class SubAgentLifecycle:
             sub_request_id = f"{parent_request_id}_sub_cont_{short_id(6)}"
         else:
             sub_request_id = f"sub_cont_{short_id()}"
+        job = self._async_jobs.get(instance_id) if background else None
+        if job is not None:  # cancel and wait reach the run's tool calls and sub-agents by it
+            job["request_id"] = sub_request_id
 
         # True while the stored status knows nothing of this run: before the reopen it still tells
         # the last one's ending, and a reopen refused at a limit leaves it at that
@@ -598,7 +604,7 @@ class SubAgentLifecycle:
                 parent_session_id=parent_session_id, instance_id=instance_id,
                 task=message, request_id=sub_request_id,
                 use_advanced_model=use_advanced_model, run=run, tool_bindings=tool_bindings,
-                pauses_for=parent_request_id,
+                pauses_for=None if background else parent_request_id,
             )
             refused = await self._answer_refused_run(run, manager, parent_session_id, instance_id, status)
             if refused is not None:
@@ -674,9 +680,116 @@ class SubAgentLifecycle:
                 # ALWAYS release lock, even on error (CRITICAL for preventing deadlock) -- also when a second
                 # cancel ends the save above
                 async with self._running_lock:
-                    self._release_slot(instance_id)
+                    if not background:
+                        # A background run keeps it until its job's ending is stored (`_finish_job`, same
+                        # task): let go of here, a continue in between reopened the instance and the stale
+                        # ending was written over it -- or replaced the job, whose entry the old ending took.
+                        self._release_slot(instance_id)
                     self._blocking_runs.pop(instance_id, None)
                 logger.debug(f"Released running lock for sub-agent {instance_id}")
+
+    def _refuse_if_running(self: SubAgentManagerServer, instance_id: str, *, own_job: bool = False) -> None:
+        """Raise when the instance runs here: a run holds its slot, or a background job of it has not
+        ended -- its task takes the slot only once it runs, and a continue in that moment ran beside it
+        on the same transcript. *own_job*: the caller is that job's run. No await in here: the check
+        and what the caller does next are one step."""
+        if instance_id in self._running_agents:
+            raise (CallerMistake if self._slot_has_a_run(instance_id) else ValueError)(
+                f"Sub-agent '{instance_id}' is already running. "
+                "Cannot execute the same sub-agent instance concurrently. "
+                "Wait for current execution to complete."
+            )
+        if not own_job and self._async_jobs.get(instance_id, {}).get("status") in ("pending", "running"):
+            raise CallerMistake(
+                f"Sub-agent '{instance_id}' is already running in the background. "
+                "Wait for it with 'wait' or 'poll' before you continue it.")
+
+    async def _start_async_continue(
+        self: SubAgentManagerServer, validated: _ValidatedContinue, params: dict[str, Any], status: Any,
+    ) -> dict[str, Any]:
+        """continue(blocking=false): the run goes on as a background job, as a create(blocking=false)
+        does -- poll, wait, wait_all and cancel see it, wake_when_done wakes the caller at its end.
+        Several instances continued this way run side by side; one instance still runs once at a time."""
+        instance_id = validated.instance_id
+        async with self._async_jobs_lock:
+            self._refuse_if_running(instance_id)
+            # replaces the ending of an earlier job of it, as a blocking continue does
+            self._async_jobs[instance_id] = {
+                "instance_id": instance_id,
+                "status": "running",
+                "agent_type": validated.agent_type,
+                "task": validated.message,
+                "parent_session_id": validated.parent_session_id,
+                "started_at": datetime.now(UTC).isoformat(),
+                "completed_at": None,
+                "result": None,
+                "error": None,
+                "task_handle": asyncio.create_task(self._execute_async_continue(validated, params)),
+            }
+        if status:
+            await status.end(f"Continuing {instance_id} in the background")
+        return {
+            "instance_id": instance_id,
+            "status": "running",
+            "agent_type": validated.agent_type,
+            "message": await self._async_started_message(params, validated.parent_session_id, validated.manager),
+        }
+
+    async def _execute_async_continue(
+        self: SubAgentManagerServer, validated: _ValidatedContinue, params: dict[str, Any],
+    ) -> None:
+        """The task of a continue(blocking=false): the continue's own run, then the job's ending
+        (`_finish_job`), as `_execute_async_job` records a create's."""
+        instance_id = validated.instance_id
+
+        def now() -> str:
+            return datetime.now(UTC).isoformat()
+
+        try:
+            answer = await self._run_blocking_continue(
+                instance_id=instance_id, message=validated.message,
+                parent_session_id=validated.parent_session_id, params=params,
+                session_service=validated.session_service, manager=validated.manager,
+                user_id=validated.user_id, sub_session_data=validated.sub_session_data,
+                agent_type=validated.agent_type, agent=validated.agent, status=None,
+                use_advanced_model=validated.use_advanced_model, tool_bindings=validated.tool_bindings,
+                background=True,
+            )
+        except asyncio.CancelledError:
+            # the run saved what it had (_run_blocking_continue's finally); the ending is the job's
+            bell = await self._finish_job(instance_id, params, "cancelled", drop_task=True,
+                                          stored={"status": "cancelled", "completed_at": now()})
+            if bell is not None:
+                await bell()
+            raise
+        except SubAgentLimitReached as error:
+            # as a blocking continue answers it (_limit_reached): the reopen was refused, the stored status
+            # stays what it was, and the reason goes without the ids behind it
+            limit_answer = await self._limit_reached(error, None)
+            bell = await self._finish_job(instance_id, params, "failed", manager=validated.manager, stored={},
+                                          error=limit_answer["error"], error_type="limit_reached")
+        except Exception as error:
+            _log_failure(logger, "continue_sub_agent (background)", error)
+            bell = await self._finish_job(instance_id, params, "failed", error=str(error),
+                                          stored={"status": "failed", "completed_at": now(), "error": str(error)})
+        else:
+            if answer.get("status") == "error":  # refused before it started (_answer_refused_run)
+                refusal: dict[str, Any] = {"error": answer.get("error"), "error_type": answer.get("error_type")}
+                bell = await self._finish_job(instance_id, params, "failed", manager=validated.manager,
+                                              stored={"status": "failed", "completed_at": now(), **refusal},
+                                              **refusal)
+            else:
+                outcome, result_text = answer["outcome"], answer["result"]
+                job_status = constants._ABORTED_AS.get(outcome, "completed")
+                failure = {} if job_status == "completed" else {"error": result_text[:2000]}
+                bell = await self._finish_job(
+                    instance_id, params, job_status, manager=validated.manager,
+                    stored={"last_used": now(), "status": "active" if job_status == "completed" else job_status,
+                            **failure},
+                    outcome=outcome, result=result_text, **failure,
+                )
+        if bell is not None:
+            await bell()
 
     async def _handle_continue(self: SubAgentManagerServer, params: dict[str, Any]) -> dict[str, Any]:
         """Handle 'continue' operation - continue existing sub-agent."""
@@ -691,6 +804,8 @@ class SubAgentLifecycle:
             validated = await self._validate_continue_request(params, status)
             if isinstance(validated, dict):
                 return validated
+            if not validated.blocking:
+                return await self._start_async_continue(validated, params, status)
 
             return await self._run_blocking_continue(
                 instance_id=validated.instance_id, message=validated.message,

@@ -23,7 +23,7 @@ class ParentWaking:
 
     async def _async_started_message(self: SubAgentManagerServer, params: dict[str, Any], parent_session_id: str,
                                      manager: Optional[SubAgentManager]) -> str:
-        """What `create(blocking=false)` tells the model about the job it just started.
+        """What `create(blocking=false)` or `continue(blocking=false)` tells the model about the job it just started.
 
         The tool description promises the wake without conditions, because it describes the
         argument and not this session. What `wake_blocked` can answer up front -- presence
@@ -42,7 +42,7 @@ class ParentWaking:
         if not as_bool(params.get("wake_when_done")):
             return f"{started} Use poll or wait to check status."
         try:
-            # `manager` is never None here: this runs on the create path, which built one.
+            # `manager` is never None here: the create and the continue path built one.
             if manager is None:
                 raise ValueError("Sub-agent manager unavailable")
             user_id = manager._extract_user_id(parent_session_id, params)
