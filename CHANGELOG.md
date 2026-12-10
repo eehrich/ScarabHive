@@ -55,6 +55,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A message waiting for the run's next step vanished from the chat when its session was loaded again (another chat
   and back, a reload): it is in neither the session file nor the live messages. `GET /api/sessions/{id}` hands it
   out as `pending_messages`, and the chat shows it above the run's block.
+- An agent running on Claude Code lost every sub-agent it waited for after a minute: Claude Code gives up a call to
+  an HTTP MCP server at 60 s unless `MCP_TOOL_TIMEOUT` says otherwise, and the gateway answers when the tool is done.
+  The model took the sub-agents for running on, ended its turn, and they were stopped with it. coding_cli now sets
+  `MCP_TOOL_TIMEOUT` to the run's time limit, as it did the idle limit.
 
 ## [0.7.3] - 2026-12-04
 

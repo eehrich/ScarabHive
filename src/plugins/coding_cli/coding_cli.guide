@@ -386,12 +386,18 @@ temp, locale, proxies, @{tt}CLAUDE_CONFIG_DIR@{utt},
 @{tt}config/secrets.env@{utt} reaches it -- an @{tt}ANTHROPIC_API_KEY@{utt}
 would even switch Claude Code from the subscription to paid API use.
 
-Two values are set by the plugin: @{tt}PATH@{utt} starts with the folder
+Three values are set by the plugin: @{tt}PATH@{utt} starts with the folder
 of ScarabHive's own Python, so an allowed @{tt}python -m pytest@{utt} runs
 that interpreter with its packages; and
-@{tt}CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT@{utt} is the run's time limit, so
-Claude Code does not give up on an MCP tool that works quietly for longer
-than its own default of five minutes.
+@{tt}CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT@{utt} and @{tt}MCP_TOOL_TIMEOUT@{utt}
+are the run's time limit, so Claude Code does not give up on an MCP tool
+that works quietly for longer than its own defaults -- five minutes of
+silence, and one minute for any call to an HTTP server such as the
+gateway, which answers once the tool is done. Without the second, a
+waiting sub-agent call was given up on after a minute: the sub-agent went
+on unseen and was stopped with the turn the model then ended. Both apply
+to every MCP server of the run: a workdir's server that hangs is waited for
+up to the run's limit as well.
 
 @{h2}Secrets kept out of the worktree
 

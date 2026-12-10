@@ -83,7 +83,7 @@ async def test_an_agy_run_has_a_home_of_its_own_and_no_claude_login(repo, log, d
     assert json.loads((home / ".gemini" / "antigravity-cli" / "settings.json").read_text(encoding="utf-8")) \
         == cli.AGY_SETTINGS
     assert "CLAUDE_CODE_OAUTH_TOKEN" not in sent["env"] and "HOMEDRIVE" not in sent["env"]
-    assert "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT" not in sent["env"]
+    assert "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT" not in sent["env"] and "MCP_TOOL_TIMEOUT" not in sent["env"]
 
 
 async def test_a_run_of_the_other_cli_is_not_resumed(repo):

@@ -2413,9 +2413,12 @@ async def test_a_workdirs_mcp_servers_load_and_their_auth_is_only_in_the_childs_
     finally:
         await call(server, "cancel_run", run_id=plain["run_id"])
     assert plain_env["CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"] == str(round(server.max_run_s * 1000)), plain_env
+    assert plain_env["MCP_TOOL_TIMEOUT"] == str(round(server.max_run_s * 1000)), plain_env
     assert env["CODING_CLI_MCP_0"] == f"Bearer {TOKEN}" and "CODING_CLI_MCP_1" not in env
     # A tool may stay silent as long as the run may last -- here the call's 30 min --, not Claude Code's 5 min.
     assert env["CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"] == str(30 * 60 * 1000) != str(round(server.max_run_s * 1000))
+    # Nor at a minute, Claude Code's limit for a call to an HTTP server: the gateway answers when the tool is done.
+    assert env["MCP_TOOL_TIMEOUT"] == str(30 * 60 * 1000)
     # Read at the start; once the run ended, a key in a url's path is no longer on disk.
     assert mcp == server._file(started["run_id"], "mcp.json") and not mcp.exists()
     assert config == {"mcpServers": {
@@ -3026,7 +3029,8 @@ async def test_a_call_still_answering_holds_its_run(repo, how):
 
 async def test_an_instances_env_reaches_its_runs_and_the_plugins_own_values_win(repo, log):
     server = make_server(repo, wait_s=0.2, env={"MAX_MCP_OUTPUT_TOKENS": "50000",
-                                                "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT": "1", "not a name": "x"})
+                                                "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT": "1", "MCP_TOOL_TIMEOUT": "1",
+                                                "not a name": "x"})
     assert "not a name" not in server.env
     started, _ = await call(server, "run_task", task="SLEEP 30")
     try:
@@ -3034,7 +3038,7 @@ async def test_an_instances_env_reaches_its_runs_and_the_plugins_own_values_win(
     finally:
         await call(server, "cancel_run", run_id=started["run_id"])
     assert env["MAX_MCP_OUTPUT_TOKENS"] == "50000"
-    assert env["CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"] == str(round(server.max_run_s * 1000))
+    assert env["CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"] == env["MCP_TOOL_TIMEOUT"] == str(round(server.max_run_s * 1000))
 
 
 @pytest.mark.parametrize("cap, cut", [(None, True), (16_000, False)])

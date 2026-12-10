@@ -346,6 +346,11 @@ class RunLifecycle:
             # Claude Code gives up on an MCP tool that says nothing for 5 min (its default): a tool that works
             # longer without a word was given up on and called again. The run's own limit bounds a call.
             env["CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"] = str(round(max_run_s * 1000))
+            # ... and on an HTTP server's call after 60 s, whatever the idle limit says: the gateway answers when
+            # the tool is done (JSON responses), so a blocking sub-agent was given up on at one minute, went on
+            # unseen and was cancelled with the turn the model ended, believing it still ran. Above 300 s this
+            # also lifts the HTTP client's own 300 s wait for an answer.
+            env["MCP_TOOL_TIMEOUT"] = str(round(max_run_s * 1000))
         if servers or (token and not self.agy):
             mcp, config = self._file(run_id, "mcp.json"), {}
             for name, cfg in servers.items():
