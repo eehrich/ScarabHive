@@ -17,6 +17,8 @@ The task on stdin is a script, one command per line:
   DEEP <n>              a tool call whose arguments nest n deep
   LINGER <seconds>      after the result, wait before exiting (a CLI that does not end with its answer)
   TALK <seconds>        after the result, an event every 0.1 s that long, then a second result "talked"
+  SPEND <in> <out>      a model answer that streams its usage twice (once per content block, as Claude Code does:
+                        the same id, the output count growing), and one of a sub-agent the run started
 With FAKE_CLAUDE_LOG set, argv and the environment's names go there as JSON.
 """
 import json
@@ -83,6 +85,15 @@ def main():
             time.sleep(0.6)
             sys.stdout.write(line[len(line) // 2:])
             sys.stdout.flush()
+        elif word == "SPEND":
+            spent_in, spent_out = (int(n) for n in rest.split())
+            answer = f"msg_{turns}"
+            for out, block in ((1, {"type": "thinking", "thinking": ""}), (spent_out, {"type": "text", "text": "."})):
+                emit({"type": "assistant", "session_id": session, "message": {"id": answer, "content": [block], "usage": {
+                    "input_tokens": 2, "cache_read_input_tokens": spent_in, "output_tokens": out}}})
+            emit({"type": "assistant", "session_id": session, "parent_tool_use_id": "task_1", "message": {
+                "id": f"sub_{turns}", "content": [], "usage": {"input_tokens": 999, "output_tokens": 999}}})
+            turns += 1
         elif word == "SLEEP":
             time.sleep(float(rest))
         elif word == "REPORT":

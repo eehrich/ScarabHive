@@ -1534,6 +1534,22 @@ async def test_a_run_stopped_before_its_result_says_whether_its_model_answered(r
     assert unreachable["model_answered"] is False
 
 
+async def test_a_run_stopped_before_its_result_reports_what_it_spent_from_its_stream(repo):
+    """Its tokens come with the result, which a stopped run never gets: its stream has them per model answer. The
+    caller books them (llm_coding_cli), or a stopped run's use of the subscription is in no ledger. Counted once per
+    answer, not per content block, and not a sub-agent's -- the result counts neither."""
+    server = make_server(repo, wait_s=0.5)
+    started, _ = await call(server, "run_task", task="SPEND 1000 30\nSPEND 2000 40\nSLEEP 30")
+    for _ in range(100):
+        if '"msg_2"' in server._file(started["run_id"], "jsonl").read_text(encoding="utf-8", errors="replace"):
+            break
+        await asyncio.sleep(0.1)
+    result, _ = await call(server, "cancel_run", run_id=started["run_id"])
+    assert result["state"] == "cancelled", result
+    assert result["usage"] == {"input_tokens": 4, "cache_read_input_tokens": 3_000, "output_tokens": 70}, result
+    assert "lower bound" in result["note"]
+
+
 def test_claude_codes_own_words_are_no_answer_of_its_model():
     synthetic = {"type": "assistant", "message": {"model": "<synthetic>", "content": [
         {"type": "text", "text": "You've hit your session limit"}]}}

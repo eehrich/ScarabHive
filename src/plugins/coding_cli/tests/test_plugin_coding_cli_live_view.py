@@ -77,6 +77,15 @@ async def test_a_run_kept_nowhere_leaves_its_tool_lines_with_the_run_that_called
     assert view.request_id not in status_forwarding._HOMELESS
 
 
+async def test_a_run_kept_nowhere_whose_watch_broke_is_ended(parent, tmp_path):
+    """The watch stopped before the run's end (it raised): the view is never closed, and nothing takes a run kept
+    nowhere over -- it counts as ended, or a stream joined again keeps sending what it said."""
+    view = await LiveRun.open("run1", "answer", tmp_path)
+    assert status_forwarding._HOMELESS[view.request_id] is False
+    view.detach()
+    assert status_forwarding._HOMELESS[view.request_id] is True
+
+
 async def test_the_stream_arrives_as_a_sub_agent_would(parent, tmp_path):
     view = await LiveRun.open("run1_001", "fix the parser", tmp_path)
     await view.feed([

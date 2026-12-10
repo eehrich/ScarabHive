@@ -233,6 +233,11 @@ class RunEnding:
             self._end_state(record, run_id, result, found, cancelled, notes, details)
             if result:
                 self._take_result(record, run_id, result, notes)
+            elif found["streamed_usage"]:
+                # Killed before its result (a stop, a crash): what it spent all the same, from its stream -- the
+                # caller books it (llm_coding_cli), or the subscription's use of a stopped run is in no ledger.
+                record["usage"] = found["streamed_usage"]
+                notes.append("tokens counted from the stream, its output count is a lower bound")
             self._parts_read(record, run_id, notes)
             record.update(ended_at=time.time(), abo=cli.windows(found["rate_limit"]), note="; ".join(notes),
                           details=details)

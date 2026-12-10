@@ -626,7 +626,11 @@ def tool_line(name: str, args: Any, root: Path) -> str:
 
 def outcome(stream: Iterable[dict]) -> dict:
     """The parts of a finished stream the plugin keeps (M-CC-1, M-CC-2)."""
-    found: dict[str, Any] = {"session": None, "result": None, "rate_limit": None, "model": None, "answered": False}
+    found: dict[str, Any] = {"session": None, "result": None, "rate_limit": None, "model": None, "answered": False,
+                             "streamed_usage": None}
+    # Per model answer of the run itself (not of a sub-agent it ran, as its result counts them), the last usage it
+    # streamed: an answer comes once per content block, under one id.
+    streamed: dict[str, dict] = {}
     for event in stream:
         kind = event.get("type")
         if kind == "assistant":
@@ -634,6 +638,9 @@ def outcome(stream: Iterable[dict]) -> dict:
             # Claude Code's own words (an API error, the session limit) come as "<synthetic>".
             message = event.get("message")
             found["answered"] |= isinstance(message, dict) and message.get("model") != "<synthetic>"
+            if (isinstance(message, dict) and isinstance(message.get("usage"), dict) and message.get("id")
+                    and not event.get("parent_tool_use_id")):
+                streamed[str(message["id"])] = message["usage"]
         elif kind == "system" and event.get("subtype") == "init":
             found["session"] = event.get("session_id")
             found["model"] = event.get("model")     # the run's model (a helper model may answer parts of it)
@@ -641,6 +648,15 @@ def outcome(stream: Iterable[dict]) -> dict:
             found["rate_limit"] = event["rate_limit_info"]
         elif kind == "result":
             found["result"] = event
+    if streamed:
+        # What a run killed before its result spent: its input and cache counts are the result's exactly (measured
+        # against finished runs); its output is a lower bound -- the stream says an answer's count before it ends.
+        total: dict[str, int] = {}
+        for usage in streamed.values():
+            for key, value in usage.items():
+                if isinstance(value, int) and not isinstance(value, bool):
+                    total[key] = total.get(key, 0) + value
+        found["streamed_usage"] = total or None
     return found
 
 

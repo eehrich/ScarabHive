@@ -476,8 +476,13 @@ class CodingCliClient(LLMClient):
             if answer is None and "refused" in room:
                 # Ended while it waited for memory (a cancel, the call's time): no run started, as for a refusal
                 answer = room["refused"]
+            if answer is None and "stopped" in room:
+                answer = room["stopped"]        # stopped while it ran: its end says what it spent
             if not posted:  # a cancel in the refused one's notice: that request is answered already
-                await self._post(answer, f"{type(error).__name__}: {error}" if error is not None else None, started)
+                # raised: the agent gets no answer, so neither this run's spend nor the resumed runs' before it
+                # (spent) reach a post_llm_call -- the notice carries them to be booked
+                await self._post(answer, f"{type(error).__name__}: {error}" if error is not None else None, started,
+                                 unanswered=_summed(*spent, _usage(answer)) if error is not None else None)
             if "resume" in args and not (isinstance(answer, dict) and answer.get("status") == "error"):
                 # The run it resumed went on, ended well or not (a cancel, a failed or cut run): the CLI's
                 # conversation holds the new turns, one that went on from the old run's history would get them twice.
@@ -513,13 +518,17 @@ class CodingCliClient(LLMClient):
                                         "payload": payload, "is_streaming": False,
                                         "timestamp_ms": int(time.time() * 1000)})
 
-    async def _post(self, answer: Any, error: str | None, started: float) -> None:
+    async def _post(self, answer: Any, error: str | None, started: float, unanswered: dict | None = None) -> None:
         await self._notify_post_response({
             "provider": self.provider,
             "model": (answer.get("model") if isinstance(answer, dict) else None) or self.model,
             "url": self.base_url, "is_streaming": False, "duration_ms": int((time.monotonic() - started) * 1000),
             "timestamp_ms": int(time.time() * 1000), "response_data": answer, "usage": _usage(answer),
             "finish_reason": None if error else "stop", "error": error,
+            # A call that raises is never the agent's answer, and its post_llm_call never fires: what it spent is
+            # booked from here (context_usage_tracker) or nowhere -- a stopped run's hour on the subscription.
+            # None for a notice whose run's spend goes into the answer (a refused step resumed: spent).
+            "unanswered_usage": unanswered,
             "routing": {"selected": f"{self.provider}:{self.instance}"}})
 
     @staticmethod
@@ -583,8 +592,11 @@ class CodingCliClient(LLMClient):
                 # So would a get_run that raised: the chain moves on, and the run would work on with the agent's
                 # tools for an answer nobody reads.
                 with contextlib.suppress(Exception):
-                    await asyncio.shield(server.call_with_status(f"{self.instance}_cancel_run",
-                                                                 {"run_id": answer["run_id"], **context}))
+                    stopped = await asyncio.shield(server.call_with_status(f"{self.instance}_cancel_run",
+                                                                           {"run_id": answer["run_id"], **context}))
+                    # the stopped run's end, with what it spent: chat_tools reports it, nobody gets an answer
+                    if room is not None and isinstance(stopped, dict):
+                        room["stopped"] = stopped
                 raise
             return answer
 

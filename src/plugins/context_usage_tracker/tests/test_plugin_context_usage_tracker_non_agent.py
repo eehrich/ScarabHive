@@ -51,6 +51,7 @@ def a_response(*, agent=None, usage=DECISIONS_USAGE, error=None, **kwargs):
     context.llm_model = kwargs.get("model", "~typesafe/jev-latest")
     context.llm_provider = kwargs.get("provider", "openrouter_decisions")
     context.llm_duration_ms = 812.0
+    context.metadata = kwargs.get("metadata", {})     # a dict, as HookContext's is: a Mock's would answer anything
     return context
 
 
@@ -165,6 +166,28 @@ class TestWhatItMustNotCount:
 
         assert result.success is True
         assert snapshots(hooks) == [], "a chat call was counted a second time"
+
+    @pytest.mark.asyncio
+    async def test_an_agents_call_that_spent_without_reaching_it_is_spend(self, hooks):
+        """A coding CLI as the model, stopped mid-run: the call raises, so post_llm_call never books it, and its
+        client says so (``unanswered``). What the run spent until then is booked here, under the agent."""
+        await hooks.track_non_agent_usage(a_response(
+            agent=Mock(), agent_name="coder", error="CancelledError: Request cancelled by user",
+            usage={"prompt_tokens": 1, "completion_tokens": 1},
+            metadata={"unanswered_usage": {"prompt_tokens": 3_000, "completion_tokens": 400}}))
+
+        recorded = snapshots(hooks)
+        assert len(recorded) == 1, "a stopped run's spend is in no ledger"
+        assert (recorded[0]["agent_name"], recorded[0]["completion_tokens"]) == ("coder", 400)
+
+    @pytest.mark.asyncio
+    async def test_an_agents_call_that_spent_nothing_is_no_row(self, hooks):
+        """A coding CLI reports zeros for a run that never started: no spend, no row."""
+        await hooks.track_non_agent_usage(a_response(
+            agent=Mock(), error="LLMServerError: not started",
+            metadata={"unanswered_usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cost": 0.0}}))
+
+        assert snapshots(hooks) == []
 
     @pytest.mark.asyncio
     async def test_a_failed_call_is_not_spend(self, hooks):

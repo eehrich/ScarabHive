@@ -41,6 +41,7 @@ from agent_system.core.request_context import (
     release_run_attended,
     set_run_attended,
 )
+from agent_system.servers.agent.components.status_forwarding import of_a_run_kept_nowhere
 from agent_system.services.background_job_manager import (
     BackgroundJob,
     DuplicateRequestIdError,
@@ -217,6 +218,15 @@ async def _handle_events(
                 reconnect_payload["last_status"] = existing_job.last_status_message
             yield f"data: {json.dumps(reconnect_payload, ensure_ascii=False)}\n\n"
 
+            # What a skip passes over that no message holds yet: the tool calls and lines of a run under this one
+            # that no session keeps (a coding CLI as the model) -- without them its box starts empty again.
+            if cursor:
+                buffered, emitted = existing_job.events_from(0)
+                for ev in buffered[:max(0, cursor - (emitted - len(buffered)))]:
+                    if of_a_run_kept_nowhere(ev):
+                        yield await _format_and_yield_event(
+                            ev, reconnect_agent, existing_job.request_id,
+                            existing_job.actual_session_id or existing_job.session_id or "unknown")
             try:
                 async with aclosing(_sse_lines(ctx, existing_job, reconnect_agent, cursor)) as lines:
                     async for line in lines:

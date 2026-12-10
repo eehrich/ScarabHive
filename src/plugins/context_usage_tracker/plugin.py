@@ -209,7 +209,11 @@ class ContextUsageTrackerHooks(SchemaBasedPluginHook):
         the "Context tokens" line.
         """
         try:
-            if context.agent is not None:
+            # An agent's call is booked by post_llm_call -- unless the client says the agent never gets its
+            # answer (a coding CLI's run stopped mid-way): then nothing else books what it spent, given here.
+            agent_call = context.agent is not None
+            unanswered = (context.metadata or {}).get("unanswered_usage")
+            if agent_call and not isinstance(unanswered, dict):
                 return HookResult(success=True, modified=False, context=context)
             # No usage, no row. That is also what keeps a retry or a failed call
             # out: the clients report those through the same hook WITHOUT a
@@ -217,11 +221,14 @@ class ContextUsageTrackerHooks(SchemaBasedPluginHook):
             # retry that LATER succeeds is reported again, and counted then. A
             # failure WITH a usage is an answer the client refused after it was
             # billed (llm_decisions) -- spend all the same, so it is booked.
-            usage = context.llm_usage or {}
+            usage = unanswered if agent_call else context.llm_usage or {}
             if not usage:
                 return HookResult(success=True, modified=False, context=context)
 
             call = normalize_usage(usage)
+            if agent_call and not (call.prompt_tokens or call.completion_tokens):
+                # a coding CLI reports its zeros for a run that never started (a refusal): nothing was spent
+                return HookResult(success=True, modified=False, context=context)
             model = context.llm_model or ""
             # Same rule as the agent path: the figure the provider billed wins
             # over any estimate, which is what makes a decisions call honest --

@@ -12,7 +12,8 @@ import pytest
 
 from agent_system.llm.models import PRIVATE_MESSAGE_FIELDS, ChatMessage
 from agent_system.servers.agent.components import status_forwarding
-from agent_system.servers.agent.components.status_forwarding import StatusEventForwarder, lines_stay_with_the_caller
+from agent_system.servers.agent.components.status_forwarding import (
+    StatusEventForwarder, lines_stay_with_the_caller, of_a_run_kept_nowhere)
 from agent_system.tools.status import StatusScope, current_request_id, status_bus, status_scope
 from test_agent_session_end_outcome import _agent, _Model
 
@@ -219,6 +220,34 @@ async def test_a_run_below_that_nothing_else_keeps_leaves_its_lines_with_its_cal
     messages.append(message)
     run.stamp(messages)
     assert _said(message) == [("r1_sub_abc123_001", "end", "Read parser.c")]
+
+
+async def test_a_run_kept_nowhere_is_sent_again_until_a_message_holds_what_it_said(run):
+    """Ended, the CLI's run is still in no message until its caller's step has one: a stream joined in between
+    gets its events again -- and not once the message holds them."""
+    messages = [ChatMessage(role="user", content="go")]
+    run.begin_step(1, messages)
+    event = {"type": "sub_run", "run_id": "r1_sub_abc123", "event": {"type": "tool_call"}}
+    lines_stay_with_the_caller("r1_sub_abc123")
+    async with status_scope(status_bus, "claude_code", "r1_sub_abc123_001") as tool:
+        await tool.end("Read parser.c")
+    lines_stay_with_the_caller("r1_sub_abc123", False)
+    assert of_a_run_kept_nowhere(event), "ended, but its lines are in no message yet"
+    message = ChatMessage(role="assistant", content="done", step=1)
+    messages.append(message)
+    run.stamp(messages)
+    assert _said(message) == [("r1_sub_abc123_001", "end", "Read parser.c")]
+    assert not of_a_run_kept_nowhere(event), "its message holds what it said: sent again, it shows twice"
+
+
+async def test_a_run_kept_nowhere_that_never_closed_ends_with_its_caller(run):
+    """A watch that broke never closes its view: the run above ending lets go of it, or a reconnect to a later
+    run of the same id sends its events again."""
+    lines_stay_with_the_caller("r1_sub_broken")
+    event = {"type": "status", "request_id": "r1_sub_broken_001"}
+    assert of_a_run_kept_nowhere(event)
+    await run.stop_forwarding()
+    assert not of_a_run_kept_nowhere(event)
 
 
 async def test_a_step_keeps_so_many_lines_of_so_many_characters(run, monkeypatch):

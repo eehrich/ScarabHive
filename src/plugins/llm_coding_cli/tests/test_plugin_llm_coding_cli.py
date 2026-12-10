@@ -36,6 +36,7 @@ class _Instance(ToolServer):
         self.waiting = asyncio.Event()
         self.cancelled = False
         self.stopped = False             # by cancel_run
+        self.stop_answer: dict[str, Any] = {}    # what cancel_run adds to its answer (a stopped run's usage)
 
     async def _answer(self, name, params):
         self.calls.append((name, {k: v for k, v in params.items() if k != "_status"}))
@@ -61,7 +62,7 @@ class _Instance(ToolServer):
     async def cc_cancel_run(self, params):
         self.calls.append(("cancel_run", {k: v for k, v in params.items() if k != "_status"}))
         self.stopped = True
-        return {"status": "success", "run_id": params["run_id"], "state": "cancelled"}
+        return {"status": "success", "run_id": params["run_id"], "state": "cancelled", **self.stop_answer}
 
 
 @pytest.fixture(autouse=True)
@@ -530,6 +531,30 @@ class TestARefusedStep:
             await llm.chat_tools(MESSAGES, [])
         assert posted[0]["response_data"]["run_id"] == "r1" and posted[1]["response_data"] is None
 
+    async def test_the_silent_runs_spend_is_booked_once_answered_or_not(self, instance):
+        """The silent run's notice carries an error, but its spend goes into the call's usage (spent): it is not
+        one the agent never gets -- unless the resume then fails, and that notice carries both runs' spend."""
+        tokens = {"input_tokens": 1000, "output_tokens": 0, "cache_read_tokens": 4000, "total_tokens": 1000}
+        posted = []
+
+        async def post(info):
+            posted.append(info)
+
+        instance(silent() | {"usage": tokens}, done("fixed", run_id="r2"), cli="antigravity")
+        llm = client("antigravity")
+        llm._on_post_llm_response = post
+        await llm.chat_tools(MESSAGES, [])
+        assert posted[0]["error"] and [p["unanswered_usage"] for p in posted] == [None, None]
+
+        instance(silent() | {"usage": tokens}, RuntimeError("the resume broke"), cli="antigravity")
+        posted.clear()
+        llm = client("antigravity")
+        llm._on_post_llm_response = post
+        with pytest.raises(LLMServerError):
+            await llm.chat_tools(MESSAGES, [])
+        assert posted[0]["unanswered_usage"] is None
+        assert posted[1]["unanswered_usage"]["prompt_tokens"] == 5000
+
     @pytest.mark.parametrize("provider, cli, answer", [
         ("antigravity", "antigravity", done("")),                 # no refusal: nothing to tell it
         ("claude_code", "claude", silent())], ids=["agy_without_a_refusal", "claude_code"])
@@ -848,6 +873,41 @@ class TestCancel:
             await asyncio.wait_for(call, 5)
         assert not server.cancelled, "the stand-in's wait heard the cancel: this test would prove nothing"
         assert server.stopped and ("cancel_run", "r1") in [(n, p.get("run_id")) for n, p in server.calls]
+
+
+    async def test_a_stopped_run_reports_what_it_spent_as_never_answered(self, instance):
+        """The run's end (cancel_run) carries what it spent until the stop; the call raises, so the agent's
+        post_llm_call never books it -- the notice does, marked as an answer the agent never got."""
+        server = instance({"status": "success", "run_id": "r1", "state": "running"}, "hang")
+        server.stop_answer = {"usage": {"input_tokens": 60, "cache_read_input_tokens": 3_000, "output_tokens": 400}}
+        seen = []
+
+        async def post(info):
+            seen.append(info)
+
+        llm = client()
+        llm._on_post_llm_response = post
+        token = CancellationToken("req-1")
+        call = asyncio.ensure_future(llm.chat_tools(MESSAGES, [], cancellation_token=token))
+        await asyncio.wait_for(server.waiting.wait(), 5)
+        token.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(call, 5)
+        [notice] = seen
+        booked = notice["unanswered_usage"]
+        assert notice["error"] and (booked["prompt_tokens"], booked["completion_tokens"]) == (3_060, 400)
+
+    async def test_an_answered_call_is_not_marked_unanswered(self, instance):
+        instance(done())
+        seen = []
+
+        async def post(info):
+            seen.append(info)
+
+        llm = client()
+        llm._on_post_llm_response = post
+        await llm.chat_tools(MESSAGES, [])
+        assert [notice["unanswered_usage"] for notice in seen] == [None]
 
 
 class TestDebuggerNotices:

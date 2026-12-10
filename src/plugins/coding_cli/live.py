@@ -243,7 +243,9 @@ class LiveRun:
 
     def detach(self) -> None:
         """The watch stopped before the run ended: its kept run is left to whoever takes the run over."""
-        if not self._closed and self.background is not None:
+        if self.background is None:
+            lines_stay_with_the_caller(self.request_id, False)   # kept nowhere, nobody says more of it
+        elif not self._closed:
             self.background.detach()
 
     async def close(self, record: dict) -> bool:
@@ -260,8 +262,6 @@ class LiveRun:
                 await publish_status(self.agent, f"{line}: no result, the run ended"[:CAP_LINE],
                                      request_id=request_id, phase=StatusPhase.ERROR)
             self._open.clear()
-            if self.background is None:
-                lines_stay_with_the_caller(self.request_id, False)   # its last lines are said
             state = record.get("state")
             answer = str(record.get("result") or "")
             why = record.get("note") or _first_line(answer)[:300] or "the run failed"
@@ -277,4 +277,7 @@ class LiveRun:
             self._relay({"type": "end"})
         except Exception:  # noqa: BLE001 - see the module docstring
             logger.exception("coding_cli: closing a run's live view failed")
+        finally:
+            if self.background is None:
+                lines_stay_with_the_caller(self.request_id, False)   # its last lines are said, or never will be
         return said

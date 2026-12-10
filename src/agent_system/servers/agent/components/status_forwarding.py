@@ -30,17 +30,35 @@ _FINAL_PHASES = frozenset({"end", "error"})
 #: forms sub_agent_manager and a coding CLI's view give their runs).
 _RUN_BELOW = re.compile(r"_(?:sub_cont|sub|async|minlen)_[0-9a-zA-Z]+(?=_|$)")
 #: The runs under another whose status lines nothing else keeps, by run id: the run above keeps them with its step.
-_HOMELESS: Set[str] = set()
+#: True once the run has ended: what it said is still in no message until the run above stamps its lines on one
+#: (or ends), and a stream joined again until then sends it again (of_a_run_kept_nowhere).
+_HOMELESS: Dict[str, bool] = {}
 
 
 def lines_stay_with_the_caller(run_id: str, stay: bool = True) -> None:
     """Say that no session of its own keeps the status lines of the run ``run_id`` (a coding CLI answering as
     the model: one run per model call, kept nowhere), so the run it works under keeps them with its step
-    (StatusEventForwarder.keep_line). ``stay=False`` once it has ended."""
+    (StatusEventForwarder.keep_line). ``stay=False`` once it has ended: no line of it is kept from then on."""
     if stay:
-        _HOMELESS.add(run_id)
-    else:
-        _HOMELESS.discard(run_id)
+        _HOMELESS[run_id] = False
+    elif run_id in _HOMELESS:
+        _HOMELESS[run_id] = True
+
+
+def _homeless_above(request_id: str) -> List[str]:
+    """The runs kept nowhere that ``request_id`` is or is under."""
+    return [kept for kept in list(_HOMELESS) if request_id == kept or request_id.startswith(f"{kept}_")]
+
+
+def of_a_run_kept_nowhere(event: Any) -> bool:
+    """Whether ``event``, one a run's stream sent, is of a run under it that no session keeps and that is still at
+    work (``lines_stay_with_the_caller``): its tool calls (``sub_run``) and their status lines are in no message
+    until the run is done, so a stream joined again after them has to send them again."""
+    if not isinstance(event, dict) or not _HOMELESS:
+        return False
+    run_id = str(event.get("run_id") if event.get("type") == "sub_run" else event.get("request_id") or "")
+    # its own calls, not a run started under it: that one keeps (and is shown from) its own session
+    return any(not _RUN_BELOW.search(run_id, len(kept)) for kept in _homeless_above(run_id))
 
 # Not relayed: status lines reach every ancestor over the status bus already, a
 # sub_run envelope was relayed by the run that produced it, and a heartbeat only
@@ -260,7 +278,7 @@ class StatusEventForwarder:
                for f in _live_forwarders):
             return
         below = _RUN_BELOW.search(request_id, len(self.request_id or ""))
-        if below is not None and request_id[:below.end()] not in _HOMELESS:
+        if below is not None and _HOMELESS.get(request_id[:below.end()]) is not False:   # not kept nowhere and at work
             return
         said = {"message": str(event.get("message") or "")[:MAX_LINE_CHARS], "phase": event.get("phase"),
                 "timestamp": event.get("timestamp")}
@@ -331,6 +349,10 @@ class StatusEventForwarder:
             lines = self._lines.get(step)
             if lines and len(getattr(message, "status_lines", None) or ()) <= len(lines):
                 message.status_lines = lines
+                for line in lines:     # an ended run kept nowhere: what it said is in a message now
+                    for kept in _homeless_above(line["request_id"]):
+                        if _HOMELESS.get(kept):
+                            del _HOMELESS[kept]
 
     async def start_forwarding(self, request_id: str) -> None:
         """Start forwarding status events for a specific request."""
@@ -357,6 +379,9 @@ class StatusEventForwarder:
     async def stop_forwarding(self) -> None:
         """Stop forwarding and cleanup."""
         _live_forwarders.discard(self)
+        if self.request_id:    # the runs kept nowhere under this one: nobody joins its stream again
+            for kept in [k for k in list(_HOMELESS) if k.startswith(f"{self.request_id}_")]:
+                _HOMELESS.pop(kept, None)
         if self._handler:
             status_bus.remove_handler(self._handler)
             logger.debug("Request %s removed direct status handler", self.request_id)

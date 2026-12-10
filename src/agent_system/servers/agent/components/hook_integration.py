@@ -211,6 +211,10 @@ class HookIntegrationManager:
                         # The backend a gateway routed to (OpenRouter), as the
                         # client read it: streamed answers have no response_data.
                         "served_by": (info.get("routing") or {}).get("selected"),
+                        # The agent never gets this answer (a call stopped or failed after it spent): no
+                        # post_llm_call books it, so a ledger of spend has to here -- this usage, as the client
+                        # counts it (its own notice's usage may be one run of several).
+                        "unanswered_usage": info.get("unanswered_usage") or None,
                     },
                 )
                 await registry.execute_hooks(

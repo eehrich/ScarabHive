@@ -217,6 +217,54 @@ async def test_a_reconnect_reads_on_from_the_events_its_session_load_already_sho
     assert await numbers_read("") == [0, 1, 2, 3], "a plain reconnect does not replay the buffer"
 
 
+
+async def test_a_reconnect_sends_again_what_a_run_kept_nowhere_has_said_so_far(tmp_path, monkeypatch):
+    """A coding CLI as the model: its tool calls are in no message until its call is done, so a reconnect that
+    skips what the load showed sends them again -- and only them, and each once."""
+    from agent_system import app as app_mod
+    from agent_system.servers.agent.components import status_forwarding
+    from agent_system.servers.agent.components.status_forwarding import lines_stay_with_the_caller
+
+    monkeypatch.setenv("AGENT_SESSION_STORAGE_PATH", str(tmp_path))
+    app = app_mod.build_app()
+    headers = _admin_headers()
+    request_id = f"cli{uuid.uuid4().hex[:10]}"
+    nowhere, kept = f"{request_id}_001_sub_cli", f"{request_id}_002_sub_agent"
+
+    async def runner():
+        yield {"type": "tool_call", "n": "own"}
+        yield {"type": "sub_run", "run_id": nowhere, "event": {"type": "tool_call", "n": "cli 1"}}
+        yield {"type": "status", "request_id": f"{nowhere}_001", "message": "cli line", "n": "cli line"}
+        yield {"type": "sub_run", "run_id": kept, "event": {"type": "tool_call", "n": "kept"}}
+        yield {"type": "sub_run", "run_id": f"{nowhere}_003_sub_agent", "event": {"type": "tool_call", "n": "own"}}
+        yield {"type": "sub_run", "run_id": nowhere, "event": {"type": "tool_call", "n": "cli 2"}}
+
+    lines_stay_with_the_caller(nowhere)
+    try:
+        manager = get_background_job_manager()
+        await manager.create_job(request_id=request_id, user_id="admin", agent_name="default",
+                                 session_id=None, agent_runner=runner)
+        job = await manager.get_job(request_id)
+        for _ in range(250):
+            if job.status.value != "running":
+                break
+            await asyncio.sleep(0.02)
+        assert job.events_emitted == 6, "fixture: the run did not send its six events"
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get(f"/events?task=&request_id={request_id}&catch_up=skip&seen=5",
+                                        headers=headers)
+        assert response.status_code == 200, response.text
+        said = []
+        for line in response.text.splitlines():
+            if line.startswith("data: "):
+                event = json.loads(line[len("data: "):])
+                said.append(event.get("n") or (event.get("event") or {}).get("n"))
+        assert [n for n in said if n] == ["cli 1", "cli line", "cli 2"]
+    finally:
+        status_forwarding._HOMELESS.pop(nowhere, None)     # no run above it here to let go of it
+
+
 async def test_a_request_is_found_running_on_the_agent_that_runs_it():
     def agent_running(*request_ids):
         agent = Agent.__new__(Agent)
