@@ -206,6 +206,7 @@ def spawn_wake(session_id: str, user_id: str, depth: int) -> tuple[int, float]:
             wake_command(session_id, user_id), cwd=PROJECT_ROOT,
             env=env,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors,
+            memory_limited=False,   # an agent run, as unlimited as the API that woke it
             **detach)
     finally:
         # The child has its own handle by now; this one would otherwise be held

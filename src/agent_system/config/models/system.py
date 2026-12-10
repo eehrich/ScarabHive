@@ -137,6 +137,13 @@ class SessionArchiveConfig(BaseModel):
     archive_path: Optional[str] = None  # default: <sessions>/../session_archive
 
 
+class ProcessesConfig(BaseModel):
+    """Limits for the processes started for tools (process_limits: Windows and Linux, not macOS)."""
+    # Memory each such process may commit, its children each on their own; past it its allocations fail.
+    # 0 = no limit. Read once per process: a change needs a restart.
+    memory_limit_gb: float = Field(default=20.0, ge=0)
+
+
 class PathsConfig(BaseModel):
     """Where the system keeps what it writes (agent_system/paths.py).
 
@@ -247,6 +254,7 @@ class AgentSystemConfig(BaseModel):
     session_presence: SessionPresenceConfig = Field(default_factory=SessionPresenceConfig)
     session_archive: SessionArchiveConfig = Field(default_factory=SessionArchiveConfig)
     network: NetworkConfig = Field(default_factory=NetworkConfig)
+    processes: ProcessesConfig = Field(default_factory=ProcessesConfig)
     default_agent: str = "basic_agent"
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     auth: AuthConfig = Field(default_factory=AuthConfig)

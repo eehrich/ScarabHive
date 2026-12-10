@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A memory limit for each process a tool starts: terminal commands, coding CLIs and what they start in turn
+  (`processes.memory_limit_gb`, default 20, 0 = none). Past it a runaway process fails alone with its own
+  out-of-memory error instead of exhausting the machine. A limit per process, not for a tree; the API, its
+  sub-agents and woken agent runs are not held to it. Windows: a job object; Linux: `RLIMIT_DATA`; macOS: none.
 - Agents: a run can be narrowed to some of its tools and handed skills of its own --
   `run_events(tool_scope=[[patterns], ...], skills=[...])`. A tool call runs only when every layer of the scope has
   a matching pattern (the allowlist stays the ceiling); a refused call is answered like one outside the allowlist,

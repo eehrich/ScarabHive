@@ -66,6 +66,16 @@ network:
   http_connection_limit_per_host: 5  # HTTP connections per host
   cli_request_timeout: 5.0  # Timeout for CLI HTTP requests (seconds)
 
+# Processes started for tools (terminal commands, coding CLIs and what they run, plugin tools): each may use
+# this much memory, the processes it starts each as much again. Windows counts committed memory, Linux writable
+# address space (RLIMIT_DATA) -- a sanitizer build (ASan, go test -race) reserves terabytes of it and does not
+# start under any limit; set 0 for such work. macOS: no limit. Past it the allocation fails and the
+# process ends with its own out-of-memory error -- instead of filling RAM and page file until the whole machine
+# stalls. A limit per process, not for a tree: the API itself, its sub-agents (they run inside it) and woken
+# agent runs are not held to it. 0 = no limit. Changes need a restart.
+processes: # type ProcessesConfig
+  memory_limit_gb: 20
+
 # define the agent which will be startet by default if no other agent is specified
 default_agent: chat_agent
 

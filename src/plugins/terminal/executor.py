@@ -93,8 +93,8 @@ _SPAWN_OPTIONS = {"stdin": asyncio.subprocess.DEVNULL,
                   **({} if os.name == "nt" else {"start_new_session": True})}
 
 
-def _join_windows_job(process) -> None:
-    """Put a spawned shell into a job object of its own, so kill_tree can end
+def _contain(process) -> None:
+    """On Windows, put a spawned shell into a job object of its own, so kill_tree can end
     everything it starts.
 
     Ending bash.exe alone leaves what Git Bash started running, and taskkill /T
@@ -103,8 +103,13 @@ def _join_windows_job(process) -> None:
     Every descendant joins the job, though. The shell may start a child in the
     moment before it is assigned; that child escapes, as all of them did
     before. A failure leaves the process without a job, i.e. as before.
+
+    On Windows and Linux the shell and all it starts are held to processes.memory_limit_gb, each process on its own: one
+    that runs away fails alone instead of filling RAM and swap until the machine stalls (process_limits).
     """
+    from agent_system import process_limits
     if os.name != "nt":
+        process_limits.confine(process.pid)
         return
     try:
         import ctypes
@@ -128,6 +133,7 @@ def _join_windows_job(process) -> None:
         if not assigned:
             kernel32.CloseHandle(job)
             return
+        process_limits.limit_job(job)
         # Closing the handle does not end the job's processes; it goes with
         # the process object, or earlier with release_job.
         close = weakref.finalize(process, kernel32.CloseHandle, job)
@@ -354,7 +360,7 @@ class CommandExecutor:
                 env=exec_env,
                 **_SPAWN_OPTIONS,
             )
-            _join_windows_job(process)
+            _contain(process)
 
             if is_background:
                 # Return process for background execution
@@ -497,7 +503,7 @@ class CommandExecutor:
             finally:
                 os.close(reading)
             process._terminal_input = weakref.finalize(process, os.close, writing)
-            _join_windows_job(process)
+            _contain(process)
 
             # Best effort -- the child may reset the console mode a moment
             # AFTER this returns; the chat renderer re-asserts per line.

@@ -77,15 +77,22 @@ def relaunch_restarting(target: str, args: list[str]) -> int:
         print("own_console: the server asked for a restart, starting it again", flush=True)
 
 
-def popen_outliving(*args, creationflags: int = 0, **kwargs) -> subprocess.Popen:
+def popen_outliving(*args, creationflags: int = 0, memory_limited: bool = True, **kwargs) -> subprocess.Popen:
     """subprocess.Popen for a process meant to outlive the server: on Windows it leaves the job the server dies
-    with; where a job above it forbids leaving, it starts as it did before there was one."""
+    with; where a job above it forbids leaving, it starts as it did before there was one. With *memory_limited*
+    it and all it starts are held to processes.memory_limit_gb each (process_limits) -- a coding CLI and its
+    commands; an agent run of our own, like the server, is not."""
     if os.name != "nt":
-        return subprocess.Popen(*args, **kwargs)
-    try:
-        return subprocess.Popen(*args, creationflags=creationflags | _CREATE_BREAKAWAY_FROM_JOB, **kwargs)
-    except PermissionError:
-        return subprocess.Popen(*args, creationflags=creationflags, **kwargs)
+        process = subprocess.Popen(*args, **kwargs)
+    else:
+        try:
+            process = subprocess.Popen(*args, creationflags=creationflags | _CREATE_BREAKAWAY_FROM_JOB, **kwargs)
+        except PermissionError:
+            process = subprocess.Popen(*args, creationflags=creationflags, **kwargs)
+    if memory_limited:
+        from agent_system import process_limits
+        process_limits.confine(process.pid)
+    return process
 
 
 def _names(launcher_pid: int) -> tuple[str, str]:

@@ -1,0 +1,68 @@
+"""A process started for a tool is held to processes.memory_limit_gb, and what it starts as well (Windows, Linux).
+
+An objdump that ran away once committed 154 GB and stalled the whole machine. Each test lets a child allocate
+twice a small limit: held, it fails with MemoryError; unheld, the same allocation goes through -- so a test that
+went green without the limit would be measuring nothing.
+"""
+from __future__ import annotations
+
+import subprocess
+import sys
+
+import pytest
+
+from agent_system import own_console, process_limits
+
+pytestmark = pytest.mark.skipif(not (sys.platform == "win32" or sys.platform.startswith("linux")),
+                                reason="macOS enforces no such limit")
+
+LIMIT = 256 * 2**20
+# Waits a moment, so that the job is in place before the allocation; prints how it went.
+ALLOCATE = (f"import time; time.sleep(0.5)\n"
+            f"try:\n    b = bytearray({2 * LIMIT}); print('ALLOCATED')\n"
+            f"except MemoryError:\n    print('REFUSED')")
+# The same, one process further down: started by the held process after it was held.
+GRANDCHILD = (f"import subprocess, sys, time; time.sleep(0.5); "
+              f"print(subprocess.run([sys.executable, '-c', {ALLOCATE!r}], capture_output=True, text=True).stdout)")
+
+
+@pytest.fixture
+def small_limit(monkeypatch):
+    monkeypatch.setattr(process_limits, "memory_limit_bytes", lambda: LIMIT)
+
+
+def _outcome(process: subprocess.Popen) -> str:
+    out = process.communicate(timeout=60)[0]
+    return "REFUSED" if "REFUSED" in out else "ALLOCATED" if "ALLOCATED" in out else out
+
+
+@pytest.mark.parametrize("script", [ALLOCATE, GRANDCHILD], ids=["child", "grandchild"])
+def test_a_confined_process_and_what_it_starts_cannot_pass_the_limit(small_limit, script):
+    free = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True)
+    assert _outcome(free) == "ALLOCATED"
+    held = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True)
+    assert process_limits.confine(held.pid)
+    assert _outcome(held) == "REFUSED"
+
+
+def test_a_coding_cli_is_held_and_an_agent_run_is_not(small_limit):
+    """popen_outliving starts both: a coding CLI and its commands are held, a woken agent run is not."""
+    cli = own_console.popen_outliving([sys.executable, "-c", ALLOCATE], stdout=subprocess.PIPE, text=True)
+    run = own_console.popen_outliving([sys.executable, "-c", ALLOCATE], stdout=subprocess.PIPE, text=True,
+                                      memory_limited=False)
+    assert (_outcome(cli), _outcome(run)) == ("REFUSED", "ALLOCATED")
+
+
+def test_the_limit_comes_from_the_config_and_zero_means_none(tmp_path, monkeypatch):
+    config = tmp_path / "config.yaml"
+    monkeypatch.setenv("AGENT_CONFIG_PATH", str(config))
+    try:
+        for written, expected in (("processes:\n  memory_limit_gb: 2\n", 2 * 2**30),
+                                  ("name: x\n", int(process_limits.DEFAULT_LIMIT_GB * 2**30)),
+                                  ("processes:\n  memory_limit_gb: 0\n", 0)):
+            config.write_text(written, encoding="utf-8")
+            process_limits.memory_limit_bytes.cache_clear()
+            assert process_limits.memory_limit_bytes() == expected, written
+        assert not process_limits.confine(0)   # no limit: nothing is set up, not even for a bad pid
+    finally:
+        process_limits.memory_limit_bytes.cache_clear()

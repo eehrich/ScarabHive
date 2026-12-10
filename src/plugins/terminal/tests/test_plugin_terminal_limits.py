@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
 import time
 from unittest.mock import AsyncMock, MagicMock
 
@@ -447,7 +448,6 @@ async def test_an_unknown_stream_is_refused_not_answered_empty():
 
 async def test_a_buffered_line_is_cut():
     """1000 lines of 64 KiB per stream was 64 MB per process, held for a tail nobody reads that far."""
-    import sys
 
     from plugins.terminal import process_manager as module
 
@@ -462,3 +462,25 @@ async def test_a_buffered_line_is_cut():
 
     line, = manager.processes[process_id]["stdout_buffer"]
     assert line == "x" * module._BUFFERED_LINE_CHARS + " …[line cut]\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS enforces no such limit")
+async def test_a_command_past_the_memory_limit_fails_alone(monkeypatch):
+    """A command that runs away fails with its own out-of-memory error instead of filling RAM and page file
+    until the machine stalls (an objdump once committed 154 GB). Without the limit the same allocation goes
+    through."""
+    from agent_system import process_limits
+    python = sys.executable.replace("\\", "/")
+    command = (f'"{python}" -c "import time; time.sleep(0.5); b = bytearray(512 * 2**20); print(len(b) + 1)"')
+    server = _server()
+    try:
+        outputs = []
+        for limit in (0, 256 * 2**20):
+            monkeypatch.setattr(process_limits, "memory_limit_bytes", lambda limit=limit: limit)
+            result = await server.execute_command({"command": command, "timeout": 60, "_status": _status()})
+            outputs.append(str(result))
+        assert str(512 * 2**20 + 1) in outputs[0]  # the length + 1: a number the command text does not hold
+        assert str(512 * 2**20 + 1) not in outputs[1] and "MemoryError" in outputs[1]
+    finally:
+        await server.cleanup()

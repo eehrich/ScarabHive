@@ -101,6 +101,16 @@
         }
       ]
     },
+    "processes": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProcessesConfig"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "default_agent": {
       "anyOf": [
         {
@@ -2624,6 +2634,20 @@
         }
       },
       "title": "PluginsConfig",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "ProcessesConfig": {
+      "description": "Limits for the processes started for tools (process_limits: Windows and Linux, not macOS).",
+      "properties": {
+        "memory_limit_gb": {
+          "default": 20.0,
+          "minimum": 0,
+          "title": "Memory Limit Gb",
+          "type": "number"
+        }
+      },
+      "title": "ProcessesConfig",
       "type": "object",
       "additionalProperties": false
     },
