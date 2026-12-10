@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import asyncssh
 
@@ -578,7 +578,7 @@ class SSHConnectionManager:
         finally:
             await pool.release(conn)
     
-    async def check_connection(self, machine_name: str, lazy: bool = True) -> dict[str, any]:
+    async def check_connection(self, machine_name: str, lazy: bool = True) -> dict[str, Any]:
         """Check SSH connection health for machine.
         
         Args:
@@ -692,7 +692,7 @@ class SSHConnectionManager:
                 'not_yet_connected': False
             }
     
-    def list_machines(self, tags: list[str] | None = None) -> list[dict[str, any]]:
+    def list_machines(self, tags: list[str] | None = None) -> list[dict[str, Any]]:
         """List all configured machines.
         
         Args:

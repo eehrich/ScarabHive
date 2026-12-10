@@ -580,3 +580,12 @@ print("Basic constructs work!")
     assert "error" not in result, f"Unexpected error in basic Python constructs: {result.get('error', {})}"
     assert "result" in result
     assert "Basic constructs work!" in result["result"]
+
+
+def test_a_syntax_error_without_a_line_is_reported():
+    """A SyntaxError raised by hand has no line: the report must not break on it."""
+    from src.plugins.script_interpreter.errors import format_error_for_llm
+
+    error = format_error_for_llm(SyntaxError("no grammar here"), "x = 1\ny")
+    assert error["message"] == "no grammar here"
+    assert "line_number" not in error

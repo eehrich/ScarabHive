@@ -175,7 +175,7 @@ class ToolServer(ABC):
     def _get_available_tool_names(self) -> list[str]:
         """Helper to get list of available tool names for error messages."""
         try:
-            tools = self.get_tools()
+            tools = self.get_tools()  # type: ignore[attr-defined]  # a server that lists its own has none: []
             return [t['function']['name'] for t in tools if isinstance(t, dict) and 'function' in t]
         except Exception:
             return []

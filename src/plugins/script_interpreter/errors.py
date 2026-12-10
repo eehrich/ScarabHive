@@ -58,7 +58,7 @@ def format_error_for_llm(error: Exception, code: Optional[str] = None) -> dict[s
         Dict with error information formatted for LLM consumption
     """
     error_message = str(error)
-    error_info = {
+    error_info: dict[str, Any] = {
         "type": type(error).__name__,
         "message": error_message,
         "category": "unknown"
@@ -69,7 +69,9 @@ def format_error_for_llm(error: Exception, code: Optional[str] = None) -> dict[s
     # other message is the script's or a tool's text -- "invalid JSON at
     # line 7" says nothing about the script's line 7.
     if isinstance(error, _builtins.SyntaxError):
-        error_info["line_number"] = error.lineno
+        # One raised by hand carries no line: None broke the context lookup below.
+        if error.lineno:
+            error_info["line_number"] = error.lineno
         if error.offset:
             error_info["column_number"] = error.offset
     elif isinstance(error, SyntaxError):
