@@ -879,7 +879,8 @@ class TestCancel:
         """The run's end (cancel_run) carries what it spent until the stop; the call raises, so the agent's
         post_llm_call never books it -- the notice does, marked as an answer the agent never got."""
         server = instance({"status": "success", "run_id": "r1", "state": "running"}, "hang")
-        server.stop_answer = {"usage": {"input_tokens": 60, "cache_read_input_tokens": 3_000, "output_tokens": 400}}
+        server.stop_answer = {"model": "cli-own-name",
+                              "usage": {"input_tokens": 60, "cache_read_input_tokens": 3_000, "output_tokens": 400}}
         seen = []
 
         async def post(info):
@@ -896,6 +897,7 @@ class TestCancel:
         [notice] = seen
         booked = notice["unanswered_usage"]
         assert notice["error"] and (booked["prompt_tokens"], booked["completion_tokens"]) == (3_060, 400)
+        assert notice["unanswered_model"] == llm.model, "booked under another name than its answered calls"
 
     async def test_an_answered_call_is_not_marked_unanswered(self, instance):
         instance(done())

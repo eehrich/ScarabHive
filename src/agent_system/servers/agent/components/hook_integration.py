@@ -215,6 +215,7 @@ class HookIntegrationManager:
                         # post_llm_call books it, so a ledger of spend has to here -- this usage, as the client
                         # counts it (its own notice's usage may be one run of several).
                         "unanswered_usage": info.get("unanswered_usage") or None,
+                        "unanswered_model": info.get("unanswered_model") or None,
                     },
                 )
                 await registry.execute_hooks(

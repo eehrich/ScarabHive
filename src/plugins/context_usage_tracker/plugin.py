@@ -229,7 +229,8 @@ class ContextUsageTrackerHooks(SchemaBasedPluginHook):
             if agent_call and not (call.prompt_tokens or call.completion_tokens):
                 # a coding CLI reports its zeros for a run that never started (a refusal): nothing was spent
                 return HookResult(success=True, modified=False, context=context)
-            model = context.llm_model or ""
+            # an agent's stopped call: under the model its answered calls are booked by (the client's name for it)
+            model = ((context.metadata or {}).get("unanswered_model") if agent_call else "") or context.llm_model or ""
             # Same rule as the agent path: the figure the provider billed wins
             # over any estimate, which is what makes a decisions call honest --
             # it has no per-token price and reports its cost itself.

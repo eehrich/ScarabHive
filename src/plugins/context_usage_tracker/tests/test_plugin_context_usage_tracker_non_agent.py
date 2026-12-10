@@ -174,11 +174,14 @@ class TestWhatItMustNotCount:
         await hooks.track_non_agent_usage(a_response(
             agent=Mock(), agent_name="coder", error="CancelledError: Request cancelled by user",
             usage={"prompt_tokens": 1, "completion_tokens": 1},
-            metadata={"unanswered_usage": {"prompt_tokens": 3_000, "completion_tokens": 400}}))
+            metadata={"unanswered_usage": {"prompt_tokens": 3_000, "completion_tokens": 400},
+                      "unanswered_model": "cli_llm/opus"}))
 
         recorded = snapshots(hooks)
         assert len(recorded) == 1, "a stopped run's spend is in no ledger"
         assert (recorded[0]["agent_name"], recorded[0]["completion_tokens"]) == ("coder", 400)
+        # the name its answered calls are booked by, not the CLI's own (the response's llm_model)
+        assert recorded[0]["model"] == "cli_llm/opus"
 
     @pytest.mark.asyncio
     async def test_an_agents_call_that_spent_nothing_is_no_row(self, hooks):

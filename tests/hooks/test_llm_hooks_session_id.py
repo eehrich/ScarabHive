@@ -66,8 +66,8 @@ async def test_the_response_hook_names_the_backend_the_client_read(wired, info, 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("info, unanswered", [({"unanswered_usage": {"prompt_tokens": 5}}, {"prompt_tokens": 5}),
-                                               ({"unanswered_usage": None}, None), ({}, None)])
+@pytest.mark.parametrize("info, unanswered", [({"unanswered_usage": {"prompt_tokens": 5}, "unanswered_model": "m"},
+                                                {"prompt_tokens": 5}), ({"unanswered_usage": None}, None), ({}, None)])
 async def test_the_response_hook_says_whether_the_agent_never_gets_the_answer(wired, info, unanswered):
     """A coding CLI stopped mid-run spent tokens its agent never sees: no post_llm_call books them, so the usage
     tracker books them from here -- only when the client says so, or it books every chat call twice."""
@@ -77,3 +77,4 @@ async def test_the_response_hook_says_whether_the_agent_never_gets_the_answer(wi
 
     context = manager.registry.execute_hooks.call_args.args[1]
     assert context.metadata["unanswered_usage"] == unanswered
+    assert context.metadata["unanswered_model"] == ("m" if unanswered else None)

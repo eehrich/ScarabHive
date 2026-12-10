@@ -529,6 +529,9 @@ class CodingCliClient(LLMClient):
             # booked from here (context_usage_tracker) or nowhere -- a stopped run's hour on the subscription.
             # None for a notice whose run's spend goes into the answer (a refused step resumed: spent).
             "unanswered_usage": unanswered,
+            # ... under the name its answered calls are booked by (post_llm_call reads the client's model), not the
+            # CLI's own name for it above: one agent, one model in the ledger.
+            "unanswered_model": self.model if unanswered else None,
             "routing": {"selected": f"{self.provider}:{self.instance}"}})
 
     @staticmethod
