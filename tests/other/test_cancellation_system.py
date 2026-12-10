@@ -165,6 +165,19 @@ class TestCancellationManager:
         # Cleanup
         task.cancel()
     
+    async def test_a_cancelled_run_stops_the_work_bound_to_its_session(self, manager):
+        """Work that outlived an earlier run of the session (a background sub-agent) is not under this run's
+        prefix; bound to the session, a cancel of any run of it -- or of a run above it -- stops it, once."""
+        stopped = []
+        manager.on_session_cancel("child", "job", lambda: stopped.append("job"))
+        manager.on_session_cancel("child", "gone", lambda: stopped.append("gone"))
+        manager.drop_session_cancel("child", "gone")
+        manager.create_token("turn2")
+        manager.create_token("turn2_sub_x", session_id="child")  # a sub-agent's run, below the cancelled one
+        manager.cancel_request("turn2")
+        manager.cancel_request("turn2")
+        assert stopped == ["job"]
+
     @pytest.mark.asyncio
     async def test_cleanup(self, manager):
         """Test manager cleanup."""

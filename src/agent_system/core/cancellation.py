@@ -115,14 +115,20 @@ class CancellationManager:
         self._tokens: Dict[str, CancellationToken] = {}
         self._tasks: Dict[str, asyncio.Task] = {}
         self._protected: Set[str] = set()  # cleanup requests no cascade cancels (protect)
+        # a run's request -> its session; per session, work that outlives its run (on_session_cancel)
+        self._request_sessions: Dict[str, str] = {}
+        self._session_listeners: Dict[str, Dict[str, Callable[[], None]]] = {}
         self._monitor_task: Optional[asyncio.Task] = None
         self._shutdown = asyncio.Event()
     
-    def create_token(self, request_id: str, cleanup_timeout: Optional[float] = None) -> CancellationToken:
-        """Create a new cancellation token."""
+    def create_token(self, request_id: str, cleanup_timeout: Optional[float] = None, *,
+                     session_id: Optional[str] = None) -> CancellationToken:
+        """Create a new cancellation token; ``session_id``: the session it is a run of (on_session_cancel)."""
         timeout = cleanup_timeout or self.default_cleanup_timeout
         token = CancellationToken(request_id, timeout)
         self._tokens[request_id] = token
+        if session_id:
+            self._request_sessions[request_id] = session_id
         
         # Start monitor if not running
         if not self._monitor_task or self._monitor_task.done():
@@ -134,6 +140,37 @@ class CancellationManager:
         """Get existing token."""
         return self._tokens.get(request_id)
     
+    def on_session_cancel(self, session_id: str, key: str, callback: Callable[[], None]) -> None:
+        """Call ``callback`` once when any run of ``session_id`` is cancelled: for work that outlives the run
+        that started it, which the request prefix does not reach."""
+        self._session_listeners.setdefault(session_id, {})[key] = callback
+
+    def drop_session_cancel(self, session_id: str, key: str) -> None:
+        listeners = self._session_listeners.get(session_id)
+        if listeners is not None:
+            listeners.pop(key, None)
+            if not listeners:
+                del self._session_listeners[session_id]
+
+    def has_session_work(self, session_id: str) -> bool:
+        return session_id in self._session_listeners
+
+    def _cancelled(self, token_id: str, token: CancellationToken) -> None:
+        token.cancel()
+        session_id = self._request_sessions.get(token_id)
+        if session_id is not None:
+            self.cancel_session(session_id)
+
+    def cancel_session(self, session_id: str) -> None:
+        """Stop the work bound to ``session_id``; each callback dropped before called, as it may cancel its
+        way back here."""
+        for key, callback in list(self._session_listeners.get(session_id, {}).items()):
+            self.drop_session_cancel(session_id, key)
+            try:
+                callback()
+            except Exception:  # noqa: BLE001 - one failing must not keep the others from the cancel
+                logger.warning("Session cancel listener %s of %s failed", key, session_id, exc_info=True)
+
     def cancel_request(self, request_id: str) -> bool:
         """Request cancellation of a specific request and all its sub-requests."""
         cancelled_count = 0
@@ -141,7 +178,7 @@ class CancellationManager:
         # First, try exact match
         token = self._tokens.get(request_id)
         if token and not self._is_protected(request_id):
-            token.cancel()
+            self._cancelled(request_id, token)
             cancelled_count += 1
         
         # Then, find all tokens with request_id as prefix (for tool-specific request IDs like "abc123_001")
@@ -175,7 +212,7 @@ class CancellationManager:
         cancelled_count = 0
         for token_id, token in list(self._tokens.items()):
             if token_id.startswith(request_id + "_") and not self._is_protected(token_id):
-                token.cancel()
+                self._cancelled(token_id, token)
                 cancelled_count += 1
         return cancelled_count
 
@@ -200,6 +237,7 @@ class CancellationManager:
         """Clean up after request completion."""
         self._tokens.pop(request_id, None)
         self._tasks.pop(request_id, None)
+        self._request_sessions.pop(request_id, None)
     
     async def _monitor_timeouts(self) -> None:
         """Monitor for cleanup timeouts and force cancellation."""

@@ -493,6 +493,25 @@ class JobCoordination:
                 "message": "Cancel requested: the sub-agent stops at its next step; "
                            "an answer it is already writing may still arrive"}
 
+    def _stop_with_caller(self: SubAgentManagerServer, instance_id: str, params: dict[str, Any]) -> None:
+        """A cancel of any run of the caller's session stops this background job, in whatever turn (the request
+        prefix reaches only the turn that started it) -- as the caller's own cancel: nobody is woken."""
+        from agent_system.core.cancellation import get_cancellation_manager
+
+        def stop() -> None:
+            job = self._async_jobs.get(instance_id)
+            if job is not None and job.get("status") in ("pending", "running"):
+                # as _cancel_async_job: a cancel landing in _finish_job's lock would leave it "running"
+                job.update(status="cancelled", completed_at=datetime.now(UTC).isoformat(), _ended_by_caller=True)
+                if job.get("request_id"):
+                    get_cancellation_manager().cancel_request(job["request_id"])
+                job["task_handle"].cancel()
+            # what it started in the background below it, running or ended (_finish_job keeps this bound)
+            get_cancellation_manager().cancel_session(instance_id)
+
+        if params.get("_session_id"):
+            get_cancellation_manager().on_session_cancel(params["_session_id"], f"{self.name}:{instance_id}", stop)
+
     async def _cancel_async_job(
         self: SubAgentManagerServer, instance_id: str, params: dict[str, Any], status_ctx: Any,
     ) -> dict[str, Any]:

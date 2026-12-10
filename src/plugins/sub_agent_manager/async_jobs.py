@@ -164,6 +164,12 @@ class AsyncJobs:
             # released again after the bell, it took the slot of the run that continue started.
             # And `_release_slot` leaves a slot another run holds alone.
             # And in a finally: an ending cut short (a second cancel) kept the slot for good.
+            # before the slot goes: a continue after it binds its own job (_stop_with_caller). Kept while
+            # background work below it runs on: a cancel of the caller still reaches that.
+            from agent_system.core.cancellation import get_cancellation_manager
+            cancellation = get_cancellation_manager()
+            if params.get("_session_id") and not cancellation.has_session_work(instance_id):
+                cancellation.drop_session_cancel(params["_session_id"], f"{self.name}:{instance_id}")
             async with self._running_lock:
                 self._release_slot(instance_id)
 

@@ -104,7 +104,7 @@ class RunPhasesMixin:
 
         # Create cancellation token for the main request
         cancellation_manager = get_cancellation_manager()
-        main_token = cancellation_manager.create_token(request_id)
+        main_token = cancellation_manager.create_token(request_id, session_id=session_id)
         logger.debug("Created main cancellation token for request %s", request_id)
 
         # Set the ContextVar so any publish_status() calls without explicit request_id

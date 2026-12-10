@@ -216,6 +216,7 @@ class SubAgentLifecycle:
         async with self._async_jobs_lock:
             self._async_jobs[sub_session_id]["task_handle"] = task_handle
             self._async_jobs[sub_session_id]["status"] = "running"
+            self._stop_with_caller(sub_session_id, params)
 
         if status:
             await status.end(f"Async execution started: {sub_session_id}")
@@ -726,6 +727,7 @@ class SubAgentLifecycle:
                 "error": None,
                 "task_handle": asyncio.create_task(self._execute_async_continue(validated, params)),
             }
+            self._stop_with_caller(instance_id, params)
         if status:
             await status.end(f"Continuing {instance_id} in the background")
         return {
