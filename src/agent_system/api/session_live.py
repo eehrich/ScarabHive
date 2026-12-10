@@ -10,6 +10,7 @@ import asyncio
 import logging
 from typing import Any, Dict, List, Optional
 
+from agent_system.servers.agent.components.status_forwarding import said_by
 from agent_system.services.background_job_manager import get_background_job_manager
 
 logger = logging.getLogger(__name__)
@@ -18,19 +19,24 @@ logger = logging.getLogger(__name__)
 async def _run_progress(request_id: Optional[str]) -> tuple[Optional[int], bool]:
     """How many events the run behind ``request_id`` has sent so far, and whether it has answered.
 
-    (None, False) for a run with no background job -- a ``/run`` carrying files, a
-    sub-agent's run. Those stream inline and cannot be reconnected to anyway, so
-    there is nothing for the numbers to be used for. Both read at one moment: the
-    answer a client skips past is the one this says was sent.
+    (None, False) for a run with no background job -- a ``/run`` carrying files. A
+    sub-agent's run has none either, but what it says is kept (status_forwarding.RunSaid)
+    and followed from there (api/event_routes): the count is that record's. Whether the
+    sub-agent has answered is not told: a chat that joins past its answer keeps Stop
+    until the run's end. Both read at one moment: the answer a client skips past is the
+    one this says was sent.
     """
     if not request_id:
         return None, False
     try:
         job = await get_background_job_manager().get_job(request_id)
+        if job is None:
+            said = said_by(request_id)
+            return (said.count, False) if said is not None else (None, False)
     except Exception as err:  # noqa: BLE001 -- a missing job manager is not a failed session load
         logger.debug("Could not read the event count for %s: %s", request_id, err)
         return None, False
-    return (job.events_emitted, job.answered) if job is not None else (None, False)
+    return job.events_emitted, job.answered
 
 
 async def serve_live_state(session: Dict[str, Any], session_id: str, session_agent: Any) -> None:
@@ -65,6 +71,14 @@ async def serve_live_state(session: Dict[str, Any], session_id: str, session_age
             if (running.get("attachable")
                     and tracker.get_session_for_request(running["request_id"]) == session_id):
                 is_running, owner_request_id = True, running["request_id"]
+        if not is_running:
+            # The same window for a sub-agent's run, which has no job: what it says is still followed while its
+            # session-end hooks run, and a chat following it from a reload joins by the count this load gives.
+            for request_id in tracker.requests_of_session(session_id):
+                said = said_by(request_id)
+                if said is not None and not said.ended:
+                    is_running, owner_request_id = True, request_id
+                    break
     except Exception as lock_err:
         logger.debug(f"Could not read the session lock for {session_id}: {lock_err}")
         is_running, owner_request_id = False, None

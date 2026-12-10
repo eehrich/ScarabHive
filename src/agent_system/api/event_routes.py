@@ -41,7 +41,7 @@ from agent_system.core.request_context import (
     release_run_attended,
     set_run_attended,
 )
-from agent_system.servers.agent.components.status_forwarding import of_a_run_kept_nowhere
+from agent_system.servers.agent.components.status_forwarding import RunSaid, of_a_run_kept_nowhere, said_by
 from agent_system.services.background_job_manager import (
     BackgroundJob,
     DuplicateRequestIdError,
@@ -88,6 +88,21 @@ async def _sse_lines(ctx: AppContext, job: BackgroundJob, format_agent: Any, cur
         await job_manager.decrement_sse_client(job.request_id)
 
 
+async def _sub_run_lines(ctx: AppContext, said: RunSaid, session_id: str, cursor: int):
+    """A sub-agent's run -- it has no job -- as SSE lines, from event ``cursor`` of what it has said on (a session
+    load counted that many: session_live), a keepalive while it is quiet, until it is over. What the skip passes
+    over that no message holds yet comes first, as on a job's reconnect: a coding CLI's run under it."""
+    if cursor:
+        for ev in said.since(0)[0][:max(0, cursor - (said.count - len(said.events)))]:
+            if of_a_run_kept_nowhere(ev):
+                yield await _format_and_yield_event(ev, None, said.run_id, session_id)
+    async for ev in said.follow(cursor, ctx.config.status.sse_keepalive_interval):
+        if ev is None:
+            yield ":keepalive\n\n"
+            continue
+        yield await _format_and_yield_event(ev, None, said.run_id, session_id)
+
+
 async def _handle_events(
     ctx: AppContext,
     request: Request,
@@ -128,6 +143,7 @@ async def _handle_events(
     # Check if reconnecting to an existing job
     job_manager = get_background_job_manager()
     existing_job: Optional[BackgroundJob] = None
+    sub_said: Optional[RunSaid] = None   # the run followed is a sub-agent's, which has no job (_sub_run_lines)
     if request_id:
         existing_job = await job_manager.get_job(request_id)
         if existing_job:
@@ -144,6 +160,34 @@ async def _handle_events(
                 existing_job = None
             else:
                 logger.info(f"Client reconnecting to job {request_id}")
+        elif not (task or "").strip() and (sub_said := said_by(request_id)) is not None:
+            # A sub-agent's run has no job; what it says is kept, and followed from there. Only when asked to
+            # follow (no task): a new run under the id of one at work is refused below (409).
+            if sub_said.user_id != user_id:
+                raise HTTPException(status_code=403, detail="Access denied to this request")
+            sub_session, sub_agent = sub_said.session_id or session_id, sub_said.agent or None
+            logger.info(f"Client following sub-run {request_id} of session {sub_session}")
+
+            said = sub_said
+
+            async def sub_run_stream():
+                yield ":ok\n\n"
+                yield await _format_and_yield_event(
+                    {"type": "reconnect", "request_id": request_id, "session_id": sub_session,
+                     "agent_name": sub_agent, "status": "completed" if said.ended else "running",
+                     "message": "Following a sub-agent's run"}, None, request_id, sub_session or "unknown")
+                cursor = 0
+                if request.query_params.get("catch_up") == "skip":
+                    try:
+                        cursor = max(0, int(request.query_params.get("seen", "")))
+                    except ValueError:
+                        cursor = 0
+                async with aclosing(_sub_run_lines(ctx, said, sub_session or "unknown", cursor)) as lines:
+                    async for line in lines:
+                        yield line
+
+            return sse_response(sub_run_stream(), media_type="text/event-stream",
+                                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     # Not reconnecting: adopt a caller-supplied request_id (parity with
     # POST /run) so external dispatchers can track/cancel the run under

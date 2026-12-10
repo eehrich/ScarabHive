@@ -377,6 +377,10 @@ class SessionTracker(SessionLocks):
         """
         return self._request_to_session.get(request_id)
 
+    def requests_of_session(self, session_id: str) -> List[str]:
+        """The requests this tracker has run (or runs) in ``session_id``, ended ones it still keeps among them."""
+        return [request_id for request_id, sid in list(self._request_to_session.items()) if sid == session_id]
+
     def get_session_messages(self, session_id: str) -> List[ChatMessage]:
         """
         Get the persisted messages for a session.

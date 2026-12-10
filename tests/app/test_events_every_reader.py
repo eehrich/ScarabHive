@@ -13,6 +13,7 @@ data/users.db (read-only), as tests/app/test_session_resolve_endpoint.py does.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import gc
 import json
 import sqlite3
@@ -263,6 +264,138 @@ async def test_a_reconnect_sends_again_what_a_run_kept_nowhere_has_said_so_far(t
         assert [n for n in said if n] == ["cli 1", "cli line", "cli 2"]
     finally:
         status_forwarding._HOMELESS.pop(nowhere, None)     # no run above it here to let go of it
+
+
+@contextlib.contextmanager
+def _a_sub_run_at_work(owner="admin"):
+    """A sub-agent's run at work in session "sub-session", as the trackers and its record of what it says (RunSaid)
+    know it -- no job anywhere: its caller's turn has ended. (sub-run id, its record)."""
+    from agent_system.servers.agent.components import status_forwarding
+
+    sub = f"top{uuid.uuid4().hex[:10]}_001_async_abc"
+    said = status_forwarding.run_said(sub, "sub-session", "sub_agent", owner)
+    assert said is not None, "fixture: a sub-run keeps no record of what it says"
+    tracker = SimpleNamespace(active_sessions=lambda: {"sub-session": sub},
+                              get_session_metadata=lambda sid: {"user_id": owner})
+    manager = get_background_job_manager()
+    manager._agent_servers = lambda: [SimpleNamespace(name="sub_agent", _session_tracker=tracker)]
+    try:
+        yield sub, said
+    finally:
+        del manager._agent_servers
+        status_forwarding._said.pop(sub, None)
+
+
+async def _said(app, url, status=200):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await asyncio.wait_for(client.get(url, headers=_admin_headers()), 20)
+    assert response.status_code == status, response.text
+    return [json.loads(line[len("data: "):]) for line in response.text.splitlines() if line.startswith("data: ")]
+
+
+async def test_a_sub_agents_run_is_followed_though_its_caller_has_ended_its_turn(tmp_path, monkeypatch):
+    """A sub-agent's session opened while its run works -- the caller started it with blocking=false and ended its
+    turn: no job streams it. Followed from what it has said, from where the load counted on, to its end."""
+    from agent_system import app as app_mod
+
+    monkeypatch.setenv("AGENT_SESSION_STORAGE_PATH", str(tmp_path))
+    app = app_mod.build_app()
+    with _a_sub_run_at_work() as (sub, said):
+        for event in [{"type": "tool_call", "n": "seen"}, {"type": "status", "request_id": f"{sub}_001", "n": "seen"},
+                      {"type": "tool_call", "n": "sub 1"},
+                      {"type": "sub_run", "run_id": f"{sub}_002_sub_deep", "event": {"type": "tool_call", "n": "deep"}}]:
+            said.add(event)
+        reading = asyncio.create_task(_said(app, f"/events?task=&request_id={sub}&catch_up=skip&seen=2"))
+        await asyncio.sleep(0.5)
+        assert not reading.done(), "the stream did not wait for the run's next words"
+        said.add({"type": "final", "n": "its answer"})
+        said.add({"type": "end"})
+        said.end()
+        events = await asyncio.wait_for(reading, 10)
+        assert events[0]["type"] == "reconnect" and events[0]["request_id"] == sub
+        assert (events[0]["session_id"], events[0]["agent_name"]) == ("sub-session", "sub_agent")
+        assert [(e["type"], e.get("n") or (e.get("event") or {}).get("n")) for e in events[1:]] == [
+            ("tool_call", "sub 1"), ("sub_run", "deep"), ("final", "its answer"), ("end", None)]
+
+
+async def test_a_sub_run_its_caller_stopped_reading_ends_its_stream_with_an_end(tmp_path, monkeypatch):
+    """Ended at an ``error`` (the sub-agent manager reads no further): the follower still gets an ``end``, else the
+    chat shows a lost connection on a run that is over."""
+    from agent_system import app as app_mod
+
+    monkeypatch.setenv("AGENT_SESSION_STORAGE_PATH", str(tmp_path))
+    app = app_mod.build_app()
+    with _a_sub_run_at_work() as (sub, said):
+        said.add({"type": "error", "message": "broke"})
+        said.end()
+        events = await _said(app, f"/events?task=&request_id={sub}")
+        assert [e["type"] for e in events] == ["reconnect", "error", "end"]
+
+
+async def test_a_sub_runs_follow_sends_again_what_a_run_under_it_kept_nowhere_has_said(tmp_path, monkeypatch):
+    """A coding CLI as the sub-agent's model: its tool calls are in no message yet, so a follow that skips what the
+    load showed sends them again -- only them."""
+    from agent_system import app as app_mod
+    from agent_system.servers.agent.components import status_forwarding
+
+    monkeypatch.setenv("AGENT_SESSION_STORAGE_PATH", str(tmp_path))
+    app = app_mod.build_app()
+    with _a_sub_run_at_work() as (sub, said):
+        nowhere = f"{sub}_001_sub_cli"
+        status_forwarding.lines_stay_with_the_caller(nowhere)
+        try:
+            said.add({"type": "sub_run", "run_id": nowhere, "event": {"type": "tool_call", "n": "cli 1"}})
+            said.add({"type": "tool_call", "n": "own"})
+            said.add({"type": "tool_call", "n": "after"})
+            said.end()
+            events = await _said(app, f"/events?task=&request_id={sub}&catch_up=skip&seen=2")
+        finally:
+            status_forwarding._HOMELESS.pop(nowhere, None)
+        assert [e.get("n") or (e.get("event") or {}).get("n") for e in events[1:]] == ["cli 1", "after", None]
+
+
+async def test_another_users_sub_run_is_not_followed(tmp_path, monkeypatch):
+    from agent_system import app as app_mod
+
+    monkeypatch.setenv("AGENT_SESSION_STORAGE_PATH", str(tmp_path))
+    app = app_mod.build_app()
+    with _a_sub_run_at_work(owner="someone-else") as (sub, said):
+        said.add({"type": "tool_call"})
+        await _said(app, f"/events?task=&request_id={sub}", status=403)
+
+
+async def test_a_sub_agents_run_is_offered_to_follow_and_counted_while_it_works():
+    """/api/sessions/active offers the run to follow, a session load counts what it has said -- also in the window
+    after its lock is let go, while its session-end hooks run -- and neither once it is over."""
+    from agent_system.api.session_live import _run_progress, serve_live_state
+    from agent_system.llm.models import ChatMessage
+
+    manager = get_background_job_manager()
+
+    async def load():
+        loaded = {"messages": []}
+        ending = SimpleNamespace(
+            check_session_locked=lambda sid: (False, None), requests_of_session=lambda sid: ["ended-before", sub],
+            get_session_for_request=lambda rid: "sub-session", appended_waiting=lambda rid: [],
+            get_session_template_vars=lambda sid: None)
+        locks = manager._agent_servers
+        manager._agent_servers = lambda: []      # no lock holds the session any more
+        try:
+            await serve_live_state(loaded, "sub-session", SimpleNamespace(
+                _session_tracker=ending, get_live_conversation=lambda sid: [ChatMessage(role="assistant", content="hi")]))
+        finally:
+            manager._agent_servers = locks
+        return loaded.get("live_events_seen")
+
+    with _a_sub_run_at_work() as (sub, said):
+        said.add({"type": "tool_call"})
+        said.add({"type": "tool_result"})
+        assert (await manager.active_sessions())["sub-session"]["attachable"] is True
+        assert await _run_progress(sub) == (2, False)
+        assert await load() == 2, "a sub-run in its session-end hooks loads uncounted"
+        said.end()
+        assert (await manager.active_sessions())["sub-session"]["attachable"] is False, "an ended run is offered"
+        assert await load() is None, "an ended sub-run still counts as in flight"
 
 
 async def test_a_request_is_found_running_on_the_agent_that_runs_it():

@@ -6,10 +6,12 @@ Events are pushed directly to the list by the StatusBus handler - no queue, no t
 The run events of runs started under this one are appended to the same list, as `sub_run`
 envelopes, by relay_run_event (called from Agent.run_events).
 """
+import asyncio
 import json
 import logging
 import re
-from typing import Any, Callable, Dict, List, Optional, Set
+from collections import deque
+from typing import Any, AsyncIterator, Callable, Deque, Dict, List, Optional, Set
 
 from ....core.request_context import in_request_tree
 from ....tools.status import status_bus, StatusHandler, StatusEvent
@@ -142,6 +144,97 @@ def run_streams(request_id: str) -> bool:
     not counting runs whose ids merely extend it: a client may name its next
     run "job_002" after "job", and that one streaming says nothing about "job"."""
     return bool(request_id) and any(f.request_id == request_id for f in list(_live_forwarders))
+
+
+#: How many of its own events a sub-agent's run keeps for a viewer who joins it (RunSaid), and for how long after
+#: its end it is found.
+SAID_KEPT = 2000
+SAID_KEPT_AFTER_END_S = 60.0
+_said: Dict[str, "RunSaid"] = {}
+
+
+class RunSaid:
+    """What a sub-agent's run has said on its own stream, for a viewer of its session to follow (api/event_routes).
+
+    Such a run has no job of its own. While its caller's turn streams, its events reach that stream as boxes; once
+    the caller has ended its turn -- it started the run with blocking=false and was to be woken -- nothing streamed
+    them at all, and the sub-agent's session showed a run at work and nothing of it. Kept here as the run yields
+    them, numbered like a job's events: a session load counts how many it has shown (session_live), a viewer reads
+    on from there. Whose it is and where it works are kept with it: the trackers forget an ended run before its
+    record goes.
+    """
+
+    def __init__(self, run_id: str, session_id: str = "", agent: str = "", user_id: Optional[str] = None) -> None:
+        self.run_id = run_id
+        self.session_id = session_id
+        self.agent = agent
+        self.user_id = user_id
+        self.events: Deque[Dict[str, Any]] = deque(maxlen=SAID_KEPT)
+        self.count = 0
+        self.ended = False
+        self._news = asyncio.Event()
+
+    def add(self, event: Dict[str, Any]) -> None:
+        self.events.append(event)
+        self.count += 1
+        self._tell()
+
+    def end(self) -> None:
+        """The run is over (its stream has closed, with or without its ``end``): readers stop once they have read it
+        all, and it is forgotten a while later. A run whose caller stopped reading it before its ``end`` (the
+        sub-agent manager stops at an ``error``) says it all the same: without it a viewer's stream would just
+        close, which the chat reads as a lost connection."""
+        if self.ended:
+            return
+        if not self.events or self.events[-1].get("type") != "end":
+            self.add({"type": "end"})
+        self.ended = True
+        self._tell()
+        try:
+            asyncio.get_running_loop().call_later(
+                SAID_KEPT_AFTER_END_S, lambda: _said.pop(self.run_id, None) if _said.get(self.run_id) is self else None)
+        except RuntimeError:   # no loop: nobody can follow it anyway
+            _said.pop(self.run_id, None)
+
+    def _tell(self) -> None:
+        news, self._news = self._news, asyncio.Event()
+        news.set()
+
+    def since(self, cursor: int) -> tuple[List[Dict[str, Any]], int]:
+        """The events from number ``cursor`` on that are still kept, and the number after the last of them."""
+        first = self.count - len(self.events)
+        return list(self.events)[max(0, cursor - first):], self.count
+
+    async def follow(self, cursor: int, keepalive: float) -> AsyncIterator[Optional[Dict[str, Any]]]:
+        """Every event from number ``cursor`` on as the run says it, until it is over; None each ``keepalive``
+        seconds without one."""
+        while True:
+            news = self._news
+            events, cursor = self.since(cursor)
+            for event in events:
+                yield event
+            if events:
+                continue
+            if self.ended:
+                return
+            try:
+                await asyncio.wait_for(news.wait(), keepalive)
+            except asyncio.TimeoutError:
+                yield None
+
+
+def run_said(run_id: str, session_id: str = "", agent: str = "", user_id: Optional[str] = None) -> Optional[RunSaid]:
+    """The record of what the sub-agent's run ``run_id`` says, kept from its start (None for a run with no caller:
+    its job keeps its events) -- in ``session_id``, by ``agent``, for ``user_id``."""
+    if not parse_request_id_hierarchy(run_id).get("parent_id"):
+        return None
+    said = _said[run_id] = RunSaid(run_id, session_id, agent, user_id)
+    return said
+
+
+def said_by(run_id: Optional[str]) -> Optional[RunSaid]:
+    """What the sub-agent's run ``run_id`` has said so far, while it runs and for a while after; None otherwise."""
+    return _said.get(run_id) if run_id else None
 
 
 #: How much of a dispatched call's arguments or result its status line keeps for the session read back, as JSON.

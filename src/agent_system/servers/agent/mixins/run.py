@@ -25,7 +25,7 @@ from ....tools.status import (
     status_bus,
     current_request_id
 )
-from ..components.status_forwarding import StatusEventForwarder, relay_run_event
+from ..components.status_forwarding import StatusEventForwarder, relay_run_event, run_said
 from ..refusals import SESSION_LOCKED
 
 if TYPE_CHECKING:
@@ -228,6 +228,10 @@ class RunMixin:
         current_run_pauses_for.set(pauses_for or None)
         if pauses_for:
             pauses_for_caller(request_id, pauses_for)
+        # a sub-agent's run: what it says, for a viewer of its session
+        from ....core.request_context import get_request_user
+        meta = (self._session_tracker.get_session_metadata(session_id) if self._session_tracker else None) or {}
+        said = run_said(request_id, session_id, self.name, meta.get("user_id") or get_request_user(request_id))
         try:
             # Pass status_scope parameters to _run_events which will open them AFTER
             # sending the 'start' event - this ensures frontend has currentRequestId
@@ -247,6 +251,8 @@ class RunMixin:
                 )) as events:
                 async for event in events:
                     relay_run_event(status_forwarder, event, self.name)
+                    if said is not None:
+                        said.add(event)
                     if event.get("type") == "end":
                         current_request_id.set(request_before)
                         current_run_user.set(user_before)
@@ -263,6 +269,8 @@ class RunMixin:
             # Generator is being closed early - clean exit without error
             raise
         finally:
+            if said is not None:
+                said.end()
             # Always remove the status_forwarder's handler from the global
             # status_bus. _finalize_request only does this when a context was
             # built (context.status_forwarder), so failure paths that return

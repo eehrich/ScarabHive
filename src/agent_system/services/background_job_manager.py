@@ -689,6 +689,8 @@ class BackgroundJobManager:
         Jobs win on conflict, for the user_id. The result is process-internal
         truth and says nothing about who may SEE a session -- the caller filters.
         """
+        from agent_system.servers.agent.components.status_forwarding import said_by
+
         async with self._lock:
             running = [job for job in self._jobs.values() if job.status == JobStatus.RUNNING]
         active: dict[str, dict[str, Any]] = {}
@@ -706,11 +708,14 @@ class BackgroundJobManager:
             for session_id, request_id in owners.items():
                 if session_id:
                     meta = tracker.get_session_metadata(session_id) or {}
+                    # A sub-agent's run has no job of its own; what it says is kept to be followed all the same
+                    # (status_forwarding.RunSaid, api/event_routes).
+                    said = said_by(request_id)
                     active[session_id] = {
                         "request_id": request_id,
                         "agent_name": getattr(server, "name", None),
                         "user_id": meta.get("user_id"),
-                        "attachable": False,
+                        "attachable": said is not None and not said.ended,
                         "answered": False,
                     }
         for job in running:

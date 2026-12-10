@@ -784,8 +784,8 @@
       if (join === null) watchForASuccessorRun();
       return;
     }
-    // `attachable` is false for a run with no background job (a /run with files, a
-    // sub-agent's run): GET /events answers 409 for those, which the chat would show
+    // `attachable` is false for a run with no stream to follow (a /run with files, a sub-agent's
+    // run that has ended): GET /events refuses those, which the chat would show
     // as a lost connection on a session that is working perfectly well.
     if (!active || !active.request_id || !active.attachable) return;
     // The run the chat has just followed to its answer, still saving (a mirrored /run's

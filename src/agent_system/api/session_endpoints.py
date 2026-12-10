@@ -224,11 +224,12 @@ async def list_active_sessions(
     background sub-agents with it), so a caller that cancels from this answer
     spares them too.
 
-    ``attachable`` says whether a client may follow this run's stream: only a
-    background job can be reconnected to. A ``/run`` carrying files and a
-    sub-agent's run have no job -- they are reported (the sidebar marks them)
-    but following them would answer 409 and read to the viewer as a lost
-    connection.
+    ``attachable`` says whether a client may follow this run's stream: a
+    background job, or a sub-agent's run while it works -- it has no job, but
+    it keeps what it says itself (status_forwarding.RunSaid), and /events
+    follows that, whether or not its caller's turn still runs. A ``/run``
+    carrying files has no job -- it is reported (the sidebar marks it), but
+    /events refuses it, which would read to the viewer as a lost connection.
 
     ``elsewhere`` marks a run this process is not the one running: a woken
     session, working in its own ``agent-cli`` process. It carries no
