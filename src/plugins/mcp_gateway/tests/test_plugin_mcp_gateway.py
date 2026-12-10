@@ -556,6 +556,41 @@ class TestRunByItsCaller:
         name, received = own_store.received[0]
         assert received["_agent"] is agent and received["_session_id"] == "sess-1" and received["_user_id"] == "ada"
 
+    async def test_the_callers_turn_says_the_tool_while_it_runs_and_the_model_after_it(self, gateway, monkeypatch):
+        from agent_system.core import turn_runs
+
+        class _Told:
+            def __init__(self):
+                self.steps = []
+
+            def step(self, label, labels=None):
+                self.steps.append(label)
+
+        app, _ = gateway
+        agent, _ = self.caller(["store/store_echo"])
+        told = _Told()
+        monkeypatch.setitem(turn_runs._TURNS, "sess-1", told)
+        assert (await call(app, issue(runner=agent, tools=["store_echo"], session_id="sess-1"),
+                           "store_echo", {"project_id": 3, "text": "hi"}))[0] is False
+        assert told.steps == ["store: echo · hi", turn_runs.THINKING]
+        # a CLI run as a tool, by the gateway's own runner: its turn's step is that tool, and stays
+        told.steps.clear()
+        assert (await call(app, issue(tools=["store_echo"], session_id="sess-1"), "store_echo", {"project_id": 3, "text": "hi"}))[0] \
+            is False
+        assert told.steps == []
+
+        # calls side by side: the step says those still running, and the model only once none is
+        told.steps.clear()
+        agent, own_store = self.caller(["store/store_echo"])
+        token = issue(runner=agent, tools=["store_echo"], session_id="sess-1")
+        slow = asyncio.create_task(call(app, token, "store_echo", {"project_id": 3, "text": "slow"}))
+        await asyncio.wait_for(own_store.started.wait(), 10)
+        assert (await call(app, token, "store_echo", {"project_id": 3, "text": "hi"}))[0] is False
+        grants.revoke(token)
+        await asyncio.wait_for(slow, 10)
+        assert told.steps == ["store: echo · slow", "store: echo · slow (+1)", "store: echo · slow",
+                              turn_runs.THINKING]
+
     async def test_the_callers_session_vars_are_its_own_and_stay(self, gateway):
         app, _ = gateway
         agent, _ = self.caller(["project/*"])

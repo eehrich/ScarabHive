@@ -24,10 +24,15 @@ from typing import Any, Optional
 
 from mcp import types
 
+from agent_system.core import turn_runs
+
 from . import grants
 from .grants import Grant, LocalTool
 
 logger = logging.getLogger(__name__)
+
+#: The calls a CLI answering as a run's model has running now, by the run's session: what its turn's step says.
+_OPEN_CALLS: dict[str, list[tuple[str, str, Any]]] = {}
 
 SOURCE = "mcp_gateway"
 #: What the hooks read as the source of a call of a grant its caller runs: the CLI answers as that agent's model,
@@ -162,7 +167,8 @@ class Gateway:
         from agent_system.servers.agent.components.tool_bindings import hold
 
         _description, parameters, bound = visible[name]
-        complete, problem = hold(grant.pinned, name, runner._resolve_flat_tool_name(name)[1], arguments,
+        server_name = runner._resolve_flat_tool_name(name)[1]
+        complete, problem = hold(grant.pinned, name, server_name, arguments,
                                  set(parameters.get("properties") or {}))
         problem = problem or grants.refusal(grant, name, complete) or _schema_problem(name, parameters, complete)
         if problem:
@@ -189,6 +195,16 @@ class Gateway:
             name, arguments, session_id=grant.session_id, user_id=grant.user_id, request_id=request_id,
             hook_source=MODEL_SOURCE if grant.runner is not None else SOURCE, cancellation_token=grant.cancel),
             context=context)
+        # A CLI answering as the run's model calls its tools here, inside one model call: the turn's step says the
+        # calls that run (core/turn_runs.py) and the model again once none does -- else it said "Thinking"
+        # throughout. Not for a CLI run as a tool: its turn's step is that tool.
+        model_call = grant.runner is not None
+        session = grant.session_id or ""
+        open_calls = _OPEN_CALLS.setdefault(session, []) if model_call else []
+        this_call = (server_name or "", name, arguments)
+        if model_call:
+            open_calls.append(this_call)
+            turn_runs.tool_step(grant.session_id, open_calls)
         # Not every tool watches the grant's cancellation token (dispatch hands it to the hooks and the tool): a
         # revoked grant, or one whose time runs out while the call runs, stops the call here, as a client that
         # goes away does.
@@ -201,6 +217,13 @@ class Gateway:
             raise
         finally:
             revoked.cancel()
+            if model_call:
+                open_calls.remove(this_call)
+                if open_calls:
+                    turn_runs.tool_step(grant.session_id, open_calls)
+                else:
+                    _OPEN_CALLS.pop(session, None)
+                    turn_runs.step(grant.session_id, turn_runs.THINKING)
         if not call.done():
             call.cancel()
             await asyncio.wait({call})
