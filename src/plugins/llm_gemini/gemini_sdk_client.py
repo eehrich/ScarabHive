@@ -61,6 +61,15 @@ from .gemini_utils import (
 logger = logging.getLogger(__name__)
 
 
+#: How much of a 429's text the log and the debugger keep: it says which limit was hit (a per-minute throttle, a
+#: day's quota, the account's credits) -- the only place that does.
+_REASON_CHARS = 600
+
+
+def _reason(error_str: str) -> str:
+    return " ".join(error_str.split())[:_REASON_CHARS]
+
+
 class _LazyModule:
     """A module imported on first attribute access.
 
@@ -1136,10 +1145,12 @@ class GeminiSDKClient(LLMClient):
                     if attempt < self.rate_limit_max_retries:
                         logger.warning(
                             f"[GeminiSDK] Rate limit hit (429). Waiting {wait_time:.1f}s before retry "
-                            f"(attempt {attempt + 1}/{self.rate_limit_max_retries})"
+                            f"(attempt {attempt + 1}/{self.rate_limit_max_retries}): {_reason(error_str)}"
                         )
                         await report_status(f"Rate limited, retry {attempt + 1}/{self.rate_limit_max_retries}: {self.model} (wait {wait_time:.0f}s)")
-                        await self._notify_retry("gemini_sdk", self.model, "", True, "Rate limited (429)", attempt, self.rate_limit_max_retries + 1)
+                        await self._notify_retry("gemini_sdk", self.model, "", True,
+                                                 f"Rate limited (429): {_reason(error_str)}", attempt,
+                                                 self.rate_limit_max_retries + 1)
                         rate_limit_waits += 1
                         await self._cancellable_sleep(wait_time, cancellation_token)
                         # Keep got_malformed_function_call for mode=ANY if it was set
@@ -1419,9 +1430,11 @@ class GeminiSDKClient(LLMClient):
                         await report_status(f"Rate limit, waiting {wait_time:.0f}s, retry {attempt + 1}/{self.rate_limit_max_retries}: {self.model}")
                         logger.warning(
                             f"[GeminiSDK] Rate limit hit (429). Waiting {wait_time:.1f}s before retry "
-                            f"(attempt {attempt + 1}/{self.rate_limit_max_retries})"
+                            f"(attempt {attempt + 1}/{self.rate_limit_max_retries}): {_reason(error_str)}"
                         )
-                        await self._notify_retry("gemini_sdk", self.model, "", False, "Rate limited (429)", attempt, self.rate_limit_max_retries + 1)
+                        await self._notify_retry("gemini_sdk", self.model, "", False,
+                                                 f"Rate limited (429): {_reason(error_str)}", attempt,
+                                                 self.rate_limit_max_retries + 1)
                         rate_limit_waits += 1
                         await self._cancellable_sleep(wait_time, cancellation_token)
                         continue

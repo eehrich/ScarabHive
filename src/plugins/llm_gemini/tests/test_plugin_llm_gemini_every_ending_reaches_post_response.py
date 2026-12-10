@@ -240,6 +240,22 @@ async def test_a_cancel_during_the_retry_wait_is_reported(make, streaming):
 
 @CLIENTS
 @pytest.mark.parametrize("streaming", [True, False], ids=["stream", "no stream"])
+async def test_a_rate_limit_retry_says_which_limit_google_named(make, streaming):
+    """Only Google's text says which limit a 429 is (a minute's throttle, a day's quota, the credits); a retry that
+    reports just "429" leaves nobody able to tell."""
+    async with Upstream(status(429, _refusal(429, "Quota exceeded for metric: requests_per_model_per_day"))) as upstream:
+        retries = {"rate_limit_max_retries": 1} if make is sdk_client else {"max_retries": 1}
+        client = make(upstream.port, streaming=streaming, **retries)
+        token = CancellationToken("req")
+        hooks = Hooks(client, on_post=lambda info: token.cancel())
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(_ask(client, streaming, cancellation_token=token), 10)
+    assert hooks.post[0]["finish_reason"] == "retry", hooks.post
+    assert "requests_per_model_per_day" in hooks.post[0]["error"], hooks.post[0]["error"]
+
+
+@CLIENTS
+@pytest.mark.parametrize("streaming", [True, False], ids=["stream", "no stream"])
 async def test_a_cancel_while_the_answer_is_reported_does_not_report_it_twice(make, streaming):
     def cancel_on_answer(info):
         if not info.get("error"):
