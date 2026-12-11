@@ -45,7 +45,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
 from .fs import ABSENT, FILE, SYMLINK, UNREADABLE, State, fingerprint, snapshot as read_state
 
@@ -60,6 +60,8 @@ NOTED_DIRS = frozenset({"node_modules", ".venv"})
 _INSTALLED_INTO = ("Lib/site-packages", "lib/python*/site-packages")
 #: Why a call is partly not recorded when it changed what the work tree ignores.
 IGNORED_FILES = "files the work tree ignores"
+#: ... when a work tree went away during it (another run removed its clone): too many files to record.
+REMOVED_TREE = "a work tree removed during the call"
 #: A file whose mtime lies this close to a look is read again at the next one.
 RACY_NS = 2_000_000_000
 _GIT_WORKERS = 8
@@ -339,6 +341,17 @@ def _symlinks(top: Path) -> bool:
     return value == "true" if value else os.name != "nt"
 
 
+def _unless_removed(work: Callable[[], Any], top: Path, removed: Any) -> Any:
+    """``work``'s git calls in ``top``, or ``removed`` when they failed because another run deleted the work
+    tree meanwhile (or its .git first): the other trees are still looked at."""
+    try:
+        return work()
+    except (OSError, TooBig):
+        if _is_repo(top):
+            raise
+        return removed
+
+
 def _candidates(repo: _Repo, roots: Sequence[Path],
                 budget: _Budget) -> Tuple[List[Path], List[Path], List[str]]:
     """(paths that may have changed since the look before, the work trees nested in it now, why some of
@@ -595,8 +608,9 @@ class Snapshot:
             self.loose[_key(root)] = look
             pending.update((_key(top), top) for top in look.nested if _inside(top, self.directories))
         while pending:
-            taken = self._pooled(lambda top: _take_repo(top, self.directories, self.scratch, budget, clock),
-                                 list(pending.values()))
+            taken = [repo for repo in self._pooled(lambda top: _unless_removed(
+                lambda: _take_repo(top, self.directories, self.scratch, budget, clock), top, None),
+                list(pending.values())) if repo is not None]
             pending = {}
             for repo in taken:
                 self.repos[_key(repo.top)] = repo
@@ -639,12 +653,16 @@ class Snapshot:
         budget = _Budget(self.limits)
         paths: Dict[str, Path] = {}
         new_trees: List[Path] = []
+        removed: Set[str] = set()
         repos = list(self.repos.values())
         for repo, (candidates, nested, unseen) in zip(repos, self._pooled(
-                lambda repo: _candidates(repo, self.directories, budget), repos)):
+                lambda repo: _unless_removed(lambda: _candidates(repo, self.directories, budget), repo.top,
+                                             ([], [], [REMOVED_TREE])), repos)):
             paths.update((_key(p), p) for p in candidates)
             new_trees.extend(p for p in nested if _key(p) not in self.repos)
             self.unseen.update(unseen)
+            if REMOVED_TREE in unseen:
+                removed.add(_key(repo.top))
         for before in self.loose.values():
             cache = self.caches.get(before.root)
             with cache.lock:
@@ -661,6 +679,12 @@ class Snapshot:
                 # A work tree made by the call (a clone, an init): its files are judged by what was known
                 # of the place before -- an init over files that were there changed none of them.
                 paths.update((_key(p), p) for p in _walk(tree, _Look(tree), self.limits.files, clock))
+        # what is left of a removed tree: its before lies in a repository that is gone (not so below a
+        # tree or loose root nested in it, which still knows its files)
+        regions = [repo.top for repo in repos] + [look.root for look in self.loose.values()]
+        paths = {key: path for key, path in paths.items()
+                 if _key(max((top for top in regions if _inside(path, [top])),
+                             key=lambda top: len(top.parts), default="")) not in removed}
         if len(paths) > self.limits.files:
             raise TooBig(f"{len(paths)} files changed")
         judged = self._pooled(lambda path: self._judge(path, budget, clock), list(paths.values()))

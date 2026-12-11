@@ -284,6 +284,62 @@ class TestInAWorkTree:
         assert report["status"] == REWOUND, report["text"]
         assert (inner / "main.c").read_text() == "v1" and (work / "notes.txt").read_text() == "loose"
 
+    @pytest.mark.parametrize("removed", ["", ".git"])
+    async def test_a_work_tree_removed_during_the_call_does_not_stop_the_look(self, rig, removed):
+        """Another run deleted its clone meanwhile -- or is still at it, .git gone first: git fails there,
+        the rest is still recorded."""
+        work = rig.work
+        inner = work / "clone"
+        inner.mkdir()
+        _repo(inner)
+        (inner / "main.c").write_text("v1")
+        git(inner, "add", ".")
+        git(inner, "commit", "-qm", "c")
+        (work / "notes.txt").write_text("loose")
+        sub = inner / "sub"         # a tree inside it: while it stands, it still knows its files
+        sub.mkdir()
+        _repo(sub)
+        (sub / "s.txt").write_text("s1")
+        git(sub, "add", ".")
+        git(sub, "commit", "-qm", "c")
+
+        def command():
+            if removed:
+                (sub / "s.txt").write_text("s2")
+            shutil.rmtree(inner / removed, onerror=lambda f, p, e: (os.chmod(p, 0o700), f(p)))
+            (work / "notes.txt").write_text("loose, changed")
+
+        await run(rig, command)
+        entries = await listing(rig)
+        report = await rewind(rig)
+
+        assert counted(entries) == ["shell_execute (partly not recorded: a work tree removed during the call)"]
+        assert (work / "notes.txt").read_text() == "loose", report["text"]
+        assert (inner / "main.c").exists() == bool(removed), "a file left of the tree was taken as created"
+        if removed:
+            assert (sub / "s.txt").read_text() == "s1", "the change in the tree still standing was dropped"
+
+    async def test_a_work_tree_removed_while_the_look_before_runs_is_left_out(self, rig, monkeypatch):
+        from plugins.file_checkpoints import snapshot
+        work = rig.work
+        inner = work / "clone"
+        inner.mkdir()
+        _repo(inner)
+        real = snapshot._take_repo
+
+        def take_repo(top, *args):
+            if top.name == "clone":
+                shutil.rmtree(top, onerror=lambda f, p, e: (os.chmod(p, 0o700), f(p)))
+            return real(top, *args)
+        monkeypatch.setattr(snapshot, "_take_repo", take_repo)
+
+        await run(rig, lambda: (work / "a.txt").write_text("A"))
+        report = await rewind(rig)
+
+        assert not inner.exists(), "the look before never reached the tree"
+        assert report["status"] == REWOUND, report["text"]
+        assert not (work / "a.txt").exists()
+
     async def test_a_work_tree_inside_a_work_tree_is_looked_at_on_its_own(self, rig):
         """git status lists an embedded work tree as one untracked entry and never looks inside."""
         work = rig.work
