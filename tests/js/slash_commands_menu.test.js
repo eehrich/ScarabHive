@@ -16,6 +16,8 @@ const vm = require('vm');
 const MODULE = path.join(__dirname, '..', '..', 'static', 'js', 'slash_commands.js');
 const catalogue = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 
+const scrolled = [];
+
 function makeElement() {
   return {
     style: {}, children: [], listeners: {}, value: '', textContent: '', className: '',
@@ -23,6 +25,10 @@ function makeElement() {
     appendChild(child) { this.children.push(child); return child; },
     addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
     setAttribute() {}, focus() {}, closest() { return null; }, get parentNode() { return makeElement(); },
+    querySelector(selector) {  // only what the menu asks: '.<class>' among its rows
+      return this.children.find((child) => child.className.split(' ').includes(selector.slice(1))) || null;
+    },
+    scrollIntoView() { scrolled.push(this); },
     dispatchEvent(event) { (this.listeners[event.type] || []).forEach((fn) => fn(event)); },
   };
 }
@@ -74,6 +80,13 @@ slash.load().then(() => {
   rows = menu('/?');
   check('"/?" offers /help without its aliases',
     rows[0] === help.display && !rows[0].includes('/h,') && !rows[0].includes('?'), JSON.stringify(rows));
+
+  // The row the arrow keys reach is brought into sight: the menu scrolls, not the user's mouse.
+  menu('/');
+  scrolled.length = 0;
+  input.listeners.keydown.forEach((fn) => fn({ key: 'ArrowDown', preventDefault() {}, stopPropagation() {} }));
+  check('ArrowDown scrolls the row it reaches into sight',
+    scrolled.length === 1 && scrolled[0] === box.children[1], `${scrolled.length} scrolled`);
 
   if (failures.length) {
     failures.forEach((f) => console.log('FAIL', f));

@@ -200,6 +200,8 @@
       el.appendChild(row);
     });
     el.style.display = 'block';
+    const current = el.querySelector('.is-active');
+    if (current) current.scrollIntoView({ block: 'nearest' });  // arrowed past the visible rows
   }
 
   function close() {
