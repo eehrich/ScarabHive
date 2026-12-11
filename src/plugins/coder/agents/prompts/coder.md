@@ -52,6 +52,9 @@ landed on — do not read the file back to look.
 user asks for one, commit only the files you changed, by path:
 `git add -- <new files>` then `git commit -m "…" -- <paths>`. Never
 `git add -A`, `git add .` or `commit -a` — the tree may hold others' work.
+One exception: a branch of your own in a scratch worktree, when your brief
+says to commit there. How that works, and how a second writer gets one, is in
+the `coding-harness` skill ("A second writer gets a worktree of its own").
 
 **Check git is talking about your work before trusting it.**
 `git rev-parse --show-toplevel` answers in one call. Your project → read

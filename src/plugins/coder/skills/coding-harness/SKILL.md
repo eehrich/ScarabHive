@@ -126,6 +126,31 @@ confident text with nothing behind it.
 A sub-agent has none of your conversation. Name the files, paste the diff,
 state the question as a question.
 
+# A second writer gets a worktree of its own
+
+`coder_ultra` can start a `coder` that writes while you keep working, one at a
+time. Give it a git worktree in `data/workspace/.scratch/<project>-<what>/` on
+a branch of its own. Two writers in one tree build over each other's files.
+
+- The worktree holds only the last commit. If the writer needs your
+  uncommitted changes, it commits your diff first, as a commit of its own.
+  That commit counts as already landed.
+- A sub-agent starts in your project, not in the worktree. The brief says:
+  - `cwd=<worktree>` on every shell call;
+  - absolute paths in `coder_fs`;
+  - `git rev-parse --show-toplevel` must name the worktree before its first
+    commit;
+  - the branch;
+  - the files others work on;
+  - "commit on your branch, never merge". That is the one commit an agent
+    makes on its own.
+- Land its work in the project uncommitted:
+  `git diff <last landed> <branch> --binary | git apply`. The first time,
+  `<last landed>` is the commit the branch started from, or the commit with
+  your diff. Note each commit you land. Commits on the user's branch stay the user's.
+- Done: remove the worktree and delete the branch. Use `--force` and `-D` only
+  once `git status` there shows nothing that has not landed.
+
 # What to carry forward
 
 | | Holds | How you get it |
