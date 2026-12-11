@@ -270,7 +270,7 @@ async def test_only_an_arrival_is_summarized_never_layer_1(plugin):
         return SUMMARY
 
     class FakeStore:
-        def store_and_reference(self, tool_call_id, tool_name, content, summary=None, inline_summary=None):
+        def store_and_reference(self, tool_call_id, tool_name, content, summary=None, inline_summary=None, reread=None):
             stored.append(inline_summary)
             return "REF"
 

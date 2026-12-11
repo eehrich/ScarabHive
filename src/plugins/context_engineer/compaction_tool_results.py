@@ -14,6 +14,7 @@ from agent_system.llm.token_utils import estimate_content_tokens
 from . import compaction_config
 from .compaction_config import (
     _TRIAL,
+    REREAD_KEY,
     SUMMARY_CHARS,
     SUMMARY_INPUT_CHARS,
     SUMMARY_MAX_SHARE,
@@ -82,6 +83,23 @@ def _wrapped_prose(data: Any, depth: int) -> str | None:
         if inner is not None:
             return inner
     return None
+
+
+#: A way back is one call. Longer is content that happens to carry the key (a JSON body some API answered), which
+#: the placeholder would otherwise resend on every turn.
+_REREAD_MAX_CHARS = 300
+
+
+def _reread_of(content: str) -> str | None:
+    """The answer's own way back to itself (REREAD_KEY), when it names one short enough to be a call."""
+    if REREAD_KEY not in content:
+        return None
+    try:
+        data = json.loads(content)
+    except (ValueError, TypeError):
+        return None
+    reread = data.get(REREAD_KEY) if isinstance(data, dict) else None
+    return reread if isinstance(reread, str) and 0 < len(reread) <= _REREAD_MAX_CHARS else None
 
 
 class ToolResultCompaction:
@@ -211,6 +229,7 @@ class ToolResultCompaction:
             content=content,
             summary=written or preview,
             inline_summary=written,
+            reread=_reread_of(content),
         )
 
     async def _store_and_reference(self: LayeredCompactionStrategy, **stored: Any) -> str:
@@ -219,7 +238,7 @@ class ToolResultCompaction:
         if _TRIAL.get():
             return ToolResultStore.reference(
                 "TR_0000000000", stored["tool_name"], "0" * 8,
-                estimate_content_tokens(stored["content"]), stored.get("inline_summary"))
+                estimate_content_tokens(stored["content"]), stored.get("inline_summary"), stored.get("reread"))
         return await asyncio.to_thread(self.tool_store.store_and_reference, **stored)
 
     async def _written_summary(

@@ -402,6 +402,11 @@ ARCHIVED_REF_TYPE = "archived_ref"
 #: identifying itself survives any renaming.
 RETRIEVAL_MARKER = "retrieval_result"
 
+#: Key a tool puts in its own answer to say how to fetch that answer again (the skills plugin: the call that
+#: reads the skill). A stored result's placeholder carries it on, so the agent sees what it lost and how to get it
+#: back without paging through the store. The answer identifies itself, as with RETRIEVAL_MARKER.
+REREAD_KEY = "reread"
+
 #: Marker of the placeholder Layer 1 leaves where a tool result was externalised.
 TOOL_RESULT_REF_TYPE = "tool_result_ref"
 

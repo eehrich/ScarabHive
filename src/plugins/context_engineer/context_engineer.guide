@@ -636,7 +636,9 @@ Where a tool result was stored:
 {"type": "tool_result_ref", "tool_name": "read_file", "ref_id": "TR_4f1c2a9b3e", "content_hash": "9f86d081", "token_count": 12480}
 @{body}
 
--- with a @{tt}summary@{utt} when Pre-Layer T had one written. Where a
+-- with a @{tt}summary@{utt} when Pre-Layer T had one written, and with
+@{tt}reread@{utt} when the result named the call that fetches it again (a
+skill read does; up to 300 characters, a longer value is content). Where a
 message was archived, in its own role:
 @{tt}{"type": "archived_ref", "ref_id": "arch_...", "summary": "User:
 ..."}@{utt}. Where media was: @{tt}[Image 'plot.png' compacted.

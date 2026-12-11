@@ -11,6 +11,7 @@ renderer needs it; this plugin is the tool surface over it — the same split as
 """
 from __future__ import annotations
 
+import json
 from typing import Any, TYPE_CHECKING
 
 from agent_system.tools.schema_based import SchemaBasedToolServer
@@ -169,7 +170,11 @@ class SkillsServer(SchemaBasedToolServer):
             + (f" from {offset}" if offset else "")
             + (f" (truncated, next_offset {end})" if truncated else "")
         ))
+        call = {"name": skill.name, **({"path": rel} if rel else {}), **({"offset": offset} if offset else {})}
         result = {
+            # First, so a cut copy of this answer still shows it. A compacted context keeps it in place of the
+            # text (context_engineer: REREAD_KEY): the agent sees which skill it lost and how to read it again.
+            "reread": f"{self.name}_read({json.dumps(call)})",
             "status": "success",
             "skill": skill.name,
             "path": rel or skill.entry_path.name,

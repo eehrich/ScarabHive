@@ -173,6 +173,7 @@ folder is not a file and answers "not found".
 
 @{table}
 Field | Meaning
+reread | the call that reads this piece again, e.g. @{tt}skills_read({"name": "tdd"})@{utt}: when context_engineer stores the answer away, its placeholder keeps this line
 status | "success" or "error"
 skill | the skill's name
 path | the path asked for, or "SKILL.md"

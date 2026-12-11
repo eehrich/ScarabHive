@@ -208,7 +208,8 @@ class ToolResultStore:
         content: str,
         session_id: str | None = None,
         summary: str | None = None,
-        inline_summary: str | None = None
+        inline_summary: str | None = None,
+        reread: str | None = None,
     ) -> str:
         """Store tool result and return compact reference.
         
@@ -220,6 +221,7 @@ class ToolResultStore:
             summary: Optional summary of the content
             inline_summary: Summary to put INTO the placeholder, for a caller
                 that paid an LLM for it (see the note at the return)
+            reread: How the tool says to fetch this result again (REREAD_KEY)
 
         Returns:
             Compact reference string to replace content in context
@@ -295,11 +297,11 @@ class ToolResultStore:
         # the other way: a caller that had a model write a few hundred tokens
         # about twenty thousand wants exactly those resent instead of a pointer
         # the next model must page through. Only that caller pays it.
-        return self.reference(short_id, tool_name, content_hash, token_count, inline_summary)
+        return self.reference(short_id, tool_name, content_hash, token_count, inline_summary, reread)
 
     @staticmethod
     def reference(short_id: str, tool_name: str, content_hash: str, token_count: int,
-                  inline_summary: str | None = None) -> str:
+                  inline_summary: str | None = None, reread: str | None = None) -> str:
         """The placeholder that stands for a stored result in the conversation."""
         import json
         reference = {
@@ -311,6 +313,8 @@ class ToolResultStore:
         }
         if inline_summary:
             reference["summary"] = inline_summary
+        if reread:  # the tool's own way back to this result (REREAD_KEY)
+            reference["reread"] = reread
         return json.dumps(reference)
     
     @_synchronized
