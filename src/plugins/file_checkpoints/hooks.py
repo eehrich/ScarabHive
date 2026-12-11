@@ -81,6 +81,8 @@ _SUB_RUN = re.compile(r"^_(\d{3}|ts\d+|sub_|async_)")
 
 #: Files named per checkpoint in a listing.
 LISTED_FILES = 5
+#: Records whose rows a listing keeps to read on from (_changes_read_on).
+MAX_LISTED_RECORDS = 8
 _DAY = 86400.0
 
 
@@ -165,6 +167,15 @@ class _CachedTurn:
         found = [i for i, message in enumerate(messages) if starts_a_turn(message)]
         self.head_position = found[-1]
         self.head = messages[self.head_position]
+
+
+@dataclass
+class _ReadRows:
+    """The rows a listing read of one record, and where it read them up to (Journal.tally)."""
+    journal_id: str
+    top_id: int
+    top_seq: int
+    rows: Dict[int, Change]
 
 
 class _Budget:
@@ -323,6 +334,8 @@ class FileCheckpointsPlugin(SchemaBasedPluginHook):
         self._last_sweep = time.monotonic()
         self._pending: "OrderedDict[Tuple[Any, ...], List[List[Pending]]]" = OrderedDict()
         self._turn_cache: Dict[str, Tuple[int, Any, Optional["_CachedTurn"]]] = {}
+        #: record directory -> the rows its last listing read, to read on from (_changes_read_on)
+        self._listed: "OrderedDict[str, _ReadRows]" = OrderedDict()
         # (user, session) -> the parent its stored record names; only found links (_stored_parent)
         self._parents: "OrderedDict[Tuple[str, str], str]" = OrderedDict()
         self._journal_runs: Dict[Tuple[str, str], Set[str]] = {}
@@ -1114,15 +1127,22 @@ class FileCheckpointsPlugin(SchemaBasedPluginHook):
         if dead:
             await asyncio.to_thread(self._drop_looks, dead, "the run stopped before it reported back")
 
-    async def checkpoints(self, *, user_id: str, session_id: str, messages: Sequence[Any]) -> dict:
+    async def checkpoints(self, *, user_id: str, session_id: str, messages: Sequence[Any],
+                          files: Optional[int] = None, checkpoint: Optional[int] = None,
+                          known: Optional[str] = None) -> dict:
         await self._settle_looks(user_id, session_id)
         journal = Journal(self.root, user_id, session_id)
         if not journal.exists():
-            return {"checkpoints": [], "text": "No file changes are recorded for this session."}
-        try:
-            return await asyncio.to_thread(self._listing, journal, list(messages))
-        except ForeignJournal as exc:
-            return {"checkpoints": [], "text": f"No file changes can be listed: {exc}."}
+            listing = {"checkpoints": [], "text": "No file changes are recorded for this session."}
+        else:
+            try:
+                listing = await asyncio.to_thread(self._listing, journal, list(messages), files, checkpoint)
+            except ForeignJournal as exc:
+                listing = {"checkpoints": [], "text": f"No file changes can be listed: {exc}."}
+        version = hashlib.sha256(json.dumps(listing, sort_keys=True).encode("utf-8")).hexdigest()[:32]
+        if known is not None and known == version:
+            return {"unchanged": True, "version": version}
+        return {**listing, "version": version}
 
     async def diff(self, *, user_id: str, session_id: str, messages: Sequence[Any], checkpoint: int,
                    path: str) -> Optional[dict]:
@@ -1151,12 +1171,19 @@ class FileCheckpointsPlugin(SchemaBasedPluginHook):
         except ForeignJournal:
             return None
 
-    def _load(self, journal: Journal, messages: Sequence[Any]):
-        """(turns in order with their position, their changes, their untracked calls, numbered checkpoints)."""
+    def _load(self, journal: Journal, messages: Sequence[Any], read_on: bool = False):
+        """(turns in order with their position, their changes, their untracked calls, numbered checkpoints).
+
+        ``read_on``: the changes as the last listing of this record read them, with what was added or given its
+        after since -- for the listing only, which shows no ``outside`` (see ``_changes_read_on``)."""
         index = head_index(messages)
         with journal.connect() as conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN")   # one moment of the record for all that is read here
             turns = Journal.turns(conn)
-            changes = Journal.changes(conn, [t.seq for t in turns])
+            seqs = {t.seq for t in turns}
+            changes = ([c for c in self._changes_read_on(journal, conn) if c.turn_seq in seqs] if read_on
+                       else Journal.changes(conn, [t.seq for t in turns]))
             untracked = Journal.untracked(conn, [t.seq for t in turns])
         # By position, then -- between turns dropped behind the same one -- by
         # the tree they grew in (_tree_order), then by when they were recorded.
@@ -1170,17 +1197,43 @@ class FileCheckpointsPlugin(SchemaBasedPluginHook):
                     if any(_effective(c) for c in by_turn.get(turn.seq, ())) or untracked.get(turn.seq)]
         return placed, by_turn, untracked, numbered
 
-    def _listing(self, journal: Journal, messages: Sequence[Any]) -> dict:
+    def _changes_read_on(self, journal: Journal, conn: Any) -> List[Change]:
+        """Every change of the record, in id order, reading only what came since the last listing of it.
+
+        A row added since has a higher id, one given its after since a higher after_seq (Journal.tally); a
+        row deleted since leaves the count short of the rows kept, and they are read whole again. What is
+        kept goes stale only in ``outside`` (mark_outside moves neither), which no listing shows -- a rewind
+        and a diff read the record whole. Called under the record's lock."""
+        key = str(journal.directory)
+        journal_id, count, top_id, top_seq = Journal.tally(conn)
+        kept = self._listed.pop(key, None)
+        if kept is not None and journal_id is not None and kept.journal_id == journal_id:
+            rows = kept.rows
+            for change in Journal.changes_since(conn, kept.top_id, kept.top_seq):
+                rows[change.id] = change   # one added comes after all kept: the order stays the ids'
+        else:
+            rows = {}
+        if len(rows) != count:
+            rows = {change.id: change for change in Journal.changes_since(conn, 0, -1)}
+        if journal_id is not None:   # a record no write reached since journal_id came: read whole each time
+            self._listed[key] = _ReadRows(journal_id, top_id, top_seq, rows)
+            while len(self._listed) > MAX_LISTED_RECORDS:
+                self._listed.popitem(last=False)
+        return list(rows.values())
+
+    def _listing(self, journal: Journal, messages: Sequence[Any], files: Optional[int] = None,
+                 checkpoint: Optional[int] = None) -> dict:
+        """The checkpoints, each with ``file_count`` and its files -- the first ``files`` of them when given,
+        and only ``checkpoint`` when given. ``text`` names all of them either way."""
         with self._lock(journal.directory):
-            placed, by_turn, untracked, numbered = self._load(journal, messages)
+            placed, by_turn, untracked, numbered = self._load(journal, messages, read_on=True)
         entries = []
+        text_entries = []
         for order, turn in numbered:
             pos = order[0]
             effective = [c for c in by_turn.get(turn.seq, ()) if _effective(c)]
-            files = [{"path": c.path, "change": _change_label(c.before, c.after), "changed_at": _stamp(c.changed_at)}
-                     for c in effective]
             dropped = pos != int(pos)
-            entries.append({
+            entry = {
                 # The record's own sequence, not a place in this list: a listing
                 # numbered 1..n shifted when an old turn was forgotten or a
                 # turn's record came late, and "/rewind 3" meant another range.
@@ -1191,11 +1244,23 @@ class FileCheckpointsPlugin(SchemaBasedPluginHook):
                 "question": turn.question,
                 # its newest change; one with only uncounted calls: when the turn was recorded
                 "changed_at": _stamp(max((c.changed_at for c in effective), default=turn.created_at)),
-                "files": files,
+                "file_count": len(effective),
                 "untracked": [{"tool": tool, "count": count}
                               for tool, count in sorted(untracked.get(turn.seq, {}).items())],
-            })
-        return {"checkpoints": entries, "text": _listing_text(entries)}
+            }
+            text_entries.append({**entry, "files": _files(effective[:LISTED_FILES])})
+            if checkpoint is not None and turn.seq != checkpoint:
+                continue
+            shown = effective if files is None else effective[:max(0, files)]
+            if len(shown) < len(effective):
+                # what the files left out are, as they stand, so a change to one of them changes the listing
+                # too: one given its after takes the highest after_seq, one added the highest id, one gone
+                # (deleted, or no change any more) is one fewer
+                left = effective[len(shown):]
+                entry["files_left_out"] = (f"{len(left)}:{sum(c.id for c in left)}:"
+                                           f"{max(c.after_seq for c in left)}")
+            entries.append({**entry, "files": _files(shown)})
+        return {"checkpoints": entries, "text": _listing_text(text_entries)}
 
     async def forget(self, *, user_id: str, session_id: str) -> bool:
         """Delete a session's record (the person deleted the session)."""
@@ -1671,6 +1736,11 @@ def _rewind_text(status: str, what: str, result: dict, alone: bool = False) -> s
     return "\n".join(lines)
 
 
+def _files(changes: Sequence[Change]) -> List[dict]:
+    return [{"path": c.path, "change": _change_label(c.before, c.after), "changed_at": _stamp(c.changed_at)}
+            for c in changes]
+
+
 def _listing_text(entries: List[dict]) -> str:
     if not entries:
         return "No file changes are recorded for this session."
@@ -1679,11 +1749,11 @@ def _listing_text(entries: List[dict]) -> str:
         where = (f"turn {entry['turn']}" if not entry["dropped"]
                  else f"dropped turn (after turn {entry['after_turn']})" if entry["after_turn"]
                  else "dropped turn")
-        files = entry["files"]
+        files, count = entry["files"], entry["file_count"]
         shown = ", ".join(f"{f['change']} {_display(f['path'])}" for f in files[:LISTED_FILES])
-        more = f", +{len(files) - LISTED_FILES} more" if len(files) > LISTED_FILES else ""
+        more = f", +{count - LISTED_FILES} more" if count > LISTED_FILES else ""
         lines.append(f"  {entry['number']:>2}  {where}: \"{entry['question']}\"")
-        if files:
-            lines.append(f"      {len(files)} file(s): {shown}{more}")
+        if count:
+            lines.append(f"      {count} file(s): {shown}{more}")
         lines.extend("    " + line.strip() for line in _untracked_lines(entry["untracked"]))
     return "\n".join(lines)

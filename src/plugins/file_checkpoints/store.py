@@ -23,6 +23,7 @@ import shutil
 import sqlite3
 import tempfile
 import time
+import uuid
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -158,6 +159,9 @@ class Journal:
                 conn.execute("INSERT OR IGNORE INTO meta VALUES ('version', ?)", (SCHEMA_VERSION,))
                 conn.execute("INSERT OR IGNORE INTO meta VALUES ('user_id', ?)", (self.user_id,))
                 conn.execute("INSERT OR IGNORE INTO meta VALUES ('session_id', ?)", (self.session_id,))
+                # Which record this is, apart from where it lies: one deleted and made again under the same
+                # address starts its ids anew, and a reader that kept rows of the old one must not take them.
+                conn.execute("INSERT OR IGNORE INTO meta VALUES ('journal_id', ?)", (uuid.uuid4().hex,))
             owner = conn.execute("SELECT value FROM meta WHERE key = 'user_id'").fetchone()
             if owner is None or owner[0] != self.user_id:
                 raise ForeignJournal(f"the record of {self.session_id} is not {self.user_id}'s")
@@ -258,15 +262,26 @@ class Journal:
         if not turn_seqs:
             return []
         marks = ",".join("?" * len(turn_seqs))
-        rows = conn.execute(f"SELECT * FROM changes WHERE turn_seq IN ({marks}) ORDER BY id",
-                            tuple(turn_seqs)).fetchall()
-        return [Change(id=int(row["id"]), turn_seq=int(row["turn_seq"]), path=row["path"],
-                       server=row["server"], tool=row["tool"], before=_before(row), after=_after(row),
-                       outside=row["outside_note"] or "", after_seq=int(row["after_seq"] or 0),
-                       # read before the column was added (a record no call has written to since): absent
-                       changed_at=float((row["changed_at"] if "changed_at" in row.keys() else None)
-                                        or row["recorded_at"] or 0))
-                for row in rows]
+        return [_change(row) for row in conn.execute(f"SELECT * FROM changes WHERE turn_seq IN ({marks}) ORDER BY id",
+                                                     tuple(turn_seqs))]
+
+    @staticmethod
+    def tally(conn: sqlite3.Connection) -> Tuple[Optional[str], int, int, int]:
+        """(the record's id or None for one no write has reached since it was added, rows, highest id, highest
+        after_seq) -- what ``changes_since`` reads on from. Ids only grow and every ``set_after`` takes an
+        after_seq above all others, so a row added or given its after since is above one of the two; a row
+        deleted shows only in the count."""
+        found = conn.execute("SELECT value FROM meta WHERE key = 'journal_id'").fetchone()
+        count, top_id, top_seq = conn.execute(
+            "SELECT count(*), COALESCE(MAX(id), 0), COALESCE(MAX(after_seq), 0) FROM changes").fetchone()
+        return (found[0] if found else None), int(count), int(top_id), int(top_seq)
+
+    @staticmethod
+    def changes_since(conn: sqlite3.Connection, top_id: int, top_seq: int) -> List[Change]:
+        """The rows added or given their after since ``tally`` said (top_id, top_seq). Not a row whose
+        ``outside`` alone was set since (mark_outside): a reader of that keeps nothing."""
+        return [_change(row) for row in conn.execute(
+            "SELECT * FROM changes WHERE id > ? OR after_seq > ? ORDER BY id", (top_id, top_seq))]
 
     @staticmethod
     def untracked(conn: sqlite3.Connection, turn_seqs: Sequence[int]) -> Dict[int, Dict[str, int]]:
@@ -343,6 +358,15 @@ class Journal:
 
     def delete(self) -> None:
         shutil.rmtree(self.directory, ignore_errors=True)
+
+
+def _change(row: sqlite3.Row) -> Change:
+    return Change(id=int(row["id"]), turn_seq=int(row["turn_seq"]), path=row["path"],
+                  server=row["server"], tool=row["tool"], before=_before(row), after=_after(row),
+                  outside=row["outside_note"] or "", after_seq=int(row["after_seq"] or 0),
+                  # read before the column was added (a record no call has written to since): absent
+                  changed_at=float((row["changed_at"] if "changed_at" in row.keys() else None)
+                                   or row["recorded_at"] or 0))
 
 
 def _before(row: sqlite3.Row) -> State:

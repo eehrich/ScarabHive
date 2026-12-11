@@ -40,11 +40,16 @@ class FileRewinder(Protocol):
     """What the chat surfaces call. Implemented by the file_checkpoints plugin."""
 
     async def checkpoints(self, *, user_id: str, session_id: str,
-                          messages: Sequence[Any]) -> dict:
+                          messages: Sequence[Any], files: Optional[int] = None,
+                          checkpoint: Optional[int] = None, known: Optional[str] = None) -> dict:
         """The checkpoints of a session, oldest first:
-        ``{"checkpoints": [{"number", "turn", "dropped", "question", "files": [...],
-        "untracked": [...]}], "text": str}``. ``turn`` is the 1-based turn of the
-        conversation the checkpoint stands before, None for a turn /undo dropped."""
+        ``{"checkpoints": [{"number", "turn", "dropped", "question", "file_count", "files": [...],
+        "untracked": [...]}], "text": str, "version": str}``. ``turn`` is the 1-based turn of the
+        conversation the checkpoint stands before, None for a turn /undo dropped.
+        ``files``: only the first that many files of each (``files_left_out`` then
+        stands for the rest, so a change to one of them changes the answer);
+        ``checkpoint``: that one alone. ``known`` equal to the answer's ``version``:
+        ``{"unchanged": True, "version": str}`` instead."""
         ...
 
     async def rewind(self, *, user_id: str, session_id: str, messages: Sequence[Any],

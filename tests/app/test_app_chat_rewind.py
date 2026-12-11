@@ -204,6 +204,22 @@ class TestRewind:
         assert tree(api.rig.work) == {"a.txt": b"original\r\n"}
         assert await _questions_on_disk(api) == ["first", "second"]
 
+    async def test_the_listing_takes_a_files_cap_one_checkpoint_and_the_version_it_answered(self, api):
+        await _two_turns(api)
+
+        async with _client(api.app) as client:
+            capped = await client.get("/chat/checkpoints", params={"session_id": SID, "files": 1}, timeout=30)
+            version = capped.json()["version"]
+            again = await client.get("/chat/checkpoints", timeout=30,
+                                     params={"session_id": SID, "files": 1, "known": version})
+            one = await client.get("/chat/checkpoints", params={"session_id": SID, "checkpoint": 2}, timeout=30)
+
+        assert capped.status_code == 200, capped.text
+        second = capped.json()["checkpoints"][1]
+        assert (second["file_count"], len(second["files"])) == (2, 1), second
+        assert again.json() == {"session_id": SID, "unchanged": True, "version": version}
+        assert [(c["number"], len(c["files"])) for c in one.json()["checkpoints"]] == [(2, 2)]
+
     async def test_a_checkpoint_shows_its_diff_per_file(self, api):
         await _two_turns(api)
         a = str(api.rig.work / "a.txt")

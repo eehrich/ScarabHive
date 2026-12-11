@@ -283,6 +283,117 @@
     return kept && at > 0;
   });
 
+  const asked = async () => (await (await fetch('/stub/asked')).json());
+
+  await check('a refresh while the listing is asked waits for it and then asks once, with the version it holds', async () => {
+    await fetch('/stub/slow?seconds=0.5', { method: 'POST' });
+    const before = (await asked()).listings.length;
+    for (let i = 0; i < 5; i += 1) {   // a wave of run events, faster than an answer comes
+      doc().dispatchEvent(new CustomEvent('refresh', { detail: { auto: true, live: true } }));
+      await sleep(50);
+    }
+    await sleep(2000);
+    const seen = await asked();   // before the stub is set back, which starts its count anew
+    await fetch('/stub/slow?seconds=0', { method: 'POST' });
+    const sent = seen.listings.slice(before);
+    return seen.most_at_once === 1 && sent.length === 2
+      && sent.every((one) => one.files === 30 && one.checkpoint === null && !!one.known);
+  });
+
+  await check('a checkpoint with more files than are listed names the first and opens whole on demand', async () => {
+    await fetch('/stub/big-checkpoint?number=9&files=35', { method: 'POST' });
+    await refreshed('the big checkpoint', () => card(9));
+    const rows = () => card(9).querySelectorAll('details.fc-file').length;
+    const more = card(9).querySelector('[data-whole]');
+    const first = rows() === 30 && more.textContent.includes('5 more files')
+      && card(9).querySelector('[data-review-all]').getAttribute('aria-pressed') === 'false';
+    more.click();
+    await until('all its files', () => rows() === 35);
+    const sent = (await asked()).listings.at(-1);
+    return first && !card(9).querySelector('[data-whole]') && sent.checkpoint === 9 && sent.files === null;
+  });
+
+  await check('a review of all files of a checkpoint with files left out marks every one of them', async () => {
+    await fetch('/stub/big-checkpoint?number=10&files=33', { method: 'POST' });
+    await refreshed('the second big checkpoint', () => card(10));
+    card(10).querySelector('[data-review-all]').click();
+    await until('every file marked', () => card(10).querySelectorAll('details.fc-file.fc-reviewed').length === 33);
+    return card(10).querySelector('[data-review-all]').getAttribute('aria-pressed') === 'true';
+  });
+
+  await check('an answer is drawn while the next listing is still asked', async () => {
+    await fetch('/stub/slow?seconds=1', { method: 'POST' });
+    await fetch('/stub/new-checkpoint?number=11', { method: 'POST' });
+    for (let i = 0; i < 2; i += 1) {   // the second waits behind the first
+      doc().dispatchEvent(new CustomEvent('refresh', { detail: { auto: true, live: true } }));
+      await sleep(100);
+    }
+    await sleep(1300);   // the first answer is in (after a second), the second not yet (after two)
+    const drawn = !!card(11);
+    await sleep(1200);
+    await fetch('/stub/slow?seconds=0', { method: 'POST' });
+    return drawn;
+  });
+
+  await check('an unchanged listing moves a checkpoint on with the clock', async () => {
+    const win = doc().defaultView;
+    const RealDate = win.Date;
+    const heading = () => card(11).closest('.fc-group').querySelector('.pk-section-title').textContent;
+    const was = heading();
+    win.Date = class extends RealDate {   // three days on
+      constructor(...args) { if (args.length) super(...args); else super(RealDate.now() + 3 * 864e5); }
+    };
+    try {
+      const before = (await asked()).listings.length;
+      doc().dispatchEvent(new CustomEvent('refresh', { detail: { auto: false } }));
+      await until('the listing asked', async () => (await asked()).listings.length > before);
+      await sleep(300);
+      return was === 'Last hour' && heading() === 'Last 7 days' && !!(await asked()).listings.at(-1).known;
+    } finally {
+      win.Date = RealDate;
+    }
+  });
+
+  await check('a checkpoint that changes while all its files are asked shows all of them, not the button again', async () => {
+    await fetch('/stub/big-checkpoint?number=12&files=32', { method: 'POST' });
+    await refreshed('the checkpoint', () => card(12));
+    await fetch('/stub/slow?seconds=1', { method: 'POST' });
+    card(12).querySelector('[data-whole]').click();   // its answer comes in a second
+    await sleep(200);
+    await fetch('/stub/slow?seconds=0', { method: 'POST' });
+    await fetch('/stub/big-checkpoint?number=12&files=34', { method: 'POST' });
+    await refreshed('the listing that changed it', () => card(12).querySelector('[data-whole]')?.textContent.includes('4 more'));
+    await sleep(2000);
+    return card(12).querySelectorAll('details.fc-file').length === 34 && !card(12).querySelector('[data-whole]');
+  });
+
+  await check('a checkpoint opened whole that a listing changes is asked whole again', async () => {
+    await until('all of it', () => card(12).querySelectorAll('details.fc-file').length === 34);
+    const before = (await asked()).listings.length;
+    await fetch('/stub/big-checkpoint?number=12&files=36', { method: 'POST' });
+    await refreshed('all of it again', () => card(12).querySelectorAll('details.fc-file').length === 36);
+    const sent = (await asked()).listings.slice(before);
+    return !card(12).querySelector('[data-whole]') && sent.some((one) => one.checkpoint === 12);
+  });
+
+  await check('a checkpoint asked whole again by a listing that fails falls back to its first files without a toast', async () => {
+    const toasts = () => doc().querySelectorAll('.pk-toast').length;
+    const was = toasts();
+    await fetch('/stub/fail-whole?on=true', { method: 'POST' });
+    try {
+      await fetch('/stub/big-checkpoint?number=12&files=38', { method: 'POST' });
+      await refreshed('its first files', () => card(12).querySelector('[data-whole]')?.textContent.includes('8 more'));
+      const before = (await asked()).listings.length;
+      await refreshed('the listing after', async () => (await asked()).listings.length > before);
+      await sleep(300);
+      const sent = (await asked()).listings.slice(before);
+      return toasts() === was && card(12).querySelectorAll('details.fc-file').length === 30
+        && sent.every((one) => one.checkpoint === null);   // not asked again on every listing
+    } finally {
+      await fetch('/stub/fail-whole?on=false', { method: 'POST' });
+    }
+  });
+
   await fetch('/__results', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(results) });
 </script>
 </body>

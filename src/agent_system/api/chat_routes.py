@@ -457,6 +457,9 @@ async def chat_undo(request: Request, force: bool = Query(default=False),
 @router.get("/chat/checkpoints")
 async def chat_checkpoints(request: Request, session_id: str = Query(...),
                            agent_name: Optional[str] = Query(default=None),
+                           files: Optional[int] = Query(default=None, ge=0),
+                           checkpoint: Optional[int] = Query(default=None),
+                           known: Optional[str] = Query(default=None, max_length=64),
                            ctx: AppContext = Depends(app_context)):
     """The file checkpoints of a session -- bare `/rewind`.
 
@@ -464,6 +467,11 @@ async def chat_checkpoints(request: Request, session_id: str = Query(...),
     file_checkpoints plugin records them), oldest first and numbered: the
     number is what `/rewind <n>` takes. Read off the conversation as the
     record has it, which is what the browser shows.
+
+    Each carries ``file_count``; ``files`` names the first that many files of
+    each (``files_left_out`` then stands for the rest), ``checkpoint`` lists
+    that one alone. ``version`` stands for the answer: given back as
+    ``known`` while nothing changed, the answer is ``{"unchanged": true}``.
     """
     current_user = await ctx.enforce_endpoint_security(request)
     user_id = viewer(current_user)
@@ -471,7 +479,8 @@ async def chat_checkpoints(request: Request, session_id: str = Query(...),
     await _session_agent_for(ctx, request, session_id, user_id, agent_name, current_user)
     record = await session_record(session_id, user_id)
     listing = await rewinder.checkpoints(user_id=user_id, session_id=session_id,
-                                         messages=record.get("messages") or [])
+                                         messages=record.get("messages") or [],
+                                         files=files, checkpoint=checkpoint, known=known)
     return {"session_id": session_id, **listing}
 
 

@@ -4,9 +4,18 @@ import { api, ApiError, html, render, update, icon, session, confirm, toast, dif
 
 const view = document.getElementById('filesView');
 const hideSwitch = document.getElementById('hideReviewed');
-let latest = 0;
-// What the last answer listed, for drawing it again when a mark changes.
-let shown = { id: null, entries: [] };
+// What the last answer listed, for drawing it again when a mark changes; its version is sent back as known, and
+// while nothing changed the answer is a word, not the listing again.
+let shown = { id: null, entries: [], version: null };
+// A listing names the first FILES_SHOWN files of a checkpoint; one the viewer opened whole is held here, with
+// what its entry in the listing was then: a listing that says otherwise of it has it asked again.
+const FILES_SHOWN = 30;
+let whole = new Map();   // checkpoint number -> { seen: its entry as listed, entry: with all its files }
+const asking = new Set();   // checkpoint numbers whose files are being asked for whole
+// One listing asked at a time: a run says something every moment, and an answer can take longer than that. An
+// answer is shown even when another listing is waiting -- that one follows -- unless the session changed meanwhile.
+let loading = false;
+let again = false;
 
 // What the viewer marked reviewed: a help to find their way, kept in this browser only. Per session, a file's
 // change at the moment it was made -- a later change to it in the same checkpoint is unreviewed again.
@@ -124,9 +133,20 @@ function countedRow(entry, id) {
     ${when(entry.changed_at)}</div>`;
 }
 
+const countOf = (entry) => entry.file_count ?? entry.files.length;
+const seenAs = (entry) => JSON.stringify(entry);
+// The files of a checkpoint as far as they are known: all of them once opened whole, else the first ones.
+function filesOf(entry) {
+  const held = whole.get(entry.number);
+  return held && held.seen === seenAs(entry) ? held.entry.files : entry.files;
+}
+
 function checkpointCard(entry, id, marks) {
-  if (!entry.files.length) return countedRow(entry, id);
-  const all = entry.files.every((file) => marks.has(markOf(entry, file)));
+  if (!countOf(entry)) return countedRow(entry, id);
+  const files = filesOf(entry);
+  const left = countOf(entry) - files.length;
+  // reviewed whole only when every file is known and marked
+  const all = !left && files.every((file) => marks.has(markOf(entry, file)));
   return html`<div class="pk-card${all ? ' fc-all-reviewed' : ''}" data-session="${id}" data-card="${entry.number}">
     <div class="pk-card-head pk-row">
       <h3 class="pk-card-title pk-grow">Checkpoint ${entry.number} <span class="pk-muted">· ${where(entry)}</span></h3>
@@ -138,7 +158,9 @@ function checkpointCard(entry, id, marks) {
         title="Put every file back as it was before this checkpoint -- the later ones' changes too">${icon('rotate-ccw', { size: 'sm' })} Restore to here</button>`}
     </div>
     ${entry.question && html`<p class="pk-muted" style="margin:0 0 var(--space-2)">${entry.question}</p>`}
-    <div class="pk-stack">${entry.files.map((file) => fileRow(entry, file, marks))}</div>
+    <div class="pk-stack">${files.map((file) => fileRow(entry, file, marks))}</div>
+    ${left > 0 && html`<button class="pk-btn pk-btn--sm pk-btn--ghost" data-whole="${entry.number}">
+      ${icon('chevron-down', { size: 'sm' })} ${left} more file${left === 1 ? '' : 's'}</button>`}
     ${untrackedLine(entry.untracked || [])}
   </div>`;
 }
@@ -197,34 +219,93 @@ function draw() {
 }
 
 async function load() {
-  const request = ++latest;  // switching fast: only the newest answer is shown
+  if (loading) { again = true; return; }
+  loading = true;
+  try {
+    await loadNow();
+  } finally {
+    loading = false;
+    if (again) { again = false; load(); }
+  }
+}
+
+async function loadNow() {
   const id = session.shown;
   if (!id) {
-    shown = { id: null, entries: [] };
+    shown = { id: null, entries: [], version: null };
+    whole = new Map();
     update(view, empty('No session', 'The panel follows the session that is open in the chat.'));
     setTitle('Files');
     return;
   }
+  const known = shown.id === id && shown.version ? { known: shown.version } : {};
   let data;
   try {
-    data = await api(`/chat/checkpoints?${query({ session_id: id })}`, { quiet: true });
+    data = await api(`/chat/checkpoints?${query({ session_id: id, files: FILES_SHOWN, ...known })}`, { quiet: true });
   } catch (error) {
-    if (request !== latest) return;
+    if (session.shown !== id) return;
     const text = error instanceof ApiError && error.status === 404 ? 'This session no longer exists' : error.message;
-    shown = { id: null, entries: [] };
+    shown = { id: null, entries: [], version: null };
+    whole = new Map();
     setTitle('Files');
     update(view, html`<div class="pk-empty">${icon('circle-alert')}<div class="pk-empty-title">${text}</div></div>`);
     return;
   }
-  if (request !== latest) return;
-  const entries = data.checkpoints || [];
-  setTitle(entries.length ? `Files · ${entries.length}` : 'Files');
-  shown = { id, entries };
-  if (!entries.length) {
-    update(view, empty('No file changes', 'Nothing the agent changed through its file tools is recorded for this session.'));
-    return;
+  if (session.shown !== id) return;
+  if (!data.unchanged) {
+    const entries = data.checkpoints || [];
+    if (shown.id !== id) whole = new Map();
+    setTitle(entries.length ? `Files · ${entries.length}` : 'Files');
+    shown = { id, entries, version: data.version || null };
+    if (!entries.length) {
+      update(view, empty('No file changes', 'Nothing the agent changed through its file tools is recorded for this session.'));
+      return;
+    }
+  }
+  if (!shown.entries.length) return;
+  draw();   // unchanged too: "Last hour" and "Today" move on with the clock
+  // what was opened whole and has changed since: asked again, the others stay as they were -- and one being asked
+  // already checks the listing itself when its answer comes
+  for (const entry of shown.entries) {
+    if (session.shown !== id) return;   // the next listing is the other session's
+    const held = whole.get(entry.number);
+    if (held && held.seen !== seenAs(entry) && !asking.has(entry.number)) await openWhole(id, entry, { quietly: true });
+  }
+}
+
+// All files of one checkpoint, asked for when the viewer wants them (or a review of all of them).
+// A listing that changed the entry while it was asked has it asked again, or the button would come back.
+// Asked again by a listing, a failure says nothing and lets the checkpoint fall back to its first files: no toast
+// the viewer did not ask for, and not asked again on every listing that follows.
+async function openWhole(id, entry, { quietly = false } = {}) {
+  asking.add(entry.number);
+  try {
+    return await openWholeNow(id, entry, quietly);
+  } finally {
+    asking.delete(entry.number);
+  }
+}
+
+async function openWholeNow(id, entry, quietly) {
+  let full;
+  for (;;) {
+    let data;
+    try {
+      data = await api(`/chat/checkpoints?${query({ session_id: id, checkpoint: entry.number })}`, { quiet: true });
+    } catch (error) {
+      if (!quietly) toast(error.message, { kind: 'error' });
+      else if (shown.id === id) { whole.delete(entry.number); draw(); }
+      return null;
+    }
+    full = (data.checkpoints || [])[0];
+    if (!full || shown.id !== id || session.shown !== id) return null;   // the viewer went on to another session
+    whole.set(entry.number, { seen: seenAs(entry), entry: full });
+    const now = shown.entries.find((e) => e.number === entry.number);
+    if (!now || seenAs(now) === seenAs(entry)) break;
+    entry = now;
   }
   draw();
+  return full;
 }
 
 function toggleMarks(id, wanted, on) {
@@ -320,7 +401,17 @@ view.addEventListener('click', (event) => {
   const all = event.target.closest('[data-review-all]');
   if (all) {
     const entry = shown.entries.find((e) => String(e.number) === all.dataset.reviewAll);
-    if (entry) toggleMarks(id, entry.files.map((file) => markOf(entry, file)), all.getAttribute('aria-pressed') !== 'true');
+    if (!entry) return;
+    const on = all.getAttribute('aria-pressed') !== 'true';
+    const files = filesOf(entry);
+    if (files.length >= countOf(entry)) toggleMarks(id, files.map((file) => markOf(entry, file)), on);
+    else openWhole(id, entry).then((full) => full && toggleMarks(id, full.files.map((file) => markOf(entry, file)), on));
+    return;
+  }
+  const more = event.target.closest('[data-whole]');
+  if (more) {
+    const entry = shown.entries.find((e) => String(e.number) === more.dataset.whole);
+    if (entry) openWhole(id, entry);
     return;
   }
   const back = event.target.closest('[data-rewind], [data-revert], [data-revert-file]');

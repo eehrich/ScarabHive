@@ -8,9 +8,13 @@ mounts plugins; the chat endpoints behind it are a stub.
 """
 from __future__ import annotations
 
+import asyncio
 import copy
+import hashlib
+import json
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Optional
 
 import pytest
 from fastapi import FastAPI, HTTPException, Request
@@ -61,10 +65,33 @@ def stub_app(store: Path) -> FastAPI:
     calls: list = []
     diffs: list = []
     listed = copy.deepcopy(CHECKPOINTS)
+    asking = {"now": 0, "most_at_once": 0, "slow": 0.0, "fail_whole": False, "listings": []}
 
     @app.get("/chat/checkpoints")
-    async def checkpoints(session_id: str):
-        return {"session_id": session_id, "checkpoints": listed, "text": ""}
+    async def checkpoints(session_id: str, files: Optional[int] = None, checkpoint: Optional[int] = None,
+                          known: Optional[str] = None):
+        # as the plugin answers: a count per checkpoint, the first `files` of them, and unchanged for a known version
+        asking["listings"].append({"files": files, "checkpoint": checkpoint, "known": known})
+        if checkpoint is not None and asking["fail_whole"]:
+            raise HTTPException(status_code=500, detail="whole checkpoint failed")
+        asking["now"] += 1
+        asking["most_at_once"] = max(asking["most_at_once"], asking["now"])
+        try:
+            await asyncio.sleep(asking["slow"])
+            entries = []
+            for entry in listed:
+                if checkpoint is not None and entry["number"] != checkpoint:
+                    continue
+                entry = {**entry, "file_count": len(entry["files"])}
+                if files is not None and len(entry["files"]) > files:
+                    entry["files"], entry["files_left_out"] = entry["files"][:files], str(len(entry["files"]) - files)
+                entries.append(entry)
+            version = hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()
+            if known == version:
+                return {"session_id": session_id, "unchanged": True, "version": version}
+            return {"session_id": session_id, "checkpoints": entries, "text": "", "version": version}
+        finally:
+            asking["now"] -= 1
 
     @app.get("/chat/checkpoints/diff")
     async def diff(session_id: str, checkpoint: int, path: str):
@@ -99,6 +126,27 @@ def stub_app(store: Path) -> FastAPI:
         listed.append({"number": number, "turn": number, "after_turn": None, "dropped": False, "question": "more",
                        "changed_at": RECENT, "untracked": [],
                        "files": [{"path": f"/w/n{i}.txt", "change": "created", "changed_at": RECENT} for i in range(6)]})
+
+    @app.get("/stub/asked")
+    async def stub_asked():
+        return asking
+
+    @app.post("/stub/slow")
+    async def slow(seconds: float):
+        asking["slow"] = seconds
+        asking["most_at_once"] = 0
+
+    @app.post("/stub/fail-whole")
+    async def fail_whole(on: bool):   # a checkpoint asked for whole fails, the listing does not
+        asking["fail_whole"] = on
+
+    @app.post("/stub/big-checkpoint")
+    async def big_checkpoint(number: int, files: int):   # a tree copied in: more files than a listing names
+        listed[:] = [entry for entry in listed if entry["number"] != number]   # asked again: it grew
+        listed.append({"number": number, "turn": number, "after_turn": None, "dropped": False, "question": "copy",
+                       "changed_at": RECENT, "untracked": [],
+                       "files": [{"path": f"/w/tree{number}/f{i:02}.txt", "change": "created", "changed_at": RECENT}
+                                 for i in range(files)]})
 
     @app.post("/stub/touch")
     async def touch():   # /w/a.txt changed once more within its checkpoint
@@ -144,6 +192,14 @@ EXPECTED = [
     'a file changed again since asks for its diff anew',
     'at the top a new checkpoint shows at the top',
     'a file read and marked reviewed while those are hidden lets what follows move up',
+    'a refresh while the listing is asked waits for it and then asks once, with the version it holds',
+    'a checkpoint with more files than are listed names the first and opens whole on demand',
+    'a review of all files of a checkpoint with files left out marks every one of them',
+    'an answer is drawn while the next listing is still asked',
+    'an unchanged listing moves a checkpoint on with the clock',
+    'a checkpoint that changes while all its files are asked shows all of them, not the button again',
+    'a checkpoint opened whole that a listing changes is asked whole again',
+    'a checkpoint asked whole again by a listing that fails falls back to its first files without a toast',
 ]
 
 
