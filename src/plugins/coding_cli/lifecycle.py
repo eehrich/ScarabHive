@@ -21,7 +21,7 @@ from plugins.mcp_client.auth import build_auth_headers
 from plugins.mcp_client.connection import _SSE_ALIASES
 
 from . import run as cli
-from . import task_parts
+from . import task_parts, transcript
 from .live import LiveRun
 from . import constants
 from .common import _NotResumable, _label
@@ -215,12 +215,17 @@ class RunLifecycle:
         servers = spec["mcp_servers"] if mode != "plan" else {}
         gateway = spec["gateway"] if mode != "plan" else None
         local_tools = {task_tool_name: run_parts.local_tool()} if (run_parts is not None and task_tool_name) else None
+        if gateway and self.transcript_tool:
+            conversations = (self._agy_home(user_id) / ".gemini" / "antigravity-cli" / "conversations"
+                             if self.agy else None)     # agy's stream carries no tool result: its own store does
+            local_tools = {**(local_tools or {}),
+                           transcript.TOOL_NAME: transcript.local_tool(self._root() / "runs", run_id, conversations)}
         gw_instance = gateway["instance"] if gateway else (task_gateway if local_tools else None)
         token, url = self._grant(run_id, user_id, session_id, request_id, gateway, pin, session_vars,
                                  max_run_s, gw_instance, local_tools, run_parts, gateway_url)
         env, mcp = self._child_env(run_id, user_id, max_run_s, servers, token, url)
         cmd = self._command(worktree, mode, model, effort, resume, schema, mcp, servers, spec, room, token, url,
-                            eager, local_tools, task_tool_name, media_dir, agy_files, claude_images)
+                            eager, local_tools, task_tool_name, media_dir, agy_files, claude_images, run_id)
         record = {"run_id": run_id, "instance_name": self.name, "cli": self.cli,
                   "max_run_s": max_run_s, "asked_run_s": asked_run_s,
                   "asked_utilization": asked_utilization,
@@ -278,20 +283,29 @@ class RunLifecycle:
     def _command(self, worktree: Path, mode: str, model: str, effort: str, resume: str, schema: Optional[dict],
                  mcp: Path, servers: dict, spec: dict, room: bool, token: Optional[str], url: str,
                  eager: Sequence[str], local_tools: Optional[dict], task_tool_name: str, media_dir: str,
-                 agy_files: Sequence[tuple[str, bytes]], claude_images: Sequence[dict[str, str]]) -> list:
+                 agy_files: Sequence[tuple[str, bytes]], claude_images: Sequence[dict[str, str]],
+                 run_id: str = "") -> list:
         """The CLI's command line; for agy, the gateway and the media it reads written into the worktree."""
         rules = worktree / "CLAUDE.md"
         if self.agy:
             if token:
                 agy_eager = list(eager)
-                if task_tool_name and local_tools and task_tool_name not in agy_eager:
-                    agy_eager.append(task_tool_name)
+                for name in (task_tool_name, transcript.TOOL_NAME):
+                    if name and name in (local_tools or {}) and name not in agy_eager:
+                        agy_eager.append(name)
                 cli.agy_gateway(worktree, url, token, agy_eager)
             if media_dir and agy_files:
                 cli.agy_write_media(worktree, media_dir, agy_files)
             cmd = cli.build_agy_command(self.command, mode=mode, model=model, effort=effort,
                                         resume=resume, json_schema=schema)
         else:
+            if transcript.TOOL_NAME in (local_tools or {}):
+                # The system prompt survives a compaction, a summary may not name the tool: told there, and once --
+                # Claude Code records the first run's system prompt and sends that on every resume.
+                own = rules.read_text(encoding="utf-8", errors="replace") if rules.is_file() else ""
+                told = transcript.note(f"mcp__{cli.GATEWAY_SERVER}__{transcript.TOOL_NAME}")
+                rules = self._file(run_id, "system.md")
+                rules.write_text(f"{own}\n\n{told}" if own else told, encoding="utf-8")
             cmd = cli.build_command(self.command, mode=mode, mcp_config=mcp, allowed_commands=self.allowed_commands,
                                     mcp_servers={**{n: (getattr(c, "tools", None) and c.tools.blocked) or []
                                                     for n, c in servers.items()},
@@ -331,17 +345,20 @@ class RunLifecycle:
             url = gateway_url
         return token, url
 
+    def _agy_home(self, user_id: str) -> Path:
+        """An agy run's home, one per ScarabHive user: what agy keeps there (conversations for a resume, memories) is
+        not handed from one user's runs to another's. The local operator of an agent-run process acts as the admin
+        and uses the admin's (operator_account)."""
+        home_user = str(operator_account(user_id, getattr(self.system_config, "auth", None)))
+        return (self._root() / "agy_home" / (re.sub(r"[^A-Za-z0-9_-]", "_", home_user)[:60] or "_")).resolve()
+
     def _child_env(self, run_id: str, user_id: str, max_run_s: float, servers: dict, token: Optional[str],
                    url: str) -> tuple[dict, Path]:
         """The CLI's environment and the MCP config it loads: the workdir's servers, the gateway with the run's
         token -- their secrets in the environment only, the file names the variables."""
         env, values = {**cli.child_env(self.pass_env), **self.env}, {}
         if self.agy:
-            # One per ScarabHive user: what agy keeps there (conversations for a resume, memories) is not handed
-            # from one user's runs to another's. The local operator of an agent-run process acts as the admin
-            # and uses the admin's (operator_account).
-            home_user = str(operator_account(user_id, getattr(self.system_config, "auth", None)))
-            cli.agy_home(self._root() / "agy_home" / (re.sub(r"[^A-Za-z0-9_-]", "_", home_user)[:60] or "_"), env)
+            cli.agy_home(self._agy_home(user_id), env)
         else:
             # Claude Code gives up on an MCP tool that says nothing for 5 min (its default): a tool that works
             # longer without a word was given up on and called again. The run's own limit bounds a call.
@@ -386,6 +403,8 @@ class RunLifecycle:
             note = cli.agy_note(gateway["tools"] if gateway and token else None,
                                 eager if gateway and token else (),
                                 task_tool=task_tool_name if local_tools and token else "")
+            if transcript.TOOL_NAME in (local_tools or {}) and token:
+                note += transcript.agy_note()     # counted against the task's bound as well (request.py)
             stdin = cli.agy_input(note + (inline_task if inline_task is not None else task))
         else:
             # Before the task as well, its own block in a room: the same for every run with the same tools. *told*:

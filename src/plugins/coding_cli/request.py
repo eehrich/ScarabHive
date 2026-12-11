@@ -16,7 +16,7 @@ from typing import Any, Optional
 
 
 from . import run as cli
-from . import task_parts
+from . import task_parts, transcript
 from .common import _NotResumable, _Refused, _no_claude, _utilization_ok
 from .constants import (
     CLIS, CODE_BUSY, CODE_LIMIT, CODE_RESUME, CODE_TASK, EFFORTS,
@@ -274,8 +274,9 @@ class RunRequest:
             max_task_tokens = self.max_task_tokens
             runner_tools = gateway["tools"] if gateway and mode != "plan" else None
             active_gateway = gateway if mode != "plan" else None
-            # As agy reads it: the note before the task included (_start).
-            tokens = estimate_content_tokens(cli.agy_note(runner_tools, eager) + task)
+            # As agy reads it: the notes before the task included (_start).
+            told = transcript.agy_note() if self.transcript_tool and active_gateway else ""
+            tokens = estimate_content_tokens(cli.agy_note(runner_tools, eager) + told + task)
             inherited = self._pending_task_parts(prior)
             if tokens > max_task_tokens:
                 if self.outsource_long_task:
@@ -285,7 +286,7 @@ class RunRequest:
                         # new parts replace the earlier ones on it.
                         candidate_tool = (inherited.tool_name if inherited is not None
                                           else _pick_task_tool_name([*(runner_tools or ()), *eager]))
-                        final_note = cli.agy_note(runner_tools, eager, task_tool=candidate_tool)
+                        final_note = cli.agy_note(runner_tools, eager, task_tool=candidate_tool) + told
                         outsourced = task_parts.outsource(
                             task,
                             max_tokens=max_task_tokens,
@@ -306,7 +307,7 @@ class RunRequest:
             elif inherited is not None:
                 gw_instance, gw_url = await self._task_gateway(active_gateway, configured_gateway)
                 if gw_instance and gw_url:
-                    note_with_task = cli.agy_note(runner_tools, eager, task_tool=inherited.tool_name)
+                    note_with_task = cli.agy_note(runner_tools, eager, task_tool=inherited.tool_name) + told
                     if estimate_content_tokens(note_with_task + task) <= max_task_tokens:
                         run_parts = inherited
                         task_tool_name = inherited.tool_name

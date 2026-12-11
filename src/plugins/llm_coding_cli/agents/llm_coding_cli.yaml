@@ -57,6 +57,15 @@ plugins:
       # The longest answer handed back; a longer one fails the call.
       max_result_chars: 200000
       pass_env: []
+      env:
+        # Claude Code compacts its own context only near the end of the model's window, far beyond what the agent
+        # keeps: a run that goes on and on reads it all from the cache on every turn, which outweighs the one cold
+        # call after a compaction by far (measured on long agent runs). It compacts at the claude-code profiles'
+        # context_window instead, where context_engineer's thresholds lie -- move both together.
+        CLAUDE_CODE_AUTO_COMPACT_WINDOW: "400000"
+      # What a run saw before Claude Code compacted it stays searchable: a run without file tools cannot read its
+      # own log, and the agent's context tools do not hold the CLI's inner conversation.
+      transcript_tool: true
 
     agy_llm:
       type: coding_cli
@@ -87,6 +96,9 @@ plugins:
       max_task_chars: 1000000
       max_result_chars: 200000
       pass_env: []
+      # agy compacts too (its checkpoints), and its stream carries no tool result: the tool reads them from agy's
+      # own conversation store (coding_cli guide).
+      transcript_tool: true
 
 llm_system:
   models:
@@ -95,14 +107,14 @@ llm_system:
     claude-code-opus:
       provider: claude_code
       model: claude_code_llm/opus
-      context_window: 200000
+      context_window: 400000
       capabilities:
         image_input: true
         streaming: false
     claude-code-sonnet:
       provider: claude_code
       model: claude_code_llm/sonnet
-      context_window: 200000
+      context_window: 400000
       capabilities:
         image_input: true
         streaming: false

@@ -83,6 +83,8 @@ class CodingCliServer(RunRequest, RunSweep, RunRecords, RunLifecycle, RunEnding,
         self.allowed_commands = [str(c) for c in getattr(server_config, "allowed_commands", None) or ()]
         # A web workdir's runs keep their shell only when the operator says so: a page could steer it.
         self.web_with_shell = getattr(server_config, "web_with_shell", False) is True
+        # Runs with a gateway (Claude Code, agy) get a tool to search what they saw before compacting (transcript.py).
+        self.transcript_tool = getattr(server_config, "transcript_tool", False) is True
         if self.agy and self.allowed_commands:
             logger.warning("coding_cli: %s: allowed_commands unused -- an Antigravity run has no shell, headless it "
                            "refuses every command", name)

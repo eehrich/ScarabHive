@@ -89,8 +89,8 @@ and profile per model:
 
 @{table}
 Entry | What it is
-claude_code_llm | coding_cli, @{tt}cli: claude@{utt}; one workdir without files (a room: no worktree, no file tools of Claude Code's own) whose gateway says @{tt}caller@{utt}; @{tt}models: [opus, sonnet, haiku]@{utt}
-agy_llm | coding_cli, @{tt}cli: antigravity@{utt}; one web workdir (agy searches the web in every run) without a gateway; its @{tt}models@{utt} are ids of @{tt}agy models@{utt}
+claude_code_llm | coding_cli, @{tt}cli: claude@{utt}; one workdir without files (a room: no worktree, no file tools of Claude Code's own) whose gateway says @{tt}caller@{utt}; @{tt}models: [opus, sonnet, haiku]@{utt}; Claude Code compacts at 400k, the opus and sonnet profiles' @{tt}context_window@{utt} (@{tt}env: CLAUDE_CODE_AUTO_COMPACT_WINDOW@{utt}) and a run searches what it saw before with @{tt}transcript_tool@{utt} (coding_cli guide)
+agy_llm | coding_cli, @{tt}cli: antigravity@{utt}; one web workdir (agy searches the web in every run) whose gateway says @{tt}caller@{utt}; its @{tt}models@{utt} are ids of @{tt}agy models@{utt}; it too searches what it saw before compacting with @{tt}transcript_tool@{utt}
 mcp_gateway_llm | mcp_gateway without a runner of its own: every grant is run by the agent that made the call
 @{body}
 
