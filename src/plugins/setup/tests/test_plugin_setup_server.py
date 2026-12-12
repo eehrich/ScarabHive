@@ -140,6 +140,19 @@ class TestTheTools:
         assert refused["status"] == "error" and "administrator" in refused["error"], refused
         assert allowed["status"] == "success", allowed
 
+    @pytest.mark.parametrize("tool, args", [
+        ("setup_llm_models", {}),
+        ("setup_llm_entry", {"section": "models", "name": "no-such-model"}),
+        ("setup_llm_write", {"section": "models", "name": "no-such-model", "entry": None, "target": "config"}),
+    ])
+    @pytest.mark.parametrize("who", ["bob", "anonymous"])
+    async def test_the_llm_tools_refuse_whoever_is_no_admin(self, server, users, tool, args, who):
+        refused = await server.call_with_status(tool, {**args, "_user_id": who})
+        allowed = await server.call_with_status(tool, {**args, "_user_id": "ada"})
+
+        assert refused["status"] == "error" and "administrator" in refused["error"], refused
+        assert "administrator" not in allowed.get("error", ""), allowed   # past the check: the tool's own answer
+
     async def test_without_authentication_the_one_user_is_the_owner(self, config, users):
         """The API without authentication opens a user database on the first chat all the same (get_db), and its
         runs are "anonymous": the database is there, and still there is only the owner."""

@@ -229,6 +229,11 @@
     const restart = toasts().includes('takes it after a restart') && !toasts().includes('Test the chat');
     const sent = (await written()).keys.at(-1);
     const cleared = keyForm('TAVILY_API_KEY').querySelector('[name=value]').value === '';
+    // the save reads the state again and draws the row as set: typed into before that, the old row would take it
+    await until('the row drawn as set and free', () => {
+      const input = keyForm('TAVILY_API_KEY')?.querySelector('[name=value]');
+      return input && input.placeholder === 'replace' && !input.disabled;
+    });
     await stub({ key_refuse: true });
     keyForm('TAVILY_API_KEY').querySelector('[name=value]').value = 'a refused value';
     keyForm('TAVILY_API_KEY').requestSubmit();
@@ -306,6 +311,108 @@
     const back = $('#readOnly').hidden && Boolean($('#ownKey'));
     await stub({ auth: { shared_signing_key: false, configured_signing_key_known: false } });
     return told && noSave && noButton && back;
+  });
+
+  // LLM models: the listing and the entries are the real ones of this machine's configuration; a write is recorded
+  const llm = async () => (await fetch('/plugins/setup/llm')).json();
+  const llmStub = async () => (await fetch('/__stub/llm')).json();
+  const set = (selector, value, event = 'change') => {
+    $(selector).value = value;
+    $(selector).dispatchEvent(new Event(event));
+  };
+  const row = (name) => $(`#llmTable tr[data-entry="${CSS.escape(name)}"]`);
+
+  await check('the LLM models list every model, a filter narrows them, and profiles show the model they name', async () => {
+    const listing = await llm();
+    await until('the model rows', () => all('#llmTable tr[data-entry]').length === listing.models.length);
+    const name = listing.models[0].name;
+    set('#llmFilter', name, 'input');
+    const narrowed = all('#llmTable tr[data-entry]').length;
+    const wanted = listing.models.filter((m) => JSON.stringify(m).toLowerCase().includes(name.toLowerCase())).length;
+    set('#llmFilter', '', 'input');
+    set('#llmSection', 'profiles');
+    const profile = listing.profiles.find((p) => p.model_ref);
+    const named = row(profile.name)?.textContent.includes(profile.model_ref)
+      && all('#llmTable tr[data-entry]').length === listing.profiles.length;
+    set('#llmSection', 'models');
+    return listing.models.length > 1 && narrowed === wanted && narrowed < listing.models.length && named;
+  });
+
+  await check('an LLM entry opens as YAML for the chosen place, a preview shows the diff, a save sends place and text', async () => {
+    const model = (await llm()).models[0];
+    const entry = await (await fetch(`/plugins/setup/llm/entry?section=models&name=${encodeURIComponent(model.name)}`)).json();
+    set('#llmTarget', 'config');
+    row(model.name).click();
+    await until('the editor', () => !$('#llmEditor').hidden && $('#llmYaml').value === entry.config_yaml);
+    const fileNamed = text('#llmEditorHead').includes(entry.config_file);
+    set('#llmTarget', 'local');
+    const localText = $('#llmYaml').value === entry.local_yaml && text('#llmEditorHead').includes('config/local.yaml');
+    $('#llmYaml').value = 'max_tokens: 4321\n';
+    $('#llmPreview').click();
+    await until('the diff', () => text('#llmDiff').includes('changed'));
+    $('#llmSave').click();
+    const sent = await until('the save', async () => {
+      const written = (await llmStub()).written;
+      return written.length >= 2 && written;
+    });
+    const [preview, save] = sent.slice(-2);
+    // saved: the listing and the entry read again, the button free
+    await until('the save done', () => !$('#llmSave').disabled && !$('#llmSave').getAttribute('aria-busy'));
+    await sleep(300);
+    return fileNamed && localText && preview.dry_run === true && save.dry_run === false && save.target === 'local'
+      && save.entry.max_tokens === 4321 && save.name === model.name && save.section === 'models';
+  });
+
+  await check('a refused LLM write keeps what was typed and says why', async () => {
+    await until('the editor open again', () => !$('#llmEditor').hidden);
+    await stub({ llm_refuse: true });
+    $('#llmYaml').value = 'max_tokens: 999\n';
+    $('#llmSave').click();
+    await until('the refusal', () => toasts().includes('does not load'));
+    const kept = $('#llmYaml').value === 'max_tokens: 999\n';
+    await stub({ llm_refuse: false });
+    return kept;
+  });
+
+  await check('removing an entry from the config file asks first, sends an empty text and closes the editor without an error', async () => {
+    const question = () => $('dialog.pk-dialog[open]');
+    const answer = (label) => [...question().querySelectorAll('button')].find((one) => one.textContent.trim() === label).click();
+    const model = (await llm()).models.find((m) => !m.local && m.used_by.length === 0) || (await llm()).models[0];
+    set('#llmTarget', 'config');
+    row(model.name).click();
+    await until('the editor on it', () => !$('#llmEditor').hidden && text('#llmEditorHead').includes(model.name));
+    const before = (await llmStub()).written.length;
+    $('#llmRemove').click();
+    await until('the question', () => question());
+    answer('Remove');
+    const sent = await until('the removal', async () => {
+      const written = (await llmStub()).written;
+      return written.length > before && written.at(-1);
+    });
+    await until('the editor closed', () => $('#llmEditor').hidden);
+    await until('the row gone', () => !row(model.name));
+    await sleep(300);
+    return sent.entry === null && sent.target === 'config' && sent.dry_run === false && sent.name === model.name
+      && $('#llmEditor').hidden && !toasts().includes('404') && !toasts().includes('no model named');
+  });
+
+  await check('the curator button makes a chat session with the curator and has the shell open it', async () => {
+    const asked = [];
+    const listen = (event) => { if (event.data?.type === 'pk:open-session') asked.push(event.data.session_id); };
+    window.addEventListener('message', listen);
+    try {
+      $('#llmCurator').click();
+      // this page acts as the shell from here on: the kit holds what it tells the shell until the shell's hello
+      frame.contentWindow.postMessage({ type: 'pk:init', visible: true, session: null }, location.origin);
+      const made = await until('a session', async () => {
+        const sessions = (await llmStub()).sessions;
+        return sessions.length && sessions;
+      });
+      await until('the shell asked to open it', () => asked.length);
+      return made.length === 1 && asked[0] === made[0];
+    } finally {
+      window.removeEventListener('message', listen);
+    }
   });
 
   await fetch('/__results', {

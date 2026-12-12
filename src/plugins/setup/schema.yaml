@@ -37,14 +37,93 @@ tools:
             description: "LLM profile to try; omit for the default chat agent's first profile"
         additionalProperties: false
 
+  - type: function
+    function:
+      name: "{{ name }}_llm_models"
+      description: >-
+        The LLM models and profiles this installation defines. A model: its fields after `extends`
+        (provider, model id, base_url, context_window, max_tokens, thinking_level), the model it
+        extends, the files that define it, whether config/local.yaml (this machine only) sets fields
+        of it, and the profiles that use it. A profile: the model it names (model_ref) and its
+        description. Agents choose profiles; a profile points at a model entry. At most 120 per
+        section; `query` narrows them to entries whose listing contains it (e.g. "gemini",
+        "openrouter", a model id). Administrators only.
+      parameters:
+        type: object
+        properties:
+          query:
+            type: string
+            description: "Text the entry's listing must contain, case-insensitive; omit for all"
+        additionalProperties: false
+
+  - type: function
+    function:
+      name: "{{ name }}_llm_entry"
+      description: >-
+        One model or profile as each place holds it: `config` is the entry's own fields in the file
+        that defines it (`config_file`), `local` what config/local.yaml sets over it (null: nothing),
+        and for a model `resolved`, every field after `extends` and the local layer. Read this before
+        changing an entry. Administrators only.
+      parameters:
+        type: object
+        properties:
+          section:
+            type: string
+            enum: ["models", "profiles"]
+            description: "models: model entries; profiles: what agents choose, each naming a model"
+          name:
+            type: string
+            description: "The entry's name, as setup_llm_models lists it"
+        required: ["section", "name"]
+        additionalProperties: false
+
+  - type: function
+    function:
+      name: "{{ name }}_llm_write"
+      description: >-
+        Sets one model or profile entry, or takes it out (entry null). `entry` is the whole entry as
+        it should read in that place -- its own fields, not the inherited ones; read it with
+        setup_llm_entry first and change what is to change. target "config": the file that defines
+        it (a new model goes where the model it extends is defined); target "local":
+        config/local.yaml, this machine only, of which only the fields that differ from the config
+        file are written; a field left out there keeps what the config file says, `field: null` takes it
+        away on this machine. A new model usually
+        `extends` an existing one of the same provider and sets `model` (the provider's model id)
+        and what differs. `api_key` may only name a variable like ${OPENROUTER_API_KEY}; a key's
+        value is never written here. dry_run (default true) answers the diff without writing: show
+        it to the user and write with dry_run false once they agree. A write that would not load is
+        put back. Administrators only.
+      parameters:
+        type: object
+        properties:
+          section:
+            type: string
+            enum: ["models", "profiles"]
+            description: "models: model entries; profiles: what agents choose, each naming a model"
+          name:
+            type: string
+            description: "The entry's name: letters, digits, '.', '_', '-'"
+          entry:
+            type: ["object", "null"]
+            description: "The entry's fields in that place; null takes the entry out of it"
+          target:
+            type: string
+            enum: ["config", "local"]
+            description: "config: the file that defines it; local: config/local.yaml, this machine only"
+          dry_run:
+            type: boolean
+            description: "true (default): only the diff; false: write it"
+        required: ["section", "name", "entry", "target"]
+        additionalProperties: false
+
 web_ui:
   panel:
     endpoint: "/plugins/{{ name }}/"
     title: "Setup"
-    description: "What this installation still lacks: API keys, the admin password, its own signing key; test the chat"
+    description: "What this installation still lacks: API keys, the admin password, its own signing key; test the chat; LLM models and profiles"
     icon: settings
     category: admin
-    keywords: [setup, install, keys, api key, openrouter, admin, password, first start, onboarding]
+    keywords: [setup, install, keys, api key, openrouter, admin, password, first start, onboarding, llm, models, profiles]
     window: {width: 900, height: 720}
 
   # /plugins/setup/* is admin only by its rule in config/security.yaml (plugin_security); the data endpoints check
@@ -73,6 +152,36 @@ web_ui:
       handler: "post_key"
       response_type: "json"
       description: "Write one key the configuration names into config/local.env and reload the config; never returns the value"
+
+    - path: "/llm"
+      method: "GET"
+      handler: "get_llm"
+      response_type: "json"
+      description: "Every LLM model and profile, where it is defined and whether config/local.yaml sets it"
+
+    - path: "/llm/entry"
+      method: "GET"
+      handler: "get_llm_entry"
+      response_type: "json"
+      description: "One model or profile as the config file and config/local.yaml hold it, as YAML"
+
+    - path: "/llm/entry"
+      method: "POST"
+      handler: "post_llm_entry"
+      response_type: "json"
+      description: "Write one model or profile into its config file or config/local.yaml (dry run: the diff), then reload"
+
+    - path: "/llm/reload"
+      method: "POST"
+      handler: "post_llm_reload"
+      response_type: "json"
+      description: "Re-read the config, so the chat takes what the curator wrote"
+
+    - path: "/llm/curator"
+      method: "POST"
+      handler: "post_llm_curator"
+      response_type: "json"
+      description: "A new chat session with the LLM curator agent"
 
     - path: "/signing-key"
       method: "POST"

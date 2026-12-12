@@ -1,5 +1,6 @@
 // Setup: what this installation still lacks, and one request to see whether the chat answers.
 import { api, html, update, toast, notice, withBusy, emptyState, isAborted, confirm } from '/static/kit/panel-kit.js';
+import { loadLlm } from './llm.js';
 
 const BASE = new URL('..', import.meta.url).pathname;  // /plugins/<instance>/
 const $ = (id) => document.getElementById(id);
@@ -223,5 +224,6 @@ $('probe').addEventListener('click', async () => {
   if (tested) await load();
 });
 
-document.addEventListener('refresh', load);
+document.addEventListener('refresh', () => { load(); loadLlm(); });
 load();
+loadLlm();

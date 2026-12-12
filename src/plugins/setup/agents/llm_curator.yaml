@@ -1,0 +1,34 @@
+# The LLM curator: keeps the model entries current and adds new ones, for the admin who asks.
+#
+# Opened from the Setup panel (LLM models: Ask the curator) as a chat of its own. It searches the
+# providers' pages for current model ids, prices and limits, reads the entries through the setup
+# tools, and writes only what the user agreed to -- into the config file or config/local.yaml,
+# whichever they choose. The setup tools are for administrators; anyone else gets a refusal.
+plugins:
+  servers:
+
+    llm_curator:
+      type: multi_turn_agent
+      enabled: true
+      description: "Updates the LLM model entries to the providers' current models and adds new ones, with the user's consent"
+
+      agent_config:
+        # Cheap: searching and comparing model lists, then small YAML edits.
+        llm_profile: [or-deepseek-flash, deepseek-chat]
+        llm_profile_advanced: []
+        max_steps: 60
+
+        system_template: "./prompts/llm_curator.md"
+
+        tools:
+          allowed:
+            - "+setup/setup_llm_*"     # list, read and write model and profile entries
+            - "+tavily_search/*"       # search, when a key is set
+            - "+duckduckgo_search/*"   # search without an account
+            - "+web_scraper/*"         # read a provider's model page
+            - "+datetime/*"            # "current" needs today's date
+            - "+ask_user/*"            # which models, config or local, agree to a diff
+
+      metadata:
+        version: "1.0.0"
+        tags: ["setup", "llm", "models", "config"]

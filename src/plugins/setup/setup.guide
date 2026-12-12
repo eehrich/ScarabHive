@@ -24,6 +24,7 @@ repository.
 @{code}
 For users
   @{"  The Setup panel  " link panel}
+  @{"  LLM models and the curator  " link llm}
 
 For agents and developers
   @{"  setup_status  " link status}
@@ -273,6 +274,11 @@ GET /state | keys, chat, auth: the fields of setup_status (the signing key as ab
 POST /probe | the chat test through the default agent's first profile; the body is ignored | as setup_probe_chat without the status field
 POST /key | writes one key: {"name": ..., "value": ...} | {"name", "reload_error", "state"}
 POST /signing-key | an own signing key in the local layer | {"message", "state"}
+GET /llm | every model and profile: resolved fields, defining files, local flag, profiles using a model | {"models", "profiles", "curator"}
+GET /llm/entry?section=&name= | one entry as config file and local layer hold it, also as YAML | the fields of setup_llm_entry plus config_yaml, local_yaml, resolved_yaml
+POST /llm/entry | writes one entry: {"section", "name", "target", "yaml", "dry_run"}; empty yaml takes it out; a real write reloads the config | {"file", "diff"}, plus "reload_error" after a real write
+POST /llm/reload | re-reads the configuration | {"reload_error"}
+POST /llm/curator | a new chat session with the curator agent | {"session_id"}
 @{body}
 
 @{h2}POST /key
@@ -354,6 +360,58 @@ and setup_status called in a chat there.
 (agent-cli or @{tt}agent_run@{utt} without @{tt}--session-user@{utt}),
 whoever started it. An agent allowed these tools must not be one such a
 run starts.
+@endnode
+
+@node llm "LLM models and the curator"
+@{h1}LLM models and the curator
+
+Agents choose an LLM @{b}profile@{ub}; a profile names a @{b}model@{ub}
+entry (@{tt}model_ref@{utt}), and a model entry names the provider, the
+provider's model id, the key variable and the limits. Model entries
+inherit with @{tt}extends@{utt}.
+
+The @{b}LLM models@{ub} card lists both, filtered by any text, with each
+entry's files and a @{b}local@{ub} badge where @{tt}config/local.yaml@{utt}
+sets fields of it. A click opens the entry as YAML.
+
+@{b}Write to@{ub} chooses the place a change goes:
+
+@{bullet}@{b}This machine@{ub}: @{tt}config/local.yaml@{utt}, which no
+update of the repository touches. Only the fields that differ from the
+config file are written; a field left out keeps what the file says, @{tt}field: null@{utt} takes it away
+on this machine.
+Saving the entry as the config file has it takes the local entry out.
+@{bullet}@{b}The config file@{ub}: the file that defines the entry; a new
+model goes where the model it extends is defined, a new profile where the
+profiles are. Comments and layout outside the entry stay as they were.
+
+@{b}Preview the change@{ub} shows the diff, @{b}Save@{ub} writes it and
+reloads the configuration: the chat uses it from its next message,
+sub-agents and background jobs after a restart. A change after which the
+configuration would not load, or a profile would name a model there is
+not, is put back and the reason shown. @{tt}api_key@{utt} may only name a
+variable such as @{tt}${OPENROUTER_API_KEY}@{utt}; the key itself goes
+into the API keys above.
+
+@{b}Ask the curator@{ub} opens a chat with the @{tt}llm_curator@{utt}
+agent: a cheap model with web search that compares the entries with the
+providers' current models, proposes each change as a diff and writes only
+what you agree to, to the place you name. What it wrote reaches the chat
+after @{b}Apply@{ub} (a config reload) or a restart.
+
+@{h2}The tools
+
+@{table}
+Tool | Does
+setup_llm_models | lists models and profiles, at most 120 each; query narrows them
+setup_llm_entry | one entry as the config file and the local layer hold it, and resolved
+setup_llm_write | sets an entry or takes it out (entry null) in config or local; dry_run (default true) answers the diff only
+@{body}
+
+Administrators only, as the other setup tools. Errors come as
+@{tt}{"status": "error", "error": ...}@{utt}: "api_key must name a
+variable like ...", "the configuration does not load with this change,
+nothing kept: ...", "profiles would name a model there is not: ...".
 @endnode
 
 @node setup "Setting it up"

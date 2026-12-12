@@ -17,6 +17,7 @@ from agent_system.config.models import ToolServerConfig
 from agent_system.config.settings import load_settings
 from agent_system.plugins.web_adapter import PluginWebRegistry
 from agent_system.ui.resources import STATIC_DIR
+from plugins.agent_editor.store import StoreError
 from tests.ui.browser import find_browser, run_app_test_page
 
 BROWSER = find_browser()
@@ -75,7 +76,38 @@ def panel_app(users_folder: Path, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
         stub["state"]["auth"]["configured_signing_key_known"] = False
         return "a new signing key is in local.env"
 
-    stub.update(written=[], key_refuse=False, signing_keys_made=0, reload_error=None)
+    def llm_write(cfg_path, section, name, new, target, dry_run=False):
+        # the real one writes this machine's config files: recorded here; listing and reading stay the real ones
+        stub["llm_written"].append({"section": section, "name": name, "entry": new, "target": target,
+                                    "dry_run": dry_run})
+        if stub["llm_refuse"]:
+            raise StoreError(422, "the configuration does not load with this change, nothing kept: a stub said so")
+        if new is None and target == "config" and not dry_run:
+            stub["llm_removed"].add((section, name))  # gone from listing and reading, as after a real removal
+        return {"file": "config/local.yaml" if target == "local" else "config/llm.yaml",
+                "diff": f"--- a/x\n+++ b/x\n+    {name}: changed\n"}
+
+    real_catalogue, real_entry = module.llm_models.catalogue, module.llm_models.entry
+
+    def llm_catalogue(cfg_path):
+        listing = real_catalogue(cfg_path)
+        for section, name in stub["llm_removed"]:
+            listing[section] = [one for one in listing[section] if one["name"] != name]
+        return listing
+
+    def llm_entry(cfg_path, section, name):
+        if (section, name) in stub["llm_removed"]:
+            raise StoreError(404, f"no {section[:-1]} named {name}")
+        return real_entry(cfg_path, section, name)
+
+    stub.update(written=[], key_refuse=False, signing_keys_made=0, reload_error=None, llm_written=[], llm_refuse=False,
+                llm_removed=set())
+    monkeypatch.setattr(module.llm_models, "write", llm_write)
+    monkeypatch.setattr(module.llm_models, "catalogue", llm_catalogue)
+    monkeypatch.setattr(module.llm_models, "entry", llm_entry)
+    from agent_system.core import session_presence
+    sessions = users_folder / "sessions"
+    monkeypatch.setattr(session_presence, "sessions_dir", lambda: sessions)
     monkeypatch.setattr(module, "installation_state", state)
     monkeypatch.setattr(module, "probe_chat", probe)
     monkeypatch.setattr(module, "write_key", write_key)
@@ -89,6 +121,12 @@ def panel_app(users_folder: Path, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
     registry.apply_to_app(app)
     app.dependency_overrides[require_admin_viewer] = lambda: None
     app.state.config = config
+
+    class Context:   # the curator's session is the viewer's: without authentication nobody's in particular
+        async def enforce_endpoint_security(self, request):
+            return None
+
+    app.state.context = Context()
 
     @app.get("/auth/me")
     async def me():
@@ -127,7 +165,7 @@ def panel_app(users_folder: Path, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
             assert "config_writable" in real, "the server's state has no config_writable"
             stub["state"]["config_writable"] = data["config_writable"]
         for name in ("me", "me_fails", "me_delays", "probe", "probe_delay", "probe_fails", "state_fails", "state_delays",
-                     "key_refuse", "reload_error"):
+                     "key_refuse", "reload_error", "llm_refuse"):
             if name in data:
                 stub[name] = data[name]
         return {}
@@ -135,6 +173,14 @@ def panel_app(users_folder: Path, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
     @app.get("/__stub/patched")
     async def patched():
         return stub["patched"]
+
+    @app.get("/__stub/llm")
+    async def llm_written():
+        return {"written": stub["llm_written"],
+                # a session's own file, not the index the manager keeps beside it
+                "sessions": sorted(path.stem for path in sessions.rglob("*.json")
+                                   if not path.name.startswith(".") and "index" not in path.name)
+                if sessions.exists() else []}
 
     @app.get("/__stub/written")
     async def written():
@@ -166,6 +212,11 @@ EXPECTED = [
     'an own signing key is offered only while a known one is configured, asked for first, then made',
     'what is typed in one row survives a save in another, and a failed reload says to restart',
     'a read-only configuration folder offers no save and no own signing key, and says where a key goes instead',
+    'the LLM models list every model, a filter narrows them, and profiles show the model they name',
+    'an LLM entry opens as YAML for the chosen place, a preview shows the diff, a save sends place and text',
+    'a refused LLM write keeps what was typed and says why',
+    'removing an entry from the config file asks first, sends an empty text and closes the editor without an error',
+    'the curator button makes a chat session with the curator and has the shell open it',
 ]
 
 

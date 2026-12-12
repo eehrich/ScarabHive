@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import json
 import logging
 import sqlite3
 from pathlib import Path
@@ -25,10 +26,19 @@ from agent_system.plugins.schema_router import create_schema_router
 from agent_system.tools.schema_based import SchemaBasedToolServer
 from agent_system.ui.resources import ui_templates
 
+from agent_system.utils import yaml_io
+from plugins.agent_editor.store import StoreError, dump, to_node
+
+from . import llm_models
 from .probe import default_chat_profile, probe_chat, runs_as_a_batch
 from .status import SHIPPED_SIGNING_KEYS, api_keys, auth_status, config_writable, keys_status, user_database
 
 logger = logging.getLogger(__name__)
+#: The agent the panel's "Ask the curator" opens a chat with (agents/llm_curator.yaml), and the profile it starts on.
+CURATOR = "llm_curator"
+CURATOR_PROFILE = "or-deepseek-flash"
+#: Entries per section a tool answer lists; a query narrows the rest.
+LISTED_ENTRIES = 120
 templates = ui_templates(Path(__file__).parent / "templates")
 
 
@@ -148,6 +158,73 @@ class SetupServer(SchemaBasedToolServer):
             await status.end(f"chat does not answer: {result['error']}"[:140])
         return {"status": "success", **result}
 
+    async def llm_models(self, params: dict[str, Any]) -> dict[str, Any]:
+        status = params["_status"]
+        refused = await refusal(params, self.system_config, status, "llm_models", "read the LLM configuration")
+        if refused:
+            return refused
+        cfg_path = getattr(self.system_config, "source_path", None)
+        if cfg_path is None:
+            await status.error("llm_models: no config file")
+            return {"status": "error", "error": "this configuration came from no file"}
+        query = str(params.get("query") or "").lower()
+        listing = await asyncio.to_thread(llm_models.catalogue, Path(cfg_path))
+        result: dict[str, Any] = {"status": "success"}
+        for section in llm_models.SECTIONS:
+            found = [item for item in listing[section] if not query or query in json.dumps(item).lower()]
+            result[section] = found[:LISTED_ENTRIES]
+            if len(found) > LISTED_ENTRIES:
+                result[f"{section}_left_out"] = len(found) - LISTED_ENTRIES
+        await status.end(f"{len(result['models'])} models, {len(result['profiles'])} profiles"
+                         + (f" matching {query!r}"[:60] if query else ""))
+        return result
+
+    async def llm_entry(self, params: dict[str, Any]) -> dict[str, Any]:
+        status = params["_status"]
+        refused = await refusal(params, self.system_config, status, "llm_entry", "read the LLM configuration")
+        if refused:
+            return refused
+        try:
+            found = await asyncio.to_thread(llm_models.entry, self._config_path_or_error(),
+                                            str(params.get("section") or ""), str(params.get("name") or ""))
+        except StoreError as error:
+            await status.error(f"llm_entry: {str(error)}"[:140])
+            return {"status": "error", "error": str(error)}
+        await status.end(f"{found['section'][:-1]} {found['name']}: in {found['config_file']}"
+                         + (", set locally too" if found["local"] is not None else "")[:140])
+        return {"status": "success", **found}
+
+    async def llm_write(self, params: dict[str, Any]) -> dict[str, Any]:
+        status = params["_status"]
+        refused = await refusal(params, self.system_config, status, "llm_write", "change the LLM configuration")
+        if refused:
+            return refused
+        dry_run = params.get("dry_run", True) is not False
+        section, name, target = (str(params.get(key) or "") for key in ("section", "name", "target"))
+        try:
+            result = await asyncio.to_thread(llm_models.write, self._config_path_or_error(), section, name,
+                                             params.get("entry"), target, dry_run)
+        except StoreError as error:
+            await status.error(f"llm_write {name}: {str(error)}"[:140])
+            return {"status": "error", "error": str(error)}
+        if not result["diff"]:
+            await status.end(f"{name}: nothing to change in {result['file']}"[:140])
+            return {"status": "success", **result, "note": "nothing to write: that place already reads like this (in local, a field left out keeps what the config file says; set it to null to take it away there)"}
+        if dry_run:
+            await status.end(f"{name}: change to {result['file']} shown, not written"[:140])
+            return {"status": "success", **result, "written": False,
+                    "note": "nothing written: show the user this diff, and write it with dry_run false once they agree"}
+        await status.end(f"{name}: written to {result['file']}"[:140])
+        return {"status": "success", **result, "written": True,
+                "note": "written; the API takes it with its next config reload (Setup panel, LLM models: Apply) "
+                        "or restart -- agent-cli runs and newly started runs read it at their start"}
+
+    def _config_path_or_error(self) -> Path:
+        path = getattr(self.system_config, "source_path", None)
+        if path is None:
+            raise StoreError(409, "this configuration came from no file")
+        return Path(path)
+
     # ------------------------------------------------------------------ panel
 
     def get_web_router(self) -> APIRouter:
@@ -202,6 +279,75 @@ class SetupServer(SchemaBasedToolServer):
         logger.info("setup: %s written to %s", name, cfg_path.parent / LOCAL_SECRETS)  # the name only
         return {"name": name, "reload_error": reloaded,
                 "state": await asyncio.to_thread(installation_state, self.system_config, running_signing_key())}
+
+    async def get_llm(self, request: Request, _admin: None = Depends(require_admin_viewer)) -> dict[str, Any]:
+        """Every model and profile, where it is defined and whether this machine's layer sets it."""
+        listing = await asyncio.to_thread(llm_models.catalogue, self._config_path())
+        return {**listing, "curator": CURATOR}
+
+    async def get_llm_entry(self, request: Request, section: str, name: str,
+                            _admin: None = Depends(require_admin_viewer)) -> dict[str, Any]:
+        """One entry as the config file and the local layer hold it, as YAML for the editor."""
+        try:
+            found = await asyncio.to_thread(llm_models.entry, self._config_path(), section, name)
+        except StoreError as error:
+            raise HTTPException(status_code=error.status, detail=str(error)) from None
+        as_text = lambda value: "" if value is None else dump(to_node(value))  # noqa: E731
+        return {**found, "config_yaml": as_text(found["config"]), "local_yaml": as_text(found["local"]),
+                "resolved_yaml": as_text(found.get("resolved"))}
+
+    async def post_llm_entry(self, request: Request, _admin: None = Depends(require_admin_viewer)) -> dict[str, Any]:
+        """Write one entry from the editor's YAML (empty: take it out) into the config file or the local layer,
+        then reload the config -- a dry run answers the diff only."""
+        require_json(request)
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict) or not isinstance(body.get("yaml"), str):
+            raise HTTPException(status_code=400, detail="Send {\"section\", \"name\", \"target\", \"yaml\", \"dry_run\"}")
+        try:
+            new = yaml_io.safe_load(body["yaml"]) if body["yaml"].strip() else None
+        except Exception as error:  # noqa: BLE001 -- whatever the parser says is the answer
+            raise HTTPException(status_code=400, detail=f"Not YAML: {error}") from None
+        if new is not None and not isinstance(new, dict):
+            raise HTTPException(status_code=400, detail="An entry is a mapping of fields")
+        dry_run = body.get("dry_run") is not False
+        try:
+            result = await asyncio.to_thread(llm_models.write, self._config_path(), str(body.get("section") or ""),
+                                             str(body.get("name") or ""), new, str(body.get("target") or ""), dry_run)
+        except StoreError as error:
+            raise HTTPException(status_code=error.status, detail=str(error)) from None
+        if dry_run or not result["diff"]:
+            return result
+        return {**result, **self._reload(request)}
+
+    async def post_llm_reload(self, request: Request, _admin: None = Depends(require_admin_viewer)) -> dict[str, Any]:
+        """Re-read the config, so the chat's next message takes what was written meanwhile (by the curator)."""
+        require_json(request)
+        return self._reload(request)
+
+    def _reload(self, request: Request) -> dict[str, Any]:
+        try:
+            # On the loop, as the admin endpoint does: the reload walks the live plugin instances.
+            reload_app_config(request.app)
+            self._running_config = getattr(request.app.state, "config", None)
+            return {"reload_error": None}
+        except (ConfigReloadUnavailable, ConfigReloadFailed) as error:
+            logger.warning("setup: the config reload after an LLM change failed: %s", error)
+            return {"reload_error": str(error)}
+
+    async def post_llm_curator(self, request: Request, _admin: None = Depends(require_admin_viewer)) -> dict[str, Any]:
+        """A new chat session with the LLM curator, for the panel to open in the chat."""
+        require_json(request)
+        from agent_system.auth.session_access import viewer
+        from agent_system.core.session_presence import sessions_dir
+        from agent_system.services.session_manager import SessionManager
+
+        user = await request.app.state.context.enforce_endpoint_security(request)
+        created = await SessionManager(storage_path=str(sessions_dir())).create_session(
+            user_id=viewer(user), title="LLM models", agent_name=CURATOR, llm_profile=CURATOR_PROFILE)
+        return {"session_id": str(created["session_id"])}
 
     async def post_signing_key(self, request: Request, _admin: None = Depends(require_admin_viewer)) -> dict[str, Any]:
         """Give the installation its own signing key in the local layer; a restart applies it."""
