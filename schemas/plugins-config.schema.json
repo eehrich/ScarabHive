@@ -247,6 +247,19 @@
           "default": null,
           "title": "Template Vars"
         },
+        "fixed_vars": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fixed Vars"
+        },
         "timeouts": {
           "$ref": "#/$defs/TimeoutConfig"
         },

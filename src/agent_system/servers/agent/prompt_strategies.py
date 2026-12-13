@@ -91,6 +91,11 @@ def build_context_values(context: PromptContext) -> Dict[str, Any]:
     if context.session_template_vars:
         context_vals.update(context.session_template_vars)
 
+    # ...except the fixed ones: they wired the agent's configuration (tool instances, directories), which a session
+    # does not change -- a session's value would have the prompt name tools the agent does not have.
+    if getattr(context.agent_config, "fixed_vars", None):
+        context_vals.update(context.agent_config.fixed_vars)
+
     return context_vals
 
 

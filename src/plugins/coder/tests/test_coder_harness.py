@@ -60,6 +60,18 @@ def _agent_config(config, name):
     return server.agent_config
 
 
+def _rendered_prompt(config, name, tools=()):
+    """The system prompt as the agent gets it: its fixed_vars filled in, its has_tool() sections decided by *tools*.
+    The template file names the harness instances only as `{{ harness_fs }}` and the like."""
+    from agent_system.servers.agent.prompt_strategies import PromptContext, PromptRenderer
+
+    ctx = PromptContext(agent_name=name, agent_config=_agent_config(config, name),
+                        system_config=config, available_tools=list(tools), max_steps=300,
+                        current_step=0, agent_instance=object())
+    rendered, _ = PromptRenderer().render(ctx)
+    return rendered
+
+
 def _rendered_tool_names(config, instance_name):
     """The tools an instance actually exposes, straight from the plugin."""
     from plugins.file_ops.plugin import PLUGIN_FACTORY as FILE_OPS
@@ -243,17 +255,14 @@ class TestKnowledgeBundleIsIsolatedAndReachable:
 
     def test_the_prompt_tells_the_agent_which_bundle_to_pass(self, config):
         """Every okf tool call needs an explicit `bundle`; there is no default,
-        so a prompt that never names it buys an error on the first call."""
-        agent_config = _agent_config(config, "coder")
-        prompt = Path(agent_config.system_template).read_text(encoding="utf-8")
-        assert "okf_bundle" in prompt, (
-            "the coder prompt does not render {{ okf_bundle }}, so the agent is "
-            "never told the bundle path it must pass to every okf call"
-        )
-        assert "okf_bundle" in (agent_config.template_vars or {}), (
-            "the prompt renders {{ okf_bundle }} but no template_vars supplies "
-            "it -- it would render empty"
-        )
+        so a prompt that never names it buys an error on the first call -- and
+        it must be the bundle the injection hook reads, or the agent writes
+        where nothing is ever injected from."""
+        hook_bundle = _agent_config(config, "coder").hooks.overrides[
+            "coder_okf.okf_context_injection"]["hook_bundle"]
+        prompt = _rendered_prompt(config, "coder", tools=_rendered_tool_names(config, "coder_okf"))
+        assert f"`{hook_bundle}` — **pass as `bundle` to every `coder_okf` call.**" in prompt, (
+            f"the rendered coder prompt does not name {hook_bundle!r} as the bundle to pass")
 
 
 class TestPromptsMatchTheToolset:
@@ -263,7 +272,7 @@ class TestPromptsMatchTheToolset:
     @pytest.mark.parametrize("agent", HARNESS_AGENTS)
     def test_every_tool_named_in_the_prompt_exists_and_is_visible(self, config, agent):
         agent_config = _agent_config(config, agent)
-        prompt = Path(agent_config.system_template).read_text(encoding="utf-8")
+        prompt = _rendered_prompt(config, agent)
 
         problems = []
         for ref in sorted(set(_TOOL_REF.findall(prompt))):
@@ -292,9 +301,7 @@ class TestPromptsMatchTheToolset:
         """Counter-check: the test above passes trivially on a prompt that
         mentions no tools at all, which is how it would go quiet if the regex
         ever stopped matching."""
-        prompt = Path(
-            _agent_config(config, agent).system_template
-        ).read_text(encoding="utf-8")
+        prompt = _rendered_prompt(config, agent)
         assert _TOOL_REF.findall(prompt), (
             f"{agent}: no tool reference found in the prompt -- either the "
             "prompt stopped naming its tools or _TOOL_REF no longer matches"
@@ -352,9 +359,7 @@ class TestSemanticSearchIsReachableAndBacked:
         that did not contain it. The index is built by the first call, so an
         unmentioned tool also means an index that never exists.
         """
-        prompt = Path(
-            _agent_config(config, agent).system_template
-        ).read_text(encoding="utf-8")
+        prompt = _rendered_prompt(config, agent)
         assert "semantic_search" in prompt, (
             f"{agent}: its prompt never mentions semantic_search, so the agent "
             "has no reason to call it -- and nothing builds the index")
@@ -405,13 +410,7 @@ def test_prompts_carry_no_per_call_template_variables(config, agent):
 # ── Claude Code, where it is installed ─────────────────────────────────────
 
 def _rendered_coder_prompt(config, tools):
-    from agent_system.servers.agent.prompt_strategies import PromptContext, PromptRenderer
-
-    ctx = PromptContext(agent_name="coder", agent_config=_agent_config(config, "coder"),
-                        system_config=config, available_tools=tools, max_steps=300,
-                        current_step=0, agent_instance=object())
-    rendered, _ = PromptRenderer().render(ctx)
-    return rendered
+    return _rendered_prompt(config, "coder", tools)
 
 
 def test_the_claude_code_section_is_there_exactly_when_the_tool_is(config):
@@ -697,3 +696,70 @@ def test_the_engineer_compacts_before_the_summarizer_and_uses_the_window(config)
     assert engineer["layer1_threshold"] >= window // 2, "compacts before half the window is used"
     assert engineer["layer3_threshold"] < window * trigger, "the summarizer would fold first"
     assert engineer["max_messages"] < summarizer["max_messages"], "the summarizer would fold first"
+
+
+# ── a specialised coder: type: coder, its own instances by fixed_vars ──────
+
+def test_a_specialised_coder_names_its_own_instances_everywhere():
+    """The point of fixed_vars: a coder derived with `type: coder` sets only the names, and every place the coder's
+    configuration and prompt name an instance or a path -- allowlist, deferred tools, hooks, the bundle the hook
+    reads, the preloaded searches, the project root, the prompt -- names its own instead. Every name set, each to a
+    value of its own, so a place still written out as the coder's shows. The shipped coder, a fresh load: the
+    derived entry is added to it alone."""
+    import json
+
+    from agent_system.config.models import ToolServerConfig
+
+    names = {"harness_fs": "my_fs", "harness_shell": "my_shell", "harness_pipe": "my_pipe", "harness_okf": "my_okf",
+             "okf_bundle": "data/okf/my", "harness_sam": "my_sam", "harness_explorer": "my_explorer",
+             "harness_reviewer": "my_reviewer", "harness_tester": "my_tester", "harness_scratch": "data/my/tmp",
+             "harness_project_root": "data/my/root"}
+    config = load_settings()
+    assert set(names) == set(_agent_config(config, "coder").fixed_vars), "the coder names more or fewer than this sets"
+    config.plugins.servers["my_coder"] = ToolServerConfig.model_validate(
+        {"type": "coder", "enabled": True, "agent_config": {"fixed_vars": names}})
+
+    agent = _agent_config(config, "my_coder")
+    allowed = [pattern.lstrip("+") for pattern in agent.tools.allowed]
+    overrides = agent.hooks.overrides
+    preloaded = [rule["tool"] for rule in overrides["tool_preload.preload"]["rules"]]
+    prompt = _rendered_prompt(config, "my_coder", tools=["my_okf_search"])
+    wiring = json.dumps(agent.model_dump(mode="json", exclude={"system_template", "fixed_vars"}))
+
+    assert {"my_fs/*", "my_shell/*", "my_pipe/*", "my_okf/*", "my_sam/*"} <= set(allowed), allowed
+    assert "my_okf/*" in agent.tools.deferred
+    assert overrides["my_okf.okf_context_injection"]["hook_bundle"] == "data/okf/my"
+    assert overrides["project_instructions.inject_project_instructions"]["root"] == "data/my/root"
+    assert "my_sam.inject_sub_agent_context" in overrides and "my_fs.changed_files_notice" in overrides
+    assert preloaded == ["my_fs_grep_search", "my_fs_semantic_search"]
+    assert "`data/okf/my` — **pass as `bundle` to every `my_okf` call.**" in prompt
+    assert "my_sam_manage_sub_agent(" in prompt and "`my_reviewer`" in prompt and "`my_fs_semantic_search`" in prompt
+    assert "{{" not in prompt and "{{" not in wiring, "a placeholder left unfilled"
+    coder = re.compile(r"coder_(fs|shell|pipe|okf|sam|explorer|reviewer|tester)|data/okf/coder|\.scratch")
+    assert not coder.search(prompt), f"the prompt still names the coder's: {coder.findall(prompt)}"
+    assert not coder.search(wiring), f"the configuration still names the coder's: {coder.findall(wiring)}"
+
+
+def test_the_prompt_tells_of_the_bundle_only_where_the_agent_has_its_tools(config):
+    """A coder derived without the bundle (`!coder_okf/*`, as one written before fixed_vars) is told of no bundle and
+    no tool of it -- not to pass a bundle to calls it cannot make."""
+    with_bundle = _rendered_prompt(config, "coder", tools=["coder_okf_search"])
+    without = _rendered_prompt(config, "coder")
+
+    assert "## Knowledge bundle" in with_bundle and "`coder_okf` and others" in with_bundle
+    assert "## Knowledge bundle" not in without and "coder_okf" not in without and "data/okf/coder" not in without
+    assert "\n\n\n" not in with_bundle.split("## Sub-agents")[0], "a blank line too many around the section"
+
+
+def test_a_session_variable_does_not_change_what_the_prompt_names(config):
+    """A session's value for a fixed name -- typed with /vars, inherited from a caller -- would have the prompt name
+    tools the agent does not have; the configuration's value stands."""
+    from agent_system.servers.agent.prompt_strategies import PromptContext, PromptRenderer
+
+    ctx = PromptContext(agent_name="coder", agent_config=_agent_config(config, "coder"), system_config=config,
+                        available_tools=[], max_steps=300, current_step=0, agent_instance=object(),
+                        session_template_vars={"harness_fs": "elsewhere_fs", "okf_bundle": "data/okf/elsewhere"})
+    rendered, _ = PromptRenderer().render(ctx)
+
+    assert rendered == _rendered_prompt(config, "coder")
+    assert "elsewhere" not in rendered

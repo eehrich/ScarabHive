@@ -494,6 +494,8 @@ async def test_machine_agents_that_cannot_run_are_named_after_the_start(env, cap
         "json_input": agent(machine="m", input="json"),
         "elsewhere": agent(machine="mm", stategraph="other_instance"),
         "off": {**agent(machine="mm"), "enabled": False},
+        # does not resolve (a fixed name under a filter): the runtime reports it, the others are still checked
+        "unresolved": agent(machine="mm", agent_config={"fixed_vars": {"x": "y"}, "tools": {"allowed": ["{{ x | upper }}"]}}),
     }})
 
     problems = env.server.facade_problems()

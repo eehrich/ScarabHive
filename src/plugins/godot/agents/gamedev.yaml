@@ -26,9 +26,17 @@ plugins:
       agent_config:
         system_template: "./prompts/gamedev.md"
 
-        template_vars:
-          # Read by the prompt AND by the injection hook below; one place.
+        # The coder's wiring with gamedev's own instances in it: the coder's
+        # allowlist and hooks name them through these (coder.yaml, fixed_vars),
+        # so its knowledge bundle and its sub-agent manager take the coder's
+        # places without a line about the coder's. Its prompt is its own
+        # (gamedev.md), so the names only coder.md reads are not set here.
+        # Files, shell and pipe stay the coder's: the game projects live in the
+        # same data/workspace tree.
+        fixed_vars:
+          harness_okf: gamedev_okf
           okf_bundle: "data/okf/gamedev"
+          harness_sam: gamedev_sam
 
         # A bare list REPLACES the coder's skills: the loop is a different
         # one, and the coder's on-demand skills that still apply are named
@@ -38,15 +46,12 @@ plugins:
           on_demand: ["godot-conventions", "asset-pipeline", "adversarial-review", "diagnosing-bugs", "tdd"]
 
         tools:
-          # Every entry prefixed = merge with the coder's list. `!` takes the
-          # coder's instance away, `+` adds the gamedev one in its place.
+          # Every entry prefixed = merge with the coder's list, which brings
+          # gamedev_sam (explorer, reviewer, tester, blender, image) and
+          # gamedev_okf through fixed_vars above.
           allowed:
             - "+godot/*"                  # headless + editor channel
             - "+media_ops/*"              # look at a screenshot
-            - "!coder_sam/*"
-            - "+gamedev_sam/*"            # explorer, reviewer, tester, blender, image
-            - "!coder_okf/*"
-            - "+gamedev_okf/*"            # its own bundle
             # The coder's headless browser: naming it starts one per process
             # (connect: on_demand), and a Godot project has no page to open.
             # Remove this line to test a web export.
@@ -55,26 +60,20 @@ plugins:
         hooks:
           enabled: true
           overrides:
-            # The coder's bundle would inject Python conventions into a
-            # Godot task; off here, the gamedev bundle on in its place.
+            # The coder's own instances: their hooks start off, and these keep
+            # them off for this agent should an operator switch them on for
+            # all (hooks.overrides) -- the coder's bundle would inject Python
+            # conventions into a Godot task, its manager list sub-agents this
+            # one cannot reach. The gamedev twins come on through the coder's
+            # hooks and fixed_vars.
             coder_okf.okf_context_injection:
               enabled: false
-            gamedev_okf.okf_context_injection:
-              enabled: true
-              hook_bundle: data/okf/gamedev
-            # As in the coder: a background sub-agent run that ended and was not
-            # read yet is appended once, at the end of the history -- nothing on a
-            # spawn, a blocking run or one the agent waited for. gamedev's own
-            # manager; the coder's inherited one is off, its tools are removed above.
-            gamedev_sam.inject_sub_agent_context:
-              enabled: true
-              only_run_ends: true
             coder_sam.inject_sub_agent_context:
               enabled: false
 
       metadata:
         author: "Enrico Ehrich"
-        version: "1.0.0"
+        version: "1.1.0"
         tags: ["gamedev", "godot", "harness", "blender", "review"]
         category: "Development"
         visibility: "both"

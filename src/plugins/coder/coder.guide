@@ -282,9 +282,11 @@ coder_tester | about 2,700 | run what was asked, report failures verbatim, the m
 The coder's sections on Claude Code, Antigravity and GitLab/GitHub are rendered
 only when @{tt}has_tool('coding_cli_run_task')@{utt},
 @{tt}has_tool('agy_cli_run_task')@{utt} or
-@{tt}has_tool('forge_issue')@{utt} finds the tool. The bundle path is
-filled in from @{tt}template_vars.okf_bundle@{utt}. No prompt renders a
-value that changes between calls.
+@{tt}has_tool('forge_issue')@{utt} finds the tool. The instance names,
+the bundle path and the scratch folder are filled in from the coder's
+@{tt}fixed_vars@{utt} (see @{" A specialised coder " link setup}); a
+session's variables cannot change them. No prompt renders a value that
+changes between calls.
 
 @{h2}The coder's tools
 
@@ -456,6 +458,72 @@ auto_archive_on_limit | true | false
 A new role needs its YAML under @{tt}agents/@{utt} and an entry in
 @{tt}allowed_agents@{utt}, or it cannot be started.
 
+@{h2}A specialised coder
+
+@{tt}coder.yaml@{utt} and the coder's prompt name every instance and path
+they depend on through @{tt}fixed_vars@{utt}:
+
+@{table}
+Name | Value in the coder | What it names
+harness_fs | coder_fs | read/write file tools and their sandbox
+harness_shell | coder_shell | the shell
+harness_pipe | coder_pipe | scripted tool chains
+harness_okf | coder_okf | the knowledge bundle's tools
+okf_bundle | data/okf/coder | the bundle -- inside harness_okf's directory
+harness_sam | coder_sam | the sub-agent manager
+harness_explorer, harness_reviewer, harness_tester | coder_explorer, coder_reviewer, coder_tester | the sub-agents it is told about
+harness_scratch | data/workspace/.scratch | throwaway work
+harness_project_root | . | where AGENTS.md is read
+@{body}
+
+A coder for one project is an agent with @{tt}type: coder@{utt} that sets
+only the names that differ, beside instances of its own -- an instance
+inherits from the coder's with @{tt}type:@{utt} too:
+
+@{code}
+myproject_fs:
+  type: coder_fs
+  allowed_directories: [data/workspace/myproject/]
+  search: {collection_name: file_ops_myproject}   # its own index
+myproject_okf:
+  type: coder_okf
+  allowed_directories: [data/okf/myproject]
+myproject_coder:
+  type: coder
+  agent_config:
+    fixed_vars:
+      harness_fs: myproject_fs
+      harness_okf: myproject_okf
+      okf_bundle: data/okf/myproject
+      harness_scratch: data/workspace/myproject/.scratch
+      harness_project_root: data/workspace/myproject
+@{body}
+
+Its allowlist, deferred tools, hooks, the bundle the hook reads, the
+searches before the first answer and the prompt then name its instances.
+What it has to give itself:
+
+@{bullet}Paths inside @{tt}harness_fs@{utt}'s directories: the scratch
+folder, the project root, and the directory it is started in -- the
+prompt tells it relative paths resolve there. A path outside is refused
+by the file tools; a project root outside reads no AGENTS.md (a warning
+in the log says so).
+@{bullet}A @{tt}collection_name@{utt} of its own on a file instance that
+indexes: two instances building one collection take turns emptying it.
+@{bullet}Sub-agents that read what it reads. The coder's explorer and
+reviewer read through @{tt}coder_fs_ro@{utt}, which reaches
+@{tt}data/workspace/@{utt}, @{tt}src/@{utt} and the start directory, and
+search the coder's collection, not its own -- the prompt tells it its
+first search builds the index they read. Explorer and reviewer agents of
+its own on its collection make that true (named in
+@{tt}harness_explorer@{utt} and @{tt}harness_reviewer@{utt}, and in
+@{tt}harness_sam@{utt}'s @{tt}allowed_agents@{utt}).
+
+Skills are inserted verbatim, never rendered: @{tt}coding-harness@{utt}
+says "the file tools", not an instance. @{tt}gamedev@{utt} (plugin godot)
+is built this way: its bundle and its sub-agent manager take the coder's
+places through three names; its prompt is its own.
+
 @{h2}Tests
 
 @{tt}tests/test_coder_harness.py@{utt} checks the configuration as it
@@ -464,5 +532,7 @@ cover the same tree and share one index with one builder, the exclude
 lists keep file_ops' defaults, every tool a prompt names exists and is
 allowed, the Claude Code section appears exactly when the tool does, the
 bundle is isolated and reachable by the hook, the churning hooks stay
-off, and every agent reads @{tt}AGENTS.md@{utt}.
+off, every agent reads @{tt}AGENTS.md@{utt}, a coder derived with other
+@{tt}fixed_vars@{utt} names its own instances everywhere, and a session's
+variable does not change the prompt.
 @endnode

@@ -61,7 +61,9 @@ answers, say so and continue headless — do not retry in a loop.
 ## Knowledge bundle
 
 `{{ okf_bundle }}` — **pass as `bundle` to every `gamedev_okf` call.**
-Markdown concepts with a link graph from earlier sessions; what this task
+Its tools reach you by name only, like the other rare ones the `tool_search`
+description lists: load what you need with `tool_search("select:a,b")` and
+call them from your next step on. Markdown concepts with a link graph from earlier sessions; what this task
 touches is already folded into this prompt. `gamedev_okf_search` before
 concluding something is unknown here, `gamedev_okf_write_concept` for a
 durable fact you learned about *this* project (a scene's contract, a trap, a

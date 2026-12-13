@@ -268,7 +268,7 @@ async def chat_vars_update(request: Request, ctx: AppContext = Depends(app_conte
     so ``/vars greeting="hallo welt"`` cannot come to mean two different
     things depending on which surface it was typed into.
     """
-    from agent_system.chat_commands import apply_vars, parse_vars, store_vars
+    from agent_system.chat_commands import apply_vars, parse_vars, refuse_fixed, store_vars
 
     current_user = await ctx.enforce_endpoint_security(request)
     body = await parse_json_object(request)
@@ -285,7 +285,8 @@ async def chat_vars_update(request: Request, ctx: AppContext = Depends(app_conte
         raise HTTPException(status_code=404, detail="No such agent")
     await ctx.verify_session_owner(session_id, current_user, tracker)
 
-    parsed = parse_vars(payload)
+    agent = chat_agent(request, body.get("agent_name"))
+    parsed = refuse_fixed(parse_vars(payload), getattr(getattr(agent, "agent_config", None), "fixed_vars", None))
     owner = viewer(current_user)
     # The persisted set has to be in the base, or an unset computed from an
     # empty tracker would persist an empty set over a full file.

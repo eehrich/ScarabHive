@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Agents: `agent_config.fixed_vars` -- the variables a configuration is written with. Every `{{ name }}` of them in
+  the agent_config (values and keys: allowlist, hook overrides, a tool preload's tool) is filled in when the agent
+  is resolved -- in every layer of its chain, before inheritance merges them -- so an agent derived with `type:`
+  sets only the names, its values land in the parent's text, and its `!x` removes what the parent wrote with a
+  placeholder. The prompt and the hooks that render with the agent's variables take them over the session's, a
+  session never holds them (a sub-agent does not inherit them) and `/vars` and `--vars` refuse to set them: the
+  prompt cannot name a tool the agent does not have. A child's `template_vars` entry for a name its parent fixes
+  sets the fixed value, so an agent derived before keeps working. Any other `{{ ... }}` in a configuration stays
+  for whoever renders it per run. Strings, numbers and booleans.
+- Eval arms (agent_eval): an arm's overlay for an agent is a layer of the agents that inherit from it, not that
+  agent resolved, so an heir keeps its own fixed_vars; fixed_vars an arm sets fill the agent's tool lists and hooks,
+  not only its prompt. The agent editor resolves an agent's lists with its own fixed_vars.
+- coder: written with `fixed_vars` -- its file, shell, pipe, knowledge and sub-agent instances, its bundle, scratch
+  folder and project root. A specialised coder is `type: coder` with its own names beside instances of its own;
+  `gamedev` is built that way now, and its knowledge tools are deferred like the coder's. A coder without the
+  knowledge tools is told of no bundle.
 - A memory limit for each process a tool starts: terminal commands, coding CLIs and what they start in turn
   (`processes.memory_limit_gb`, default 20, 0 = none). Past it a runaway process fails alone with its own
   out-of-memory error instead of exhausting the machine. A limit per process, not for a tree; the API, its
@@ -40,6 +56,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A server entry whose configuration does not resolve -- a list mixing `+x`/`!x` with plain items, a fixed name under
+  a filter -- is left out at the start and named among its problems; a mixed list used to start the entry on its own
+  keys, without what it inherits. Only an inheritance cycle still falls back to the entry's own keys.
 - context_engineer: the shipped values cut deep -- all three layers from 140k down to 25k in one run
   (`layers_due_at_start`), a prune from 190 down to 40 messages; the window shares follow.
 - context_engineer: after a model switch the target model's cache is cold when the agent never called it in the

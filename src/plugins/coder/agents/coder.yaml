@@ -62,12 +62,27 @@ plugins:
 
         system_template: "./prompts/coder.md"
 
-        template_vars:
-          # One place the bundle path is written. The prompt renders it, so it
-          # cannot drift from what the injection hook above reads. It is a
-          # STATIC value -- it does not change between calls, so it does not
-          # cost the prompt cache anything.
-          okf_bundle: "data/okf/coder"
+        # What this file and the prompt are written with: the tool instances
+        # the harness works through and its paths. Every `{{ name }}` of them
+        # below is filled in when the agent is resolved, and the prompt renders
+        # them too -- over the session's variables, which never hold them, so
+        # neither `/vars` nor a caller's session changes what the prompt names.
+        # A specialised coder (`type: coder`) sets only the names that differ:
+        # its own file sandbox, knowledge bundle or sub-agents, declared as
+        # instances of their own (README, "A specialised coder"). Static values:
+        # they cost the prompt cache nothing.
+        fixed_vars:
+          harness_fs: coder_fs              # read/write file tools, and the sandbox they enforce
+          harness_shell: coder_shell        # builds, tests, git (read)
+          harness_pipe: coder_pipe          # scripted tool chains
+          harness_okf: coder_okf            # the knowledge bundle's tools
+          okf_bundle: "data/okf/coder"      # the bundle: inside harness_okf's sandbox
+          harness_sam: coder_sam            # the sub-agent manager
+          harness_explorer: coder_explorer  # the three sub-agents it starts
+          harness_reviewer: coder_reviewer
+          harness_tester: coder_tester
+          harness_scratch: "data/workspace/.scratch"  # throwaway work
+          harness_project_root: "."         # AGENTS.md: harness_fs's own "." -- see the hook below
 
         skills:
           always: ["coding-harness"]
@@ -77,13 +92,13 @@ plugins:
 
         tools:
           allowed:
-            - "+coder_fs/*"                 # read/write inside the sandbox
-            - "+coder_shell/*"              # builds, tests, git (read)
-            - "+coder_sam/*"                # explorer, reviewer, tester
+            - "+{{ harness_fs }}/*"         # read/write inside the sandbox
+            - "+{{ harness_shell }}/*"      # builds, tests, git (read)
+            - "+{{ harness_sam }}/*"        # explorer, reviewer, tester
             - "+skills/*"                   # read the bundled reference files
             - "+todo/*"                     # the task list, visible across turns
-            - "+coder_pipe/*"               # one script chains its tool calls (tools.yaml)
-            - "+coder_okf/*"                # durable project knowledge it wrote
+            - "+{{ harness_pipe }}/*"       # one script chains its tool calls (tools.yaml)
+            - "+{{ harness_okf }}/*"        # durable project knowledge it wrote
             - "+datetime/*"
             # Claude Code, where it is installed: without the claude executable
             # the instance offers no tools, and the prompt's section on it is
@@ -117,7 +132,7 @@ plugins:
           # them together.
           deferred:
             - "forge/*"
-            - "coder_okf/*"
+            - "{{ harness_okf }}/*"
             - "coding_cli/*"
             - "agy_cli/*"
             - "tavily_search/*"
@@ -166,14 +181,14 @@ plugins:
             # default. How much to inject is set once on the coder_okf
             # instance; repeating it here would just be a second place to
             # forget.
-            coder_okf.okf_context_injection:
+            "{{ harness_okf }}.okf_context_injection":
               enabled: true
-              hook_bundle: data/okf/coder
+              hook_bundle: "{{ okf_bundle }}"
             # A background sub-agent run that ended (done, failed, cancelled)
             # and was not read yet, appended once as a turn at the end of the
             # history: seen without a `coder_sam_manage_sub_agent` poll. A
             # spawn, a blocking run or one the agent waited for appends nothing.
-            coder_sam.inject_sub_agent_context:
+            "{{ harness_sam }}.inject_sub_agent_context":
               enabled: true
               only_run_ends: true
             # Long coding sessions overflow the window; without this the run
@@ -210,7 +225,7 @@ plugins:
             # session's version.
             project_instructions.inject_project_instructions:
               enabled: true
-              root: "."
+              root: "{{ harness_project_root }}"
             # Checkpoints for files: /undo files and /rewind put back what
             # coder_fs wrote. Both switches -- the second records what a call
             # left, which is how a file changed by hand since is told apart.
@@ -242,14 +257,14 @@ plugins:
               enabled: true
               rules:
                 - match: "\\S"
-                  tool: coder_fs_grep_search
+                  tool: "{{ harness_fs }}_grep_search"
                   params:
                     query: "{keywords}"
                     is_regex: true
                     max_results: 40
                     context_lines: 1
                 - match: "\\w+(?:\\W+\\w+){4,}"
-                  tool: coder_fs_semantic_search
+                  tool: "{{ harness_fs }}_semantic_search"
                   params:
                     query: "{message}"
                     max_results: 8
@@ -260,12 +275,12 @@ plugins:
             # (after tool_preload's results), only when something changed;
             # the changes come from coder_fs's semantic index, which this
             # instance builds.
-            coder_fs.changed_files_notice:
+            "{{ harness_fs }}.changed_files_notice":
               enabled: true
 
       metadata:
         author: "Enrico Ehrich"
-        version: "1.0.0"
+        version: "1.1.0"
         tags: ["coding", "harness", "review", "tests"]
         category: "Development"
         visibility: "both"

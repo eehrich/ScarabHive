@@ -32,9 +32,8 @@ def main(job_path: str) -> None:
     from agent_system import agent_run
     from agent_system.cli_utils.agent_runner import run_as_local_operator
     from agent_system.config import layers
-    from agent_system.config.settings import get_tool_server_config
     from agent_system.paths import enter_project
-    from plugins.agent_eval.overlay import apply_overlay, layer_agents
+    from plugins.agent_eval.overlay import layer_agents, resolve_layered
 
     build = agent_run.create_agent
     run = agent_run.run_agent_request
@@ -44,7 +43,8 @@ def main(job_path: str) -> None:
     def load_settings(*args, **kwargs):
         # The arm's overlays for other agents (the sub-agents of a machine, a panel) are a layer of the
         # configuration: in place before the registry is built from it, so every agent built here sees them.
-        return layer_agents(load(*args, **kwargs), job.get("agents") or {})
+        built["config"] = load(*args, **kwargs)
+        return layer_agents(built["config"], job.get("agents") or {})
 
     async def create_agent(config, registry, agent_name, session_service=None):
         agent = await build(config, registry, agent_name, session_service=session_service)
@@ -53,11 +53,9 @@ def main(job_path: str) -> None:
         # imports the new code) still carries its arm -- else every arm would quietly run as the agent.
         overlays = [o for o in job.get("overlays", [job.get("agent_config")]) or [] if o]
         if overlays:
-            merged = get_tool_server_config(agent_name, config)
-            agent_config = merged.agent_config
-            for overlay in overlays:  # one by one: each '+x'/'!x' acts on what the one before left
-                agent_config = apply_overlay(agent_config, overlay)
-            agent.reload_config(merged.model_copy(update={"agent_config": agent_config}), config)
+            # From the configuration as loaded, not the layered one: there the agent's entry is resolved already,
+            # and fixed_vars an overlay sets could fill its text no more.
+            agent.reload_config(resolve_layered(built["config"], agent_name, overlays, job.get("agents")), config)
         return agent
 
     async def run_agent_request(agent, request, session_id, llm_override=None, llm_profile_info=None,

@@ -27,7 +27,7 @@ from __future__ import annotations
 import difflib
 import re
 import shlex
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Literal, Mapping, Optional, Sequence
 
 #: Surfaces a command can appear on. The web UI has no terminal to leave, so
@@ -559,6 +559,23 @@ def parse_vars(payload: str) -> VarsRequest:
             continue
         assign[name] = value
     return VarsRequest(assign, (), False, tuple(errors_list))
+
+
+def refuse_fixed(request: VarsRequest, fixed: Optional[Mapping[str, Any]]) -> VarsRequest:
+    """*request*, refused where it sets one of the agent's ``fixed_vars``.
+
+    Those wired the agent's configuration -- its tool instances, a directory -- and the prompt renders them over the
+    session's variables: a session value would change nothing but look as if it had. Said instead, like a bad
+    entry, so the whole line is refused. Unsetting one stays allowed: a session from before the name was fixed
+    may still hold it.
+    """
+    fixed = fixed or {}
+    names = [name for name in request.assign if name in fixed]
+    if not names:
+        return request
+    return replace(request, errors=request.errors + tuple(
+        f"{name} is fixed by this agent's configuration ({name}={fixed[name]}); a session cannot change it"
+        for name in names))
 
 
 def apply_vars(current: Mapping[str, Any], request: VarsRequest) -> dict[str, Any]:

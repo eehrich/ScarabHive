@@ -17,7 +17,7 @@ import logging
 from typing import TYPE_CHECKING, Any, Optional
 
 from agent_system.chat_actions import one_line as _one_line
-from agent_system.chat_commands import apply_vars, parse_vars, store_vars
+from agent_system.chat_commands import apply_vars, parse_vars, refuse_fixed, store_vars
 from ..attachments import sort_attachments
 from ..session_defaults import load_session_llm_params, session_defaults
 from ..session_listing import (DEFAULT_LIMIT, in_chat_selector, newest_of, parse_listing,
@@ -283,7 +283,8 @@ async def _handle_vars(ctx: _ChatContext, renderer: ChatRenderer, payload: str) 
         print("This agent keeps no session variables.")
         return
 
-    request = parse_vars(payload)
+    request = refuse_fixed(parse_vars(payload),
+                           getattr(getattr(ctx.agent, "agent_config", None), "fixed_vars", None))
     if request.errors:
         for problem in request.errors:
             renderer.println(f"  {problem}", color="33")

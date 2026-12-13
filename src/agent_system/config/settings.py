@@ -22,15 +22,16 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Optional
+from typing import Mapping, Optional, Sequence
 
 from agent_system.paths import relocate_data_paths, set_config_data_dir
 
 from .environment import (LOCAL_SECRETS, SECRETS_FROM_FILE_ENV, _ENV_PLACEHOLDER, _load_secrets_file,
                           _read_secrets_file, _secrets_file_entries, environment_at_restart, environment_takes,
                           expand_env, secrets_files, set_by_the_environment, take_secret)
-from .inheritance import (_forget_known_plugin_types, _known_plugin_types, _resolve_model_inheritance,
-                          _resolve_server_inheritance)
+from .fixed_vars import fill_entry
+from .inheritance import (CircularInheritanceError, _forget_known_plugin_types, _known_plugin_types, _overlaid,
+                          _resolve_model_inheritance, _resolve_server_inheritance)
 from .layers import (AUTH_RULE_SECTIONS, LOCAL_CONFIG, MASTER_ONLY_SECTIONS, _expand_includes, config_files,
                      local_text, master_path, master_section, read_layers, resolve_discovery_dirs)
 from .llm_checks import (_report_dropped_llm_params, _report_unknown_llm_profiles, _reported_stale_llm_params,
@@ -169,7 +170,22 @@ def load_settings(config_path: Optional[str] = None) -> AgentSystemConfig:
     return cfg
 
 
-def get_tool_server_config(server_name: str, config: Optional[AgentSystemConfig] = None) -> Optional[ToolServerConfig]:
+_reported_shadowed: set[tuple[str, str]] = set()
+
+
+def _report_shadowed_template_vars(server_name: str, server_config: ToolServerConfig, fixed: dict) -> None:
+    """Warn, once per name, of a template variable the entry itself sets for a name it also fixes: the fixed value
+    stands -- a layer that set it before the name was fixed (config/local.yaml) changes nothing any more."""
+    own = (server_config.model_dump(exclude_unset=True).get("agent_config") or {}).get("template_vars") or {}
+    for name in sorted(set(own) & set(fixed)):
+        if own[name] != fixed[name] and (server_name, name) not in _reported_shadowed:
+            _reported_shadowed.add((server_name, name))
+            logger.warning("%s: template_vars.%s=%r has no effect, the agent fixes it as %r -- set fixed_vars.%s "
+                           "instead", server_name, name, own[name], fixed[name], name)
+
+
+def get_tool_server_config(server_name: str, config: Optional[AgentSystemConfig] = None, *,
+                           overlays: Optional[Mapping[str, Sequence[dict]]] = None) -> Optional[ToolServerConfig]:
     """Get a ToolServerConfig by name with inheritance from default_config and parent servers.
     
     This function creates a final ToolServerConfig by:
@@ -191,6 +207,8 @@ def get_tool_server_config(server_name: str, config: Optional[AgentSystemConfig]
     Args:
         server_name: Name of the server configuration to retrieve
         config: Optional AgentSystemConfig instance. If None, loads from default path.
+        overlays: agent_config overlays per server name, each a layer right over that server's own entry
+            (its heirs inherit it, ``key: null`` removes a key) -- an eval arm's change to an agent.
         
     Returns:
         ToolServerConfig instance with inherited values, or None if server not found
@@ -216,18 +234,34 @@ def get_tool_server_config(server_name: str, config: Optional[AgentSystemConfig]
     if config.plugins.default_config.metadata is not None:
         default_config_dict["metadata"] = config.plugins.default_config.metadata.model_dump(exclude_unset=True)
     
-    # Resolve inheritance chain (type: writer_agent -> type: basic_agent)
-    try:
-        _, resolved_config_dict = _resolve_server_inheritance(server_name, config)
-    except ValueError as e:
-        logger.error("Failed to resolve inheritance for '%s': %s", server_name, e)
-        # Fall back to direct config without inheritance (what it sets: the defaults come next)
-        resolved_config_dict = server_config.model_dump(exclude_unset=True)
-    
-    # Start with default config, then merge resolved (inherited) config
-    merged_config = default_config_dict.copy()
-    merged_config = _deep_merge_dict(merged_config, resolved_config_dict, server_name)
-    
+    def resolve(fixed: Optional[dict]) -> dict:
+        base = fill_entry(default_config_dict, fixed)
+        # Resolve inheritance chain (type: writer_agent -> type: basic_agent)
+        try:
+            _, resolved_config_dict = _resolve_server_inheritance(server_name, config, fixed=fixed, overlays=overlays,
+                                                                  base=base)
+        except CircularInheritanceError as e:   # any other error -- a fill, a list mixing syntaxes -- is the caller's
+            if fixed is None:   # the second pass meets it again
+                logger.error("Failed to resolve inheritance for '%s': %s", server_name, e)
+            # Fall back to direct config without inheritance (what it sets: the defaults come next)
+            resolved_config_dict = _overlaid(server_name, fill_entry(server_config.model_dump(exclude_unset=True), fixed),
+                                             fixed, overlays, base)
+        # Start with default config, then merge resolved (inherited) config
+        return _deep_merge_dict(base, resolved_config_dict, server_name)
+
+    merged_config = resolve(None)
+    # The fixed_vars the chain ends with, filled into every layer before it is merged: a child's values in the text
+    # its parent wrote, and its "!coder_okf/*" meets that text filled (config/fixed_vars.py).
+    fixed = (merged_config.get("agent_config") or {}).get("fixed_vars")
+    if fixed:
+        merged_config = resolve(fixed)
+        # A name it fixes is no template variable of it, whatever a parent made it: a session never holds it.
+        agent_config = merged_config["agent_config"]
+        if isinstance(agent_config.get("template_vars"), dict):
+            _report_shadowed_template_vars(server_name, server_config, fixed)
+            merged_config["agent_config"] = {**agent_config, "template_vars": {
+                name: value for name, value in agent_config["template_vars"].items() if name not in fixed}}
+
     # Create and return final ToolServerConfig instance. Same tolerance as the config
     # load: a stale profile key that only appears AFTER inheritance (child
     # overrides the chains, inherits the keyed params) would otherwise raise

@@ -109,6 +109,22 @@ def _deep_merge_dict(base: dict, override: dict, _path: str = "",
     return result
 
 
+def without_nulls(base: dict, overlay: dict) -> tuple:
+    """(*base* without the keys *overlay* sets to null, at any depth; *overlay* without them): merged after this, an
+    overlay's ``key: null`` removes the key it inherits (its default applies). Below a key *base* lacks the overlay
+    goes to the merge as it is: there a null is a value, as in an agent YAML (``max_tokens: null`` -- the provider's
+    default over the model entry's)."""
+    kept, rest = dict(base), {}
+    for key, value in overlay.items():
+        if value is None:
+            kept.pop(key, None)
+        elif isinstance(value, dict) and isinstance(kept.get(key), dict):
+            kept[key], rest[key] = without_nulls(kept[key], value)
+        else:
+            rest[key] = value
+    return kept, rest
+
+
 def _merge_lists_with_syntax(parent_list: list, child_list: list,
                              path: str = "list") -> list:
     """Merge a child list into the inherited one, or let it replace it.

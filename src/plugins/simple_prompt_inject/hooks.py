@@ -324,7 +324,8 @@ class SimplePromptInjectPlugin(SchemaBasedPluginHook):
 
     @staticmethod
     def _get_template_vars(context: HookContext) -> dict[str, Any]:
-        """The agent's template_vars, overridden key by key by the session's.
+        """The agent's template_vars, overridden key by key by the session's,
+        and its fixed_vars over both.
 
         Merged as the system prompt merges them: taking the session's vars
         INSTEAD of the agent's dropped every agent var as soon as the session
@@ -345,6 +346,8 @@ class SimplePromptInjectPlugin(SchemaBasedPluginHook):
         ):
             merged.update(agent._session_tracker.get_session_template_vars(
                 context.session_id) or {})
+        if getattr(agent, "agent_config", None):
+            merged.update(getattr(agent.agent_config, "fixed_vars", None) or {})
         return merged
 
     def _render_template(self, template_str: str, template_vars: dict[str, Any]) -> str:

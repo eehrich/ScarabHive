@@ -222,7 +222,12 @@ class Runtime:
         for name, server in self.config.plugins.servers.items():
             if not server.enabled:
                 continue
-            merged = get_tool_server_config(name, self.config)
+            try:
+                merged = get_tool_server_config(name, self.config)
+            except Exception as e:  # noqa: BLE001 - one entry's error (a list mixing syntaxes, a fill) skips it alone
+                logger.error("Tool server config for server '%s' does not resolve, skipping: %s", name, e)
+                self.problems.append(f"server '{name}': config does not resolve: {e}")
+                continue
             if not merged:
                 logger.warning("Failed to resolve tool server config for server '%s', skipping", name)
                 self.problems.append(f"server '{name}': config could not be resolved")

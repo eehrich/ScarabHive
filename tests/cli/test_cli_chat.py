@@ -3182,6 +3182,31 @@ class TestVarsCommand:
         assert tracker.get_session_template_vars("s") == {"lang": "de"}
         assert "Nothing changed" in out.getvalue()
 
+    def test_a_variable_the_agent_fixes_is_refused(self):
+        """The prompt renders a fixed one from the configuration whatever the session holds: a value set here would
+        change nothing and look as if it had."""
+        from types import SimpleNamespace
+
+        ctx, tracker = self._ctx_with_tracker()
+        ctx.agent.agent_config = SimpleNamespace(fixed_vars={"harness_fs": "coder_fs"})
+        r, out = _renderer(width=200)
+        asyncio.run(_handle_vars(ctx, r, "lang=de"))
+        asyncio.run(_handle_vars(ctx, r, "harness_fs=elsewhere lang=en"))
+        assert tracker.get_session_template_vars("s") == {"lang": "de"}
+        assert "harness_fs is fixed" in out.getvalue() and "Nothing changed" in out.getvalue()
+
+    def test_a_variable_the_agent_fixes_is_left_out_of_the_command_lines_vars(self, capsys):
+        """`--vars` reaches the session the way /vars does: a fixed name is said and left out, the rest applied."""
+        from agent_system.cli_utils.commands.run import _cli_vars
+
+        ctx, tracker = self._ctx_with_tracker()
+        ctx.agent.agent_config = SimpleNamespace(fixed_vars={"harness_fs": "coder_fs"})
+
+        applied = _cli_vars(ctx.agent, "s", ["harness_fs=elsewhere", "lang=de"])
+
+        assert applied == {"lang": "de"} and tracker.get_session_template_vars("s") == {"lang": "de"}
+        assert "harness_fs: it is fixed" in capsys.readouterr().err
+
     def test_an_agent_without_a_tracker_says_so(self, capsys):
         r, _out = _renderer(width=200)
         asyncio.run(_handle_vars(_tool_ctx(_ToolAgent([], [])), r, "lang=de"))

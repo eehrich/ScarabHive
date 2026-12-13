@@ -18,7 +18,7 @@ import pytest
 from agent_system.hooks import HookContext, HookType
 from agent_system.llm.models import ChatMessage
 from plugins.agent_continuation.hooks import (
-    REQUIRED_SPAWNS_MARKER, AgentContinuationPlugin)
+    REQUIRED_SPAWNS_MARKER, AgentContinuationPlugin, _context_vars)
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
 TOOL = "panel_sam_manage_sub_agent"
@@ -270,3 +270,12 @@ class TestCompactedHistory:
         final = await plugin.evaluate_completion(_context(_writers()))
         assert not final.metadata.get("continue")
         assert plugin._seen_creates == {}
+
+
+def test_the_variables_are_the_prompts_its_fixed_vars_over_the_sessions():
+    """The values the agent's own prompt was rendered with: a session value for a name the agent fixes never reached
+    the prompt, so it must not reach this hook's rendering either."""
+    context = _context([], template_vars={"fs": "base_fs", "tone": "dry"}, session_vars={"fs": "other", "tone": "warm"})
+    context.agent.agent_config.fixed_vars = {"fs": "my_fs"}
+
+    assert _context_vars(context) == {"fs": "my_fs", "tone": "warm"}

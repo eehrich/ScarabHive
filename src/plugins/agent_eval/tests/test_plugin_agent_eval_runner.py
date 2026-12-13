@@ -327,6 +327,42 @@ def test_an_arms_layer_reaches_the_agents_that_inherit_from_it_and_leaves_the_co
         layer_agents(config, {"no_such_agent": {}})
 
 
+def test_an_heir_with_fixed_vars_of_its_own_keeps_them_under_a_layered_parent():
+    """Against the real configuration: the coder writes its instances as placeholders and gamedev sets its own. A
+    layer over the coder is a layer in gamedev's chain, not the coder resolved -- else gamedev would get the coder's
+    instances, filled in before its own values could be."""
+    from agent_system.config.settings import get_tool_server_config, load_settings
+    from plugins.agent_eval.overlay import layer_agents
+
+    config = load_settings()
+    assert config.plugins.servers["gamedev"].type == "coder", "fixture: gamedev no longer inherits from the coder"
+    before = get_tool_server_config("gamedev", config).agent_config
+    layered = layer_agents(config, {"coder": {"max_steps": before.max_steps + 7}})
+    after = get_tool_server_config("gamedev", layered).agent_config
+
+    assert after.max_steps == before.max_steps + 7
+    assert after.tools.allowed == before.tools.allowed and "gamedev_okf/*" in after.tools.deferred
+    assert after.hooks.overrides == before.hooks.overrides
+
+
+def test_an_arms_fixed_vars_fill_the_agents_wiring_not_only_its_prompt():
+    """An arm that names another instance for the coder gets it in the allowlist and the hooks the coder wrote with
+    the name -- as the child builds the agent and the checks read it."""
+    from agent_system.config.settings import load_settings
+    from plugins.agent_eval.overlay import resolve_layered
+
+    resolved = resolve_layered(load_settings(), "coder", [{}, {"fixed_vars": {"harness_okf": "arm_okf"}}])
+    agent = resolved.agent_config
+
+    assert "arm_okf/*" in agent.tools.allowed and "coder_okf/*" not in agent.tools.allowed, agent.tools.allowed
+    assert "arm_okf/*" in agent.tools.deferred and "coder_okf/*" not in agent.tools.deferred
+    assert "arm_okf.okf_context_injection" in agent.hooks.overrides
+    assert agent.fixed_vars["harness_okf"] == "arm_okf"
+    # an arm writes as the agent is written: its own placeholders are filled too
+    without = resolve_layered(load_settings(), "coder", [{"tools": {"allowed": ["!{{ harness_okf }}/*"]}}])
+    assert "coder_okf/*" not in without.agent_config.tools.allowed, without.agent_config.tools.allowed
+
+
 def test_check_arms_refuses_an_arm_that_cannot_run(tmp_path):
     """Against the real configuration: each would end every run of its arm before the agent saw its task."""
     from plugins.agent_eval.suite import load_suite

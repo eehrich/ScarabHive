@@ -440,13 +440,20 @@ def hold_session(presence: Any, *, session_id: str, session_user: str, entry_nam
 def _cli_vars(agent: Agent, session_id: str, cli_vars_raw: Optional[list]) -> Dict[str, str]:
     """Merge CLI --vars overrides into session template_vars; returns what was applied."""
     cli_vars: dict[str, str] = {}
+    # the agent's fixed_vars wired its configuration; a session value would change nothing (as /vars says)
+    fixed = getattr(getattr(agent, "agent_config", None), "fixed_vars", None) or {}
     if cli_vars_raw and hasattr(agent, '_session_tracker'):
         for item in cli_vars_raw:
             if '=' not in item:
                 print(f"Warning: ignoring invalid --vars entry (expected KEY=VALUE): {item}", file=sys.stderr)
                 continue
             key, _, value = item.partition('=')
-            cli_vars[key.strip()] = value.strip()
+            key = key.strip()
+            if key in fixed:
+                print(f"Warning: ignoring --vars {key}: it is fixed by this agent's configuration "
+                      f"({key}={fixed[key]}); a session cannot change it", file=sys.stderr)
+                continue
+            cli_vars[key] = value.strip()
         if cli_vars:
             agent._session_tracker.set_session_template_vars(session_id, cli_vars)
             logger.debug(f"[cli] Applied CLI template_vars overrides: {list(cli_vars.keys())}")

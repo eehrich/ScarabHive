@@ -255,6 +255,11 @@ class AgentConfig(BaseModel):
     # Bare list allowed: `skills: ["house-style"]`.
     skills: Optional[SkillsConfig] = None
     template_vars: Optional[Dict[str, Any]] = None  # Custom variables for Jinja2 template rendering
+    # Variables the configuration itself is written with: every `{{ name }}` of them in this agent_config is filled
+    # in when it is resolved (config/fixed_vars.py), so an agent derived with `type:` sets only the names. The prompt
+    # renders them too, over the session's variables, and a session never holds them: what wires the agent cannot
+    # change while it runs, and the prompt cannot name what it does not have. Strings, numbers and booleans.
+    fixed_vars: Optional[Dict[str, Any]] = None
     timeouts: TimeoutConfig = Field(default_factory=TimeoutConfig)  # Timeout configuration for deadlock prevention
     loop_detection: LoopDetectionConfig = Field(default_factory=LoopDetectionConfig)  # Tool call loop detection
     # Reasoning loop detection: a model stuck inside its own thinking. Works
@@ -282,6 +287,19 @@ class AgentConfig(BaseModel):
     # instruction at the end -- unless it carries its own wording of it, naming the tag
     # (servers/agent/reply_suggestion.py). Off: the tag is not looked for at all.
     reply_suggestion: bool = False
+
+    @field_validator("fixed_vars")
+    @classmethod
+    def _validate_fixed_vars(cls, v: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """A name a template can write, and a value that reads as text: a list or a mapping filled into a string
+        would be its repr."""
+        from ..fixed_vars import NAME
+        for name, value in (v or {}).items():
+            if not NAME.fullmatch(str(name)):
+                raise ValueError(f"fixed_vars: {name!r} is no variable name (letters, digits, '_')")
+            if not isinstance(value, (str, int, float, bool)):
+                raise ValueError(f"fixed_vars.{name} must be a string, number or boolean, not {type(value).__name__}")
+        return v
 
     @field_validator("system_template")
     @classmethod

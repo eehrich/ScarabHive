@@ -144,6 +144,22 @@ def test_the_runtime_records_what_did_not_start(tmp_path, monkeypatch):
     assert Runtime.last_started is runtime
 
 
+def test_an_entry_that_does_not_resolve_is_skipped_and_said_not_the_start_ended(tmp_path, monkeypatch):
+    # a parent writing a fixed name with a filter: its child does not resolve; the others still start
+    monkeypatch.setattr(runtime_module, "_in_test_cwd", lambda: False)
+    monkeypatch.setattr(Runtime, "last_started", Runtime.last_started)  # restored after the test
+    parent = ToolServerConfig.model_validate({"type": "basic_agent", "enabled": False, "agent_config": {
+        "fixed_vars": {"fs": "x"}, "tools": {"allowed": ["{{ fs|upper }}/*"]}}})
+    child = ToolServerConfig.model_validate({"type": "probe_parent", "enabled": True})
+
+    runtime = Runtime(_config({"probe_parent": parent, "probe_child": child,
+                               "probe_unknown": ToolServerConfig(type="no_such_type", enabled=True)},
+                              plugin_dirs=[str(tmp_path)])).start()
+
+    assert any("probe_child" in p and "does not resolve" in p for p in runtime.problems), runtime.problems
+    assert any("probe_unknown" in p for p in runtime.problems), "the start went on past the broken entry"
+
+
 async def test_the_collected_status_reports_the_last_started_runtime(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime_module, "_in_test_cwd", lambda: False)
     monkeypatch.setattr(Runtime, "last_started", Runtime.last_started)  # restored after the test

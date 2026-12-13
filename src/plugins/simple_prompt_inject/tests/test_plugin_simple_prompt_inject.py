@@ -293,6 +293,21 @@ class TestInjectPrompt:
         assert msgs[-1].role == "user"
 
     @pytest.mark.asyncio
+    async def test_a_fixed_name_renders_as_the_prompt_renders_it(self, make_plugin, make_context):
+        """The agent's fixed_vars stand over the session's, as in its system prompt."""
+        p = make_plugin("Files: {{ fs }}, tone: {{ tone }}.", position="end", role="developer")
+        tracker = MagicMock()
+        tracker.get_session_template_vars.return_value = {"fs": "other_fs", "tone": "warm"}
+        agent = SimpleNamespace(agent_config=SimpleNamespace(template_vars={"fs": "base_fs", "tone": "dry"},
+                                                             fixed_vars={"fs": "my_fs"}),
+                                _session_tracker=tracker)
+
+        result = await p.inject_prompt(make_context(agent=agent))
+
+        block = [m for m in result.context.messages if m.injected_by == "simple_prompt_inject"][0]
+        assert block.content == "Files: my_fs, tone: warm."
+
+    @pytest.mark.asyncio
     async def test_a_changed_rendering_is_appended_behind_the_old_one(
             self, make_plugin, make_context):
         """The text is Jinja-rendered, so it can change between calls.

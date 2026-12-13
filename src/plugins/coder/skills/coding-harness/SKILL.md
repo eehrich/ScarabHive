@@ -129,15 +129,16 @@ state the question as a question.
 # A second writer gets a worktree of its own
 
 `coder_ultra` can start a `coder` that writes while you keep working, one at a
-time. Give it a git worktree in `data/workspace/.scratch/<project>-<what>/` on
-a branch of its own. Two writers in one tree build over each other's files.
+time. Give it a git worktree in the scratch folder your prompt names
+(`<project>-<what>/` in it), on a branch of its own. Two writers in one tree
+build over each other's files.
 
 - The worktree holds only the last commit. If the writer needs your
   uncommitted changes, it commits your diff first, as a commit of its own.
   That commit counts as already landed.
 - A sub-agent starts in your project, not in the worktree. The brief says:
   - `cwd=<worktree>` on every shell call;
-  - absolute paths in `coder_fs`;
+  - absolute paths in the file tools;
   - `git rev-parse --show-toplevel` must name the worktree before its first
     commit;
   - the branch;
@@ -192,7 +193,7 @@ Close with these three lines, last thing in your answer:
 ```
 Ran:      <what you executed, and what came back>
 Check:    <the check you left behind — or why this logic is too trivial for one>
-Reviewed: <coder_reviewer instance + findings — or "skipped: <reason>">
+Reviewed: <reviewer instance + findings — or "skipped: <reason>">
 ```
 
 `Reviewed: skipped` is legitimate — a change too small for fresh eyes to find

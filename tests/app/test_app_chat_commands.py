@@ -720,6 +720,18 @@ class TestVarsEndpoint:
         """
         return client.get(f"/chat/vars?session_id={sid}", headers=headers).json()["vars"]
 
+    def test_a_variable_the_agent_fixes_is_refused(self, client, auth_headers, vars_session, monkeypatch):
+        """Same refusal as the terminal's: the prompt takes a fixed one from the configuration, so a session value
+        would change nothing and look as if it had."""
+        agent = client.app.state.agent
+        monkeypatch.setattr(agent.agent_config, "fixed_vars", {"harness_fs": "coder_fs"})
+        self._set(client, auth_headers, vars_session, "lang=de")
+
+        refused = self._set(client, auth_headers, vars_session, "harness_fs=elsewhere lang=en").json()
+
+        assert refused["changed"] is False and "harness_fs is fixed" in refused["errors"][0], refused
+        assert self._listed(client, auth_headers, vars_session) == {"lang": "de"}
+
     def test_unset_removes_only_the_named_one(self, client, auth_headers, vars_session):
         self._set(client, auth_headers, vars_session, "lang=de keep=yes")
         self._set(client, auth_headers, vars_session, "unset lang")

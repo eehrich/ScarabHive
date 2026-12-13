@@ -67,7 +67,7 @@ def test_gamedev_swapped_the_sub_agent_manager_and_the_bundle(config):
     gamedev = resolved(config, "gamedev")
     assert allows(gamedev, "gamedev_sam/gamedev_sam_manage_sub_agent")
     assert allows(gamedev, "gamedev_okf/gamedev_okf_search")
-    # The `!` entries must have REMOVED the coder's instances, or the agent
+    # fixed_vars must have PUT gamedev's instances in the coder's places, or the agent
     # has two managers and two bundles and picks one at random.
     assert not allows(gamedev, "coder_sam/coder_sam_manage_sub_agent")
     assert not allows(gamedev, "coder_okf/coder_okf_search")
@@ -77,7 +77,7 @@ def test_the_gamedev_bundle_is_injected_and_the_coders_is_not(config):
     overrides = resolved(config, "gamedev").agent_config.hooks.overrides
     assert hook_field(overrides, "coder_okf.okf_context_injection", "enabled") is False
     assert hook_field(overrides, "gamedev_okf.okf_context_injection", "enabled") is True
-    bundle = resolved(config, "gamedev").agent_config.template_vars["okf_bundle"]
+    bundle = resolved(config, "gamedev").agent_config.fixed_vars["okf_bundle"]
     assert hook_field(overrides, "gamedev_okf.okf_context_injection", "hook_bundle") == bundle, \
         "the prompt's bundle path and the hook's must be one value"
     root = getattr(config.plugins.servers["gamedev_okf"], "allowed_directories")

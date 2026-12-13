@@ -134,6 +134,7 @@ Without `--agent`, the CLIs and the web UI start `default_agent` from
 | `system_template` | `config/prompts/system_prompt.md` | Prompt file: `.md`, `.txt` or `.markdown`. |
 | `system_prompt` | -- | Prompt text inline; it beats `system_template` (see [System prompt](#system-prompt)). |
 | `template_vars` | -- | Variables for the prompt, any YAML value. |
+| `fixed_vars` | -- | Variables the configuration is written with: filled into this `agent_config` and the prompt, unchangeable by a session (see [Fixed variables](#fixed-variables-fixed_vars)). |
 | `skills` | -- | `always: [...]` (bodies appended to the prompt) and `on_demand: [...]` (only an index; the agent reads a body with the `skills` tool, so it needs e.g. `skills/*` in `tools.allowed`, else the index is left out with an error). A bare list means `always`. |
 | `tools` | deny all | `allowed`, `blocked`, `deferred` (see [Tools](#tools)). |
 | `hooks` | `enabled: true` | Per-agent hook switches (see [Hooks](#hooks)). |
@@ -358,6 +359,65 @@ both.
 A new session takes a copy of `template_vars` into its session variables and
 saves it with the session. Changing a value in the YAML therefore does not
 reach existing sessions -- only new keys do.
+
+### Fixed variables: `fixed_vars`
+
+What an agent's configuration is written with -- the tool instances it works
+through, a directory -- goes into `fixed_vars`. Every `{{ name }}` of them in
+the `agent_config` is filled in when the agent is resolved, in values and in
+keys alike. An agent derived with `type:` then sets only the names that
+differ, and its values land in the text its parent wrote:
+
+```yaml
+harness:
+  type: multi_turn_agent
+  agent_config:
+    system_template: "./prompts/harness.md"     # may write {{ harness_fs }} too
+    fixed_vars:
+      harness_fs: harness_fs
+      okf_bundle: "data/okf/harness"
+    tools:
+      allowed: ["+{{ harness_fs }}/*", "+okf/*"]
+    hooks:
+      overrides:
+        "{{ harness_fs }}.changed_files_notice": {enabled: true}
+        okf.okf_context_injection: {enabled: true, hook_bundle: "{{ okf_bundle }}"}
+
+project_coder:
+  type: harness
+  agent_config:
+    fixed_vars:
+      harness_fs: project_fs                    # an instance of its own, declared beside it
+      okf_bundle: "data/okf/project"
+```
+
+- Only the names `fixed_vars` holds are filled in. Any other `{{ ... }}`
+  stays for whoever renders it later -- a hook's message template, rendered
+  per run from the session's variables, keeps working. `system_prompt` and
+  the variable blocks themselves are left alone. `{{- name -}}` is the same
+  name; a filter or an attribute on a fixed name (`{{ name|lower }}`) fails
+  the load, since nothing would render it later.
+- Every layer of the chain is filled with the values the chain ends with
+  **before** inheritance merges them. So a child's `!project_fs/*` removes the
+  parent's `{{ harness_fs }}/*`, and a key the parent writes with a
+  placeholder meets the one the child writes out: the one written out stands
+  over it.
+- A `template_vars` entry for a name a parent fixes sets the fixed value --
+  the way an agent derived before its parent fixed the name wrote it. A name
+  an agent fixes is no template variable of it.
+- The prompt renders them too, **over** the session's variables, and so do
+  the hooks that render with the agent's variables; a session never holds
+  them -- they are not copied into it, so a sub-agent does not inherit them
+  either. `/vars` and `--vars` refuse to set one (unsetting a value a session
+  from before still holds is allowed). What wires the agent cannot change
+  while it runs, and the prompt cannot name a tool the agent does not have.
+- Values are strings, numbers or booleans; anything else fails the load.
+- A **skill** is never rendered (its body is inserted verbatim), so it cannot
+  use them: a skill names "the file tools", not an instance.
+
+What changes from one run to the next -- a project's directory, its bundle --
+is not a fixed variable: a run that must be held to a value gets it as a tool
+binding, which the tool enforces and the model cannot change.
 
 ## Session variables
 

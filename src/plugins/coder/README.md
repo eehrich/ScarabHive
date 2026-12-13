@@ -12,6 +12,9 @@ sessions.
   `coder_shell`, `coder_okf`, `coder_sam`.
 - **Skills** `coding-harness` (the working loop and the report contract), `adversarial-review` and `web-testing`.
 - No tools, hooks or panel of its own: the plugin is configuration only.
+- **A specialised coder** (`type: coder`) sets only `fixed_vars` -- the instances and paths the coder's YAML and prompt
+  are written with (`harness_fs`, `harness_okf`, `okf_bundle`, `harness_sam` ...) -- beside instances of its own; the
+  guide's "A specialised coder" has the list and an example.
 
 Nothing to enable: the agent YAMLs, prompts and skills are found by convention. Try it with
 `agent-cli chat --agent coder`.

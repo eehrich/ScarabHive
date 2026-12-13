@@ -171,10 +171,27 @@ def catalog_for(config: AgentSystemConfig) -> PluginCatalog:
 
 
 def resolve_with(config: AgentSystemConfig, name: str, entry: dict) -> Optional[ToolServerConfig]:
-    """`name` resolved as if its own entry were `entry`: default_config and the parent chain as in `config`."""
-    servers = {**config.plugins.servers, name: ToolServerConfig.model_validate(entry)}
-    patched = config.model_copy(update={"plugins": config.plugins.model_copy(update={"servers": servers})})
-    return get_tool_server_config(name, patched)
+    """`name` resolved as if its own entry were `entry`: default_config and the parent chain as in `config`. The
+    fixed_vars its entry on disk sets come along unless `entry` sets its own -- they fill what its parent wrote, and
+    without them the lists read as the parent's -- and so do the template_vars on disk for names the chain fixes
+    (the resolver takes those as fixed values), as fixed_vars: the rest of them stays the entry's own."""
+    def resolved(entry: dict) -> Optional[ToolServerConfig]:
+        servers = {**config.plugins.servers, name: ToolServerConfig.model_validate(entry)}
+        patched = config.model_copy(update={"plugins": config.plugins.model_copy(update={"servers": servers})})
+        return get_tool_server_config(name, patched)
+
+    saved = config.plugins.servers.get(name)
+    own = (saved.model_dump(exclude_unset=True).get("agent_config") or {}) if saved else {}
+    if "fixed_vars" in (entry.get("agent_config") or {}) or not (own.get("fixed_vars") or own.get("template_vars")):
+        return resolved(entry)
+    fixed = dict(own.get("fixed_vars") or {})
+    with_fixed = {**entry, "agent_config": {**(entry.get("agent_config") or {}), "fixed_vars": fixed}}
+    first = resolved(with_fixed) if fixed else resolved(entry)
+    chain = (first.agent_config.fixed_vars or {}) if first is not None and first.agent_config else {}
+    promoted = {key: value for key, value in (own.get("template_vars") or {}).items() if key in chain and key not in fixed}
+    if not promoted:
+        return first
+    return resolved({**entry, "agent_config": {**(entry.get("agent_config") or {}), "fixed_vars": {**promoted, **fixed}}})
 
 
 def parent_of(config: AgentSystemConfig, name: str) -> Optional[str]:

@@ -78,14 +78,15 @@ def _put(table: Dict[str, Any], key: str, value: Any) -> None:
 
 
 def _context_vars(context: HookContext) -> Dict[str, Any]:
-    """The agent's template_vars with the session's vars on top — the values
-    the agent's own prompt was rendered with."""
+    """The agent's template_vars with the session's vars on top and its
+    fixed_vars over both — the values the agent's own prompt was rendered with."""
     agent = context.agent
-    out: Dict[str, Any] = dict(
-        getattr(getattr(agent, "agent_config", None), "template_vars", None) or {})
+    agent_config = getattr(agent, "agent_config", None)
+    out: Dict[str, Any] = dict(getattr(agent_config, "template_vars", None) or {})
     tracker = getattr(agent, "_session_tracker", None)
     if tracker is not None and context.session_id:
         out.update(tracker.get_session_template_vars(context.session_id) or {})
+    out.update(getattr(agent_config, "fixed_vars", None) or {})
     return out
 
 

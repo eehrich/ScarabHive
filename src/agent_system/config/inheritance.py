@@ -6,9 +6,15 @@ builds one). Both merge with merging._deep_merge_dict: field-wise deep, lists vi
 from __future__ import annotations
 
 import copy
+from typing import Any, Mapping, Sequence
 
-from .merging import _deep_merge_dict
+from .fixed_vars import fill_entry, fill_fixed_vars, promote_shadowed
+from .merging import _deep_merge_dict, without_nulls
 from .models import AgentSystemConfig
+
+
+class CircularInheritanceError(ValueError):
+    """A server's ``type:`` chain that comes back to a server it passed."""
 
 
 def _resolve_model_inheritance(data: dict) -> None:
@@ -93,7 +99,11 @@ def _known_plugin_types() -> frozenset[str]:
 def _resolve_server_inheritance(
     server_name: str,
     config: "AgentSystemConfig",
-    visited: set[str] | None = None
+    visited: set[str] | None = None,
+    *,
+    fixed: Mapping[str, Any] | None = None,
+    overlays: Mapping[str, Sequence[dict]] | None = None,
+    base: dict | None = None,
 ) -> tuple[str, dict]:
     """Resolve server config inheritance chain.
     
@@ -104,6 +114,11 @@ def _resolve_server_inheritance(
         server_name: Name of the server to resolve
         config: AgentSystemConfig instance
         visited: Set of already visited servers (for cycle detection)
+        fixed: fixed_vars filled into every layer before it is merged -- the values the chain ends with
+            (get_tool_server_config resolves once without to learn them; config/fixed_vars.py)
+        overlays: agent_config overlays per server name, each a layer right over that server's own
+            entry, so its heirs inherit it; ``key: null`` removes the inherited key
+        base: default_config, which an overlay acts on too (see _overlaid)
         
     Returns:
         Tuple of (final_plugin_type, merged_config_dict)
@@ -111,56 +126,57 @@ def _resolve_server_inheritance(
     Raises:
         ValueError: If circular inheritance detected
     """
-    
+
     if visited is None:
         visited = set()
-    
+
     if server_name in visited:
-        raise ValueError(f"Circular inheritance detected: {' -> '.join(visited)} -> {server_name}")
-    
+        raise CircularInheritanceError(f"Circular inheritance detected: {' -> '.join(visited)} -> {server_name}")
+
     visited.add(server_name)
-    
+
     # Get server config
     server_config = config.plugins.servers.get(server_name)
     if server_config is None:
         return (server_name, {})  # Not found, return as-is
-    
+
     # Use exclude_unset=True to only export explicitly set values, not Pydantic defaults
     # This prevents defaults from overriding parent values during inheritance
-    server_dict = server_config.model_dump(exclude_unset=True)
+    server_dict = fill_entry(server_config.model_dump(exclude_unset=True), fixed)
     typ = server_dict.get("type", "basic_agent")
-    
-    # Check if server references itself (e.g., content_store with type: content_store)
-    # This is not real inheritance, treat it as if type is a plugin
-    if typ == server_name:
-        # Check if it's a known plugin
-        plugins = _known_plugin_types()
-        if typ in plugins:
-            # Type is a real plugin, return as-is
-            return (typ, server_dict)
-        else:
-            # Self-reference but not a plugin - return as-is (will fail later in bootstrap)
-            return (typ, server_dict)
-    
-    # Check if type is a known plugin (use cached plugins)
-    plugins = _known_plugin_types()
-    
-    if typ in plugins:
-        # Type is a real plugin, no further inheritance needed
-        return (typ, server_dict)
-    
-    # Type might be another server - check if it exists
-    parent_server = config.plugins.servers.get(typ)
+
+    # A type that is a plugin -- also one naming the server itself (content_store: {type: content_store}) -- ends
+    # the chain; so does one that is neither a plugin nor a server (bootstrap fails on it later).
+    parent_server = None if typ == server_name or typ in _known_plugin_types() else config.plugins.servers.get(typ)
     if parent_server is None:
-        # Not a server either, return as-is (will fail later in bootstrap)
-        return (typ, server_dict)
-    
+        return (typ, _overlaid(server_name, server_dict, fixed, overlays, base))
+
     # Recursively resolve parent
-    parent_type, parent_dict = _resolve_server_inheritance(typ, config, visited)
-    
+    parent_type, parent_dict = _resolve_server_inheritance(typ, config, visited, fixed=fixed, overlays=overlays,
+                                                           base=base)
+    if isinstance(server_dict.get("agent_config"), dict):
+        inherited = (parent_dict.get("agent_config") or {}).get("fixed_vars")
+        server_dict["agent_config"] = promote_shadowed(inherited, server_dict["agent_config"])
+
     # Merge: parent config first, then child overrides
     merged = _deep_merge_dict(parent_dict, server_dict, server_name)
     # The final type comes from the resolved parent chain
     merged["type"] = parent_type
-    
-    return (parent_type, merged)
+
+    return (parent_type, _overlaid(server_name, merged, fixed, overlays, base))
+
+
+def _overlaid(name: str, entry: dict, fixed: Mapping[str, Any] | None,
+              overlays: Mapping[str, Sequence[dict]] | None, base: dict | None = None) -> dict:
+    """*entry* with the overlays for *name* merged over its agent_config one by one, filled like an entry. They act
+    on the agent as it resolves, *base* (default_config) included -- a '+x' adds to the list default_config gives,
+    a null removes what it sets -- as an overlay over the resolved agent always did."""
+    layers = (overlays or {}).get(name) or ()
+    if layers and base:
+        entry = _deep_merge_dict(base, entry, name)
+    for overlay in layers:
+        agent_config = entry.get("agent_config") or {}
+        overlay = fill_fixed_vars(promote_shadowed(agent_config.get("fixed_vars"), overlay), fixed or {})
+        kept, rest = without_nulls(agent_config, overlay)
+        entry = {**entry, "agent_config": _deep_merge_dict(kept, rest, f"{name}.agent_config")}
+    return entry

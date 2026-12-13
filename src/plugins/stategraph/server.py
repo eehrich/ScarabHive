@@ -854,7 +854,10 @@ class StateGraphServer(SchemaBasedToolServer):
                 kind = str(getattr(raw, "type", "") or "")
             if kind != "stategraph_machine":
                 continue
-            config = get_tool_server_config(name, self.system_config)
+            try:
+                config = get_tool_server_config(name, self.system_config)
+            except Exception:  # noqa: BLE001 - an entry that does not resolve: the runtime reports it
+                continue
             if str(getattr(config, "stategraph", None) or "stategraph") == self.name:
                 found.append((name, config))
         return found

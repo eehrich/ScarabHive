@@ -107,6 +107,15 @@ class TestOverlay:
         problems = machine_overlay_problems(self.BASE, overlay)
         assert any(problem in p for p in problems), problems
 
+    def test_a_machine_overlay_may_not_set_a_name_the_agent_fixes(self):
+        """A template variable for a fixed name sets the fixed value when the run is built (resolve_layered): it
+        would put another instance into the allowlist, past the comparison of the lists."""
+        base = AgentConfig(llm_profile="normal", fixed_vars={"fs": "file_ops"}, tools={"allowed": ["file_ops/*"]})
+
+        problems = machine_overlay_problems(base, {"template_vars": {"fs": "terminal", "tone": "dry"}})
+
+        assert problems == ["template_vars: ['fs'] are fixed by the agent's configuration"], problems
+
 
 def _records(arm: str, scores: dict, runs: int = 3, kind: str = "learn"):
     return [{"arm": arm, "task": t, "kind": kind, "scored": True, "score": s, "passed": s >= 1.0, "cost": 0.01}

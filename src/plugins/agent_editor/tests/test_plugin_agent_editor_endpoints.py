@@ -809,6 +809,30 @@ def test_a_masked_list_sent_back_matches_as_the_loader_reads_it(db, tree, tmp_pa
     assert overridden["tools"] == ["files/files_read_file"]
     assert overridden["unmatched"] == []
 
+def test_lists_written_with_fixed_vars_resolve_with_the_entrys_own(db, tree, tmp_path):
+    # A parent writes its instance as {{ fs }}, a child sets fs: the lists the panel shows and copies are the ones the
+    # agent runs with -- the child's instance, not the parent's, and no placeholder left standing.
+    (tmp_path / "config/agents/templated.yaml").write_text(
+        "plugins:\n  servers:\n    templated:\n      agent_config:\n"
+        "        fixed_vars: {fs: files}\n        tools: {allowed: ['{{ fs }}/*']}\n"
+        "    templated_child:\n      type: templated\n      agent_config: {fixed_vars: {fs: search}}\n"
+        "    legacy_child:\n      type: templated\n      agent_config: {template_vars: {fs: search, tone: dry}}\n",
+        encoding="utf-8")
+    web = make_client(tree, started_app(tree))
+
+    # one written before its parent fixed the name sets it under template_vars: the resolver takes it as fixed
+    legacy = effective(web, name="legacy_child")
+    assert legacy["allowed"] == ["search/*"], legacy
+    assert detail(web, "legacy_child")["inherited"]["agent_config"]["template_vars"] in (None, {}), \
+        "its own template_vars are no inherited value"
+    child = effective(web, name="templated_child")
+    sent_back = effective(web, name="templated", allowed=["{{ fs }}/*"])
+
+    assert (child["allowed"], child["tools"]) == (["search/*"], ["search/search_web"])
+    assert sent_back["allowed"] == ["files/*"] and sent_back["unmatched"] == []
+    assert detail(web, "templated_child")["inherited"]["agent_config"]["tools"]["allowed"] == ["search/*"]
+
+
 def managers(web) -> dict:
     answer = web.get(f"{BASE}/managers", headers=as_user("root"))
     assert answer.status_code == 200, answer.text

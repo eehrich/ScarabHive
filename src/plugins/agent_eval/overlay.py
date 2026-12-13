@@ -11,10 +11,11 @@ Two kinds, one merge:
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Sequence
 
-from agent_system.config.merging import _deep_merge_dict
-from agent_system.config.models import AgentConfig, AgentSystemConfig
+from agent_system.config.merging import _deep_merge_dict, without_nulls
+from agent_system.config.fixed_vars import fill_fixed_vars, promote_shadowed
+from agent_system.config.models import AgentConfig, AgentSystemConfig, ToolServerConfig
 
 #: agent_config fields a machine overlay may set.
 MACHINE_FIELDS = frozenset({"system_prompt", "template_vars", "skills", "tools", "llm_params"})
@@ -31,53 +32,66 @@ def apply_overlay(base: AgentConfig, overlay: Dict[str, Any]) -> AgentConfig:
     model it swaps out. Validated like a config entry."""
     if not overlay:
         return base
-    kept, rest = _without_nulls(base.model_dump(), overlay)
+    kept, rest = without_nulls(base.model_dump(), overlay)
     return AgentConfig.model_validate(_deep_merge_dict(kept, rest))
-
-
-def _without_nulls(base: Dict[str, Any], overlay: Dict[str, Any]) -> tuple:
-    """(*base* without the keys *overlay* sets to null, at any depth; *overlay* without them). Below a key the agent
-    lacks the overlay goes to the merge as it is: there a null is a value, as in an agent YAML (``max_tokens:
-    null`` -- the provider's default over the model entry's)."""
-    kept, rest = dict(base), {}
-    for key, value in overlay.items():
-        if value is None:
-            kept.pop(key, None)
-        elif isinstance(value, dict) and isinstance(kept.get(key), dict):
-            kept[key], rest[key] = _without_nulls(kept[key], value)
-        else:
-            rest[key] = value
-    return kept, rest
 
 
 def layer_agents(config: AgentSystemConfig, overlays: Dict[str, Dict[str, Any]]) -> AgentSystemConfig:
     """*config* with each named agent's server entry replaced by what it resolves to, its overlay merged over
     that -- before a registry is built from it, so every run of the agent sees it: a sub-agent a machine or a
     panel starts as well as the suite's own. Every agent that inherits from a named one inherits its overlay
-    too; a named heir gets its parent's and its own, whatever order the suite names them in. Raises ValueError
-    for a name the configuration lacks."""
+    too, as a layer right over the named one's entry (get_tool_server_config's overlays): an heir's own keys
+    stand over it, and its fixed_vars fill the text both wrote. Raises ValueError for a name the configuration
+    lacks."""
     from agent_system.config.settings import get_tool_server_config
 
+    if not overlays:
+        return config
     servers = config.plugins.servers if config.plugins else {}
+    missing = sorted(set(overlays) - set(servers))
+    if missing:
+        raise ValueError(f"'{missing[0]}' is not a server of this configuration")
+    layers = {name: [overlay] for name, overlay in overlays.items()}
 
-    def named_ancestors(name: str) -> int:
-        # A layered entry holds what it resolved to and follows its parent no longer: parents go first.
-        chain, entry = set(), servers.get(name)
-        while entry is not None and entry.type in servers and entry.type != name and entry.type not in chain:
-            name = entry.type
-            chain.add(name)
-            entry = servers.get(name)
-        return len(chain & set(overlays))
+    def layered(name: str) -> bool:   # named, or inherits from one that is
+        seen = set()
+        while name in servers and name not in seen:
+            if name in overlays:
+                return True
+            seen.add(name)
+            name = servers[name].type
+        return False
 
-    for name in sorted(overlays or {}, key=named_ancestors):
-        overlay = overlays[name]
-        resolved = get_tool_server_config(name, config)
-        if resolved is None:
-            raise ValueError(f"'{name}' is not a server of this configuration")
-        servers = {**config.plugins.servers,
-                   name: resolved.model_copy(update={"agent_config": apply_overlay(resolved.agent_config, overlay)})}
-        config = config.model_copy(update={"plugins": config.plugins.model_copy(update={"servers": servers})})
-    return config
+    # A layered entry holds what it resolved to: its type is the plugin's, it follows no parent any more.
+    resolved = {name: get_tool_server_config(name, config, overlays=layers) for name in servers if layered(name)}
+    servers = {**servers, **resolved}
+    return config.model_copy(update={"plugins": config.plugins.model_copy(update={"servers": servers})})
+
+
+def resolve_layered(config: AgentSystemConfig, name: str, overlays: Sequence[Optional[Dict[str, Any]]] = (),
+                    agents: Optional[Dict[str, Dict[str, Any]]] = None) -> ToolServerConfig:
+    """*name* as a run builds it: resolved from *config* with the arm's overlays for agents (*agents*, layered as
+    ``layer_agents`` does), then *overlays* merged over it one by one (``apply_overlay``). The fixed_vars they set
+    fill the whole chain, as the agent's own do -- the tool lists and hooks its parent wrote, not only the prompt;
+    a template variable they set for a name the agent fixes sets the fixed value. Raises ValueError for a name the
+    configuration lacks."""
+    from agent_system.config.settings import get_tool_server_config
+
+    layers = {agent: [overlay] for agent, overlay in (agents or {}).items()}
+    resolved = get_tool_server_config(name, config, overlays=layers)
+    if resolved is None:
+        raise ValueError(f"'{name}' is not a server of this configuration")
+    known = (resolved.agent_config.fixed_vars or {}) if resolved.agent_config else {}
+    given: List[Dict[str, Any]] = [promote_shadowed(known, overlay) for overlay in overlays if overlay]
+    fixed = {key: value for overlay in given for key, value in (overlay.get("fixed_vars") or {}).items()}
+    if fixed:
+        layers[name] = [*layers.get(name, []), {"fixed_vars": fixed}]
+        resolved = get_tool_server_config(name, config, overlays=layers)
+    agent_config = resolved.agent_config
+    values = agent_config.fixed_vars or {}
+    for overlay in given:  # one by one: each '+x'/'!x' acts on what the one before left -- written as the agent is
+        agent_config = apply_overlay(agent_config, fill_fixed_vars(overlay, values))
+    return resolved.model_copy(update={"agent_config": agent_config})
 
 
 def machine_overlay_problems(base: AgentConfig, overlay: Dict[str, Any]) -> List[str]:
@@ -90,6 +104,11 @@ def machine_overlay_problems(base: AgentConfig, overlay: Dict[str, Any]) -> List
     template_vars = overlay.get("template_vars", {})
     if not isinstance(template_vars, dict) or not all(isinstance(v, str) for v in template_vars.values()):
         problems.append("template_vars: strings only")
+    else:
+        # one the agent fixes would set the fixed value (resolve_layered): its instances, not a text
+        fixed = sorted(set(template_vars) & set(base.fixed_vars or {}))
+        if fixed:
+            problems.append(f"template_vars: {fixed} are fixed by the agent's configuration")
     problems += _llm_params_problems(base.llm_params or {}, overlay.get("llm_params", {}))
     if problems:
         return problems

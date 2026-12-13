@@ -32,7 +32,7 @@ from agent_system.paths import DATA_DIR_ENV, PROJECT_ROOT, data_path
 
 from . import store
 from .checks import product_of, run_check
-from .overlay import apply_overlay, layer_agents
+from .overlay import layer_agents, resolve_layered
 from .proc import run_bounded, tail
 from .suite import Suite, Task, load_suite
 
@@ -178,13 +178,12 @@ def check_arms(suite: Suite) -> None:
             unknown = unknown_profiles(get_tool_server_config(other, layered).agent_config)
             if unknown:
                 problems.append(f"arm {name}, agent {other}: unknown llm_profile {unknown}")
-        base = get_tool_server_config(agent, layered).agent_config
         # What a run gets: the arm over the task's material, the task's first (as the child applies them).
         combos = [(f"arm {name}", {})] + [(f"arm {name}, task {t.id}", t.agent_config)
                                          for t in suite.tasks if t.agent_config]
         for who, task_overlay in combos:
             try:
-                merged = apply_overlay(apply_overlay(base, task_overlay), arm.agent_config)
+                merged = resolve_layered(config, agent, [task_overlay, arm.agent_config], arm.agents).agent_config
             except Exception as e:  # noqa: BLE001 - reported with the arm's (and the task's) name
                 problems.append(f"{who}: the overlay does not validate: {e}")
                 if not task_overlay:
@@ -225,11 +224,10 @@ def expected_models(suite: Suite) -> Dict[str, Dict[str, Any]]:
             layered = layer_agents(config, arm.agents)
             found = {other: runs_on(get_tool_server_config(other, layered).agent_config) for other in arm.agents}
             # last: the suite's agent gets the arm's overlay over its layer, as the child builds it
-            own = get_tool_server_config(agent, layered).agent_config
-            found[agent] = runs_on(apply_overlay(own, arm.agent_config))
+            found[agent] = runs_on(resolve_layered(config, agent, [arm.agent_config], arm.agents).agent_config)
             # as the child applies them: the task's material first, the arm's change over it
-            by_task = {task.id: first(apply_overlay(apply_overlay(own, task.agent_config),
-                                                    arm.agent_config).llm_profile)
+            by_task = {task.id: first(resolve_layered(config, agent, [task.agent_config, arm.agent_config],
+                                                      arm.agents).agent_config.llm_profile)
                        for task in suite.tasks if task.agent_config}
         except Exception:  # noqa: BLE001 - an agent this configuration lacks (a stand-in in a test)
             found, by_task = {}, {}
@@ -502,7 +500,7 @@ def check_judge(suite: Suite, expected: Dict[str, Dict[str, Any]]) -> None:
     expected_models): a model favours text of its own family, and would score that arm up."""
     if suite.judge is None:
         return
-    from agent_system.config.settings import get_tool_server_config, load_settings
+    from agent_system.config.settings import load_settings
     from agent_system.servers.agent.entry import agent_entry_names
 
     from .stats import families
@@ -511,8 +509,7 @@ def check_judge(suite: Suite, expected: Dict[str, Dict[str, Any]]) -> None:
     if suite.judge.agent not in set(agent_entry_names(config)):
         raise ValueError(f"judge: '{suite.judge.agent}' is not an agent of this configuration")
     try:
-        merged = apply_overlay(get_tool_server_config(suite.judge.agent, config).agent_config,
-                               suite.judge.agent_config)
+        merged = resolve_layered(config, suite.judge.agent, [suite.judge.agent_config]).agent_config
     except Exception as e:  # noqa: BLE001 - reported as the judge's
         raise ValueError(f"judge: the overlay does not validate: {e}") from e
     model = _first_model(config, merged.llm_profile)
