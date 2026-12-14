@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- CI checks ruff's security rules (`S`, flake8-bandit) on shipped code. The findings were reviewed: SQL built
+  from strings formats only names from the code or an allowlist and binds every value; the remaining cases carry
+  their reason on the line. Hashes used as ids say `usedforsecurity=False`; sub-agent instance ids start from
+  `secrets` instead of `random`.
 - A memory limit for each process a tool starts: terminal commands, coding CLIs and what they start in turn
   (`processes.memory_limit_gb`, default 20, 0 = none). Past it a runaway process fails alone with its own
   out-of-memory error instead of exhausting the machine. A limit per process, not for a tree; the API, its

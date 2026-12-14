@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import random
+import secrets
 import weakref
 from agent_system.services.session_manager import SessionNotFoundError
 from agent_system.services.session_service import PLACEHOLDER_TITLE, is_ephemeral_session
@@ -43,7 +43,7 @@ def _first_counter() -> int:
     disk is skipped besides). It started at the time of day -- processes started in the same second,
     the parallel agent-cli runs of a batch, counted through the same ids, and one's session file could
     replace the other's between the existence check and the write."""
-    return random.randrange(10_000_000)
+    return secrets.randbelow(10_000_000)
 
 
 async def message_counts(sessions, user_id: str, parent_id: str) -> dict[str, int]:

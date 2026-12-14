@@ -296,7 +296,7 @@ async def launch(request: Request, agent: str, task: str, title: str, wait: floa
     async def run() -> httpx.Response:
         transport = httpx.ASGITransport(app=request.app)
         # In-process (ASGI): no TLS on the way, verify only keeps the client off a context of its own.
-        async with httpx.AsyncClient(transport=transport, base_url="http://scarabhive.internal", timeout=None,
+        async with httpx.AsyncClient(transport=transport, base_url="http://scarabhive.internal", timeout=None,  # noqa: S113 -- in-process ASGI call; an agent run takes as long as it takes
                                      verify=httpx_verify(True)) as client:
             return await client.post("/run", json=body, headers=headers)
 

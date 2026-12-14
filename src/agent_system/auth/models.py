@@ -179,7 +179,7 @@ class Token(BaseModel):
     """JWT token response schema."""
     access_token: str
     refresh_token: Optional[str] = None
-    token_type: str = "bearer"
+    token_type: str = "bearer"  # noqa: S105 -- a name or marker, not a secret
     expires_in: int  # seconds
 
 
@@ -188,7 +188,7 @@ class TokenData(BaseModel):
     username: Optional[str] = None
     user_id: Optional[int] = None
     role: Optional[UserRole] = None
-    token_type: Optional[str] = "access"  # "access" or "refresh"
+    token_type: Optional[str] = "access"  # "access" or "refresh"  # noqa: S105 -- a name or marker, not a secret
     generation: int = 0  # the account's password changes when issued (UserDatabase.token_generation)
 
 

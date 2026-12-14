@@ -306,7 +306,7 @@ class _Bubblewrap:
             "--proc", "/proc",
             # A private /tmp: mkstemp-family tools keep working and their
             # leftovers cannot reach the host.
-            "--tmpfs", "/tmp",
+            "--tmpfs", "/tmp",  # noqa: S108 -- bwrap's private /tmp inside the sandbox
         ]
         # The workspace is bound in BOTH modes, always after the tmpfs. Live
         # test caught this: a workspace under /tmp is shadowed by the private
