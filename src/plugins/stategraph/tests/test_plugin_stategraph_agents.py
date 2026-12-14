@@ -326,8 +326,13 @@ async def test_an_agent_run_the_stop_of_the_process_ended_is_no_failure_of_its_a
     host = AgentHost(tmp_path / "s", FakeAgent("writer", stopped_while_it_works))
     backend = ScarabHiveBackend(runner=host, system_config=None, session_id="sg_r1", user_id="ann")
 
+    act = activity()
+    act.run = SimpleNamespace(stopping=False)
     with pytest.raises(asyncio.CancelledError):
-        await backend.agent_create(activity(), agent="writer", task="t", advanced=False, vars={})
+        await backend.agent_create(act, agent="writer", task="t", advanced=False, vars={})
+    # marked before the cancel goes up: the activity reads it as the run's halt (ActivityRun._cancelled_by_run),
+    # not as a cancel of its own
+    assert act.run.stopping is True
 
 
 async def test_the_run_session_holds_each_agent_call_keyed_by_its_runs_id(harness, tmp_path):

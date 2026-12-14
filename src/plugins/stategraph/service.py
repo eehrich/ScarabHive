@@ -1016,7 +1016,7 @@ class StateGraphService:
                 # a run whose token says the process stops (SHUTDOWN) is not over, whoever called -- also once its
                 # token watch interrupted it already: a terminate now would end it for good
                 if owned and (live.ctx.token_stopping() or self._cut_from_outside(run_id, keep_on_cancel)):
-                    self.runs.interrupt(run_id)
+                    self.runs.interrupt(run_id, ending=live.ctx.token_stopping())
                     if live.task is not None:  # its row says interrupted when the cancel goes on
                         await asyncio.wait({live.task}, timeout=TERMINATE_WAIT)
                 elif owned:

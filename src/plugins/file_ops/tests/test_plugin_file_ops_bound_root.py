@@ -137,6 +137,16 @@ class TestABoundRun:
         model = await _run(sandbox, _call("read", "read_file", filePath=str(notes)), bindings={"fs/*": {"root": " "}})
         assert "empty folder name" in model.results()["read"].get("error", ""), model.results()["read"]
 
+    async def test_a_binding_without_a_value_holds_to_nothing_rather_than_letting_the_call_loose(self, tmp_path):
+        """The run's bindings refuse a None; a caller handing ``_bound`` on itself may not: held, not unbound."""
+        sandbox, project, _ = _tree(tmp_path)
+        server_config = ToolServerConfig(type="file_ops", enabled=True)
+        server_config.allowed_directories = [str(sandbox)]
+        server_config.search = {"enable_indexing": False, "enable_semantic_search": False, "index_on_startup": False}
+        server = FileOpsServer("fs", AgentSystemConfig(), server_config)
+        result = await server.call("read_file", {"filePath": str(project / "project_notes.txt"), "_bound": {"root": None}})
+        assert result["status"] == "error" and "empty folder name" in result["error"], result
+
     async def test_a_run_without_the_binding_has_the_whole_sandbox_and_cannot_hold_itself(self, tmp_path):
         """Without a binding a model-sent _bound is dropped, not obeyed: the hold is the caller's alone."""
         sandbox, project, other = _tree(tmp_path)

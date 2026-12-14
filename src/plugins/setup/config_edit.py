@@ -13,12 +13,11 @@ usage tracker reads it on its next call.
 from __future__ import annotations
 
 import codecs
-import copy
 import json
 import math
 import re
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from ruamel.yaml.comments import CommentedMap
 
@@ -152,8 +151,6 @@ def _target(cfg_path: Path, keys: list[str], target: str) -> Path:
     full = [path for depth, path in held if depth == len(keys)]
     if full:
         return full[-1]
-    if keys[0] in MASTER_ONLY_SECTIONS:
-        return cfg_path
     deepest = max((depth for depth, _ in held), default=0)
     return next((path for depth, path in held if depth == deepest), cfg_path) if deepest else cfg_path
 

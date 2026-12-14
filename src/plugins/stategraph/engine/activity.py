@@ -613,7 +613,12 @@ class ActivityRun:
         activity's own failure. (A frame the engine stops below a composite raises past the attempt anyway: the
         ``stopped`` check after it; so does a run that lost its lease, whose every write raises.) The run's, while its
         token says the process stops: a halt (RunContext.cut_while_stopping)."""
-        by_run = (task is not None and task.cancelling() > cancels) or self.run.ending or self.run.token_cancelled()
+        by_run = (
+            (task is not None and task.cancelling() > cancels)
+            or self.run.ending
+            or self.run.token_cancelled()
+            or self.run.stopping
+        )
         if by_run:
             self.run.cut_while_stopping()
         return by_run

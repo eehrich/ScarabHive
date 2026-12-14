@@ -1215,3 +1215,18 @@ def test_the_quiet_loader_drops_only_the_records_of_its_own_thread(caplog):
         other.join()
     settings_logger.info("after")
     assert [record.getMessage() for record in caplog.records if record.name == settings_logger.name] == ["theirs", "after"]
+
+
+@pytest.mark.parametrize("src", ["", "# kept\n", "---\n"], ids=["empty", "comments_only", "document_marker"])
+def test_a_file_without_entries_gets_the_value_and_keeps_its_comments(src):
+    text = store_module.render(src, lambda doc: doc.__setitem__("a", 1), {"a": 1})
+    assert store_module.yaml_io.safe_load(text) == {"a": 1}, text
+    if src.startswith("#"):
+        assert text.startswith(src), "the comments went"
+
+
+@pytest.mark.parametrize("src", ["", "# kept\n"], ids=["empty", "comments_only"])
+def test_a_value_that_does_not_read_back_is_refused_in_a_file_without_entries_too(src):
+    """As in a file with entries: written, it would come back changed (a NEL inside a plain scalar)."""
+    with pytest.raises(StoreError, match="reads back the same"):
+        store_module.render(src, lambda doc: doc.__setitem__("a", "x\x85y"), {"a": "x\x85y"})

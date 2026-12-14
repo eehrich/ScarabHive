@@ -319,7 +319,7 @@ class MachineAgent(Agent):
                     # -- not when the process stops (SHUTDOWN): the run is not over; interrupted, the next dispatch
                     # resumes it
                     if token.reason == SHUTDOWN:
-                        server.run_manager.interrupt(run_id)
+                        server.run_manager.interrupt(run_id, ending=True)
                     else:
                         try:  # the panel's path: a run no process runs is resumed into its termination (§3.10)
                             await server.service.control_run(run_id, "terminate", user_id=user_id)

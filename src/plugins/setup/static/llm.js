@@ -194,7 +194,7 @@ function own(entry) {
 }
 
 function modelOptions(selected, empty) {
-  return html`<option value="">${empty}</option>${groups(listing.models).map(([service, rows]) => html`<optgroup label="${service}">${
+  return html`<option value="">${empty}</option>${groups(listing?.models || []).map(([service, rows]) => html`<optgroup label="${service}">${
     rows.map((m) => html`<option value="${m.name}"${m.name === selected ? html` selected` : ''}>${m.name}${
       m.model && m.model !== m.name ? ` — ${m.model}` : ''}</option>`)}</optgroup>`)}`;
 }
@@ -206,7 +206,7 @@ function control(spec, value, inherited) {
       modelOptions(value ?? '', spec.empty || 'Choose a model')}</select>`;
   }
   if (spec.kind === 'level') {
-    const levels = listing.thinking_levels || [];
+    const levels = listing?.thinking_levels || [];
     return html`<select class="pk-select" id="${id}" name="${spec.key}">
       <option value="">${inherited ? `Inherited: ${inherited}` : "The provider's default"}</option>${
       levels.map((level) => html`<option value="${level}"${level === value ? html` selected` : ''}>${level}</option>`)}</select>`;
@@ -346,7 +346,7 @@ function built() {
  *  null there would not inherit, it would mean the provider's own (a model's null overrides its parent). */
 function inherited(key, now) {
   const parent = editing.section === 'models' && now.extends
-    ? listing.models.find((model) => model.name === now.extends) : null;
+    ? listing?.models?.find((model) => model.name === now.extends) : null;
   return parent?.[key] ?? null;
 }
 

@@ -903,6 +903,17 @@ def render(src: str, edit: Callable[[CommentedMap], None], expected: Any) -> str
         doc = load(src)
     except Exception as error:
         raise StoreError(400, f"The file cannot be read for a round-trip: {error}")
+    if doc is None:
+        doc = CommentedMap()
+        edit(doc)
+        new = dump(doc, INDENTS[0])
+        if src.strip() and all(not line.strip() or line.lstrip().startswith("#") for line in src.splitlines()):
+            prefix = src if src.endswith("\n") else src + "\n"
+            text = prefix + new
+            if _parses_to(text, expected):
+                return text
+        _check_parse(new, expected)  # as below: a value that does not read back is refused, not written
+        return new
     renderings = {}
     for indent in INDENTS:
         renderings[indent] = dump(doc, indent)

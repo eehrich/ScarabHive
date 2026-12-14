@@ -456,7 +456,8 @@ effect with the cost estimate's next call; no reload is needed.
 Administrators only, as the other setup tools. Errors come as
 @{tt}{"status": "error", "error": ...}@{utt}: "api_key must name a
 variable like ...", "the configuration does not load with this change,
-nothing kept: ...", "profiles would name a model there is not: ...".
+nothing kept: ...", "this would leave a name pointing at nothing: ...;
+nothing kept".
 @endnode
 
 @node config "The configuration assistant"

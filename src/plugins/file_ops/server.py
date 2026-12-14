@@ -407,9 +407,9 @@ class FileOpsServer(SchemaBasedToolServer):
         Relative paths count against the same base as without it: the tool descriptions stay true, and a
         refusal names the folder as a path in them names it."""
         bound = params.get("_bound")
-        root = bound.get("root") if isinstance(bound, dict) else None
-        if root is None:
+        if not isinstance(bound, dict) or "root" not in bound:
             return await super().call(tool, params)
+        root = bound["root"]
         try:
             folder = self._held_folder(root)
         except (SecurityError, FileNotFoundError) as error:
@@ -433,7 +433,7 @@ class FileOpsServer(SchemaBasedToolServer):
         """*root*, a folder inside this instance's sandbox, resolved; SecurityError or FileNotFoundError if not.
         An empty one is refused: it would resolve to the base and hold the run to nothing (a caller's template
         that rendered empty), as an empty allowed_directories entry is."""
-        if not str(root).strip():
+        if root is None or not str(root).strip():
             raise SecurityError("an empty folder name holds nothing")
         folder = self._validator.validate_path(str(root), must_exist=True)
         if not folder.is_dir():

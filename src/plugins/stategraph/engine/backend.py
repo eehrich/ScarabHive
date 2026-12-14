@@ -57,6 +57,12 @@ def _stop_grace() -> float:
         return 12.0
 
 
+#: Raised inside ``_answer`` when the process stops (SHUTDOWN) so ``_guarded`` can mark the run stopping
+#: before turning it into ``CancelledError``.
+class _ProcessStopping(Exception):
+    pass
+
+
 #: An agent call's ``opening`` before its session was opened: nothing to let go of.
 _UNOPENED = object()
 
@@ -362,7 +368,7 @@ class ScarabHiveBackend:
                 if kind in ("cancelled", "error") and event.get("cancel_reason") == SHUTDOWN:
                     # the process stops and stopped the agent with it: no failure of the activity, the run halts
                     # (ActivityRun._cancelled_by_run) and a resume runs it again
-                    raise asyncio.CancelledError(f"{request_id}: the process stops")
+                    raise _ProcessStopping(f"{request_id}: the process stops")
                 if kind == "final":
                     text = event.get("summary") or ""  # read on to "end": the run stores its messages there
                 elif kind == "end":
@@ -406,6 +412,11 @@ class ScarabHiveBackend:
                 logger.warning("stategraph: agent run %s of %s did not stop within %.0fs", request_id, agent,
                                _stop_grace())
             raise
+        except _ProcessStopping as exc:
+            run = getattr(act, "run", None)
+            if run is not None:
+                run.stopping = True
+            raise asyncio.CancelledError(str(exc)) from None
         except ActivityError:
             raise
         except Exception as exc:
