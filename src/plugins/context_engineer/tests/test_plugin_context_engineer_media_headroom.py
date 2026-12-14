@@ -56,7 +56,7 @@ def _run(tmp_path, images: int, size: int = 1000) -> list[dict]:
     messages = [{"role": "user", "content": "Render the cover."}]
     for n in range(images):
         path = tmp_path / f"render_{n}.png"
-        path.write_bytes(bytes([n]) * size)
+        path.write_bytes(b"\x89PNG\r\n\x1a\n" + bytes([n]) * (size - 8))
         messages += _image_step(n, str(path))
     return messages
 

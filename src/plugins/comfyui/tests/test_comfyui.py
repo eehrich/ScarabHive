@@ -865,7 +865,7 @@ class TestComfyUIServer:
         })
         
         # Mock file download for image
-        server.client.get_file = AsyncMock(return_value=b"fake image data")
+        server.client.get_file = AsyncMock(return_value=b"\x89PNG\r\n\x1a\nfake image data")
         
         result = await server.workflow({
             "operation": "result",
@@ -1088,7 +1088,7 @@ class TestComfyUIServer:
         text_path.write_text("Test content")
         
         image_path = tmp_path / "test.png"
-        image_path.write_bytes(b"fake png")
+        image_path.write_bytes(b"\x89PNG\r\n\x1a\nfake png")
         
         outputs = {
             "images": [{

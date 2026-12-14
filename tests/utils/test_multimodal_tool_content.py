@@ -46,15 +46,15 @@ class TestAnEarlierTurnKeepsTheImageItsToolReturned:
 
     def test_a_rerender_to_the_same_path_does_not_reach_the_older_turn(self, tmp_path):
         image = tmp_path / "cover.png"
-        image.write_bytes(b"\x89PNG first render")
+        image.write_bytes(b"\x89PNG\r\n\x1a\n first render")
         msg = self._tool_message(image)
         first = self._images(msg)
-        image.write_bytes(b"\x89PNG second render, another picture")
+        image.write_bytes(b"\x89PNG\r\n\x1a\n second render, another picture")
         assert self._images(msg) == first
 
     def test_a_deleted_file_still_shows_in_its_turn(self, tmp_path):
         image = tmp_path / "cover.png"
-        image.write_bytes(b"\x89PNG first render")
+        image.write_bytes(b"\x89PNG\r\n\x1a\n first render")
         msg = self._tool_message(image)
         first = self._images(msg)
         image.unlink()
@@ -63,16 +63,16 @@ class TestAnEarlierTurnKeepsTheImageItsToolReturned:
     def test_a_file_changed_before_its_first_request_is_not_shown(self, tmp_path):
         """Not frozen yet (a restart in between): the new picture would still be the wrong one."""
         image = tmp_path / "cover.png"
-        image.write_bytes(b"\x89PNG first render")
+        image.write_bytes(b"\x89PNG\r\n\x1a\n first render")
         msg = self._tool_message(image)
-        image.write_bytes(b"\x89PNG another picture")
+        image.write_bytes(b"\x89PNG\r\n\x1a\n another picture")
         assert create_multimodal_injection(msg, supports_vision=True) is None
 
     def test_a_frozen_file_still_counts_in_the_context(self, tmp_path):
         """Counted as 0 it was never compacted although every request carries it."""
         from agent_system.llm.token_utils import TOKENS_PER_IMAGE, estimate_media_tokens
         image = tmp_path / "cover.png"
-        image.write_bytes(b"\x89PNG first render")
+        image.write_bytes(b"\x89PNG\r\n\x1a\n first render")
         msg = self._tool_message(image)
         self._images(msg)
         image.unlink()
@@ -82,7 +82,7 @@ class TestAnEarlierTurnKeepsTheImageItsToolReturned:
 
     def test_a_model_without_vision_is_not_sent_to_a_file_that_is_gone(self, tmp_path):
         image = tmp_path / "cover.png"
-        image.write_bytes(b"\x89PNG first render")
+        image.write_bytes(b"\x89PNG\r\n\x1a\n first render")
         msg = self._tool_message(image)
         self._images(msg)
         image.unlink()
@@ -97,6 +97,131 @@ class TestAnEarlierTurnKeepsTheImageItsToolReturned:
         assert mtc.content_sha256(image, "image") is None
         image.write_bytes(b"\x89PNG")
         assert mtc.content_sha256(image, "image")
+
+
+# An IFF ILBM picture, as found under a .png name in a project.
+_IFF_ILBM = b"FORM\x00\x00JFILBMBMHD" + b"\x00" * 64
+
+
+def _image_bytes(fmt: str) -> bytes:
+    import io
+    from PIL import Image
+    out = io.BytesIO()
+    Image.new("RGB", (4, 4), (200, 30, 30)).save(out, fmt)
+    return out.getvalue()
+
+
+class TestOnlyImagesAVisionApiTakesAreSent:
+    """A provider refused an IFF file named .png with 400 ("unsupported image
+    format"). The history's attachments are encoded again for every request,
+    so from then on every call of the session failed the same way."""
+
+    def test_an_image_no_api_takes_is_left_out(self, tmp_path: Path):
+        path = tmp_path / "banner.png"
+        path.write_bytes(_IFF_ILBM)
+        assert encode_multimodal_item(
+            {"type": "image", "path": str(path), "mime_type": "image/png"}) is None
+
+    def test_the_type_comes_from_the_bytes_not_the_name(self, tmp_path: Path):
+        path = tmp_path / "photo.png"
+        path.write_bytes(_image_bytes("JPEG"))
+        result = encode_multimodal_item(
+            {"type": "image", "path": str(path), "mime_type": "image/png"})
+        assert result is not None and result.mime_type == "image/jpeg"
+
+    @pytest.mark.parametrize("fmt", ["BMP", "GIF"])
+    def test_a_format_pillow_reads_is_sent_as_png(self, tmp_path: Path, fmt):
+        path = tmp_path / f"pic.{fmt.lower()}"
+        path.write_bytes(_image_bytes(fmt))
+        result = encode_multimodal_item(
+            {"type": "image", "path": str(path), "mime_type": f"image/{fmt.lower()}"})
+        assert result is not None and result.mime_type == "image/png"
+        assert base64.b64decode(result.data).startswith(b"\x89PNG\r\n\x1a\n")
+
+    def test_attach_problem_names_a_file_no_api_takes(self, tmp_path: Path):
+        from agent_system.utils.multimodal_tool_content import attach_problem
+        bad = tmp_path / "banner.png"
+        bad.write_bytes(_IFF_ILBM)
+        good = tmp_path / "ok.png"
+        good.write_bytes(_image_bytes("PNG"))
+        problem = attach_problem(bad, "image")
+        assert problem is not None and "banner.png" in problem and "FORM" in problem
+        assert attach_problem(good, "image") is None
+
+
+class TestAConversionStaysSendable:
+    """Review of the conversion: a 2 MB JPEG2000 photo became a 23 MB PNG, over
+    the limit the encoder holds every other image to, converted again on every
+    request; 16-bit pictures were clipped to white."""
+
+    @staticmethod
+    def _noise(mode: str) -> "object":
+        import os as _os
+        from PIL import Image
+        size = (64, 64)
+        return Image.frombytes(mode, size, _os.urandom(size[0] * size[1] * len(mode)))
+
+    def test_a_photo_too_large_as_png_goes_as_jpeg(self, tmp_path, monkeypatch):
+        from agent_system.utils import multimodal_tool_content as mtc
+        monkeypatch.setattr(mtc, "DEFAULT_MAX_IMAGE_SIZE_MB", 0.001)
+        path = tmp_path / "photo.bmp"
+        self._noise("RGB").save(path, "BMP")
+        data, mime = mtc.viewable_image(path.read_bytes())
+        assert mime == "image/jpeg" and data.startswith(b"\xff\xd8\xff")
+
+    def test_a_conversion_over_the_limit_is_not_sent(self, tmp_path):
+        from agent_system.utils.multimodal_tool_content import viewable_image
+        # Lossy inside, lossless out: the PNG is larger than the file.
+        path = tmp_path / "photo.tif"
+        self._noise("RGB").save(path, "TIFF", compression="jpeg", quality=30)
+        raw_mb = path.stat().st_size / (1024 * 1024)
+        converted_mb = len(viewable_image(path.read_bytes())[0]) / (1024 * 1024)
+        assert converted_mb > raw_mb, "fixture: the conversion does not grow the file"
+        limit_mb = (raw_mb + converted_mb) / 2
+        assert encode_multimodal_item(
+            {"type": "image", "path": str(path), "mime_type": "image/tiff"},
+            max_size_mb=limit_mb) is None
+        assert encode_multimodal_item(
+            {"type": "image", "path": str(path), "mime_type": "image/tiff"}) is not None, \
+            "fixture: the file is not sendable at all"
+
+    def test_attach_problem_measures_the_converted_size(self, tmp_path, monkeypatch):
+        from agent_system.utils import multimodal_tool_content as mtc
+        # Lossy inside, lossless out: the PNG is larger than the file.
+        path = tmp_path / "photo.tif"
+        self._noise("RGB").save(path, "TIFF", compression="jpeg", quality=30)
+        raw_mb = path.stat().st_size / (1024 * 1024)
+        converted_mb = len(mtc.viewable_image(path.read_bytes())[0]) / (1024 * 1024)
+        assert converted_mb > raw_mb, "fixture: the conversion does not grow the file"
+        monkeypatch.setattr(mtc, "attach_limit_mb", lambda kind: (raw_mb + converted_mb) / 2)
+        problem = mtc.attach_problem(path, "image")
+        assert problem is not None and "converted" in problem
+
+    def test_the_freeze_keeps_the_converted_bytes(self, tmp_path, monkeypatch):
+        from collections import OrderedDict
+        from agent_system.utils import multimodal_tool_content as mtc
+        monkeypatch.setattr(mtc, "_FROZEN", OrderedDict())
+        monkeypatch.setattr(mtc, "_frozen_size", 0)
+        path = tmp_path / "shot.bmp"
+        self._noise("RGB").save(path, "BMP")
+        item = {"type": "image", "path": str(path), "mime_type": "image/bmp",
+                "sha256": mtc.content_sha256(str(path), "image")}
+        assert mtc.encode_multimodal_item(item) is not None
+        frozen = mtc.frozen_media(item)
+        assert frozen is not None and frozen.startswith(b"\x89PNG\r\n\x1a\n")
+
+    def test_sixteen_bit_is_scaled_not_clipped(self, tmp_path):
+        import io
+        from PIL import Image
+        from agent_system.utils.multimodal_tool_content import viewable_image
+        img = Image.new("I;16", (2, 1))
+        img.putpixel((0, 0), 1000)
+        img.putpixel((1, 0), 3000)
+        path = tmp_path / "scan.tif"
+        img.save(path, "TIFF")
+        data, mime = viewable_image(path.read_bytes())
+        with Image.open(io.BytesIO(data)) as out:
+            assert (out.getpixel((0, 0)), out.getpixel((1, 0))) == (0, 255), out.mode
 
 
 class TestEncodeMultimodalItem:
@@ -179,7 +304,7 @@ class TestEncodeMultimodalItem:
         from agent_system.llm.models import MultimodalToolContent
         
         image_path = tmp_path / "test.png"
-        image_path.write_bytes(b"fake image")
+        image_path.write_bytes(b"\x89PNG\r\n\x1a\nfake image")
         
         item = MultimodalToolContent(
             type="image",

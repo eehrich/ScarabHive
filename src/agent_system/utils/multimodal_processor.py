@@ -15,6 +15,7 @@ from typing import List, Optional, Union
 from PIL import Image as PILImage
 
 from ..llm.models import ChatMessage, TextContent, ImageContent, AudioContent, TextFileContent
+from .multimodal_tool_content import viewable_image
 
 
 logger = logging.getLogger(__name__)
@@ -138,6 +139,13 @@ def encode_image_to_data_url(
     except Exception as e:
         raise ImageProcessingError(f"Failed to read image file {file_path}: {e}") from e
     
+    # What every vision API takes: BMP, TIFF or GIF sent as they were failed the
+    # request with 400, and every later one of the session with it.
+    viewable = viewable_image(img_data)
+    if viewable is None:
+        raise ImageProcessingError(f"Image {file_path} cannot be sent to a model")
+    img_data, mime_type = viewable
+
     # Check size
     size_mb = len(img_data) / (1024 * 1024)
     
@@ -154,7 +162,7 @@ def encode_image_to_data_url(
     # Encode to base64
     try:
         b64_data = base64.b64encode(img_data).decode("utf-8")
-        data_url = f"data:image/{img_format};base64,{b64_data}"
+        data_url = f"data:{mime_type};base64,{b64_data}"
     except Exception as e:
         raise ImageProcessingError(f"Failed to encode image {file_path}: {e}") from e
     

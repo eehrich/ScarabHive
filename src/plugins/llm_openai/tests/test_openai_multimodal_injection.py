@@ -48,7 +48,7 @@ class TestOpenAIMultimodalInjection:
         """Test _create_multimodal_injection creates proper user message."""
         # Create test image
         image_path = tmp_path / "test.png"
-        image_path.write_bytes(b"fake image data")
+        image_path.write_bytes(b"\x89PNG\r\n\x1a\nfake image data")
         
         tool_msg = ChatMessage(
             role="tool",
@@ -126,7 +126,7 @@ class TestOpenAIMultimodalInjection:
         """Test text fallback when model doesn't support vision."""
         # Create test image
         image_path = tmp_path / "test.png"
-        image_path.write_bytes(b"fake image data")
+        image_path.write_bytes(b"\x89PNG\r\n\x1a\nfake image data")
         
         tool_msg = ChatMessage(
             role="tool",
@@ -158,8 +158,8 @@ class TestOpenAIMultimodalInjection:
         # Create test images
         img1 = tmp_path / "img1.png"
         img2 = tmp_path / "img2.jpg"
-        img1.write_bytes(b"image1")
-        img2.write_bytes(b"image2")
+        img1.write_bytes(b"\x89PNG\r\n\x1a\nimage1")
+        img2.write_bytes(b"\xff\xd8\xffimage2")
         
         tool_msg = ChatMessage(
             role="tool",
@@ -203,7 +203,7 @@ class TestOpenAISerializeMessages:
         """Test that serialization injects user message after tool with multimodal."""
         # Create test image
         image_path = tmp_path / "output.png"
-        image_path.write_bytes(b"generated image")
+        image_path.write_bytes(b"\x89PNG\r\n\x1a\ngenerated image")
         
         messages = [
             ChatMessage(role="user", content="Generate an image"),

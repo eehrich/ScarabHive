@@ -631,6 +631,18 @@ class TestStatusEvents:
         end = self._only(events, "END")
         assert "shot.png" in end.message and "image" in end.message, end.message
 
+    async def test_load_refuses_a_file_named_png_that_is_no_image(
+            self, server, media_root):
+        # An IFF picture under a .png name: attached, it failed every
+        # later request of the session at the provider.
+        fake = media_root / "banner.png"
+        fake.write_bytes(b"FORM\x00\x00JFILBMBMHD" + b"\x00" * 64)
+        res, events = await self._run(server, "media_ops_load",
+                                      {"path": str(fake)}, "media_ops.load()")
+        assert res["status"] == "error", res
+        assert res["error_type"] == "UnsupportedMediaType", res
+        assert "_multimodal_content" not in res
+
     async def test_denied_load_is_an_error_event_not_completed(
             self, server, outside_file):
         res, events = await self._run(server, "media_ops_load",

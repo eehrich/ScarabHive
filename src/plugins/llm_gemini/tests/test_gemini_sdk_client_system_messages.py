@@ -650,7 +650,7 @@ class TestGeminiSDKClientMultimodalToolResponse:
         
         # Create test image
         image_path = tmp_path / "test.png"
-        image_path.write_bytes(b"fake image data")
+        image_path.write_bytes(b"\x89PNG\r\n\x1a\nfake image data")
         
         messages = [
             ChatMessage(role="user", content="Generate an image"),

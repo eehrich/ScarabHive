@@ -23,6 +23,17 @@ def test_a_multi_picture_jpeg_is_sent_as_a_jpeg(tmp_path):
     assert meta["format"] == "jpeg"
 
 
+def test_a_format_no_vision_api_takes_is_sent_as_png(tmp_path):
+    # data:image/bmp failed the request with 400, and every later one of the
+    # session with it.
+    path = tmp_path / "scan.bmp"
+    Image.new("RGB", (4, 4), "green").save(path, format="BMP")
+
+    data_url, _ = encode_image_to_data_url(path)
+
+    assert data_url.startswith("data:image/png;base64,")
+
+
 def test_an_ordinary_png_keeps_its_format(tmp_path):
     path = tmp_path / "plain.png"
     Image.new("RGB", (2, 3)).save(path)

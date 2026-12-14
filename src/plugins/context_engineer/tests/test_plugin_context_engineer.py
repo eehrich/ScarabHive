@@ -1761,6 +1761,16 @@ class TestPluginIntegration:
                                             "get_tool_result", "restore_multimodal"))]
     
     @pytest.mark.asyncio
+    async def test_restoring_a_file_no_model_takes_is_an_error(self, plugin_instance, tmp_path):
+        # "Will be loaded" for a file the encoder leaves out announced a
+        # picture that never arrived.
+        fake = tmp_path / "banner.png"
+        fake.write_bytes(b"FORM\x00\x00JFILBMBMHD" + b"\x00" * 64)
+        result = await plugin_instance.server._hooks_impl._handle_restore_multimodal(
+            path=str(fake))
+        assert result["status"] == "error" and "FORM" in result["error"], result
+
+    @pytest.mark.asyncio
     async def test_tool_handler_store_fact(self, plugin_instance):
         """Test store_fact tool handler."""
         result = await plugin_instance.server._hooks_impl._handle_store_fact(
@@ -1994,7 +2004,7 @@ class TestBoundedReadOfStoredResults:
         from agent_system.llm.token_utils import TOKENS_PER_IMAGE
 
         cover = tmp_path / "cover.png"
-        cover.write_bytes(b"\x89PNG" + bytes(200_000))
+        cover.write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(200_000))
         page = await hooks_impl._handle_context_read(ref=str(cover), session_id="media-ref")
 
         assert page["kind"] == "media" and page["status"] == "success", page

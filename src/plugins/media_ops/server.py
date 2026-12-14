@@ -35,6 +35,7 @@ from agent_system.tools.schema_based import SchemaBasedToolServer
 from agent_system.utils.multimodal_tool_content import (
     DEFAULT_MAX_AUDIO_SIZE_MB,
     DEFAULT_MAX_IMAGE_SIZE_MB,
+    attach_problem,
     extract_inline_media,
 )
 from agent_system.utils.params import bool_param
@@ -194,6 +195,11 @@ class MediaOpsServer(SchemaBasedToolServer):
                 f"(limit {limit_mb:g} MB): {full}",
                 "FileTooLarge",
             )
+
+        # The encoder leaves out an image no vision API takes: "loaded" for
+        # it would report a picture the model never sees.
+        if content_type == "image" and (problem := attach_problem(full, "image")):
+            return await _fail(status, problem, "UnsupportedMediaType")
 
         description = f"Loaded {content_type}: {full.name}"
         if clip_info:

@@ -73,6 +73,87 @@ def attach_problem(path: "Path | str", kind: str) -> Optional[str]:
     limit = attach_limit_mb(kind)
     if size_mb > limit:
         return f"{Path(path).name}: {size_mb:.1f} MB is over the {limit:g} MB a request carries for {kind}"
+    if kind == "image":
+        try:
+            return _image_problem(Path(path))
+        except OSError as exc:
+            return f"{Path(path).name}: cannot be read ({type(exc).__name__})"
+    return None
+
+
+def _sniff_image(data: bytes) -> Optional[str]:
+    """The mime type of PNG, JPEG or WebP bytes, else None."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def _to_eight_bit(img: Any) -> Any:
+    """``img`` in a mode PNG keeps as it is.
+
+    16-bit and float pictures are scaled from their own range: a plain
+    convert() clipped them (3000 in 16 bit became white, 0.5 as float black).
+    """
+    if img.mode in ("1", "L", "LA", "P", "RGB", "RGBA"):
+        return img
+    if img.mode.startswith(("I", "F")):
+        low, high = img.convert("F").getextrema()
+        scale = 255.0 / ((high - low) or 1.0)
+        return img.convert("F").point(lambda v: (v - low) * scale).convert("L")
+    has_alpha = "A" in img.getbands() or "transparency" in img.info
+    return img.convert("RGBA" if has_alpha else "RGB")
+
+
+def _encoded(img: Any, fmt: str, **options: Any) -> bytes:
+    out = io.BytesIO()
+    img.save(out, fmt, **options)
+    return out.getvalue()
+
+
+def viewable_image(data: bytes) -> Optional[Tuple[bytes, str]]:
+    """The image as PNG, JPEG or WebP bytes with their mime type, or None.
+
+    Those three are what every vision API takes; a router's provider refused
+    GIF, and any other format (BMP, an IFF picture named .png) fails the whole
+    request with 400. The attachment is encoded again for every later
+    request, so one wrong file ended every call of the session. The type is
+    read from the bytes, not from the file name. Other formats Pillow reads
+    become PNG, lossless; a photo whose PNG would be over the image limit
+    becomes JPEG, unless it has transparency.
+    """
+    mime = _sniff_image(data)
+    if mime is not None:
+        return data, mime
+    try:
+        from PIL import Image
+        with Image.open(io.BytesIO(data)) as img:
+            img.load()
+            flat = _to_eight_bit(img)
+            png = _encoded(flat, "PNG")
+            if (len(png) <= DEFAULT_MAX_IMAGE_SIZE_MB * 1024 * 1024
+                    or "A" in flat.getbands() or "transparency" in flat.info):
+                return png, "image/png"
+            return _encoded(flat.convert("RGB"), "JPEG", quality=90), "image/jpeg"
+    except Exception:
+        return None
+
+
+def _image_problem(path: Path) -> Optional[str]:
+    data = path.read_bytes()
+    viewable = viewable_image(data)
+    if viewable is None:
+        return (f"{path.name}: not an image a model can view: the content is no PNG, JPEG "
+                f"or WebP, nor an image format that converts (it starts with {data[:12]!r}). "
+                f"Convert it to PNG first.")
+    size_mb = len(viewable[0]) / (1024 * 1024)
+    limit = attach_limit_mb("image")
+    if size_mb > limit:
+        return (f"{path.name}: {size_mb:.1f} MB once converted to {viewable[1]}, over the "
+                f"{limit:g} MB a request carries for image")
     return None
 
 
@@ -368,13 +449,28 @@ def encode_multimodal_item(
         except Exception as e:
             logger.error("Failed to read multimodal file %s: %s", path, e)
             return None
-        if key:
-            if hashlib.sha256(file_bytes).hexdigest() != key[1]:
-                # Another file now: showing it would put it into the older turn.
-                logger.warning("Multimodal file changed since its tool returned it: %s", path)
+        if key and hashlib.sha256(file_bytes).hexdigest() != key[1]:
+            # Another file now: showing it would put it into the older turn.
+            logger.warning("Multimodal file changed since its tool returned it: %s", path)
+            return None
+        if content_type == "image":
+            viewable = viewable_image(file_bytes)
+            if viewable is None:
+                logger.warning("Not an image a model can view, left out of the request: %s", path)
                 return None
+            file_bytes = viewable[0]
+            if len(file_bytes) > max_size_mb * 1024 * 1024:
+                logger.warning("Image too large once converted, left out: %s (%.1f MB)",
+                               path, len(file_bytes) / (1024 * 1024))
+                return None
+        if key:
+            # The converted bytes: a conversion runs once per file, not per request.
             _freeze(key, file_bytes)
     size_mb = len(file_bytes) / (1024 * 1024)
+
+    if content_type == "image":
+        # Read from the bytes: a file's own, a conversion's or a frozen copy.
+        mime_type = _sniff_image(file_bytes) or mime_type
 
     # For audio: convert to OpenAI-compatible format if needed
     if content_type == "audio":

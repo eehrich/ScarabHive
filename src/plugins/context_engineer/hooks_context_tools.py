@@ -319,6 +319,12 @@ class ContextTools:
                 "hint": "Supported types: audio (wav, mp3, ogg, flac, m4a, aac), image (png, jpg, gif, webp, bmp), video (mp4, webm, avi, mov)"
             }
 
+        # The encoder leaves out a file no model takes (wrong format, too
+        # large): "will be loaded" for it announced what never arrives.
+        from agent_system.utils.multimodal_tool_content import attach_problem
+        if problem := attach_problem(file_path, content_type):
+            return {"status": "error", "error": problem}
+
         # What compaction counts the item at once it is back: priced by file
         # size, a 2 MB cover was announced at ~700k tokens, above the whole
         # window, for an image that costs about a thousand.
