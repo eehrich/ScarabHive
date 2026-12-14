@@ -11,7 +11,7 @@ from agent_system.llm import network_state, room_waits
 from agent_system.servers.agent.components.session_tree import written_above
 
 from . import constants, transcript
-from .common import _left_mid_run, _without_status
+from .common import _count_reads, _left_mid_run, _without_status
 
 #: What a wait answers when the person wrote to the conversation it held up (`_handle_wait`).
 WROTE_WHILE_WAITING = ("The user wrote to this conversation while you waited; their message follows. The "
@@ -26,7 +26,11 @@ logger = logging.getLogger(__name__)
 
 def _job_answer(job: dict[str, Any]) -> dict[str, Any]:
     """A background job as a poll or a wait hands it out: without the task handle (not
-    serializable) and without our bookkeeping, every key of which starts with "_"."""
+    serializable) and without our bookkeeping, every key of which starts with "_". An answer its
+    sub-agent wrote after reading outside content is counted for the run it is handed to
+    (_background_job): the call answers marked."""
+    if job.get("result") and job.get("_reads") is not None:
+        _count_reads(job["_reads"].sources)
     return {k: v for k, v in job.items() if k != "task_handle" and not k.startswith("_")}
 
 
@@ -187,6 +191,12 @@ class JobCoordination:
                 job_status = sub_agent.get("status") if isinstance(sub_agent, dict) else sub_agent.status
                 if isinstance(sub_agent, dict) and sub_agent.get("ending_unread"):
                     await self._hand_over(manager, parent_session_id, instance_id)
+                # Its "error" can be the sub-agent's own answer ("Error: ..." makes a run failed): counted as
+                # the answer is, when it is the transcript's last one -- not a cancel's or an exception's text.
+                said = sub_agent.get("error") if isinstance(sub_agent, dict) else getattr(sub_agent, "error", None)
+                if said:
+                    await transcript.stored_result(
+                        manager, manager._extract_user_id(parent_session_id, params), instance_id, said)
                 if status:
                     await status.error(f"Poll: {instance_id} {job_status}")
                 error_type = (sub_agent.get("error_type") if isinstance(sub_agent, dict)

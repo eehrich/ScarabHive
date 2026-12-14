@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import logging
+from collections.abc import Coroutine, Iterable
 from datetime import datetime
 from typing import Any, Optional
 
+from agent_system.core.request_context import OutsideContent, current_outside_content
+from agent_system.servers.agent.components.data_notice import note_outside_content
 from plugins.sub_agent_manager.manager import CallerMistake
 
 from . import constants
@@ -72,6 +77,26 @@ def _without_status(params: dict) -> dict:
     (``StatusScope.ended``). The outer handler owns the line.
     """
     return {k: v for k, v in params.items() if k != "_status"}
+
+
+def _background_job(job: Coroutine[Any, Any, None]) -> tuple[asyncio.Task[None], OutsideContent]:
+    """The task of a background job, and the outside content its sub-agent reads (data_notice): counted below
+    the caller's run, which still counts each read as it happens. The caller fetches the answer in a later call,
+    begun after those reads -- unmarked by them (data_notice.model_copy), though it may retell a hostile page.
+    What the job's own count holds is counted again when its answer is handed over (_count_reads); a continued
+    sub-agent's run counts its history first, so what an earlier run of it read counts too."""
+    reads = OutsideContent(current_outside_content.get())
+    context = contextvars.copy_context()
+    context.run(current_outside_content.set, reads)
+    return asyncio.create_task(job, context=context), reads
+
+
+def _count_reads(sources: Iterable[str]) -> None:
+    """Count *sources* as read now by the run that is handed an answer written from them: the call that hands it
+    over answers marked (data_notice.model_copy), and the run counts it from then on. Counted again on purpose --
+    a source the run had read before marks this call too."""
+    for source in sorted(sources):
+        note_outside_content(source)
 
 
 def _register_request_user(request_id: str, user_id: str) -> None:

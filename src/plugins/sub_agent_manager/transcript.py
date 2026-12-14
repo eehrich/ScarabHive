@@ -6,6 +6,9 @@ import logging
 from typing import TYPE_CHECKING, Any, Optional
 
 from agent_system.llm.token_utils import extract_text_from_content
+from agent_system.servers.agent.components.data_notice import outside_content_in
+
+from .common import _count_reads
 
 if TYPE_CHECKING:
     from .manager import SubAgentManager
@@ -116,7 +119,7 @@ def paginate_messages(
 
 
 async def stored_result(manager: SubAgentManager, user_id: str,
-                        instance_id: str) -> Optional[str]:
+                        instance_id: str, said: Optional[str] = None) -> Optional[str]:
     """The answer a finished run left behind, read from its own transcript.
 
     The job in memory holds that text only until somebody reads it, and there are three ways
@@ -124,6 +127,10 @@ async def stored_result(manager: SubAgentManager, user_id: str,
     handed the job to whoever polled first. Saying "execution completed (session persisted)"
     in those cases is not an answer -- a model reads it AS the sub-agent's answer, and the
     real one sits one `info` call away that nobody knows to make.
+
+    The outside content its transcript holds is counted for the run it is handed to, as the job's
+    reads are (_count_reads): no job here remembers them. With *said*, only when the answer is that text -- a
+    failed run's stored error, which is the answer only when the run's own model said it.
     """
     try:
         data = await manager._session_service.session_manager.load_session(user_id, instance_id)
@@ -136,7 +143,14 @@ async def stored_result(manager: SubAgentManager, user_id: str,
     messages = data.get("messages") if isinstance(data, dict) else None
     if not isinstance(messages, list):
         return None
+    answer = _last_answer(messages)
+    if answer is not None and (said is None or answer.strip().startswith(said.strip())):
+        _count_reads(outside_content_in(messages))
+    return answer
 
+
+def _last_answer(messages: list[Any]) -> Optional[str]:
+    """The last thing a transcript's run said, or None (stored_result)."""
     for message in reversed(messages):
         if not isinstance(message, dict) or message.get("role") != "assistant":
             continue

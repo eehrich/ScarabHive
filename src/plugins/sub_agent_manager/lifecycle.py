@@ -14,7 +14,7 @@ from agent_system.utils.params import as_bool
 from plugins.sub_agent_manager.manager import CallerMistake, SubAgentLimitReached
 
 from . import constants
-from .common import _blocking_ending, _log_failure, _outcome_status, _register_request_user
+from .common import _background_job, _blocking_ending, _log_failure, _outcome_status, _register_request_user
 
 if TYPE_CHECKING:
     from plugins.sub_agent_manager.manager import SubAgentManager
@@ -211,10 +211,11 @@ class SubAgentLifecycle:
             use_advanced_model=use_advanced_model,
             tool_bindings=tool_bindings,
         )
-        task_handle = asyncio.create_task(task_coro)
+        task_handle, reads = _background_job(task_coro)
 
         async with self._async_jobs_lock:
             self._async_jobs[sub_session_id]["task_handle"] = task_handle
+            self._async_jobs[sub_session_id]["_reads"] = reads
             self._async_jobs[sub_session_id]["status"] = "running"
             self._stop_with_caller(sub_session_id, params)
 
@@ -715,6 +716,7 @@ class SubAgentLifecycle:
         async with self._async_jobs_lock:
             self._refuse_if_running(instance_id)
             # replaces the ending of an earlier job of it, as a blocking continue does
+            task_handle, reads = _background_job(self._execute_async_continue(validated, params))
             self._async_jobs[instance_id] = {
                 "instance_id": instance_id,
                 "status": "running",
@@ -725,7 +727,8 @@ class SubAgentLifecycle:
                 "completed_at": None,
                 "result": None,
                 "error": None,
-                "task_handle": asyncio.create_task(self._execute_async_continue(validated, params)),
+                "task_handle": task_handle,
+                "_reads": reads,
             }
             self._stop_with_caller(instance_id, params)
         if status:

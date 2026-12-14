@@ -7,11 +7,12 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from agent_system.servers.agent.components.data_notice import outside_content_in
 from agent_system.services.session_manager import SessionNotFoundError
 
 from . import constants, transcript
 from . import manager as sam_manager
-from .common import _left_mid_run, _log_failure
+from .common import _count_reads, _left_mid_run, _log_failure
 
 if TYPE_CHECKING:
     from .manager import SubAgentManager
@@ -68,6 +69,24 @@ class SubAgentInstances:
         sub_status = await self._shown_status(metadata, lambda: user_id)
         return metadata, sub_status, False
 
+    async def _count_activity_reads(self: SubAgentManagerServer, manager: SubAgentManager, user_id: str,
+                                    instance_id: str) -> None:
+        """A running sub-agent's activity is its tools' status lines, which can quote what it read (a page's
+        title): counted for the run `list` hands it to, as its answer is (_count_reads). A background job of this
+        process knows its reads; a blocking run's land in the caller's run as they happen (data_notice). ponytail:
+        a run in another process is read from its stored transcript, one checkpoint behind."""
+        job = self._async_jobs.get(instance_id)
+        if job is not None and job.get("_reads") is not None:
+            _count_reads(job["_reads"].sources)
+            return
+        try:
+            data = await manager._session_service.session_manager.load_session(user_id, instance_id)
+        except Exception as error:  # the list is answered without it, as before
+            logger.debug(f"No transcript of {instance_id} to count its reads: {error}")
+            return
+        messages = data.get("messages") if isinstance(data, dict) else None
+        _count_reads(outside_content_in(messages if isinstance(messages, list) else []))
+
     async def _handle_list(self: SubAgentManagerServer, params: dict[str, Any]) -> dict[str, Any]:
         """Handle 'list' operation - list all sub-agents.
 
@@ -123,6 +142,9 @@ class SubAgentInstances:
                             (await session_manager.load_session(user_id, instance_id)).get("messages", []))
                     except Exception:
                         actual_message_count = metadata.get("message_count", 0)
+
+                if metadata.get("current_activity"):
+                    await self._count_activity_reads(manager, user_id, instance_id)
 
                 instances.append({
                     "instance_id": instance_id,
@@ -384,6 +406,8 @@ class SubAgentInstances:
 
             messages = sub_session_data.get("messages", [])
             total = len(messages)
+            # what it read is in what it says, whichever page of it this hands over (transcript.stored_result)
+            _count_reads(outside_content_in(messages))
             agent_type = sub_session_data.get("agent_name")
 
             parent_data = await session_manager.load_session(user_id, parent_session_id)
