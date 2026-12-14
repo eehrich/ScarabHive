@@ -203,8 +203,9 @@ class ArchiveRemoval:
                     f"could not be archived and are lost"
                 )
 
+        leaving_outside = bool(outside_content_in(self._checkpoint_pending) or outside_content_in(removed))
         self._leave_prune_notice(messages, len(removed), *await self._write_checkpoint(messages, removed),
-                                 outside=bool(outside_content_in(removed)))
+                                 outside=leaving_outside)
         return len(removed)
 
     async def _write_checkpoint(

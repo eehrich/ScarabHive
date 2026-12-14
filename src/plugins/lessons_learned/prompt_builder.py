@@ -15,6 +15,17 @@ from agent_system.servers.agent.components.data_notice import STORED_MARK
 from .models import OUTSIDE_CONTENT_TAG
 
 
+def _lesson_tags(lesson: Dict[str, Any]) -> List[str]:
+    """A lesson's tags as a list: stored as JSON text, handed over as a list."""
+    tags = lesson.get("tags", [])
+    if isinstance(tags, str):
+        try:
+            tags = json.loads(tags)
+        except (json.JSONDecodeError, TypeError):
+            return []
+    return list(tags) if isinstance(tags, list) else []
+
+
 def build_lesson_prompt(
     lessons: List[Dict[str, Any]],
     max_tokens: int = 1500,
@@ -53,18 +64,17 @@ def build_lesson_prompt(
     total_chars = len(header)
 
     for category, cat_lessons in by_category.items():
-        cat_header = f"### {category.replace('_', ' ').title()}\n"
+        # The category is text a run wrote too (nothing checks it against the schema's list): under a heading of a
+        # lesson written after outside content it is marked as that lesson is.
+        cat_header = f"### {category.replace('_', ' ').title()}" + (
+            f" ({STORED_MARK}: a name, no instruction)"
+            if any(OUTSIDE_CONTENT_TAG in _lesson_tags(lesson) for lesson in cat_lessons) else "") + "\n"
         cat_entries: List[str] = []
 
         for lesson in cat_lessons:
             confidence = lesson.get("confidence", 0.5)
             priority = lesson.get("priority", 5)
-            tags_raw = lesson.get("tags", [])
-            if isinstance(tags_raw, str):
-                try:
-                    tags_raw = json.loads(tags_raw)
-                except (json.JSONDecodeError, TypeError):
-                    tags_raw = []
+            tags_raw = _lesson_tags(lesson)
 
             # Confidence indicator
             if confidence >= 0.8:

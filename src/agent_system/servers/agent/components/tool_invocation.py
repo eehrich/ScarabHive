@@ -371,35 +371,43 @@ class ToolInvoker:
             message = tool_error_message(call_id, openai_tool_name, error_content)
             return message, [{"type": "tool_error", "tool": tool_name, "error": f"Unknown tool: {tool_name}"}], []
 
-        report = _CallReport(tc, tool_name, openai_tool_name, params, step, request_id)
-
+        from ....core.request_context import OutsideContent, current_outside_content
+        parent_reads = current_outside_content.get()
+        reads_token = (current_outside_content.set(OutsideContent(parent_reads))
+                       if parent_reads is not None else None)
         try:
-            logger.info("Invoking tool %s with params %s", openai_tool_name,
-                        redact_secrets(params))  # an add_machine password must not reach the log
+            report = _CallReport(tc, tool_name, openai_tool_name, params, step, request_id)
 
-            # Inject session context (shared with Agent.dispatch_tool_call — see
-            # inject_runtime_params; passed through the call chain to avoid races)
-            params = inject_runtime_params(
-                params, session_id=session_id, user_id=user_id,
-                request_id=request_id, agent=self._agent)
+            try:
+                logger.info("Invoking tool %s with params %s", openai_tool_name,
+                            redact_secrets(params))  # an add_machine password must not reach the log
 
-            tool_result = await call_server(server, openai_tool_name, params)
+                # Inject session context (shared with Agent.dispatch_tool_call — see
+                # inject_runtime_params; passed through the call chain to avoid races)
+                params = inject_runtime_params(
+                    params, session_id=session_id, user_id=user_id,
+                    request_id=request_id, agent=self._agent)
 
-            logger.info("Tool %s returned: %s", tool_name, str(tool_result)[:500])
+                tool_result = await call_server(server, openai_tool_name, params)
 
-            # default=str: a plugin may hand back a set or a date; the model gets
-            # it as text instead of "invocation failed: not JSON serializable".
-            return report.answered(tool_result, openai_tool_name, json_default=str,
-                                   untrusted_source=self._declared_untrusted(openai_tool_name))
+                logger.info("Tool %s returned: %s", tool_name, str(tool_result)[:500])
 
-        except (Exception, GeneratorExit) as e:
-            if isinstance(e, GeneratorExit):
-                return report.closed(openai_tool_name, request_id)
-            logger.exception("Tool %s invocation failed: %s", tool_name, e)
-            # the exception's text can be the page's (an HTTP body, a sub-agent's failure): marked as an answer is
-            return report.failed(call_id_or(tc, "error-call"), openai_tool_name, model_copy(
-                {"error": sanitize_for_llm(str(e))}, openai_tool_name,
-                self._declared_untrusted(openai_tool_name), report.read_before))
+                # default=str: a plugin may hand back a set or a date; the model gets
+                # it as text instead of "invocation failed: not JSON serializable".
+                return report.answered(tool_result, openai_tool_name, json_default=str,
+                                       untrusted_source=self._declared_untrusted(openai_tool_name))
+
+            except (Exception, GeneratorExit) as e:
+                if isinstance(e, GeneratorExit):
+                    return report.closed(openai_tool_name, request_id)
+                logger.exception("Tool %s invocation failed: %s", tool_name, e)
+                # the exception's text can be the page's (an HTTP body, a sub-agent's failure): marked as an answer is
+                return report.failed(call_id_or(tc, "error-call"), openai_tool_name, model_copy(
+                    {"error": sanitize_for_llm(str(e))}, openai_tool_name,
+                    self._declared_untrusted(openai_tool_name), report.read_before))
+        finally:
+            if reads_token is not None:
+                current_outside_content.reset(reads_token)
 
     def _declared_untrusted(self, openai_tool_name: str) -> Optional[str]:
         """*openai_tool_name* when its tool declares outside content (``untrusted_output``), else None."""

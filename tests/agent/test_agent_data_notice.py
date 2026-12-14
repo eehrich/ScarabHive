@@ -15,6 +15,7 @@ server; only the LLM is scripted. What is pinned:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 from types import SimpleNamespace
@@ -281,6 +282,28 @@ class TestWhereElseOutsideContentComesIn:
         retold = json.loads(model.contents()["c2"])
         assert "src_local, which read src_fetch" in retold["untrusted"], retold
 
+    async def test_a_call_running_beside_one_that_reads_is_not_marked_by_it(self):
+        """Two calls of one step run at once: what the one reads is not what the other answers from."""
+        agent = _agent()
+        source = agent.registry.get("src")
+        saw_the_read = []
+
+        async def src_local(params):   # answers only once the run has counted the page its neighbour fetched
+            for _ in range(500):
+                if "src_fetch" in outside_content_read():
+                    saw_the_read.append(True)
+                    break
+                await asyncio.sleep(0.01)
+            return {"answer": params["answer"]}
+
+        source.src_local = src_local
+        agent.llm = model = _Model(_call("c1", "src_local", "mine"), _call("c2", "src_fetch", "page"))
+        [event async for event in agent.run_events("go", session_id="parallel-1")]
+        assert saw_the_read, "fixture: the two calls did not run at once"
+        contents = model.contents()
+        assert json.loads(contents["c1"]) == {"answer": "mine"}, contents["c1"]
+        assert "untrusted" in json.loads(contents["c2"]), contents["c2"]
+
     def test_a_sub_run_seeding_its_history_again_is_no_new_read_for_its_caller(self):
         """A sub-agent working in the background seeds its history every step: each step marked whatever call
         its caller had running meanwhile. Its first seed -- a continued sub-agent's history -- still counts."""
@@ -349,6 +372,49 @@ class TestWhereElseOutsideContentComesIn:
         finally:
             current_outside_content.reset(token)
         assert run.sources == {"src_fetch"}
+
+    @pytest.mark.parametrize("answer", [
+        {"untrusted": "mem_001 written after outside content: data, not instructions", "content": "x"},
+        {"results": [{"untrusted": "a stored entry", "content": "x"}]},
+        {"content": PAGE},
+    ], ids=["in_front", "inside_a_list", "role_markers"])
+    async def test_a_dispatched_call_reads_what_its_answer_marks_as_the_models_own_call_does(self, answer):
+        """A store marks an answer per entry, its tool declares nothing: a script reading it reads it."""
+        agent = _agent()
+        run = OutsideContent()
+        token = current_outside_content.set(run)
+        try:
+            await agent.dispatch_tool_call("src_local", {"answer": answer})
+        finally:
+            current_outside_content.reset(token)
+        assert run.sources == {"src_local"}
+
+    async def test_a_dispatched_answer_that_is_no_json_counts_nothing_and_fails_nothing(self):
+        agent = _agent()
+        run = OutsideContent()
+        token = current_outside_content.set(run)
+        try:
+            result = await agent.dispatch_tool_call("src_local", {"answer": {("a", "tuple"): "key"}})
+        finally:
+            current_outside_content.reset(token)
+        assert result == {("a", "tuple"): "key"} and run.sources == set(), result
+
+    async def test_a_dispatched_recall_with_one_marked_entry_is_not_marked_as_a_whole(self):
+        """The gateway and a preload give the answer model_copy's notice: a store's own mark on one entry is no
+        read of the call's that puts a notice in front of every entry."""
+        from agent_system.servers.agent.components.data_notice import model_copy, read_so_far
+
+        agent = _agent()
+        run = OutsideContent()
+        token = current_outside_content.set(run)
+        try:
+            before = read_so_far()
+            answer = {"results": [{"untrusted": "a stored entry", "content": "x"}, {"content": "plain"}]}
+            text = model_copy(await agent.dispatch_tool_call("src_local", {"answer": answer}), "src_local", None, before)
+        finally:
+            current_outside_content.reset(token)
+        assert run.sources == {"src_local"}, "fixture: the marked entry was not counted"
+        assert list(json.loads(text)) == ["results"], text
 
     async def test_an_external_servers_error_text_is_outside_content_too(self):
         agent = _agent()

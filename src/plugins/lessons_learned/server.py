@@ -806,7 +806,7 @@ class LessonsLearnedServer(SchemaBasedHookToolServer):
         conn = self._get_connection()
         try:
             old_lesson = conn.execute(
-                "SELECT agent_name, title, content, tags, inactive_by_person FROM lessons WHERE lesson_id = ?",
+                "SELECT agent_name, title, content, category, tags, inactive_by_person FROM lessons WHERE lesson_id = ?",
                 (lesson_id,),
             ).fetchone()
             if not old_lesson:
@@ -815,14 +815,18 @@ class LessonsLearnedServer(SchemaBasedHookToolServer):
                 return {"error": f"A person switched lesson '{lesson_id}' off in the panel; only the panel can switch it on again."}
             old_agent_name = old_lesson["agent_name"]
             old_text = (old_lesson["title"], old_lesson["content"])
+            old_category = old_lesson["category"]
             old_tags = _tags(old_lesson["tags"])
         finally:
             conn.close()
 
         # The outside-content mark stays: an agent's update neither drops it (an injected lesson could ask for
-        # that) nor rewrites the text in a run that read outside content without it. Only a person removes it.
-        rewritten = any(key in to_update and to_update[key] != old
-                        for key, old in (("title", old_text[0]), ("content", old_text[1])))
+        # that) nor rewrites any prompt-rendered field in a run that read outside content without it. Only a person removes it.
+        rewritten = (
+            any(key in to_update and to_update[key] != old
+                for key, old in (("title", old_text[0]), ("content", old_text[1]), ("category", old_category)))
+            or ("tags" in to_update and _tags(to_update["tags"]) != old_tags)
+        )
         if not by_person and (OUTSIDE_CONTENT_TAG in old_tags or (rewritten and outside_content_read())):
             kept = _tags(to_update.get("tags", old_tags))
             if OUTSIDE_CONTENT_TAG not in kept:

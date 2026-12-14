@@ -115,6 +115,21 @@ def note_outside_content(source: str) -> None:
         run.add(source)
 
 
+def record_dispatched(source: str, result: Any) -> None:
+    """Count the answer of a call made around the model's tool step (a script's, the gateway's, a preload's) as
+    model_copy counts the model's own: marked by its tool anywhere in its JSON, or carrying role markers. Nothing
+    outside a run, and nothing for an answer that is no JSON (a key JSON cannot hold, a loop): its call went
+    through, and counting is no reason to fail it."""
+    if current_outside_content.get() is None:
+        return
+    try:
+        text = sanitize_json_content(json.dumps(result, ensure_ascii=False, default=str))
+    except (TypeError, ValueError):
+        return
+    if is_outside_content(text) or role_markers(text, limit=1):
+        note_outside_content(source)
+
+
 def read_so_far() -> Optional[int]:
     """How many reads the running run has counted up to now (model_copy's *read_before*), None outside a run."""
     run = current_outside_content.get()
@@ -128,15 +143,17 @@ def model_copy(result: Any, name: str, untrusted_source: Optional[str],
 
     *read_before* is read_so_far() from before the call: a call during which the run read outside content (a
     sub-agent read a page, a script called a fetch) answers with what it took from there, and is marked so even
-    though its tool declares nothing -- a source the run had read before included. ponytail: a call running in
-    parallel with such a one is marked too, and so is one during which a sub-agent working in the background
-    read something. What a sub-agent started without waiting reads falls between the caller's calls, before the
-    call that later fetches its answer: the sub-agent manager counts it again when it hands that answer over.
+    though its tool declares nothing -- a source the run had read before included. A plugin call counts in its
+    own share of the run (ToolInvoker.execute_plugin_tool), so what a call beside it in the same step reads,
+    or a sub-agent working in the background, does not mark it. What a sub-agent started without waiting reads
+    is the sub-agent manager's to count: it counts it again when it hands that answer over.
     Sanitized before the role markers are looked for: an invisible character inside one (<|im_start\u200b|>) hid
     it from the search, and the sanitizer then showed it whole.
     """
     run = current_outside_content.get()
-    gained = (sorted(source for source, at in run.read_at.items() if at > read_before)
+    # not the call's own name: what its own answer carries is counted below, and named its own source it would put
+    # a notice in front of the whole answer where a store marked one entry (a dispatched recall, record_dispatched)
+    gained = (sorted(source for source, at in run.read_at.items() if at > read_before and source != name)
               if run is not None and read_before is not None else [])
     if not untrusted_source and gained:
         untrusted_source = f"{name}, which read {', '.join(gained)}"

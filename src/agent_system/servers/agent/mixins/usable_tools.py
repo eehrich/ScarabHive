@@ -467,10 +467,14 @@ class UsableToolsMixin:
         finished_at = time.time()
         logger.info("Tool %s returned (programmatic dispatch): %s",
                     tool_name, str(result)[:500])
+        # A script's, a gateway's, a preload's call reads outside content for the run as the model's own does: a
+        # tool that declares untrusted_output, or an answer marked by its tool (a store marks an entry written
+        # after outside content) or carrying role markers (data_notice.record_dispatched).
+        from ..components.data_notice import note_outside_content, record_dispatched
         if self.tool_untrusted_output(tool_name):
-            # A script's, a gateway's, a preload's call reads outside content for the run as the model's own does.
-            from ..components.data_notice import note_outside_content
             note_outside_content(tool_name)
+        else:
+            record_dispatched(tool_name, result)
         if hooks is not None and hooks.wants_hooks(HookType.POST_TOOL_CALL):
             try:
                 result = await hooks.execute_post_tool_hooks(
