@@ -57,6 +57,8 @@ services:
     #   - ANTHROPIC_API_KEY
     #   - GOOGLE_API_KEY
     #   - AGENT_LOG_LEVEL
+    #   - FORWARDED_ALLOW_IPS    # a reverse proxy in front: the address its connections arrive from here (the
+    #                            # Docker network's gateway for one on this host), or every client counts as the proxy
     stop_grace_period: 30s
 
 volumes:

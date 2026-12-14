@@ -102,7 +102,7 @@ class UserManagementWebEndpoints:
         logger.info("Admin %s updated user %s", admin.username, updated.username)
         response = JSONResponse(jsonable_encoder(public(updated)))
         if own_password:  # the logins made before end, this one stays
-            renew_own_login(response, updated, generation)
+            renew_own_login(response, updated, generation, request)
         return response
 
     async def delete_user(self, request: Request, user_id: int):

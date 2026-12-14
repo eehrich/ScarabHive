@@ -1,4 +1,5 @@
 import os
+import secrets
 import math
 import shutil
 import socket
@@ -66,6 +67,10 @@ _REAPING_OFF = os.environ.get(_NO_REAP_SWITCH) == "1"
 # repo's. Gone for the whole session, children and session fixtures included;
 # a test that needs it sets it itself.
 os.environ.pop("AGENT_CONFIG_PATH", None)
+
+# config/config.yaml names the signing key ${AUTH_SECRET_KEY}, which an installation keeps in config/local.env: a
+# checkout without one (CI) would build no app. The tests sign with a random key of their own.
+os.environ.setdefault("AUTH_SECRET_KEY", secrets.token_hex(32))
 
 # Temporary directories this conftest creates, with the pid that created them.
 # Removed when that process exits -- after the leftover sweep, atexit runs in

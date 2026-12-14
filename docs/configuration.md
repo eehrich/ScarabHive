@@ -295,16 +295,16 @@ auth:
   enabled: true
   secret_key: "${AUTH_SECRET_KEY}"  # Generate: openssl rand -hex 32
   algorithm: "HS256"
-  access_token_expire_minutes: 30
-  
+  access_token_expire_minutes: 720  # a browser login in use is renewed: it ends 12 hours after its last request
+  session_max_days: 30              # ... and 30 days after the password was entered
+
   # Database settings
   database_path: "data/users.db"
-  
-  # CORS settings for web UI
+
+  # CORS only for a front end on another origin; the web UI needs none (default: no origin)
   cors_enabled: true
   cors_origins:
     - "http://localhost:3000"
-    - "http://localhost:8000"
   cors_credentials: true
 ```
 
@@ -318,10 +318,14 @@ openssl rand -hex 32
 export AUTH_SECRET_KEY="your-generated-secret"
 ```
 
-The server checks the key at startup: an empty one (for example an unset
-`AUTH_SECRET_KEY`) or one shorter than 32 characters stops it; a published
-key -- the shipped development key, the built-in default -- is logged as an
-error. Set `auth.reject_default_secret_key: true` to refuse starting with one.
+`config/config.yaml` ships no key of its own: it names `${AUTH_SECRET_KEY}`,
+which the install scripts write to `config/local.env`
+(`python -m agent_system.config.local_layer` does the same). The server checks
+the key at startup: an empty one (an unset `AUTH_SECRET_KEY`), one shorter than
+32 characters or a published one -- the development key earlier versions
+shipped, the built-in default -- stops it. A development checkout may set
+`auth.reject_default_secret_key: false` to only log a published key as an
+error; the container refuses it regardless.
 
 ### 3. Create Admin User
 

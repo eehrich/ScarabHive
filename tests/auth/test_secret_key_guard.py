@@ -26,7 +26,12 @@ SHIPPED_CONFIG = Path(__file__).resolve().parents[2] / "config" / "config.yaml"
 
 
 def _shipped_key() -> str:
-    return yaml.safe_load(SHIPPED_CONFIG.read_text(encoding="utf-8"))["auth"]["secret_key"]
+    """The key config.yaml shipped until it named ${AUTH_SECRET_KEY}: an older checkout's config may still hold it."""
+    return PUBLISHED_SIGNING_KEYS[0]
+
+
+def test_the_shipped_config_holds_no_key_but_names_the_installations_own():
+    assert yaml.safe_load(SHIPPED_CONFIG.read_text(encoding="utf-8"))["auth"]["secret_key"] == "${AUTH_SECRET_KEY}"
 
 
 @pytest.mark.parametrize("key", ["", "   ", "short-key-of-31-characters-xxxx"])
@@ -83,13 +88,14 @@ def _shipped_key_line() -> str:
     return f'  secret_key: "{_shipped_key()}"\n'
 
 
-def test_the_api_refuses_the_shipped_key_only_when_the_config_asks(monkeypatch, tmp_path):
+def test_the_api_refuses_the_shipped_key_unless_the_config_lets_it(monkeypatch, tmp_path):
     from agent_system import app as app_mod
 
     monkeypatch.chdir(tmp_path)
-    app_mod.build_app(str(_auth_config(tmp_path, _shipped_key_line())))  # an error in the log, and it starts
     with pytest.raises(WeakSecretKeyError, match="published default"):
-        app_mod.build_app(str(_auth_config(tmp_path, _shipped_key_line() + "  reject_default_secret_key: true\n")))
+        app_mod.build_app(str(_auth_config(tmp_path, _shipped_key_line())))
+    # a development checkout that knows: an error in the log, and it starts
+    app_mod.build_app(str(_auth_config(tmp_path, _shipped_key_line() + "  reject_default_secret_key: false\n")))
 
 
 def test_an_auth_section_without_a_key_does_not_start(monkeypatch, tmp_path):
@@ -123,7 +129,7 @@ def test_a_published_key_is_reported_in_the_api_log(monkeypatch, tmp_path):
     from agent_system import app as app_mod
 
     monkeypatch.chdir(tmp_path)
-    config = _auth_config(tmp_path, _shipped_key_line())
+    config = _auth_config(tmp_path, _shipped_key_line() + "  reject_default_secret_key: false\n")
     config.write_text(config.read_text(encoding="utf-8").replace(
         "logging:\n  enabled: false\n",
         "logging:\n  enabled: true\n  level: INFO\n  file_api: logs/api-probe.log\n  rotation_enabled: false\n"),

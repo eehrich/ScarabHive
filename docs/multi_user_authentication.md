@@ -138,19 +138,22 @@ auth:
   enabled: true  # Set to true to enable multi-user authentication
   secret_key: "your-secret-key-here-CHANGE-IN-PRODUCTION-min-32-chars"  # empty or missing: the API refuses to start
   algorithm: "HS256"
-  access_token_expire_minutes: 30
+  access_token_expire_minutes: 720  # renewed while used: a browser login ends 12 hours after its last request
+  session_max_days: 30              # and 30 days after the password was entered, however much it is used
+  cookie_secure: auto               # Secure when the request came over HTTPS (or X-Forwarded-Proto says so)
+  login_attempts_per_minute: 10     # failed sign-ins per account (x5 per address); then the next try waits
   database_path: "data/users.db"
-  
-  # Security settings
-  rate_limit_enabled: true
+
+  # Security settings. The general limit counts every request of an address (the UI's scripts and refresh
+  # included) and behind a reverse proxy all users share one: off; failed sign-ins have their own check.
+  rate_limit_enabled: false
   requests_per_minute: 60
   security_headers_enabled: true
-  
-  # CORS settings
+
+  # CORS only for a front end on another origin -- the web UI needs none (default: no origin)
   cors_enabled: true
   cors_origins:
     - "http://localhost:3000"
-    - "http://127.0.0.1:8000"
   cors_credentials: true
   
   # Default admin user (created on first startup if no users exist)
@@ -162,8 +165,8 @@ auth:
   
   # Self-registration through POST /auth/register (reachable without login)
   registration:
-    enabled: true            # false: the endpoint answers 403 and creates nobody
-    require_approval: false  # true: new accounts start inactive until an admin activates them
+    enabled: false           # default: the endpoint answers 403 and creates nobody; an admin creates accounts
+    require_approval: true   # default: new accounts start inactive until an admin activates them
     default_role: "user"     # "guest" or "user"; never "admin"
 
   # "Forgot password?" on the sign-in page: a link by mail to the account's address.

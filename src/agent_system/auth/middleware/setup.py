@@ -12,6 +12,7 @@ from agent_system.auth.middleware.audit import SecurityAuditMiddleware
 from agent_system.auth.middleware.endpoint_security import EndpointSecurityMiddleware
 from agent_system.auth.middleware.headers import SecurityHeadersMiddleware
 from agent_system.auth.middleware.rate_limit import RateLimitMiddleware
+from agent_system.auth.middleware.session_renewal import SessionRenewalMiddleware
 
 if TYPE_CHECKING:
     from agent_system.config import AuthConfig
@@ -45,7 +46,12 @@ def configure_cors(
     combination is requested we drop credentials and warn; to use credentialed
     CORS, configure an explicit cors_origins allowlist (no "*").
     """
-    resolved_origins = allow_origins or ["*"]
+    # None: every origin (the caller's own wildcard); an empty list: no foreign origin -- no CORS layer at all,
+    # so a browser keeps every other origin's page from reading an answer (the default, auth.cors_origins)
+    resolved_origins = ["*"] if allow_origins is None else list(allow_origins)
+    if not resolved_origins:
+        logger.info("CORS: no foreign origin allowed (auth.cors_origins is empty)")
+        return
     if allow_credentials and "*" in resolved_origins:
         logger.warning(
             "CORS: allow_credentials=True is incompatible with wildcard origin "
@@ -104,6 +110,11 @@ def configure_security_middleware(
     if audit_enabled and auth_config and auth_config.enabled:
         app.add_middleware(SecurityAuditMiddleware, auth_config=auth_config)
         logger.info("Security audit middleware enabled")
+
+    # A browser login in use is renewed (auth/middleware/session_renewal.py). Outside the audit and the endpoint
+    # security, so the Set-Cookie reaches every answer; it looks the account up the way they do.
+    if auth_config and auth_config.enabled:
+        app.add_middleware(SessionRenewalMiddleware, auth_config=auth_config)
 
     # Rate limiting. The anonymous share applies while anonymous access is on: otherwise a caller without
     # credentials reaches only the sign-in and the public routes, and the login page keeps the full limit.

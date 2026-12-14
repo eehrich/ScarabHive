@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Secure by default (auth). `config/config.yaml` ships no signing key: it names `${AUTH_SECRET_KEY}`, each
+  installation's own in `config/local.env` (the install scripts write it). A published key stops the start
+  (`auth.reject_default_secret_key` now defaults to true; false lets a development checkout start with an error). A
+  browser login is renewed while it is used: the token lives `auth.access_token_expire_minutes` (now 720, was ten
+  years in `config.yaml`), so a login ends 12 hours after its last request (an open tab keeps it), and
+  `auth.session_max_days` (30) after the password was entered; a token valid for longer is refused, which ends the
+  ten-year tokens of the old configuration. The session cookie is Secure over HTTPS (`auth.cookie_secure: auto`,
+  reading `X-Forwarded-Proto` behind a proxy). Failed sign-ins: ten a minute for one account, fifty from one address
+  (behind a proxy not on the loopback, also one in front of the container, set `FORWARDED_ALLOW_IPS`), then the next
+  try waits, up to 15 minutes (`auth.login_attempts_per_minute`). No foreign origin by default (`auth.cors_origins:
+  []`; an empty list now installs no CORS layer instead of the wildcard). Self-registration is off by default, with
+  approval when switched on. The general rate limit's model default is off like the shipped config: it counts every
+  request of an address, the UI's own included. The container does not start with `auth.enabled: false`.
+
 ### Added
 
 - `boot_id`: `GET /health`, every answer of `GET /api/requests/{id}/status` and the 202 of a detached `POST /run`

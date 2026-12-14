@@ -591,6 +591,8 @@ def build_app(config_path: Optional[str] = None) -> FastAPI:
     # refuses (auth.security.check_secret_key) stops it here, not after the
     # whole bootstrap, which a service manager repeats on every restart --
     # and after the role logging, so a published key's error reaches logs/api.log.
+    from .auth.security import check_auth_enabled
+    check_auth_enabled(bool(config.auth and config.auth.enabled))
     if config.auth and config.auth.enabled:
         from .auth.security import set_jwt_config
 
@@ -600,6 +602,7 @@ def build_app(config_path: Optional[str] = None) -> FastAPI:
             expire_minutes=config.auth.access_token_expire_minutes,
             refresh_expire_days=config.auth.refresh_token_expire_days,
             reject_default_key=config.auth.reject_default_secret_key,
+            session_max_days=config.auth.session_max_days,
         )
 
     # Bootstrap tool servers and plugin registry using InitializationService

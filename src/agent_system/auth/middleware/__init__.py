@@ -10,6 +10,7 @@ One module per middleware; this package re-exports them, so
     endpoint_security.py  EndpointSecurityMiddleware (the endpoint_security rules)
     audit.py              SecurityAuditMiddleware, logs/security.log, the audit panel's log
     rate_limit.py         RateLimitMiddleware
+    session_renewal.py    SessionRenewalMiddleware (a browser login in use gets a fresh cookie)
     headers.py            SecurityHeadersMiddleware
     setup.py              configure_cors, configure_security_middleware
 """

@@ -9,6 +9,7 @@ from urllib.parse import unquote
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from agent_system.auth.credentials import access_token_cookie, bearer_credentials, first_headers
+from agent_system.auth import security as security_limits
 from agent_system.auth.enforcement import (
     ROLE_HIERARCHY,
     anonymous_may_reach,
@@ -188,6 +189,9 @@ class EndpointSecurityMiddleware:
                     # must not authenticate requests directly.
                     logger.debug("JWT is not an access token (type=%s) - rejected",
                                  payload.get("type"))
+                elif not security_limits.within_session(payload):
+                    # valid for longer than auth.session_max_days: issued before the limit was set
+                    logger.debug("JWT outlives the session limit - rejected")
                 elif not username or not isinstance(username, str):
                     logger.debug("JWT token has invalid or missing 'sub' claim")
                 elif not USERNAME_RE.fullmatch(username):

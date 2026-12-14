@@ -106,20 +106,41 @@ skills:
 # Multi-user authentication and authorization (optional)
 auth:
   enabled: true  # false disables authentication (development only)
-  secret_key: "published-signing-key-replace-with-your-own-0000000000"
+  # Every installation signs with its own key, kept out of the repository: the
+  # install scripts write it to config/local.env (python -m
+  # agent_system.config.local_layer does the same). Unset, the key is empty and
+  # the server does not start; neither does it with a short one (under 32
+  # characters) or a published one -- anyone could sign an admin token with it.
+  secret_key: "${AUTH_SECRET_KEY}"
   algorithm: "HS256"
-  # The key above is published (it is in the repository): anyone can sign an
-  # admin token with it. The server logs an error at startup; true refuses to
-  # start instead. An empty or short key (under 32 characters) always does.
-  reject_default_secret_key: false
-  access_token_expire_minutes: 5256000  # ~10 years - essentially unlimited for dev
-  refresh_token_expire_days: 3650    # 10 years (not used when access token is this long)
+  # A published key: false only logs an error -- for a development checkout
+  # that knows what it does.
+  reject_default_secret_key: true
+  # A browser login is renewed while it is used -- an open tab uses it, it asks
+  # the server every half minute: it ends 12 hours after the last request, and
+  # 30 days after the password was entered however much it is used.
+  access_token_expire_minutes: 720
+  refresh_token_expire_days: 30
+  session_max_days: 30
+  # The session cookie's Secure flag: auto when the request came over HTTPS
+  # (also behind a reverse proxy that sends X-Forwarded-Proto), true, false.
+  cookie_secure: auto
+  # Failed sign-ins per minute for one account (five times as many from one
+  # address); past it the next try waits, longer the more fail (up to 15
+  # minutes). 0: off. Behind a reverse proxy that is not on this machine's
+  # loopback -- another host, or any proxy in front of the container -- set
+  # FORWARDED_ALLOW_IPS to the address its connections arrive from (in front
+  # of the container: the Docker network's gateway), or every client counts as
+  # the proxy.
+  login_attempts_per_minute: 10
 
   # Database settings
   database_path: "data/users.db"
 
-  # Security settings
-  rate_limit_enabled: false  # Disabled for development
+  # Security settings. The general rate limit counts every request of an
+  # address (scripts, icons, the panels' refresh), and behind a reverse proxy
+  # all users share one: off. Failed sign-ins have their own check (above).
+  rate_limit_enabled: false
   requests_per_minute: 60
   security_headers_enabled: true
 
@@ -129,13 +150,13 @@ auth:
   # cross-origin page read authenticated responses. Requested together, the
   # middleware drops credentials and warns.
   # The bundled UI is served same-origin (templates + /static), so it needs no
-  # credentialed CORS. For a cross-origin frontend, list its origins explicitly
-  # and set cors_credentials: true, e.g.
+  # CORS at all, and API clients (CLI, scripts) are not browsers: no foreign
+  # origin by default. For a cross-origin frontend, list its origins and set
+  # cors_credentials: true, e.g.
   #   cors_origins: ["http://localhost:3000"]
   #   cors_credentials: true
   cors_enabled: true
-  cors_origins:
-    - "*"  # Change to specific origins in production
+  cors_origins: []
   cors_credentials: false
   cors_methods:
     - "*"
@@ -154,11 +175,12 @@ auth:
   default_admin_username: "admin"
   default_admin_email: "admin@example.com"
 
-  # Self-registration (POST /auth/register, reachable without login): a new
-  # account starts inactive until an admin activates it (user management panel,
-  # agent-cli users update NAME --activate). enabled: false turns it off.
+  # Self-registration (POST /auth/register, reachable without login): off, an
+  # admin creates the accounts. Switched on, a new account starts inactive until
+  # an admin activates it (user management panel, agent-cli users update NAME
+  # --activate) -- unless require_approval is turned off as well.
   registration:
-    enabled: true
+    enabled: false
     require_approval: true
     default_role: "user"
 
