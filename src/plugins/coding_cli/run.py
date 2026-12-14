@@ -319,7 +319,9 @@ def agy_gateway(worktree: Path, url: str, token: Optional[str], eager: Sequence[
     path.write_text(json.dumps({"mcpServers": {GATEWAY_SERVER: server}}), encoding="utf-8")
 
 
-def agy_note(tools: Optional[Iterable[str]] = None, eager: Sequence[str] = (), task_tool: str = "") -> str:
+def agy_note(tools: Optional[Iterable[str]] = None, eager: Sequence[str] = (), task_tool: str = "",
+             lazy_schemas: Optional[Mapping[str, tuple[str, dict[str, Any]]]] = None,
+             describe_tool: str = "") -> str:
     """What every agy run reads before its task. A headless run has no shell: a command it runs (to list a folder,
     `git status`) is refused and the run ends without an answer -- measured with and without a gateway (1 of 30
     runs with one; 3 of 8 of a tool-less answering agent without, 2026-10-29).
@@ -334,13 +336,26 @@ def agy_note(tools: Optional[Iterable[str]] = None, eager: Sequence[str] = (), t
     only through its call_mcp_tool.
 
     *task_tool*: a run-scoped local tool on the gateway (e.g. ``read_task_part``) used to read outsourced parts of
-    an oversized task; always registered eager."""
+    an oversized task; always registered eager.
+
+    *lazy_schemas* / *describe_tool*: tools intentionally deferred to lazy loading when the agent's full schema set
+    exceeds agy's ~58-60 KB global eager budget, shown with compact parameter/enum signatures and a gateway lookup
+    tool for full documentation."""
     if not tools:
         if task_tool:
             return (f"You have the MCP tool mcp_{GATEWAY_SERVER}_{task_tool} on the server `{GATEWAY_SERVER}` to "
                     "read outsourced parts of this task. You have no shell: a command is refused. Work from the "
                     "task and your file tools.\n\n")
         return "You have no shell: a command is refused. Work from the task and your file tools.\n\n"
+    if lazy_schemas and not eager:
+        from . import tool_schemas
+
+        extra = f" You also have mcp_{GATEWAY_SERVER}_{task_tool} to read outsourced parts of this task." if task_tool else ""
+        base = (f"Besides your own tools you have MCP tools on the server `{GATEWAY_SERVER}`.{extra} "
+                "For files outside your working directory use them: your own file tools "
+                "(read_file, write_file, edit_file, ...) are refused there. "
+                "You have no shell: a command is refused, so look at folders and files with these tools too.\n\n")
+        return base + tool_schemas.lazy_note(lazy_schemas, describe_tool, server=GATEWAY_SERVER)
     if task_tool:
         if eager:
             all_eager = [*eager, *([task_tool] if task_tool not in eager else ())]
@@ -354,10 +369,15 @@ def agy_note(tools: Optional[Iterable[str]] = None, eager: Sequence[str] = (), t
         reach = (f"Call each directly as {', '.join(f'mcp_{GATEWAY_SERVER}_{name}' for name in eager)}."
                  if eager else f"You reach them only through call_mcp_tool (server `{GATEWAY_SERVER}`).")
         shown = list(eager or tools)
-    return (f"Besides your own tools you have the MCP tools of the server `{GATEWAY_SERVER}`: "
+    base = (f"Besides your own tools you have the MCP tools of the server `{GATEWAY_SERVER}`: "
             f"{', '.join(shown)}. {reach} For files outside your working "
             "directory use them: your own file tools (read_file, write_file, edit_file, ...) are refused there. "
             "You have no shell: a command is refused, so look at folders and files with these tools too.\n\n")
+    if lazy_schemas:
+        from . import tool_schemas
+
+        base += tool_schemas.lazy_note(lazy_schemas, describe_tool, server=GATEWAY_SERVER)
+    return base
 
 
 def claude_note(tools: Sequence[str]) -> str:

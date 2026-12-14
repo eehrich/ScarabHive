@@ -16,7 +16,7 @@ from typing import Any, Optional
 
 
 from . import run as cli
-from . import task_parts, transcript
+from . import task_parts, tool_schemas, transcript
 from .common import _NotResumable, _Refused, _no_claude, _utilization_ok
 from .constants import (
     CLIS, CODE_BUSY, CODE_LIMIT, CODE_RESUME, CODE_TASK, EFFORTS,
@@ -80,6 +80,9 @@ class _Ask:
     pin: Any = None
     configured_gateway: Optional[str] = None
     eager: list[str] = dataclasses.field(default_factory=list)
+    all_schemas: dict[str, tuple[str, dict[str, Any]]] = dataclasses.field(default_factory=dict)
+    lazy_schemas: dict[str, tuple[str, dict[str, Any]]] = dataclasses.field(default_factory=dict)
+    describe_tool_name: str = ""
     inline_task: str = ""
     run_parts: Optional[task_parts.TaskParts] = None
     task_tool_name: str = ""
@@ -241,18 +244,52 @@ class RunRequest:
             gateway = {**gateway, "tools": found[0], "runner": found[1]} if found[0] else None
             spec = {**spec, "gateway": gateway}
         eager: list[str] = []
+        all_schemas: dict[str, tuple[str, dict[str, Any]]] = {}
+        lazy_schemas: dict[str, tuple[str, dict[str, Any]]] = {}
+        describe_tool_name = ""
         if gateway and mode != "plan":
             # The grant's tools by name, as its tools/list will give them under this run's bindings: agy registers
             # them up front (cli.agy_gateway), Claude Code is told the names to call them by (cli.claude_note). None
             # found leaves agy's lazy and Claude Code untold, as before.
             from plugins.mcp_gateway import grants
-            try:
-                eager = await grants.tool_names(gateway["instance"], gateway["tools"], pin,
-                                                runner=gateway.get("runner"))
-            except Exception:  # noqa: BLE001 - the run goes on with lazy tools; the gateway says itself what is wrong
-                logger.warning("coding_cli %s: the gateway's tool names were not found, its tools stay lazy",
-                               self.name, exc_info=True)
+            if self.agy:
+                fetched_schemas: Optional[dict[str, tuple[str, dict[str, Any]]]] = None
+                try:
+                    fetched_schemas = await grants.tool_schemas(gateway["instance"], gateway["tools"], pin,
+                                                                runner=gateway.get("runner"))
+                except LookupError:
+                    fetched_schemas = None
+                except Exception:  # noqa: BLE001 - fall back to tool_names below
+                    logger.warning("coding_cli %s: the gateway's tool schemas were not found, falling back to names",
+                                   self.name, exc_info=True)
+                    fetched_schemas = None
+                if fetched_schemas is not None:
+                    all_schemas = fetched_schemas
+                    eager, lazy = tool_schemas.select_eager(
+                        all_schemas, reserved_bytes=tool_schemas.LOCAL_TOOL_RESERVE_BYTES
+                    )
+                    if lazy:
+                        lazy_schemas = {n: all_schemas[n] for n in lazy}
+                        describe_tool_name = tool_schemas.pick_tool_name(list(all_schemas))
+                        logger.info("coding_cli %s: agy eager budget kept %d/%d gateway tools eager, deferred %d to "
+                                    "lazy (%s)", self.name, len(eager), len(all_schemas), len(lazy),
+                                    describe_tool_name)
+                else:
+                    try:
+                        eager = await grants.tool_names(gateway["instance"], gateway["tools"], pin,
+                                                        runner=gateway.get("runner"))
+                    except Exception:  # noqa: BLE001 - the run goes on with lazy tools; the gateway says itself what is wrong
+                        logger.warning("coding_cli %s: the gateway's tool names were not found, its tools stay lazy",
+                                       self.name, exc_info=True)
+            else:
+                try:
+                    eager = await grants.tool_names(gateway["instance"], gateway["tools"], pin,
+                                                    runner=gateway.get("runner"))
+                except Exception:  # noqa: BLE001 - the run goes on with lazy tools; the gateway says itself what is wrong
+                    logger.warning("coding_cli %s: the gateway's tool names were not found, its tools stay lazy",
+                                   self.name, exc_info=True)
         ask.gateway, ask.pin, ask.spec, ask.configured_gateway, ask.eager = gateway, pin, spec, configured_gateway, eager
+        ask.all_schemas, ask.lazy_schemas, ask.describe_tool_name = all_schemas, lazy_schemas, describe_tool_name
 
     async def _fit_task(self, ask: _Ask, params: dict[str, Any]) -> None:
         """The task as the CLI gets it: its media passed on, and -- for agy, which cuts the middle out of a task
@@ -276,7 +313,8 @@ class RunRequest:
             active_gateway = gateway if mode != "plan" else None
             # As agy reads it: the notes before the task included (_start).
             told = transcript.agy_note() if self.transcript_tool and active_gateway else ""
-            tokens = estimate_content_tokens(cli.agy_note(runner_tools, eager) + told + task)
+            lazy_kw = {"lazy_schemas": ask.lazy_schemas or None, "describe_tool": ask.describe_tool_name}
+            tokens = estimate_content_tokens(cli.agy_note(runner_tools, eager, **lazy_kw) + told + task)
             inherited = self._pending_task_parts(prior)
             if tokens > max_task_tokens:
                 if self.outsource_long_task:
@@ -284,9 +322,11 @@ class RunRequest:
                     if gw_instance and gw_url:
                         # A resume whose earlier run left parts unread keeps their tool, and takes them along: the
                         # new parts replace the earlier ones on it.
+                        taken_tools = [*(runner_tools or ()), *eager, *ask.lazy_schemas,
+                                       *([ask.describe_tool_name] if ask.describe_tool_name else ())]
                         candidate_tool = (inherited.tool_name if inherited is not None
-                                          else _pick_task_tool_name([*(runner_tools or ()), *eager]))
-                        final_note = cli.agy_note(runner_tools, eager, task_tool=candidate_tool) + told
+                                          else _pick_task_tool_name(taken_tools))
+                        final_note = cli.agy_note(runner_tools, eager, task_tool=candidate_tool, **lazy_kw) + told
                         outsourced = task_parts.outsource(
                             task,
                             max_tokens=max_task_tokens,
@@ -307,7 +347,7 @@ class RunRequest:
             elif inherited is not None:
                 gw_instance, gw_url = await self._task_gateway(active_gateway, configured_gateway)
                 if gw_instance and gw_url:
-                    note_with_task = cli.agy_note(runner_tools, eager, task_tool=inherited.tool_name) + told
+                    note_with_task = cli.agy_note(runner_tools, eager, task_tool=inherited.tool_name, **lazy_kw) + told
                     if estimate_content_tokens(note_with_task + task) <= max_task_tokens:
                         run_parts = inherited
                         task_tool_name = inherited.tool_name
@@ -402,7 +442,9 @@ class RunRequest:
                 ask.eager, ask.spec, model=ask.model, effort=ask.effort,
                 with_caller=params.get("_background", True) is False, inline_task=ask.inline_task,
                 run_parts=ask.run_parts, task_tool_name=ask.task_tool_name, task_gateway=ask.task_gateway,
-                media_dir=ask.media_dir, agy_files=ask.agy_files, claude_images=ask.claude_images))
+                media_dir=ask.media_dir, agy_files=ask.agy_files, claude_images=ask.claude_images,
+                all_schemas=ask.all_schemas, lazy_schemas=ask.lazy_schemas,
+                describe_tool_name=ask.describe_tool_name))
             try:
                 try:
                     record = await asyncio.shield(prepare)

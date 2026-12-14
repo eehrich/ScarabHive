@@ -288,11 +288,12 @@ async def test_outsource_long_task_false_still_refuses_over_max_task_tokens(repo
 
 
 async def test_task_tool_name_avoids_colliding_with_existing_gateway_tool(repo, log, live_gateway, monkeypatch):
-    """If the run's gateway tools already include 'read_task_part', the local tool uses the fallback name."""
-    async def names(tools, pinned):
-        return ["read_task_part"]
+    """If the run's gateway tools already include 'read_task_part', the local tool uses the fallback name. agy
+    learns them from the gateway's schemas (Gateway.tool_schemas), which the live gateway registers itself."""
+    async def schemas(tools, pinned):
+        return {"read_task_part": ("the workdir's own", {"type": "object", "properties": {}})}
 
-    grants.names_by("mcp_gateway", names)
+    grants.schemas_by("mcp_gateway", schemas)
     try:
         server = make_agy(repo, max_task_chars=1_000_000, max_task_tokens=2_000,
                           workdirs={"repo": {**with_gateway(repo, read_only=True)["repo"], "web": True}})
@@ -304,7 +305,7 @@ async def test_task_tool_name_avoids_colliding_with_existing_gateway_tool(repo, 
         entry = json.loads(sent["mcp_config"])["mcpServers"][cli.GATEWAY_SERVER]
         assert "coding_cli_read_task_part" in entry["tools"]
     finally:
-        grants.names_by("mcp_gateway", None, names)
+        grants.schemas_by("mcp_gateway", None, schemas)
 
 
 async def test_crashed_outsourced_run_does_not_set_failed_unread(repo, log, live_gateway):

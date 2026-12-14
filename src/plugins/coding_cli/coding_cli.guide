@@ -310,7 +310,12 @@ agy loads a server's tools lazily by default: its model sees their names,
 not their parameters, and guessed them. The file therefore registers the
 grant's tools eager, by the names the gateway lists for the run's bindings
 (patterns leave them lazy), and the model calls each as
-@{tt}mcp_gateway_<tool>@{utt} with its parameters declared. Where the
+@{tt}mcp_gateway_<tool>@{utt} with its parameters declared. agy drops
+eager tools without a word past about 58 KB of schemas, so the run keeps
+them under about 54 KB: past that the largest tools stay eager, the rest
+are listed in the note by signature (parameters, enums) and reached
+through @{tt}call_mcp_tool@{utt}, and an eager describe tool gives their
+full description and schema. Where the
 gateway names none, the tools stay lazy, reached through agy's
 @{tt}call_mcp_tool@{utt}. An agy run with a grant gets a fixed note in
 front of its task: the workdir's tools, how to reach them, that its own

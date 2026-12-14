@@ -33,6 +33,7 @@ _listeners: dict[str, Callable[[], Awaitable[None]]] = {}
 #: Serving instances whose address is not confirmed yet: what address() awaits before it names one (serve(check=)).
 _checks: dict[str, Callable[[], Awaitable[None]]] = {}
 _namers: dict[str, Callable[..., Awaitable[list[str]]]] = {}
+_schemers: dict[str, Callable[..., Awaitable[dict[str, tuple[str, dict[str, Any]]]]]] = {}
 _grants: dict[str, "Grant"] = {}
 _lock = threading.Lock()
 _MISSING = object()
@@ -273,6 +274,17 @@ def names_by(gateway: str, lister: Optional[Callable[..., Awaitable[list[str]]]]
             _namers.pop(gateway, None)
 
 
+def schemas_by(gateway: str, lister: Optional[Callable[..., Awaitable[dict[str, tuple[str, dict[str, Any]]]]]],
+               withdrawn: Optional[Callable[..., Awaitable[dict[str, tuple[str, dict[str, Any]]]]]] = None) -> None:
+    """``lister`` tells the tool schemas a grant of ``gateway`` will list (Gateway.tool_schemas); None withdraws
+    ``withdrawn``, and only that one -- as ``names_by``."""
+    with _lock:
+        if lister is not None:
+            _schemers[gateway] = lister
+        elif _schemers.get(gateway) == withdrawn:
+            _schemers.pop(gateway, None)
+
+
 async def tool_names(gateway: str, tools: list[str], pinned: Optional[dict[str, Any]] = None,
                      runner: Any = None) -> list[str]:
     """The tool names a grant of ``tools`` (patterns) under ``pinned`` will list on ``gateway`` -- run by ``runner``
@@ -282,6 +294,18 @@ async def tool_names(gateway: str, tools: list[str], pinned: Optional[dict[str, 
     if lister is None:
         raise LookupError(f"mcp gateway {gateway!r} is not built in this process (plugin not enabled?)")
     # A lister registered before grants named their runner takes two arguments: it is asked as before.
+    args = (tuple(tools), dict(pinned or {}))
+    return await (lister(*args, runner) if runner is not None else lister(*args))
+
+
+async def tool_schemas(gateway: str, tools: list[str], pinned: Optional[dict[str, Any]] = None,
+                       runner: Any = None) -> dict[str, tuple[str, dict[str, Any]]]:
+    """``name -> (description, shown_parameters)`` of the tools a grant of ``tools`` under ``pinned`` will list on
+    ``gateway`` -- run by ``runner``, else by the gateway's own; LookupError when not registered."""
+    with _lock:
+        lister = _schemers.get(gateway)
+    if lister is None:
+        raise LookupError(f"mcp gateway {gateway!r} schemas are not registered in this process")
     args = (tuple(tools), dict(pinned or {}))
     return await (lister(*args, runner) if runner is not None else lister(*args))
 

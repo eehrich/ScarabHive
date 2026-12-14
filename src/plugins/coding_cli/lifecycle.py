@@ -21,7 +21,7 @@ from plugins.mcp_client.auth import build_auth_headers
 from plugins.mcp_client.connection import _SSE_ALIASES
 
 from . import run as cli
-from . import task_parts, transcript
+from . import task_parts, tool_schemas, transcript
 from .live import LiveRun
 from . import constants
 from .common import _NotResumable, _label
@@ -127,7 +127,9 @@ class RunLifecycle:
                  inline_task: Optional[str] = None, run_parts: Optional[task_parts.TaskParts] = None,
                  task_tool_name: str = "", task_gateway: Optional[str] = None,
                  media_dir: str = "", agy_files: Sequence[tuple[str, bytes]] = (),
-                 claude_images: Sequence[dict[str, str]] = ()) -> dict:
+                 claude_images: Sequence[dict[str, str]] = (),
+                 all_schemas: Optional[dict] = None, lazy_schemas: Optional[dict] = None,
+                 describe_tool_name: str = "") -> dict:
         """Worktree, command line and record, then the process (sync, off the loop). `spec`: the workdir as
         run_task found it -- its gateway as this run gets it (a caller's tools by name, the agent that runs
         them). `model`, `effort`: this call's, else the instance's. `with_caller`: the run is its caller's model
@@ -161,7 +163,8 @@ class RunLifecycle:
                                eager, spec, model=model, effort=effort, with_caller=with_caller,
                                inline_task=inline_task, run_parts=run_parts, task_tool_name=task_tool_name,
                                task_gateway=task_gateway, media_dir=media_dir, agy_files=agy_files,
-                               claude_images=claude_images)
+                               claude_images=claude_images, all_schemas=all_schemas,
+                               lazy_schemas=lazy_schemas, describe_tool_name=describe_tool_name)
         except BaseException:
             issued = run_id in _GRANTS
             _revoke(run_id)
@@ -190,7 +193,9 @@ class RunLifecycle:
                inline_task: Optional[str] = None, run_parts: Optional[task_parts.TaskParts] = None,
                task_tool_name: str = "", task_gateway: Optional[str] = None,
                media_dir: str = "", agy_files: Sequence[tuple[str, bytes]] = (),
-               claude_images: Sequence[dict[str, str]] = ()) -> dict:
+               claude_images: Sequence[dict[str, str]] = (),
+               all_schemas: Optional[dict] = None, lazy_schemas: Optional[dict] = None,
+               describe_tool_name: str = "") -> dict:
         spec = spec if spec is not None else self._live_workdirs()[workdir]
         resume = prior["claude_session"] if prior else ""
         asked_model, asked_effort = model, effort
@@ -220,12 +225,16 @@ class RunLifecycle:
                              if self.agy else None)     # agy's stream carries no tool result: its own store does
             local_tools = {**(local_tools or {}),
                            transcript.TOOL_NAME: transcript.local_tool(self._root() / "runs", run_id, conversations)}
+        if self.agy and gateway and describe_tool_name and all_schemas:
+            local_tools = {**(local_tools or {}),
+                           describe_tool_name: tool_schemas.local_tool(all_schemas, server=cli.GATEWAY_SERVER)}
         gw_instance = gateway["instance"] if gateway else (task_gateway if local_tools else None)
         token, url = self._grant(run_id, user_id, session_id, request_id, gateway, pin, session_vars,
                                  max_run_s, gw_instance, local_tools, run_parts, gateway_url)
         env, mcp = self._child_env(run_id, user_id, max_run_s, servers, token, url)
         cmd = self._command(worktree, mode, model, effort, resume, schema, mcp, servers, spec, room, token, url,
-                            eager, local_tools, task_tool_name, media_dir, agy_files, claude_images, run_id)
+                            eager, local_tools, task_tool_name, media_dir, agy_files, claude_images, run_id,
+                            describe_tool_name=describe_tool_name)
         record = {"run_id": run_id, "instance_name": self.name, "cli": self.cli,
                   "max_run_s": max_run_s, "asked_run_s": asked_run_s,
                   "asked_utilization": asked_utilization,
@@ -257,7 +266,8 @@ class RunLifecycle:
         # As bytes: the file is the CLI's stdin, and text mode on Windows ends every line with CR LF -- the
         # task the CLI read was not the one it was given (and a CR LF in it became CR CR LF).
         stdin = self._task_input(workdir, task, prior, room, gateway, token, eager, local_tools, task_tool_name,
-                                 inline_task, claude_images, told)
+                                 inline_task, claude_images, told, lazy_schemas=lazy_schemas,
+                                 describe_tool_name=describe_tool_name)
         self._file(run_id, "task").write_bytes(stdin.encode("utf-8"))
         self._save(record)
         try:
@@ -284,13 +294,13 @@ class RunLifecycle:
                  mcp: Path, servers: dict, spec: dict, room: bool, token: Optional[str], url: str,
                  eager: Sequence[str], local_tools: Optional[dict], task_tool_name: str, media_dir: str,
                  agy_files: Sequence[tuple[str, bytes]], claude_images: Sequence[dict[str, str]],
-                 run_id: str = "") -> list:
+                 run_id: str = "", *, describe_tool_name: str = "") -> list:
         """The CLI's command line; for agy, the gateway and the media it reads written into the worktree."""
         rules = worktree / "CLAUDE.md"
         if self.agy:
             if token:
                 agy_eager = list(eager)
-                for name in (task_tool_name, transcript.TOOL_NAME):
+                for name in (task_tool_name, transcript.TOOL_NAME, describe_tool_name):
                     if name and name in (local_tools or {}) and name not in agy_eager:
                         agy_eager.append(name)
                 cli.agy_gateway(worktree, url, token, agy_eager)
@@ -392,7 +402,8 @@ class RunLifecycle:
     def _task_input(self, workdir: str, task: str, prior: Optional[dict], room: bool, gateway: Optional[dict],
                     token: Optional[str], eager: Sequence[str], local_tools: Optional[dict], task_tool_name: str,
                     inline_task: Optional[str], claude_images: Sequence[dict[str, str]],
-                    told: Sequence[str] = ()) -> str:
+                    told: Sequence[str] = (), *, lazy_schemas: Optional[dict] = None,
+                    describe_tool_name: str = "") -> str:
         """What the CLI reads on stdin: agy its note and the task (inline part), Claude Code the names of its gateway
         tools and the task -- as stream-json blocks where it works in a room or gets images."""
         if self.agy:
@@ -402,7 +413,9 @@ class RunLifecycle:
             # run shares its prefix only with others that have one (task_parts puts its notice after the head).
             note = cli.agy_note(gateway["tools"] if gateway and token else None,
                                 eager if gateway and token else (),
-                                task_tool=task_tool_name if local_tools and token else "")
+                                task_tool=task_tool_name if local_tools and token else "",
+                                lazy_schemas=lazy_schemas if gateway and token else None,
+                                describe_tool=describe_tool_name if local_tools and token else "")
             if transcript.TOOL_NAME in (local_tools or {}) and token:
                 note += transcript.agy_note()     # counted against the task's bound as well (request.py)
             stdin = cli.agy_input(note + (inline_task if inline_task is not None else task))

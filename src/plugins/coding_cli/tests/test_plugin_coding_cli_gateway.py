@@ -244,6 +244,44 @@ async def test_an_agy_run_gets_its_grants_tools_up_front_by_name(repo, log, name
     assert named[-1] == (tuple(GATEWAY["tools"]), PIN)
 
 
+@pytest.fixture
+def schemed(gateway):
+    """The gateway's schemas for a grant (Gateway.tool_schemas): more than agy registers eager."""
+    schemas = {f"probe_{i:02d}": ("d" * (3_000 if i < 4 else 1_500),
+                                  {"type": "object", "properties": {"op": {"type": "string", "enum": ["a", "b"]}},
+                                   "required": ["op"]})
+               for i in range(40)}
+
+    async def lister(tools, pinned):
+        return schemas
+
+    grants.schemas_by("mcp_gateway", lister)
+    yield schemas
+    grants.schemas_by("mcp_gateway", None, lister)
+
+
+async def test_an_agy_run_over_the_eager_budget_gets_the_largest_tools_eager_and_a_way_to_the_rest(
+        repo, log, schemed, monkeypatch):
+    """agy drops tools silently past its eager budget: the run registers what fits, tells the rest by signature,
+    and gives it the tool that describes them -- registered eager and served by the grant."""
+    from plugins.coding_cli import tool_schemas
+
+    issued = []
+    issue = grants.issue
+    monkeypatch.setattr(grants, "issue", lambda *a, **k: issued.append(k) or issue(*a, **k))
+    eager, lazy = tool_schemas.select_eager(schemed, reserved_bytes=tool_schemas.LOCAL_TOOL_RESERVE_BYTES)
+    assert lazy and {f"probe_{i:02d}" for i in range(4)} <= set(eager), "fixture: under the budget"
+
+    first, _ = await call(agy_with_gateway(repo), "run_task", task="WRITE b.txt one", pin=PIN)
+    assert first["state"] == "done", first
+    registered = json.loads(log()["mcp_config"])["mcpServers"][cli.GATEWAY_SERVER]["tools"]
+    assert set(registered) == {*eager, tool_schemas.TOOL_NAME}, registered
+    assert tool_schemas.TOOL_NAME in (issued[-1].get("local_tools") or {}), "the grant does not serve it"
+    task = log()["task"]
+    assert f"mcp_{cli.GATEWAY_SERVER}_{tool_schemas.TOOL_NAME}" in task
+    assert all(f"{name}(op*[a|b])" in task for name in lazy), task
+
+
 async def test_the_bound_counts_the_note_with_the_tools_by_name(repo, log, named):
     """The size check reads the note agy will read: with the names, not the patterns.
     With outsourcing off it refuses at that count; with outsourcing on (default) the eager note triggers

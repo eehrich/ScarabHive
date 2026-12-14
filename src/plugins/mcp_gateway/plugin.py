@@ -64,6 +64,7 @@ class McpGatewayPlugin(SchemaBasedPluginWebInterface):
         self._confirmed = False
         grants.offer(name, self._listen)
         grants.names_by(name, self.gateway.tool_names)
+        grants.schemas_by(name, self.gateway.tool_schemas)
 
     def router_mounted(self) -> None:
         """The app serves this instance's route (PluginWebRegistry.apply_to_app): grants may be issued."""
@@ -254,6 +255,7 @@ class McpGatewayPlugin(SchemaBasedPluginWebInterface):
         self._stopped = False
         grants.offer(self.name, self._listen)
         grants.names_by(self.name, self.gateway.tool_names)
+        grants.schemas_by(self.name, self.gateway.tool_schemas)
         if self._mounted:
             self._serve_app_address()
 
@@ -263,6 +265,7 @@ class McpGatewayPlugin(SchemaBasedPluginWebInterface):
         self._stopped = True
         grants.offer(self.name, None, self._listen)
         grants.names_by(self.name, None, self.gateway.tool_names)
+        grants.schemas_by(self.name, None, self.gateway.tool_schemas)
         # A listener still starting finishes first: served after this stop, its address would outlive it.
         async with self._listening:
             grants.serve(self.name, False)

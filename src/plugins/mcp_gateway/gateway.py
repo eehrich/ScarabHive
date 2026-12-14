@@ -78,6 +78,21 @@ class Gateway:
         runner = runner if runner is not None else self.runner()
         return sorted(await self._visible(tuple(tools), pinned or {}, runner)) if runner is not None else []
 
+    async def tool_schemas(self, tools: tuple[str, ...], pinned: dict[str, dict[str, Any]],
+                           runner: Any = None) -> dict[str, tuple[str, dict[str, Any]]]:
+        """``name -> (description, shown_parameters)`` of every tool a grant of these patterns and bindings will list,
+        with bound parameters already removed -- the exact schemas ``list_tools`` sends to the CLI."""
+        from agent_system.servers.agent.components.tool_bindings import without_bound
+
+        runner = runner if runner is not None else self.runner()
+        if runner is None:
+            return {}
+        visible = await self._visible(tuple(tools), pinned or {}, runner)
+        return {
+            name: (description, without_bound(copy.deepcopy(parameters), bound))
+            for name, (description, parameters, bound) in sorted(visible.items())
+        }
+
     async def _visible(self, tools: tuple[str, ...], pinned: dict[str, dict[str, Any]],
                        runner: Any) -> dict[str, tuple[str, dict[str, Any], dict[str, Any]]]:
         from agent_system.servers.agent.components.tool_bindings import hold, values_for
