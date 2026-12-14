@@ -733,3 +733,9 @@ step-3.7-flash:
 laya-multilingual:
   input: 0.00
   output: 0.00
+tencent/hy4:
+  input: 0.417
+  output: 1.251
+minimax/minimax-m4:
+  input: 0.8
+  output: 3.1

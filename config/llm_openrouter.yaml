@@ -441,6 +441,21 @@ llm_system:
       capabilities:
         image_input: true
 
+    openrouter-tencent-hy4:
+      extends: openrouter-base
+      model: tencent/hy4
+      context_window: 1048576
+      max_tokens: 65536
+      
+    openrouter-minimax-m4:
+      extends: openrouter-base
+      model: minimax/minimax-m4
+      context_window: 1000000
+      max_tokens: 524288
+      capabilities:
+        image_input: true
+        video_input: true
+
     # Special Purpose Models: jev is NOT here -- it answers questions instead
     # of chatting (POST /api/alpha/decisions, "chat completions SDKs will not
     # work with it"), so it lives under decision_models: at the end of this
