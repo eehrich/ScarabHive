@@ -1055,7 +1055,7 @@ class AnthropicAsyncClient(LLMClient):
                     if kind == "rate_limit":
                         asked = _retry_after(e)
                         base_wait = 60.0 if asked is None else asked
-                        wait_time = base_wait + base_wait * random.uniform(0.0, 0.5)
+                        wait_time = base_wait + base_wait * random.uniform(0.0, 0.5)  # noqa: S311 -- jitter, order or load spread, not a secret
                         # A longer wait is not slept here: while this call sleeps, the
                         # server's fallback chain cannot run. It blocks the model for
                         # retry_after and moves on instead.

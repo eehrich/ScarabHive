@@ -105,7 +105,7 @@ async def _authenticate(
         # Only real access tokens authenticate here. A refresh token is
         # longer-lived and must stay exchange-only (/auth/refresh checks the
         # mirror condition) -- accepting it would void the short expiry.
-        if token_data and token_data.username and token_data.token_type == "access":
+        if token_data and token_data.username and token_data.token_type == "access":  # noqa: S105 -- a name or marker, not a secret
             user_in_db = db.get_user_by_username(token_data.username)
             # The id binds the token to this account: a later account under a
             # deleted user's name must not inherit that user's tokens. The

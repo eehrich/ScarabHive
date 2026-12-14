@@ -83,7 +83,7 @@ async def _retry_with_backoff(
                 # Exponential backoff with jitter
                 delay = min(base_delay * (2 ** attempt), max_delay)
                 # Add small random jitter (±10%)
-                delay = delay * (0.9 + random.random() * 0.2)
+                delay = delay * (0.9 + random.random() * 0.2)  # noqa: S311 -- jitter, order or load spread, not a secret
                 
                 logger.warning(
                     f"{operation_name} failed (attempt {attempt + 1}/{max_retries + 1}): {e}. "

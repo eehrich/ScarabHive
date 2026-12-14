@@ -92,7 +92,7 @@ def renew_own_login(response: Response, user, generation: int) -> None:
     _set_session_cookie(response, create_access_token(
         data=_claims(user, generation + 1),
         expires_delta=timedelta(minutes=_security.ACCESS_TOKEN_EXPIRE_MINUTES),
-        token_type="access",
+        token_type="access",  # noqa: S106 -- a token type or marker, not a secret
     ))
 
 
@@ -197,7 +197,7 @@ async def login(
     access_token = create_access_token(
         data=_claims(user, generation),
         expires_delta=access_token_expires,
-        token_type="access",
+        token_type="access",  # noqa: S106 -- a token type or marker, not a secret
     )
 
     # Create refresh token
@@ -205,7 +205,7 @@ async def login(
     refresh_token = create_access_token(
         data=_claims(user, generation),
         expires_delta=refresh_token_expires,
-        token_type="refresh",
+        token_type="refresh",  # noqa: S106 -- a token type or marker, not a secret
     )
 
     # Update last login
@@ -219,7 +219,7 @@ async def login(
     return Token(
         access_token=access_token,
         refresh_token=refresh_token,
-        token_type="bearer",
+        token_type="bearer",  # noqa: S106 -- a token type or marker, not a secret
         expires_in=_security.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
     )
 
@@ -279,7 +279,7 @@ async def refresh_token(
     # Decode and validate refresh token
     token_data = decode_access_token(refresh_request.refresh_token)
 
-    if not token_data or token_data.token_type != "refresh":
+    if not token_data or token_data.token_type != "refresh":  # noqa: S105 -- a name or marker, not a secret
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid refresh token",
@@ -306,7 +306,7 @@ async def refresh_token(
     access_token = create_access_token(
         data=_claims(user, token_data.generation),  # the count just checked, not one read again
         expires_delta=access_token_expires,
-        token_type="access",
+        token_type="access",  # noqa: S106 -- a token type or marker, not a secret
     )
 
     # Optionally create new refresh token (rotation)
@@ -314,7 +314,7 @@ async def refresh_token(
     new_refresh_token = create_access_token(
         data=_claims(user, token_data.generation),
         expires_delta=refresh_token_expires,
-        token_type="refresh",
+        token_type="refresh",  # noqa: S106 -- a token type or marker, not a secret
     )
 
     logger.info(f"Token refreshed for user: {user.username}")
@@ -322,7 +322,7 @@ async def refresh_token(
     return Token(
         access_token=access_token,
         refresh_token=new_refresh_token,
-        token_type="bearer",
+        token_type="bearer",  # noqa: S106 -- a token type or marker, not a secret
         expires_in=_security.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
     )
 

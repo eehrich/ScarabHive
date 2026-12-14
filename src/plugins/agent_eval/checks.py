@@ -48,7 +48,7 @@ def _timed_out(check: Check, output: str) -> Dict[str, Any]:
 
 
 def _command(check: Check, suite: Suite, task: Task, workspace: Path, run: Dict[str, Any]) -> Dict[str, Any]:
-    code, output = _bounded(check, check.command, workspace, shell=True)
+    code, output = _bounded(check, check.command, workspace, shell=True)  # noqa: S604 -- the suite's own configured shell command
     if code is None:
         return _timed_out(check, output)
     return {"passed": code == 0, "detail": f"exit {code}\n{output}"}
@@ -89,7 +89,7 @@ def _pytest(check: Check, suite: Suite, task: Task, workspace: Path, run: Dict[s
     if not report.exists():
         return {"score": 0.0, "passed": False, "detail": f"no report (exit {code})\n{output}"}
     total = failed = 0
-    for suite_el in ET.parse(report).getroot().iter("testsuite"):
+    for suite_el in ET.parse(report).getroot().iter("testsuite"):  # noqa: S314 -- a JUnit report of a local test run; expat resolves no external entities
         total += int(suite_el.get("tests", 0)) - int(suite_el.get("skipped", 0))
         failed += int(suite_el.get("failures", 0)) + int(suite_el.get("errors", 0))
     if total <= 0:

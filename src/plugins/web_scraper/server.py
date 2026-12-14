@@ -97,7 +97,7 @@ _CHALLENGE_MARKERS = ("cf-chl", "_cf_chl_opt", "challenge-platform", "captcha-de
 _NOISE_TAGS = ("script", "style", "noscript", "template", "svg", "iframe", "nav", "footer")
 # Stands in for a code block while the text is cleaned; the block comes back
 # verbatim afterwards. No page produces this by itself.
-_PRE_TOKEN = "␟"
+_PRE_TOKEN = "␟"  # noqa: S105 -- a name or marker, not a secret
 # Get a line break after these, so a paragraph is a paragraph and not one
 # word per inline tag.
 _BLOCK_TAGS = ("p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6",
@@ -321,7 +321,7 @@ class WebScraperServer(SchemaBasedToolServer):
 
     def _user_agent(self) -> str:
         """The configured identity, or one from the browser pool."""
-        return self.user_agent or random.choice(_USER_AGENTS)
+        return self.user_agent or random.choice(_USER_AGENTS)  # noqa: S311 -- jitter, order or load spread, not a secret
 
     # ── SSRF guard ───────────────────────────────────────────────────────
 
@@ -481,7 +481,7 @@ class WebScraperServer(SchemaBasedToolServer):
                 if result[1] not in RETRY_STATUSES or attempt == max_retries:
                     return result
                 reason = f"HTTP {result[1]}"
-            delay = 2 ** attempt + random.uniform(0, 1)
+            delay = 2 ** attempt + random.uniform(0, 1)  # noqa: S311 -- jitter, order or load spread, not a secret
             logger.info("web_scraper: %s for %s, retry %d in %.1fs", reason, target_url[:80], attempt + 1, delay)
             await asyncio.sleep(delay)
         raise AssertionError("unreachable")  # pragma: no cover

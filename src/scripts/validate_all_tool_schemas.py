@@ -108,7 +108,7 @@ class ToolSchemaValidator:
         both are shapes the runtime really builds.
         """
         text = (plugin_path / "schema.yaml").read_text(encoding="utf-8")
-        variables = meta.find_undeclared_variables(Environment().parse(text))
+        variables = meta.find_undeclared_variables(Environment().parse(text))  # noqa: S701 -- parsed for its variables, never rendered
         documents = [load_schema_from_dir(plugin_path, {"name": plugin_path.name})]
         if variables - {"name"}:
             present = {**{v: self.PRESENT for v in variables},
