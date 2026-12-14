@@ -692,7 +692,9 @@ machine (loopback) are not affected; unset, nothing is restricted.
 @{tt}logging.file_api@{utt} (@{tt}logs/api.log@{utt} as shipped),
 @{tt}agent-cli@{utt} writes @{tt}logging.file_cli@{utt}
 (@{tt}logs/cli.log@{utt}), so the two never share a file. The files rotate
-by @{tt}max_bytes@{utt} and @{tt}backup_count@{utt}. Missing
+by @{tt}max_bytes@{utt} and @{tt}backup_count@{utt};
+@{tt}logging.retention_days@{utt} (0 as shipped: off) also deletes lines
+after that many days, a day later at most. Missing
 @{tt}${NAME}@{utt} variables and hooks that failed show up there. The first
 admin's generated password does not: it is printed on the console only,
 once. With authentication on, @{tt}logs/security.log@{utt} holds the route

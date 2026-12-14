@@ -232,15 +232,23 @@ def _remove_data(username: str) -> None:
 
 @app.command("purge")
 def purge_user_data(
-    username: str = typer.Argument(..., help="Name of a deleted account"),
+    username: str = typer.Argument(..., help="Name of a deleted account, or of a deactivated one to keep"),
     force: bool = typer.Option(False, "--force", "-f", help="Skip confirmation"),
 ):
-    """Remove the data a deleted account left: sessions, backups, archive, handed-over files, plugin data."""
+    """Remove the data kept under a name: sessions, backups, archive, handed-over files, plugin data.
+
+    For a deleted account's leftovers, or for a deactivated account that stays (someone left, the
+    account is kept for the record). An active account is refused: its user may be working in the app,
+    whose runs this command cannot stop -- deactivate it first, or use the Users panel.
+    """
     from agent_system.services.user_data import user_data_left
 
     db = get_configured_db()
-    if db.get_user_by_username(username):
-        typer.echo(f"'{username}' is an account: delete it with 'agent-cli users delete {username}'.", err=True)
+    account = db.get_user_by_username(username)
+    if account is not None and account.is_active:
+        typer.echo(f"'{username}' is an active account: deactivate it first "
+                   f"('agent-cli users update {username} --deactivate'), or remove its data in the Users panel.",
+                   err=True)
         raise typer.Exit(1)
     left = user_data_left(username, archive_root=_archive_root())
     if not left:
@@ -250,7 +258,9 @@ def purge_user_data(
         typer.echo("Kept under that name:")
         for path in left:
             typer.echo(f"  {path}")
-        if not typer.confirm("Remove it all for good?"):
+        question = ("Remove it all for good? The account stays." if account is not None
+                    else "Remove it all for good?")
+        if not typer.confirm(question):
             typer.echo("Cancelled.")
             raise typer.Exit(0)
     _remove_data(username)

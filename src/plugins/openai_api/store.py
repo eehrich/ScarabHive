@@ -46,6 +46,21 @@ class ResponseStore:
             self._db.execute("DELETE FROM removed_sessions")
             return deleted
 
+    def export_user(self, user: str, session_ids: list[str]) -> dict[str, list]:
+        """A user's responses, and the instructions their conversations were last given -- for their export
+        (agent_system/services/user_data.py). The conversations themselves are the sessions."""
+        from agent_system.services.user_data import removed_sessions_table
+        with self._lock, self._db:
+            sessions = removed_sessions_table(self._db, session_ids)
+            responses = [dict(zip(("id", "session_id", "agent", "created"), row)) for row in self._db.execute(
+                f"SELECT id, session_id, agent, created FROM responses WHERE user = ? OR session_id IN ({sessions}) "
+                "ORDER BY created", (user,))]
+            mine = f"SELECT session_id FROM responses WHERE user = ? UNION {sessions}"
+            instructions = [dict(zip(("session_id", "text"), row)) for row in self._db.execute(
+                f"SELECT session_id, text FROM instructions WHERE session_id IN ({mine})", (user,))]
+            self._db.execute("DELETE FROM removed_sessions")
+        return {"responses.json": responses, "instructions.json": instructions}
+
     def find(self, response_id: str, user: str) -> Optional[dict[str, str]]:
         """The response's session and agent -- None for an unknown id or another user's response."""
         with self._lock:

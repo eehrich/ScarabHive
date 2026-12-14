@@ -100,7 +100,6 @@ class LLMSecurityConfig(BaseModel):
     """
     require_valid_user: bool = True  # LLM calls require authenticated user context
     validate_session_ownership: bool = True  # Users can only access their own sessions
-    audit_llm_requests: bool = True  # Log all LLM requests with user info
     max_tokens_per_request_anonymous: Optional[int] = None  # Token limit for anonymous (None = blocked)
     max_requests_per_hour_anonymous: int = 0  # Hourly limit for anonymous users (0 = blocked)
 

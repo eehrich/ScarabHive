@@ -1,4 +1,4 @@
-"""What a deleted user leaves behind goes with the account.
+"""What a user leaves behind goes with the account -- and what they keep here, they can take with them.
 
 An account is a row in ``users.db``; what the person made with it lies under their name: the sessions
 (``sessions/<name>/``, with the backups a session delete keeps), the archived ones
@@ -12,6 +12,14 @@ Plugins. A plugin that keeps data by user or by session registers a holder when 
 number of records or files it removed. ``session_ids`` are every session the user had, live and
 archived, for data kept by session only.
 
+An admin can remove it all and keep the account (someone left; the account stays for the record): the
+same ``remove_user_data``.
+
+Export. ``export_user_data`` writes everything kept under a user into one zip for them -- the account,
+the sessions (as recorded and as markdown), the archive, the handed-over files, and what a plugin offers
+through ``export_user_data(username, session_ids) -> {name: content}`` on its holder (optional; bytes
+and text are written as they are, anything else as JSON).
+
 The ledger. Where the plugins are not built -- ``agent-cli users delete`` runs without them -- or one of
 them fails, what is left to do is written to ``user_removals.json`` in the data directory, and the app
 does it when it next starts (``finish_pending_removals``). An entry stays until every holder registered
@@ -19,6 +27,7 @@ then has done it; a plugin switched off at that time keeps what it holds.
 """
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import logging
@@ -31,7 +40,8 @@ import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
+from pathlib import PurePosixPath
+from typing import IO, Any, Callable, Dict, Iterable, List, Optional, Sequence
 
 from filelock import FileLock
 
@@ -390,3 +400,138 @@ async def finish_pending_removals(data_dir: Optional[Path] = None) -> int:
                             removal.summary())
         _write_ledger(path, left)
     return finished
+
+
+# -- export ----------------------------------------------------------------------------------------
+
+_EXPORT_README = """Everything kept for {username}, as of {at} (UTC).
+
+account.json      the account, without its password, and its settings
+sessions/         the sessions as they are recorded (JSON); beside each with messages its markdown transcript.
+                  .backup_<id>_<time>.json are copies kept from sessions deleted lately.
+archive/          archived sessions: one zip per conversation, its sessions inside as JSON
+files/            files agents handed over, by session
+plugins/<name>/   what a plugin keeps for you
+{problems}"""
+
+
+@dataclass
+class Export:
+    """What exporting one user's data wrote."""
+
+    username: str
+    sessions: int = 0       # session files written, backups and sub-agent sessions included
+    transcripts: int = 0    # markdown transcripts beside them
+    archive_files: int = 0
+    handed_files: int = 0
+    plugins: Dict[str, int] = field(default_factory=dict)
+    errors: List[str] = field(default_factory=list)
+
+
+def _export_files(zip_file: zipfile.ZipFile, folder: Path, prefix: str) -> int:
+    written = 0
+    for path in sorted(folder.rglob("*")):
+        if not path.is_file() or path.suffix in (".lock", ".tmp"):
+            continue
+        zip_file.write(path, f"{prefix}/{path.relative_to(folder).as_posix()}")
+        written += 1
+    return written
+
+
+def _transcript(path: Path) -> Optional[str]:
+    """A session file's conversation as markdown, None without messages."""
+    from agent_system.chat_actions import transcript_markdown
+    record = json.loads(path.read_text(encoding="utf-8"))
+    messages = record.get("messages") or []
+    if not messages:
+        return None
+    return transcript_markdown(messages, agent_name=record.get("agent_name") or "agent",
+                               session_id=path.stem, llm=record.get("llm_profile") or "")
+
+
+def _plugin_member(holder_name: str, name: str) -> Optional[str]:
+    """The zip member for a plugin's part, or None for a name that would leave its folder."""
+    parts = PurePosixPath(str(name).replace("\\", "/")).parts
+    if not parts or any(part in ("", ".", "..") or ":" in part for part in parts) or str(name).startswith("/"):
+        return None
+    return "/".join(("plugins", sanitize_user_id(holder_name), *parts))
+
+
+def _write_export(target: IO[bytes], export: Export, account: Dict[str, Any], places: Dict[str, List[Path]],
+                  plugin_parts: Dict[str, Dict[str, Any]]) -> None:
+    with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as zip_file:
+        zip_file.writestr("account.json", json.dumps(account, ensure_ascii=False, indent=2, default=str))
+        for user_dir in places["sessions"]:
+            export.sessions += _export_files(zip_file, user_dir, "sessions")
+            for path in sorted(user_dir.glob("*.json")):
+                if path.name.startswith(".") or path.name == MAIN_INDEX or path.name.startswith(SUBS_PREFIX):
+                    continue
+                try:
+                    markdown = _transcript(path)
+                except Exception as exc:  # noqa: BLE001 - the JSON is in the zip all the same
+                    export.errors.append(f"sessions/{path.stem}.md: {exc}")
+                    continue
+                if markdown:
+                    zip_file.writestr(f"sessions/{path.stem}.md", markdown)
+                    export.transcripts += 1
+        for archive_dir in places["archive"]:
+            export.archive_files += _export_files(zip_file, archive_dir, "archive")
+        for files_dir in places["files"]:
+            export.handed_files += _export_files(zip_file, files_dir, "files")
+        for holder_name, parts in plugin_parts.items():
+            for name, content in parts.items():
+                member = _plugin_member(holder_name, name)
+                if member is None:
+                    export.errors.append(f"plugin {holder_name}: {name!r} is no file name")
+                    continue
+                if not isinstance(content, (bytes, str)):
+                    content = json.dumps(content, ensure_ascii=False, indent=2, default=str)
+                zip_file.writestr(member, content)
+                export.plugins[holder_name] = export.plugins.get(holder_name, 0) + 1
+        problems = "".join(f"\nNot exported: {error}" for error in export.errors)
+        zip_file.writestr("README.txt", _EXPORT_README.format(
+            username=export.username, at=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"),
+            problems=problems))
+
+
+async def export_user_data(
+    username: str,
+    account: Dict[str, Any],
+    target: IO[bytes],
+    *,
+    sessions_root: Optional[Path] = None,
+    archive_root: Optional[Path] = None,
+) -> Export:
+    """Write everything kept under ``username`` into ``target`` as one zip (see the module): for the user
+    themselves -- the caller has made sure it is they who asks. ``account`` is what the zip says of the
+    account (no password). Never raises for a part it could not export: that is in ``errors`` and in the
+    zip's README."""
+    root = _sessions_root(sessions_root)
+    places = _places(username, root, _archive_root(root, archive_root))
+    export = Export(username=username)
+
+    session_ids: List[str] = []
+    for user_dir in places["sessions"]:
+        session_ids += _live_sessions(user_dir)[0]
+    for archive_dir in places["archive"]:
+        session_ids += _archived_sessions(archive_dir)
+    session_ids = list(dict.fromkeys(session_ids))
+
+    plugin_parts: Dict[str, Dict[str, Any]] = {}
+    for name, holder in user_data_holders().items():
+        if not callable(getattr(holder, "export_user_data", None)):
+            continue
+        try:
+            answer = holder.export_user_data(username, list(session_ids))
+            if inspect.isawaitable(answer):
+                answer = await answer
+            if answer:
+                plugin_parts[name] = dict(answer)
+        except Exception as exc:  # noqa: BLE001 - one plugin must not keep the rest from the user
+            logger.warning("export of %s: plugin %s failed (%s)", username, name, exc, exc_info=True)
+            export.errors.append(f"plugin {name}: {exc}")
+
+    await asyncio.to_thread(_write_export, target, export, account, places, plugin_parts)
+    logger.info("user data of %s exported: %d sessions, %d archive files, %d handed-over files, plugins %s",
+                username, export.sessions, export.archive_files, export.handed_files, export.plugins or "-")
+    return export

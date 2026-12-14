@@ -444,6 +444,8 @@ logging:
 
 Note: Log format is handled by the logging system. Rotation is configured with `rotation_enabled`, `max_bytes` and `backup_count` (defaults: on, `10MB`, 5 backups).
 
+`retention_days` (0 as shipped: off) deletes log lines after that many days, a day later at most: a log file holding a line older than a day is rotated, and rotated files last written before the retention are deleted -- the app checks every hour, every process once when it starts. The logs name users and, in `logs/security.log`, their addresses; a retention bounds how long. Files that do not rotate (`rotation_enabled: false`) are left alone.
+
 ---
 
 ## Troubleshooting

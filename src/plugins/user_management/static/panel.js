@@ -1,4 +1,5 @@
-// Users: the accounts of the auth database -- created, edited, deactivated and deleted by an admin.
+// Users: the accounts of the auth database -- created, edited, deactivated and deleted by an admin, and the
+// data kept under one removed while the account stays.
 import { api, html, render, icon, confirm, toast, notice, emptyState, stat } from '/static/kit/panel-kit.js';
 
 const BASE = new URL('..', import.meta.url).pathname;  // /plugins/<instance>/
@@ -88,6 +89,7 @@ function row(user) {
       ${user.is_active
       ? button('deactivate', 'ban', self ? 'You cannot deactivate yourself' : `Deactivate ${user.username}`, self)
       : button('activate', 'circle-check', `Activate ${user.username}`)}
+      ${button('wipe', 'eraser', self ? 'You cannot remove your own data here' : `Remove the data of ${user.username}, keep the account`, self)}
       ${button('delete', 'trash-2', self ? 'You cannot delete yourself' : `Delete ${user.username}`, self)}
     </td>
   </tr>`;
@@ -109,12 +111,17 @@ async function act(button) {
     if (action === 'delete' && !await confirm(`Delete the account “${user.username}” and everything kept under it: `
       + 'sessions, their backups, the archive, handed-over files and what plugins hold? It cannot be undone.',
       { title: 'Delete user', confirmLabel: 'Delete', danger: true })) return;
+    if (action === 'wipe' && !await confirm(`Remove everything kept under “${user.username}”: sessions, their `
+      + 'backups, the archive, handed-over files and what plugins hold? Runs still going in their sessions stop. '
+      + 'The account stays. It cannot be undone.',
+      { title: 'Remove user data', confirmLabel: 'Remove data', danger: true })) return;
     if (action === 'deactivate' && !await confirm(`Deactivate “${user.username}”? They can no longer sign in.`,
       { title: 'Deactivate user', confirmLabel: 'Deactivate', danger: true })) return;
-    const answer = await api(userUrl(user.id), action === 'delete'
-      ? { method: 'DELETE' }
-      : { method: 'PUT', json: { is_active: action === 'activate' } });
-    if (action === 'delete' && answer?.summary) {
+    const answer = await api(action === 'wipe' ? `${userUrl(user.id)}/data` : userUrl(user.id),
+      action === 'delete' || action === 'wipe'
+        ? { method: 'DELETE' }
+        : { method: 'PUT', json: { is_active: action === 'activate' } });
+    if ((action === 'delete' || action === 'wipe') && answer?.summary) {
       toast(`${user.username}: ${answer.summary}.`, { kind: answer.removed?.errors?.length ? 'warn' : 'ok' });
     }
   } catch {

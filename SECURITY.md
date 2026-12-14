@@ -177,12 +177,26 @@ deletes leaves a copy that is removed after
 this existed may have left data: `agent-cli users purge <name>` removes it,
 and a new account cannot take such a name until it is gone.
 
+An admin can remove all of it and keep the account -- someone has left, and
+the account stays for the record: the eraser in the Users panel,
+`POST /admin/users/{id}/remove-data`, or `agent-cli users purge <name>` for a
+deactivated account. Runs still going in the person's sessions are stopped
+first (not from the command line: hence a deactivated account only).
+
+Each person can download what is kept for them as one zip: Settings -> Your
+data, `GET /auth/me/export`. It holds the account and its settings, the
+sessions as recorded and as markdown, the archive, the handed-over files and
+what plugins keep for them (task lists, memories, the OpenAI-compatible API's
+responses). Only one's own: the endpoint names no user.
+
 Kept by the server, not by person, and not removed with an account:
 
 - `logs/` -- `security.log` names user and client address per request;
   `agent.log`, `api.log` and `cli.log` run at DEBUG, and with the
   `request_logger` plugin on (off as shipped) they hold previews of prompts
-  and answers. They rotate by size (10 MB x 5), not by age.
+  and answers. They rotate by size (10 MB x 5); `logging.retention_days`
+  deletes lines after that many days as well (a day later at most; 0, the
+  default, keeps them as rotation does).
 - What an agent wrote into a workdir, a repository or a folder outside the
   data directory.
 - Lessons in `lessons_learned`: they are kept per agent and shared.

@@ -109,6 +109,43 @@ def test_openai_api_deletes_the_users_responses_and_their_conversations(tmp_path
         store.close()
 
 
+def test_openai_api_exports_the_users_responses_and_instructions_and_no_one_elses(tmp_path):
+    from plugins.openai_api.store import ResponseStore
+    store = ResponseStore(tmp_path / "responses.db")
+    try:
+        conn = store._db
+        with conn:
+            put(conn, "responses", id="r1", user="eve", session_id="api1", agent="a", created=1)
+            put(conn, "responses", id="r2", user="bob", session_id="b1", agent="a", created=2)
+            for session in ("api1", "b1"):
+                put(conn, "instructions", session_id=session, text=f"be brief in {session}")
+
+        exported = store.export_user("eve", SESSIONS)
+
+        assert [row["id"] for row in exported["responses.json"]] == ["r1"]
+        assert exported["instructions.json"] == [{"session_id": "api1", "text": "be brief in api1"}]
+        assert left(conn, "responses", "id") == ["r1", "r2"]  # an export removes nothing
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("module, cls, folder", [
+    ("plugins.todo.server", "TodoServer", "_storage_path"),
+    ("plugins.memory.server", "MemoryServer", "storage_path"),
+])
+def test_todo_and_memory_export_the_files_of_the_users_sessions(tmp_path, module, cls, folder):
+    import importlib
+    server = object.__new__(getattr(importlib.import_module(module), cls))  # only its storage is needed
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    setattr(server, folder, storage)
+    (storage / "s1.json").write_text('{"session": "s1"}', encoding="utf-8")
+    (storage / "b1.json").write_text('{"session": "b1"}', encoding="utf-8")
+    (tmp_path / "outside.json").write_text('{"session": "outside"}', encoding="utf-8")  # where ../outside leads
+
+    assert server.export_sessions(["s1", "s2", "../outside"]) == {"s1.json": b'{"session": "s1"}'}
+
+
 def test_context_usage_tracker_deletes_the_snapshots_of_the_users_sessions(tmp_path):
     from plugins.context_usage_tracker.database import UsageDatabase
     db = UsageDatabase(tmp_path / "usage.db")
@@ -143,3 +180,15 @@ def test_every_plugin_keeping_user_data_registers_its_removal(module, cls):
     plugin = getattr(importlib.import_module(module), cls)
     assert inspect.iscoroutinefunction(plugin.remove_user_data)
     assert "register_user_data_holder(" in inspect.getsource(plugin.__init__)
+
+
+@pytest.mark.parametrize("module, cls", [
+    ("plugins.openai_api.plugin", "OpenAIApiPlugin"),
+    ("plugins.todo.plugin", "TodoManagementHybridPlugin"),
+    ("plugins.memory.plugin", "MemoryManagementHybridPlugin"),
+])
+def test_the_plugins_keeping_what_a_user_gave_offer_it_for_their_export(module, cls):
+    import importlib
+    import inspect
+    plugin = getattr(importlib.import_module(module), cls)
+    assert inspect.iscoroutinefunction(plugin.export_user_data)

@@ -166,7 +166,6 @@ class TestEndpointSecurityEnforcer:
             llm_security=LLMSecurityConfig(
                 require_valid_user=True,
                 validate_session_ownership=True,
-                audit_llm_requests=True,
             ),
         )
     
@@ -464,13 +463,11 @@ class TestConfigIntegration:
         config = LLMSecurityConfig(
             require_valid_user=True,
             validate_session_ownership=True,
-            audit_llm_requests=False,
             max_requests_per_hour_anonymous=10,
         )
         
         assert config.require_valid_user
         assert config.validate_session_ownership
-        assert not config.audit_llm_requests
         assert config.max_requests_per_hour_anonymous == 10
 
 

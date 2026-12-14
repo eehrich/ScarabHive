@@ -97,8 +97,9 @@ def test_the_plugin_refuses_everyone_but_an_active_admin(db, who, status):
                  json={"username": "mallory", "email": "m@example.com", "password": PASSWORD, "role": "admin"}),
         web.put(f"/plugins/user_management/users/{target}", headers=headers, json={"role": "guest", "password": "taken-over"}),
         web.delete(f"/plugins/user_management/users/{target}", headers=headers),
+        web.delete(f"/plugins/user_management/users/{target}/data", headers=headers),
     ]
-    assert [answer.status_code for answer in answers] == [status] * 4
+    assert [answer.status_code for answer in answers] == [status] * 5
     assert snapshot(db) == before
 
 
@@ -183,6 +184,24 @@ def test_another_admin_can_be_demoted_deactivated_and_deleted(db, tmp_path, monk
     assert db.get_user_by_id(ada) is None and not (sessions / "ada").exists()  # her sessions went with her
     assert web.delete(f"/plugins/user_management/users/{ada}", headers=as_user("root")).status_code == 404
     assert web.put(f"/plugins/user_management/users/{ada}", headers=as_user("root"), json={"full_name": "x"}).status_code == 404
+
+
+def test_an_admin_removes_a_users_data_and_the_account_stays(db, tmp_path, monkeypatch):
+    from agent_system.services import user_data
+    sessions = tmp_path / "sessions"
+    (sessions / "ada").mkdir(parents=True)
+    (sessions / "ada" / "s1.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(user_data, "_sessions_root", lambda root=None: sessions)
+    web = client()
+    ada, root = ids(db).ada, ids(db).root
+
+    answer = web.delete(f"/plugins/user_management/users/{ada}/data", headers=as_user("root"))
+
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["removed"]["sessions"] == 1 and answer.json()["summary"].startswith("Removed 1 sessions")
+    assert db.get_user_by_id(ada) is not None and not (sessions / "ada").exists()
+    assert web.delete(f"/plugins/user_management/users/{root}/data", headers=as_user("root")).status_code == 409
+    assert web.delete("/plugins/user_management/users/9999/data", headers=as_user("root")).status_code == 404
 
 
 def test_creating_validates_and_answers_without_credentials(db):

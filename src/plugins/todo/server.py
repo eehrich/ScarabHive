@@ -459,6 +459,19 @@ class TodoServer(SchemaBasedHookToolServer):
                 removed += 1
         return removed
 
+    def export_sessions(self, session_ids: list[str]) -> dict[str, bytes]:
+        """The task lists of these sessions as they are stored, by file name -- for a user's export
+        (agent_system/services/user_data.py)."""
+        found: dict[str, bytes] = {}
+        for session_id in session_ids:
+            try:
+                path = self._get_storage_path(session_id)
+            except StorageError:
+                continue
+            if path.is_file():
+                found[path.name] = path.read_bytes()
+        return found
+
     def _get_storage_path(self, session_id: str) -> Path:
         """Get file path for session storage.
 
