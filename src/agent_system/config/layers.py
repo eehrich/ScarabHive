@@ -14,8 +14,10 @@ import glob as glob_module
 import logging
 import os
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 import yaml
 
@@ -122,7 +124,7 @@ def local_layer(cfg_path: Path) -> dict:
     """The local layer beside *cfg_path*; {} where there is none. Raises ValueError where it is there and does not
     load: it names this machine's own signing key, and a start without it would sign with the public one."""
     path = cfg_path.parent / LOCAL_CONFIG
-    if not path.is_file():
+    if not path.is_file() and path.resolve() not in _PENDING.get():
         return {}
     try:
         part = yaml_io.safe_load(local_text(path)) or {}
@@ -147,10 +149,29 @@ def read_config_text(path: Path) -> str:
 local_text = read_config_text
 
 
+#: Files read as if they held other bytes, in this context only: what a write would leave, judged before it is made.
+_PENDING: ContextVar[dict[Path, bytes]] = ContextVar("pending_config_files", default={})
+
+
+@contextmanager
+def pending(files: dict[Path, bytes]) -> Iterator[None]:
+    """Read *files* as holding these bytes (a file not there yet as being there) inside the block, in this thread or
+    task only: a dry run loads the configuration a change would leave without touching a file another process
+    reads."""
+    token = _PENDING.set({**_PENDING.get(), **{path.resolve(): data for path, data in files.items()}})
+    try:
+        yield
+    finally:
+        _PENDING.reset(token)
+
+
 def read_config_bytes(path: Path) -> bytes:
     """A config file's bytes. Windows refuses a read while another process replaces the file (os.replace: the Agent
     Editor saving, the Setup panel writing): tried again for up to a second before it counts as unreadable -- a file
     the master names fails the start then. A denial that lasts (POSIX rights) costs that second."""
+    held = _PENDING.get()
+    if held and path.resolve() in held:
+        return held[path.resolve()]
     for attempt in range(20):
         try:
             return path.read_bytes()

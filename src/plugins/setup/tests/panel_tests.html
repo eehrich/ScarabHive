@@ -10,9 +10,15 @@
 <script type="module">
   // The real panel against the real plugin router, its data set by the stub: same origin, so this page reaches into it.
   const results = {};
+  localStorage.clear();  // a tab kept from another run would show another page first
+  // which check it is in: a page that never reports then names the check it hung in
+  const progress = (state) => fetch('/__progress', { method: 'POST', keepalive: true,
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(state) }).catch(() => {});
   const check = async (name, fn) => {
+    progress({ started: name });
     try { results[name] = (await fn()) === true ? 'ok' : 'failed'; }
     catch (error) { results[name] = `error: ${error && error.message}`; }
+    progress({ done: name });
   };
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   async function until(what, predicate, timeout = 10000) {
@@ -313,90 +319,299 @@
     return told && noSave && noButton && back;
   });
 
-  // LLM models: the listing and the entries are the real ones of this machine's configuration; a write is recorded
+  // Models: the listing and the entries are the real ones of this machine's configuration; a write is recorded
   const llm = async () => (await fetch('/plugins/setup/llm')).json();
   const llmStub = async () => (await fetch('/__stub/llm')).json();
-  const set = (selector, value, event = 'change') => {
-    $(selector).value = value;
-    $(selector).dispatchEvent(new Event(event));
+  const entryOf = async (section, name) => (await fetch(`/plugins/setup/llm/entry?section=${section}&name=${encodeURIComponent(name)}`)).json();
+  const fire = (element, event) => element.dispatchEvent(new frame.contentWindow.Event(event, { bubbles: true }));
+  const set = (selector, value, event = 'change') => { $(selector).value = value; fire($(selector), event); };
+  const rows = (box) => all(`#${box} tr[data-id]`);
+  const rowOf = (box, name) => $(`#${box} tr[data-id="${CSS.escape(name)}"]`);
+  const groupsOf = (box) => all(`#${box} details[data-group]`);
+  const drawerOpen = () => $('#llmDrawer').open;
+  const field = (key) => $(`#llmField-${key}`);
+  const pickTab = (list, name) => $(`#${list} [data-tab="${name}"]`).click();
+  const chooseTarget = (value) => {
+    const radio = $(`#llmForm input[name="target"][value="${value}"]`);
+    radio.checked = true;
+    fire(radio, 'change');
   };
-  const row = (name) => $(`#llmTable tr[data-entry="${CSS.escape(name)}"]`);
-
-  await check('the LLM models list every model, a filter narrows them, and profiles show the model they name', async () => {
-    const listing = await llm();
-    await until('the model rows', () => all('#llmTable tr[data-entry]').length === listing.models.length);
-    const name = listing.models[0].name;
-    set('#llmFilter', name, 'input');
-    const narrowed = all('#llmTable tr[data-entry]').length;
-    const wanted = listing.models.filter((m) => JSON.stringify(m).toLowerCase().includes(name.toLowerCase())).length;
-    set('#llmFilter', '', 'input');
-    set('#llmSection', 'profiles');
-    const profile = listing.profiles.find((p) => p.model_ref);
-    const named = row(profile.name)?.textContent.includes(profile.model_ref)
-      && all('#llmTable tr[data-entry]').length === listing.profiles.length;
-    set('#llmSection', 'models');
-    return listing.models.length > 1 && narrowed === wanted && narrowed < listing.models.length && named;
-  });
-
-  await check('an LLM entry opens as YAML for the chosen place, a preview shows the diff, a save sends place and text', async () => {
-    const model = (await llm()).models[0];
-    const entry = await (await fetch(`/plugins/setup/llm/entry?section=models&name=${encodeURIComponent(model.name)}`)).json();
-    set('#llmTarget', 'config');
-    row(model.name).click();
-    await until('the editor', () => !$('#llmEditor').hidden && $('#llmYaml').value === entry.config_yaml);
-    const fileNamed = text('#llmEditorHead').includes(entry.config_file);
-    set('#llmTarget', 'local');
-    const localText = $('#llmYaml').value === entry.local_yaml && text('#llmEditorHead').includes('config/local.yaml');
-    $('#llmYaml').value = 'max_tokens: 4321\n';
-    $('#llmPreview').click();
-    await until('the diff', () => text('#llmDiff').includes('changed'));
-    $('#llmSave').click();
-    const sent = await until('the save', async () => {
-      const written = (await llmStub()).written;
-      return written.length >= 2 && written;
+  const question = () => all('dialog.pk-dialog[open]').find((one) => one.id !== 'llmDrawer');
+  const answer = (label) => [...question().querySelectorAll('button')].find((one) => one.textContent.trim() === label).click();
+  const llmWrites = async () => (await llmStub()).written;
+  async function sent(button, before) {
+    $(button).click();
+    return until(`what ${button} sent`, async () => {
+      const all = await llmWrites();
+      return all.length > before && all.at(-1);
     });
-    const [preview, save] = sent.slice(-2);
-    // saved: the listing and the entry read again, the button free
-    await until('the save done', () => !$('#llmSave').disabled && !$('#llmSave').getAttribute('aria-busy'));
-    await sleep(300);
-    return fileNamed && localText && preview.dry_run === true && save.dry_run === false && save.target === 'local'
-      && save.entry.max_tokens === 4321 && save.name === model.name && save.section === 'models';
+  }
+  async function openEntry(box, name) {
+    rowOf(box, name).click();
+    await until(`the drawer on ${name}`, () => drawerOpen() && text('#llmDrawerTitle') === name);
+    await sleep(100);
+  }
+  async function closeDrawer() {
+    $('#llmDrawer [data-close]').click();
+    await sleep(100);
+    if (question()) answer('Discard');
+    await until('the drawer closed', () => !drawerOpen());
+  }
+  /** A model whose config file sets `key` and lacks a form field it inherits: what the form shows as a hint. */
+  async function modelSetting(key, listing) {
+    const fields = ['model', 'context_window', 'max_tokens', 'thinking_level'];
+    for (const model of listing.models.filter((m) => m.extends).slice(0, 60)) {
+      const entry = await entryOf('models', model.name);
+      const hinted = fields.find((one) => one !== key && !(one in (entry.config || {})) && !(one in (entry.local || {}))
+        && entry.resolved?.[one] !== undefined && entry.resolved?.[one] !== null);
+      const parent = listing.models.find((one) => one.name === model.extends);
+      if (entry.config && key in entry.config && !(key in (entry.local || {})) && hinted
+        && parent?.[key] != null && parent[key] !== entry.config[key]) return { model, entry, hinted, parent };
+    }
+    return null;
+  }
+
+  await check('the Models tab groups the profiles by service and marks the chat’s; a search and a service narrow them, the counts follow', async () => {
+    await open();
+    pickTab('setupTabs', 'models');
+    const listing = await llm();
+    await until('the profile rows', () => rows('llmProfiles').length === listing.profiles.length);
+    const tabs = $('#tab-install').hidden && !$('#tab-models').hidden;
+    const services = new Set(listing.profiles.map((p) => p.service || 'Unknown service'));
+    const grouped = groupsOf('llmProfiles').length === services.size && services.size > 1;
+    const chat = listing.chat.profile;
+    const chatShown = Boolean(chat) && rowOf('llmProfiles', chat)?.textContent.includes('the chat') && text('#llmChat').includes(chat);
+    const wanted = listing.profiles.find((p) => p.model_ref) || listing.profiles[0];
+    set('#llmFilter', wanted.name, 'input');
+    const narrowed = rows('llmProfiles');
+    const searched = narrowed.length >= 1 && narrowed.length < listing.profiles.length
+      && narrowed.some((one) => one.dataset.id === wanted.name) && groupsOf('llmProfiles').every((one) => one.open)
+      && text('#llmCountProfiles') === `${narrowed.length} of ${listing.profiles.length}`;
+    set('#llmFilter', '', 'input');
+    const service = wanted.service || 'Unknown service';
+    set('#llmService', service);
+    const inService = listing.profiles.filter((p) => (p.service || 'Unknown service') === service).length;
+    const byService = rows('llmProfiles').length === inService && groupsOf('llmProfiles').length === 1;
+    set('#llmService', '');
+    pickTab('llmTabs', 'models');
+    const models = !$('#llmModels').hidden && $('#llmProfiles').hidden && rows('llmModels').length === listing.models.length
+      && text('#llmNewLabel') === 'New model';
+    const chatModel = listing.profiles.find((p) => p.name === chat)?.model_ref;
+    const marked = rows('llmModels').filter((one) => one.textContent.includes('the chat')).map((one) => one.dataset.id);
+    const modelMarked = Boolean(chatModel) && chatModel !== chat && marked.length === 1 && marked[0] === chatModel;
+    pickTab('llmTabs', 'profiles');
+    return tabs && grouped && chatShown && searched && byService && models && modelMarked
+      && text('#llmNewLabel') === 'New profile';
   });
 
-  await check('a refused LLM write keeps what was typed and says why', async () => {
-    await until('the editor open again', () => !$('#llmEditor').hidden);
+  await check('a profile opens in the drawer with its model chosen and the page unmoved; this computer gets the new model over the file’s fields', async () => {
+    const listing = await llm();
+    const biggest = [...new Set(listing.profiles.map((p) => p.service))]
+      .map((service) => [service, listing.profiles.filter((p) => p.service === service)])
+      .sort((a, b) => b[1].length - a[1].length)[0];
+    // the group's last one: a row near the top is centred without scrolling, and an unscrolled page shows no jump
+    const profile = biggest[1].findLast((p) => listing.models.some((m) => m.name === p.model_ref)) || biggest[1].at(-1);
+    const other = listing.models.find((m) => m.name !== profile.model_ref);
+    const entry = await entryOf('profiles', profile.name);
+    $(`#llmProfiles details[data-group="profiles:${CSS.escape(biggest[0])}"]`).open = true;
+    await sleep(100);
+    const row = rowOf('llmProfiles', profile.name);
+    row.scrollIntoView({ block: 'center' });
+    // what scrolls is the kit's page body, not the document: the row's nearest ancestor that scrolls
+    let scroller = row.parentElement;
+    while (scroller && !(scroller.scrollHeight > scroller.clientHeight
+      && /auto|scroll/.test(frame.contentWindow.getComputedStyle(scroller).overflowY))) scroller = scroller.parentElement;
+    scroller ||= doc().scrollingElement;
+    const before = scroller.scrollTop;
+    if (!(before > 0)) throw new Error(`the page did not scroll to ${profile.name}: a jump to the top would not show`);
+    await openEntry('llmProfiles', profile.name);
+    const unmoved = scroller.scrollTop === before;
+    const chosen = field('model_ref').value === profile.model_ref;
+    chooseTarget('local');
+    set('#llmField-model_ref', other.name);
+    const count = (await llmWrites()).length;
+    const preview = await sent('#llmPreview', count);
+    await until('the diff', () => text('#llmDiff').includes('changed'));
+    const save = await sent('#llmSave', count + 1);
+    await until('the save done', () => !$('#llmSave').disabled && drawerOpen());
+    await sleep(300);
+    const kept = Object.entries({ ...(entry.config || {}), ...(entry.local || {}) })
+      .every(([key, value]) => key === 'model_ref' || JSON.stringify(save.entry[key]) === JSON.stringify(value));
+    await closeDrawer();
+    const focused = doc().activeElement?.dataset?.id === profile.name && doc().activeElement.closest('#llmProfiles');
+    return Boolean(focused) && unmoved && chosen && preview.dry_run === true && preview.entry.model_ref === other.name
+      && save.dry_run === false && save.target === 'local' && save.section === 'profiles' && save.name === profile.name
+      && save.entry.model_ref === other.name && kept;
+  });
+
+  await check('a model’s form hints what it inherits; a cleared field gets what it inherits on this computer and is left out of the config file', async () => {
+    const listing = await llm();
+    const found = await modelSetting('context_window', listing);
+    if (!found) throw new Error('no model in this configuration sets context_window, inherits another one, and builds on one with its own context_window');
+    const { model, entry, hinted, parent } = found;
+    pickTab('llmTabs', 'models');
+    await openEntry('llmModels', model.name);
+    const hint = field(hinted).tagName === 'SELECT' ? field(hinted).options[0].textContent.includes('Inherited')
+      : field(hinted).placeholder.includes('(inherited)');
+    const shown = field('context_window').value === String(entry.config.context_window);
+    set('#llmField-context_window', '', 'input');
+    chooseTarget('local');
+    let count = (await llmWrites()).length;
+    const local = await sent('#llmPreview', count);
+    chooseTarget('config');
+    count += 1;
+    const file = await sent('#llmPreview', count);
+    const others = Object.keys(entry.config).filter((key) => key !== 'context_window')
+      .every((key) => JSON.stringify(file.entry[key]) === JSON.stringify(entry.config[key]));
+    await closeDrawer();
+    pickTab('llmTabs', 'profiles');
+    return hint && shown && local.target === 'local' && local.entry.context_window === parent.context_window
+      && file.target === 'config' && !('context_window' in file.entry) && others;
+  });
+
+  await check('a context window emptied with nothing to inherit is asked for in the drawer and nothing sent', async () => {
+    const listing = await llm();
+    let model = null;
+    for (const one of listing.models.filter((m) => !m.extends && m.context_window)) {
+      if ((await entryOf('models', one.name)).config?.context_window) { model = one; break; }
+    }
+    if (!model) throw new Error('no model in this configuration builds on nothing and sets a context window of its own');
+    pickTab('llmTabs', 'models');
+    await openEntry('llmModels', model.name);
+    chooseTarget('local');
+    const count = (await llmWrites()).length;
+    set('#llmField-context_window', '', 'input');
+    $('#llmPreview').click();
+    await until('the question', () => !$('#llmFormProblem').hidden && text('#llmFormProblem').includes('Context window'));
+    await sleep(200);
+    const nothingSent = (await llmWrites()).length === count;
+    await closeDrawer();
+    pickTab('llmTabs', 'profiles');
+    return nothingSent;
+  });
+
+  await check('a new entry under a name there is is refused in the drawer and nothing sent; a new name is sent as new', async () => {
+    const listing = await llm();
+    pickTab('llmTabs', 'models');
+    $('#llmNew').click();
+    await until('the new form', () => drawerOpen() && $('#llmName'));
+    const count = (await llmWrites()).length;
+    set('#llmName', listing.models[0].name, 'input');
+    $('#llmPreview').click();
+    await until('the refusal', () => !$('#llmFormProblem').hidden && text('#llmFormProblem').includes('exists already'));
+    await sleep(200);
+    const nothingSent = (await llmWrites()).length === count;
+    set('#llmName', 'brand-new-model', 'input');
+    const fresh = await sent('#llmPreview', count);
+    await closeDrawer();
+    pickTab('llmTabs', 'profiles');
+    return nothingSent && fresh.create === true && fresh.name === 'brand-new-model';
+  });
+
+  await check('closing the drawer with changes not saved asks first: Cancel keeps it open, Discard closes it', async () => {
+    const listing = await llm();
+    pickTab('llmTabs', 'models');
+    const model = listing.models[0];
+    await openEntry('llmModels', model.name);
+    set('#llmField-max_tokens', '777', 'input');
+    $('#llmDrawer [data-close]').click();
+    await until('the question', () => question());
+    answer('Cancel');
+    await sleep(200);
+    const stayed = drawerOpen() && field('max_tokens').value === '777';
+    $('#llmDrawer [data-close]').click();
+    await until('the question again', () => question());
+    answer('Discard');
+    await until('the drawer closed', () => !drawerOpen());
+    $('#llmDrawer [data-close]').click();   // closed: nothing left to ask
+    pickTab('llmTabs', 'profiles');
+    return stayed && !question();
+  });
+
+  await check('a refused write keeps what was typed and says why in the drawer', async () => {
+    const listing = await llm();
+    pickTab('llmTabs', 'models');
+    await openEntry('llmModels', listing.models[0].name);
     await stub({ llm_refuse: true });
-    $('#llmYaml').value = 'max_tokens: 999\n';
+    set('#llmField-max_tokens', '999', 'input');
     $('#llmSave').click();
-    await until('the refusal', () => toasts().includes('does not load'));
-    const kept = $('#llmYaml').value === 'max_tokens: 999\n';
+    await until('the refusal', () => !$('#llmFormProblem').hidden && text('#llmFormProblem').includes('does not load'));
+    const kept = field('max_tokens').value === '999' && drawerOpen();
     await stub({ llm_refuse: false });
+    await closeDrawer();
+    pickTab('llmTabs', 'profiles');
     return kept;
   });
 
-  await check('removing an entry from the config file asks first, sends an empty text and closes the editor without an error', async () => {
-    const question = () => $('dialog.pk-dialog[open]');
-    const answer = (label) => [...question().querySelectorAll('button')].find((one) => one.textContent.trim() === label).click();
-    const model = (await llm()).models.find((m) => !m.local && m.used_by.length === 0) || (await llm()).models[0];
-    set('#llmTarget', 'config');
-    row(model.name).click();
-    await until('the editor on it', () => !$('#llmEditor').hidden && text('#llmEditorHead').includes(model.name));
-    const before = (await llmStub()).written.length;
+  await check('the YAML editor sends the text of the place chosen, and what is typed for one place stays with it', async () => {
+    const listing = await llm();
+    pickTab('llmTabs', 'models');
+    const model = listing.models[0];
+    const entry = await entryOf('models', model.name);
+    await openEntry('llmModels', model.name);
+    chooseTarget('config');
+    const fileText = $('#llmYaml').value === entry.config_yaml;
+    chooseTarget('local');
+    const localText = $('#llmYaml').value === entry.local_yaml;
+    set('#llmYaml', 'max_tokens: 4321\n', 'input');
+    // a few fields typed for this computer, saved as the whole entry of the file, would drop the rest of it
+    chooseTarget('config');
+    const notCarried = $('#llmYaml').value === entry.config_yaml;
+    set('#llmYaml', 'max_tokens: 1234\n', 'input');
+    chooseTarget('local');
+    const keptHere = $('#llmYaml').value === 'max_tokens: 4321\n';
+    const save = await sent('#llmYamlSave', (await llmWrites()).length);
+    await until('the save done', () => !$('#llmYamlSave').disabled && drawerOpen());
+    await sleep(300);
+    chooseTarget('config');   // what was typed for the file is not saved: still there after this computer's save
+    const keptThere = $('#llmYaml').value === 'max_tokens: 1234\n';
+    await closeDrawer();
+    pickTab('llmTabs', 'profiles');
+    return fileText && localText && notCarried && keptHere && keptThere && save.target === 'local'
+      && save.entry.max_tokens === 4321 && save.dry_run === false;
+  });
+
+  await check('removing an entry from the config file asks first, sends null and closes the drawer without an error', async () => {
+    const listing = await llm();
+    const model = listing.models.find((m) => !m.local && m.used_by.length === 0) || listing.models[0];
+    pickTab('llmTabs', 'models');
+    await openEntry('llmModels', model.name);
+    chooseTarget('config');
+    const before = (await llmWrites()).length;
     $('#llmRemove').click();
     await until('the question', () => question());
     answer('Remove');
-    const sent = await until('the removal', async () => {
-      const written = (await llmStub()).written;
-      return written.length > before && written.at(-1);
+    const sentNow = await until('the removal', async () => {
+      const all = await llmWrites();
+      return all.length > before && all.at(-1);
     });
-    await until('the editor closed', () => $('#llmEditor').hidden);
-    await until('the row gone', () => !row(model.name));
+    await until('the drawer closed', () => !drawerOpen());
+    await until('the row gone', () => !rowOf('llmModels', model.name));
     await sleep(300);
-    return sent.entry === null && sent.target === 'config' && sent.dry_run === false && sent.name === model.name
-      && $('#llmEditor').hidden && !toasts().includes('404') && !toasts().includes('no model named');
+    pickTab('llmTabs', 'profiles');
+    return sentNow.entry === null && sentNow.target === 'config' && sentNow.dry_run === false && sentNow.name === model.name
+      && !toasts().includes('404') && !toasts().includes('no model named');
   });
 
-  await check('the curator button makes a chat session with the curator and has the shell open it', async () => {
+  await check('the line on the chat names its profile, and its button opens that profile', async () => {
+    const { chat } = await llm();
+    $('#llmChat [data-open-profile]').click();
+    await until('the drawer on the chat’s profile', () => drawerOpen() && text('#llmDrawerTitle') === chat.profile);
+    const named = text('#llmChat').includes(chat.profile);
+    await closeDrawer();
+    return named;
+  });
+
+  await check('the assistant: not loaded, its button is off, says to restart and makes no session; loaded, it opens a chat with it', async () => {
+    await stub({ curator: 'absent' });
+    refresh();
+    await until('the button off', () => $('#llmCurator').disabled);
+    const said = text('#llmCuratorHelp').includes('restart the API');
+    const refused = (await fetch('/plugins/setup/llm/curator', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status;
+    const none = (await llmStub()).sessions.length === 0;
+    await stub({ curator: 'listed' });
+    refresh();
+    await until('the button on', () => !$('#llmCurator').disabled);
     const asked = [];
     const listen = (event) => { if (event.data?.type === 'pk:open-session') asked.push(event.data.session_id); };
     window.addEventListener('message', listen);
@@ -409,7 +624,7 @@
         return sessions.length && sessions;
       });
       await until('the shell asked to open it', () => asked.length);
-      return made.length === 1 && asked[0] === made[0];
+      return said && refused === 409 && none && made.length === 1 && asked[0] === made[0];
     } finally {
       window.removeEventListener('message', listen);
     }

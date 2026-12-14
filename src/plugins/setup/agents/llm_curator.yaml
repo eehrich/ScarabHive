@@ -18,6 +18,10 @@ plugins:
         llm_profile_advanced: []
         max_steps: 60
 
+        # A question to the user (which models, config or local, write this diff?) comes with the
+        # reply they will likely give, ready for Tab.
+        reply_suggestion: true
+
         system_template: "./prompts/llm_curator.md"
 
         tools:
@@ -30,5 +34,9 @@ plugins:
             - "+ask_user/*"            # which models, config or local, agree to a diff
 
       metadata:
-        version: "1.0.0"
+        version: "1.1.0"
         tags: ["setup", "llm", "models", "config"]
+        # Offered in the chat: the Setup panel opens a session with it, and the chat runs only agents it offers --
+        # any other it replaces with its default agent. Admins only, as the setup tools are.
+        visibility: "ui"
+        min_role: "admin"

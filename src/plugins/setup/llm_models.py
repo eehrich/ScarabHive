@@ -6,8 +6,8 @@ merged over the files field by field: a field left out keeps what the files say,
 machine.
 
 A write keeps the file's comments and layout outside the edited entry (the agent editor's round-trip,
-plugins.agent_editor.store), and the configuration must load afterwards with the entry in it -- else the file is put
-back. A key is never written here: `api_key` may only name a variable (`${NAME}`), its value goes into
+plugins.agent_editor.store), and nothing is written unless the configuration loads with the change in it.
+A key is never written here: `api_key` may only name a variable (`${NAME}`), its value goes into
 config/local.env through the Setup panel's keys.
 """
 from __future__ import annotations
@@ -16,16 +16,20 @@ import codecs
 import copy
 import re
 from pathlib import Path
-from typing import Any, Optional
+from types import SimpleNamespace
+from typing import Any, Collection, NamedTuple, Optional
 
 import yaml
 from ruamel.yaml.comments import CommentedMap
 
+from agent_system.api.agent_routes import route_host
 from agent_system.config import local_layer
 from agent_system.config.inheritance import _resolve_model_inheritance
 from agent_system.config.environment import text_encoding
-from agent_system.config.layers import LOCAL_CONFIG, config_files, read_config_text, read_layers
-from agent_system.config.settings import load_settings
+from agent_system.config.layers import LOCAL_CONFIG, config_files, pending, read_config_bytes, read_config_text, \
+    read_layers
+from agent_system.config.settings import get_tool_server_config, load_settings
+from agent_system.llm.pricing import load_pricing
 from agent_system.utils import yaml_io
 from plugins.agent_editor.store import StoreError, atomic_write, dump, quiet_loader, render, to_node, unified_diff, \
     update_node
@@ -93,20 +97,54 @@ def catalogue(cfg_path: Path) -> dict[str, Any]:
     for name, profile in profiles.items():
         if isinstance(profile, dict) and profile.get("model_ref"):
             used.setdefault(str(profile["model_ref"]), []).append(name)
+    prices = load_pricing()
     models = []
     for name, entry in sorted(_section(merged, "models").items()):
         full = _section(resolved, "models").get(name) or {}
+        price = prices.get(str(full.get("model") or ""))
         models.append({"name": name, "extends": (entry or {}).get("extends") if isinstance(entry, dict) else None,
-                       **{key: full.get(key) for key in SHOWN},
+                       **{key: full.get(key) for key in SHOWN}, "service": service(full),
+                       "price": {key: price[key] for key in ("input", "output") if key in price} if price else None,
                        "defined_in": [_rel(p, cfg_path) for p in files["models"].get(name, [])],
                        "local": name in local["models"], "used_by": sorted(used.get(name, []))})
+    services = {model["name"]: model["service"] for model in models}
     listed = []
     for name, entry in sorted(profiles.items()):
         entry = entry if isinstance(entry, dict) else {}
         listed.append({"name": name, "model_ref": entry.get("model_ref"), "description": entry.get("description"),
+                       "service": services.get(str(entry.get("model_ref") or "")),
                        "defined_in": [_rel(p, cfg_path) for p in files["profiles"].get(name, [])],
                        "local": name in local["profiles"]})
     return {"models": models, "profiles": listed}
+
+
+def profile_users(config: Any, agents: set[str]) -> dict[str, list[str]]:
+    """Per profile, the enabled servers that name it, as their configuration resolves (inherited too). An agent counts
+    wherever it names one; another server only outside agent_config -- every server inherits that block, an agent's
+    profiles among it, from the defaults."""
+    used: dict[str, set[str]] = {}
+    servers = getattr(getattr(config, "plugins", None), "servers", None) or {}
+    for name, raw in servers.items():
+        if not getattr(raw, "enabled", False):
+            continue
+        try:
+            resolved = get_tool_server_config(name, config)
+            data = resolved.model_dump() if resolved is not None else {}
+        except Exception:  # noqa: BLE001 - an entry that does not resolve (the runtime reports it): what it writes
+            data = raw.model_dump(exclude_unset=True)
+        if name not in agents:
+            data.pop("agent_config", None)
+        for _, value in _profile_refs(data, name):
+            for one in value if isinstance(value, list) else [value]:
+                if isinstance(one, str) and one:
+                    used.setdefault(one, set()).add(name)
+    return {profile: sorted(names) for profile, names in used.items()}
+
+
+def service(model: dict) -> Optional[str]:
+    """Where a model's requests go, as the chat's model picker groups them: the host, else the provider's name."""
+    return route_host(SimpleNamespace(base_url=model.get("base_url"), provider=model.get("provider"),
+                                      batch_provider=model.get("batch_provider"))) or model.get("provider")
 
 
 def entry(cfg_path: Path, section: str, name: str) -> dict[str, Any]:
@@ -164,9 +202,19 @@ def _check_entry(value: Any, path: str = "") -> None:
 
 
 def write(cfg_path: Path, section: str, name: str, new: Optional[dict], target: str,
-          dry_run: bool = False) -> dict[str, Any]:
+          dry_run: bool = False, create: bool = False, changed: Optional[Collection[str]] = None) -> dict[str, Any]:
     """Set `llm_system.<section>.<name>` to *new* (None takes it out) in the file *target* names. The answer: the
-    file and the diff; with *dry_run* nothing is written. StoreError where it must not or cannot be."""
+    file and the diff; with *dry_run* nothing is written. With *create* the name must be a new one. StoreError where
+    it must not or cannot be.
+
+    A change to the config file also takes out of config/local.yaml what it sets of the fields this change sets
+    anew -- that layer merges over the file and would keep them as they were on this machine -- and what it sets to
+    what the file says now: what is saved is what runs. Set anew are the fields *changed* names (a form knows what
+    a person touched: one set back to the file's value is set anew too), else those whose value in the file
+    changes. The answer then names both files, its diff holds both. Taking an entry out of the config file takes
+    this computer's part of it out too: left behind, it would be an entry of a few fields, still named.
+    Nothing is written unless the configuration loads with every change in it (judged on the bytes, before a file
+    is touched)."""
     _check_section(section)
     if target not in TARGETS:
         raise StoreError(400, f"target must be one of {', '.join(TARGETS)}")
@@ -179,74 +227,121 @@ def write(cfg_path: Path, section: str, name: str, new: Optional[dict], target: 
         if section == "profiles" and not new.get("model_ref") and target == "config":
             raise StoreError(400, "a profile needs model_ref: the model entry it uses")
     with WRITING:
-        nothing_over = False
-        if target == "local" and new is not None:
-            new = _over(cfg_path, section, name, new)
-            if not new:   # the files say it all: the local entry goes, where there is one
-                new, nothing_over = None, True
+        files, local = _defined(cfg_path)
+        if create and (files[section].get(name) or name in local[section]):
+            raise StoreError(409, f"a {section[:-1]} named {name!r} exists already: open it to change it, or choose "
+                                  "another name")
         broken_before = _broken(cfg_path)
-        path = _target(cfg_path, section, name, new, target)
-        rel = _rel(path, cfg_path)
-        raw = path.read_bytes() if path.is_file() else None
-        encoding = text_encoding(raw or b"")   # as the loader reads it: UTF-8, with a BOM or not, or UTF-16
-        written_as = encoding if encoding == "utf-16" or (raw or b"").startswith(codecs.BOM_UTF8) else "utf-8"
-        try:
-            old = (raw or b"").decode(encoding)
-        except UnicodeDecodeError:
-            raise StoreError(400, f"{rel} is no text the configuration reads: fix it by hand") from None
-        crlf = "\r\n" in old
-        src = old.replace("\r\n", "\n")
-        before = yaml_io.safe_load(src) or {}
-        if not isinstance(before, dict):
-            raise StoreError(400, f"{rel} is no mapping")
-        expected = copy.deepcopy(before)
-        llm = expected.get("llm_system")
-        if not isinstance(llm, dict):
-            llm = expected["llm_system"] = {}
-        place = llm.get(section)
-        if not isinstance(place, dict):
-            place = llm[section] = {}
-        previous = place.get(name)
-        if new is None:
-            if name not in place:
-                if nothing_over:
-                    return {"file": rel, "diff": ""}
-                raise StoreError(404, f"{rel} defines no {section[:-1]} named {name!r}")
-            del place[name]
-            _prune(expected)
-        else:
-            place[name] = new
-
-        def edit(doc: CommentedMap) -> None:
-            if not isinstance(doc.get("llm_system"), CommentedMap):
-                doc["llm_system"] = CommentedMap()
-            node = doc["llm_system"]
-            if not isinstance(node.get(section), CommentedMap):
-                node[section] = CommentedMap()
-            node = node[section]
-            if new is None:
-                del node[name]
-                _prune(doc)
-            elif name in node and isinstance(previous, dict):
-                update_node(node, name, previous, new)
-            else:
-                node[name] = to_node(new)
-
-        text = render(src, edit, expected) if src.strip() else dump(to_node(expected))
-        result: dict[str, Any] = {"file": rel, "diff": unified_diff(src, text, rel)}
-        if dry_run or not result["diff"]:
+        plans = [_plan(cfg_path, section, name, new, target)]
+        here = local[section].get(name)
+        if target == "config" and new is not None and isinstance(here, dict):
+            previous = plans[0].previous if isinstance(plans[0].previous, dict) else {}
+            anew = set(changed) if changed is not None else {key for key in {*new, *previous}
+                                                             if new.get(key) != previous.get(key)}
+            runs = {**new, **{key: value for key, value in here.items() if key not in anew}}
+            with pending({plans[0].path: plans[0].data}):   # judged against the file as this change leaves it
+                plans.append(_plan(cfg_path, section, name, runs, "local"))
+        elif target == "config" and new is None and here is not None and files[section].get(name):
+            # the entry goes: what this computer set of it would stay behind as an entry of a few fields, still named
+            with pending({plans[0].path: plans[0].data}):
+                plans.append(_plan(cfg_path, section, name, None, "local"))
+        changes = [plan for plan in plans if plan.diff]
+        result: dict[str, Any] = {"file": ", ".join(plan.rel for plan in changes) or plans[0].rel,
+                                  "diff": "".join(plan.diff for plan in changes)}
+        if not changes:
             return result
-        data = (text.replace("\n", "\r\n") if crlf else text).encode(written_as)
-        try:
-            atomic_write(path, data)
-        except OSError as error:
-            raise StoreError(400, f"{rel} cannot be written: {error}") from None
-        try:
+        with pending({plan.path: plan.data for plan in changes}):
+            # on the configuration the write would leave: neither a preview the write refuses nor a file another
+            # process reads while it does not load
             _verify(cfg_path, broken_before)
-        except StoreError:
-            _put_back(path, raw)
-            raise
+        if dry_run:
+            return result
+        written: list[_Plan] = []
+        for plan in changes:
+            try:
+                atomic_write(plan.path, plan.data)
+            except OSError as error:
+                stuck = []
+                for done in written:   # all or nothing: the first file without the second is a third state
+                    try:
+                        _put_back(done.path, done.raw)
+                    except OSError:
+                        stuck.append(done.rel)
+                raise StoreError(400, f"{plan.rel} cannot be written: {error}" + (
+                    f"; {', '.join(stuck)} was changed and could not be put back: compare it with the diff" if stuck
+                    else "")) from None
+            written.append(plan)
     return result
+
+
+class _Plan(NamedTuple):
+    """One file's change: its new bytes and the diff, not written yet; *previous* is the entry it held."""
+    path: Path
+    rel: str
+    raw: Optional[bytes]
+    data: bytes
+    diff: str
+    previous: Any
+
+
+def _plan(cfg_path: Path, section: str, name: str, new: Optional[dict], target: str) -> _Plan:
+    """The bytes the file *target* names holds with `<section>.<name>` set to *new*; for the local layer only what
+    differs from the files (nothing there: its entry goes)."""
+    nothing_over = False
+    if target == "local" and new is not None:
+        new = _over(cfg_path, section, name, new)
+        if not new:   # the files say it all: the local entry goes, where there is one
+            new, nothing_over = None, True
+    path = _target(cfg_path, section, name, new, target)
+    rel = _rel(path, cfg_path)
+    raw = read_config_bytes(path) if path.is_file() else None
+    encoding = text_encoding(raw or b"")   # as the loader reads it: UTF-8, with a BOM or not, or UTF-16
+    written_as = encoding if encoding == "utf-16" or (raw or b"").startswith(codecs.BOM_UTF8) else "utf-8"
+    try:
+        old = (raw or b"").decode(encoding)
+    except UnicodeDecodeError:
+        raise StoreError(400, f"{rel} is no text the configuration reads: fix it by hand") from None
+    crlf = "\r\n" in old
+    src = old.replace("\r\n", "\n")
+    before = yaml_io.safe_load(src) or {}
+    if not isinstance(before, dict):
+        raise StoreError(400, f"{rel} is no mapping")
+    expected = copy.deepcopy(before)
+    llm = expected.get("llm_system")
+    if not isinstance(llm, dict):
+        llm = expected["llm_system"] = {}
+    place = llm.get(section)
+    if not isinstance(place, dict):
+        place = llm[section] = {}
+    previous = place.get(name)
+    if new is None:
+        if name not in place:
+            if nothing_over:
+                return _Plan(path, rel, raw, raw or b"", "", previous)
+            raise StoreError(404, f"{rel} defines no {section[:-1]} named {name!r}")
+        del place[name]
+        _prune(expected)
+    else:
+        place[name] = new
+
+    def edit(doc: CommentedMap) -> None:
+        if not isinstance(doc.get("llm_system"), CommentedMap):
+            doc["llm_system"] = CommentedMap()
+        node = doc["llm_system"]
+        if not isinstance(node.get(section), CommentedMap):
+            node[section] = CommentedMap()
+        node = node[section]
+        if new is None:
+            del node[name]
+            _prune(doc)
+        elif name in node and isinstance(previous, dict):
+            update_node(node, name, previous, new)
+        else:
+            node[name] = to_node(new)
+
+    text = render(src, edit, expected) if src.strip() else dump(to_node(expected))
+    data = (text.replace("\n", "\r\n") if crlf else text).encode(written_as)
+    return _Plan(path, rel, raw, data, unified_diff(src, text, rel), previous)
 
 
 def _prune(doc: Any) -> None:

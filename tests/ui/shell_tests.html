@@ -3960,7 +3960,8 @@
       need(await hits('sessions-active-ids') === 1, 'a hidden tab asked about every session shown');
       await until('the run followed', () => win().chatModule.hasActiveRequest()
         && sessionStorage.getItem('activeRequestId') === 'r-hidden', 6000);
-      return need(await hits('catch-up:r-hidden') === 'replay/-', 'the run was not joined from its start');
+      const caughtUp = await hits('catch-up:r-hidden');
+      return need(caughtUp === 'replay/-', `the run was not joined from its start (catch_up/seen: ${caughtUp})`);
     } finally {
       delete doc.visibilityState;
       delete pane.refreshActivity;
@@ -7536,6 +7537,23 @@
     await go('/login');
     await until('the shell', () => win().location.pathname === '/');
     return true;
+  });
+
+  await check('a session made for an agent the chat does not offer says so in the chat and names the agent it runs with', async () => {
+    await loadShell();
+    await until('the agents', () => win().selectorModule.listState('agent') === 'ready', 5000);
+    const note = () => [...doc().querySelectorAll('#chat .msg.note')].map((one) => one.textContent).find((one) => one.includes('was made for the agent'));
+    await stub('/__stub/sessions', { session_id: 's-gone-agent', title: 'Made for another', agent_name: 'curator_x', messages: [] });
+    await win().sessionManager.loadSession('s-gone-agent');
+    await until('the session', () => $('#headerSessionId').textContent === 'Made for another', 3000);
+    const said = await until('the note', note, 3000);
+    const runsWith = win().selectorModule.getCurrentAgent();
+    await stub('/__stub/sessions', { session_id: 's-own-agent', title: 'Made for the writer', agent_name: 'writer', messages: [] });
+    await win().sessionManager.loadSession('s-own-agent');
+    await until('the other session', () => $('#headerSessionId').textContent === 'Made for the writer', 3000);
+    await sleep(300);
+    return said.includes('"curator_x"') && said.includes(`Your messages go to ${runsWith}`) && runsWith !== 'curator_x'
+      && !note() && win().selectorModule.getCurrentAgent() === 'writer';
   });
 
   account(null);

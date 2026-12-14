@@ -84,15 +84,18 @@ tools:
         Sets one model or profile entry, or takes it out (entry null). `entry` is the whole entry as
         it should read in that place -- its own fields, not the inherited ones; read it with
         setup_llm_entry first and change what is to change. target "config": the file that defines
-        it (a new model goes where the model it extends is defined); target "local":
+        it (a new model goes where the model it extends is defined); config/local.yaml loses what it
+        set of the fields this changes, so that what is saved runs, and an entry taken out of the
+        file is taken out there too -- the diff shows both files. target "local":
         config/local.yaml, this machine only, of which only the fields that differ from the config
         file are written; a field left out there keeps what the config file says, `field: null` takes it
         away on this machine. A new model usually
         `extends` an existing one of the same provider and sets `model` (the provider's model id)
-        and what differs. `api_key` may only name a variable like ${OPENROUTER_API_KEY}; a key's
+        and what differs; set create true for a new entry, so that a name in use is refused instead
+        of replaced. `api_key` may only name a variable like ${OPENROUTER_API_KEY}; a key's
         value is never written here. dry_run (default true) answers the diff without writing: show
-        it to the user and write with dry_run false once they agree. A write that would not load is
-        put back. Administrators only.
+        it to the user and write with dry_run false once they agree. Nothing is written unless the
+        configuration loads with the change. Administrators only.
       parameters:
         type: object
         properties:
@@ -113,6 +116,9 @@ tools:
           dry_run:
             type: boolean
             description: "true (default): only the diff; false: write it"
+          create:
+            type: boolean
+            description: "true: a new entry -- refused if the name is in use. Default false: set the entry the name names"
         required: ["section", "name", "entry", "target"]
         additionalProperties: false
 

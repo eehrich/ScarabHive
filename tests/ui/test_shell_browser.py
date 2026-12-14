@@ -1883,6 +1883,7 @@ EXPECTED = [
     'the reply the agent suggests stands in the empty input, Tab takes it, and a message sent or another session takes it away',
     'the shell starts for the owner when auth is off',
     'an empty message leaves the welcome in place',
+    'a session made for an agent the chat does not offer says so in the chat and names the agent it runs with',
     'the message form never reloads the page, not even before the chat has taken it over',
     'attaching files is a button the keyboard reaches',
     'a mangled pin or recent list leaves the launcher working',

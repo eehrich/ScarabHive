@@ -19,6 +19,8 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from agent_system.api.admin_endpoints import ConfigReloadFailed, ConfigReloadUnavailable, reload_app_config
+from agent_system.api.agent_routes import listed_agent
+from agent_system.api.app_context import registry_of
 from agent_system.api.debug_endpoints import require_admin_viewer
 from agent_system.config.local_layer import SIGNING_KEY_VARIABLE, WRITING, ensure_signing_key, write_secret
 from agent_system.config.settings import LOCAL_SECRETS, environment_takes, set_by_the_environment, take_secret
@@ -203,7 +205,7 @@ class SetupServer(SchemaBasedToolServer):
         section, name, target = (str(params.get(key) or "") for key in ("section", "name", "target"))
         try:
             result = await asyncio.to_thread(llm_models.write, self._config_path_or_error(), section, name,
-                                             params.get("entry"), target, dry_run)
+                                             params.get("entry"), target, dry_run, params.get("create") is True)
         except StoreError as error:
             await status.error(f"llm_write {name}: {str(error)}"[:140])
             return {"status": "error", "error": str(error)}
@@ -216,7 +218,7 @@ class SetupServer(SchemaBasedToolServer):
                     "note": "nothing written: show the user this diff, and write it with dry_run false once they agree"}
         await status.end(f"{name}: written to {result['file']}"[:140])
         return {"status": "success", **result, "written": True,
-                "note": "written; the API takes it with its next config reload (Setup panel, LLM models: Apply) "
+                "note": "written; the API takes it with its next config reload (Setup panel, Models: Reload configuration) "
                         "or restart -- agent-cli runs and newly started runs read it at their start"}
 
     def _config_path_or_error(self) -> Path:
@@ -281,9 +283,19 @@ class SetupServer(SchemaBasedToolServer):
                 "state": await asyncio.to_thread(installation_state, self.system_config, running_signing_key())}
 
     async def get_llm(self, request: Request, _admin: None = Depends(require_admin_viewer)) -> dict[str, Any]:
-        """Every model and profile, where it is defined and whether this machine's layer sets it."""
-        listing = await asyncio.to_thread(llm_models.catalogue, self._config_path())
-        return {**listing, "curator": CURATOR}
+        """Every model and profile, where it is defined and whether this machine's layer sets it; per profile the
+        servers that run on it (the configuration running now); and whether the curator can be asked."""
+        registry = registry_of(request)
+        config = getattr(request.app.state, "config", None) or self.system_config
+        listing, users = await asyncio.gather(
+            asyncio.to_thread(llm_models.catalogue, self._config_path()),
+            asyncio.to_thread(llm_models.profile_users, config, agent_names(registry)))
+        for profile in listing["profiles"]:
+            profile["used_by"] = users.get(profile["name"], [])
+        from agent_system.llm.factory import THINKING_LEVELS
+        agent, profile = default_chat_profile(self.system_config)
+        return {**listing, "curator": curator_state(registry), "chat": {"agent": agent, "profile": profile},
+                "thinking_levels": list(THINKING_LEVELS)}
 
     async def get_llm_entry(self, request: Request, section: str, name: str,
                             _admin: None = Depends(require_admin_viewer)) -> dict[str, Any]:
@@ -298,24 +310,33 @@ class SetupServer(SchemaBasedToolServer):
 
     async def post_llm_entry(self, request: Request, _admin: None = Depends(require_admin_viewer)) -> dict[str, Any]:
         """Write one entry from the editor's YAML (empty: take it out) into the config file or the local layer,
-        then reload the config -- a dry run answers the diff only."""
+        then reload the config -- a dry run answers the diff only; `create`: a new entry, refused (409) for a name
+        there is; `changed`: the fields the form set (llm_models.write)."""
         require_json(request)
         try:
             body = await request.json()
         except ValueError:
             body = None
-        if not isinstance(body, dict) or not isinstance(body.get("yaml"), str):
-            raise HTTPException(status_code=400, detail="Send {\"section\", \"name\", \"target\", \"yaml\", \"dry_run\"}")
-        try:
-            new = yaml_io.safe_load(body["yaml"]) if body["yaml"].strip() else None
-        except Exception as error:  # noqa: BLE001 -- whatever the parser says is the answer
-            raise HTTPException(status_code=400, detail=f"Not YAML: {error}") from None
+        if not isinstance(body, dict) or not (isinstance(body.get("yaml"), str) or "entry" in body):
+            raise HTTPException(status_code=400, detail="Send {\"section\", \"name\", \"target\", \"dry_run\"} and "
+                                                        "the entry: \"entry\" (fields, null takes it out) or \"yaml\"")
+        if "entry" in body:   # the form's fields
+            new = body["entry"]
+        else:
+            try:
+                new = yaml_io.safe_load(body["yaml"]) if body["yaml"].strip() else None
+            except Exception as error:  # noqa: BLE001 -- whatever the parser says is the answer
+                raise HTTPException(status_code=400, detail=f"Not YAML: {error}") from None
         if new is not None and not isinstance(new, dict):
             raise HTTPException(status_code=400, detail="An entry is a mapping of fields")
         dry_run = body.get("dry_run") is not False
+        changed = body.get("changed")
+        if changed is not None and not (isinstance(changed, list) and all(isinstance(key, str) for key in changed)):
+            raise HTTPException(status_code=400, detail="changed: the names of the fields the form set, a list")
         try:
             result = await asyncio.to_thread(llm_models.write, self._config_path(), str(body.get("section") or ""),
-                                             str(body.get("name") or ""), new, str(body.get("target") or ""), dry_run)
+                                             str(body.get("name") or ""), new, str(body.get("target") or ""), dry_run,
+                                             body.get("create") is True, changed)
         except StoreError as error:
             raise HTTPException(status_code=error.status, detail=str(error)) from None
         if dry_run or not result["diff"]:
@@ -338,8 +359,12 @@ class SetupServer(SchemaBasedToolServer):
             return {"reload_error": str(error)}
 
     async def post_llm_curator(self, request: Request, _admin: None = Depends(require_admin_viewer)) -> dict[str, Any]:
-        """A new chat session with the LLM curator, for the panel to open in the chat."""
+        """A new chat session with the LLM curator, for the panel to open in the chat -- none where the chat would
+        not run it: it puts its default agent in place of one it does not offer."""
         require_json(request)
+        state = curator_state(registry_of(request))
+        if not state["available"]:
+            raise HTTPException(status_code=409, detail=state["reason"])
         from agent_system.auth.session_access import viewer
         from agent_system.core.session_presence import sessions_dir
         from agent_system.services.session_manager import SessionManager
@@ -365,6 +390,41 @@ class SetupServer(SchemaBasedToolServer):
         logger.info("setup signing key: %s", message)
         return {"message": message,
                 "state": await asyncio.to_thread(installation_state, self.system_config, running_signing_key())}
+
+
+def curator_state(registry: Any) -> dict[str, Any]:
+    """Whether the chat can run the curator -- GET /agents lists it, which is what the chat picks from -- and why not."""
+    if registry is None:
+        reason: Optional[str] = "This API has no agent registry: the model assistant cannot run here."
+    elif CURATOR not in registry.list():   # GET /agents walks the built servers: a declaration alone is not offered
+        reason = f"The model assistant ({CURATOR}) is not loaded in this API: restart the API to load it."
+    else:
+        try:
+            listed, _ = listed_agent(registry, CURATOR)
+            reason = None if listed else (f"The model assistant ({CURATOR}) is loaded but not offered in the chat: "
+                                          "its configuration hides it (metadata.visibility).")
+        except KeyError:
+            reason = f"The model assistant ({CURATOR}) is not loaded in this API: restart the API to load it."
+    return {"name": CURATOR, "available": reason is None, "reason": reason}
+
+
+def agent_names(registry: Any) -> set[str]:
+    """The servers registered as agents, offered in the chat or not."""
+    from agent_system.runtime import ServerView
+    from agent_system.servers.agent.server import Agent
+    names: set[str] = set()
+    for name in registry.list() if registry is not None else []:
+        view = registry.describe(name)
+        if isinstance(view, ServerView):
+            agent = view.is_agent
+        else:
+            try:
+                agent = isinstance(registry.get(name), Agent)
+            except KeyError:
+                agent = False
+        if agent:
+            names.add(name)
+    return names
 
 
 def require_json(request: Request) -> None:

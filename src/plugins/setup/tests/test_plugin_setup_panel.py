@@ -16,6 +16,7 @@ from agent_system.api.debug_endpoints import require_admin_viewer
 from agent_system.config.models import ToolServerConfig
 from agent_system.config.settings import load_settings
 from agent_system.plugins.web_adapter import PluginWebRegistry
+from agent_system.runtime import ServerView
 from agent_system.ui.resources import STATIC_DIR
 from plugins.agent_editor.store import StoreError
 from tests.ui.browser import find_browser, run_app_test_page
@@ -76,10 +77,10 @@ def panel_app(users_folder: Path, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
         stub["state"]["auth"]["configured_signing_key_known"] = False
         return "a new signing key is in local.env"
 
-    def llm_write(cfg_path, section, name, new, target, dry_run=False):
+    def llm_write(cfg_path, section, name, new, target, dry_run=False, create=False, changed=None):
         # the real one writes this machine's config files: recorded here; listing and reading stay the real ones
         stub["llm_written"].append({"section": section, "name": name, "entry": new, "target": target,
-                                    "dry_run": dry_run})
+                                    "dry_run": dry_run, "create": create, "changed": changed})
         if stub["llm_refuse"]:
             raise StoreError(422, "the configuration does not load with this change, nothing kept: a stub said so")
         if new is None and target == "config" and not dry_run:
@@ -101,7 +102,7 @@ def panel_app(users_folder: Path, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
         return real_entry(cfg_path, section, name)
 
     stub.update(written=[], key_refuse=False, signing_keys_made=0, reload_error=None, llm_written=[], llm_refuse=False,
-                llm_removed=set())
+                llm_removed=set(), curator="listed")
     monkeypatch.setattr(module.llm_models, "write", llm_write)
     monkeypatch.setattr(module.llm_models, "catalogue", llm_catalogue)
     monkeypatch.setattr(module.llm_models, "entry", llm_entry)
@@ -121,6 +122,19 @@ def panel_app(users_folder: Path, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
     registry.apply_to_app(app)
     app.dependency_overrides[require_admin_viewer] = lambda: None
     app.state.config = config
+
+    class Registry:   # the agents of the running API: the chat's, and the curator -- loaded or not (stub["curator"])
+        def list(self):
+            return ["chat_agent"] + ([module.CURATOR] if stub["curator"] == "listed" else [])
+
+        def describe(self, name):
+            return ServerView(name=name, is_agent=True, tool_public=True, tool_visible=True, built=True) \
+                if name in self.list() else None
+
+        def get(self, name):
+            raise KeyError(name)
+
+    app.state.tool_registry = Registry()
 
     class Context:   # the curator's session is the viewer's: without authentication nobody's in particular
         async def enforce_endpoint_security(self, request):
@@ -165,7 +179,7 @@ def panel_app(users_folder: Path, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
             assert "config_writable" in real, "the server's state has no config_writable"
             stub["state"]["config_writable"] = data["config_writable"]
         for name in ("me", "me_fails", "me_delays", "probe", "probe_delay", "probe_fails", "state_fails", "state_delays",
-                     "key_refuse", "reload_error", "llm_refuse"):
+                     "key_refuse", "reload_error", "llm_refuse", "curator"):
             if name in data:
                 stub[name] = data[name]
         return {}
@@ -212,11 +226,17 @@ EXPECTED = [
     'an own signing key is offered only while a known one is configured, asked for first, then made',
     'what is typed in one row survives a save in another, and a failed reload says to restart',
     'a read-only configuration folder offers no save and no own signing key, and says where a key goes instead',
-    'the LLM models list every model, a filter narrows them, and profiles show the model they name',
-    'an LLM entry opens as YAML for the chosen place, a preview shows the diff, a save sends place and text',
-    'a refused LLM write keeps what was typed and says why',
-    'removing an entry from the config file asks first, sends an empty text and closes the editor without an error',
-    'the curator button makes a chat session with the curator and has the shell open it',
+    'the Models tab groups the profiles by service and marks the chat’s; a search and a service narrow them, the counts follow',
+    'a profile opens in the drawer with its model chosen and the page unmoved; this computer gets the new model over the file’s fields',
+    'a model’s form hints what it inherits; a cleared field gets what it inherits on this computer and is left out of the config file',
+    'a context window emptied with nothing to inherit is asked for in the drawer and nothing sent',
+    'a new entry under a name there is is refused in the drawer and nothing sent; a new name is sent as new',
+    'closing the drawer with changes not saved asks first: Cancel keeps it open, Discard closes it',
+    'a refused write keeps what was typed and says why in the drawer',
+    'the YAML editor sends the text of the place chosen, and what is typed for one place stays with it',
+    'removing an entry from the config file asks first, sends null and closes the drawer without an error',
+    'the line on the chat names its profile, and its button opens that profile',
+    'the assistant: not loaded, its button is off, says to restart and makes no session; loaded, it opens a chat with it',
 ]
 
 

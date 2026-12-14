@@ -32,6 +32,17 @@
     letGoOfRunningRun,
   } = C;
 
+  // The chat runs only the agents it offers (GET /agents): a session made for one it does not offer runs with
+  // another -- said here, not only in the console. Unsaid while the list is still on its way.
+  function noteMissingAgent(agent) {
+    const selector = window.selectorModule;
+    if (!agent || selector.listState('agent') !== 'ready' || selector.hasAgent(agent)) return;
+    C.addNote(document.getElementById('chat'), 'This session was made for the agent "' + agent + '", which this ' +
+      'server does not offer you: not loaded (a restart of the API loads a new one), hidden from the chat, or not ' +
+      'for your role. Your messages go to ' + (selector.getCurrentAgent() || 'no agent') + '. Restarted since this ' +
+      'page was loaded? Reload the page.');
+  }
+
   // A run whose connection was lost stays stored for a reload of its session; showing
   // another one lets it go.
   function leaveLostRun(sessionId) {
@@ -281,6 +292,7 @@
             agent: session.agent_name || window.selectorModule.getCurrentAgent(),
             profile: session.llm_profile_override, params: session.llm_params,
           });
+          if (!readOnly) noteMissingAgent(session.agent_name);
         }
 
       }

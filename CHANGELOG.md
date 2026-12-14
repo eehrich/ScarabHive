@@ -53,9 +53,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their thresholds (0.5 in `plugins.yaml`), so a call that pays the whole context anyway cuts deep.
 - todo: a task can be edited in the panel -- title, description and priority, in the dialog that adds one
   (`PATCH /tasks/{task_id}`).
+- Setup panel: two tabs. *Installation* holds the chat test, the admin password and signing key and every key;
+  *Models* lists the LLM profiles and models grouped by service, with a filter, and opens one in a side panel with a
+  short form. A change goes into the config file that defines the entry or into `config/local.yaml`, is shown as a
+  diff, and is written only if the configuration loads with it -- judged before a file is touched. Admins get the
+  `llm_curator` agent in the chat: a cheap model with web search that brings the entries up to the providers'
+  current models with the user's consent; a question it ends on comes with the likely reply, ready for Tab.
 
 ### Changed
 
+- Chat: a session made for an agent the server does not offer the user says so and names the agent its messages go
+  to, instead of switching silently.
 - A server entry whose configuration does not resolve -- a list mixing `+x`/`!x` with plain items, a fixed name under
   a filter -- is left out at the start and named among its problems; a mixed list used to start the entry on its own
   keys, without what it inherits. Only an inheritance cycle still falls back to the entry's own keys.

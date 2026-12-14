@@ -3,9 +3,13 @@
 {% block title %}Setup{% endblock %}
 {% block toolbar %}<pk-refresh interval="30"></pk-refresh>{% endblock %}
 {% block content %}
-<div class="pk-stack">
-  <div id="problem" hidden></div>
+<div id="problem" hidden></div>
+<div class="pk-tabs" role="tablist" id="setupTabs" data-pk-tabs data-pk-tabs-keep>
+  <button class="pk-tab" role="tab" aria-selected="true" aria-controls="tab-install" data-tab="install">Installation</button>
+  <button class="pk-tab" role="tab" aria-selected="false" aria-controls="tab-models" data-tab="models">Models</button>
+</div>
 
+<section id="tab-install" role="tabpanel" class="pk-stack">
   <section class="pk-card" aria-labelledby="chatTitle">
     <div class="pk-card-head">
       <h2 id="chatTitle" class="pk-card-title pk-grow">Chat</h2>
@@ -28,53 +32,53 @@
     <div id="readOnly" hidden></div>
     <div id="keys"><span class="pk-skeleton"></span></div>
   </section>
+</section>
 
-  <section class="pk-card" aria-labelledby="llmTitle">
-    <div class="pk-card-head pk-row">
-      <h2 id="llmTitle" class="pk-card-title pk-grow">LLM models</h2>
-      <button type="button" class="pk-btn pk-btn--sm" id="llmApply"
-        title="Re-read the configuration: what the curator wrote reaches the chat">{{ icon('refresh-cw', size='sm') }} Apply</button>
-      <button type="button" class="pk-btn pk-btn--primary pk-btn--sm" id="llmCurator"
-        title="A chat with an agent that looks up the providers' current models and updates the entries with you">{{ icon('sparkles', size='sm') }} Ask the curator</button>
-    </div>
-    <p class="pk-help">Agents choose a profile; a profile names a model entry. A change goes into the config file that
-      defines the entry, or into <code>config/local.yaml</code> for this machine only, which no update of the
-      repository touches. The curator looks up the providers' current models on the web and changes only what you
-      agree to.</p>
-    <div id="llmProblem" hidden></div>
-    <div class="pk-toolbar pk-row">
-      <label class="pk-field pk-row"><span class="pk-label">Write to</span>
-        <select class="pk-select" id="llmTarget">
-          <option value="local">This machine (config/local.yaml)</option>
-          <option value="config">The config file</option>
-        </select></label>
-      <label class="pk-field pk-row"><span class="pk-label">Show</span>
-        <select class="pk-select" id="llmSection">
-          <option value="models">Models</option>
-          <option value="profiles">Profiles</option>
-        </select></label>
-      <input class="pk-input pk-grow" type="search" id="llmFilter" placeholder="Filter: name, model id, provider" aria-label="Filter">
-      <button type="button" class="pk-btn pk-btn--sm" id="llmNew">{{ icon('plus', size='sm') }} New</button>
-    </div>
-    <div class="pk-card pk-stack" id="llmEditor" hidden>
-      <div class="pk-row" id="llmEditorHead"></div>
-      <label class="pk-field"><span class="pk-label">Name</span>
-        <input class="pk-input" id="llmName" autocomplete="off" placeholder="openrouter-vendor-model"></label>
-      <div id="llmEditorHelp"></div>
-      <textarea class="pk-textarea" id="llmYaml" rows="12" spellcheck="false" aria-label="The entry as YAML"
-        style="font-family: var(--font-mono)"></textarea>
-      <div class="pk-row">
-        <button type="button" class="pk-btn pk-btn--sm" id="llmPreview">Preview the change</button>
-        <button type="button" class="pk-btn pk-btn--primary pk-btn--sm" id="llmSave">Save</button>
-        <span class="pk-grow"></span>
-        <button type="button" class="pk-btn pk-btn--danger pk-btn--sm" id="llmRemove" hidden>Remove</button>
-        <button type="button" class="pk-btn pk-btn--ghost pk-btn--sm" id="llmClose">Close</button>
-      </div>
-      <div id="llmDiff"></div>
-      <div id="llmResolved"></div>
-    </div>
-    <div id="llmTable"><span class="pk-skeleton"></span></div>
-  </section>
-</div>
+<section id="tab-models" role="tabpanel" class="pk-stack" hidden>
+  <div class="pk-callout pk-callout--info">
+    <p>Every agent runs on a <strong>profile</strong>, and a profile uses one <strong>model</strong>. To change what
+      an agent runs on, open its profile and pick another model: every agent on that profile uses it from its next
+      message.</p>
+    <p id="llmChat"></p>
+  </div>
+
+  <div class="pk-row">
+    <button type="button" class="pk-btn pk-btn--primary pk-btn--sm" id="llmCurator">{{ icon('sparkles', size='sm') }} Ask the model assistant</button>
+    <span class="pk-help pk-grow" id="llmCuratorHelp">It looks up the providers' current models and prices, proposes
+      entries and writes only what you agree to.</span>
+    <button type="button" class="pk-btn pk-btn--ghost pk-btn--sm" id="llmReload"
+      title="Read the configuration files again, so the chat takes what the assistant or an editor wrote there">{{ icon('refresh-cw', size='sm') }} Reload configuration</button>
+  </div>
+  <div id="llmProblem" hidden></div>
+
+  <div class="pk-tabs" role="tablist" id="llmTabs" data-pk-tabs data-pk-tabs-keep aria-label="Profiles or models">
+    <button class="pk-tab" role="tab" aria-selected="true" aria-controls="llmProfiles" data-tab="profiles">Profiles <span class="pk-tab-count" id="llmCountProfiles"></span></button>
+    <button class="pk-tab" role="tab" aria-selected="false" aria-controls="llmModels" data-tab="models">Models <span class="pk-tab-count" id="llmCountModels"></span></button>
+  </div>
+  <div class="pk-filters">
+    <label class="pk-search pk-grow">{{ icon('search') }}<input class="pk-input" type="search" id="llmFilter"
+      placeholder="Search by name, model id or description" aria-label="Search"></label>
+    <label class="pk-field"><span class="pk-label">Service</span>
+      <select class="pk-select" id="llmService"><option value="">All services</option></select></label>
+    <label class="pk-check"><input type="checkbox" id="llmLocal"> Changed on this computer</label>
+    <button type="button" class="pk-btn pk-btn--sm" id="llmNew">{{ icon('plus', size='sm') }} <span id="llmNewLabel">New profile</span></button>
+  </div>
+  <div id="llmProfiles" role="tabpanel" class="pk-stack"><span class="pk-skeleton"></span></div>
+  <div id="llmModels" role="tabpanel" class="pk-stack" hidden></div>
+</section>
+
+<dialog id="llmDrawer" class="pk-dialog pk-drawer" aria-labelledby="llmDrawerTitle">
+  <div class="pk-dialog-head">
+    <h2 id="llmDrawerTitle" class="pk-dialog-title pk-grow"></h2>
+    <button type="button" class="pk-btn pk-btn--ghost pk-btn--icon pk-btn--sm" data-close aria-label="Close" title="Close">{{ icon('x') }}</button>
+  </div>
+  <form id="llmForm" class="pk-dialog-body pk-form" autocomplete="off"></form>
+  <div class="pk-dialog-actions">
+    <button type="button" class="pk-btn pk-btn--danger pk-btn--sm" id="llmRemove" hidden></button>
+    <span class="pk-grow"></span>
+    <button type="button" class="pk-btn pk-btn--sm" id="llmPreview">Show the change</button>
+    <button type="button" class="pk-btn pk-btn--primary pk-btn--sm" id="llmSave">Save</button>
+  </div>
+</dialog>
 {% endblock %}
 {% block scripts %}<script type="module" src="/plugins/{{ plugin }}/static/panel.js"></script>{% endblock %}

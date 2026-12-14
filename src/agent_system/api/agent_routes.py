@@ -72,44 +72,49 @@ def _public_agents() -> tuple[list[str], dict[str, str]]:
     try:
         for name in app_state.app_registry.list():  # type: ignore[attr-defined]
             try:
-                # describe() first: it answers "is this an agent, is it
-                # public" from the instance when there is one and from the
-                # declaration otherwise -- no build to read two flags.
-                #
-                # isinstance, not "is not None": a Mock registry answers
-                # describe() with a truthy Mock whose attributes are all
-                # truthy, which would list every server as a public agent.
-                view = app_state.app_registry.describe(name)  # type: ignore[attr-defined]
-                if isinstance(view, ServerView):
-                    if view.is_agent and view.tool_public:
-                        agents.append(name)
-                        if view.min_role is not None:
-                            gated[name] = view.min_role
-                    elif view.is_agent:
-                        logger.debug(f"Skipping agent '{name}' in UI list (_tool_public=False)")
-                    continue
-
-                # Unbound registry, or a declaration that cannot answer for
-                # its instance: the instance is the only source.
-                srv = app_state.app_registry.get(name)  # type: ignore[attr-defined]
-                from agent_system.servers.agent.server import Agent as _Agent
-                if isinstance(srv, _Agent):
-                    # Filter by _tool_public flag (visibility control)
-                    # Default to True if attribute doesn't exist (backward compatibility with plugin agents)
-                    if hasattr(srv, '_tool_public'):
-                        if not srv._tool_public:
-                            logger.debug(f"Skipping agent '{name}' in UI list (_tool_public=False)")
-                            continue
-                    # else: No _tool_public attribute → show in UI (backward compat)
-                    agents.append(name)
-                    if srv.min_role is not None:
-                        gated[name] = srv.min_role
+                listed, gate = listed_agent(app_state.app_registry, name)
             except Exception as e:
                 logger.debug(f"Failed to check agent {name}: {e}")
                 continue
+            if listed:
+                agents.append(name)
+                if gate is not None:
+                    gated[name] = gate
     except Exception as e:
         logger.debug(f"Failed to list agents: {e}")
     return agents, gated
+
+
+def listed_agent(registry: Any, name: str) -> tuple[bool, Optional[str]]:
+    """Whether GET /agents lists the server *name* -- an agent with ui visibility -- and its role gate (min_role).
+    KeyError where *registry* has no server of that name.
+
+    The chat picks only from that list: a session opened for an agent it does not list runs with the default agent.
+    """
+    # describe() first: it answers "is this an agent, is it public" from the
+    # instance when there is one and from the declaration otherwise -- no
+    # build to read two flags.
+    #
+    # isinstance, not "is not None": a Mock registry answers describe() with a
+    # truthy Mock whose attributes are all truthy, which would list every
+    # server as a public agent.
+    view = registry.describe(name)
+    if isinstance(view, ServerView):
+        if view.is_agent and not view.tool_public:
+            logger.debug(f"Skipping agent '{name}' in UI list (_tool_public=False)")
+        return view.is_agent and view.tool_public, view.min_role if view.is_agent and view.tool_public else None
+
+    # Unbound registry, or a declaration that cannot answer for its instance:
+    # the instance is the only source.
+    srv = registry.get(name)
+    from agent_system.servers.agent.server import Agent as _Agent
+    if not isinstance(srv, _Agent):
+        return False, None
+    # No _tool_public attribute: shown (backward compatibility with plugin agents)
+    if not getattr(srv, "_tool_public", True):
+        logger.debug(f"Skipping agent '{name}' in UI list (_tool_public=False)")
+        return False, None
+    return True, srv.min_role
 
 
 @router.get("/agents")
@@ -156,7 +161,7 @@ def _hostname(base_url: Optional[str]) -> Optional[str]:
         return None
 
 
-def _route_host(model: Any) -> Optional[str]:
+def route_host(model: Any) -> Optional[str]:
     """The host a model's requests go to, also without a base_url: the provider's default as its plugin declares it
     (default_base_url), for a batch model that of the provider it batches for. Grouped by the provider's name
     instead, the picker showed "openai" beside "api.openai.com" and Google's and Anthropic's batch models as
@@ -209,7 +214,7 @@ def list_llm_profiles(response: Response, ctx: AppContext = Depends(app_context)
                     # the picker groups by route (host, else provider) or model and finds a profile by either
                     "provider": model.provider if model else None,
                     "model": model.model if model else None,
-                    "host": _route_host(model) if model else None,
+                    "host": route_host(model) if model else None,
                     "description": profile_config.description or profile_name,
                     "max_steps": profile_config.max_steps
                 })

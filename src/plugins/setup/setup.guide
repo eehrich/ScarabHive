@@ -46,6 +46,10 @@ when it opens and after each action; the reload button reads it anew, and
 the menu next to it turns on reloading every 30 seconds or at another
 interval.
 
+Two tabs: @{b}Installation@{ub} (the chat test, access and the API keys,
+below) and @{b}Models@{ub} (@{" LLM models and the curator " link llm}).
+The panel opens on the tab you used last.
+
 @{image docs/panel.png "The Setup panel"}
 
 @{h2}Chat
@@ -274,11 +278,11 @@ GET /state | keys, chat, auth: the fields of setup_status (the signing key as ab
 POST /probe | the chat test through the default agent's first profile; the body is ignored | as setup_probe_chat without the status field
 POST /key | writes one key: {"name": ..., "value": ...} | {"name", "reload_error", "state"}
 POST /signing-key | an own signing key in the local layer | {"message", "state"}
-GET /llm | every model and profile: resolved fields, defining files, local flag, profiles using a model | {"models", "profiles", "curator"}
+GET /llm | every model and profile: resolved fields, defining files, local flag, the service (host, else provider), a model's price and the profiles on it, a profile's servers; the chat's agent and profile; whether the curator can be asked | {"models", "profiles", "curator": {"name", "available", "reason"}, "chat": {"agent", "profile"}, "thinking_levels"}
 GET /llm/entry?section=&name= | one entry as config file and local layer hold it, also as YAML | the fields of setup_llm_entry plus config_yaml, local_yaml, resolved_yaml
-POST /llm/entry | writes one entry: {"section", "name", "target", "yaml", "dry_run"}; empty yaml takes it out; a real write reloads the config | {"file", "diff"}, plus "reload_error" after a real write
+POST /llm/entry | writes one entry: {"section", "name", "target", "dry_run", "create", "changed"} and either "entry" (the fields; null takes it out) or "yaml" (empty takes it out); a dry run is refused as the write would be; create true refuses a name there is (409); changed names the fields the form set; a real write reloads the config | {"file", "diff"}, plus "reload_error" after a real write
 POST /llm/reload | re-reads the configuration | {"reload_error"}
-POST /llm/curator | a new chat session with the curator agent | {"session_id"}
+POST /llm/curator | a new chat session with the curator agent; 409 with the reason where the chat does not offer it (not loaded, hidden) -- it would run another agent there | {"session_id"}
 @{body}
 
 @{h2}POST /key
@@ -370,34 +374,64 @@ entry (@{tt}model_ref@{utt}), and a model entry names the provider, the
 provider's model id, the key variable and the limits. Model entries
 inherit with @{tt}extends@{utt}.
 
-The @{b}LLM models@{ub} card lists both, filtered by any text, with each
-entry's files and a @{b}local@{ub} badge where @{tt}config/local.yaml@{utt}
-sets fields of it. A click opens the entry as YAML.
+The @{b}Models@{ub} tab says which profile and model the chat runs on, with
+a button to change it. Below, two tabs list the @{b}Profiles@{ub} (what
+model each uses and who runs on it) and the @{b}Models@{ub} (model id,
+context, max output, the price per million tokens from
+@{tt}config/llm_pricing.yaml@{utt} -- an estimate -- and the profiles on
+it), grouped by the @{b}service@{ub} the requests go to: the host, else the
+provider's name, as the chat's model picker groups them. Search finds a
+name, model id, description, service or user; @{b}Service@{ub} and
+@{b}Changed on this computer@{ub} narrow the list further.
 
-@{b}Write to@{ub} chooses the place a change goes:
+A click opens the entry in a drawer beside the list: a form with the
+common fields (for a profile its model and description; for a model what
+it builds on, its model id, context window, max output tokens and thinking
+level), each with a line of help. An empty field inherits: the form shows
+the inherited value as a hint. @{b}Save for@{ub} chooses the place a change
+goes:
 
-@{bullet}@{b}This machine@{ub}: @{tt}config/local.yaml@{utt}, which no
-update of the repository touches. Only the fields that differ from the
-config file are written; a field left out keeps what the file says, @{tt}field: null@{utt} takes it away
-on this machine.
-Saving the entry as the config file has it takes the local entry out.
+@{bullet}@{b}This computer only@{ub}: @{tt}config/local.yaml@{utt}, which
+no update of the repository touches. Only the fields that differ from the
+config file are written. A field cleared in the form gets what it would
+inherit -- for a model the value of the model it builds on, written here,
+since this layer can override what the config file sets but not unset it;
+else nothing (the provider's own limit). A context window it cannot
+inherit has to be given: every model has one. @{b}Undo the changes on this
+computer@{ub} takes the local entry out.
 @{bullet}@{b}The config file@{ub}: the file that defines the entry; a new
 model goes where the model it extends is defined, a new profile where the
-profiles are. Comments and layout outside the entry stay as they were.
+profiles are. Comments and layout outside the entry stay as they were. An
+entry only this computer defined moves into the file whole. What
+@{tt}config/local.yaml@{utt} sets of the fields you changed, and what
+reads there as the file now does, is taken out of it in the same save --
+that layer would win over the file on this computer; what you save is
+what runs. @{b}Remove from the config file@{ub} takes this computer's
+part of the entry out with it -- left behind, it would be an entry of a
+few fields. The diff then shows both files.
 
-@{b}Preview the change@{ub} shows the diff, @{b}Save@{ub} writes it and
+@{b}Show the change@{ub} shows the diff, @{b}Save@{ub} writes it and
 reloads the configuration: the chat uses it from its next message,
 sub-agents and background jobs after a restart. A change after which the
-configuration would not load, or a profile would name a model there is
-not, is put back and the reason shown. @{tt}api_key@{utt} may only name a
-variable such as @{tt}${OPENROUTER_API_KEY}@{utt}; the key itself goes
-into the API keys above.
+configuration would not load, or something would name an entry there is
+not, is refused -- already by @{b}Show the change@{ub} -- and the reason
+shown in the drawer; nothing is written. A new entry needs a name not in
+use. @{tt}api_key@{utt} may only
+name a variable such as @{tt}${OPENROUTER_API_KEY}@{utt}; the key itself
+goes into the API keys. @{b}Edit as YAML@{ub} at the end of the drawer
+shows every field of the chosen place for whatever the form leaves out;
+what you type there stays with that place when you choose the other one.
+Closing the drawer with changes not saved asks first.
 
-@{b}Ask the curator@{ub} opens a chat with the @{tt}llm_curator@{utt}
-agent: a cheap model with web search that compares the entries with the
-providers' current models, proposes each change as a diff and writes only
-what you agree to, to the place you name. What it wrote reaches the chat
-after @{b}Apply@{ub} (a config reload) or a restart.
+@{b}Ask the model assistant@{ub} opens a chat with the
+@{tt}llm_curator@{utt} agent: a cheap model with web search that compares
+the entries with the providers' current models, proposes each change as a
+diff and writes only what you agree to, to the place you name. What it
+wrote reaches the chat after @{b}Reload configuration@{ub} or a restart.
+Where the chat would not run it -- not loaded in this API (restart it),
+or hidden by its configuration -- the button is off and says why: the chat
+runs only the agents it offers, and a session for another would open with
+its default agent.
 
 @{h2}The tools
 
@@ -405,7 +439,7 @@ after @{b}Apply@{ub} (a config reload) or a restart.
 Tool | Does
 setup_llm_models | lists models and profiles, at most 120 each; query narrows them
 setup_llm_entry | one entry as the config file and the local layer hold it, and resolved
-setup_llm_write | sets an entry or takes it out (entry null) in config or local; dry_run (default true) answers the diff only
+setup_llm_write | sets an entry or takes it out (entry null) in config or local; create true refuses a name in use; dry_run (default true) answers the diff only
 @{body}
 
 Administrators only, as the other setup tools. Errors come as

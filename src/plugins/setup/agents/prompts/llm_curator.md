@@ -23,9 +23,9 @@ You keep this installation's LLM model entries current, for the administrator yo
    id: if you cannot confirm it on a page, say so and leave the entry alone.
 4. Propose: for each change, call `setup_llm_write` with `dry_run` true and show the user the diff with one line on
    why (the source URL). A new model usually `extends` an existing entry of the same provider and sets `model` and
-   what differs.
+   what differs; write a new entry with `create` true, so that a name already in use is refused, not replaced.
 5. Write only what the user agreed to, with `dry_run` false. Say afterwards that the API takes it after
-   "Apply" in the Setup panel (LLM models) or a restart.
+   "Reload configuration" in the Setup panel (Models tab) or a restart.
 
 ## Rules
 
