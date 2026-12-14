@@ -303,6 +303,54 @@ def test_a_refresh_keeps_the_sign_in_time_and_ends_with_the_limit(signing, auth_
     stale = dict(jwt.decode(refresh, SECRET), auth=time.time() - 31 * 86400)
     ended = web.post("/auth/refresh", json={"refresh_token": jwt.encode(stale, SECRET)})
     assert ended.status_code == 401 and "sign in again" in ended.json()["detail"]
+    # An old 10-year refresh token (issued before session_max_days, without an auth claim) is refused too
+    ten_year_refresh = security.create_access_token(
+        {"sub": "alice", "user_id": 1, "role": "user", "gen": 0},
+        expires_delta=timedelta(days=3650),
+        token_type="refresh",
+    )
+    assert security.decode_access_token(ten_year_refresh) is None
+    assert web.post("/auth/refresh", json={"refresh_token": ten_year_refresh}).status_code == 401
+
+
+def test_zero_expires_delta_does_not_fall_back_to_default_lifetime(signing):
+    token = security.create_access_token({"sub": "alice"}, expires_delta=timedelta(0))
+    payload = jwt.decode(token, SECRET, options={"verify_exp": False})
+    assert payload["exp"] - payload["iat"] <= 1
+
+
+def test_succeeding_on_one_account_does_not_clear_the_ip_failure_count():
+    throttle = LoginThrottle(10)
+    for n in range(49):
+        throttle.failed(keys_of("10.0.0.9", f"victim{n}"), now=1000 + n / 10)
+    throttle.succeeded(keys_of("10.0.0.9", "attacker"))
+    throttle.failed(keys_of("10.0.0.9", "victim49"), now=1005)
+    assert throttle.wait(keys_of("10.0.0.9", "victim50"), now=1006) > 0
+
+
+def test_succeeding_clears_the_shared_address_of_that_accounts_own_mistypes():
+    """Behind one address (Docker's port forwarding, an untrusted proxy) one person's typos must not hold everyone
+    back once that person is in."""
+    throttle = LoginThrottle(10)
+    for n in range(49):
+        throttle.failed(keys_of("172.17.0.1", "alice"), now=1000 + n / 10)
+    throttle.failed(keys_of("172.17.0.1", "bob"), now=1005)
+    assert throttle.wait(keys_of("172.17.0.1", "carol"), now=1006) > 0, "fixture: the address is not held"
+    throttle.succeeded(keys_of("172.17.0.1", "alice"))
+    assert throttle.wait(keys_of("172.17.0.1", "carol"), now=1006) == 0
+    assert throttle._failures["ip:172.17.0.1"] == [1005], "bob's failure went with alice's"
+
+
+def test_failures_of_two_accounts_at_one_moment_are_told_apart():
+    """The clock ticks in 15 ms on Windows: an own account failing in the same tick as a guess at another must not
+    take that guess out of the address's count when it signs in."""
+    throttle = LoginThrottle(10)
+    for n in range(50):
+        throttle.failed(keys_of("10.0.0.9", f"victim{n}"), now=1000 + n / 10)
+        throttle.failed(keys_of("10.0.0.9", "attacker"), now=1000 + n / 10)
+    throttle.succeeded(keys_of("10.0.0.9", "attacker"))
+    assert len(throttle._failures["ip:10.0.0.9"]) == 50
+    assert throttle.wait(keys_of("10.0.0.9", "victim50"), now=1006) > 0
 
 
 # ── no foreign origin, the container signs in ─────────────────────────────────

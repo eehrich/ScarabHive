@@ -502,6 +502,9 @@ def build_app(config_path: Optional[str] = None) -> FastAPI:
 
         try:
             yield
+        except BaseException:
+            stop_runs.cancel()
+            raise
         finally:
             undo_announce_stop()  # the signal handlers as they were, also when the app ends by an error
             woken_runs.close()    # nobody woken from here on, in this process or in one of its own

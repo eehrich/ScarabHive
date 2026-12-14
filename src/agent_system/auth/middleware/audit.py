@@ -109,8 +109,13 @@ class SecurityAuditMiddleware:
         client_ip = client[0] if client else "unknown"
         response_status = 0
         # Before the route runs: a request that changes its own credentials (DELETE /auth/api-key)
-        # is named by what it authenticated with. The endpoint security inside reuses it.
-        identity = scope[IDENTITY_SCOPE_KEY] = self._identity._extract_user_info(scope)
+        # is named by what it authenticated with. Reuse any lookup SessionRenewalMiddleware already did.
+        identity = (
+            scope[IDENTITY_SCOPE_KEY]
+            if IDENTITY_SCOPE_KEY in scope
+            else self._identity._extract_user_info(scope)
+        )
+        scope[IDENTITY_SCOPE_KEY] = identity
 
         async def send_wrapper(message: Message) -> None:
             nonlocal response_status

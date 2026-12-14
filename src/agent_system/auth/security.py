@@ -91,7 +91,7 @@ def create_access_token(
     """
     to_encode = data.copy()
 
-    if expires_delta:
+    if expires_delta is not None:
         expire = datetime.now(timezone.utc) + expires_delta
     else:  # the session limit as well: a token valid for longer is refused (within_session)
         now = time.time()
@@ -137,7 +137,7 @@ def decode_access_token(
 
         if username is None:
             return None
-        if token_type == "access" and not within_session(payload):
+        if token_type in ("access", "refresh") and not within_session(payload):
             return None
 
         # Convert role string to enum

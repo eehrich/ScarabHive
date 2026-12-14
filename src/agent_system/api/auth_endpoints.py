@@ -79,13 +79,17 @@ def auth_settings(request: Optional[Request]) -> AuthConfig:
     return settings if isinstance(settings, AuthConfig) else AuthConfig()
 
 
-def _set_session_cookie(response: Response, access_token: str, request: Optional[Request]) -> None:
-    """The browser's login: the access token as an HttpOnly cookie, Secure as auth.cookie_secure says for this
-    request (without one, auto counts as plain HTTP)."""
+def _cookie_secure_for(request: Optional[Request]) -> bool:
     setting = auth_settings(request).cookie_secure
     scheme = request.url.scheme if request is not None else "http"
     forwarded = request.headers.get("x-forwarded-proto", "") if request is not None else ""
-    _security.set_session_cookie(response, access_token, secure=_security.cookie_secure(setting, scheme, forwarded))
+    return _security.cookie_secure(setting, scheme, forwarded)
+
+
+def _set_session_cookie(response: Response, access_token: str, request: Optional[Request]) -> None:
+    """The browser's login: the access token as an HttpOnly cookie, Secure as auth.cookie_secure says for this
+    request (without one, auto counts as plain HTTP)."""
+    _security.set_session_cookie(response, access_token, secure=_cookie_secure_for(request))
 
 
 def renew_own_login(response: Response, user, generation: int, request: Optional[Request] = None) -> None:
@@ -243,8 +247,8 @@ async def login(
         token_type="access",
     )
 
-    # Create refresh token
-    refresh_token_expires = timedelta(days=_security.REFRESH_TOKEN_EXPIRE_DAYS)
+    # Create refresh token (never longer than the session limit)
+    refresh_token_expires = timedelta(days=min(_security.REFRESH_TOKEN_EXPIRE_DAYS, _security.SESSION_MAX_DAYS))
     refresh_token = create_access_token(
         data=_claims(user, generation, signed_in),
         expires_delta=refresh_token_expires,
@@ -269,6 +273,7 @@ async def login(
 
 @router.post("/logout", response_model=MessageResponse)
 async def logout(
+    request: Request,
     response: Response,
     current_user: User = Depends(get_current_active_user),
 ) -> MessageResponse:
@@ -280,17 +285,18 @@ async def logout(
     2. Client should also clear localStorage/sessionStorage tokens
 
     Args:
+        request: Incoming FastAPI request (used for cookie Secure flag)
         response: FastAPI response object to delete cookie
         current_user: Current authenticated user
 
     Returns:
         Success message
     """
-    # Delete the cookie
+    # Delete the cookie with the same Secure policy it was set with
     response.delete_cookie(
         key="access_token",
         httponly=True,
-        secure=False,
+        secure=_cookie_secure_for(request),
         samesite="lax"
     )
 

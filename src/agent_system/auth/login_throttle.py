@@ -3,8 +3,10 @@
 The general rate limit (auth/middleware/rate_limit.py) counts every request of an address -- scripts, icons, the
 panels' refresh -- and is off by default; guessing passwords is what this check is for. ``limit`` failures within a
 minute, from one address or for one account, make the next try wait a minute; every further ``limit`` failures in
-the quarter hour double the wait, up to 15 minutes. A successful sign-in clears the account's count and the
-address's. Kept in memory: a restart forgets it, and so does a second process.
+the quarter hour double the wait, up to 15 minutes. A successful sign-in clears the account's count, and of the
+address's the failures against that account: those against others stay, or signing in to one's own account between
+guesses at others would reset the address (password spraying). Kept in memory: a restart forgets it, and so does a
+second process.
 
 Locking an account by failing on purpose is the price of the per-account count: the wait ends by itself after at
 most 15 minutes, and the address count keeps one attacker from trying many accounts. An address counts
@@ -21,7 +23,7 @@ from __future__ import annotations
 
 import threading
 import time
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from typing import List, Optional
 
 #: how long a failure counts towards the growing wait
@@ -108,9 +110,25 @@ class LoginThrottle:
             self._sweep(now)
 
     def succeeded(self, keys: List[str]) -> None:
+        """The account's failures go, and the address's failures against it: ``failed`` stamps both keys with the
+        same moment, so the account's moments are what to take out of the address's count -- each once, as often
+        as the account has it: another account failing at the same moment (the clock ticks in 15 ms on Windows)
+        keeps its own."""
         with self._lock:
+            own = Counter(moment for key in keys if not key.startswith("ip:")
+                          for moment in self._failures.pop(key, []))
             for key in keys:
-                self._failures.pop(key, None)
+                if key.startswith("ip:") and key in self._failures:
+                    left = []
+                    for moment in self._failures[key]:
+                        if own[moment] > 0:
+                            own[moment] -= 1
+                        else:
+                            left.append(moment)
+                    if left:
+                        self._failures[key] = left
+                    else:
+                        del self._failures[key]
 
 
 def keys_of(address: str, account: str) -> List[str]:

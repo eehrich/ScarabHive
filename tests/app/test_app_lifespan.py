@@ -40,6 +40,9 @@ def app_without_tools(tmp_path, monkeypatch):
     try:
         yield app_mod.build_app()
     finally:
+        from agent_system.core.cancellation import get_cancellation_manager
+
+        get_cancellation_manager().cancel_new(None)
         bjm.reset_background_job_manager()
 
 
