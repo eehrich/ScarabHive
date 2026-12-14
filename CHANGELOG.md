@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `boot_id`: `GET /health`, every answer of `GET /api/requests/{id}/status` and the 202 of a detached `POST /run`
+  carry an id that is new on every start of the server. A caller that watches a run sees that the process was
+  restarted under it -- a restart that replaces its own process keeps the pid.
+
 - A run held to one project through its tool bindings: file_ops takes `root` (`{"<instance>/*": {"root":
   "<folder>"}}`) and holds every path, listing and search of that run to that folder inside its sandbox; a folder
   it cannot use refuses every call, and a refusal names the folder. The model never sees `root`: a plugin declares
@@ -85,6 +89,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - context_summarizer: a token count another model took is ignored; its own estimate decides.
 
 ### Fixed
+
+- Stopping the server ends every run with a reason. At the stop signal -- not after uvicorn's wait for the open
+  requests -- every run's token is cancelled with the reason `shutdown`, and a run that starts while the process
+  stops is cancelled before its first step. A tool call that does not look at its token is force-cancelled after
+  `SHUTDOWN_FORCE_SECONDS`, so every run ends inside uvicorn's graceful window, which agent-api now derives from it
+  (`core.cancellation.shutdown_window`, 5 s with the default monitor interval); detached runs get as long before
+  the tools are shut down. The answer of such a run -- whether it ended cancelled, as a machine agent's error, or
+  crashed on its way out -- carries `"cancel_reason": "shutdown"`, so its caller resumes it instead of booking it
+  cancelled; a person's cancel carries no reason.
+- stategraph: a stop of the process interrupts a run, it never terminates it. A run whose token is cancelled with
+  `shutdown` ends `interrupted` and resumes later -- also when the stop comes while a terminate runs its finally
+  activities: the resume carries the terminate out. An agent activity the stop cancelled is no `agent_failed`, and
+  a run that reaches its end in the same moment ends normally, finally activities included.
 
 - A panel table whose column widths had been dragged lost its last column when the table was wider than the panel:
   its box stayed at the panel's width and clipped the rest, with nothing left to scroll to.

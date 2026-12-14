@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, NoReturn, Optional
 
+from agent_system.core.cancellation import SHUTDOWN
 from agent_system.core.request_context import current_run_skills, current_tool_scope
 from plugins.stategraph.kinds import ActivityError
 from plugins.stategraph.model.code import fingerprint, jsonable
@@ -749,11 +750,27 @@ class RunContext:
         return any(getattr(token, "is_cancelled", False) is True
                    for token in (self.token, getattr(self.backend, "token", None)))
 
+    def token_stopping(self) -> bool:
+        """Whether the run's token was cancelled because the process stops (cancellation.SHUTDOWN): a halt, not its
+        caller's cancel -- the run is interrupted and resumes once the process is back."""
+        return any(getattr(token, "reason", None) == SHUTDOWN
+                   for token in (self.token, getattr(self.backend, "token", None)))
+
+    def cut_while_stopping(self) -> None:
+        """A cancel out of the run's own work -- an activity whose code stopped on a token -- while the run's token
+        says the process stops: a halt, from here on as on ``shutdown`` (also mid-terminate: a resume carries the
+        journaled end out). Asked only where such a cancel arrives: the token alone does not stop a run that goes
+        on to its end in the same moment -- its finally and its slots' release would be skipped."""
+        if not self.stopping and self.token_stopping():
+            self.stopping = True
+
     def halted_from_outside(self) -> bool:
         """Whether the run's own task is being cancelled by something the engine did not ask for -- the event loop's
         teardown when the process stopped without ``shutdown`` (a forced exit), say. Not a terminate, a timeout, a
         stop or a lost lease (each sets its flag first), nor an activity's own timeout in that task: that is a
-        halt, and from here on the run stops as on ``shutdown`` -- interrupted, without its finally activities."""
+        halt, and from here on the run stops as on ``shutdown`` -- interrupted, without its finally activities. A stop
+        of the process (SHUTDOWN) sets ``stopping`` before any cancel of the task: the token watch, ``interrupt``,
+        ``shutdown``; a cancel out of an activity's own code does through cut_while_stopping."""
         task = self.task
         if (self.stopping or task is None or self.cancelled or self.lost or self.divergence is not None
                 or self.token_cancelled()):  # a cancelled token: the caller's cancel, a terminate on its way
@@ -1680,8 +1697,15 @@ class RunManager:
         activities run and no agent activity fails as agent_failed (§5.8)."""
         await token.wait_for_cancellation()
         live = self.live.get(run_id)
-        if live is None or live.ctx.cancelled or live.task.done():
-            return  # ended, or already ending
+        if live is None or live.task.done():
+            return  # ended
+        if getattr(token, "reason", None) == SHUTDOWN:
+            # the process stops: not over, a resume goes on from here -- also mid-terminate: the stop cancels the
+            # agents of its finally activities as well, which would fail them; the resume carries the end out
+            self.interrupt(run_id, ending=True)
+            return
+        if live.ctx.cancelled:
+            return  # already ending
         try:
             self.control(run_id, "terminate")
         except (KeyError, ValueError):  # gone meanwhile, or another process owns it now
@@ -1878,14 +1902,15 @@ class RunManager:
         """Mark runs whose owner's lease ran out as interrupted (never a run of a live process)."""
         return self.store.mark_expired(now=_utc())
 
-    def interrupt(self, run_id: str) -> None:
+    def interrupt(self, run_id: str, *, ending: bool = False) -> None:
         """Stop one run here as ``shutdown`` stops them all: ``interrupted``, its journal kept, a resume goes on
         from the step in flight. For a caller whose own work is cut from outside (its process stops) -- not a
-        terminate: the run is not over. A run that ended or is ending keeps its end."""
+        terminate: the run is not over. A run that ended or is ending keeps its end -- ``ending``: not one that is
+        ending (the process stops under its terminate or timeout: as on ``shutdown``, a resume completes it)."""
         live = self.live.get(run_id)
         # not begun: a task cancelled before its first line would never end the run (control's terminate
         # has the same guard) -- and there is nothing to interrupt yet
-        if live is None or live.ctx.finished or live.ctx.cancelled or not live.ctx.begun:
+        if live is None or live.ctx.finished or (live.ctx.cancelled and not ending) or not live.ctx.begun:
             return
         live.ctx.stopping = True
         live.task.cancel()

@@ -155,6 +155,23 @@ async def _init_batch_queue_manager(config, logger):
 # Note: _register_batch_clients is now in llm.batch.initialization module
 
 
+async def _stop_runs_at(stop: asyncio.Event) -> None:
+    """Once ``stop`` is set (app_state.shutdown_event, set as the stop signal arrives): cancel every run with the
+    reason SHUTDOWN. Each ends at its next step while uvicorn still waits for the open requests -- a /run waiting for
+    its answer gets it -- and its caller resumes it rather than count it cancelled. Left to the shutdown after uvicorn's
+    wait, the runs worked on into the tools that shutdown takes away, and the task cancels that stopped parts of them
+    (a machine run's stop, the event loop's end) reached no token: the code around a cut call took it for a failure
+    and called again."""
+    await stop.wait()
+    from .core.cancellation import SHUTDOWN, SHUTDOWN_FORCE_SECONDS, get_cancellation_manager
+
+    cancellation = get_cancellation_manager()
+    # first: a run starting in between is not missed by the cancel below. Forced soon: a tool call that does not
+    # look at its token is cut within shutdown_window, while uvicorn still waits for the request it answers.
+    cancellation.cancel_new(SHUTDOWN, force_within=SHUTDOWN_FORCE_SECONDS)
+    cancellation.cancel_all(SHUTDOWN, force_within=SHUTDOWN_FORCE_SECONDS)
+
+
 async def _shutdown_batch_queue_manager(logger):
     """Stop the batch queue manager during shutdown.
 
@@ -399,6 +416,10 @@ def build_app(config_path: Optional[str] = None) -> FastAPI:
     async def custom_lifespan(app: FastAPI):
         # Startup
         app_state.app_start_time = time.time()
+        # This start's id, before any request is answered: a caller that watches a run tells by it that the process
+        # answering is not the one that took the run (the pid stays the same across a restart that execs itself).
+        import uuid
+        app_state.boot_id = uuid.uuid4().hex
         # The commit this process starts from: the System panel compares it
         # with the checked-out one to say a restart would deploy newer code.
         from .services.system_status import record_start
@@ -418,13 +439,15 @@ def build_app(config_path: Optional[str] = None) -> FastAPI:
 
         # Create shutdown event for graceful SSE stream termination
         app_state.shutdown_event = _asyncio.Event()
-
-        # A session this API wakes runs its woken turn here, as a job the chat can follow and stop
-        # (api/woken_runs.py). Before the plugins: one rings as it starts; its turn waits for ready() below.
+        # ... and for the runs: cancelled as it is set (_stop_runs_at)
+        stop_runs = _asyncio.ensure_future(_stop_runs_at(app_state.shutdown_event))
         from .api import woken_runs
-        woken_runs.install(app)
 
         try:
+            # A session this API wakes runs its woken turn here, as a job the chat can follow and stop
+            # (api/woken_runs.py). Before the plugins: one rings as it starts; its turn waits for ready() below.
+            woken_runs.install(app)
+
             logger.info("Lifespan startup: Initializing tool integration...")
             await _init_mcp_for_app(app)
             logger.info("tool integration initialized during lifespan startup")
@@ -474,6 +497,7 @@ def build_app(config_path: Optional[str] = None) -> FastAPI:
             undo_announce_stop = announce_stop(app_state.shutdown_event)
         except BaseException:
             woken_runs.close()   # a start that fails ends the app as well: nobody woken here, nor elsewhere
+            stop_runs.cancel()
             raise
 
         try:
@@ -481,18 +505,29 @@ def build_app(config_path: Optional[str] = None) -> FastAPI:
         finally:
             undo_announce_stop()  # the signal handlers as they were, also when the app ends by an error
             woken_runs.close()    # nobody woken from here on, in this process or in one of its own
+        # A stop signal set the event already (announce_stop): the process is going down
+        signalled = app_state.shutdown_event.is_set()
         # Shutdown
         logger.info("═" * 80)
         logger.info("║  AgentSystem API Server SHUTTING DOWN")
         logger.info("═" * 80)
-        
+        from .core.cancellation import get_cancellation_manager, shutdown_window
+        cancellation = get_cancellation_manager()
+
         try:
             # Signal all SSE streams to terminate gracefully
             if app_state.shutdown_event:
                 logger.info("Signaling SSE streams to terminate...")
                 app_state.shutdown_event.set()
+                await stop_runs  # the runs cancelled, also where no signal set the event (a TestClient's lifespan)
                 # Give streams a brief moment to notice and exit
                 await asyncio.sleep(0.1)
+
+            # The runs the stop cancelled end at their next step: let them, before their tools go -- at most until
+            # the force of the stop's cancel has cut what they left running.
+            still = await get_background_job_manager().settle(shutdown_window(cancellation.monitor_interval))
+            if still:
+                logger.warning("%d run(s) still running after the stop; shutting down under them", still)
 
             await get_background_job_manager().stop_cleanup_task()
 
@@ -517,6 +552,13 @@ def build_app(config_path: Optional[str] = None) -> FastAPI:
             logger.info("═" * 80)
         except Exception as e:
             logger.exception("Error shutting down tool integration during lifespan: %s", e)
+        finally:
+            # An app that ended without a stop signal (a test's lifespan, an app started again in the same process):
+            # a run that starts from here is not cancelled as it starts. After a signal the process is going down,
+            # and asyncio.run still cancels every task left: code that swallows that cancel and calls again must
+            # not start a fresh run.
+            if not signalled:
+                cancellation.cancel_new(None)
 
     # Create FastAPI app
     app = FastAPI(title="Agent System", lifespan=custom_lifespan)
@@ -816,15 +858,23 @@ def run() -> None:
     logger = logging.getLogger(__name__)
     logger.info("Starting FastAPI server on %s:%s", host, port)
 
+    from .config.models.system import CancellationConfig
+    from .core.cancellation import shutdown_window
     from .services import lifecycle
     lifecycle.mark_managed()  # started here: an admin's "restart" ends in finish() below, which starts it anew
+    # How long uvicorn waits for the open requests after the stop signal: as long as the runs it cancels take to end
+    # (a /run waiting for its answer gets it), and no longer -- an open stream does not hold up a stop. The settle of
+    # the detached runs after it is bounded by the same window (and finds them ended, cancelled at the same signal),
+    # so with the default monitor round an admin restart's shutdown_tools has at least half of its
+    # 2 x lifecycle.GRACE_SECONDS left before the forced exit.
+    cancel_config = getattr(config.logging, "cancellation", None) or CancellationConfig()
     uvicorn.run(
         app_obj,
         host=host,
         port=port,
         log_level=uvicorn_log_level,
         access_log=config.logging.enabled,
-        timeout_graceful_shutdown=5,  # as the systemd unit: an open stream does not hold up a stop
+        timeout_graceful_shutdown=shutdown_window(cancel_config.monitor_interval),
         use_colors=False,
         log_config=None  # Disable uvicorn's logging config to preserve our setup
     )

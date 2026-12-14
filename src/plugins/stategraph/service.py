@@ -1013,7 +1013,9 @@ class StateGraphService:
             try:
                 await asyncio.shield(live.task)
             except asyncio.CancelledError:
-                if owned and self._cut_from_outside(run_id, keep_on_cancel):
+                # a run whose token says the process stops (SHUTDOWN) is not over, whoever called -- also once its
+                # token watch interrupted it already: a terminate now would end it for good
+                if owned and (live.ctx.token_stopping() or self._cut_from_outside(run_id, keep_on_cancel)):
                     self.runs.interrupt(run_id)
                     if live.task is not None:  # its row says interrupted when the cancel goes on
                         await asyncio.wait({live.task}, timeout=TERMINATE_WAIT)

@@ -83,6 +83,21 @@ def test_the_api_listens_where_the_config_says_and_this_machine_s_layer_wins(mon
     assert kwargs["timeout_graceful_shutdown"] > 0, "an open stream would hold up every stop"
 
 
+
+def test_the_api_waits_for_its_open_requests_as_long_as_the_stop_takes_to_end_its_runs(monkeypatch, tmp_path):
+    # The stop cancels every run and forces what is left after SHUTDOWN_FORCE_SECONDS, found by the cancellation
+    # monitor's next round: uvicorn's wait for the open requests (a /run waiting for its answer) is that window,
+    # with the monitor round this config sets -- not a second number of its own that drifts from it.
+    from agent_system.core.cancellation import shutdown_window
+
+    config = _config(tmp_path, "logging:\n  cancellation:\n    monitor_interval: 2.5\n")
+    served = _start(monkeypatch, tmp_path, config)
+
+    app_mod.run()
+
+    [kwargs] = served
+    assert kwargs["timeout_graceful_shutdown"] == shutdown_window(2.5)
+
 def test_python_m_agent_system_app_serves_from_the_module_the_code_imports(monkeypatch, tmp_path):
     # Run as __main__, app.py is a second copy of itself: its globals (_session_service, ...) are not the ones
     # the lazy `from agent_system.app import ...` read, and a session lookup answered 503.

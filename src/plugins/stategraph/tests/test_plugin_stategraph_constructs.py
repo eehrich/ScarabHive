@@ -582,6 +582,124 @@ async def test_a_cancel_that_reaches_the_run_s_token_terminates_the_run_with_its
         "no activity may fail as agent_failed: the run was terminated"
 
 
+async def test_a_shutdown_cancel_of_the_run_s_token_interrupts_the_run_without_its_finally(harness):
+    """The process stops and cancels every token with SHUTDOWN: the run is not over -- interrupted, its journal
+    kept for a resume, no finally activity run (a terminate would end it for good)."""
+    from agent_system.core.cancellation import SHUTDOWN, get_cancellation_manager
+
+    backends: list[FakeBackend] = []
+
+    def with_token(run_id: str) -> FakeBackend:
+        backend = FakeBackend({"a": held(asyncio.Event()), "comp/finally": "ok", "m.finally": "ok"})
+        backend.token = get_cancellation_manager().create_token(run_id)
+        backends.append(backend)
+        return backend
+
+    manager = harness.manager()
+    run_id = await manager.start(runnable({"m.yaml": FINALLY_MACHINE}), backend_factory=with_token,
+                                 run_id="job8_sub_x1_sg1")
+    await until(lambda: backends and backends[0].count("a") == 1, what="a in flight")
+
+    try:
+        assert get_cancellation_manager().cancel_all(SHUTDOWN) >= 1, "fixture: no token to cancel"
+        row = await settle(manager, run_id)
+    finally:
+        get_cancellation_manager().unregister_request(run_id)
+
+    assert row["status"] == "interrupted", row
+    assert finals(backends[0]) == [], "a stop of the process ran the run's finally activities"
+
+
+async def test_an_activity_that_stops_on_a_shutdown_token_leaves_the_run_interrupted(harness):
+    """A call's own code sees its token cancelled for SHUTDOWN and raises CancelledError before any token watch
+    acts on the run (a pipeline step's own cancel check): a halt, not the caller's cancel."""
+    from agent_system.core.cancellation import SHUTDOWN, get_cancellation_manager
+
+    token = get_cancellation_manager().create_token("job9_sub_x1_sg1")
+
+    async def stops_on_the_token(_call):
+        await token.wait_for_cancellation()
+        raise asyncio.CancelledError("the pipeline's own cancel check")
+
+    backend = FakeBackend({"a": stops_on_the_token, "comp/finally": "ok", "m.finally": "ok"})
+    manager = harness.manager()
+    # the run's own token (no backend token: no token watch interrupts it first)
+    run_id = await manager.start(runnable({"m.yaml": FINALLY_MACHINE}), backend=backend,
+                                 token_factory=lambda _rid: token, run_id="job9_sub_x1_sg1")
+    await until(lambda: backend.count("a") == 1, what="a in flight")
+
+    try:
+        token.cancel(SHUTDOWN)
+        row = await settle(manager, run_id)
+    finally:
+        get_cancellation_manager().unregister_request("job9_sub_x1_sg1")
+
+    assert row["status"] == "interrupted", row
+    assert finals(backend) == [], "a stop of the process ran the run's finally activities"
+
+
+
+async def test_a_stop_of_the_process_mid_terminate_leaves_the_end_to_the_resume(harness):
+    """The stop comes while a terminate runs its finally: the run's token watch interrupts it as ``shutdown`` would
+    (left to the terminate, the finally ran on into the process's end) -- and the resume carries the journaled
+    terminate out, finally included."""
+    from agent_system.core.cancellation import SHUTDOWN, get_cancellation_manager
+
+    files = {"m.yaml": FINALLY_MACHINE.replace("tool: log_comp", "idempotent: true\n      tool: log_comp")}
+    backends: list[FakeBackend] = []
+
+    def with_token(run_id: str) -> FakeBackend:
+        backend = FakeBackend({"a": held(asyncio.Event()), "comp/finally": held(asyncio.Event()), "m.finally": "ok"})
+        backend.token = get_cancellation_manager().create_token(run_id)
+        backends.append(backend)
+        return backend
+
+    manager = harness.manager()
+    run_id = await manager.start(runnable(files), backend_factory=with_token, run_id="job13_sub_x1_sg1")
+    await until(lambda: backends and backends[0].count("a") == 1, what="a in flight")
+    manager.control(run_id, "terminate")
+    await until(lambda: backends[0].count("comp/finally") == 1, what="the finally in flight")
+    try:
+        get_cancellation_manager().cancel_all(SHUTDOWN)
+        row = await settle(manager, run_id)
+    finally:
+        get_cancellation_manager().unregister_request(run_id)
+    assert row["status"] == "interrupted", row
+
+    second = FakeBackend({"a": "must not run", "after": "must not run", "comp/finally": "ok", "m.finally": "ok"})
+    row = await resume(harness, run_id, second)
+
+    assert row["status"] == "cancelled", row
+    assert [(path, args["reason"]) for path, args in finals(second)] == [("comp/finally", "cancelled"),
+                                                                          ("m.finally", "cancelled")]
+
+
+async def test_a_run_that_reaches_its_end_as_the_process_stops_ends_with_its_finally(harness):
+    """The stop cancels the run's token in the moment its last activity answers, and nothing cuts the run: it goes on
+    to its end. The token alone is no halt -- taken for one, the run skipped its finally activities (and its frames'
+    release of their semaphore slots) and ended interrupted although it had reached its end."""
+    from agent_system.core.cancellation import SHUTDOWN, get_cancellation_manager
+
+    token = get_cancellation_manager().create_token("job11_sub_x1_sg1")
+
+    def answers_as_the_process_stops(_call):
+        token.cancel(SHUTDOWN)
+        return "B"
+
+    backend = FakeBackend({"a": "A", "after": answers_as_the_process_stops, "comp/finally": "ok", "m.finally": "ok"})
+    manager = harness.manager()
+    # the run's own token only: no token watch that would interrupt it in the next moment
+    run_id = await manager.start(runnable({"m.yaml": FINALLY_MACHINE}), backend=backend,
+                                 token_factory=lambda _rid: token, run_id="job11_sub_x1_sg1")
+    try:
+        row = await settle(manager, run_id)
+    finally:
+        get_cancellation_manager().unregister_request("job11_sub_x1_sg1")
+
+    assert token.reason == SHUTDOWN, "fixture: the token was not cancelled for the stop"
+    assert (row["status"], row["output"]) == ("succeeded", 1), row
+    assert [path for path, _ in finals(backend)] == ["comp/finally", "m.finally"]
+
 # ------------------------------------------------------------------ vars as one template (a caller machine passes ctx.vars)
 
 VARS_MACHINE = """\

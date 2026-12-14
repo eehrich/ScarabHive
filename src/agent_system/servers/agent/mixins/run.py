@@ -548,7 +548,11 @@ class RunMixin:
                 # then report every crash a consumer reads past as a cancel.
                 crash_token = get_cancellation_manager().get_token(request_id)
                 results["cancelled"] = bool(crash_token is not None and crash_token.is_cancelled)
-                yield {"type": "error", "message": f"Agent execution failed: {e}"}
+                # Why it was cancelled, as a cancelled event says it: a run the process stop (SHUTDOWN) cut short is
+                # resumed by its caller, also when it crashed on its way out (a tool gone under it).
+                reason = crash_token.reason if crash_token is not None else None
+                yield {"type": "error", "message": f"Agent execution failed: {e}",
+                       **({"cancel_reason": reason} if reason else {})}
                 
                 # CRITICAL: Cancel all sub-requests when parent agent fails
                 # This ensures sub-agents don't continue running when the parent has an error

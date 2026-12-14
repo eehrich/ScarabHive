@@ -13,6 +13,24 @@ from .request_context import in_request_tree
 
 logger = logging.getLogger(__name__)
 
+#: The reason of a cancel because the process stops (a restart, a deploy), not because somebody stopped the run: a
+#: run cancelled for it is not over, and whoever started it resumes it once the process is back (cancel_all).
+SHUTDOWN = "shutdown"
+
+#: After the stop's cancel (cancel_all with force_within), the seconds before what a run still runs is force-cancelled,
+#: whatever its cleanup timeout (10 s for a run, 30 s for a tool call). A run ends at its next step, a model call on its
+#: token at once: this is for a tool call that does not look at its token -- it is cut, answers "force-cancelled", and
+#: its run ends at the step after. Long enough for a cooperative stop (a sub-agent's last save), short enough that the
+#: server's whole wait for its open requests (shutdown_window) stays where it was before (5 s).
+SHUTDOWN_FORCE_SECONDS = 3.0
+
+
+def shutdown_window(monitor_interval: float) -> float:
+    """Seconds from the stop's cancel until every run has ended: SHUTDOWN_FORCE_SECONDS, the monitor round that finds
+    the deadline passed (``monitor_interval``), and a second for a forced run to reach its next step and answer. The
+    server waits this long for its open requests (a /run waiting for its answer) and for its detached runs."""
+    return SHUTDOWN_FORCE_SECONDS + monitor_interval + 1.0
+
 
 class CancellationToken:
     """Token that tools can check for cancellation signals."""
@@ -24,23 +42,31 @@ class CancellationToken:
         self._forced = asyncio.Event()
         self._cleanup_callbacks: Set[Callable] = set()
         self._cancel_time: Optional[float] = None
+        self._reason: Optional[str] = None
     
     @property
     def is_cancelled(self) -> bool:
         """Check if cancellation was requested."""
         return self._cancelled.is_set()
+
+    @property
+    def reason(self) -> Optional[str]:
+        """Why it was cancelled (``SHUTDOWN``), or None: a plain cancel, or none yet."""
+        return self._reason
     
     @property
     def is_forced(self) -> bool:
         """Check if forced termination is active."""
         return self._forced.is_set()
     
-    def cancel(self) -> None:
-        """Request graceful cancellation."""
+    def cancel(self, reason: Optional[str] = None) -> None:
+        """Request graceful cancellation. ``reason``: why (``SHUTDOWN``); the first cancel's stays."""
         if not self._cancelled.is_set():
             self._cancel_time = time.time()
+            self._reason = reason
             self._cancelled.set()
-            logger.info("Graceful cancellation requested for %s", self.request_id)
+            logger.info("Graceful cancellation requested for %s%s", self.request_id,
+                        f" ({reason})" if reason else "")
         else:
             logger.info("Cancellation already requested for %s", self.request_id)
     
@@ -71,6 +97,11 @@ class CancellationToken:
             except Exception as e:
                 logger.error("Cleanup callback failed: %s", e)
     
+    def hurry(self, seconds: float) -> None:
+        """Be force-cancelled at most ``seconds`` from now, however long its cleanup timeout (a cancelled token)."""
+        if self._cancel_time is not None:
+            self.cleanup_timeout = min(self.cleanup_timeout, time.time() - self._cancel_time + seconds)
+
     def should_force(self) -> bool:
         """Check if cleanup timeout exceeded and forced termination needed."""
         if not self._cancel_time:
@@ -91,6 +122,10 @@ class _ChildToken(CancellationToken):
     @property
     def is_cancelled(self) -> bool:
         return self._cancelled.is_set() or self._parent.is_cancelled
+
+    @property
+    def reason(self) -> Optional[str]:
+        return self._reason if self._cancelled.is_set() else self._parent.reason
 
     @property
     def is_forced(self) -> bool:
@@ -120,12 +155,19 @@ class CancellationManager:
         self._session_listeners: Dict[str, Dict[str, Callable[[], None]]] = {}
         self._monitor_task: Optional[asyncio.Task] = None
         self._shutdown = asyncio.Event()
-    
+        # cancel_new: the reason every new token is made cancelled with, and how soon it is forced (None: its own)
+        self._new_cancelled: Optional[tuple[str, Optional[float]]] = None
+
     def create_token(self, request_id: str, cleanup_timeout: Optional[float] = None, *,
                      session_id: Optional[str] = None) -> CancellationToken:
         """Create a new cancellation token; ``session_id``: the session it is a run of (on_session_cancel)."""
         timeout = cleanup_timeout or self.default_cleanup_timeout
         token = CancellationToken(request_id, timeout)
+        if self._new_cancelled is not None:
+            reason, force_within = self._new_cancelled
+            token.cancel(reason)
+            if force_within is not None:
+                token.hurry(force_within)
         self._tokens[request_id] = token
         if session_id:
             self._request_sessions[request_id] = session_id
@@ -155,11 +197,40 @@ class CancellationManager:
     def has_session_work(self, session_id: str) -> bool:
         return session_id in self._session_listeners
 
-    def _cancelled(self, token_id: str, token: CancellationToken) -> None:
-        token.cancel()
+    def _cancelled(self, token_id: str, token: CancellationToken, reason: Optional[str] = None) -> None:
+        token.cancel(reason)
+        self._tell_session(token_id)
+
+    def _tell_session(self, token_id: str) -> None:
         session_id = self._request_sessions.get(token_id)
         if session_id is not None:
             self.cancel_session(session_id)
+
+    def cancel_all(self, reason: str, *, force_within: Optional[float] = None) -> int:
+        """Cancel every token not cancelled yet, with ``reason`` -- the process stops (``SHUTDOWN``): each run ends
+        at its next step, as on a cancel, and its caller reads the reason. Protected requests too: no cleanup
+        outlives the process. ``force_within``: every token, one cancelled before too, is force-cancelled at most
+        that many seconds from now (hurry). How many it cancelled."""
+        live = [(token_id, token) for token_id, token in list(self._tokens.items()) if not token.is_cancelled]
+        # Every token carries the reason before any session listener runs: one stops a sub-agent with a plain
+        # cancel_request (the sub-agent manager's stop), which reached a token still waiting its turn here first.
+        for _token_id, token in live:
+            token.cancel(reason)
+        for token_id, _token in live:
+            self._tell_session(token_id)
+        if force_within is not None:
+            for token in list(self._tokens.values()):
+                token.hurry(force_within)
+        if live:
+            logger.info("Cancelled %d request(s): %s", len(live), reason)
+        return len(live)
+
+    def cancel_new(self, reason: Optional[str], *, force_within: Optional[float] = None) -> None:
+        """From now on every token is made cancelled with ``reason`` (None: no longer), forced within
+        ``force_within`` seconds -- the process stops: a run that starts after cancel_all (a call retried, a
+        sub-agent started before its caller read its own cancel) ends before its first step instead of making its
+        first model call."""
+        self._new_cancelled = (reason, force_within) if reason is not None else None
 
     def cancel_session(self, session_id: str) -> None:
         """Stop the work bound to ``session_id``; each callback dropped before called, as it may cancel its

@@ -46,7 +46,9 @@ Environment="ORT_DISABLE_THREAD_AFFINITY=1"
 
 # One process: cancellation, mid-run messages and status streams live in it.
 # --timeout-graceful-shutdown: open event streams would otherwise hold a stop
-# until systemd kills the process.
+# until systemd kills the process. 5 is core.cancellation.shutdown_window() at
+# the default monitor_interval: the runs the stop cancels end within it (agent-api
+# derives it itself).
 ExecStart=/opt/scarabhive/agentsystem/.venv/bin/python -m uvicorn agent_system.app:build_app --factory --host 127.0.0.1 --port 8000 --log-level info --timeout-graceful-shutdown 5
 
 # No setuid escalation from the shells the agents' tools start (sudo and su fail);

@@ -14,6 +14,7 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
+from agent_system import app_state
 from agent_system.api.app_context import AppContext, app_context, parse_json_object, registry_of
 from agent_system.api.session_writes import (
     append_and_persist,
@@ -81,7 +82,8 @@ async def get_request_status(request_id: str, request: Request, ctx: AppContext 
 
     Used by the WebUI before it follows a run again after a reload: GET /events
     with an id the job manager no longer holds would start a new run. Returns
-    whether the request is still running or completed.
+    whether the request is still running or completed. Every answer carries this start's ``boot_id``: a caller
+    that took the run from an earlier one sees that the process was restarted under it.
     """
     # First check BackgroundJobManager for more accurate status
     job_manager = get_background_job_manager()
@@ -96,6 +98,7 @@ async def get_request_status(request_id: str, request: Request, ctx: AppContext 
     if job:
         answer = {
             "request_id": request_id,
+            "boot_id": app_state.boot_id,
             "status": job.status.value,
             "completed": job.status != JobStatus.RUNNING,
             "error": job.error_message,
@@ -127,6 +130,7 @@ async def get_request_status(request_id: str, request: Request, ctx: AppContext 
     if is_active:
         return {
             "request_id": request_id,
+            "boot_id": app_state.boot_id,
             "status": "running",
             "completed": False
         }
@@ -150,6 +154,7 @@ async def get_request_status(request_id: str, request: Request, ctx: AppContext 
     # instead of following it.
     return {
         "request_id": request_id,
+        "boot_id": app_state.boot_id,
         "status": "unknown",
         "completed": False,
         "reason": "no_active_run",

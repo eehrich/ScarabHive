@@ -99,6 +99,28 @@ async def test_a_reader_that_stops_waiting_leaves_the_run_running(server, tmp_pa
     await until(lambda: server.run_store.get_run(run_id)["status"] == "succeeded", what="the run ends by itself")
 
 
+async def test_a_starter_stopped_because_the_process_stops_does_not_terminate_its_run(server, tmp_path):
+    """A cancelled starter takes its run with it -- not when its token says the process stops (SHUTDOWN): the
+    run is not over, the run's own token interrupts it for a resume."""
+    from agent_system.core.cancellation import SHUTDOWN
+
+    slow_machine(tmp_path, 1.5)
+
+    class Token:
+        is_cancelled = False
+        reason = None
+
+    token = Token()
+    starting = asyncio.ensure_future(server.run_machine({"machine_id": "slow", "_cancellation_token": token}))
+    await until(lambda: server.run_manager.live, what="the run started")
+    run_id = next(iter(server.run_manager.live))
+    token.is_cancelled, token.reason = True, SHUTDOWN
+    answer = await asyncio.wait_for(starting, 10)
+
+    assert answer["run_status"] == "running", answer
+    await until(lambda: server.run_store.get_run(run_id)["status"] == "succeeded", what="the run ends by itself")
+
+
 async def test_get_run_waits_for_a_run_another_process_holds(server, tmp_path):
     slow_machine(tmp_path, 0.8)
     run_id = (await server.service.start_run("slow", params={}, user_id=None))["run_id"]

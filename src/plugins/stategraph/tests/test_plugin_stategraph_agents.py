@@ -16,6 +16,7 @@ Mutation checks run (each turned the named tests red, then was restored from a c
 - backend._instance_of_this_run: the parent check removed                     -> test_a_continue_reaches_only_this_runs_instances[another run]
 - backend._instance_of_this_run: the agent check removed                      -> test_a_continue_reaches_only_this_runs_instances[another agent]
 - backend._answer: an "error" event read as an answer                          -> test_a_failed_agent_run_fails_the_activity[error]
+- backend._answer: an agent the stop cancelled (SHUTDOWN) read as a failure     -> test_an_agent_run_the_stop_of_the_process_ended_is_no_failure_of_its_activity
 - backend._answer: the empty-answer check removed                              -> test_a_failed_agent_run_fails_the_activity[empty]
 - backend._run_agent: the cancelled-token check without ``_token_for``         -> test_a_finally_activity_runs_its_agent_after_the_run_was_cancelled
 - backend._run_agent: the cancelled-token check removed                        -> test_a_finally_activity_runs_its_agent_after_the_run_was_cancelled
@@ -26,6 +27,8 @@ Mutation checks run (each turned the named tests red, then was restored from a c
 - backend._guarded: the grace loop removed                                     -> test_the_activity_ends_after_the_agent_run_it_stopped[both]
 - backend._guarded: a second cancel ends the grace (``raise`` for ``continue``) -> test_the_activity_ends_after_the_agent_run_it_stopped[timeout_then_terminate]
 - backend._run_agent: released at once although the run outlived its grace   -> test_an_agent_run_that_outlives_its_grace_keeps_the_instance_busy
+- backend._answer: an agent the stop cancelled read as a failure, and runner._watch_token's interrupt mid-terminate
+  left out (each alone stays green: the other one halts the run)               -> test_a_stop_of_the_process_while_a_terminate_runs_its_finally_leaves_the_end_to_the_resume
 - backend._run_agent: the busy check removed                                  -> test_one_instance_takes_one_call_at_a_time
 - backend._run_agent: replace_session_context_vars removed                    -> test_the_stored_vars_are_the_last_calls_vars
 - backend._agent: the config_check call removed                               -> test_the_runtime_refuses_what_sg007_refuses
@@ -311,6 +314,22 @@ async def test_a_failed_agent_run_fails_the_activity(harness, tmp_path, case):
     assert ("model down" if case == "error" else "without an answer") in row["error"]["message"]
 
 
+async def test_an_agent_run_the_stop_of_the_process_ended_is_no_failure_of_its_activity(tmp_path):
+    """Its run ends "cancelled" with the reason SHUTDOWN: a cut, as a cancel of the activity's task is -- not
+    agent_failed, which is journaled as the activity's outcome and which a resume would replay as one."""
+    from agent_system.core.cancellation import SHUTDOWN
+
+    def stopped_while_it_works(call: dict) -> str:
+        call["token"].cancel(SHUTDOWN)
+        return "too late"
+
+    host = AgentHost(tmp_path / "s", FakeAgent("writer", stopped_while_it_works))
+    backend = ScarabHiveBackend(runner=host, system_config=None, session_id="sg_r1", user_id="ann")
+
+    with pytest.raises(asyncio.CancelledError):
+        await backend.agent_create(activity(), agent="writer", task="t", advanced=False, vars={})
+
+
 async def test_the_run_session_holds_each_agent_call_keyed_by_its_runs_id(harness, tmp_path):
     """The chat hangs a run read from its session under the call keyed by its id (attachStoredSubRuns): the run's
     session holds each agent activity as such a call, its answer -- or why it failed -- as the call's result, and
@@ -551,6 +570,56 @@ async def test_an_agent_run_that_outlives_its_grace_keeps_the_instance_busy(tmp_
     assert await backend.agent_continue(activity("d"), agent="writer", instance_id=instance, message="after",
                                         advanced=False, vars={}) == "ok"
 
+
+
+async def test_a_stop_of_the_process_while_a_terminate_runs_its_finally_leaves_the_end_to_the_resume(harness, tmp_path):
+    """The stop cancels every token with SHUTDOWN -- also the one of the agent a terminate's finally runs, which no
+    caller's cancel reaches (protected). Failed there, the finally was lost: the run ended cancelled with it failed.
+    The run is interrupted instead, and the resume carries the journaled terminate out, finally included."""
+    from agent_system.core.cancellation import SHUTDOWN, get_cancellation_manager
+
+    cancellation = get_cancellation_manager()
+    resumed: list[bool] = []
+
+    async def answer(call: dict) -> str:
+        if call["task"] == "long" or not resumed:  # stops on its token: the terminate's, then the stop's
+            return await inside_a_tool_call(call)
+        return "cleaned up"
+
+    host = AgentHost(tmp_path / "sessions", FakeAgent("writer", answer))
+
+    def with_token(run_id: str) -> ScarabHiveBackend:  # as the service builds a run's backend
+        return ScarabHiveBackend(runner=host, system_config=None, session_id=f"sg_{run_id}", user_id="ann",
+                                 token=cancellation.create_token(run_id))
+
+    files = machine("""\
+        a:
+          do: {agent: writer, task: long}
+          transitions: [{target: done}]
+        done: {type: final}
+        """, head="finally: {agent: writer, task: clean up}\n")
+    manager = harness.manager()
+    run_id = await manager.start(runnable(files), backend_factory=with_token, run_id="job12_sub_x1_sg1")
+    await until(lambda: host.calls(), what="a in flight")
+    manager.control(run_id, "terminate")
+    await until(lambda: [c for c in host.calls() if c["task"] == "clean up"], what="the finally in flight")
+    try:
+        cancellation.cancel_all(SHUTDOWN)
+        row = await settle(manager, run_id)
+    finally:
+        cancellation.unregister_request(run_id)
+    assert row["status"] == "interrupted", row
+
+    resumed.append(True)  # the process is back
+    again = harness.manager()
+    await again.resume(run_id, backend_factory=with_token)
+    row = await settle(again, run_id)
+
+    assert row["status"] == "cancelled", row
+    cleanups = [c for c in host.calls() if c["task"] == "clean up"]
+    assert len(cleanups) == 2 and cleanups[-1].get("ended"), cleanups
+    failed = [r for r in harness.store.rows(run_id, kinds=("trace",)) if r["status"] == "finally_failed"]
+    assert failed == [], failed
 
 async def test_one_instance_takes_one_call_at_a_time(tmp_path):
     gate = asyncio.Event()

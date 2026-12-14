@@ -186,8 +186,8 @@ class FakeAgent:
             answer = self.answer(call) if callable(self.answer) else self.answer
             if asyncio.iscoroutine(answer):
                 answer = await answer
-            if token.is_cancelled:
-                yield {"type": "cancelled"}
+            if token.is_cancelled:  # with the token's reason, as Agent.run_events says it (cancellation.SHUTDOWN)
+                yield {"type": "cancelled", **({"cancel_reason": token.reason} if token.reason else {})}
                 return
             if isinstance(answer, BaseException):
                 yield {"type": "error", "message": str(answer)}

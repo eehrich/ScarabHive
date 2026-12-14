@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from .....core import turn_runs
+from .....core.cancellation import get_cancellation_manager
 from .....llm.message_roles import DEVELOPER
 from .....llm.models import ChatMessage
 from .....utils.json_utils import history_safe_tool_calls
@@ -66,11 +67,15 @@ class StepMixin:
             logger.info(f"Request {run.request_id} cancelled during LLM call at step {step + 1}")
         else:
             logger.info("Request %s cancelled at step %d", run.request_id, step + 1)
+        # Why, when the token says (cancellation.SHUTDOWN): its caller resumes a run the process stop cut short.
+        token = get_cancellation_manager().get_token(run.request_id)
+        reason = token.reason if token is not None else None
         async with contextlib.aclosing(self._stop_events(
                     run, step, "cancelled",
                     worker_line=f"cancelled at step {step + 1}",
                     coordinator_line=f"cancelled at step {step + 1}",
-                    last_event={"type": "cancelled", "request_id": run.request_id, "step": step + 1})) as events:
+                    last_event={"type": "cancelled", "request_id": run.request_id, "step": step + 1,
+                                **({"cancel_reason": reason} if reason else {})})) as events:
             async for event in events:
                 yield event
 

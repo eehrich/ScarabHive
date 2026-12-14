@@ -52,6 +52,9 @@ session_archive: Optional["SessionArchive"] = None
 shutdown_event: Optional[asyncio.Event] = None
 #: When the lifespan started (``/health`` reports the uptime).
 app_start_time: Optional[float] = None
+#: This start's id (a uuid4 hex), set as the lifespan starts: /health, a run's status and a detached /run's answer
+#: carry it, so a caller tells a restart from the same process -- a restart that execs itself keeps its pid.
+boot_id: Optional[str] = None
 
 #: The names these services had as globals of ``app.py``. ``agent_system.app``
 #: still answers a read of them (module ``__getattr__``) for code outside this
@@ -74,5 +77,5 @@ LEGACY_APP_NAMES = {
 
 def reset() -> None:
     """Forget every service (between tests: the next ``build_app`` sets them anew)."""
-    for name in (*LEGACY_APP_NAMES.values(), "registry"):
+    for name in (*LEGACY_APP_NAMES.values(), "registry", "boot_id"):
         globals()[name] = None

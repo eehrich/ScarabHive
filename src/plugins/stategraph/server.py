@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
 
 from agent_system import app_state
+from agent_system.core.cancellation import SHUTDOWN
 from agent_system.paths import data_path
 from agent_system.tools.schema_based import SchemaBasedToolServer
 
@@ -648,7 +649,8 @@ class StateGraphServer(SchemaBasedToolServer):
                 await asyncio.sleep(max(0.0, min(1.0, deadline - loop.time())))
             if token is None or not getattr(token, "is_cancelled", False):
                 continue
-            if not terminate:
+            # the process stops (SHUTDOWN): the run is not over -- its own token interrupts it, a resume goes on
+            if not terminate or getattr(token, "reason", None) == SHUTDOWN:
                 return row
             live = self.run_manager.live.get(run_id)
             if live is not None and not live.ctx.lost:

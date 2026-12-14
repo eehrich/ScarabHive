@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Optional, Union
 
 from agent_system.core import turn_runs
-from agent_system.core.cancellation import get_cancellation_manager
+from agent_system.core.cancellation import SHUTDOWN, get_cancellation_manager
 from agent_system.core.request_context import (current_run_session, get_request_user, register_request_user,
                                                run_is_attended)
 from agent_system.llm.models import ChatMessage
@@ -206,6 +206,8 @@ class MachineAgent(Agent):
                 current_request_id.reset(reset)
             except ValueError:  # closed from another task (a consumer that stopped early): nothing to restore
                 pass
+        if token.reason == SHUTDOWN and outcome.get("type") != "final":
+            outcome = {**outcome, "cancel_reason": SHUTDOWN}  # the process stopped the run: its caller resumes it
         yield outcome
         yield {"type": "end"}
 
@@ -314,10 +316,15 @@ class MachineAgent(Agent):
                     return
                 if not stopping and stopped():
                     stopping = True  # an explicit cancel of this request: the run ends terminated, finally included
-                    try:  # the panel's path: a run no process runs is resumed into its termination (§3.10)
-                        await server.service.control_run(run_id, "terminate", user_id=user_id)
-                    except Exception:  # idempotent where live; another process's run is refused (409)
-                        logger.debug("terminate of %s from the facade not applied", run_id, exc_info=True)
+                    # -- not when the process stops (SHUTDOWN): the run is not over; interrupted, the next dispatch
+                    # resumes it
+                    if token.reason == SHUTDOWN:
+                        server.run_manager.interrupt(run_id)
+                    else:
+                        try:  # the panel's path: a run no process runs is resumed into its termination (§3.10)
+                            await server.service.control_run(run_id, "terminate", user_id=user_id)
+                        except Exception:  # idempotent where live; another process's run is refused (409)
+                            logger.debug("terminate of %s from the facade not applied", run_id, exc_info=True)
                 state = _root_state(row)
                 if state and state != last_state:
                     last_state = state

@@ -186,6 +186,112 @@ async def test_a_cancel_of_the_request_terminates_the_run_and_its_finally_runs(e
     assert [r["data"]["out"] for r in finals] == ["cancelled"], "the machine's finally ran"
 
 
+async def test_a_shutdown_cancel_interrupts_the_run_and_the_answer_names_it(env):
+    """The process stops and cancels every token with SHUTDOWN: the run is interrupted (the next dispatch resumes
+    it), not terminated, and the answer says why -- a job queue resumes the job instead of booking a failure."""
+    from agent_system.core.cancellation import SHUTDOWN, get_cancellation_manager
+
+    task = asyncio.ensure_future(env.ask("hold on", request_id="job-10_sub_ab12", session_id="s1"))
+    await until(lambda: any(r["status"] == "waiting" for r in env.runs()), what="the run waits")
+    run_id = env.runs()[0]["id"]
+
+    get_cancellation_manager().cancel_all(SHUTDOWN)
+    answer = final_of(await asyncio.wait_for(task, 10))
+
+    assert answer.get("cancel_reason") == SHUTDOWN, answer
+    row = env.server.run_store.get_run(run_id)
+    assert row["status"] == "interrupted", row
+    finals = [r for r in env.server.run_store.rows(run_id, kinds=("activity",)) if "finally" in r["key"]]
+    assert finals == [], "a stop of the process ran the machine's finally"
+
+
+
+SLOW_TO_STOP = """\
+stategraph: 1
+id: slow
+python: slow.py
+params: {task: {type: string, required: true}}
+context: {out: null}
+finally: {call: note_end, args: {reason: "{{ ending.reason }}"}}
+initial: work
+states:
+  work:
+    do: {call: work, args: {flag: "{{ params.task }}"}}
+    transitions: [{target: done, effect: ctx.out = out}]
+  done: {type: final, output: "{{ ctx.out }}"}
+"""
+
+SLOW_TO_STOP_PY = """\
+import asyncio
+from pathlib import Path
+
+
+async def work(flag):
+    try:
+        while not Path(flag).exists():
+            await asyncio.sleep(0.05)
+    except asyncio.CancelledError:
+        await asyncio.sleep(1.5)  # it takes a while to stop -- an agent activity's stop grace
+        raise
+    return "worked"
+
+
+def note_end(reason):
+    return reason
+"""
+
+
+async def test_a_shutdown_cancel_of_a_run_slow_to_stop_never_terminates_it(env, tmp_path):
+    """The run is still live a second after the stop -- past the facade's wait for it -- so the facade's own reaction
+    to its cancelled request runs: an interrupt, never a terminate (journaled, the resume would carry it out and end
+    the run for good)."""
+    from agent_system.core.cancellation import SHUTDOWN, get_cancellation_manager
+
+    (tmp_path / "machines" / "slow.yaml").write_text(SLOW_TO_STOP, encoding="utf-8")
+    (tmp_path / "machines" / "slow.py").write_text(SLOW_TO_STOP_PY, encoding="utf-8")
+    flag = tmp_path / "go"
+    agent = env.fresh_agent(machine="slow")
+
+    async def ask() -> list[dict[str, Any]]:
+        return [event async for event in agent.run_events(str(flag), request_id="job-14_sub_ab12", session_id="s14")]
+
+    task = asyncio.ensure_future(ask())
+    await until(lambda: any(live.ctx.busy for live in env.server.run_manager.live.values()), what="the call works")
+    run_id = next(iter(env.server.run_manager.live))
+    loop = asyncio.get_running_loop()
+    stopped_at = loop.time()
+
+    get_cancellation_manager().cancel_all(SHUTDOWN)
+    answer = final_of(await asyncio.wait_for(task, 10))
+
+    assert loop.time() - stopped_at > 1.0, "fixture: the run stopped within the facade's wait, its reaction never ran"
+    assert answer.get("cancel_reason") == SHUTDOWN, answer
+    assert env.server.run_store.get_run(run_id)["status"] == "interrupted"
+    terminates = [r for r in env.server.run_store.rows(run_id, kinds=("trace",)) if r["status"] == "cancel"]
+    assert terminates == [], "the stop of the process journaled a terminate"
+
+    flag.write_text("go", encoding="utf-8")  # the process is back: the resume goes on where the run stopped
+    await env.server.service.control_run(run_id, "resume")
+    await until(lambda: env.server.run_store.get_run(run_id)["status"] != "running", timeout=10, what="the resume")
+    assert env.server.run_store.get_run(run_id)["status"] == "succeeded"
+
+
+async def test_the_answer_of_a_machine_the_stop_cut_short_names_the_reason_for_its_caller(env):
+    """A machine's run ends as an error (interrupted), not as a cancelled event: its caller's /run answer -- the
+    body collect_final_result builds -- still names the reason, and the job is resumed, not booked failed."""
+    from agent_system.core.cancellation import SHUTDOWN, get_cancellation_manager
+    from agent_system.servers.agent.result_utils import collect_final_result
+
+    task = asyncio.ensure_future(collect_final_result(env.agent, "hold on", request_id="job-15_sub_ab12",
+                                                      session_id="s15"))
+    await until(lambda: any(r["status"] == "waiting" for r in env.runs()), what="the run waits")
+
+    get_cancellation_manager().cancel_all(SHUTDOWN)
+    result = await asyncio.wait_for(task, 10)
+
+    assert result.get("errors") and not result.get("cancelled"), f"fixture: not the error outcome: {result}"
+    assert result.get("cancel_reason") == SHUTDOWN, result
+
 async def test_a_bare_task_cancel_leaves_the_run_running(env):
     task = asyncio.ensure_future(env.ask("hold on", request_id="r1", session_id="s1"))
     await until(lambda: any(r["status"] == "waiting" for r in env.runs()), what="the run waits")

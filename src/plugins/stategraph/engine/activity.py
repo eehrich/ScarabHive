@@ -611,8 +611,12 @@ class ActivityRun:
         terminate, a halt, limits.timeout, a timeout above it, a fail-fast sibling's failure), or the run is
         ending or its token was cancelled from outside. Any other -- a future some library cancelled -- is the
         activity's own failure. (A frame the engine stops below a composite raises past the attempt anyway: the
-        ``stopped`` check after it; so does a run that lost its lease, whose every write raises.)"""
-        return (task is not None and task.cancelling() > cancels) or self.run.ending or self.run.token_cancelled()
+        ``stopped`` check after it; so does a run that lost its lease, whose every write raises.) The run's, while its
+        token says the process stops: a halt (RunContext.cut_while_stopping)."""
+        by_run = (task is not None and task.cancelling() > cancels) or self.run.ending or self.run.token_cancelled()
+        if by_run:
+            self.run.cut_while_stopping()
+        return by_run
 
     def _retryable(self, retry: Any, failure: ActivityError) -> bool:
         """Whether a retry may run this activity again (docs/stategraph_design.md §2.5 retry, §5.5).

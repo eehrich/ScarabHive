@@ -365,8 +365,10 @@ async def run(
                 _detached_runs.add(run_task)
                 run_task.add_done_callback(_detached_runs.discard)
                 handed_over = True
+                # boot_id: the start that took the run -- its status names another once the process was restarted
                 return JSONResponse(status_code=202, content={
-                    "request_id": request_id, "session_id": session_id, "status": "running"})
+                    "request_id": request_id, "session_id": session_id, "status": "running",
+                    "boot_id": app_state.boot_id})
             return await collect()
         finally:
             if not handed_over:

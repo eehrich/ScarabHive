@@ -113,6 +113,7 @@ def health(ctx: AppContext = Depends(app_context)):
         "version": version,
         "name": name,
         "uptime_seconds": round(uptime_seconds, 2),
+        "boot_id": app_state.boot_id,  # this start's: a new one means the process was restarted
         "timestamp": datetime.now().isoformat(),
         "python_version": python_version,
         "packages": dict(_package_versions())

@@ -136,6 +136,37 @@ async def test_a_caller_cut_from_outside_leaves_its_run_resumable(server, tmp_pa
         assert row["id"] == "cut" and row["status"] == "succeeded" and counter.calls == 1, row
 
 
+async def test_a_caller_cut_while_the_process_stops_leaves_its_run_resumable(server, tmp_path, monkeypatch):
+    # the process stops: every token is cancelled with SHUTDOWN (the token watch interrupts the run), and while the
+    # run still stops, the caller's task is cut as well (the cancellation monitor's force). No keep_on_cancel: the
+    # run's token says it all -- a terminate then would be journaled, and the resume would carry it out.
+    from agent_system.core.cancellation import SHUTDOWN, get_cancellation_manager
+    from plugins.stategraph.tests.stategraph_testkit import FakeBackend
+
+    _machine(tmp_path, "waits", WAITS, SLOW_STOP_PY)
+    backend = FakeBackend()
+    backend.token = get_cancellation_manager().create_token("cut2")
+    monkeypatch.setattr(server.service, "backend_factory", lambda: (lambda _run_id: backend))
+    gate, counter = asyncio.Event(), Counter()
+    caller = asyncio.ensure_future(server.service.run_to_end(
+        "waits", {}, run_id="cut2", run_key="k-cut2", live={"gate": gate, "counter": counter}))
+    await until(lambda: "cut2" in server.service.runs.live, what="the run started")
+    try:
+        assert get_cancellation_manager().cancel_all(SHUTDOWN) >= 1, "fixture: the run has no token"
+        await until(lambda: server.service.runs.live["cut2"].ctx.stopping, what="the token watch interrupts")
+        caller.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+        await until(lambda: "cut2" not in server.service.runs.live, what="the run ended")
+    finally:
+        get_cancellation_manager().unregister_request("cut2")
+    assert server.service.run_store.get_run("cut2")["status"] == "interrupted"
+    gate.set()
+    backend.token = None  # the process is back: a fresh run of the backend, no stop on it
+    row = await server.service.run_to_end("waits", {}, run_key="k-cut2", live={"gate": gate, "counter": counter})
+    assert row["id"] == "cut2" and row["status"] == "succeeded" and counter.calls == 1, row
+
+
 SLOW_STOP_PY = """\
 import asyncio
 

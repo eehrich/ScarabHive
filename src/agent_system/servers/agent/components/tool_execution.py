@@ -603,7 +603,7 @@ class ToolExecutionManager:
         async with cancellable_operation(tool_request_id, cleanup_timeout=cleanup_timeout) as tool_token:
             # If main request is cancelled during tool execution, cancel tool token too
             if main_token and main_token.is_cancelled and not tool_token.is_cancelled:
-                tool_token.cancel()
+                tool_token.cancel(main_token.reason)  # with the run's reason: a tool reads why (SHUTDOWN)
 
             # Add cancellation token to params for tools that support it
             params_with_token = params.copy()

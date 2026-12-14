@@ -105,7 +105,11 @@ async def collect_final_result(
                 if inspect.isawaitable(shown):
                     await shown
             event_type = event.get("type")
-            
+            # cancellation.SHUTDOWN: the caller resumes the run, it did not end -- whichever event says so: a
+            # cancelled one, a machine's error (a stategraph agent), the crash of a run on its way out
+            if event.get("cancel_reason"):
+                result["cancel_reason"] = event["cancel_reason"]
+
             # Collect MCP calls for the result
             if event_type in ("tool_call", "mcp_call"):  # the old name until every deployed side is new (rename 17.09.2026)
                 # Initialize the call entry
@@ -127,10 +131,10 @@ async def collect_final_result(
             
             elif event_type == "final":
                 result["summary"] = event.get("summary")
-            
+
             elif event_type == "cancelled":
                 result["cancelled"] = True
-            
+
             elif event_type == "error":
                 result.setdefault("errors", []).append(event.get("message"))
                 from .server import refused_before_the_run

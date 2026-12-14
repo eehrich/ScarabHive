@@ -108,3 +108,171 @@ async def test_an_app_that_has_ended_wakes_nobody_any_more(app_without_tools, mo
                 raise RuntimeError("boom")
     assert getattr(presence._local_waker, "refuses_all", False), "the ended app left a waker that takes turns"
 
+
+
+async def test_a_stop_signal_cancels_every_run_with_the_shutdown_reason_while_the_app_runs(
+        app_without_tools, sigint_recorded):
+    # At the signal, not after uvicorn's wait for the open requests: a /run waiting for its answer gets it, with the
+    # reason its caller resumes the run by -- not the reason-less cancel of a person who stopped it.
+    from agent_system.core.cancellation import SHUTDOWN, get_cancellation_manager
+
+    app = app_without_tools
+    manager = get_cancellation_manager()
+    async with app.router.lifespan_context(app):
+        run, tool_call = manager.create_token("run-1"), manager.create_token("run-1_001")
+        try:
+            signal.raise_signal(signal.SIGINT)
+            await asyncio.wait_for(run.wait_for_cancellation(), timeout=2)
+            assert (run.reason, tool_call.is_cancelled, tool_call.reason) == (SHUTDOWN, True, SHUTDOWN)
+            # a run that starts while the process stops (a call its caller retried) ends before its first step
+            late = manager.create_token("run-1_sub_x")
+            assert (late.is_cancelled, late.reason) == (True, SHUTDOWN), "a run started after the stop ran on"
+        finally:
+            for request_id in ("run-1", "run-1_001", "run-1_sub_x"):
+                manager.unregister_request(request_id)
+    # After a signal the process goes down: asyncio.run's teardown cancels every task left, and code that swallows
+    # that cancel and calls again must not start a fresh run.
+    try:
+        after = manager.create_token("run-2")
+        manager.unregister_request("run-2")
+        assert (after.is_cancelled, after.reason) == (True, SHUTDOWN), "a run started after the stopped app ran on"
+    finally:
+        manager.cancel_new(None)   # this test's process goes on
+
+
+async def test_an_app_that_ends_without_a_stop_signal_lets_new_runs_start(app_without_tools):
+    # A test's lifespan, an app built again in the same process: its stop cancelled the runs it had, not the next.
+    from agent_system.core.cancellation import get_cancellation_manager
+
+    app = app_without_tools
+    manager = get_cancellation_manager()
+    async with app.router.lifespan_context(app):
+        pass
+    after = manager.create_token("run-3")
+    manager.unregister_request("run-3")
+    assert not after.is_cancelled, "the ended app left every new run cancelled"
+
+
+
+async def test_a_start_that_fails_leaves_no_watch_for_the_stop_behind(app_without_tools, monkeypatch):
+    # The watch that cancels the runs at the stop starts first; a start that fails at any later step takes it along.
+    from agent_system.api import woken_runs
+
+    def broken(app):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(woken_runs, "install", broken)
+    app = app_without_tools
+    with pytest.raises(RuntimeError, match="boom"):
+        async with app.router.lifespan_context(app):
+            pass
+    await asyncio.sleep(0)  # the cancel of the watch, delivered
+    left = [task for task in asyncio.all_tasks()
+            if getattr(task.get_coro(), "__name__", "") == "_stop_runs_at" and not task.done()]
+    assert left == [], "the stop's watch outlived the failed start"
+
+async def test_the_runs_end_before_their_tools_are_shut_down(app_without_tools, monkeypatch):
+    # The stop cancelled the runs; they end at their next step. The tools they use go only after that -- a run
+    # that worked on into a gateway already taken down failed there, and its code called again.
+    from agent_system import app as app_mod
+    from agent_system.core.cancellation import get_cancellation_manager
+
+    order: list[str] = []
+
+    async def shutdown_tools():
+        order.append("tools shut down")
+
+    monkeypatch.setattr(app_mod, "shutdown_tools", shutdown_tools)
+    app = app_without_tools
+    async with app.router.lifespan_context(app):
+        token = get_cancellation_manager().create_token("job-run-1")
+
+        async def run():
+            await token.wait_for_cancellation()
+            await asyncio.sleep(0.3)   # its last step, its save
+            order.append("run ended")
+            yield {"type": "end"}
+
+        job = await bjm.get_background_job_manager().create_job(
+            request_id="job-run-1", user_id="u1", agent_name="a1", session_id=None, agent_runner=run)
+    get_cancellation_manager().unregister_request("job-run-1")
+
+    assert job.task.done(), "fixture: the run never ended"
+    assert order == ["run ended", "tools shut down"], order
+
+
+def _disable_auth(monkeypatch):
+    from agent_system.config.models import AuthConfig
+
+    class _DisabledAuth:
+        def __get__(self, obj, objtype=None):
+            return False
+
+        def __set__(self, obj, value):
+            pass
+
+    monkeypatch.setattr(AuthConfig, "enabled", _DisabledAuth(), raising=False)
+
+
+@pytest.fixture
+def open_app_without_tools(monkeypatch, request):
+    """app_without_tools, built with authentication off."""
+    _disable_auth(monkeypatch)
+    return request.getfixturevalue("app_without_tools")
+
+
+async def test_every_answer_a_run_is_watched_by_names_this_start(open_app_without_tools, monkeypatch):
+    """A caller that took a run -- a job queue's worker -- tells by ``boot_id`` that the process answering is a new
+    start, its run gone with the old one: not by the pid, which a restart that execs itself keeps. Through the real
+    routes: /health, the 202 of a detached /run, and the status of a run in each way it is known."""
+    import httpx
+
+    from agent_system import app_state
+    from agent_system.servers.agent.server import Agent
+
+    app = open_app_without_tools
+    go = asyncio.Event()
+
+    async def run_events(self, task, request_id=None, session_id=None, **kwargs):
+        yield {"type": "start", "request_id": request_id}
+        await go.wait()
+        yield {"type": "final", "summary": "done", "request_id": request_id}
+        yield {"type": "end", "request_id": request_id}
+
+    async def active_anywhere(request_id):  # a run another agent of this process runs, with no job of its own
+        return request_id == "elsewhere-1"
+
+    monkeypatch.setattr(Agent, "run_events", run_events)
+    monkeypatch.setattr(bjm.get_background_job_manager(), "is_request_active_anywhere", active_anywhere)
+
+    async def status(client, request_id):
+        return (await client.get(f"/api/requests/{request_id}/status")).json()
+
+    seen = {}
+    async with app.router.lifespan_context(app):
+        boot = app_state.boot_id
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            seen["health"] = (await client.get("/health")).json()
+            try:
+                started = await client.post("/run", json={"task": "a report", "request_id": "boot-run-1",
+                                                          "detach": True})
+                assert started.status_code == 202, started.text
+                seen["detached run"] = started.json()
+                seen["job running"] = await status(client, "boot-run-1")
+            finally:
+                go.set()
+            for _ in range(500):
+                seen["job ended"] = await status(client, "boot-run-1")
+                if seen["job ended"].get("completed"):
+                    break
+                await asyncio.sleep(0.02)
+            seen["running elsewhere"] = await status(client, "elsewhere-1")
+            seen["unknown"] = await status(client, "gone-1")
+
+    assert seen["job running"]["completed"] is False and seen["job ended"]["result"]["summary"] == "done", seen
+    assert (seen["running elsewhere"]["status"], seen["unknown"]["status"]) == ("running", "unknown"), seen
+    assert isinstance(boot, str) and boot, boot
+    assert {name: answer.get("boot_id") for name, answer in seen.items()} == dict.fromkeys(seen, boot), seen
+
+    async with app.router.lifespan_context(app):
+        assert app_state.boot_id != boot, "a new start kept the id of the one before"

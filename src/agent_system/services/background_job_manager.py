@@ -251,7 +251,17 @@ class BackgroundJobManager:
             except asyncio.CancelledError:
                 pass
             self._cleanup_task = None
-    
+
+    async def settle(self, timeout: float) -> int:
+        """Wait up to ``timeout`` seconds for the running jobs to end -- a server that stops has cancelled their runs
+        and lets them finish before it takes their tools away. How many still run."""
+        async with self._lock:
+            tasks = [job.task for job in self._jobs.values() if job.status == JobStatus.RUNNING]
+        if not tasks:
+            return 0
+        _, pending = await asyncio.wait(tasks, timeout=timeout)
+        return len(pending)
+
     async def _cleanup_loop_impl(self) -> None:
         """Internal cleanup loop implementation."""
         while True:

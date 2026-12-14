@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional, Protocol
 import jsonschema
 
 from agent_system.core import turn_runs
+from agent_system.core.cancellation import SHUTDOWN
 from plugins.stategraph.kinds import ActivityError
 
 if TYPE_CHECKING:
@@ -358,6 +359,10 @@ class ScarabHiveBackend:
             async for event in events:
                 spend.add(event)
                 kind = event.get("type")
+                if kind in ("cancelled", "error") and event.get("cancel_reason") == SHUTDOWN:
+                    # the process stops and stopped the agent with it: no failure of the activity, the run halts
+                    # (ActivityRun._cancelled_by_run) and a resume runs it again
+                    raise asyncio.CancelledError(f"{request_id}: the process stops")
                 if kind == "final":
                     text = event.get("summary") or ""  # read on to "end": the run stores its messages there
                 elif kind == "end":
