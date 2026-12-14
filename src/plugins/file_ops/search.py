@@ -1406,7 +1406,8 @@ class FileSearchEngine:
         return int(self.config.get("max_file_size_for_indexing_kb", 1024)) * 1024
 
     async def search_files(self, pattern: str, max_results: int = 50,
-                           include_ignored: bool = False) -> Dict[str, Any]:
+                           include_ignored: bool = False,
+                           roots: Optional[List[Path]] = None) -> Dict[str, Any]:
         """
         Find files by glob pattern — without touching the index.
 
@@ -1425,6 +1426,8 @@ class FileSearchEngine:
             include_ignored: Also search what .gitignore and the configured
                     exclude patterns hide. Slower, and the honest answer to
                     "are you sure it is not there?"
+            roots: Where to look; None: every allowed directory (a call held
+                    to one folder passes it).
 
         Returns:
             Dict with status, files, total_found, truncated, skipped
@@ -1437,7 +1440,7 @@ class FileSearchEngine:
             # tool call of this server would wait that long.
             return await asyncio.to_thread(
                 self._with_ripgrep, textsearch.find_files,
-                self.allowed_dirs, pattern,
+                roots or self.allowed_dirs, pattern,
                 max_results=max_results,
                 include_ignored=include_ignored,
                 **self._search_backend_options(),
@@ -1459,7 +1462,8 @@ class FileSearchEngine:
         case_sensitive: bool = False,
         max_results: int = 100,
         context_lines: int = 2,
-        include_ignored: bool = False
+        include_ignored: bool = False,
+        roots: Optional[List[Path]] = None,
     ) -> Dict[str, Any]:
         """
         Search file contents — without touching the index.
@@ -1476,6 +1480,7 @@ class FileSearchEngine:
             max_results: Maximum matches to return
             context_lines: Lines of context before/after
             include_ignored: Also search ignored and excluded files
+            roots: Where to look; None: every allowed directory
 
         Returns:
             Dict with status, matches, total_matches, total_files, truncated,
@@ -1484,7 +1489,7 @@ class FileSearchEngine:
         try:
             return await asyncio.to_thread(   # see search_files: not on the loop
                 self._with_ripgrep, textsearch.grep,
-                self.allowed_dirs, query,
+                roots or self.allowed_dirs, query,
                 is_regex=is_regex,
                 case_sensitive=case_sensitive,
                 include_pattern=include_pattern,
@@ -1507,7 +1512,8 @@ class FileSearchEngine:
         self,
         query: str,
         max_results: int = 10,
-        filter_pattern: Optional[str] = None
+        filter_pattern: Optional[str] = None,
+        roots: Optional[List[Path]] = None,
     ) -> Dict[str, Any]:
         """
         Semantic/AI-powered search using ChromaDB embeddings.
@@ -1519,6 +1525,8 @@ class FileSearchEngine:
             query: Natural language search query
             max_results: Maximum number of results to return
             filter_pattern: Optional file pattern to filter results (e.g., '*.py')
+            roots: Only hits inside these folders (a call held to one folder);
+                    None: the whole index. Narrows like the filter, fetched deeper.
 
         Returns:
             Dict with status, results (list of matches with similarity scores)
@@ -1545,7 +1553,7 @@ class FileSearchEngine:
                 # index it could not know to be stale. Its builder in this
                 # process can: the coder's sub-agents search through a reader.
                 return self._within_sandbox(
-                    await owner.semantic_search(query, max_results, filter_pattern))
+                    await owner.semantic_search(query, max_results, filter_pattern, roots=roots), roots)
 
             # Initialize VectorStore if needed
             if not self._vector_store_initialized:
@@ -1637,7 +1645,14 @@ class FileSearchEngine:
             # and the agent read that as "this code does not exist". Fetching
             # deeper when a filter is set costs one query and makes the
             # parameter mean what it looks like it means.
-            fetch = min(max_results * 10, 200) if filter_pattern else max_results
+            # Held to a folder (roots), the same: the nearest of the whole tree
+            # lie elsewhere as a rule.
+            fetch = min(max_results * 10, 200) if filter_pattern or roots else max_results
+            held = [Path(root).resolve() for root in roots or ()]
+
+            def inside(path: str) -> bool:
+                target = Path(path)
+                return not held or any(target == root or root in target.parents for root in held)
 
             def run_query():
                 return store.query(
@@ -1711,16 +1726,16 @@ class FileSearchEngine:
                 # the tool answered with an empty result instead of saying the
                 # pattern was the problem. "*.py" worked only because fnmatch
                 # lets * cross separators.
-                places = [file_path] + twins.get(file_path, [])
+                places = [file_path] + [twin for twin in twins.get(file_path, []) if inside(twin)]
                 place = next((candidate for candidate in places
-                              if (not filter_pattern
+                              if inside(candidate) and (not filter_pattern
                                   or fnmatch.fnmatch(candidate, filter_pattern)
                                   or fnmatch.fnmatch(Path(candidate).name, filter_pattern))
                               and Path(candidate).is_file()), None)
                 if place is None:
                     gone += not any(Path(candidate).is_file() for candidate in places)
                     continue
-                others = [candidate for candidate in places if candidate != place]
+                others = [candidate for candidate in places if candidate != place and inside(candidate)]
                 file_path = place
 
                 # Calculate similarity score from distance
@@ -1751,20 +1766,23 @@ class FileSearchEngine:
             matches.sort(key=lambda x: x["similarity_score"], reverse=True)
             matches = matches[:max_results]
 
-            if filter_pattern and not matches:
+            if (filter_pattern or held) and not matches:
                 # "Nothing matched the filter" is a different answer from
                 # "nothing is close to your question", and an agent that is
                 # told the first will not conclude the second.
                 gone_note = (f" {gone} of them are in files that are gone; the index "
                              "drops them on its next pass." if gone else "")
+                wanted = " and ".join(
+                    ([f"whose path or name matches '{filter_pattern}'"] if filter_pattern else [])
+                    + ([f"inside {', '.join(map(str, held))}"] if held else []))
+                advice = (" Try the same query without the filter." if filter_pattern
+                          else " Use grep_search for this folder.")
                 return self._mark_partial({
                     "status": "success",
                     "query": query,
                     "results": [],
                     "count": 0,
-                    "message": (f"The {fetch} nearest symbols contain none whose "
-                                f"path or name matches '{filter_pattern}'.{gone_note} "
-                                f"Try the same query without the filter."),
+                    "message": f"The {fetch} nearest symbols contain none {wanted}.{gone_note}{advice}",
                 }, stale)
 
             return self._mark_partial({
@@ -1825,14 +1843,14 @@ class FileSearchEngine:
                                   "searches everything.")
         return answer
 
-    def _within_sandbox(self, answer: Dict[str, Any]) -> Dict[str, Any]:
+    def _within_sandbox(self, answer: Dict[str, Any], roots: Optional[List[Path]] = None) -> Dict[str, Any]:
         """*answer* from the builder, without paths outside this instance's roots.
 
         Instances that share a collection are configured to share a tree; this
         keeps a narrower reader from naming files it may not open even if
         they are not.
         """
-        roots = [Path(d).resolve() for d in self.allowed_dirs]
+        roots = [Path(d).resolve() for d in (roots or self.allowed_dirs)]
 
         def inside(path: str) -> bool:
             target = Path(path)

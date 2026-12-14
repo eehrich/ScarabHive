@@ -244,6 +244,15 @@ tools:
         required: ["query"]
         additionalProperties: false
 
+# Parameters every tool above takes only from a run's tool bindings: in no tool schema, so the model never sets
+# one (tool_bindings.py). A run started with `tool_bindings: {"<instance>/*": {root: <folder>}}` -- a state
+# machine's project, a caller's -- has each call held to that folder: paths, listings and searches. It must lie
+# inside allowed_directories; relative paths count as without it, and a refusal names it.
+bound_only:
+  root:
+    type: string
+    description: "The folder this run's calls are held to, inside allowed_directories"
+
 config:
   # DOCUMENTATION, not defaults: a tool server does not read this block. The
   # values are what server.py falls back to when the server entry in

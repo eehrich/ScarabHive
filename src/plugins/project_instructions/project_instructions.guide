@@ -152,6 +152,11 @@ agent may read.
 @{tt}src/@{utt} inside its @{tt}.@{utt}): the outermost is the root.
 @{bullet}Several unrelated directories: no guess. Nothing is read, and a
 warning is logged once per agent until @{tt}root@{utt} names one.
+@{bullet}A run its tool bindings hold to one folder (file_ops's
+@{tt}root@{utt}, see @{" file_ops " link file_ops/main}) works there: that
+folder is the root, whatever @{tt}root@{utt} says. File tools held to
+different folders: nothing is read, and a warning is logged. The snapshot
+stays the session's: a session started unheld keeps its file.
 
 @{tt}root@{utt} is read as file_ops reads its @{tt}allowed_directories@{utt}:
 @{tt}"."@{utt} is the directory the command was started in, any other

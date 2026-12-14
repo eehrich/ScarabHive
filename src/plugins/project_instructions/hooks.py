@@ -10,7 +10,8 @@ the file_ops instances behind the tools of this very call
 An agent without file tools gets nothing, and so does one whose tools reach
 several unrelated directories until its config names one (``root``). There is
 no second notion of "the project" that could point somewhere the agent cannot
-even look.
+even look. A run its tool bindings hold to one folder (file_ops's ``root``,
+``held_root``) works there, and that folder is the root.
 
 WHEN it is read: once per session. The snapshot is a session variable
 (session template_vars, stored as the session's context_vars), so it survives a
@@ -157,7 +158,21 @@ class ProjectInstructionsPlugin(SchemaBasedPluginHook):
 
     def _project_root(self, context: HookContext, settings: dict[str, Any],
                       agent_name: str) -> Optional[Path]:
-        """The directory the file is looked for in, or None when the agent has none."""
+        """The directory the file is looked for in, or None when the agent has none.
+
+        A run its tool bindings hold to one folder (file_ops's ``held_root``: a state machine's project) works
+        there, whatever the configured root says: that folder's file is the one read."""
+        try:
+            held = held_tool_roots(context)
+        except ValueError as refused:   # held to a folder its tools cannot use: no other folder's file
+            self._report(agent_name, f"its file tools are {refused} -- no project instructions")
+            return None
+        if len(held) > 1:
+            self._report(agent_name, f"its file tools are held to several folders ({', '.join(map(str, held))}) "
+                                     "-- no project instructions")
+            return None
+        if held:
+            return held[0]
         root, problem = choose_root(file_tool_roots(context), str(settings.get("root") or "").strip())
         if problem:
             self._report(agent_name, problem)
@@ -175,20 +190,18 @@ class ProjectInstructionsPlugin(SchemaBasedPluginHook):
 # Where the project is
 # ----------------------------------------------------------------------
 
-def file_tool_roots(context: HookContext) -> list[Path]:
-    """The directories the file tools of this call reach, in tool order.
+def file_tool_servers(context: HookContext) -> list[Any]:
+    """The tool servers behind the tools of this call, each once, in tool order.
 
     Read from the tools the model is offered right now, through the agent's own
     name resolution (the one tool_script dispatches by): a file tool the
     allowlist or a block pattern took away does not make its directory the
-    project. A tool server counts that answers ``file_access_roots()`` --
-    file_ops. Asked by that name and no other: media_ops has an
-    ``allowed_roots`` too, a property with another meaning.
+    project.
     """
     resolve = getattr(context.agent, "_resolve_flat_tool_name", None)
     if resolve is None or not context.tools_schema:
         return []
-    roots: list[Path] = []
+    servers: list[Any] = []
     seen: set[int] = set()
     for tool in context.tools_schema:
         function = tool.get("function") if isinstance(tool, dict) else None
@@ -204,10 +217,36 @@ def file_tool_roots(context: HookContext) -> list[Path]:
         if server is None or id(server) in seen:
             continue
         seen.add(id(server))
+        servers.append(server)
+    return servers
+
+
+def file_tool_roots(context: HookContext) -> list[Path]:
+    """The directories the file tools of this call reach, in tool order.
+
+    A tool server counts that answers ``file_access_roots()`` -- file_ops.
+    Asked by that name and no other: media_ops has an ``allowed_roots`` too, a
+    property with another meaning.
+    """
+    roots: list[Path] = []
+    for server in file_tool_servers(context):
         file_access_roots = getattr(server, "file_access_roots", None)
         if callable(file_access_roots):
             roots.extend(Path(root) for root in file_access_roots())
     return list(dict.fromkeys(roots))
+
+
+def held_tool_roots(context: HookContext) -> list[Path]:
+    """The folders this run's tool bindings hold the file tools of this call to (``held_root()`` -- file_ops's
+    bound ``root``), each once; none for a run without. ValueError (``held_root``'s) for a run held to a folder
+    its tools cannot use."""
+    held: list[Path] = []
+    for server in file_tool_servers(context):
+        held_root = getattr(server, "held_root", None)
+        folder = held_root() if callable(held_root) else None
+        if folder is not None:
+            held.append(Path(folder))
+    return list(dict.fromkeys(held))
 
 
 def choose_root(roots: list[Path], configured: str) -> tuple[Optional[Path], Optional[str]]:

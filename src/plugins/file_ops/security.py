@@ -32,7 +32,7 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import List
+from typing import Any, List
 
 from agent_system.utils.path_sandbox import PathSandbox, PathSandboxDenied, is_link
 
@@ -146,6 +146,11 @@ class PathValidator:
     def describe_roots(self) -> str:
         """The allowed directories as a relative path names them (PathSandbox.describe_roots)."""
         return self._sandbox.describe_roots()
+
+    def as_named(self, path: Any) -> str:
+        """*path* as a tool call of this instance names it: relative to the base or as data/..., where one does
+        (the form describe_roots gives the roots), else absolute. Relative to a root it would read from the base."""
+        return self._sandbox._as_named(Path(os.path.abspath(path)))
 
     def is_allowed_directory(self, path: Path) -> bool:
         """Check if a path is one of the allowed directories itself."""

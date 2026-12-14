@@ -189,12 +189,20 @@ plugins:
     # it keeps this agent out of the others, and the shared one excludes
     # `data/okf/coder` (config/plugins.yaml), which keeps the others out.
     # The sandbox enforces the boundary, not the prompt.
+    #
+    # Project bundles live beside it, one folder each under
+    # `data/okf/coder_projects/`: a run held to one project gets its bundle
+    # through tool bindings (`{"coder_okf/*": {"bundle": "data/okf/coder_projects/<name>"}}`),
+    # and the injection follows it. Not under `data/okf/coder`: a bundle reads
+    # every folder below it, so the default would take in every project. The
+    # shared `okf` server has to exclude this folder too.
     coder_okf:
       type: okf
       enabled: true
       description: "coder harness: durable project knowledge (OKF bundle)"
       allowed_directories:
         - data/okf/coder
+        - data/okf/coder_projects
       # Injection defaults. The agent-level hook override sets `hook_bundle`;
       # without it the hook does nothing at all.
       #

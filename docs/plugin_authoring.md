@@ -1712,6 +1712,18 @@ whatever its answer carries. `get_tools()` of
 `SchemaBasedToolMixin` takes the key off the entry before the entry reaches a
 provider; a server that overrides `get_tools` has to do the same.
 
+### Parameters only a run's caller sets
+
+A value the model must never choose -- the folder a run is held to -- is a
+`bound_only:` entry at the top of `schema.yaml`, beside `tools:` (name: schema,
+for the reader). It is in no tool's parameters. A caller that starts the run
+with tool bindings (`{"<instance>/*": {"root": "..."}}`: a state machine's
+`tool_bindings`, a sub-agent's, an MCP gateway grant's pins) hands it to every
+call of that run under `params["_bound"]` (`{"root": "..."}`), a key nothing but
+the framework can set -- model-, script- and hook-supplied `_` keys are dropped.
+A run without the binding calls the tool without `_bound`. `file_ops` is the
+example: its `call()` holds the call's sandbox to `_bound["root"]`.
+
 ### Parameter Validation
 
 The framework does no JSON-schema validation of tool arguments — it only rejects

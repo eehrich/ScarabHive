@@ -108,7 +108,7 @@ bundle root is the plugin's write lock (see @{" Writing a concept " link write})
 Agent | How
 okf_agent | curates and answers from bundles with the @{tt}okf@{utt} tools; asks which bundle when you name none
 sysadmin | its own instance @{tt}sysadmin_okf@{utt}, sandboxed to @{tt}data/okf/infra@{utt}, with the hook
-coder | its own instance @{tt}coder_okf@{utt}, sandboxed to @{tt}data/okf/coder@{utt}, with the hook
+coder | its own instance @{tt}coder_okf@{utt}, sandboxed to @{tt}data/okf/coder@{utt} and the project bundles in @{tt}data/okf/coder_projects@{utt}, with the hook
 gamedev | its own instance @{tt}gamedev_okf@{utt}, sandboxed to @{tt}data/okf/gamedev@{utt}, with the hook; the coder's hook is off there
 n8n_agent | its own instance @{tt}n8n_okf@{utt}, sandboxed to @{tt}data/okf/n8n@{utt}, with the hook
 @{body}
@@ -141,6 +141,7 @@ okf:
   excluded_directories:
     - data/okf/infra
     - data/okf/coder
+    - data/okf/coder_projects
     - data/okf/gamedev
     - data/okf/n8n
   # hook_bundle: data/okf/<bundle>
@@ -561,6 +562,11 @@ agent_config:
 Every setting of the table in @{" Setting it up " link setup} that starts
 with @{tt}hook_@{utt} can stand here and wins over the server entry. The
 bundle must lie in that instance's allowed directories.
+
+A run whose tool bindings hold the instance's @{tt}bundle@{utt} -- a state
+machine's project, @{tt}{"okf/*": {"bundle": "data/okf/shop"}}@{utt}
+-- is told that bundle's concepts instead of @{tt}hook_bundle@{utt}'s: the
+tools of that run work in it too. Two bindings that disagree inject nothing.
 
 @{h2}What it does
 

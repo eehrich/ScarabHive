@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A run held to one project through its tool bindings: file_ops takes `root` (`{"<instance>/*": {"root":
+  "<folder>"}}`) and holds every path, listing and search of that run to that folder inside its sandbox; a folder
+  it cannot use refuses every call, and a refusal names the folder. The model never sees `root`: a plugin declares
+  such parameters under `bound_only:` in its schema.yaml, and the bound value reaches the tool as
+  `params["_bound"]`, which no model, script or hook can set. The MCP gateway lists and runs those tools under a
+  grant's pins alike. The OKF injection follows a bound `bundle` instead of `hook_bundle`, and project_instructions
+  reads the held folder's AGENTS.md. The coder's knowledge instance also reaches `data/okf/coder_projects/`, one
+  bundle per project, excluded from the shared `okf` server. `Agent.call_tool` is held to the bindings too. The
+  changed-files notice names paths as a tool call reads them (from the base), not relative to an allowed folder.
 - Agents: `agent_config.fixed_vars` -- the variables a configuration is written with. Every `{{ name }}` of them in
   the agent_config (values and keys: allowlist, hook overrides, a tool preload's tool) is filled in when the agent
   is resolved -- in every layer of its chain, before inheritance merges them -- so an agent derived with `type:`

@@ -104,6 +104,7 @@ plugins:
       excluded_directories:
         - data/okf/infra
         - data/okf/coder
+        - data/okf/coder_projects
         - data/okf/gamedev
         - data/okf/n8n
       # Consumer hook (context injection) is opt-in per agent via

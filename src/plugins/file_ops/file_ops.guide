@@ -128,6 +128,24 @@ Paths an agent never types are guarded too. A search only walks the
 allowed folders and never enters a linked folder or a junction; a linked
 file is found only when its target lies inside an allowed folder.
 
+@{h2}A run held to one folder
+
+A run can be held to one folder inside the instance's folders: the one who
+starts it -- a state machine for its project, a caller -- passes the tool
+binding @{tt}{"coder_fs*/*": {"root": "data/workspace/shop"}}@{utt}. Every
+call of that run then works inside that folder only: paths, listings, both
+searches, the semantic search's hits and the changed-files notice. The
+sub-agents it starts inherit the binding; the pattern names the instances it
+holds -- @{tt}coder_fs*@{utt} takes the reviewers' @{tt}coder_fs_ro@{utt}
+too, @{tt}coder_fs/*@{utt} would leave them the whole tree. An empty folder
+name is refused like one outside. The model cannot choose or change
+it -- @{tt}root@{utt} is in no tool's parameters (@{tt}bound_only@{utt} in
+the plugin's @{tt}schema.yaml@{utt}). A relative path still counts from
+the project, as without it. A folder outside the instance's folders, or
+one that does not exist, holds the run to nothing: every call is refused.
+The project's @{tt}AGENTS.md@{utt} (project_instructions) is read from the
+held folder as well.
+
 @{h2}What an agent cannot do inside
 
 @{bullet}Delete, move or rename an allowed folder itself -- only what is in
@@ -494,7 +512,9 @@ minimum -- @{tt}max_results@{utt} 1 to 1000 for list_directory, 1 to 500
 for search_files and grep_search, 1 to 50 for semantic_search,
 @{tt}context_lines@{utt} 0 to 10, read_file's @{tt}limit@{utt} at least 1. A refusal outside the folders reads "Path
 is outside the allowed directories: X. Allowed: A, B" -- the model learns
-where it may work.
+where it may work. In a run held to one folder the refusal names that
+folder alone; one held to a folder the instance cannot use reads "This run
+is held to the folder X, which this file tool cannot use: ...".
 
 The chat's status line ends with the result: "Read main.py: 120/120
 lines", "Created notes.md: 9 bytes", "Replaced in main.py: 1
@@ -520,6 +540,9 @@ holds.
 after a restart its last edits are listed once in the change note.
 @{bullet}A change that keeps a file's modification time is not seen by the
 index pass, nor by the change note.
+@{bullet}A held run's tool descriptions name all of the instance's folders
+-- they are shared by every run of an agent, for the prompt cache. Its
+first call outside the held folder learns the folder from the refusal.
 @endnode
 
 @node setup "Setting it up"

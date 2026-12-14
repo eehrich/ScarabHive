@@ -251,7 +251,8 @@ class ToolInvoker:
             # does not run.
             return params, (f"{openai_tool_name} is not callable in this run: an external tool cannot be held "
                             "to the run's tool bindings")
-        return hold(bindings, name, server_name, params, await self._agent.tool_parameter_names(name, session_id))
+        return hold(bindings, name, server_name, params, await self._agent.tool_parameter_names(name, session_id),
+                    self._agent.tool_bound_only(name))
 
     async def execute_external_tool(self, tc: Dict, tool_name: str, openai_tool_name: str,
                                     params: Dict[str, Any], step: int, request_id: str | None = None,

@@ -658,6 +658,26 @@ async def test_a_named_root_outside_the_file_tools_is_not_read(registered, proje
     assert model.notes(0) == [], model.requests[0]
 
 
+async def test_a_run_held_to_a_folder_reads_that_folders_file(registered, project):
+    """A run whose tool bindings hold the file tools to one folder (file_ops's root) works there: its file is
+    read, not the configured root's; a folder its tools cannot use reads none."""
+    (project / "AGENTS.md").write_text("the whole sandbox\n", encoding="utf-8")
+    (project / "app").mkdir()
+    (project / "app" / "AGENTS.md").write_text("the held project\n", encoding="utf-8")
+    hook = {"enabled": True, "root": str(project)}
+
+    async def notes(root: str) -> list[str]:
+        agent, model = _agent(project, hook=hook), _Model()
+        agent.llm = model
+        [event async for event in agent.run_events("task", session_id=f"held-{abs(hash(root))}",
+                                                   tool_bindings={"proj_fs/*": {"root": root}})]
+        return model.notes(0)
+
+    [held] = await notes(str(project / "app"))
+    assert "the held project" in held and "the whole sandbox" not in held
+    assert await notes(str(project.parent)) == [], "a run held to a folder it cannot use read the configured root's"
+
+
 async def test_a_nested_root_is_part_of_the_project_around_it(registered, project):
     """The coder's `src/` lies inside its `.`: one project, not two."""
     (project / "src").mkdir()

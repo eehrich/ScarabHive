@@ -325,6 +325,20 @@ class TestCalls:
         assert failed and "project_id is fixed to 12" in text
         assert [(p["project_id"], p["text"]) for _, p in store.received] == [(12, "a"), (12, "b")]
 
+    async def test_a_bound_only_value_hides_no_tool_and_reaches_it_under_bound(self, gateway):
+        """A server's bound_only parameter (file_ops's root) is in no schema: its tools stay listed without it, and
+        the pinned value reaches the tool under _bound -- not refused as one the tool does not take."""
+        app, store = gateway
+        store.bound_only_parameters = frozenset({"root"})
+        token = issue(pinned={"store_*": {"root": "proj"}})
+        async with session_of(app, token) as session:
+            tools = {tool.name: tool.input_schema for tool in (await session.list_tools()).tools}
+        assert sorted(tools) == ["store_any", "store_batch", "store_echo", "store_global"]
+        assert "root" not in str(tools) and "_bound" not in str(tools)
+        failed, text = await call(app, token, "store_global", {"text": "a"})
+        assert not failed, text
+        assert [(name, params["_bound"]) for name, params in store.received] == [("store_global", {"root": "proj"})]
+
     async def test_allowed_values_reach_into_lists(self, gateway):
         app, store = gateway
         token = issue(pinned={"store_*": {"project_id": 1}}, allowed={"store_batch": {"operations[].op": ["get"]}})

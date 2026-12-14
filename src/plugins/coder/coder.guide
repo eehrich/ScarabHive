@@ -195,7 +195,11 @@ again only when the selection changed, which within one turn it does not
 -- unless the coder wrote a concept.
 
 The bundle has its own OKF instance, @{tt}coder_okf@{utt}, sandboxed to
-this one directory: the coder cannot write into another agent's bundle.
+this directory and to @{tt}data/okf/coder_projects@{utt}, where each project
+held through tool bindings keeps a bundle of its own
+(@{tt}{"coder_okf/*": {"bundle": "data/okf/coder_projects/<name>"}}@{utt}:
+the injection follows it). The coder cannot write into another agent's
+bundle, and the shared @{tt}okf@{utt} server excludes both folders.
 
 @{h2}The skills
 
@@ -431,7 +435,7 @@ ignoring case.
 
 @{table}
 Key | Value | Default in code
-allowed_directories | data/okf/coder | --
+allowed_directories | data/okf/coder, data/okf/coder_projects | --
 hook_max_concepts | 10 | 6
 hook_graph_depth | 1 | 1
 max_concept_file_kb | 512 | 512

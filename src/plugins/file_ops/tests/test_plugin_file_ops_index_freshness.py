@@ -70,6 +70,13 @@ def tree(tmp_path):
     return root
 
 
+@pytest.fixture(autouse=True)
+def _calls_read_from_the_tree(tree, monkeypatch):
+    """The base a relative path counts from is where the server starts; started in the tree, the notice
+    names its files as a call reads them ("pkg/tea.py")."""
+    monkeypatch.chdir(tree)
+
+
 def build_server(tmp_path: Path, roots, name: str = "idx", **search_config) -> FileOpsServer:
     server_config = ToolServerConfig(type="file_ops", enabled=True)
     server_config.allowed_directories = [str(r) for r in roots]
@@ -440,6 +447,32 @@ class TestTheChangedFilesNotice:
         [note] = _notes(context)
         assert note.role == "developer" and "added: kettle.py" in note.content
         assert context.messages[-1] is note, "appended, never inserted"
+        await server.search_engine.stop()
+
+    async def test_a_run_held_to_a_folder_is_told_of_that_folder_only(self, tmp_path, tree):
+        """A run its tool bindings hold to one folder (file_ops's root) hears of
+        that folder, named as its calls read them -- not of the rest of the tree;
+        one held to a folder it cannot use hears of nothing."""
+        from agent_system.core.request_context import current_tool_bindings
+
+        server = await built(tmp_path, tree)
+        (tree / "kettle.py").write_text(KETTLE)
+        (tree / "pkg" / "cup.py").write_text(KETTLE)
+
+        async def notes(root: str) -> list:
+            context = _context(_turns(tree))
+            token = current_tool_bindings.set({"idx/*": {"root": root}})
+            try:
+                await server.on_pre_llm_call(context)
+            finally:
+                current_tool_bindings.reset(token)
+            return _notes(context)
+
+        assert await notes("") == [], "a run held to nothing was told of the whole tree"
+        [note] = await notes(str(tree / "pkg"))
+        assert "added: pkg/cup.py" in note.content and "kettle" not in note.content, note.content
+        read = await server.call("idx_read_file", {"filePath": "pkg/cup.py", "_bound": {"root": str(tree / "pkg")}})
+        assert read["status"] == "success", f"the name the notice gave cannot be read: {read}"
         await server.search_engine.stop()
 
     async def test_its_own_edits_are_left_out(self, tmp_path, tree):

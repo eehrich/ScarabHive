@@ -16,7 +16,9 @@ with its own on top -- it can only be held tighter; an AgentCaller call goes thr
 other run it starts (an agent or a machine called as a tool) starts with bindings of its own (none, unless its caller
 passes some); a run that must stay inside its bindings gets no such tool, its allowlist decides that. The model
 sees a bound parameter in the tool's schema as before (schemas are shared by every session of an agent, for the
-prompt cache); a call that asks for another value is refused with the value to leave out.
+prompt cache); a call that asks for another value is refused with the value to leave out. A parameter a server
+takes only from bindings (``bound_only:`` in its schema.yaml -- file_ops's ``root``) is in no schema at all: its
+value reaches the tool under ``_bound``.
 
 Every later run must be handed them again; nothing reads them from the session. The sub-agent manager and a
 stategraph machine keep a bound instance's in its metadata for its continues, and a sub-agent's session is never woken (SessionPresence.notify
@@ -86,23 +88,27 @@ def values_for(bindings: Optional[Bindings], tool_name: str, server_name: Option
 
 
 def hold(bindings: Optional[Bindings], tool_name: str, server_name: Optional[str], params: dict[str, Any],
-         declared: Optional[Collection[str]]) -> tuple[dict[str, Any], Optional[str]]:
+         declared: Optional[Collection[str]], hidden: Collection[str] = ()) -> tuple[dict[str, Any], Optional[str]]:
     """*params* with the bound values in, or the refusal the caller hands back instead of running the call.
 
     *declared* are the parameters the tool takes (None: unknown, an external tool). A bound tool that does not
-    take a bound parameter is refused: it would ignore the value, and the binding would hold nothing."""
+    take a bound parameter is refused: it would ignore the value, and the binding would hold nothing. *hidden* are
+    the ones it takes only from a binding (its server's ``bound_only_parameters``): their values go under
+    ``_bound``, which no caller can set (drop_runtime_params)."""
     values, problem = values_for(bindings, tool_name, server_name)
     if problem or not values:
         return params, problem
-    missing = sorted(key for key in values if declared is None or key not in declared)
+    missing = sorted(key for key in values if key not in hidden and (declared is None or key not in declared))
     if missing:
         return params, (f"{tool_name} is not callable in this run: it does not take {', '.join(missing)}, which "
                         "this run's tool bindings fix")
-    for key, value in values.items():
+    shown = {key: value for key, value in values.items() if key not in hidden}
+    for key, value in shown.items():
         if key in params and params[key] != value:
             return params, (f"{key} is fixed to {value!r} for this run; this call asked for {params[key]!r}. "
                             f"Leave {key} out.")
-    return {**params, **values}, None
+    bound = {key: value for key, value in values.items() if key in hidden}
+    return {**params, **shown, **({"_bound": bound} if bound else {})}, None
 
 
 def without_bound(parameters: dict[str, Any], values: dict[str, Any]) -> dict[str, Any]:

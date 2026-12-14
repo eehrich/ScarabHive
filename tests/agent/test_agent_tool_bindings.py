@@ -195,6 +195,26 @@ class TestTheRunsOwn:
         finally:
             current_tool_bindings.reset(token)
 
+    async def test_a_pre_llm_call_hook_sees_the_runs_bindings(self):
+        """What a hook that follows a binding (the OKF injection's bundle) reads, every step of the run."""
+        from agent_system.hooks import HookResult, HookType, PluginHook
+        from agent_system.hooks.registry import get_hook_registry
+
+        seen: list[Any] = []
+
+        class _Look(PluginHook):
+            async def on_pre_llm_call(self, context):
+                seen.append(current_tool_bindings.get())
+                return HookResult(success=True, modified=False)
+
+        registry = get_hook_registry()
+        await registry.register_hook(HookType.PRE_LLM_CALL, "bind.look", _Look("bind.look"))
+        try:
+            await _run(_call("c1", "files_note", text="a"))
+        finally:
+            await registry.unregister_hook(HookType.PRE_LLM_CALL, "bind.look")
+        assert seen == [BINDINGS, BINDINGS], seen
+
     async def test_a_stream_closed_early_gives_the_callers_back(self):
         files = _Files()
         agent = _agent(files)
@@ -262,6 +282,45 @@ class TestDispatch:
             current_tool_bindings.reset(token)
         await agent.dispatch_tool_call("files_write", {"text": "d", "path": "free.md"}, session_id="bound-1")
         assert [p["path"] for _, p in files.received] == ["out.md", "free.md"]
+
+    async def test_a_bound_only_parameter_reaches_the_tool_under_bound_and_no_caller_sets_it(self):
+        """A server's ``bound_only_parameters`` are in no schema: the value goes under ``_bound``, on both paths."""
+        files = _Files()
+        files.bound_only_parameters = frozenset({"root"})
+        agent = _agent(files)
+        bindings = {"files/*": {"root": "proj"}, "files/files_write": {"path": "out.md"}}
+        token = current_tool_bindings.set(bindings)
+        try:
+            await agent.dispatch_tool_call("files_note", {"text": "a", "_bound": {"root": "elsewhere"}},
+                                           session_id="bound-1")
+        finally:
+            current_tool_bindings.reset(token)
+        agent.llm = _Model(_call("c1", "files_write", text="b"))
+        [event async for event in agent.run_events("go", session_id="bound-4", tool_bindings=bindings)]
+        assert [(n, p.get("_bound"), p.get("path")) for n, p in files.received] == [
+            ("note", {"root": "proj"}, None), ("write", {"root": "proj"}, "out.md")], files.received
+        assert hold({"files/*": {"root": "proj"}}, "files_note", "files", {}, {"text"}, {"root"}) == (
+            {"_bound": {"root": "proj"}}, None)
+
+
+    async def test_call_tool_is_held_to_the_bindings_in_the_context(self):
+        """Agent.call_tool (a task_switch precondition, AgentCaller) goes the dispatch's way: held, or refused."""
+        agent = _agent(_Files())
+        invoked: list[tuple[str, dict[str, Any]]] = []
+
+        async def invoke(tool_name, params):   # the bare call behind it: its registry lookup is not the point
+            invoked.append((tool_name, dict(params)))
+            return {"status": "ok"}
+
+        agent._tool_execution_manager._invoke_tool = invoke
+        token = current_tool_bindings.set(BINDINGS)
+        try:
+            await agent.call_tool("files_write", {"text": "a"})
+            refused = await agent.call_tool("files_write", {"text": "b", "path": "x.md"})
+        finally:
+            current_tool_bindings.reset(token)
+        assert refused["status"] == "error" and "path is fixed" in refused["error"], refused
+        assert invoked == [("files_write", {"text": "a", "path": "out.md"})]
 
 
 class TestAgentCaller:

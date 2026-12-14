@@ -705,6 +705,13 @@ class Agent(
             params: Parameters to pass to the tool
             
         Returns:
-            The tool's result
+            The tool's result; a call the run's tool bindings refuse answers with the refusal, not run
         """
+        from .components.tool_execution import ToolDispatchError
+
+        try:
+            params = await self.held_to_run_bindings(tool_name, self._resolve_flat_tool_name(tool_name)[1], params,
+                                                     params.get("_session_id"))
+        except ToolDispatchError as refused:
+            return {"status": "error", "error": str(refused), "error_type": "tool_bindings"}
         return await self._tool_execution_manager._invoke_tool(tool_name, params)

@@ -233,6 +233,33 @@ class UsableToolsMixin:
         found = declared(self.get_run_tool_schemas(session_id))
         return found if found is not None else declared(await self.build_llm_tool_schemas())
 
+    def tool_bound_only(self: Agent, tool_name: str) -> frozenset[str]:
+        """The parameters *tool_name* takes only from a run's tool bindings: its server's ``bound_only_parameters``
+        (schema_mixin), none for a tool whose server declares none."""
+        server, _ = self._resolve_flat_tool_name(tool_name)
+        hidden = getattr(server, "bound_only_parameters", None)
+        return hidden if isinstance(hidden, frozenset) else frozenset()
+
+    async def held_to_run_bindings(self: Agent, tool_name: str, server_name: Optional[str],
+                                   params: Dict[str, Any], session_id: Optional[str] = None) -> Dict[str, Any]:
+        """*params* held to the running agent's tool bindings (tool_bindings.hold), or ToolDispatchError with the
+        refusal. Every call that does not go through the model's tool step comes here: dispatch_tool_call and
+        call_tool (a precondition, AgentCaller)."""
+        from ....core.request_context import current_tool_bindings
+        bindings = current_tool_bindings.get()
+        if not bindings:
+            return params
+        from ..components.tool_bindings import hold, values_for
+        from ..components.tool_execution import ToolDispatchError
+        values, conflict = values_for(bindings, tool_name, server_name)
+        if not (values or conflict):
+            return params
+        held, refusal = hold(bindings, tool_name, server_name, params,
+                             await self.tool_parameter_names(tool_name, session_id), self.tool_bound_only(tool_name))
+        if refusal:
+            raise ToolDispatchError(refusal)
+        return held
+
     def _resolve_flat_tool_name(self: Agent, tool_name: str):
         """Resolve a flat tool name (e.g. 'notes_json_manage_json') to
         (server, server_name). Returns (None, None) if nothing matches.
@@ -388,15 +415,8 @@ class UsableToolsMixin:
         # Held to the run's tool bindings -- the gateway's grant sets them for its calls -- after the hooks
         # and the injected values, so neither can ask for another value than the run's.
         from ....core.request_context import current_tool_bindings
-        bindings = current_tool_bindings.get()
-        if bindings:
-            from ..components.tool_bindings import hold, values_for
-            values, conflict = values_for(bindings, tool_name, server_name)
-            if values or conflict:
-                params, refusal = hold(bindings, tool_name, server_name, params,
-                                       await self.tool_parameter_names(tool_name, session_id))
-                if refusal:
-                    raise ToolDispatchError(refusal)
+        if current_tool_bindings.get():
+            params = await self.held_to_run_bindings(tool_name, server_name, params, session_id)
 
         params = inject_runtime_params(
             params, session_id=session_id, user_id=user_id,

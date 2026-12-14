@@ -76,6 +76,10 @@ web_ui: {}      # optional, see skill panel-authoring
   still is never a loop. `SchemaBasedToolMixin.get_tools()` takes the key off the
   entry -- the entry goes to the provider as it is. A server that overrides
   `get_tools` loses that.
+- **`bound_only:`** at the top of `schema.yaml` (name: schema): parameters every
+  tool of the server takes only from a run's tool bindings -- in no schema, so the
+  model never sets one; the value arrives as `params["_bound"][name]`, which no
+  caller can forge. file_ops's `root` (a run held to one folder) is the example.
 
 ## Handler contract
 

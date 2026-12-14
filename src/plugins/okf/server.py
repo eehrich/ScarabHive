@@ -993,6 +993,20 @@ class OkfServer(SchemaBasedToolServer):
     # Consumer hook — fold a bundle into agent context (opt-in per agent)
     # ------------------------------------------------------------------
 
+    def _bound_bundle(self) -> Optional[str]:
+        """The bundle this run's tool bindings hold this instance's search to (``{"<instance>/*": {"bundle": ...}}``,
+        a state machine's or a caller's project), "" when two of them disagree or it is bound empty (every call
+        is refused then, and nothing is injected), None for a run without. The injection follows it: a run held to one bundle is told
+        what that bundle knows, not what ``hook_bundle`` -- the agent's default -- does."""
+        from agent_system.core.request_context import current_tool_bindings
+        from agent_system.servers.agent.components.tool_bindings import values_for
+
+        values, conflict = values_for(current_tool_bindings.get(), f"{self.name}_search", self.name)
+        if conflict:
+            return ""
+        # Bound empty (a caller's template that rendered nothing): held, to nothing -- every call is refused.
+        return str(values["bundle"]) if "bundle" in values else None
+
     async def on_pre_llm_call(self, context: "HookContext") -> "HookResult":
         """Append relevant OKF concepts to the history before the LLM call
         ('wiki as context'). Dual retrieval: a few lexical seeds against
@@ -1012,7 +1026,8 @@ class OkfServer(SchemaBasedToolServer):
         from agent_system.hooks import HookResult
         try:
             hc = getattr(context, "hook_config", None) or {}
-            bundle_path = hc.get("hook_bundle", self._hook_bundle)
+            bound = self._bound_bundle()
+            bundle_path = hc.get("hook_bundle", self._hook_bundle) if bound is None else bound
             if not bundle_path:
                 return HookResult(success=True, modified=False)
             max_concepts = int(hc.get("hook_max_concepts", self._hook_max_concepts))

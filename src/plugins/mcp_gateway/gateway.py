@@ -91,7 +91,8 @@ class Gateway:
             if server is None:
                 continue  # an external MCP tool: programmatic dispatch cannot run it
             parameters = function.get("parameters") or {"type": "object", "properties": {}}
-            if hold(pinned, name, server_name, {}, set(parameters.get("properties") or {}))[1]:
+            if hold(pinned, name, server_name, {}, set(parameters.get("properties") or {}),
+                    runner.tool_bound_only(name))[1]:
                 continue
             found[name] = (str(function.get("description") or ""), parameters,
                            values_for(pinned, name, server_name)[0])
@@ -169,8 +170,10 @@ class Gateway:
         _description, parameters, bound = visible[name]
         server_name = runner._resolve_flat_tool_name(name)[1]
         complete, problem = hold(grant.pinned, name, server_name, arguments,
-                                 set(parameters.get("properties") or {}))
-        problem = problem or grants.refusal(grant, name, complete) or _schema_problem(name, parameters, complete)
+                                 set(parameters.get("properties") or {}), runner.tool_bound_only(name))
+        # _bound: a server's bound_only values, in no schema (tool_bindings.hold); dispatch_tool_call puts them in
+        checked = {key: value for key, value in complete.items() if key != "_bound"}
+        problem = problem or grants.refusal(grant, name, checked) or _schema_problem(name, parameters, checked)
         if problem:
             return problem, [], True
         problem = self._seed(grant, runner)

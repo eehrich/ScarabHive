@@ -202,6 +202,33 @@ async def test_a_filter_selects_from_more_than_the_top_hits(tmp_path, tree):
     await server.search_engine.stop()
 
 
+async def test_a_run_held_to_a_folder_gets_its_folders_nearest(tmp_path, tree):
+    """A run its tool bindings hold to one folder (file_ops's root): the
+    nearest of the whole tree lie elsewhere as a rule, so the search looks
+    deeper, as for a filter -- and an empty answer says why."""
+    project = tree / "project"
+    project.mkdir()
+    (tree / "auth.py").rename(project / "auth.py")
+    for i in range(12):
+        (tree / f"note_{i}.md").write_text(
+            f"# Session {i}\n\nHow a login session is ended and revoked.\n",
+            encoding="utf-8")
+    server = build_server(tmp_path, tree)
+    await server.search_engine.rebuild_index(incremental=False)
+
+    held = await server.call("idx_semantic_search", {
+        "query": "end a login session", "max_results": 2, "_bound": {"root": str(project)}})
+    empty = (tree / "empty")
+    empty.mkdir()
+    nothing = await server.call("idx_semantic_search", {
+        "query": "end a login session", "_bound": {"root": str(empty)}})
+
+    assert held["results"], held.get("message")
+    assert all(Path(m["file_path"]).parent == project.resolve() for m in held["results"]), held
+    assert nothing["count"] == 0 and str(empty.resolve()) in nothing["message"], nothing
+    await server.search_engine.stop()
+
+
 async def test_a_filter_that_matches_nothing_says_that_and_not_nothing(
     tmp_path, tree
 ):

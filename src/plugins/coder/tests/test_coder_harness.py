@@ -226,9 +226,25 @@ class TestKnowledgeBundleIsIsolatedAndReachable:
             "coder can write into every other agent's bundle -- the sysadmin's "
             f"infra runbooks included: {sorted(roots)}"
         )
-        assert len(roots) == 1, (
-            f"the harness bundle should be exactly one root, got {sorted(roots)}"
+        # The default bundle and the project bundles' folder side by side: a
+        # bundle reads every folder below it, so one inside the other would
+        # pour every project into the default injection.
+        resolved = [Path(root).resolve() for root in roots]
+        nested = [(a, b) for a in resolved for b in resolved if a != b and b in a.parents]
+        assert len(roots) == 2 and not nested, (
+            f"coder_okf should hold its bundle and the project bundles' folder, "
+            f"neither inside the other, got {sorted(roots)}"
         )
+
+    def test_the_shared_okf_server_cannot_reach_the_coders_folders(self, config):
+        """The shared server's sandbox (data/okf) contains them: without the
+        carve-out every agent holding okf/* writes what the coder is injected."""
+        from plugins.okf.server import OkfServer
+
+        shared = OkfServer("okf", config, config.plugins.servers["okf"])
+        for root in getattr(config.plugins.servers["coder_okf"], "allowed_directories"):
+            with pytest.raises(ValueError, match="outside the allowed OKF directories"):
+                shared._resolve_bundle(f"{root}/any")
 
     def test_the_injected_bundle_resolves_inside_that_sandbox(self, config):
         """The hook logs at debug and returns quietly when the bundle is

@@ -106,6 +106,15 @@ class SchemaBasedToolMixin(SchemaBaseMixin):
         return tools
 
     @property
+    def bound_only_parameters(self) -> frozenset[str]:
+        """Parameters every tool of this server takes only from a run's tool bindings (``bound_only:`` at the top of
+        schema.yaml, each with its schema for the reader): no tool schema shows them, so the model never sets one, and
+        a bound value reaches the tool under ``params["_bound"]`` -- a key nothing but the framework can put into a
+        call (tool_call_contract.drop_runtime_params). A run without such a binding calls the tool as before."""
+        declared = self._load_schema().get("bound_only")
+        return frozenset(str(key) for key in declared) if isinstance(declared, dict) else frozenset()
+
+    @property
     def status_query_tools(self) -> dict[str, frozenset[str]]:
         """The tools of this server that declared ``status_query`` (get_tools), each with the answer keys its
         comparison leaves out."""

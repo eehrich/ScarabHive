@@ -72,7 +72,8 @@ on; a call before the load is not run.
 ## Knowledge bundle
 
 `{{ okf_bundle }}` — **pass as `bundle` to every `{{ harness_okf }}` call.** No
-default; a call without it fails.
+default; a call without it fails. A run held to a project's own bundle refuses
+this one and names the bundle in force: leave `bundle` out from then on.
 
 Markdown concepts with a link graph, from earlier sessions. What this task
 touches is already folded into this prompt — do not re-fetch it. Reach for the

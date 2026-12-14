@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import time
+from contextvars import ContextVar
 from itertools import islice
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -25,6 +26,10 @@ from agent_system.utils.params import bool_param as _bool_param
 from .operations import FileOperations
 from .search import FileSearchEngine, content_digest, latest_per_path
 from .security import PathValidator, SecurityError, from_git_bash
+
+#: The sandbox of the call running in this context when a run's tool bindings fix ``root`` (call); None: the
+#: instance's own. A context variable, not an attribute: one instance serves every run at once.
+_HELD: ContextVar[Optional[PathValidator]] = ContextVar("file_ops_held", default=None)
 
 
 def _whole_number(params: Dict[str, Any], key: str, default: Any) -> Any:
@@ -338,7 +343,9 @@ class FileOpsServer(SchemaBasedToolServer):
             allowed_dirs = resolved_dirs
 
         # Initialize components
-        self.validator = PathValidator(allowed_dirs, base=request_base, data_base=project_root)
+        self._validator = PathValidator(allowed_dirs, base=request_base, data_base=project_root)
+        self._bases = (request_base, project_root)
+        self._held_validators: Dict[Path, PathValidator] = {}   # call: the sandbox of each folder a run is held to
         
         # Read-only mode flag
         self.read_only = getattr(server_config, "read_only", False)
@@ -370,7 +377,7 @@ class FileOpsServer(SchemaBasedToolServer):
         # build it.
         search_config.setdefault("collection_name", f"file_ops_{name}")
 
-        self.search_engine = FileSearchEngine(self.validator.allowed_dirs, search_config)
+        self.search_engine = FileSearchEngine(self._validator.allowed_dirs, search_config)
         #: session id -> what the changed-files notice has told it (on_pre_llm_call),
         #: the most recently used last
         self._notice_state: Dict[str, _NoticeState] = {}
@@ -389,6 +396,68 @@ class FileOpsServer(SchemaBasedToolServer):
         logger.info(f"FileOperationsServer initialized with {len(allowed_dirs)} allowed directories")
         logger.info(f"Search indexing: {search_config.get('enable_indexing', True)}")
 
+    @property
+    def validator(self) -> PathValidator:
+        """The sandbox a call works in: the folder a run's tool bindings hold it to (call), else the instance's."""
+        return _HELD.get() or self._validator
+
+    async def call(self, tool: str, params: Dict[str, Any]) -> Any:
+        """A run whose tool bindings fix ``root`` (``bound_only`` in schema.yaml) has every path, search and
+        listing of this call held to that folder, which must be one inside this instance's own sandbox.
+        Relative paths count against the same base as without it: the tool descriptions stay true, and a
+        refusal names the folder as a path in them names it."""
+        bound = params.get("_bound")
+        root = bound.get("root") if isinstance(bound, dict) else None
+        if root is None:
+            return await super().call(tool, params)
+        try:
+            folder = self._held_folder(root)
+        except (SecurityError, FileNotFoundError) as error:
+            message = (f"This run is held to the folder {root}, which this file tool cannot use: {error}. "
+                       "The run that set it has to be started with another folder.")
+            status = params.get("_status")
+            if status:
+                await status.error(message[:140])
+            return {"status": "error", "error": message, "error_type": "SecurityError"}
+        held = self._held_validators.get(folder)
+        if held is None:   # one per folder: a new one each call logged its setup every time
+            held = self._held_validators[folder] = PathValidator([str(folder)], base=self._bases[0],
+                                                                 data_base=self._bases[1])
+        token = _HELD.set(held)
+        try:
+            return await super().call(tool, params)
+        finally:
+            _HELD.reset(token)
+
+    def _held_folder(self, root: Any) -> Path:
+        """*root*, a folder inside this instance's sandbox, resolved; SecurityError or FileNotFoundError if not.
+        An empty one is refused: it would resolve to the base and hold the run to nothing (a caller's template
+        that rendered empty), as an empty allowed_directories entry is."""
+        if not str(root).strip():
+            raise SecurityError("an empty folder name holds nothing")
+        folder = self._validator.validate_path(str(root), must_exist=True)
+        if not folder.is_dir():
+            raise SecurityError(f"{root} is no folder")
+        return folder
+
+    def held_root(self) -> Optional[Path]:
+        """The folder the running agent's tool bindings hold this instance's calls to (``root``), outside a call
+        too: project_instructions reads a held run's AGENTS.md from there, the changed-files notice names that
+        folder's changes. None for a run without; ValueError for one held to a folder this sandbox refuses (or
+        bindings that disagree) -- every call of it is refused, and it is told of no other folder instead."""
+        from agent_system.core.request_context import current_tool_bindings
+        from agent_system.servers.agent.components.tool_bindings import values_for
+
+        values, conflict = values_for(current_tool_bindings.get(), f"{self.name}_read_file", self.name)
+        if conflict:
+            raise ValueError(conflict)
+        if "root" not in values:
+            return None
+        try:
+            return self._held_folder(values["root"])
+        except (SecurityError, FileNotFoundError) as error:
+            raise ValueError(f"held to {values['root']!r}, which {self.name} cannot use: {error}") from error
+
     def get_template_vars(self) -> Dict[str, Any]:
         """Provide template variables for schema.yaml rendering."""
         vars = super().get_template_vars()
@@ -400,7 +469,7 @@ class FileOpsServer(SchemaBasedToolServer):
         # (/workspace/data/..., /home/user/data/...), and no prompt can name the machine's.
         # Escaped for the double-quoted YAML string it goes into: a folder outside the project is
         # absolute, and a Windows one is all backslashes.
-        vars['allowed'] = json.dumps(self.validator.describe_roots())[1:-1]
+        vars['allowed'] = json.dumps(self._validator.describe_roots())[1:-1]
         return vars
 
     def file_access_roots(self) -> list[Path]:
@@ -914,7 +983,7 @@ class FileOpsServer(SchemaBasedToolServer):
                 await status.progress(f"Searching files: {pattern}")
 
             result = await self.search_engine.search_files(
-                pattern, max_results, include_ignored=include_ignored)
+                pattern, max_results, include_ignored=include_ignored, roots=self.validator.allowed_dirs)
 
             if status:
                 found = result.get("total_found", 0)
@@ -964,7 +1033,8 @@ class FileOpsServer(SchemaBasedToolServer):
                 case_sensitive=case_sensitive,
                 max_results=max_results,
                 context_lines=context_lines,
-                include_ignored=include_ignored
+                include_ignored=include_ignored,
+                roots=self.validator.allowed_dirs,
             )
 
             if status:
@@ -1009,7 +1079,9 @@ class FileOpsServer(SchemaBasedToolServer):
             result = await self.search_engine.semantic_search(
                 query=query,
                 max_results=max_results,
-                filter_pattern=filter_pattern
+                filter_pattern=filter_pattern,
+                # the index covers the instance's tree: a held call asks for its folder's nearest
+                roots=self.validator.allowed_dirs if _HELD.get() is not None else None,
             )
 
             if status:
@@ -1078,6 +1150,10 @@ class FileOpsServer(SchemaBasedToolServer):
             if turn is None:
                 return unchanged
             head, previous = turn
+            try:
+                held = self.held_root()
+            except ValueError:     # held to a folder it cannot use: told of no other -- and nothing booked as told
+                return unchanged
             engine = self.search_engine._owner() or self.search_engine
             if not engine.config.get("enable_semantic_search", True):
                 return unchanged
@@ -1145,6 +1221,8 @@ class FileOpsServer(SchemaBasedToolServer):
             state.since = since
 
             changes = latest_per_path(news)
+            if held is not None:   # a run held to one folder is told of that folder
+                changes = [(kind, path) for kind, path in changes if Path(path).is_relative_to(held)]
             if not changes:
                 return unchanged
             hook_config = getattr(context, "hook_config", None) or {}
@@ -1230,16 +1308,9 @@ class FileOpsServer(SchemaBasedToolServer):
             limit = max(1, int(max_listed))
         except (TypeError, ValueError):
             limit = 30
-        roots = sorted((Path(r) for r in self.validator.allowed_dirs),
-                       key=lambda root: len(root.parts), reverse=True)
-
-        def shown(path: str) -> str:
-            for root in roots:
-                try:
-                    return Path(path).relative_to(root).as_posix()
-                except ValueError:
-                    continue
-            return path
+        # Named as a call of these tools reads them (from the base, or data/...): relative to an
+        # allowed folder, "src/a.py" of a folder below the base read the base's src/ instead.
+        shown = self._validator.as_named
 
         lines = []
         listed = 0

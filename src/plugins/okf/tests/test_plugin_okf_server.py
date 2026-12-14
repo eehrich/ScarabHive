@@ -714,6 +714,37 @@ class TestContextHook:
         assert self._injected(ctx) is not None
 
     @pytest.mark.asyncio
+    async def test_a_run_bound_to_another_bundle_is_told_that_bundles_concepts(
+            self, mock_system_config, tmp_path, bundle):
+        """A run whose tool bindings hold this instance's bundle (a project's) gets its concepts, not hook_bundle's;
+        bindings that disagree inject nothing; another instance's binding changes nothing."""
+        from agent_system.core.request_context import current_tool_bindings
+
+        project = tmp_path / "project"
+        project.mkdir()
+        (project / "customers.md").write_text(
+            "---\ntype: Note\ntitle: Project customers\ndescription: The project's own.\n---\n\nonly here\n",
+            encoding="utf-8")
+        srv = self._server_with_hook(mock_system_config, tmp_path, bundle)
+
+        async def injected(bindings):
+            ctx = SimpleNamespace(messages=[SimpleNamespace(role="user", content="customers")],
+                                  session_id="s1", hook_config={"hook_bundle": str(bundle)})
+            token = current_tool_bindings.set(bindings)
+            try:
+                await srv.on_pre_llm_call(ctx)
+            finally:
+                current_tool_bindings.reset(token)
+            return self._injected(ctx)
+
+        held = await injected({"okf/*": {"bundle": str(project)}})
+        assert held and "Project customers" in held and "Orders" not in held, held
+        assert await injected({"okf/*": {"bundle": str(project)}, "*_search": {"bundle": str(bundle)}}) is None
+        assert await injected({"okf/*": {"bundle": ""}}) is None, "bound empty fell back to hook_bundle"
+        unbound = await injected({"other_okf/*": {"bundle": str(project)}})
+        assert unbound and "Project customers" not in unbound, "another instance's binding moved this one"
+
+    @pytest.mark.asyncio
     async def test_graph_expansion_pulls_linked_concept(self, mock_system_config, tmp_path, bundle):
         # A query that hits ONLY orders must still pull in customers via the link.
         srv = self._server_with_hook(mock_system_config, tmp_path, bundle)
