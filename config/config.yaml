@@ -109,17 +109,30 @@ auth:
   secret_key: "published-signing-key-replace-with-your-own-0000000000"
   algorithm: "HS256"
   # The key above is published (it is in the repository): anyone can sign an
-  # admin token with it. The server logs an error at startup; true refuses to
-  # start instead. An empty or short key (under 32 characters) always does.
-  reject_default_secret_key: false
-  access_token_expire_minutes: 5256000  # ~10 years - essentially unlimited for dev
-  refresh_token_expire_days: 3650    # 10 years (not used when access token is this long)
+  # admin token with it, so the server does not start with it. The install
+  # scripts give every installation its own (config/local.env, named in
+  # config/local.yaml). An empty or short key (under 32 characters) is refused
+  # as well. false only logs an error -- for a development checkout that knows.
+  reject_default_secret_key: true
+  # A browser login is renewed while it is used: it ends after 12 hours without
+  # use, and 30 days after the password was entered however much it is used.
+  access_token_expire_minutes: 720
+  refresh_token_expire_days: 30
+  session_max_days: 30
+  # The session cookie's Secure flag: auto when the request came over HTTPS
+  # (also behind a reverse proxy that sends X-Forwarded-Proto), true, false.
+  cookie_secure: auto
+  # Failed sign-ins per minute from one address and for one account; past it
+  # the next try waits, longer the more fail (up to 15 minutes). 0: off.
+  login_attempts_per_minute: 10
 
   # Database settings
   database_path: "data/users.db"
 
-  # Security settings
-  rate_limit_enabled: false  # Disabled for development
+  # Security settings. The general rate limit counts every request of an
+  # address (scripts, icons, the panels' refresh), and behind a reverse proxy
+  # all users share one: off. Failed sign-ins have their own check (above).
+  rate_limit_enabled: false
   requests_per_minute: 60
   security_headers_enabled: true
 
@@ -129,13 +142,13 @@ auth:
   # cross-origin page read authenticated responses. Requested together, the
   # middleware drops credentials and warns.
   # The bundled UI is served same-origin (templates + /static), so it needs no
-  # credentialed CORS. For a cross-origin frontend, list its origins explicitly
-  # and set cors_credentials: true, e.g.
+  # CORS at all, and API clients (CLI, scripts) are not browsers: no foreign
+  # origin by default. For a cross-origin frontend, list its origins and set
+  # cors_credentials: true, e.g.
   #   cors_origins: ["http://localhost:3000"]
   #   cors_credentials: true
   cors_enabled: true
-  cors_origins:
-    - "*"  # Change to specific origins in production
+  cors_origins: []
   cors_credentials: false
   cors_methods:
     - "*"
@@ -154,11 +167,12 @@ auth:
   default_admin_username: "admin"
   default_admin_email: "admin@example.com"
 
-  # Self-registration (POST /auth/register, reachable without login): a new
-  # account starts inactive until an admin activates it (user management panel,
-  # agent-cli users update NAME --activate). enabled: false turns it off.
+  # Self-registration (POST /auth/register, reachable without login): off, an
+  # admin creates the accounts. Switched on, a new account starts inactive until
+  # an admin activates it (user management panel, agent-cli users update NAME
+  # --activate) -- unless require_approval is turned off as well.
   registration:
-    enabled: true
+    enabled: false
     require_approval: true
     default_role: "user"
 

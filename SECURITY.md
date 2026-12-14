@@ -149,15 +149,24 @@ Remaining limits:
   development; the shipped config sets no admin password, so the API generates
   one on its first start and shows it on the console once. The config loader expands `${VAR}` placeholders from the
   environment and `config/secrets.env`, e.g. `secret_key: "${AUTH_SECRET_KEY}"`.
-  The server does not start with an empty or short (under 32 characters) key,
-  and logs an error for a published one, such as the shipped development key;
-  `auth.reject_default_secret_key: true` makes that a startup error as well.
-- Replace the wildcard in `auth.cors_origins` with the origins you serve.
-- `POST /auth/register` is reachable by anyone who reaches the server and
-  creates a `user` account. Turn it off (`auth.registration.enabled: false`) or
-  hold new accounts until an admin activates them
-  (`auth.registration.require_approval: true`, as the shipped configuration
-  does).
+  The server does not start with an empty, short (under 32 characters) or
+  published key, such as the shipped development key
+  (`auth.reject_default_secret_key: false` lets a development checkout start
+  with an error in the log; the container refuses it regardless). In the
+  container the server also does not start with `auth.enabled: false`.
+- A browser login is renewed while it is used and ends after 12 hours without
+  use and 30 days after the password was entered
+  (`auth.access_token_expire_minutes`, `auth.session_max_days`). The session
+  cookie is HttpOnly, SameSite=Lax and Secure over HTTPS (`auth.cookie_secure:
+  auto`; behind a reverse proxy it reads `X-Forwarded-Proto`). Ten failed
+  sign-ins a minute from one address or for one account make the next try wait
+  (`auth.login_attempts_per_minute`).
+- `auth.cors_origins` is empty: no other origin's page reads an answer. List
+  only the origins of a front end you serve elsewhere.
+- `POST /auth/register` is off: an admin creates the accounts. Switched on
+  (`auth.registration.enabled: true`), anyone who reaches the server can create
+  a `user` account, held until an admin activates it
+  (`auth.registration.require_approval`, on unless turned off).
 - Keep the server on the loopback interface and put a reverse proxy with TLS
   in front of it. `docker-compose.yml` publishes the port on `127.0.0.1` only.
 - Grant `terminal`, `file_ops`, `ssh_control` and similar tools only to agents

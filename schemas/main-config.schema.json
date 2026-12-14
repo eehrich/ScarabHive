@@ -443,7 +443,7 @@
           "type": "string"
         },
         "reject_default_secret_key": {
-          "default": false,
+          "default": true,
           "title": "Reject Default Secret Key",
           "type": "boolean"
         },
@@ -456,7 +456,7 @@
           "type": "string"
         },
         "access_token_expire_minutes": {
-          "default": 30,
+          "default": 720,
           "title": "Access Token Expire Minutes",
           "type": "integer"
         },
@@ -465,13 +465,35 @@
           "title": "Refresh Token Expire Days",
           "type": "integer"
         },
+        "session_max_days": {
+          "default": 30,
+          "minimum": 1,
+          "title": "Session Max Days",
+          "type": "integer"
+        },
+        "cookie_secure": {
+          "default": "auto",
+          "enum": [
+            "auto",
+            "true",
+            "false"
+          ],
+          "title": "Cookie Secure",
+          "type": "string"
+        },
+        "login_attempts_per_minute": {
+          "default": 10,
+          "minimum": 0,
+          "title": "Login Attempts Per Minute",
+          "type": "integer"
+        },
         "database_path": {
           "default": "data/users.db",
           "title": "Database Path",
           "type": "string"
         },
         "rate_limit_enabled": {
-          "default": true,
+          "default": false,
           "title": "Rate Limit Enabled",
           "type": "boolean"
         },
@@ -2575,15 +2597,15 @@
     },
     "RegistrationConfig": {
       "additionalProperties": false,
-      "description": "Self-registration through POST /auth/register, which is reachable without login.\n\nThe defaults keep what the endpoint always did: open, the account active at once,\nrole user.",
+      "description": "Self-registration through POST /auth/register, which is reachable without login.\n\nOff by default: an admin creates the accounts. Switched on, a new account still waits\nfor an admin's approval unless require_approval is turned off as well.",
       "properties": {
         "enabled": {
-          "default": true,
+          "default": false,
           "title": "Enabled",
           "type": "boolean"
         },
         "require_approval": {
-          "default": false,
+          "default": true,
           "title": "Require Approval",
           "type": "boolean"
         },

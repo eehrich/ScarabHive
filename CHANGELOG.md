@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Secure by default (auth). The published signing key stops the start (`auth.reject_default_secret_key` now
+  defaults to true; false lets a development checkout start with an error). A browser login is renewed while it is
+  used: the token lives `auth.access_token_expire_minutes` (now 720, was ten years in `config.yaml`), so a login ends
+  after 12 hours without use, and `auth.session_max_days` (30) after the password was entered; a token valid for
+  longer is refused, which ends the ten-year tokens of the old configuration. The session cookie is Secure over HTTPS
+  (`auth.cookie_secure: auto`, reading `X-Forwarded-Proto` behind a proxy). Failed sign-ins: ten a minute from one
+  address or for one account, then the next try waits, up to 15 minutes (`auth.login_attempts_per_minute`). No foreign
+  origin by default (`auth.cors_origins: []`; an empty list now installs no CORS layer instead of the wildcard).
+  Self-registration is off by default, with approval when switched on. The general rate limit's model default is off
+  like the shipped config: it counts every request of an address, the UI's own included. The container does not start
+  with `auth.enabled: false`.
+
 ### Added
 
 - A memory limit for each process a tool starts: terminal commands, coding CLIs and what they start in turn

@@ -9,8 +9,9 @@ from __future__ import annotations
 import logging
 import secrets
 import os
+import time
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import TYPE_CHECKING, Any, Mapping, Optional
 import hashlib
 import hmac
 
@@ -18,6 +19,9 @@ import bcrypt
 from jose import JWTError, jwt
 
 from agent_system.auth.models import PASSWORD_MAX_BYTES, TokenData, UserRole
+
+if TYPE_CHECKING:
+    from starlette.responses import Response
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +32,11 @@ SECRET_KEY = os.environ.get("JWT_SECRET_KEY") or secrets.token_urlsafe(64)
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 10080  # 7 days (7 * 24 * 60)
 REFRESH_TOKEN_EXPIRE_DAYS = 30
+#: However much a login is used, it ends this many days after the password was entered (set_jwt_config).
+SESSION_MAX_DAYS = 30
+#: A browser login's token is renewed once it is this old: the cookie then carries a fresh one
+#: (auth/middleware/session_renewal.py), so a login in use does not run out.
+RENEW_AFTER_SECONDS = 600
 #: This process enforces authentication: set_jwt_config, which the API calls at start when auth is on, sets it.
 #: A run it wakes is told so (core/session_presence.spawn_wake).
 AUTH_ENFORCED = False
@@ -84,7 +93,8 @@ def create_access_token(
     else:
         expire = datetime.now(timezone.utc) + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
 
-    to_encode.update({"exp": expire, "type": token_type})
+    # iat: when it was issued -- a browser login's token is renewed once it is old enough (renewed_token)
+    to_encode.update({"exp": expire, "type": token_type, "iat": int(time.time())})
 
     encoded_jwt = jwt.encode(
         to_encode,
@@ -122,6 +132,8 @@ def decode_access_token(
         token_type: Optional[str] = payload.get("type", "access")
 
         if username is None:
+            return None
+        if token_type == "access" and not within_session(payload):
             return None
 
         # Convert role string to enum
@@ -239,8 +251,82 @@ def check_secret_key(secret_key: str, *, reject_public: bool = False) -> None:
         logger.error("%s auth.reject_default_secret_key: true makes this a startup error.", message)
 
 
+class AuthRequiredError(RuntimeError):
+    """The server does not run without authentication where it is a server for others (the container)."""
+
+
+def check_auth_enabled(enabled: bool) -> None:
+    """auth.enabled false: in the container (SCARABHIVE_CONTAINER, set by the Dockerfile) the start stops --
+    anyone who reaches the port would act as every user, admin agents included. Outside it, an error in the log:
+    a development checkout may run so, knowingly."""
+    if enabled:
+        return
+    message = ("auth.enabled is false: there is no sign-in, anyone who reaches the API acts without an account "
+               "and every agent's role gate is open")
+    if os.environ.get("SCARABHIVE_CONTAINER") == "1":
+        logger.critical("Refusing to start: %s. The container always signs in: set auth.enabled: true.", message)
+        raise AuthRequiredError(f"{message}. The container always signs in: set auth.enabled: true")
+    logger.error("%s. Only for development on this machine: set auth.enabled: true for anyone else.", message)
+
+
+def within_session(payload: Mapping[str, Any], now: Optional[float] = None) -> bool:
+    """Whether an access token's lifetime keeps to the session limit. One valid for longer than SESSION_MAX_DAYS
+    from now was issued before the limit was set (the ten-year tokens of a development config): refused. A token
+    without an expiry this server never issues -- only the signing key's holder mints one, and that holder can sign
+    any expiry: there is nothing to judge."""
+    expires = payload.get("exp")
+    if expires is None:
+        return True
+    if not isinstance(expires, (int, float)):
+        return False
+    return expires - (time.time() if now is None else now) <= SESSION_MAX_DAYS * 86400 + 60
+
+
+def renewed_token(payload: Mapping[str, Any], now: Optional[float] = None) -> Optional[str]:
+    """A fresh token for a browser login in use: the same account, role, password generation and sign-in time,
+    valid for another ACCESS_TOKEN_EXPIRE_MINUTES -- never past SESSION_MAX_DAYS after the sign-in. None while the
+    token is young (RENEW_AFTER_SECONDS), for one without a sign-in time (issued before renewal existed: it runs
+    out as it was issued), for a refresh token, and once the limit is reached."""
+    now = time.time() if now is None else now
+    signed_in, issued = payload.get("auth"), payload.get("iat")
+    if payload.get("type", "access") != "access" or not isinstance(signed_in, (int, float)) \
+            or not isinstance(issued, (int, float)) or now - issued < RENEW_AFTER_SECONDS:
+        return None
+    ends = signed_in + SESSION_MAX_DAYS * 86400
+    if now >= ends:
+        return None
+    claims = {key: payload[key] for key in ("sub", "user_id", "role", "gen", "auth") if key in payload}
+    return create_access_token(claims, expires_delta=timedelta(
+        seconds=min(ACCESS_TOKEN_EXPIRE_MINUTES * 60, ends - now)), token_type="access")
+
+
+def cookie_secure(setting: str, scheme: str, forwarded_proto: str = "") -> bool:
+    """The session cookie's Secure flag: ``auth.cookie_secure`` true or false, or with auto whether the request came
+    over HTTPS -- itself, or as the reverse proxy in front says (X-Forwarded-Proto, its first value). Believing the
+    header costs nothing: a client that claims HTTPS only gets a cookie its browser keeps from plain HTTP."""
+    if setting in ("true", "false"):
+        return setting == "true"
+    proto = forwarded_proto.split(",")[0].strip().lower()
+    return scheme == "https" or proto == "https"
+
+
+def set_session_cookie(response: "Response", access_token: str, *, secure: bool) -> None:
+    """The browser's login: the access token as an HttpOnly cookie, kept as long as the token is valid."""
+    expires = jwt.get_unverified_claims(access_token).get("exp")
+    max_age = max(0, int(expires - time.time())) if isinstance(expires, (int, float)) else ACCESS_TOKEN_EXPIRE_MINUTES * 60
+    response.set_cookie(
+        key="access_token",
+        value=access_token,
+        httponly=True,  # JavaScript cannot read it
+        secure=secure,  # cookie_secure
+        samesite="lax",  # CSRF protection
+        max_age=max_age,
+        expires=max_age,  # also for older browsers
+    )
+
+
 def set_jwt_config(secret_key: str, algorithm: str = "HS256", expire_minutes: int = 30, refresh_expire_days: int = 30,
-                   reject_default_key: bool = False) -> None:
+                   reject_default_key: bool = True, session_max_days: int = 30) -> None:
     """
     Configure JWT settings from application config.
 
@@ -254,7 +340,7 @@ def set_jwt_config(secret_key: str, algorithm: str = "HS256", expire_minutes: in
         expire_minutes: Token expiration time in minutes
         refresh_expire_days: Refresh token expiration time in days
     """
-    global SECRET_KEY, ALGORITHM, ACCESS_TOKEN_EXPIRE_MINUTES, REFRESH_TOKEN_EXPIRE_DAYS, AUTH_ENFORCED
+    global SECRET_KEY, ALGORITHM, ACCESS_TOKEN_EXPIRE_MINUTES, REFRESH_TOKEN_EXPIRE_DAYS, AUTH_ENFORCED, SESSION_MAX_DAYS
     from agent_system.config.models import AuthConfig
     # The model's default stands in the repository, and an auth section without the line gets it:
     # refused whatever reject_default_key says -- everyone could sign a login with it.
@@ -268,4 +354,5 @@ def set_jwt_config(secret_key: str, algorithm: str = "HS256", expire_minutes: in
     ALGORITHM = algorithm
     ACCESS_TOKEN_EXPIRE_MINUTES = expire_minutes
     REFRESH_TOKEN_EXPIRE_DAYS = refresh_expire_days
+    SESSION_MAX_DAYS = session_max_days
     AUTH_ENFORCED = True

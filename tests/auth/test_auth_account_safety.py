@@ -32,6 +32,9 @@ def web(db) -> TestClient:
     app = FastAPI()
     app.include_router(admin_router)
     app.include_router(auth_router)
+    from agent_system.api.auth_endpoints import registration_settings
+    from agent_system.config.models import RegistrationConfig
+    app.dependency_overrides[registration_settings] = lambda: RegistrationConfig(enabled=True, require_approval=False)
     return TestClient(app, raise_server_exceptions=False)
 
 

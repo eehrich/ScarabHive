@@ -308,7 +308,7 @@ async def update_user(
 
     logger.info(f"Admin {admin_user.username} updated user ID {user_id}")
     if own_password:
-        renew_own_login(response, updated_user, generation)
+        renew_own_login(response, updated_user, generation, request)
 
     return public_user(updated_user)
 

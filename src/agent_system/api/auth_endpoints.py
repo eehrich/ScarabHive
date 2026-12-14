@@ -12,6 +12,7 @@ import functools
 import hmac
 import logging
 import secrets
+import time
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status, Response
 from pydantic import BaseModel
@@ -34,6 +35,7 @@ from agent_system.auth.models import (
 )
 from agent_system.auth.database import get_db, PasswordChangedMeanwhile, UserDatabase
 from agent_system.auth import password_reset
+from agent_system.auth.login_throttle import LoginThrottle, keys_of
 from agent_system.config.models import AuthConfig, RegistrationConfig
 # Module import on purpose: the expiry values are rebound by
 # set_jwt_config() at startup. A from-import copies the value at import
@@ -59,41 +61,63 @@ def _unknown_user_hash() -> str:
     return get_password_hash(secrets.token_urlsafe(16))
 
 
-def _claims(user, generation: int) -> dict:
-    """What a token of this account says: who, which account, the role, and the password generation it is valid for.
+def _claims(user, generation: int, signed_in: float) -> dict:
+    """What a token of this account says: who, which account, the role, the password generation it is valid for,
+    and when the password was entered (``auth``): renewal stops ``session_max_days`` after it.
 
     The generation is the one the caller read BEFORE it checked the credentials: read after, a password changed in
     between -- by another process, the CLI -- would pass its new count to a login the change has already ended.
     """
-    return {"sub": user.username, "user_id": user.id, "role": user.role.value, "gen": generation}
+    return {"sub": user.username, "user_id": user.id, "role": user.role.value, "gen": generation,
+            "auth": int(signed_in)}
 
 
-def _set_session_cookie(response: Response, access_token: str) -> None:
-    """The browser's login: the access token as an HttpOnly cookie."""
-    # Use both max_age and expires for maximum browser compatibility
-    cookie_max_age = _security.ACCESS_TOKEN_EXPIRE_MINUTES * 60
-    response.set_cookie(
-        key="access_token",
-        value=access_token,
-        httponly=True,  # Secure: JavaScript cannot access
-        secure=False,   # Allow HTTP for local development (set True in production)
-        samesite="lax",  # CSRF protection
-        max_age=cookie_max_age,
-        expires=cookie_max_age,  # also set expires for older browsers
-    )
+def auth_settings(request: Optional[Request]) -> AuthConfig:
+    """The auth config this process enforces (app.state.auth_config); the defaults when the app carries none."""
+    state = getattr(getattr(request, "app", None), "state", None)
+    settings = getattr(state, "auth_config", None) or getattr(getattr(state, "config", None), "auth", None)
+    return settings if isinstance(settings, AuthConfig) else AuthConfig()
 
 
-def renew_own_login(response: Response, user, generation: int) -> None:
+def _set_session_cookie(response: Response, access_token: str, request: Optional[Request]) -> None:
+    """The browser's login: the access token as an HttpOnly cookie, Secure as auth.cookie_secure says for this
+    request (without one, auto counts as plain HTTP)."""
+    setting = auth_settings(request).cookie_secure
+    scheme = request.url.scheme if request is not None else "http"
+    forwarded = request.headers.get("x-forwarded-proto", "") if request is not None else ""
+    _security.set_session_cookie(response, access_token, secure=_security.cookie_secure(setting, scheme, forwarded))
+
+
+def renew_own_login(response: Response, user, generation: int, request: Optional[Request] = None) -> None:
     """A password change ends every login made before; the browser that changed its own account's stays in.
 
     ``generation`` is the account's count read BEFORE the change: the cookie is valid for the count this change
     makes, so a change another process added meanwhile (an admin's reset from the CLI) ends this login as well.
+    The password was just entered: the session limit counts from now.
     """
     _set_session_cookie(response, create_access_token(
-        data=_claims(user, generation + 1),
+        data=_claims(user, generation + 1, time.time()),
         expires_delta=timedelta(minutes=_security.ACCESS_TOKEN_EXPIRE_MINUTES),
         token_type="access",
-    ))
+    ), request)
+
+
+def _login_throttle(request: Request) -> LoginThrottle:
+    """The failed sign-ins of this app (auth.login_attempts_per_minute), one count for its life."""
+    state = request.app.state
+    throttle = getattr(state, "login_throttle", None)
+    if not isinstance(throttle, LoginThrottle):
+        throttle = state.login_throttle = LoginThrottle(auth_settings(request).login_attempts_per_minute)
+    return throttle
+
+
+def _jwt_claims(token: str) -> dict:
+    """The claims of a token already verified (decode_access_token); {} for one that cannot be read."""
+    from jose import JWTError, jwt
+    try:
+        return jwt.get_unverified_claims(token)
+    except JWTError:
+        return {}
 
 
 class MessageResponse(BaseModel):
@@ -146,6 +170,7 @@ async def register(
 @router.post("/login", response_model=Token)
 async def login(
     login_data: LoginRequest,
+    request: Request,
     response: Response,
     db: UserDatabase = Depends(get_db),
 ) -> Token:
@@ -166,6 +191,19 @@ async def login(
     Raises:
         HTTPException: If credentials are invalid
     """
+    # Too many failed sign-ins from this address or for this account: the next try waits (auth/login_throttle.py)
+    throttle = _login_throttle(request)
+    keys = keys_of(request.client.host if request.client else "", login_data.username)
+    wait = throttle.wait(keys)
+    if wait:
+        logger.warning("Sign-in refused for %ss after repeated failures (%s)", wait,
+                       str(login_data.username).replace("\n", "")[:50])
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Too many failed sign-ins: try again in {wait} seconds",
+            headers={"Retry-After": str(wait)},
+        )
+
     # Get user from database - try username first, then email
     user = db.get_user_by_username(login_data.username)
     if not user:
@@ -179,6 +217,7 @@ async def login(
     if not user:
         verify_password(login_data.password, _unknown_user_hash())
     if not user or not verify_password(login_data.password, user.hashed_password):
+        throttle.failed(keys)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect username or password",
@@ -192,10 +231,13 @@ async def login(
             detail="User account is inactive -- a new account may still need an administrator's activation"
         )
 
+    throttle.succeeded(keys)
+    signed_in = time.time()
+
     # Create access token
     access_token_expires = timedelta(minutes=_security.ACCESS_TOKEN_EXPIRE_MINUTES)
     access_token = create_access_token(
-        data=_claims(user, generation),
+        data=_claims(user, generation, signed_in),
         expires_delta=access_token_expires,
         token_type="access",
     )
@@ -203,7 +245,7 @@ async def login(
     # Create refresh token
     refresh_token_expires = timedelta(days=_security.REFRESH_TOKEN_EXPIRE_DAYS)
     refresh_token = create_access_token(
-        data=_claims(user, generation),
+        data=_claims(user, generation, signed_in),
         expires_delta=refresh_token_expires,
         token_type="refresh",
     )
@@ -212,7 +254,7 @@ async def login(
     db.update_last_login(user.id)
 
     # Set secure cookie for browser clients
-    _set_session_cookie(response, access_token)
+    _set_session_cookie(response, access_token, request)
 
     logger.info(f"User logged in: {user.username}")
 
@@ -301,18 +343,31 @@ async def refresh_token(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    # The sign-in it stands on: renewal ends session_max_days after it, however often it is refreshed. A refresh
+    # token from before sign-in times were kept counts from now -- it runs out within its own days anyway.
+    signed_in = _jwt_claims(refresh_request.refresh_token).get("auth")
+    now = time.time()
+    signed_in = signed_in if isinstance(signed_in, (int, float)) else now
+    left = signed_in + _security.SESSION_MAX_DAYS * 86400 - now
+    if left <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="The login has ended: sign in again",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
     # Create new access token
-    access_token_expires = timedelta(minutes=_security.ACCESS_TOKEN_EXPIRE_MINUTES)
+    access_token_expires = timedelta(seconds=min(_security.ACCESS_TOKEN_EXPIRE_MINUTES * 60, left))
     access_token = create_access_token(
-        data=_claims(user, token_data.generation),  # the count just checked, not one read again
+        data=_claims(user, token_data.generation, signed_in),  # the count just checked, not one read again
         expires_delta=access_token_expires,
         token_type="access",
     )
 
     # Optionally create new refresh token (rotation)
-    refresh_token_expires = timedelta(days=_security.REFRESH_TOKEN_EXPIRE_DAYS)
+    refresh_token_expires = timedelta(seconds=min(_security.REFRESH_TOKEN_EXPIRE_DAYS * 86400, left))
     new_refresh_token = create_access_token(
-        data=_claims(user, token_data.generation),
+        data=_claims(user, token_data.generation, signed_in),
         expires_delta=refresh_token_expires,
         token_type="refresh",
     )
@@ -365,6 +420,7 @@ async def put_my_preferences(
 @router.patch("/me", response_model=User)
 async def update_current_user(
     user_update: UserSelfUpdate,
+    request: Request,
     response: Response,
     current_user: User = Depends(get_current_active_user),
     db: UserDatabase = Depends(get_db),
@@ -429,7 +485,7 @@ async def update_current_user(
 
         logger.info(f"User {current_user.username} updated their profile")
         if user_update.password is not None:
-            renew_own_login(response, updated_user, generation)
+            renew_own_login(response, updated_user, generation, request)
 
         # Return User model (without sensitive data)
         return public_user(updated_user)

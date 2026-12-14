@@ -883,23 +883,29 @@ setting the password ends every login of the account. It shows once
 @{tt}auth.mail@{utt} names a mail server and a sender and
 @{tt}auth.password_reset.public_url@{utt} the address users reach the server
 at -- the link is built on it, never on what a request claims.
-@{bullet}@{b}Registration is open@{ub}: @{tt}POST /auth/register@{utt}
-creates a @{tt}user@{utt} for anyone who can reach the server; as shipped
-(@{tt}auth.registration.require_approval@{utt}) it stays inactive until an
-admin activates it. The
-login page offers no sign-up, but the route is there. To close it, set
-@{tt}auth.registration.enabled: false@{utt}.
+@{bullet}@{b}Registration is off@{ub}: an admin creates the accounts.
+Switched on (@{tt}auth.registration.enabled: true@{utt}),
+@{tt}POST /auth/register@{utt} creates a @{tt}user@{utt} for anyone who can
+reach the server, and it stays inactive until an admin activates it
+(@{tt}auth.registration.require_approval@{utt}, on unless turned off). The
+login page offers no sign-up, but the route is there.
 
 @{h2}Logging in
 
 The browser logs in on @{tt}/login@{utt}; the token is kept in an HttpOnly
-cookie (@{tt}access_token@{utt}); @{b}Log out@{ub} is in the user menu.
+cookie (@{tt}access_token@{utt}), Secure when the request came over HTTPS
+(@{tt}auth.cookie_secure@{utt}); @{b}Log out@{ub} is in the user menu. A
+login in use is renewed: the cookie gets a fresh token, so it ends only after
+@{tt}auth.access_token_expire_minutes@{utt} without use (12 hours) -- and
+@{tt}auth.session_max_days@{utt} (30) after the password was entered, however
+much it is used. Ten failed sign-ins within a minute, from one address or for
+one account, make the next try wait a minute, longer the more fail
+(@{tt}auth.login_attempts_per_minute@{utt}).
 Programs authenticate with either
 
 @{bullet}a bearer token from @{tt}POST /auth/login@{utt} (lifetime
-@{tt}auth.access_token_expire_minutes@{utt}; the shipped configuration sets
-it to years -- shorten it for anything but a local setup; renew with
-@{tt}POST /auth/refresh@{utt}), or
+@{tt}auth.access_token_expire_minutes@{utt}; renew with
+@{tt}POST /auth/refresh@{utt}, up to the same session limit), or
 @{bullet}a personal API key in the @{tt}X-API-Key@{utt} header, created with
 @{tt}POST /auth/api-key@{utt} or @{tt}agent-cli users generate-api-key@{utt}
 and revoked with @{tt}DELETE /auth/api-key@{utt} or
@@ -938,18 +944,22 @@ gate while no account has that name.
 
 @{table}
 Key | Shipped | Meaning
-@{tt}secret_key@{utt} | a public development key | signs the login tokens; set your own (the install scripts do). A published key logs an error at the start; an empty key or one under 32 characters stops it
-@{tt}reject_default_secret_key@{utt} | @{tt}false@{utt} | true: refuse to start with a published key
-@{tt}refresh_token_expire_days@{utt} | @{tt}3650@{utt} | lifetime of a refresh token
+@{tt}secret_key@{utt} | a public development key | signs the login tokens; set your own (the install scripts do). A published key, an empty key or one under 32 characters stops the start
+@{tt}reject_default_secret_key@{utt} | @{tt}true@{utt} | false: a published key only logs an error -- for a development checkout; the container refuses it anyway
+@{tt}access_token_expire_minutes@{utt} | @{tt}720@{utt} | a token's lifetime; a browser login in use is renewed, so it ends after this long without use
+@{tt}session_max_days@{utt} | @{tt}30@{utt} | a login ends this many days after the password was entered, however much it is used; a token valid for longer is refused
+@{tt}refresh_token_expire_days@{utt} | @{tt}30@{utt} | lifetime of a refresh token (within the session limit)
+@{tt}cookie_secure@{utt} | @{tt}auto@{utt} | the cookie's Secure flag: auto when the request came over HTTPS (also as a reverse proxy says in @{tt}X-Forwarded-Proto@{utt}), @{tt}true@{utt}, @{tt}false@{utt}
+@{tt}login_attempts_per_minute@{utt} | @{tt}10@{utt} | failed sign-ins per minute from one address and for one account, then the next try waits (up to 15 minutes); 0: off
 @{tt}database_path@{utt} | @{tt}data/users.db@{utt} | the user database
 @{tt}registration.default_role@{utt} | @{tt}user@{utt} | the role of a registered account (@{tt}guest@{utt} or @{tt}user@{utt})
 @{tt}mail.host@{utt}, @{tt}mail.port@{utt}, @{tt}mail.security@{utt} | unset, by security, @{tt}starttls@{utt} | the mail server the reset link goes out through. Unset, the port follows @{tt}security@{utt}: 587 for @{tt}starttls@{utt}, 465 for @{tt}ssl@{utt}, 25 for @{tt}none@{utt}. Set it where a provider blocks one, and keep @{tt}security@{utt} to the port: @{tt}ssl@{utt} speaks TLS from the first byte (465), @{tt}starttls@{utt} starts plain and switches (587, often 2525)
 @{tt}mail.timeout@{utt} | @{tt}20@{utt} | seconds a step of the conversation with the mail server may take
 @{tt}mail.username@{utt}, @{tt}mail.password@{utt}, @{tt}mail.sender@{utt} | unset | its login (the password as @{tt}${SMTP_PASSWORD}@{utt} from @{tt}secrets.env@{utt}) and the From address
 @{tt}password_reset.public_url@{utt}, @{tt}password_reset.link_minutes@{utt} | unset, @{tt}30@{utt} | where users reach the server, and how long a reset link holds
-@{tt}rate_limit_enabled@{utt}, @{tt}requests_per_minute@{utt} | @{tt}false@{utt}, @{tt}60@{utt} | requests per client and minute
+@{tt}rate_limit_enabled@{utt}, @{tt}requests_per_minute@{utt} | @{tt}false@{utt}, @{tt}60@{utt} | requests per client address and minute -- every request counts (scripts, icons, the panels' refresh), and behind a reverse proxy all users share one address; failed sign-ins have their own check
 @{tt}security_headers_enabled@{utt} | @{tt}true@{utt} | security headers on every answer
-@{tt}cors_enabled@{utt}, @{tt}cors_origins@{utt}, @{tt}cors_credentials@{utt}, @{tt}cors_methods@{utt}, @{tt}cors_headers@{utt} | on, @{tt}*@{utt}, off | CORS for a front end on another origin; the web UI needs none
+@{tt}cors_enabled@{utt}, @{tt}cors_origins@{utt}, @{tt}cors_credentials@{utt}, @{tt}cors_methods@{utt}, @{tt}cors_headers@{utt} | on, none, off | CORS for a front end on another origin (list its origins); the web UI needs none, and with no origin listed no other origin's page reads an answer
 @{tt}trusted_hosts@{utt} | unset | the host names the server answers to (patterns such as @{tt}*.example.com@{utt}); unset, any
 @{body}
 

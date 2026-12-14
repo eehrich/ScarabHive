@@ -135,14 +135,14 @@ class PluginSecurityConfig(BaseModel):
 class RegistrationConfig(BaseModel):
     """Self-registration through POST /auth/register, which is reachable without login.
 
-    The defaults keep what the endpoint always did: open, the account active at once,
-    role user."""
+    Off by default: an admin creates the accounts. Switched on, a new account still waits
+    for an admin's approval unless require_approval is turned off as well."""
     model_config = ConfigDict(extra="forbid")
 
-    enabled: bool = True
+    enabled: bool = False
     # New accounts start inactive until an admin activates them (the user management
     # panel, POST /admin/users/{id}/activate, agent-cli users update NAME --activate).
-    require_approval: bool = False
+    require_approval: bool = True
     # Never admin: whoever reaches the endpoint chooses nothing about their privileges.
     default_role: Literal["guest", "user"] = "user"
 
@@ -184,32 +184,45 @@ class AuthConfig(BaseModel):
     4. Authorization: Role-based access control
     5. Request Context: User context in agent execution
     """
-    enabled: bool = False  # Master switch for authentication system
+    enabled: bool = False  # Master switch for authentication system; in the container it cannot be off
     secret_key: str = "CHANGE_THIS_SECRET_KEY_IN_PRODUCTION"
-    # A published signing key (this default, the development key the repository ships) logs an
-    # error at startup; true refuses to start with it. Empty and short keys are always refused.
-    reject_default_secret_key: bool = False
+    # A published signing key (this default, the development key the repository ships) stops the start.
+    # false only logs an error -- for a development checkout that knows what it does. Empty and short
+    # keys are always refused, and so is a published one in the container.
+    reject_default_secret_key: bool = True
     registration: RegistrationConfig = Field(default_factory=RegistrationConfig)
     algorithm: str = "HS256"
-    access_token_expire_minutes: int = 30
+    # An access token's lifetime. A browser's login is renewed while it is used (the cookie gets a fresh
+    # token), so this is how long a login lasts without use: after 12 hours of inactivity, sign in again.
+    access_token_expire_minutes: int = 720
     refresh_token_expire_days: int = 30  # Refresh token valid for 30 days
+    # However much it is used, a login ends this many days after the password was entered: renewal
+    # stops there, and a token valid for longer than this is refused (one issued before the limit was set).
+    session_max_days: int = Field(default=30, ge=1)
+    # The session cookie's Secure flag: auto sets it when the request came over HTTPS, also behind a
+    # reverse proxy that says so in X-Forwarded-Proto; true always (HTTPS only), false never.
+    cookie_secure: Literal["auto", "true", "false"] = "auto"
+    # Failed sign-ins: at most this many per minute from one address and for one account, then the
+    # next try waits, longer the more fail (up to 15 minutes). 0 turns the check off.
+    login_attempts_per_minute: int = Field(default=10, ge=0)
 
     # Database settings
     database_path: str = "data/users.db"
 
-    # Security settings
-    rate_limit_enabled: bool = True
+    # Security settings. The general limit counts every request of an address -- scripts, icons, the
+    # panels' refresh -- and behind a reverse proxy all users share one address: off by default. Failed
+    # sign-ins have a check of their own (login_attempts_per_minute).
+    rate_limit_enabled: bool = False
     requests_per_minute: int = 60
     security_headers_enabled: bool = True
 
     # CORS settings
-    # cors_credentials defaults to False because cors_origins defaults to the
-    # wildcard, and the two are mutually exclusive (configure_cors would drop
-    # credentials and warn). Enable it together with an explicit origin
-    # allowlist for a cross-origin frontend; the bundled same-origin UI never
-    # needs it.
+    # No foreign origin by default: the bundled UI is served from the same origin and
+    # never needs CORS, and API clients (CLI, scripts) are not browsers. A cross-origin
+    # frontend names its origin here; cors_credentials goes with an explicit list only
+    # (with the wildcard configure_cors drops credentials and warns).
     cors_enabled: bool = True
-    cors_origins: List[str] = Field(default_factory=lambda: ["*"])
+    cors_origins: List[str] = Field(default_factory=list)
     cors_credentials: bool = False
     cors_methods: List[str] = Field(default_factory=lambda: ["*"])
     cors_headers: List[str] = Field(default_factory=lambda: ["*"])

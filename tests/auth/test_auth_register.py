@@ -22,12 +22,30 @@ def temp_db():
         yield setup_database(Path(tmpdir) / "users.db")
 
 
+#: registration as these tests exercise it: open, the account active at once (the defaults keep it off)
+OPEN = {"enabled": True, "require_approval": False}
+
+
 @pytest.fixture
 def client(temp_db):
+    from agent_system.api.auth_endpoints import registration_settings
+    from agent_system.config.models import RegistrationConfig
+
     app = FastAPI()
     app.include_router(router)
     app.dependency_overrides[get_db] = lambda: temp_db
+    app.dependency_overrides[registration_settings] = lambda: RegistrationConfig(**OPEN)
     return TestClient(app)
+
+
+def test_by_default_nobody_registers(temp_db):
+    """Off unless switched on: an admin creates the accounts."""
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_db] = lambda: temp_db
+    response = TestClient(app).post("/auth/register", json=NEW_USER)
+    assert response.status_code == 403, response.text
+    assert temp_db.get_user_by_username("newbie") is None
 
 
 def test_a_registered_user_is_a_plain_user(client, temp_db):
@@ -97,7 +115,7 @@ def _registration(client, **settings):
     from agent_system.api.auth_endpoints import registration_settings
     from agent_system.config.models import RegistrationConfig
 
-    client.app.dependency_overrides[registration_settings] = lambda: RegistrationConfig(**settings)
+    client.app.dependency_overrides[registration_settings] = lambda: RegistrationConfig(**{**OPEN, **settings})
     return client
 
 
@@ -156,11 +174,11 @@ def test_the_running_app_s_registration_setting_is_the_one_applied(temp_db):
     assert temp_db.get_user_by_username("newbie") is None
 
 
-def test_the_shipped_config_holds_a_self_registered_account_for_approval(monkeypatch):
+def test_the_shipped_config_lets_only_an_admin_create_accounts_and_keeps_approval(monkeypatch):
     from agent_system.config import settings
 
     monkeypatch.setattr(settings, "_load_secrets_file", lambda path: None)  # keys stay out of this process
     shipped = Path(__file__).resolve().parents[2] / "config" / "config.yaml"
     registration = settings.load_settings(str(shipped)).auth.registration
 
-    assert registration.enabled and registration.require_approval and registration.default_role == "user"
+    assert not registration.enabled and registration.require_approval and registration.default_role == "user"
