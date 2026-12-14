@@ -68,6 +68,46 @@ current_run_agent: ContextVar[Optional[Any]] = ContextVar("current_run_agent", d
 #: without, so a sub-agent's run never takes over its caller's. The run's tool calls are held to them, and so
 #: are those of a model call that is a run of its own (llm_coding_cli hands them on).
 current_tool_bindings: ContextVar[Optional[dict]] = run_value(ContextVar("current_tool_bindings", default=None))
+
+
+class OutsideContent:
+    """The tools whose outside content a run has read (servers/agent/components/data_notice.py): what it writes
+    to a store a later run is given (OKF, memory) is marked as written after that. A sub-agent's run started
+    from inside it counts for it too -- what the sub-agent read comes back in its answer -- and what its caller
+    had read counts for the sub-agent's writes: its task was written from it (outside_content_read)."""
+
+    def __init__(self, caller: Optional["OutsideContent"] = None):
+        self.sources: set[str] = set()
+        #: Reads counted so far, and the count at each source's latest read: what a call read while it ran is
+        #: told apart by it -- a source read again too, which the names alone hide (data_notice.model_copy).
+        self.reads = 0
+        self.read_at: dict[str, int] = {}
+        self._caller = caller
+
+    def add(self, source: str) -> None:
+        run: Optional[OutsideContent] = self
+        while run is not None:
+            run.sources.add(source)
+            run.reads += 1
+            run.read_at[source] = run.reads
+            run = run._caller
+
+
+#: That of the agent run this code runs in, set and reset beside current_tool_bindings (Agent.run_events, seeded
+#: from the history it carries); None outside a run.
+current_outside_content: ContextVar[Optional[OutsideContent]] = run_value(
+    ContextVar("current_outside_content", default=None))
+
+
+def outside_content_read() -> frozenset[str]:
+    """The tools whose outside content the run this code runs in has read, or the runs that started it had; none
+    outside a run."""
+    found: set[str] = set()
+    run = current_outside_content.get()
+    while run is not None:
+        found |= run.sources
+        run = run._caller
+    return frozenset(found)
 #: The tool scope of that run (layers of tool patterns, servers/agent/components/tool_scope.py), set and reset
 #: beside current_tool_bindings -- None for a run without: its calls reach every tool its allowlist gives.
 current_tool_scope: ContextVar[Optional[tuple]] = run_value(ContextVar("current_tool_scope", default=None))

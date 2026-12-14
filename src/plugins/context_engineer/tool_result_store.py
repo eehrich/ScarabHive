@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_system.llm.token_utils import estimate_content_tokens
+from agent_system.servers.agent.components.data_notice import OUTSIDE_KEYS, OUTSIDE_MARK, is_outside_content
 
 logger = logging.getLogger(__name__)
 
@@ -297,14 +298,18 @@ class ToolResultStore:
         # the other way: a caller that had a model write a few hundred tokens
         # about twenty thousand wants exactly those resent instead of a pointer
         # the next model must page through. Only that caller pays it.
-        return self.reference(short_id, tool_name, content_hash, token_count, inline_summary, reread)
+        return self.reference(short_id, tool_name, content_hash, token_count, inline_summary, reread,
+                              outside=is_outside_content(content))
 
     @staticmethod
     def reference(short_id: str, tool_name: str, content_hash: str, token_count: int,
-                  inline_summary: str | None = None, reread: str | None = None) -> str:
-        """The placeholder that stands for a stored result in the conversation."""
+                  inline_summary: str | None = None, reread: str | None = None, outside: bool = False) -> str:
+        """The placeholder that stands for a stored result in the conversation. A result that was outside content
+        (the data notice's mark, data_notice.is_outside_content) keeps the mark in front: its summary is the
+        page's words retold, and a later turn counts the history's outside content by it."""
         import json
         reference = {
+            **(OUTSIDE_MARK if outside else {}),
             "type": "tool_result_ref",
             "tool_name": tool_name,
             "ref_id": short_id,
@@ -401,15 +406,15 @@ class ToolResultStore:
         """
         session_id = session_id or self.session_id or "default"
         cursor = self._db.execute(
-            """
+            f"""
             SELECT short_id, id, tool_name, token_count, timestamp,
-                   summary, LENGTH(content)
+                   summary, LENGTH(content), {" OR ".join(["instr(content, ?) > 0"] * len(OUTSIDE_KEYS))}
             FROM tool_results
             WHERE session_id = ?
             ORDER BY timestamp ASC, id ASC
             LIMIT ? OFFSET ?
             """,
-            (session_id, limit, offset),
+            (*OUTSIDE_KEYS, session_id, limit, offset),
         )
         return [
             {
@@ -420,6 +425,7 @@ class ToolResultStore:
                 "at": row[4],
                 "summary": row[5],
                 "chars": row[6],
+                "outside": bool(row[7]),   # is_outside_content, without fetching the body
             }
             for row in cursor.fetchall()
         ]
@@ -460,6 +466,7 @@ class ToolResultStore:
                 "tokens": tokens,
                 "at": ts,
                 "chars": len(content),
+                "outside": is_outside_content(content),
                 "match": ("…" if start else "") + content[start:end]
                          + ("…" if end < len(content) else ""),
             })

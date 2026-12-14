@@ -1,5 +1,6 @@
 tools:
   - type: function
+    untrusted_output: true   # outside content: the model reads it as data
     function:
       name: "{{ name }}_web_search"
       description: "Search the web with DuckDuckGo. Returns titles, URLs and snippets; no account needed. Snippets are short -- read a promising page with the scraper afterwards."

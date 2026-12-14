@@ -337,8 +337,11 @@ sequences need them, and they cannot spell anything.
 
 It does not remove text hidden with CSS or the @{tt}hidden@{utt} attribute:
 collapsed sections and tabs are hidden the same way, and dropping them
-loses real content. The text is not marked as untrusted either. What the
-model does with a page's words is up to its prompt and the tools it has.
+loses real content. The page's text is marked as outside content: the
+model's copy of @{tt}page@{utt}'s answer carries @{tt}"untrusted"@{utt} in front of
+it, and @{tt}"role_markers"@{utt} when the page holds a chat template's role
+markers -- named, not removed. What the model does with a page's words is
+still up to its prompt and the tools it has.
 
 @{h2}Tokens and cache
 

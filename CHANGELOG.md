@@ -35,6 +35,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   current with the models (the average where a model has several), and both agents are told to search the web for
   every outside fact on their own.
 
+- Prompt injection, kept out at the point where outside text enters: a tool declares `untrusted_output: true`
+  beside `type: function` when its result is content from outside (web_scraper, tavily, duckduckgo, twitter,
+  file_ops's readers, terminal and ssh output; every external MCP tool without a declaration), and the model's copy
+  of the result carries `"untrusted"` in front of it -- data, not instructions. Any result that holds a chat
+  template's role markers (`<|im_start|>`, `<｜User｜>`, `[INST]`, `<start_of_turn>`, ...) carries `"role_markers"`
+  naming them (searched after the invisible characters are taken out). The content itself is never changed: a
+  result that has a key of the notice itself stands whole under `"result"`, and the run's events keep what the
+  tool returned. The same copy reaches a coding CLI through the mcp_gateway and a tool_preload call; an external
+  server's error text is marked as well, and a call during which the run read outside content (a sub-agent, a
+  script) answers marked though its tool declares nothing, a source the run had read before included, and so
+  does the poll, wait or info that hands over the answer of a sub-agent started without waiting. A run that read such content knows it
+  (`outside_content_read()`: its own reads and its sub-agents', the session's earlier turns, and what the run that
+  started it had read), and what it writes into knowledge later runs are given says so: an OKF concept gets
+  `outside_content:`, kept through every later write, and read, list, search and the context hook show it; a
+  memory is marked in the list and on recall; a lesson stored or extracted after it is tagged `outside-content`,
+  kept by updates and merges, injected as no instruction and named in front of a search or list showing it; a
+  context_engineer fact is marked in the context block and in `list`, as are its rows of stored and archived
+  outside results. Compaction keeps the mark: a stored or archived outside result's placeholder, a read of it from any
+  offset, and the checkpoint of pruned messages carry `"untrusted"` in front, and a summary of messages that held
+  some (context_summarizer) says it retells outside content.
+
 - `boot_id`: `GET /health`, every answer of `GET /api/requests/{id}/status` and the 202 of a detached `POST /run`
   carry an id that is new on every start of the server. A caller that watches a run sees that the process was
   restarted under it -- a restart that replaces its own process keeps the pid.

@@ -257,6 +257,8 @@ earlier is changed, so the prompt cache stays intact.
 
 Posts are text written by anyone on X, handed to the model as data. A
 post can carry instructions aimed at the model. The plugin does not filter
-or mark them; what the model does with them is up to its prompt and the
-tools it has.
+them; the tool is marked @{tt}untrusted_output@{utt}, so the model's copy
+carries @{tt}"untrusted"@{utt} in front of the answer, and @{tt}"role_markers"@{utt}
+when a post holds a chat template's role markers. The posts are unchanged;
+what the model does with them is up to its prompt and the tools it has.
 @endnode

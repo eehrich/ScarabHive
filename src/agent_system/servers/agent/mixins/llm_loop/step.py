@@ -21,6 +21,7 @@ from .....llm.message_roles import DEVELOPER
 from .....llm.models import ChatMessage
 from .....utils.json_utils import history_safe_tool_calls
 from .....utils.reasoning_artifacts import unsigned_tool_calls
+from ...components.data_notice import record_outside_content_in
 from ...components.session_tree import written_above
 from .state import LoopState, StepEnd, StepState, broken_answer_asked_again
 
@@ -205,6 +206,9 @@ class StepMixin:
                 modified_messages=modified_messages,
             )
             run.context.messages = run.messages
+            # What the hooks put in counts for the run as its own reads do: a summary or a compaction's stand-in
+            # that retells outside content (data_notice.outside_content_in).
+            record_outside_content_in(run.messages)
             # Whatever a hook staged now stands in `messages`. What is left
             # in the marker is spent, and it is poisonous from here on: the
             # code after tool execution reads a still-set marker as "a tool

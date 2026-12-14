@@ -273,7 +273,10 @@ message -- its task is the run's own note -- so nothing is preloaded there.
 before -- a later call may depend on what an earlier one set.
 @{bullet}Appends, behind the user message, one pair per call: an assistant
 message with the tool call, and the tool's answer (shown in
-@{" What the model sees " link model}).
+@{" What the model sees " link model}) -- as the model's own call of the tool
+gets it: outside content (a page, a file) with @{tt}"untrusted"@{utt} in front,
+any answer holding a chat template's role markers with @{tt}"role_markers"@{utt},
+and the run counts it as outside content it has read.
 
 The calls go through the agent's own tool dispatch:
 

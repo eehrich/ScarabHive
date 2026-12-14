@@ -271,6 +271,9 @@ earlier is changed, so the prompt cache stays intact.
 
 Excerpts, pages and Tavily's answer are text from the web, handed to the
 model as data. A page can carry instructions aimed at the model. The
-plugin does not filter or mark them; what the model does with them is up
-to its prompt and the tools it has.
+plugin does not filter them; both tools are marked @{tt}untrusted_output@{utt},
+so the model's copy carries @{tt}"untrusted"@{utt} in front of the answer, and
+@{tt}"role_markers"@{utt} when it holds a chat template's role markers. The
+content is unchanged; what the model does with it is up to its prompt and
+the tools it has.
 @endnode

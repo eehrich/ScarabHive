@@ -235,6 +235,14 @@ Each tool the grant may call, with its own name and description, and its
 parameter schema without the pinned parameters. Nothing of the gateway
 itself is added.
 
+@{h2}Results
+
+A tool's answer as the agent's own loop gives it: its JSON, with
+@{tt}"untrusted"@{utt} in front when the tool brings outside content (a page, a
+file, command output) or the call made the run read some, and
+@{tt}"role_markers"@{utt} when it holds a chat template's role markers. The
+issuing run counts it as outside content it has read.
+
 @{h2}Error answers, verbatim
 
 @{table}

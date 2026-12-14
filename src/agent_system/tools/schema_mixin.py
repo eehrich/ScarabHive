@@ -23,6 +23,17 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def server_declaration(server: Any, name: str) -> Any:
+    """A tool server's schema declaration *name* (bound_only_parameters, status_query_tools, untrusted_output_tools),
+    also through a plugin that registers a wrapper around its tool server (``tool_server``) and passes on only
+    get_tools; None for a server that declares nothing."""
+    for candidate in (server, getattr(server, "tool_server", None)):
+        value = getattr(candidate, name, None) if candidate is not None else None
+        if value is not None:
+            return value
+    return None
+
+
 class SchemaBasedToolMixin(SchemaBaseMixin):
     """Mixin providing schema-based tool loading and dispatching.
 
@@ -93,15 +104,21 @@ class SchemaBasedToolMixin(SchemaBaseMixin):
         # whether or not anything moved (a clock) -- left out, a poll of a run that stands still repeats.
         # Taken off the entry here: the entry goes to the provider as it is, and an unknown key there can be
         # refused. Copies: the loaded schema itself stays as it was read.
+        # `untrusted_output: true`: the tool's result is content from outside (a web page, a file, command
+        # output) -- the model's copy says so (servers/agent/components/data_notice.py).
         self._status_query_tools = {}
+        untrusted: set[str] = set()
         for tool in tools:
             declared = tool.get("status_query") if isinstance(tool, dict) else None
             if declared:
                 ignore = declared.get("ignore") if isinstance(declared, dict) else None
                 self._status_query_tools[str((tool.get("function") or {}).get("name"))] = frozenset(
                     str(key) for key in (ignore if isinstance(ignore, list) else ()))
-        tools = [{k: v for k, v in tool.items() if k != "status_query"} if isinstance(tool, dict) else tool
-                 for tool in tools]
+            if isinstance(tool, dict) and tool.get("untrusted_output") is True:
+                untrusted.add(str((tool.get("function") or {}).get("name")))
+        self._untrusted_output_tools = frozenset(untrusted)
+        tools = [{k: v for k, v in tool.items() if k not in ("status_query", "untrusted_output")}
+                 if isinstance(tool, dict) else tool for tool in tools]
         self._tools_cache = tools
         return tools
 
@@ -120,6 +137,13 @@ class SchemaBasedToolMixin(SchemaBaseMixin):
         comparison leaves out."""
         self.get_tools()
         return getattr(self, "_status_query_tools", {})
+
+    @property
+    def untrusted_output_tools(self) -> frozenset[str]:
+        """The tools of this server that declared ``untrusted_output: true`` (get_tools): their result is content
+        from outside, and the model reads it as data (data_notice.py)."""
+        self.get_tools()
+        return getattr(self, "_untrusted_output_tools", frozenset())
 
     def clear_schema_cache(self) -> None:
         """Clear the cached schema and tools data.

@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from agent_system.llm.message_roles import is_input
 from agent_system.llm.tool_pairs import tool_call_units
+from agent_system.servers.agent.components.data_notice import OUTSIDE_MARK, outside_content_in
 
 from .compaction_config import TOOL_RESULT_REF_TYPE, CompactionResult
 from .compaction_messages import (
@@ -93,9 +94,14 @@ class HistoryLayers:
             summary = summary[:self.config.max_summary_tokens * 4] + "..."
 
         # Preserve original role to maintain message structure (important for Gemini)
+        # An outside result keeps its mark in front (data_notice.OUTSIDE_MARK): in the summary below it is
+        # escaped, and the page's words would stand there unmarked. So does a summary that retold some: the
+        # summary keeps only its first line, and the mark is its second.
+        outside = bool(outside_content_in([msg]))
         archived_msg: dict[str, Any] = {
             "role": original_role,
             "content": json.dumps({
+                **(OUTSIDE_MARK if outside else {}),
                 "type": "archived_ref",
                 "ref_id": archive_id,
                 "summary": summary,

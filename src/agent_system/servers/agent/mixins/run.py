@@ -187,12 +187,6 @@ class RunMixin:
             if from_caller is not None:
                 llm_override, llm_profile_info_override = from_caller
 
-        # Create and start status forwarder BEFORE entering status_scope context managers
-        # This ensures the forwarder is subscribed to status_bus before any START events are generated
-        # Fixes race condition where status_scope generates events before forwarder is ready
-        status_forwarder = StatusEventForwarder()
-        await status_forwarder.start_forwarding(request_id)
-
         # Wire LLM hooks to llm_override if provided (per-request LLM clients
         # won't have hooks from __init__ since they are freshly created)
         if llm_override is not None and self._hook_manager:
@@ -211,28 +205,38 @@ class RunMixin:
         # were is what they are again when this generator ends -- and at "end", its
         # last event: a consumer that stops there (app, agent_service) never closes
         # it, and the garbage collector closes it in another task.
-        from ....core.request_context import (current_run_agent, current_run_session, current_run_skills,
-                                              current_run_pauses_for, current_run_user, current_tool_bindings,
-                                              current_tool_scope)
+        from ....core.request_context import (OutsideContent, current_outside_content, current_run_agent,
+                                              current_run_session, current_run_skills, current_run_pauses_for,
+                                              current_run_user, current_tool_bindings, current_tool_scope)
         from ..components.session_tree import pauses_for_caller, stops_pausing
         from ..components.tool_scope import scope_of
         request_before, user_before = current_request_id.get(), current_run_user.get()
         session_before, bindings_before = current_run_session.get(), current_tool_bindings.get()
         scope_before, skills_before = current_tool_scope.get(), current_run_skills.get()
         agent_before, pauses_before = current_run_agent.get(), current_run_pauses_for.get()
-        # Set here, before anything of the run can call a tool, and to None for a run without: a run started in a
-        # copy of this context binds its own (a SAM sub-agent takes these over explicitly, tool_bindings.inherited).
-        current_tool_bindings.set(tool_bindings or None)
-        current_tool_scope.set(scope_of(tool_scope))
-        current_run_skills.set(tuple(skills) if skills else None)
-        current_run_pauses_for.set(pauses_for or None)
-        if pauses_for:
-            pauses_for_caller(request_id, pauses_for)
+        outside_before = current_outside_content.get()
+        # What can raise comes before the vars are set: set, only the finally below puts them back.
+        scope = scope_of(tool_scope)
         # a sub-agent's run: what it says, for a viewer of its session
         from ....core.request_context import get_request_user
         meta = (self._session_tracker.get_session_metadata(session_id) if self._session_tracker else None) or {}
         said = run_said(request_id, session_id, self.name, meta.get("user_id") or get_request_user(request_id))
+        # Create and start status forwarder BEFORE entering status_scope context managers
+        # This ensures the forwarder is subscribed to status_bus before any START events are generated
+        # Fixes race condition where status_scope generates events before forwarder is ready.
+        # Started after what can raise above: only the finally below stops it again.
+        status_forwarder = StatusEventForwarder()
+        await status_forwarder.start_forwarding(request_id)
+        # Set here, before anything of the run can call a tool, and to None for a run without: a run started in a
+        # copy of this context binds its own (a SAM sub-agent takes these over explicitly, tool_bindings.inherited).
+        current_tool_bindings.set(tool_bindings or None)
+        current_outside_content.set(OutsideContent(outside_before))
+        current_tool_scope.set(scope)
+        current_run_skills.set(tuple(skills) if skills else None)
+        current_run_pauses_for.set(pauses_for or None)
         try:
+            if pauses_for:
+                pauses_for_caller(request_id, pauses_for)
             # Pass status_scope parameters to _run_events which will open them AFTER
             # sending the 'start' event - this ensures frontend has currentRequestId
             # before any status events arrive
@@ -259,6 +263,7 @@ class RunMixin:
                         current_run_session.set(session_before)
                         current_run_agent.set(agent_before)
                         current_tool_bindings.set(bindings_before)
+                        current_outside_content.set(outside_before)
                         current_tool_scope.set(scope_before)
                         current_run_skills.set(skills_before)
                         current_run_pauses_for.set(pauses_before)
@@ -289,6 +294,7 @@ class RunMixin:
             current_run_session.set(session_before)
             current_run_agent.set(agent_before)
             current_tool_bindings.set(bindings_before)
+            current_outside_content.set(outside_before)
             current_tool_scope.set(scope_before)
             current_run_skills.set(skills_before)
             current_run_pauses_for.set(pauses_before)
@@ -491,6 +497,9 @@ class RunMixin:
 
                 # Track messages from context for updates during loop
                 messages = context.messages
+                # what earlier turns of this session read counts for this run (data_notice)
+                from ..components.data_notice import record_outside_content_in
+                record_outside_content_in(messages)
 
                 # Phase 2: Execute main LLM loop with tool execution
                 loop_generator = self._execute_llm_loop(

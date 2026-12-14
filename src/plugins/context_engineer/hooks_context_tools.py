@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from agent_system.paths import data_path, resolve_data_path
+from agent_system.servers.agent.components.data_notice import OUTSIDE_MARK, is_outside_content, outside_content_in
 
 from .archival_memory import ArchivalMemory
 from .core_memory import CoreMemory
@@ -441,6 +442,8 @@ class ContextTools:
                 }
                 if needle:
                     row["match"] = _one_line(_around(m.content, needle, 200), 460)
+                if outside_content_in([{"role": m.role, "content": m.content, "injected_by": "archive"}]):
+                    row["outside_content"] = True
                 entries.append(row)
 
         if "tool_results" in wanted:
@@ -460,6 +463,8 @@ class ContextTools:
                     row["match"] = _one_line(r["match"], 460)
                 else:
                     row["summary"] = _one_line(r.get("summary") or "", 200)
+                if r["outside"]:
+                    row["outside_content"] = True
                 entries.append(row)
 
         if "facts" in wanted:
@@ -481,9 +486,13 @@ class ContextTools:
                 }
                 if needle:
                     row["match"] = _one_line(getattr(f, "content", ""), 460)
+                if getattr(f, "outside_content", False):
+                    row["outside_content"] = True
                 entries.append(row)
 
         out: dict[str, Any] = {
+            # what a row shows of outside content is its words: marked as a read of it is (OUTSIDE_MARK)
+            **(OUTSIDE_MARK if any(row.get("outside_content") for row in entries) else {}),
             "status": "success",
             "section": section,
             "count": len(entries),
@@ -549,6 +558,9 @@ class ContextTools:
                         "error": f"no archived message '{ref}'",
                         "hint": "list(section='history') shows valid refs"}
             base = {
+                # a slice of outside content is the page's words, escaped no more: marked as the message was
+                **(OUTSIDE_MARK if outside_content_in([{"role": entry.role, "content": entry.content,
+                                                        "injected_by": "archive"}]) else {}),
                 "status": "success", "ref": ref, "kind": "message",
                 "role": entry.role, "tool": entry.tool_name,
                 "tokens": entry.token_count, "at": entry.timestamp.isoformat(),
@@ -580,6 +592,7 @@ class ContextTools:
                     "hint": "list(section='tool_results') shows valid refs"}
 
         base = {
+            **(OUTSIDE_MARK if is_outside_content(entry.content) else {}),
             "status": "success", "ref": ref, "kind": kind,
             "tool": entry.tool_name, "tokens": entry.token_count,
             "at": entry.timestamp.isoformat(),

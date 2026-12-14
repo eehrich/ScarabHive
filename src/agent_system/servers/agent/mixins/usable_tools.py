@@ -236,9 +236,18 @@ class UsableToolsMixin:
     def tool_bound_only(self: Agent, tool_name: str) -> frozenset[str]:
         """The parameters *tool_name* takes only from a run's tool bindings: its server's ``bound_only_parameters``
         (schema_mixin), none for a tool whose server declares none."""
+        from ....tools.schema_mixin import server_declaration
         server, _ = self._resolve_flat_tool_name(tool_name)
-        hidden = getattr(server, "bound_only_parameters", None)
+        hidden = server_declaration(server, "bound_only_parameters")
         return hidden if isinstance(hidden, frozenset) else frozenset()
+
+    def tool_untrusted_output(self: Agent, tool_name: str) -> bool:
+        """Whether *tool_name*'s result is content from outside: its server's ``untrusted_output_tools``
+        (schema_mixin). A server that cannot say declares nothing."""
+        from ....tools.schema_mixin import server_declaration
+        server, _ = self._resolve_flat_tool_name(tool_name)
+        declared = server_declaration(server, "untrusted_output_tools")
+        return isinstance(declared, frozenset) and tool_name in declared
 
     async def held_to_run_bindings(self: Agent, tool_name: str, server_name: Optional[str],
                                    params: Dict[str, Any], session_id: Optional[str] = None) -> Dict[str, Any]:
@@ -458,6 +467,10 @@ class UsableToolsMixin:
         finished_at = time.time()
         logger.info("Tool %s returned (programmatic dispatch): %s",
                     tool_name, str(result)[:500])
+        if self.tool_untrusted_output(tool_name):
+            # A script's, a gateway's, a preload's call reads outside content for the run as the model's own does.
+            from ..components.data_notice import note_outside_content
+            note_outside_content(tool_name)
         if hooks is not None and hooks.wants_hooks(HookType.POST_TOOL_CALL):
             try:
                 result = await hooks.execute_post_tool_hooks(

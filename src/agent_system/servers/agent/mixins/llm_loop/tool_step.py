@@ -126,8 +126,9 @@ class ToolStepMixin:
         (schema_mixin), None for any other tool. The mapping names the tool's SERVER (tool_schema_builder), the
         server's declaration the tool."""
         try:
+            from .....tools.schema_mixin import server_declaration
             server, _ = self._resolve_flat_tool_name(tool_name_mapping.get(called) or called)
-            declared = getattr(server, "status_query_tools", None)
+            declared = server_declaration(server, "status_query_tools")
             return declared.get(called) if isinstance(declared, dict) else None
         except Exception:  # noqa: BLE001 - a server whose schema fails to load is no status query; the step goes on
             logger.debug("status_query lookup failed for %s", called, exc_info=True)

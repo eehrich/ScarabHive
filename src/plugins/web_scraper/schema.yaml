@@ -3,6 +3,7 @@
 # a tool that can only refuse is not offered.
 tools:
   - type: function
+    untrusted_output: true   # outside content: the model reads it as data
     function:
       name: "{{ name }}_page"
       description: "Read a web page as text (default) or list its links. Text is boilerplate-stripped and paged: the result says total_chars and truncated, fetch the rest with offset. Non-text URLs (PDF, images) are refused here; use {{ name }}_download for those."

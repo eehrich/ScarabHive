@@ -25,6 +25,7 @@ from typing import Any, Optional
 from mcp import types
 
 from agent_system.core import turn_runs
+from agent_system.servers.agent.components.data_notice import model_copy, read_so_far
 
 from . import grants
 from .grants import Grant, LocalTool
@@ -194,6 +195,7 @@ class Gateway:
         context = run_context((*grant.run_values, (current_request_id, request_id), (current_run_user, grant.user_id),
                                (current_tool_bindings, grant.pinned or None),
                                (current_run_session, grant.session_id or None)))
+        read_before = context.run(read_so_far)
         call = asyncio.get_running_loop().create_task(runner.dispatch_tool_call(
             name, arguments, session_id=grant.session_id, user_id=grant.user_id, request_id=request_id,
             hook_source=MODEL_SOURCE if grant.runner is not None else SOURCE, cancellation_token=grant.cancel),
@@ -239,7 +241,9 @@ class Gateway:
         if isinstance(result, dict) and "_multimodal_content" in result:
             result = dict(result)
             extra = _mcp_image_blocks(result, name)
-        text = json.dumps(result, ensure_ascii=False, default=str)
+        # The model's copy, as the agent's own loop gives it (data_notice), counted for the issuing run.
+        text = context.run(model_copy, result, name, name if runner.tool_untrusted_output(name) else None,
+                           read_before, str)
         if len(text) > self.max_result_chars:
             return (f"{name}: the result has {len(text)} characters, more than the {self.max_result_chars} this "
                     "gateway hands on. Ask for less (fewer ids, a line range, a narrower query)."), [], True

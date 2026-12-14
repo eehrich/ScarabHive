@@ -117,6 +117,7 @@ def make_agent(servers: Dict[str, Any], allowed=None, blocked=None):
         # The real authorization predicate, shared with the plugin commands
         # (agent_system.plugin_commands asks it before LISTING a command).
         tool_dispatch_denial = Agent.tool_dispatch_denial
+        tool_untrusted_output = Agent.tool_untrusted_output
 
         def __init__(self):
             self._servers = servers

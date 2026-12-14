@@ -36,6 +36,11 @@ class EvidenceType(str, Enum):
     NEUTRAL = "neutral"
 
 
+#: Tag of a lesson learned in a part of a session that had read outside content (a page, a file, command output;
+#: agent_system.servers.agent.components.data_notice): the injected lessons say so.
+OUTSIDE_CONTENT_TAG = "outside-content"
+
+
 class Lesson(BaseModel):
     """A single lesson learned by an agent."""
     id: int = 0

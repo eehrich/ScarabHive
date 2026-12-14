@@ -18,6 +18,7 @@ from agent_system.llm.tool_pairs import tool_call_owners
 from agent_system.hooks import SchemaBasedPluginHook, HookContext, HookResult
 from agent_system.llm.token_utils import estimate_token_count
 from agent_system.llm.message_roles import opens_a_turn
+from agent_system.servers.agent.components.data_notice import outside_content_in, retold_mark
 from agent_system.llm.models import ChatMessage
 from agent_system.utils.reasoning_artifacts import invalidate_reasoning_artifacts
 from agent_system.tools.status import status_bus, StatusScope
@@ -1176,8 +1177,13 @@ class ContextSummarizerPlugin(SchemaBasedPluginHook):
 
             summary_content = summary_response if isinstance(summary_response, str) else str(summary_response)
 
-            # Create summary marker with message count
+            # Create summary marker with message count -- and, when the chunk held outside content (a page, a
+            # file, command output: data_notice), that the summary retells it: the summarizer writes the page's
+            # words as its own, and a later turn would no longer count it.
             marker = f"[Summary of {len(chunk)} older messages (chunk {chunk_num}/{total_chunks})]"
+            retold = retold_mark(outside_content_in(chunk))
+            if retold:
+                marker += f"\n{retold}"
 
             # Create summary message as 'user' role so it gets persisted in sessions. injected_by: nobody typed it --
             # unmarked, every summary counted as a turn a person took (/undo, /retry, turn ages, "the last thing the

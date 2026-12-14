@@ -39,7 +39,7 @@ from typing import Any, Dict, List, Tuple
 from agent_system.hooks import SchemaBasedPluginHook, HookContext, HookResult
 from agent_system.llm.message_roles import is_injected_note
 from agent_system.llm.models import ChatMessage
-from agent_system.llm.text_sanitizer import sanitize_json_content
+from agent_system.servers.agent.components.data_notice import model_copy, read_so_far
 
 logger = logging.getLogger(__name__)
 
@@ -694,6 +694,7 @@ class ToolPreloadPlugin(SchemaBasedPluginHook):
         except Exception as e:  # noqa: BLE001 - identity is best-effort here
             logger.debug(f"tool_preload: could not resolve user_id: {e}")
 
+        untrusted = getattr(context.agent, "tool_untrusted_output", None) or (lambda name: False)
         appended: List[ChatMessage] = []
         aborted = None  # the rule whose chain a failure ended
         for rule_no, tool, params in plan:
@@ -705,6 +706,7 @@ class ToolPreloadPlugin(SchemaBasedPluginHook):
             skipped = time.monotonic() >= deadline
             call_id = f"{SKIPPED_ID_PREFIX if skipped else 'preload_'}{uuid.uuid4().hex[:10]}"
             failed = False
+            read_before = read_so_far()
             if skipped:
                 logger.warning(f"tool_preload: time budget used up, {tool} not run")
                 result = {"error": SKIPPED_TEXT}
@@ -772,8 +774,10 @@ class ToolPreloadPlugin(SchemaBasedPluginHook):
                         role="tool",
                         tool_call_id=call_id,
                         name=tool,
-                        content=sanitize_json_content(
-                            json.dumps(result, ensure_ascii=False, default=str)),
+                        # the model's copy, as the loop's own answer gives it (data_notice); a call not
+                        # run read nothing
+                        content=model_copy(result, tool, tool if not skipped and untrusted(tool) is True else None,
+                                           read_before, str),
                         timestamp=now,
                         multimodal_content=multimodal_content,
                     ),

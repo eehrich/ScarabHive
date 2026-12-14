@@ -10,6 +10,7 @@ from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING, Any
 
 from agent_system.llm.token_utils import estimate_content_tokens
+from agent_system.servers.agent.components.data_notice import is_outside_content
 
 from . import compaction_config
 from .compaction_config import (
@@ -238,7 +239,8 @@ class ToolResultCompaction:
         if _TRIAL.get():
             return ToolResultStore.reference(
                 "TR_0000000000", stored["tool_name"], "0" * 8,
-                estimate_content_tokens(stored["content"]), stored.get("inline_summary"), stored.get("reread"))
+                estimate_content_tokens(stored["content"]), stored.get("inline_summary"), stored.get("reread"),
+                outside=is_outside_content(stored["content"]))
         return await asyncio.to_thread(self.tool_store.store_and_reference, **stored)
 
     async def _written_summary(

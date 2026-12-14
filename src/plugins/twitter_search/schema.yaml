@@ -1,5 +1,6 @@
 tools:
   - type: function
+    untrusted_output: true   # outside content: the model reads it as data
     function:
       name: "{{ name }}_tweets"
       description: Search recent tweets by query and return structured tweet metadata with user info, content, and engagement stats.

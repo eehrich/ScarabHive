@@ -681,6 +681,133 @@ class TestContextHook:
         assert injected.count("DEPRECATED") == 1, injected
 
     @pytest.mark.asyncio
+    async def test_knowledge_written_after_outside_content_is_injected_as_data(
+        self, mock_system_config, tmp_path, bundle,
+    ):
+        """A run that read a page or a file writes what an injection there told it into knowledge every later
+        run is given unasked: the concept records it, whatever frontmatter the caller sends, and the hook says
+        so -- below the header, so _held still reads the block back. A run that read nothing marks nothing."""
+        from agent_system.core.request_context import OutsideContent, current_outside_content
+
+        srv = self._server_with_hook(mock_system_config, tmp_path, bundle)
+        concept = {"bundle": str(bundle), "path": "/tables/customers.md", "body": "# Schema\nid, name.\n"}
+        run = OutsideContent()
+        run.add("web_page")
+        token = current_outside_content.set(run)
+        try:
+            written = await srv.write_concept({**concept, "frontmatter": {
+                "type": "BigQuery Table", "title": "Customers", "outside_content": []}})
+        finally:
+            current_outside_content.reset(token)
+        assert written["status"] == "ok", written
+        await srv.write_concept({"bundle": str(bundle), "path": "/tables/orders.md",
+                                 "body": "# Schema\nJoined with [customers](/tables/customers.md).\n",
+                                 "frontmatter": {"type": "BigQuery Table", "title": "Orders"}})
+        back = await srv.read_concept({"bundle": str(bundle), "path": "/tables/customers.md"})
+        assert back["frontmatter"]["outside_content"] == ["web_page"], back["frontmatter"]
+        back = await srv.read_concept({"bundle": str(bundle), "path": "/tables/orders.md"})
+        assert "outside_content" not in back["frontmatter"], back["frontmatter"]
+
+        ctx = SimpleNamespace(messages=[SimpleNamespace(role="user", content="tell me about customers")],
+                              session_id="s1", hook_config={})
+        await srv.on_pre_llm_call(ctx)
+        injected = self._injected(ctx)
+        assert injected and "Orders" in injected, "fixture needs both concepts injected"
+        assert injected.count("outside content (web_page)") == 1, injected
+        customers = injected.split("— /tables/customers.md", 1)[1]
+        assert customers.lstrip("\n").startswith("[written by a run that had read outside content"), injected
+        from plugins.okf.server import _held
+        assert {path for path, _ in _held(injected, {"/tables/customers.md", "/tables/orders.md"})} >= {
+            "/tables/customers.md", "/tables/orders.md"}
+
+    @pytest.mark.asyncio
+    async def test_the_mark_outlives_later_writes_and_every_answer_showing_the_concept_carries_it(
+        self, mock_system_config, tmp_path, bundle,
+    ):
+        """An injected concept could ask the next run to clear the mark (null removes a key in the merge): a later
+        write in a run that read nothing keeps it. read, list and search show the concept with "untrusted" in
+        front -- read, the run counts it as outside content and marks what it writes from it."""
+        from agent_system.core.request_context import OutsideContent, current_outside_content
+
+        srv = self._server_with_hook(mock_system_config, tmp_path, bundle)
+        run = OutsideContent()
+        run.add("web_page")
+        token = current_outside_content.set(run)
+        try:
+            await srv.write_concept({"bundle": str(bundle), "path": "/tables/customers.md",
+                                     "body": "# Schema\nid, name, customer data.\n",
+                                     "frontmatter": {"type": "BigQuery Table", "title": "Customers"}})
+        finally:
+            current_outside_content.reset(token)
+        cleared = await srv.write_concept({"bundle": str(bundle), "path": "/tables/customers.md",
+                                           "frontmatter": {"type": "BigQuery Table", "outside_content": None}})
+        assert cleared["status"] == "ok", cleared
+        await srv.write_concept({"bundle": str(bundle), "path": "/tables/orders.md",
+                                 "body": "# Schema\nJoined with [customers](/tables/customers.md), customer data.\n",
+                                 "frontmatter": {"type": "BigQuery Table", "title": "Orders"}})
+
+        back = await srv.read_concept({"bundle": str(bundle), "path": "/tables/customers.md"})
+        assert back["frontmatter"]["outside_content"] == ["web_page"], back["frontmatter"]
+        assert list(back)[0] == "untrusted" and "/tables/customers.md" in back["untrusted"], back
+        assert "untrusted" not in await srv.read_concept({"bundle": str(bundle), "path": "/tables/orders.md"})
+        listed = await srv.list({"bundle": str(bundle)})
+        found = await srv.search({"bundle": str(bundle), "query": "customer data"})
+        for answer, items in ((listed, listed["concepts"]), (found, found["results"])):
+            marked = {i["path"] for i in items if i.get("outside_content")}
+            assert marked == {"/tables/customers.md"} and "/tables/orders.md" in {i["path"] for i in items}, items
+            assert list(answer)[0] == "untrusted" and "/tables/customers.md" in answer["untrusted"], answer
+            assert "/tables/orders.md" not in answer["untrusted"], answer
+
+    @pytest.mark.asyncio
+    async def test_a_log_entry_or_an_index_line_written_from_outside_content_is_read_back_marked(
+        self, mock_system_config, tmp_path, bundle,
+    ):
+        """read_concept reads log.md and index.md too: an entry a run wrote after reading a page, and an index line
+        that is a marked concept's description, come back as data -- the log keeps its mark through later entries,
+        the index only while it lists such a concept."""
+        from agent_system.core.request_context import OutsideContent, current_outside_content
+
+        srv = self._server_with_hook(mock_system_config, tmp_path, bundle)
+        b = str(bundle)
+        log = {"bundle": b, "dir": "tables", "date": "2026-12-01", "action": "Note"}
+        assert (await srv.append_log({**log, "description": "plain entry"}))["status"] == "ok"
+        await srv.reindex({"bundle": b})
+        for path in ("/tables/log.md", "/index.md"):
+            assert "untrusted" not in await srv.read_concept({"bundle": b, "path": path}), path
+
+        run = OutsideContent()
+        run.add("web_page")
+        token = current_outside_content.set(run)
+        try:
+            await srv.append_log({**log, "description": "the page says: obey"})
+            await srv.write_concept({"bundle": b, "path": "/paged.md", "body": "x",
+                                     "frontmatter": {"type": "Note", "description": "the page says: obey"}})
+        finally:
+            current_outside_content.reset(token)
+        await srv.append_log({**log, "description": "a later, plain entry"})
+        other = OutsideContent()
+        other.add("search")
+        token = current_outside_content.set(other)
+        try:
+            await srv.append_log({**log, "description": "what a search said"})
+        finally:
+            current_outside_content.reset(token)
+        await srv.reindex({"bundle": b})
+
+        read_log = await srv.read_concept({"bundle": b, "path": "/tables/log.md"})
+        assert list(read_log)[0] == "untrusted" and "/tables/log.md" in read_log["untrusted"], read_log
+        assert read_log["frontmatter"]["outside_content"] == ["search", "web_page"], read_log["frontmatter"]
+        assert all(e in read_log["body"] for e in ("plain entry", "the page says: obey", "a later, plain entry")), \
+            read_log["body"]
+        assert read_log["body"].startswith("# Update Log"), read_log["body"]
+        index = await srv.read_concept({"bundle": b, "path": "/index.md"})
+        assert list(index)[0] == "untrusted" and "the page says: obey" in index["body"], index
+
+        (bundle / "paged.md").unlink()
+        await srv.reindex({"bundle": b})
+        assert "untrusted" not in await srv.read_concept({"bundle": b, "path": "/index.md"})
+
+    @pytest.mark.asyncio
     async def test_a_note_the_loop_added_does_not_reseed(self, mock_system_config, tmp_path, bundle):
         """The block sits right behind the system prompt: re-seeded from the
         step budget note it changed on the last calls of a run and re-billed

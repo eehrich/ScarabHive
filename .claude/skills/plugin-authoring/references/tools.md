@@ -76,6 +76,13 @@ web_ui: {}      # optional, see skill panel-authoring
   still is never a loop. `SchemaBasedToolMixin.get_tools()` takes the key off the
   entry -- the entry goes to the provider as it is. A server that overrides
   `get_tools` loses that.
+- **`untrusted_output: true`** beside `type: function`: the tool's result is content
+  from outside (a page, a file, command output). The model's copy gets `"untrusted"`
+  in front of the result's keys, any result with chat-template role markers gets
+  `"role_markers"`; the content is never changed (data_notice.py). A run that read
+  it knows: `outside_content_read()` -- a plugin writing to a store a later run is
+  given (OKF, memory, lessons, facts) marks such a write and keeps the mark through
+  later writes. A wrapper plugin declares through its `tool_server`.
 - **`bound_only:`** at the top of `schema.yaml` (name: schema): parameters every
   tool of the server takes only from a run's tool bindings -- in no schema, so the
   model never sets one; the value arrives as `params["_bound"][name]`, which no

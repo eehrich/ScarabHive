@@ -4,6 +4,7 @@ tools:
 {% if not api_key_configured %}  []
 {% else %}
   - type: function
+    untrusted_output: true   # outside content: the model reads it as data
     function:
       name: "{{ name }}_web_search"
       description: |
@@ -62,6 +63,7 @@ tools:
         additionalProperties: false
 
   - type: function
+    untrusted_output: true   # outside content: the model reads it as data
     function:
       name: "{{ name }}_extract"
       description: |

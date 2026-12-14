@@ -606,3 +606,22 @@ def test_a_status_query_is_known_to_the_server_and_its_key_never_reaches_the_ent
     assert server.status_query_tools == {"test_get_run": frozenset(), "test_job": frozenset({"running_s"})}
     assert all("status_query" not in tool for tool in server.get_tools())
     assert schema["tools"][0]["status_query"] is True, "the loaded schema was changed"
+
+
+def test_untrusted_output_is_known_to_the_server_and_its_key_never_reaches_the_entry(system_config, server_config):
+    """`untrusted_output: true` beside `type: function` goes to the data notice, not to the provider."""
+    schema = {"tools": [
+        {"type": "function", "untrusted_output": True,
+         "function": {"name": "test_fetch", "description": "x", "parameters": {"type": "object"}}},
+        {"type": "function", "function": {"name": "test_write", "description": "y", "parameters": {"type": "object"}}},
+    ]}
+
+    class TestServer(SchemaBasedToolServer):
+        def _load_schema(self):
+            return schema
+
+    server = TestServer("test", system_config, server_config)
+
+    assert server.untrusted_output_tools == frozenset({"test_fetch"})
+    assert all("untrusted_output" not in tool for tool in server.get_tools())
+    assert schema["tools"][0]["untrusted_output"] is True, "the loaded schema was changed"

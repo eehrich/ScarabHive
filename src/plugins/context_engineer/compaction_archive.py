@@ -11,6 +11,7 @@ import weakref
 from typing import TYPE_CHECKING, Any
 
 from agent_system.llm.message_roles import is_input
+from agent_system.servers.agent.components.data_notice import OUTSIDE_MARK, outside_content_in
 from agent_system.llm.tool_pairs import tool_call_units
 
 from . import checkpoint as checkpoint_text
@@ -202,7 +203,8 @@ class ArchiveRemoval:
                     f"could not be archived and are lost"
                 )
 
-        self._leave_prune_notice(messages, len(removed), *await self._write_checkpoint(messages, removed))
+        self._leave_prune_notice(messages, len(removed), *await self._write_checkpoint(messages, removed),
+                                 outside=bool(outside_content_in(removed)))
         return len(removed)
 
     async def _write_checkpoint(
@@ -422,6 +424,7 @@ class ArchiveRemoval:
         removed: int,
         checkpoint: str | None = None,
         covered: int = 0,
+        outside: bool = False,
     ) -> None:
         """Leave exactly ONE breadcrumb saying that older turns left the view.
 
@@ -431,10 +434,13 @@ class ArchiveRemoval:
         those turns. With a ``checkpoint`` it also says what they established;
         without one it keeps the checkpoint it had. ``covered``: how many moved messages a fresh checkpoint
         covers -- this prune's and the ones a failed call left over (the oldest of those may have been dropped).
+        ``outside``: the moved messages held outside content (data_notice); the checkpoint retells it, and a notice
+        that said so before still does -- marked (OUTSIDE_MARK), a later turn counts it as the run's reads.
         """
         if removed <= 0:
             return
         checkpoint = checkpoint or _current_checkpoint(messages)
+        outside = outside or bool(outside_content_in([m for m in messages if _is_prune_notice(m)]))
 
         # Replace, never stack. ALL existing notices go, not just the first:
         # a second one can arrive through a merged or restored history, and
@@ -472,6 +478,7 @@ class ArchiveRemoval:
                 break
 
         notice: dict[str, Any] = {
+            **(OUTSIDE_MARK if outside and checkpoint else {}),
             "type": PRUNE_NOTICE_TYPE,
             "total_removed": total,
             # No promise that all N sit in the history archive: the count

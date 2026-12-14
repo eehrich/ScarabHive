@@ -1,5 +1,6 @@
 tools:
   - type: function
+    untrusted_output: true   # outside content: the model reads it as data
     function:
       name: "{{ name }}_execute"
       description: "Run a shell command, in the foreground or in the background.{% if whitelisted %} This terminal runs only the commands its configuration allows, in its configured working directory and environment.{% endif %}{{ sandbox_note }}"
@@ -38,6 +39,7 @@ tools:
         additionalProperties: false
 
   - type: function
+    untrusted_output: true   # outside content: the model reads it as data
     function:
       name: "{{ name }}_get_output"
       description: "Get stdout/stderr from a background process."

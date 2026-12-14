@@ -20,9 +20,10 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from ....llm.models import ChatMessage
-from ....llm.text_sanitizer import sanitize_for_llm, sanitize_json_content
+from ....llm.text_sanitizer import sanitize_for_llm
 from ....tools.integration import get_tool_integration
 from ....utils.redact import redact_secrets
+from .data_notice import model_copy, read_so_far
 from .server_resolution import resolve_longest_prefix
 from .tool_call_contract import (
     BLOCKED_CALL_TYPE,
@@ -77,13 +78,18 @@ class _CallReport:
         call_event = {"type": "tool_call", "step": step + 1, "server": tool_name, "action": action, "params": self.params, "request_id": self.request_id}
         self.events: List[Dict] = [call_event]
         self.results: List[Dict] = []
+        # what the run had read before the call: one that read more meanwhile (a sub-agent) is marked (model_copy)
+        self.read_before = read_so_far()
 
-    def answered(self, tool_result: Any, message_name: str, json_default: Any = None) -> CallOutcome:
+    def answered(self, tool_result: Any, message_name: str, json_default: Any = None,
+                 untrusted_source: Optional[str] = None) -> CallOutcome:
         """The call returned ``tool_result``: record it and answer with it.
 
         ``_multimodal_content`` leaves the result for the message's own parts
         first (pop_multimodal_content). A result that does not encode as JSON
         raises here, after it was recorded -- the caller's error path answers.
+        The model's copy carries the data notice (data_notice.py): outside
+        content from *untrusted_source*, role markers in any result.
         """
         multimodal_content = pop_multimodal_content(tool_result, self.tool_name)
 
@@ -100,8 +106,7 @@ class _CallReport:
 
         # Create tool result message with optional multimodal content
         call_id = call_id_or(self.tc, f"{self.tool_name}-call")
-        # Sanitize tool result content before adding to messages
-        tool_msg_content = sanitize_json_content(json.dumps(tool_result, ensure_ascii=False, default=json_default))
+        tool_msg_content = model_copy(tool_result, message_name, untrusted_source, self.read_before, json_default)
         message = ChatMessage(
             role="tool",
             tool_call_id=call_id,
@@ -299,14 +304,16 @@ class ToolInvoker:
             finally:
                 current_external_call.reset(call)
             logger.info("External tool %s returned: %s", tool_name, str(tool_result)[:500])
-            return report.answered(tool_result, sanitize_for_llm(openai_tool_name))
+            # an external server's answer is outside content, whatever the tool
+            return report.answered(tool_result, sanitize_for_llm(openai_tool_name), untrusted_source=openai_tool_name)
         except (Exception, GeneratorExit) as e:
             # Handle both normal exceptions and GeneratorExit (when async generator tools are closed)
             if isinstance(e, GeneratorExit):
                 return report.closed(openai_tool_name, request_id)
             logger.exception("External tool %s invocation failed: %s", tool_name, e)
-            return report.failed(call_id_or(tc, f"{tool_name}-error"), openai_tool_name,
-                                 json.dumps({"error": f"Tool invocation failed: {str(e)}"}))
+            # the server's own error text comes with it: outside content as much as its answer
+            return report.failed(call_id_or(tc, f"{tool_name}-error"), openai_tool_name, model_copy(
+                {"error": f"Tool invocation failed: {str(e)}"}, sanitize_for_llm(openai_tool_name), openai_tool_name))
 
     def _plugin_server(self, tool_name: str) -> Any:
         """The server a plugin tool (or config agent tool) runs on, or None."""
@@ -382,11 +389,19 @@ class ToolInvoker:
 
             # default=str: a plugin may hand back a set or a date; the model gets
             # it as text instead of "invocation failed: not JSON serializable".
-            return report.answered(tool_result, openai_tool_name, json_default=str)
+            return report.answered(tool_result, openai_tool_name, json_default=str,
+                                   untrusted_source=self._declared_untrusted(openai_tool_name))
 
         except (Exception, GeneratorExit) as e:
             if isinstance(e, GeneratorExit):
                 return report.closed(openai_tool_name, request_id)
             logger.exception("Tool %s invocation failed: %s", tool_name, e)
-            return report.failed(call_id_or(tc, "error-call"), openai_tool_name,
-                                 json.dumps({"error": sanitize_for_llm(str(e))}))
+            # the exception's text can be the page's (an HTTP body, a sub-agent's failure): marked as an answer is
+            return report.failed(call_id_or(tc, "error-call"), openai_tool_name, model_copy(
+                {"error": sanitize_for_llm(str(e))}, openai_tool_name,
+                self._declared_untrusted(openai_tool_name), report.read_before))
+
+    def _declared_untrusted(self, openai_tool_name: str) -> Optional[str]:
+        """*openai_tool_name* when its tool declares outside content (``untrusted_output``), else None."""
+        untrusted = getattr(self._agent, "tool_untrusted_output", None)
+        return openai_tool_name if untrusted and untrusted(openai_tool_name) else None

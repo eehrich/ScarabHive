@@ -15,9 +15,10 @@ from datetime import datetime
 from typing import Any, List, Optional, Tuple, TYPE_CHECKING
 
 from agent_system.llm.models import ChatMessage
+from agent_system.servers.agent.components.data_notice import outside_content_in
 from agent_system.utils.json_utils import repair_json as _repair_json
 
-from .models import ExtractionResult, LessonCandidate
+from .models import OUTSIDE_CONTENT_TAG, ExtractionResult, LessonCandidate
 
 if TYPE_CHECKING:
     from .server import LessonsLearnedServer
@@ -233,6 +234,7 @@ async def extract_lessons_from_conversation(
     llm_profile: str = "turbo",
     agent: Any = None,
     previous: Any = None,
+    outside: Optional[bool] = None,
 ) -> ExtractionResult:
     """
     Extract lessons from a conversation using LLM analysis.
@@ -308,6 +310,11 @@ async def extract_lessons_from_conversation(
         # Limit candidates
         candidates = candidates[:max_lessons]
         unchecked = False
+        # Learned where outside content was read (a page, a file, command output): a lesson injected there would
+        # be given to every later run as a rule -- the new ones say so (prompt_builder shows it). ``outside``
+        # from a caller that holds the whole span: the written messages read here have no tool results.
+        if outside is None:
+            outside = bool(outside_content_in(messages))
 
         # Process each candidate with deduplication
         for candidate in candidates:
@@ -351,7 +358,8 @@ async def extract_lessons_from_conversation(
                     content=candidate.content,
                     category=candidate.category,
                     priority=candidate.priority,
-                    tags=candidate.tags,
+                    tags=candidate.tags + ([OUTSIDE_CONTENT_TAG] if outside and OUTSIDE_CONTENT_TAG not in
+                                           candidate.tags else []),
                     source_type="auto",
                     source_session=session_id,
                     status=status,
