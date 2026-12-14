@@ -106,13 +106,17 @@ async function act(button) {
   pending.add(key);
   button.disabled = true;  // until answered: a second click would ask again
   try {
-    if (action === 'delete' && !await confirm(`Delete the account “${user.username}”? It cannot be undone.`,
+    if (action === 'delete' && !await confirm(`Delete the account “${user.username}” and everything kept under it: `
+      + 'sessions, their backups, the archive, handed-over files and what plugins hold? It cannot be undone.',
       { title: 'Delete user', confirmLabel: 'Delete', danger: true })) return;
     if (action === 'deactivate' && !await confirm(`Deactivate “${user.username}”? They can no longer sign in.`,
       { title: 'Deactivate user', confirmLabel: 'Deactivate', danger: true })) return;
-    await api(userUrl(user.id), action === 'delete'
+    const answer = await api(userUrl(user.id), action === 'delete'
       ? { method: 'DELETE' }
       : { method: 'PUT', json: { is_active: action === 'activate' } });
+    if (action === 'delete' && answer?.summary) {
+      toast(`${user.username}: ${answer.summary}.`, { kind: answer.removed?.errors?.length ? 'warn' : 'ok' });
+    }
   } catch {
     // shown by api()
   } finally {

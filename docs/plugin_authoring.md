@@ -522,6 +522,34 @@ a user's own or changed folder takes it before a declaration, and of two
 declarations the first plugin in directory order. A broken table costs that
 plugin its folder, with a warning in the log, nothing else.
 
+### Data kept by user or by session
+
+A plugin that keeps data by user or by session -- rows with a `user_id` or a
+`session_id`, a file per session -- deletes a deleted user's. It registers
+itself when it is built, and answers with the number of records it removed:
+
+```python
+from agent_system.services.user_data import register_user_data_holder
+
+class MyServer(SchemaBasedToolServer):
+    def __init__(self, name, system_config, server_config):
+        super().__init__(name, system_config, server_config)
+        ...
+        register_user_data_holder(name, self)
+
+    async def remove_user_data(self, username: str, session_ids: list[str]) -> int:
+        return await asyncio.to_thread(self.store.delete_user, username, session_ids)
+```
+
+`username` is the `user_id` the plugin was given (`_user_id`,
+`HookContext.user_id`); `session_ids` are every session the user had, live
+and archived, for data kept by session only. For a SQLite delete,
+`removed_sessions_table(conn, session_ids)` puts them in a temporary table and
+returns the subquery. The registry holds the plugin weakly. A method that
+raises is asked again when the app next starts (`data/user_removals.json`),
+so raise for what cannot go yet -- a run still going -- rather than report
+it done.
+
 ## Defining Schema (`schema.yaml`)
 
 The `schema.yaml` file defines your plugin's tools using OpenAI function format. This is how the agent knows what tools are available and how to call them.

@@ -128,6 +128,13 @@ async def register(
     if not settings.enabled:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Self-registration is disabled on this server")
+    from agent_system.services.user_data import NameHoldsData, refuse_name_with_data
+    try:
+        refuse_name_with_data(user_data.username)
+    except NameHoldsData:
+        # whoever registers learns nothing about a deleted account: the name is just not free
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=f"Username '{user_data.username}' is not available")
     try:
         user_in_db = db.create_user(UserCreate(
             **user_data.model_dump(), role=UserRole(settings.default_role),

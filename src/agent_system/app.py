@@ -369,6 +369,8 @@ def build_app(config_path: Optional[str] = None) -> FastAPI:
                 max_trees_per_sweep=archive_config.max_trees_per_sweep,
                 presence=presence_for(config),
                 busy_sessions=_busy_sessions,
+                backup_retention_days=archive_config.backup_retention_days,
+                archive=archive_config.enabled,
             )
             app.state.session_archive = app_state.session_archive
             logger.info(
@@ -429,9 +431,20 @@ def build_app(config_path: Optional[str] = None) -> FastAPI:
             await _init_mcp_for_app(app)
             logger.info("tool integration initialized during lifespan startup")
 
+            # Accounts deleted where the plugins were not built (agent-cli users delete): the plugins,
+            # built now, remove what they hold for them (services/user_data.py).
+            from .services.user_data import finish_pending_removals
+            try:
+                finished = await finish_pending_removals()
+                if finished:
+                    logger.info("Removed the plugin data of %d deleted users", finished)
+            except Exception:  # noqa: BLE001 - the app starts all the same; the ledger stays for the next start
+                logger.warning("Removing the plugin data of deleted users failed", exc_info=True)
+
             # The archive sweep, now that there is a loop to run it in.
             archive = getattr(app.state, "session_archive", None)
-            if archive is not None and config.session_archive.enabled:
+            if archive is not None and (config.session_archive.enabled
+                                        or config.session_archive.backup_retention_days > 0):
                 _asyncio.create_task(archive.sweep_loop())
                 logger.info(
                     "SessionArchive sweep loop started: every %.1f h, first in %.0f s",

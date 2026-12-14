@@ -164,3 +164,39 @@ Remaining limits:
   whose users you would also give a shell. In the provided container, what
   they can reach on disk is the container and what is mounted into it; their
   network access is not restricted.
+
+## Removing data and decommissioning
+
+What the server keeps of a person lies under their account name. Deleting
+the account (Users panel, `DELETE /admin/users/{id}`,
+`agent-cli users delete <name>`) removes it for good: the sessions with their
+sub-agent sessions and backups, the session archive, the files agents handed
+over, and what plugins keep by user or by session. A session the person
+deletes leaves a copy that is removed after
+`session_archive.backup_retention_days` (7 as shipped). Accounts deleted before
+this existed may have left data: `agent-cli users purge <name>` removes it,
+and a new account cannot take such a name until it is gone.
+
+Kept by the server, not by person, and not removed with an account:
+
+- `logs/` -- `security.log` names user and client address per request;
+  `agent.log`, `api.log` and `cli.log` run at DEBUG, and with the
+  `request_logger` plugin on (off as shipped) they hold previews of prompts
+  and answers. They rotate by size (10 MB x 5), not by age.
+- What an agent wrote into a workdir, a repository or a folder outside the
+  data directory.
+- Lessons in `lessons_learned`: they are kept per agent and shared.
+
+To take an installation out of service, stop the server and delete:
+
+1. the data directory (`data/` or `paths.data_dir` / `AGENT_DATA_DIR`): users,
+   sessions, archive, every plugin's stores;
+2. `logs/`;
+3. the secrets: `config/secrets.env`, `config/local.env`, `config/local.yaml`
+   (signing key, provider keys);
+4. any directory `AGENT_SESSION_STORAGE_PATH` or a plugin's `storage_path`
+   points outside the data directory, and the workdirs given to agents;
+5. backups of all of these made outside the server.
+
+Revoke the provider API keys at the providers as well: deleting the file does
+not end them.

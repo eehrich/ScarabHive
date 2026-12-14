@@ -2796,6 +2796,12 @@
           ],
           "default": null,
           "title": "Archive Path"
+        },
+        "backup_retention_days": {
+          "default": 7,
+          "minimum": 0,
+          "title": "Backup Retention Days",
+          "type": "integer"
         }
       },
       "title": "SessionArchiveConfig",

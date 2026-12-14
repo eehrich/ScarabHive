@@ -279,3 +279,50 @@ def test_removed_commands_are_refused_not_answered(monkeypatch, argv):
     with pytest.raises(SystemExit) as exit_info:
         cli.main()
     assert exit_info.value.code == 2
+
+
+@pytest.fixture
+def users_with_data(monkeypatch, tmp_path):
+    """`agent-cli users` on a users database and a data directory under tmp_path: Eve has an account and a
+    session, Mallory left one behind when her account was deleted."""
+    from agent_system.auth.models import UserCreate
+    from agent_system.services import user_data
+
+    cfg = AgentSystemConfig(auth=AuthConfig(database_path=str(tmp_path / "users.db")))
+    monkeypatch.setattr(users_cli, "load_settings", lambda path=None: cfg)
+    sessions = tmp_path / "sessions"
+    for name in ("eve", "mallory"):
+        (sessions / name).mkdir(parents=True)
+        (sessions / name / "s1.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(user_data, "_sessions_root", lambda root=None: sessions)
+    monkeypatch.setattr(user_data, "_ledger_path", lambda data_dir=None: tmp_path / user_data.LEDGER_NAME)
+    users_cli.get_configured_db().create_user(
+        UserCreate(username="eve", email="eve@example.com", password="correct-horse"))
+    return tmp_path
+
+
+def test_users_delete_removes_the_accounts_data_and_leaves_the_plugins_part_to_the_app(users_with_data):
+    from typer.testing import CliRunner
+    from agent_system.services import user_data
+
+    result = CliRunner().invoke(users_cli.app, ["delete", "eve", "--force"])
+    assert result.exit_code == 0, result.output
+    assert "Removed 1 sessions" in result.output and "next starts" in result.output
+    assert not (users_with_data / "sessions" / "eve").exists()
+    assert [entry["username"] for entry in user_data.pending_removals()] == ["eve"]
+
+
+def test_users_purge_removes_what_a_deleted_account_left_and_refuses_a_live_account(users_with_data):
+    from typer.testing import CliRunner
+
+    runner = CliRunner()
+    refused = runner.invoke(users_cli.app, ["purge", "eve", "--force"])
+    assert refused.exit_code == 1 and "is an account" in refused.output
+    assert (users_with_data / "sessions" / "eve").exists()
+    taken = runner.invoke(users_cli.app, ["create", "mallory", "m@example.com", "--password", "correct-horse"])
+    assert taken.exit_code == 1 and "users purge mallory" in taken.output
+
+    purged = runner.invoke(users_cli.app, ["purge", "mallory", "--force"])
+    assert purged.exit_code == 0, purged.output
+    assert not (users_with_data / "sessions" / "mallory").exists()
+    assert runner.invoke(users_cli.app, ["purge", "mallory"]).output.startswith("Nothing is kept")

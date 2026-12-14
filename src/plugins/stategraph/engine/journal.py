@@ -345,6 +345,45 @@ class RunStore:
                     db.execute("ROLLBACK")
                 raise
 
+    # ---------------------------------------------------------------- a deleted user's runs (user_data.py)
+    _RUN_TABLES = ("journal", "callers", "callbacks", "frames", "semaphore_holders", "run_tags", "workflow_results")
+
+    def user_run_ids(self, user_id: str, session_ids: list[str]) -> list[str]:
+        """The runs of a deleted user: theirs, run in one of their sessions, or started from one."""
+        from agent_system.services.user_data import removed_sessions_table
+        with self._lock:
+            db = self._db()
+            sessions = removed_sessions_table(db, session_ids)
+            try:
+                return [row[0] for row in db.execute(
+                    f"SELECT id FROM runs WHERE user_id = ? OR session_id IN ({sessions})"
+                    f" OR caller_session IN ({sessions})", (user_id,))]
+            finally:
+                db.execute("DELETE FROM removed_sessions")
+
+    def delete_runs(self, run_ids: list[str]) -> int:
+        """Delete runs and everything kept by run (journal, frames, tags, ...) in one transaction. The runs deleted."""
+        if not run_ids:
+            return 0
+        with self._lock:
+            db = self._db()
+            db.execute("CREATE TEMP TABLE IF NOT EXISTS removed_runs (id TEXT PRIMARY KEY)")
+            db.execute("DELETE FROM removed_runs")
+            db.executemany("INSERT OR IGNORE INTO removed_runs VALUES (?)", [(run_id,) for run_id in run_ids])
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                for table in self._RUN_TABLES:
+                    db.execute(f"DELETE FROM {table} WHERE run_id IN (SELECT id FROM removed_runs)")
+                deleted = db.execute("DELETE FROM runs WHERE id IN (SELECT id FROM removed_runs)").rowcount
+                db.execute("COMMIT")
+            except BaseException:
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+                raise
+            finally:
+                db.execute("DELETE FROM removed_runs")
+            return deleted
+
     # ---------------------------------------------------------------- dynamic workflows' results (workflows.py)
     def park_result(self, run_id: str, session_id: str, ended_at: Optional[str] = None) -> None:
         """A workflow run's result now waits for the caller's session. A read or delivery of this same end -- one at

@@ -33,6 +33,19 @@ class ResponseStore:
             self._db.execute("CREATE TABLE IF NOT EXISTS instructions (session_id TEXT PRIMARY KEY, "
                              "text TEXT NOT NULL)")
 
+    def delete_user(self, user: str, session_ids: list[str]) -> int:
+        """Delete a deleted user's responses, and the conversations and instructions of their sessions."""
+        from agent_system.services.user_data import removed_sessions_table
+        with self._lock, self._db:
+            sessions = removed_sessions_table(self._db, session_ids)
+            mine = f"SELECT session_id FROM responses WHERE user = ? UNION {sessions}"
+            deleted = sum(self._db.execute(f"DELETE FROM {table} WHERE session_id IN ({mine})", (user,)).rowcount
+                          for table in ("conversations", "instructions"))
+            deleted += self._db.execute(f"DELETE FROM responses WHERE user = ? OR session_id IN ({sessions})",
+                                        (user,)).rowcount
+            self._db.execute("DELETE FROM removed_sessions")
+            return deleted
+
     def find(self, response_id: str, user: str) -> Optional[dict[str, str]]:
         """The response's session and agent -- None for an unknown id or another user's response."""
         with self._lock:

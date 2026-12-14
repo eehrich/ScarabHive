@@ -241,7 +241,9 @@ async def create_user_admin(
     Raises:
         HTTPException: If username or email already exists
     """
+    from agent_system.services.user_data import refuse_name_with_data
     try:
+        refuse_name_with_data(user_data.username)
         user_in_db = db.create_user(user_data)
         logger.info(f"Admin {admin_user.username} created user: {user_in_db.username}")
         
@@ -320,7 +322,8 @@ async def delete_user(
     db: UserDatabase = Depends(get_db),
 ) -> MessageResponse:
     """
-    Delete a user (admin only).
+    Delete a user (admin only), and with the account everything kept under it: sessions, their
+    backups, the archive, handed-over files and what plugins hold (services/user_data.py).
     
     Args:
         user_id: User ID to delete
@@ -340,16 +343,19 @@ async def delete_user(
             detail="Cannot delete your own account"
         )
     
-    if db.delete_user(user_id):
-        logger.info(f"Admin {admin_user.username} deleted user ID {user_id}")
-        return MessageResponse(
-            message=f"User {user_id} deleted successfully"
-        )
-    else:
+    user = db.get_user_by_id(user_id)
+    if user is None or not db.delete_user(user_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"User with ID {user_id} not found"
         )
+    # The account first, so nobody signs in with it while its data goes.
+    from agent_system.services.user_data import remove_user_data
+    removal = await remove_user_data(user.username)
+    logger.info(f"Admin {admin_user.username} deleted user ID {user_id}")
+    return MessageResponse(
+        message=f"User {user_id} deleted successfully. {removal.summary()}."
+    )
 
 
 def _apply_user_update(

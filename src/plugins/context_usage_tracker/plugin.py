@@ -18,6 +18,7 @@ from agent_system.llm.factory import resolve_llm_config_for_agent
 from agent_system.llm.pricing import normalize_usage, resolve_call_cost
 from agent_system.llm.token_utils import estimate_tools_token_count
 from agent_system.plugins.web_base import SchemaBasedPluginWebInterface
+from agent_system.services.user_data import register_user_data_holder
 from .tracker import UsageTracker
 from .web_endpoints import ContextUsageWebFactory
 
@@ -310,11 +311,17 @@ class ContextUsageTrackerPlugin(SchemaBasedPluginWebInterface):
 
         # Initialize hooks (schema-based)
         self.hooks_plugin = ContextUsageTrackerHooks(plugin_dir, self.tracker)
+        # a deleted user's sessions' usage goes with the account (agent_system/services/user_data.py)
+        register_user_data_holder(name, self)
 
         # Initialize web factory
         self.web_factory = ContextUsageWebFactory(server=self)
 
         logger.info(f"Context Usage Tracker Plugin initialized: {name}")
+
+    async def remove_user_data(self, username: str, session_ids: list[str]) -> int:
+        """Delete the usage tracked for a deleted user's sessions (kept by session only)."""
+        return await asyncio.to_thread(self.tracker.remove_sessions, session_ids)
 
     def get_hooks(self):
         """Get hooks from the hooks plugin."""

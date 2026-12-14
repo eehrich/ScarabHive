@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any, Optional
 from agent_system.core.cancellation import CancellationToken
 from agent_system.core.session_presence import alive
 from agent_system.paths import PROJECT_ROOT, data_path
+from agent_system.services.user_data import register_user_data_holder
 from agent_system.tools.schema_based import SchemaBasedToolServer
 
 from . import run as cli
@@ -137,6 +138,40 @@ class CodingCliServer(RunRequest, RunSweep, RunRecords, RunLifecycle, RunEnding,
         elif not self._live_workdirs() and not self._workdir_patterns:
             # info, like no executable: an instance whose workdirs a user registers later starts this way
             logger.info("coding_cli: no usable workdir -- %s offers no tools", name)
+        # a deleted user's runs go with the account (agent_system/services/user_data.py)
+        register_user_data_holder(name, self)
+
+    async def remove_user_data(self, username: str, session_ids: list[str]) -> int:
+        """Delete the runs of a deleted user and of their sessions: records, output, worktrees. A run still
+        going is stopped and raises: the app removes it at its next start, once it has ended."""
+        sessions = set(session_ids)
+        records = [record for record in await asyncio.to_thread(self._records)
+                   if record.get("user_id") == username or record.get("session_id") in sessions]
+        going = [record for record in records if record.get("state") not in FINAL_STATES]
+        for record in going:
+            if record.get("state") == "running" and alive(record.get("pid"), record.get("pid_started")):
+                await self._stop_run(record, "its user was deleted")
+            else:
+                self._stop(record["run_id"], "its user was deleted")
+        ended = [record for record in records if record.get("state") in FINAL_STATES]
+        for record in ended:
+            await asyncio.to_thread(self._remove_run, record)
+        if going:
+            raise RuntimeError(f"{len(going)} runs were still going: stopped, removed once they have ended")
+        return len(ended)
+
+    def _remove_run(self, record: dict) -> None:
+        """An ended run's files, and its worktree -- only one this plugin made under its data folder."""
+        run_id = record["run_id"]
+        worktree, branch, repo = record.get("worktree"), record.get("branch"), record.get("repo")
+        made_here = (self._root() / "worktrees").resolve()
+        if worktree and branch and repo and Path(worktree).resolve().is_relative_to(made_here):
+            try:
+                cli.remove_worktree(Path(repo), Path(worktree), str(branch))
+            except Exception as exc:  # noqa: BLE001 - the records go all the same
+                logger.warning("coding_cli: worktree of run %s not removed (%s)", run_id, exc)
+        for path in (self._root() / "runs").glob(f"{run_id}.*"):
+            path.unlink(missing_ok=True)
 
     def _configure_workdirs(self, server_config: ToolServerConfig, remote: dict) -> None:
         """The workdirs as configured: by name, each a git repository (a scratch one made where it is to be);

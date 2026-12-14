@@ -79,7 +79,8 @@ The `EndpointSecurityEnforcer` class (`src/agent_system/auth/enforcement.py`) pr
 8. **CLI Commands (`src/agent_system/cli_utils/users.py`)**
    - `agent-cli users list`: List all users
    - `agent-cli users create`: Create a new user
-   - `agent-cli users delete`: Delete a user
+   - `agent-cli users delete`: Delete a user, with everything kept under the account
+   - `agent-cli users purge`: Remove what an account deleted earlier left behind
    - `agent-cli users update`: Update user details
    - `agent-cli users info`: Show user information
    - `agent-cli users generate-api-key`: Generate API key
@@ -649,6 +650,21 @@ agent-cli users create janedoe user@example.com
 
 ```bash
 agent-cli users delete johndoe          # -f skips the confirmation
+```
+
+Deleting an account deletes what was kept under it, for good: its sessions
+(with their sub-agent sessions and the backups session deletes kept), its
+session archive, the files agents handed it, and what plugins keep by user or
+by session (`agent_system/services/user_data.py`). The CLI builds no plugins:
+their part is done by the app when it next starts (`data/user_removals.json`).
+The admin API and the Users panel do it at once and say what went.
+
+A new account cannot take a name under which a deleted account's data still
+lies -- the sessions are found by name, so they would be the new account's.
+That happens for accounts deleted before deleting removed their data:
+
+```bash
+agent-cli users purge johndoe           # lists what is left, then removes it; -f skips the question
 ```
 
 ### Update User

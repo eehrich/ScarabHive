@@ -40,6 +40,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Deleting an account deletes what was kept under it, for good (CRA Annex I part I (2)(m)): its sessions with
+  their sub-agent sessions and backups, its archive, the files agents handed it -- and what plugins keep by user
+  or by session (message_debugger, stategraph, forge, openai_api, coding_cli, file_checkpoints, todo, memory,
+  context_usage_tracker, context_engineer). The admin API, the Users panel and `agent-cli users delete` say what
+  went. A plugin keeping data of its own registers `remove_user_data(username, session_ids)` with
+  `agent_system.services.user_data.register_user_data_holder`. Where the plugins are not built (the CLI) or one
+  fails, the app does their part at its next start (`data/user_removals.json`).
+- A new account cannot take a name under which a deleted account's sessions still lie: they would be its own.
+  `agent-cli users purge <name>` removes them; self-registration answers only that the name is not available.
+- The copy a session delete keeps (`.backup_<id>_<time>.json`) is removed after
+  `session_archive.backup_retention_days` (shipped: 7; 0 keeps it), by the archive's timer -- also with the archive
+  switched off.
 - context_engineer: the shipped values cut deep -- all three layers from 140k down to 25k in one run
   (`layers_due_at_start`), a prune from 190 down to 40 messages; the window shares follow.
 - context_engineer: after a model switch the target model's cache is cold when the agent never called it in the

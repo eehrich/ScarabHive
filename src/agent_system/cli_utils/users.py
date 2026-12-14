@@ -7,6 +7,7 @@ Provides command-line interface for user management operations.
 from __future__ import annotations
 
 import getpass
+from pathlib import Path
 from typing import Optional
 import logging
 
@@ -19,6 +20,7 @@ from agent_system.cli_utils.common import colorize, supports_color
 from agent_system.auth.database import setup_database, user_db_path, UserDatabase
 from agent_system.auth.models import UserCreate, UserUpdate, UserRole, validation_reasons
 from agent_system.config.settings import load_settings
+from agent_system.services.user_data import refuse_name_with_data
 
 
 # add_completion=False: the completion installer targets a program named after
@@ -147,6 +149,7 @@ def create_user(
             is_active=not inactive
         )
         
+        refuse_name_with_data(user_data.username)
         created_user = db.create_user(user_data)
 
         typer.echo("✓ User created successfully:")
@@ -187,17 +190,17 @@ def delete_user(
         
         # Confirm deletion
         if not force:
-            confirm = typer.confirm(f"Delete user '{username}' (ID: {user.id})?")
+            confirm = typer.confirm(f"Delete user '{username}' (ID: {user.id}) and all their sessions and data, for good?")
             if not confirm:
                 typer.echo("Cancelled.")
                 raise typer.Exit(0)
         
-        # Delete user
-        if db.delete_user(user.id):
-            typer.echo(f"✓ User '{username}' deleted successfully.")
-        else:
+        # The account first, so nobody signs in with it while its data goes.
+        if not db.delete_user(user.id):
             typer.echo(f"Failed to delete user '{username}'.", err=True)
             raise typer.Exit(1)
+        typer.echo(f"✓ User '{username}' deleted successfully.")
+        _remove_data(user.username)
         
     except typer.Exit:
         # Deliberate exits (cancel, not-found) must not be re-reported as errors
@@ -205,6 +208,52 @@ def delete_user(
     except Exception as e:
         typer.echo(f"Error deleting user: {e}", err=True)
         raise typer.Exit(1)
+
+
+def _archive_root() -> Optional[Path]:
+    """The session archive the configuration names; None for the default beside the sessions."""
+    archive = getattr(getattr(load_settings(CONFIG_PATH), "session_archive", None), "archive_path", None)
+    return Path(archive) if archive else None
+
+
+def _remove_data(username: str) -> None:
+    """Remove what is kept under ``username`` and say what went (services/user_data.py)."""
+    import asyncio
+    from agent_system.services.user_data import remove_user_data
+
+    removal = asyncio.run(remove_user_data(username, archive_root=_archive_root(), plugins_here=False))
+    typer.echo(f"  {removal.summary()}.")
+    typer.echo("  What plugins keep for the user is removed when the app next starts.")
+    if removal.errors:
+        for error in removal.errors:
+            typer.echo(f"  Not removed: {error}", err=True)
+        raise typer.Exit(1)
+
+
+@app.command("purge")
+def purge_user_data(
+    username: str = typer.Argument(..., help="Name of a deleted account"),
+    force: bool = typer.Option(False, "--force", "-f", help="Skip confirmation"),
+):
+    """Remove the data a deleted account left: sessions, backups, archive, handed-over files, plugin data."""
+    from agent_system.services.user_data import user_data_left
+
+    db = get_configured_db()
+    if db.get_user_by_username(username):
+        typer.echo(f"'{username}' is an account: delete it with 'agent-cli users delete {username}'.", err=True)
+        raise typer.Exit(1)
+    left = user_data_left(username, archive_root=_archive_root())
+    if not left:
+        typer.echo(f"Nothing is kept under '{username}'.")
+        raise typer.Exit(0)
+    if not force:
+        typer.echo("Kept under that name:")
+        for path in left:
+            typer.echo(f"  {path}")
+        if not typer.confirm("Remove it all for good?"):
+            typer.echo("Cancelled.")
+            raise typer.Exit(0)
+    _remove_data(username)
 
 
 @app.command("update")

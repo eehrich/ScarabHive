@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
 from agent_system.chat_actions import starts_a_turn
+from agent_system.services.user_data import register_user_data_holder
 from agent_system.file_rewind import (
     NOTHING, PARTIAL, REFUSED, REWOUND, UNKNOWN_CHECKPOINT,
     register_file_rewinder, unregister_file_rewinder,
@@ -351,6 +352,8 @@ class FileCheckpointsPlugin(SchemaBasedPluginHook):
         self._awaiting_guard = threading.Lock()
         self._apply_retention()
         register_file_rewinder(self)
+        # a deleted user's records go with the account (agent_system/services/user_data.py)
+        register_user_data_holder(name, self)
 
     def get_schema_data(self) -> dict:
         """The schema with ``{{ name }}`` filled in: the catalogue reads the panel's endpoint from it, and the
@@ -1261,6 +1264,19 @@ class FileCheckpointsPlugin(SchemaBasedPluginHook):
                                            f"{max(c.after_seq for c in left)}")
             entries.append({**entry, "files": _files(shown)})
         return {"checkpoints": entries, "text": _listing_text(text_entries)}
+
+    async def remove_user_data(self, username: str, session_ids: list[str]) -> int:
+        """Delete every record of a deleted user, and their snapshot area. The session records deleted."""
+        removed = 0
+        for session_id in session_ids:
+            removed += await self.forget(user_id=username, session_id=session_id)
+        self._caches.pop(username, None)
+        records = self.root / safe_user(username)  # what is left: records of sessions no longer listed
+        if records.is_dir():
+            removed += sum(1 for child in records.iterdir() if child.is_dir())
+        for directory in (records, self.root / ".snapshots" / safe_user(username)):
+            await asyncio.to_thread(shutil.rmtree, directory, True)
+        return removed
 
     async def forget(self, *, user_id: str, session_id: str) -> bool:
         """Delete a session's record (the person deleted the session)."""

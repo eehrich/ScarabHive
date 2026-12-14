@@ -166,14 +166,21 @@ def test_an_admin_whose_own_password_is_reset_meanwhile_does_not_overwrite_it(db
     assert verify_password("set-elsewhere-1", db.get_user_by_id(root).hashed_password)
 
 
-def test_another_admin_can_be_demoted_deactivated_and_deleted(db):
+def test_another_admin_can_be_demoted_deactivated_and_deleted(db, tmp_path, monkeypatch):
+    from agent_system.services import user_data
+    sessions = tmp_path / "sessions"
+    (sessions / "ada").mkdir(parents=True)
+    (sessions / "ada" / "s1.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(user_data, "_sessions_root", lambda root=None: sessions)
     web = client()
     ada = ids(db).ada
     assert web.put(f"/plugins/user_management/users/{ada}", headers=as_user("root"), json={"role": "user"}).status_code == 200
     assert web.put(f"/plugins/user_management/users/{ada}", headers=as_user("root"), json={"is_active": False}).status_code == 200
     assert (db.get_user_by_id(ada).role, db.get_user_by_id(ada).is_active) == (UserRole.USER, False)
-    assert web.delete(f"/plugins/user_management/users/{ada}", headers=as_user("root")).json() == {"deleted": ada}
-    assert db.get_user_by_id(ada) is None
+    deleted = web.delete(f"/plugins/user_management/users/{ada}", headers=as_user("root")).json()
+    assert deleted["deleted"] == ada and deleted["removed"]["sessions"] == 1
+    assert deleted["summary"].startswith("Removed 1 sessions")
+    assert db.get_user_by_id(ada) is None and not (sessions / "ada").exists()  # her sessions went with her
     assert web.delete(f"/plugins/user_management/users/{ada}", headers=as_user("root")).status_code == 404
     assert web.put(f"/plugins/user_management/users/{ada}", headers=as_user("root"), json={"full_name": "x"}).status_code == 404
 
