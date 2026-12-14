@@ -41,12 +41,17 @@ class RunRecords:
         # ASCII: a lone surrogate from the stream (a broken escape in a result) is escaped, not a failed save.
         files._replace(self._file(record["run_id"], "json"), json.dumps(record, indent=1))
 
+    def _quota_name(self, suffix: str = "json") -> Path:
+        """quota.json is Claude Code's, quota-agy.json Antigravity's: one data root serves both, and a full window of
+        the one subscription must not hold back the other's runs."""
+        return self._root() / (f"quota-agy.{suffix}" if self.agy else f"quota.{suffix}")
+
     def _store_quota(self, state: dict) -> None:
         # Whole or not at all: a reader that caught it half written read no state, and no state refuses nothing.
         # reported_at goes with the state: the file's mtime can belong to a later write than the state read.
         state = {**state, "reported_at": state.get("reported_at", time.time())}   # a copy: it is the run's event
         try:
-            files._replace(self._root() / "quota.json", json.dumps(state))
+            files._replace(self._quota_name(), json.dumps(state))
         except OSError as exc:
             # A hint for the next start, not the run's outcome: a run that finished stays finished, a probe's
             # answer still answers (Windows refuses the replace while a reader holds the file).
@@ -106,7 +111,7 @@ class RunRecords:
         return found
 
     def _quota(self) -> Any:
-        path = self._root() / "quota.json"
+        path = self._quota_name()
         for attempt in range(SAVE_ATTEMPTS):
             try:
                 return json.loads(path.read_text(encoding="utf-8"))
@@ -126,16 +131,18 @@ class RunRecords:
             mcp.write_text('{"mcpServers": {}}', encoding="utf-8")
         return mcp
 
-    async def _quota_now(self, threshold: float, user_id: str, ask_when_old: bool = False) -> Any:
-        """The last known state (_quota) -- asked anew when it would refuse a run at `threshold` (or, with
-        `ask_when_old`, in any case: the quota tool is asked for the state, not for a refusal) and is older than
-        QUOTA_FRESH_S, by a user who may run on the subscription (allowed_users). Without an answer the state on
-        file stands. An Antigravity instance knows none: agy reports no window, and quota.json is Claude Code's."""
-        if self.agy:
-            return None
+    def _counted(self, state: Any, model: str) -> Any:
+        """The windows a run on `model` is held back by: for agy only its model group's (cli.agy_model_windows)."""
+        return cli.agy_model_windows(state, model or self.model) if self.agy else state
+
+    async def _quota_now(self, threshold: float, user_id: str, ask_when_old: bool = False, model: str = "") -> Any:
+        """The last known state (_quota) -- asked anew when it would refuse a run on `model` at `threshold` (or,
+        with `ask_when_old`, in any case: the quota tool is asked for the state, not for a refusal; an agy run, as
+        no agy run reports it) and is older than QUOTA_FRESH_S, by a user who may run on the subscription (allowed_users). Without an answer the state
+        on file stands. Claude Code is asked with a smallest run, agy with its /usage report."""
         state = self._quota()
         if (self.command is None or user_id not in self.allowed_users
-                or not (ask_when_old or cli.quota_limit(state, threshold, time.time()))):
+                or not (ask_when_old or cli.quota_limit(self._counted(state, model), threshold, time.time()))):
             return state
         async with self._probe_lock:
             def mtime(path: Path) -> float:
@@ -149,13 +156,13 @@ class RunRecords:
             # Marked once unanswered, not before asking: a question still running must not make the others take the
             # old state on file as fresh. A mark from a clock set back (in the future) counts for nothing.
             now = time.time()
-            written, asked = mtime(self._root() / "quota.json"), self._root() / "quota.asked"
+            written, asked = mtime(self._quota_name()), self._quota_name("asked")
             marked = mtime(asked)
             if now - max(written, marked if marked <= now else 0.0, self._probed_at) < QUOTA_FRESH_S:
                 return self._quota()
             self._probed_at = now
             # Stored in the thread: a caller cancelled meanwhile does not take the answer along.
-            found = await asyncio.to_thread(self._probe_and_store)
+            found = await asyncio.to_thread(self._probe_and_store, user_id)
             if not isinstance(found, dict):
                 with contextlib.suppress(OSError):
                     asked.parent.mkdir(parents=True, exist_ok=True)
@@ -165,7 +172,20 @@ class RunRecords:
                 return self._quota()
             return found
 
-    def _probe_and_store(self) -> Optional[dict]:
+    def _probe_and_store(self, user_id: str = "") -> Optional[dict]:
+        if self.agy:
+            # Under the home and environment the user's runs get: their login is the one asked.
+            env = {**cli.child_env(self.pass_env), **self.env}
+            try:
+                cli.agy_home(self._agy_home(user_id), env)
+            except OSError as exc:
+                logger.warning("coding_cli: %s: cannot ask the subscription's state: %s", self.name, exc)
+                return None
+            found = cli.probe_agy_usage(self.command, self._root(), env, PROBE_TIMEOUT_S)
+            if isinstance(found, dict):
+                found["reported_at"] = time.time()
+                self._store_quota(found)
+            return found
         try:
             no_mcp = self._no_mcp()
         except OSError as exc:   # no answer, and the state on file stands -- not a failed tool

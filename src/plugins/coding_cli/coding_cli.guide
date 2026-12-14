@@ -446,6 +446,23 @@ most once in five minutes across processes and instances, and only for a user
 in @{tt}allowed_users@{utt}. A window that reset early (it happens) no longer
 refuses until its old reset.
 
+An Antigravity instance reads agy's own report instead, @{tt}agy --print
+/usage@{utt}: one line per window and model group, with the share that
+remains and the reset (measured 2026-12-14: "Gemini Models, Five Hour Limit
+Remaining, 77%"). Its windows are named group and window,
+@{tt}gemini_models:five_hour@{utt}, @{tt}claude_and_gpt_models:weekly@{utt},
+and stored in @{tt}quota-agy.json@{utt} -- one subscription's full window
+does not hold back the other CLI's runs. A run counts only the windows of the
+group its model belongs to (the group whose name holds the model's first word:
+@{tt}gemini-4-neon-medium@{utt} in "Gemini Models"); a model no group names
+counts them all. agy's stream reports no window, so a run's start asks agy
+anew whenever the stored state is older than five minutes, would it refuse or
+not (the same limits: at most once in five minutes across processes and
+instances, only for a user in @{tt}allowed_users@{utt}), under the home and
+environment the user's runs get; so does the quota tool. Its default threshold is 1.0: agy
+fails at an empty window anyway, and a chain that falls back from it to a paid
+model should not do so at 80 %.
+
 Such a refusal says so as a field too, @{tt}limit@{utt}: @{tt}window@{utt},
 @{tt}utilization@{utt} (or @{tt}status@{utt}, when the subscription refuses
 requests), @{tt}threshold@{utt}, @{tt}resets_at@{utt} (epoch seconds) and
@@ -669,7 +686,7 @@ Error: "no run <id> of yours".
 @{h1}quota
 
 Reads the subscription's windows as last reported
-(@{tt}data/coding_cli/quota.json@{utt}; asked anew when that is older than
+(@{tt}data/coding_cli/quota.json@{utt}, agy's @{tt}quota-agy.json@{utt}; asked anew when that is older than
 five minutes -- run_task asks only when the state would refuse) and the budget limit a new run would
 be refused for now, without starting one -- the reading
 @{" run_task " link run_task} refuses by. A state machine asks it at a run's
@@ -684,10 +701,10 @@ max_window_utilization | a lower threshold than the instance's (a share above 0,
 @{table}
 Field | Meaning
 known | whether the windows are known (a run or a question reported them); false: no windows and no limit -- nothing to go by refuses nothing
-windows | utilization per window, e.g. @{tt}{"five_hour": 0.34, "seven_day": 0.51}@{utt}; a window whose reset has passed since the report counts 0
+windows | utilization per window, e.g. @{tt}{"five_hour": 0.34, "seven_day": 0.51}@{utt} (agy: every group's, @{tt}{"gemini_models:five_hour": 0.23, ...}@{utt}); a window whose reset has passed since the report counts 0
 as_of | when the windows were reported (local time; only when known). With no fresh answer (a user outside allowed_users, a question that got none) a window counted 0 for its reset is a lower bound, not a reading
 threshold | the threshold it judged by: the instance's, or the lower one asked
-limit | null, or the limit run_task would refuse with (see @{" How a run goes " link run})
+limit | null, or the limit run_task would refuse with (see @{" How a run goes " link run}); agy: for the instance's model, by its group's windows only
 @{body}
 
 Error: "max_window_utilization: a share above 0 and at most 1".
@@ -851,10 +868,10 @@ them out of the repository first.
 off. Every workdir of such an instance must say @{tt}web: true@{utt}, and it
 loads no MCP server but the gateway (@{tt}read_only@{utt} or @{tt}confined@{utt}): a workdir
 without web or with @{tt}mcp_servers@{utt} is skipped with a warning.
-@{bullet}agy reports no subscription window. No run is held back for the
-budget, the model is offered neither @{tt}quota@{utt} nor
-@{tt}max_window_utilization@{utt}, and @{tt}quota.json@{utt} is Claude
-Code's and is not read.
+@{bullet}agy's stream reports no subscription window: the guard reads its
+@{tt}/usage@{utt} report instead (see @{" What a run may do " link lockdown}), a
+call at most every five minutes. A model whose group agy's report does not
+name counts every window, the other group's too.
 @{bullet}@{tt}model@{utt} names one of @{tt}agy models@{utt}.
 @{tt}effort@{utt} takes the same levels as Claude Code's, but only with a
 model id that names no level (@{tt}gemini-3.8-flash@{utt}) or with none; beside
@@ -897,7 +914,7 @@ env | none | @{tt}{NAME: value}@{utt} every run of this instance gets in its env
 model | "" | Claude Code's @{tt}--model@{utt}; empty: the subscription's default
 models | none | models a call may name instead (@{tt}run_task@{utt}'s @{tt}model@{utt}); none: every run is on the instance's own. The subscription pays for each differently, so the operator lists them
 effort | "" | Claude Code's @{tt}--effort@{utt} (low, medium, high, xhigh, max); empty: its default -- @{tt}--restricted@{utt} leaves the user's settings, their effortLevel too, unread; any other value: a warning in the log, and its default
-max_window_utilization | 0.8 | no run starts while a window is at or past this share (0.05 to 1)
+max_window_utilization | 0.8 (agy: 1.0) | no run starts while a window is at or past this share (0.05 to 1); agy counts its model group's windows only
 wait_s | 300 | how long @{tt}run_task@{utt} waits before answering with a run id (0 to 3600)
 max_run_minutes | 60 | a run still going after this is stopped (1 to 10080, a week)
 max_parallel | 1 | this instance's runs going at the same time, counted over the data folder (1 to 50)
@@ -930,6 +947,7 @@ runs/<id>.read-<session> | that session has read the run's end: it is not woken 
 runs/<id>.released-<instance>, .adopt-<instance> | a stopped instance let the run go; the claim of the instance that took it over
 quota.json | the last subscription report
 quota.asked | when a question for the subscription's state last got no answer
+quota-agy.json, quota-agy.asked | the same for Antigravity, from its @{tt}/usage@{utt} report
 agy_home/<user> | an Antigravity run's home folder, one per user (agent-cli's and agent-run's operator uses the admin's): its pinned settings, agy's state
 runs/<id>.mcp.json | the run's MCP config, for a workdir with @{tt}mcp_servers@{utt}: urls and placeholders, no secret; deleted when the run ends, or when it did not start
 no_mcp.json | the empty MCP config

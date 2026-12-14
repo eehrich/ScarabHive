@@ -6,6 +6,7 @@ replaced (fake_agy.py). Shared fixtures come from the server tests.
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -94,9 +95,90 @@ async def test_a_run_of_the_other_cli_is_not_resumed(repo):
     assert "ran on antigravity, this instance runs claude" in result["error"]
 
 
-async def test_an_agy_instance_has_no_quota_to_show(repo):
-    result, _ = await call(make_agy(repo), "quota")
-    assert result["status"] == "error" and "no subscription windows" in result["error"]
+# agy's /usage report as measured on 2026-12-14 (fake_agy writes | as a tab): the share REMAINING, the reset in UTC.
+USAGE = ("Gemini Models|Weekly Limit Remaining|63%|2026-12-19T21:54:59Z\n"
+         "Gemini Models|Five Hour Limit Remaining|77%|2099-12-15T00:07:21Z\n"
+         "Claude and GPT models|Weekly Limit Remaining|50%|2099-12-21T18:40:45Z\n"
+         "Claude and GPT models|Five Hour Limit Remaining|0%|2099-12-14T23:40:45Z\n")
+
+
+def test_agys_usage_report_reads_as_windows_of_what_is_used():
+    state = cli.parse_agy_usage(USAGE.replace("|", "\t") + "Fetching usage...\nno|tabs|here\n")
+    windows = state["unifiedWindows"]
+    assert {name: round(w["utilization"], 2) for name, w in windows.items()} == {
+        "gemini_models:weekly": 0.37, "gemini_models:five_hour": 0.23,
+        "claude_and_gpt_models:weekly": 0.5, "claude_and_gpt_models:five_hour": 1.0}
+    assert windows["gemini_models:five_hour"]["resetsAt"] == 4_100_976_441   # 2099-12-15T00:07:21Z
+    assert cli.parse_agy_usage("Error: authentication required\n") is None
+
+
+async def test_the_agy_quota_tool_asks_agy_under_the_runs_home(repo, data_root, tmp_path):  # noqa: F811
+    asked = tmp_path / "usage-home.txt"
+    server = make_agy(repo, model="gemini-4-neon-medium",
+                      env={"FAKE_AGY_USAGE": USAGE, "FAKE_AGY_USAGE_LOG": str(asked)})
+    result, status = await call(server, "quota")
+    assert result["status"] == "success" and result["known"] is True, result
+    assert round(result["windows"]["gemini_models:five_hour"], 2) == 0.23
+    assert result["windows"]["claude_and_gpt_models:five_hour"] == 1.0
+    # Claude and GPT's full window is not the limit of an instance that runs Gemini
+    assert result["limit"] is None and status.closing[0][0] == "end"
+    assert Path(asked.read_text(encoding="utf-8")) == data_root / "agy_home" / "admin"
+    # stored as agy's own: Claude Code's quota.json is not touched
+    assert (data_root / "quota-agy.json").is_file() and not (data_root / "quota.json").exists()
+
+
+def _store_agy_state(data_root, age_s=0.0):
+    data_root.mkdir(parents=True, exist_ok=True)
+    path = data_root / "quota-agy.json"
+    state = cli.parse_agy_usage(USAGE.replace("|", "\t"))
+    state["reported_at"] = time.time() - age_s
+    path.write_text(json.dumps(state), encoding="utf-8")
+    os.utime(path, (time.time() - age_s, time.time() - age_s))
+
+
+async def test_a_full_window_holds_back_only_runs_of_its_model_group(repo, data_root):  # noqa: F811
+    _store_agy_state(data_root)
+    gemini, _ = await call(make_agy(repo, model="gemini-4-neon-medium"), "run_task", task="x")
+    assert gemini["state"] == "done", gemini
+    claude, _ = await call(make_agy(repo, model="claude-opus-5-5-high"), "run_task", task="x")
+    assert claude["status"] == "error" and claude["limit"]["window"] == "claude_and_gpt_models:five_hour", claude
+    # a model no group names counts every window, the full one too
+    other, _ = await call(make_agy(repo, model="other-model"), "run_task", task="x")
+    assert other["status"] == "error" and other["limit"]["window"] == "claude_and_gpt_models:five_hour", other
+
+
+async def test_an_agy_run_asks_agy_when_nothing_is_known_yet(repo, data_root):  # noqa: F811
+    """No agy run reports the windows: without asking at a run's start the guard would never see one fill."""
+    server = make_agy(repo, model="gemini-4-neon-medium",
+                      env={"FAKE_AGY_USAGE": USAGE.replace("|77%|", "|0%|")})
+    result, _ = await call(server, "run_task", task="x")
+    assert result["status"] == "error" and result["limit"]["window"] == "gemini_models:five_hour", result
+
+
+def test_agys_shares_are_exact_at_the_threshold():
+    state = cli.parse_agy_usage("Gemini Models\tFive Hour Limit Remaining\t55%\t2099-12-15T00:07:21Z\n")
+    assert cli.quota_limit(state, 0.45, time.time()), "45 % used is at a threshold of 0.45"
+
+
+async def test_an_agy_instance_runs_its_windows_to_the_end_by_default(repo, data_root):  # noqa: F811
+    """Claude Code's default keeps a fifth for the user's own sessions; agy's would send every chain that falls
+    back from agy to a paid model at 80 %: it holds back only at an empty window, which agy fails at anyway."""
+    _store_agy_state(data_root)
+    state = json.loads((data_root / "quota-agy.json").read_text(encoding="utf-8"))
+    state["unifiedWindows"]["gemini_models:five_hour"]["utilization"] = 0.95
+    (data_root / "quota-agy.json").write_text(json.dumps(state), encoding="utf-8")
+    result, _ = await call(make_agy(repo, model="gemini-4-neon-medium"), "run_task", task="x")
+    assert result["state"] == "done", result
+
+
+async def test_an_agy_run_held_back_by_an_old_report_asks_agy_anew(repo, data_root):  # noqa: F811
+    _store_agy_state(data_root, age_s=3600)
+    server = make_agy(repo, model="claude-opus-5-5-high",
+                      env={"FAKE_AGY_USAGE": USAGE.replace("|0%|", "|90%|")})
+    result, _ = await call(server, "run_task", task="x")
+    assert result["state"] == "done", result
+    windows = json.loads((data_root / "quota-agy.json").read_text(encoding="utf-8"))["unifiedWindows"]
+    assert round(windows["claude_and_gpt_models:five_hour"]["utilization"], 2) == 0.1
 
 
 async def test_run_task_on_an_unknown_cli_says_so(repo):
@@ -341,11 +423,13 @@ def test_the_measured_agy_stream_reads_as_claude_codes(tmp_path):
     assert failed["is_error"] is True and failed["content"] == "user denied"
 
 
-def test_an_agy_instance_names_itself_to_the_model_and_offers_no_quota(repo):
+def test_an_agy_instance_names_itself_to_the_model_and_offers_its_quota(repo):
     tools = {tool["function"]["name"]: tool["function"] for tool in make_agy(repo).get_tools()}
-    assert set(tools) == {"agy_cli_run_task", "agy_cli_get_run", "agy_cli_cancel_run"}
+    assert set(tools) == {"agy_cli_run_task", "agy_cli_get_run", "agy_cli_cancel_run", "agy_cli_quota"}
     assert "Give a programming task to Antigravity." in tools["agy_cli_run_task"]["description"]
-    assert "max_window_utilization" not in tools["agy_cli_run_task"]["parameters"]["properties"]
+    assert "of its model's group" in \
+        tools["agy_cli_run_task"]["parameters"]["properties"]["max_window_utilization"]["description"]
+    assert "per model group" in tools["agy_cli_quota"]["description"]
 
 
 async def test_each_user_has_an_agy_home_of_their_own(repo, log, data_root):  # noqa: F811

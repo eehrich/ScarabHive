@@ -384,7 +384,11 @@ class RunRequest:
         # The call's threshold, lower only; else the instance's. A budget limit is said as a field too (limit), so a
         # caller tells it from every other refusal -- "N run(s) still going" is a wait, not the budget.
         threshold = min(ask.utilization or 1.0, self.max_utilization)
-        blocked = cli.quota_limit(await self._quota_now(threshold, ask.user_id), threshold, time.time())
+        # agy: the run's model group is the one counted, and the state is asked anew once it is old -- no agy run
+        # reports it (Claude Code's stream keeps quota.json current), so a state that would not refuse never would.
+        model = ask.model or self.model
+        state = await self._quota_now(threshold, ask.user_id, ask_when_old=self.agy, model=model)
+        blocked = cli.quota_limit(self._counted(state, model), threshold, time.time())
         if blocked:
             raise _Refused(f"not started: {cli.limit_text(blocked)}", limit=blocked, code=CODE_LIMIT)
         gateway = ask.gateway

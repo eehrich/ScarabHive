@@ -296,9 +296,11 @@ so did one stopped before its result (its time limit), which counts none, when i
 answering (coding_cli's @{tt}model_answered@{utt}): asked again after a wait, its work would run twice.
 
 Each of them logs one line naming the provider, the instance and why; a
-mismatched cli logs it as an error. Antigravity reports no subscription
-windows: a run it stops at its limit is expected to arrive as a failed run
-(not measured yet), which moves the chain on without a block.
+mismatched cli logs it as an error. Antigravity's windows come from its
+@{tt}/usage@{utt} report: at an empty window of the model's group coding_cli
+refuses the run with its @{tt}limit@{utt}, as Claude Code's. A run agy stops
+at its limit midway is expected to arrive as a failed run (not measured yet),
+which moves the chain on without a block.
 
 What the client reads of a refusal is coding_cli's @{tt}code@{utt}
 (@{tt}resume_refused@{utt}, @{tt}busy@{utt}), its @{tt}limit@{utt} and @{tt}memory_mb@{utt} fields, never its words.

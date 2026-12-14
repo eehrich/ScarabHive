@@ -61,7 +61,17 @@ def step(conversation, index, state, **fields):
                                                   "state": state, **fields}})
 
 
+def usage():
+    """`agy --print /usage`: FAKE_AGY_USAGE's lines (tabs written as |), else nothing -- as agy does without a login.
+    With FAKE_AGY_USAGE_LOG set, the home it ran under goes there."""
+    if os.environ.get("FAKE_AGY_USAGE_LOG"):
+        Path(os.environ["FAKE_AGY_USAGE_LOG"]).write_text(os.environ.get("HOME", ""), encoding="utf-8")
+    sys.stdout.write(os.environ.get("FAKE_AGY_USAGE", "").replace("|", "\t"))
+
+
 def main():
+    if sys.argv[1:] == ["--print", "/usage"]:
+        return usage()
     message = json.loads(sys.stdin.buffer.read().decode("utf-8"))
     task = message["message"]["content"]
     argv = sys.argv[1:]

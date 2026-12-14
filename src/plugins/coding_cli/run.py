@@ -11,6 +11,7 @@ agent-cli run -- and whoever looks next finds its end on disk.
 from __future__ import annotations
 
 import contextlib
+import datetime
 import json
 import mimetypes
 import os
@@ -763,6 +764,66 @@ def probe_quota(exe: list[str], mcp_config: Path, cwd: Path, env: dict, timeout:
         if isinstance(event, dict):
             events.append(event)
     return outcome(events)["rate_limit"]
+
+
+def agy_usage_command(exe: list[str]) -> list[str]:
+    """agy's own report of the subscription: one tab-separated line per window -- its model group, the window, the
+    share REMAINING, the reset in UTC (measured 2026-12-14: "Gemini Models<TAB>Five Hour Limit Remaining<TAB>77%
+    <TAB>2026-12-15T00:07:21Z"). It asks no model."""
+    return [*exe, "--print", "/usage"]
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
+
+
+def parse_agy_usage(text: str) -> Optional[dict]:
+    """agy's /usage lines as the state quota_limit and windows read: {"unifiedWindows": {"<group>:<window>":
+    {utilization, resetsAt, group}}}, e.g. "gemini_models:five_hour" -- utilization is what does not remain. None
+    when no line reads as a window."""
+    found: dict[str, dict] = {}
+    for line in text.splitlines():
+        cells = [cell.strip() for cell in line.split("\t")]
+        if len(cells) != 4:
+            continue
+        group, window, remaining, resets = cells
+        share = re.fullmatch(r"(\d+(?:\.\d+)?)\s*%", remaining)
+        try:
+            resets_at = datetime.datetime.fromisoformat(resets.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            continue
+        if not share or not group or not window:
+            continue
+        window = re.sub(r"(?i)\s*limit\s+remaining\s*$", "", window)
+        name = f"{_slug(group)}:{_slug(window)}"
+        found[name] = {"utilization": max(0.0, min(1.0, (100 - float(share[1])) / 100)), "resetsAt": resets_at,
+                       "group": group}
+    return {"unifiedWindows": found} if found else None
+
+
+def agy_model_windows(state: Any, model: str) -> Any:
+    """Only the windows of the model group `model` runs on -- a group whose name holds the model's first word
+    ("gemini-4-neon-medium" in "Gemini Models", "claude-opus-5-5-high" in "Claude and GPT models"): a full window of
+    the other group does not hold its run back. No model, or one no group names: every window counts."""
+    found = state.get("unifiedWindows") if isinstance(state, dict) else None
+    head = re.split(r"[^a-z0-9]+", (model or "").lower())[0]
+    if not head or not isinstance(found, dict):
+        return state
+    own = {name: w for name, w in found.items()
+           if isinstance(w, dict) and head in re.split(r"[^a-z0-9]+", str(w.get("group") or "").lower())}
+    return {**state, "unifiedWindows": own} if own else state
+
+
+def probe_agy_usage(exe: list[str], cwd: Path, env: dict, timeout: float) -> Optional[dict]:
+    """The subscription's state as agy reports it now (parse_agy_usage), under the environment the runs get; None
+    when it gives none (measured on the server: /usage ran into its timeout once, at 99 %)."""
+    options: dict[str, Any] = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    try:
+        done = subprocess.run(agy_usage_command(exe), stdin=subprocess.DEVNULL, capture_output=True, cwd=cwd,
+                              env=env, timeout=timeout, **options)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return parse_agy_usage(done.stdout.decode("utf-8", "replace"))
 
 
 # What a run the subscription stopped midway ends with (measured on Claude Code 2.1.295, 2026-10-09, 7 runs): its

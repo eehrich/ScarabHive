@@ -403,7 +403,7 @@ async def test_the_budget_and_an_agy_task_too_long_carry_their_codes(repo, monke
     server = make_server(repo)
     state = {"unifiedWindows": {"five_hour": {"utilization": 0.95, "resetsAt": time.time() + 3600}}}
 
-    async def quota(threshold, user_id, ask_when_old=False):
+    async def quota(threshold, user_id, ask_when_old=False, model=""):
         return state
     monkeypatch.setattr(server, "_quota_now", quota)
     blocked, _ = await call(server, "run_task", task="x")

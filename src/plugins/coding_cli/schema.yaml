@@ -56,13 +56,11 @@ tools:
             type: number
             exclusiveMinimum: 0
             description: "A shorter time limit for this run than the instance's (which it never exceeds); a resume without one keeps the prior run's"
-{% if windows %}
           max_window_utilization:
             type: number
             exclusiveMinimum: 0
             maximum: 1
-            description: "A lower threshold than the instance's max_window_utilization (0-1): the run is not started while a subscription window is at or past it. Refused so -- or stopped midway by the subscription -- the answer carries limit (the window, when it resets). A resume without one keeps the prior run's"
-{% endif %}
+            description: "A lower threshold than the instance's max_window_utilization (0-1): the run is not started while a subscription window{% if agy %} of its model's group{% endif %} is at or past it. Refused so -- or stopped midway by the subscription -- the answer carries limit (the window, when it resets). A resume without one keeps the prior run's"
         required: [task]
         additionalProperties: false
 
@@ -83,12 +81,11 @@ tools:
             description: "true: should this call be cancelled while it waits (its caller stopped), the run is stopped with it -- as a run_task call's run is"
         required: [run_id]
         additionalProperties: false
-{% if windows %}
 
   - type: function
     function:
       name: "{{ name }}_quota"
-      description: "The subscription's windows (five_hour, seven_day: their utilization as last reported, asked anew when that is over five minutes old and you may start runs; a window past its reset counts 0), when they were reported (as_of), and the budget limit a new run would be refused for now (limit, null when none). Starts no run."
+      description: "The subscription's windows ({% if agy %}per model group, e.g. gemini_models:five_hour, gemini_models:weekly{% else %}five_hour, seven_day{% endif %}: their utilization as last reported, asked anew when that is over five minutes old and you may start runs; a window past its reset counts 0), when they were reported (as_of), and the budget limit a new run would be refused for now (limit, null when none{% if agy %}; only the windows of the instance's model group count{% endif %}). Starts no run."
       parameters:
         type: object
         properties:
@@ -98,7 +95,6 @@ tools:
             maximum: 1
             description: "A lower threshold than the instance's (0-1)"
         additionalProperties: false
-{% endif %}
 
   - type: function
     function:

@@ -93,7 +93,11 @@ class CodingCliServer(RunRequest, RunSweep, RunRecords, RunLifecycle, RunEnding,
                            "command inherits the environment that holds the servers' tokens", name)
         self._configure_env(name, server_config)
         self._configure_model(name, server_config)
-        self.max_utilization = _bounded(getattr(server_config, "max_window_utilization", None), 0.8, 0.05, 1.0) or 0.8
+        # Claude Code keeps a fifth for the user's own sessions; agy runs to an empty window, which it fails at anyway
+        # -- held back there, a run is refused at once, with its limit and when it resets.
+        default = 1.0 if self.agy else 0.8
+        self.max_utilization = _bounded(getattr(server_config, "max_window_utilization", None), default, 0.05,
+                                        1.0) or default
         self.wait_s = _bounded(getattr(server_config, "wait_s", None), 300, 0, 3600)
         self.wait_s = 300.0 if self.wait_s is None else self.wait_s
         self.max_run_s = 60 * (_bounded(getattr(server_config, "max_run_minutes", None), 60, 1, 7 * 24 * 60) or 60)
@@ -303,8 +307,7 @@ class CodingCliServer(RunRequest, RunSweep, RunRecords, RunLifecycle, RunEnding,
     def get_template_vars(self) -> dict[str, Any]:
         template_vars = super().get_template_vars()
         template_vars["configured"] = bool(self.command and (self._live_workdirs() or self._workdir_patterns))
-        # windows: Claude Code reports the subscription's, agy none -- no quota tool, no threshold to ask.
-        template_vars["cli_name"], template_vars["windows"] = self.label, not self.agy
+        template_vars["cli_name"], template_vars["agy"] = self.label, self.agy
         template_vars["workdirs"] = sorted(self._live_workdirs())
         # the schema is rendered once: with a pattern the list stays open, a project made later is one too
         patterns = ", ".join(self._pattern_names)
@@ -533,23 +536,20 @@ class CodingCliServer(RunRequest, RunSweep, RunRecords, RunLifecycle, RunEnding,
         run_task's: None when none), at the instance's threshold, or the lower one asked. Nothing known: known
         false, no limit -- nothing to go by refuses nothing."""
         status = params.get("_status") or _NoStatus()
-        if self.agy:
-            # Not offered (schema.yaml); called by name it says why instead of "below 80 %".
-            return await self._fail(status, "Antigravity reports no subscription windows: there is nothing to show")
         utilization = params.get("max_window_utilization")
         if utilization is not None and not _utilization_ok(utilization):
             return await self._fail(status, "max_window_utilization: a share above 0 and at most 1")
         threshold = min(utilization or 1.0, self.max_utilization)
         state = await self._quota_now(threshold, str(params.get("_user_id") or ""), ask_when_old=True)
         now = time.time()
-        limit = cli.quota_limit(state, threshold, now)
+        limit = cli.quota_limit(self._counted(state, self.model), threshold, now)
         answer = {"status": "success", "known": isinstance(state, dict), "windows": cli.windows(state, now),
                   "threshold": threshold, "limit": limit}
         if answer["known"]:
             reported = state.get("reported_at")
             if not isinstance(reported, (int, float)):   # a file from before reported_at: its mtime
                 try:
-                    reported = (self._root() / "quota.json").stat().st_mtime
+                    reported = self._quota_name().stat().st_mtime
                 except OSError:
                     reported = None
             if reported is not None:
