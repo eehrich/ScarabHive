@@ -230,8 +230,9 @@ before the text is built.
 to 300, depending on the function); deeper ends in a RecursionError.
 @{bullet}A memory fuse: when the server process grows by more than 1 GB
 while the script runs, the script ends ("Memory grew by more than 1024 MB
-during the script; aborted"), and no except catches that. It is read every
-50 ms.
+during the script; aborted. It is the server process's memory: scripts
+running at the same time count too."), and no except catches that. It is
+read every 50 ms.
 
 A cancel of the agent's run is checked once, before the script starts
 (@{tt}{"error": "Python execution cancelled by user", "cancelled":

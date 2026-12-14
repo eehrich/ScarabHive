@@ -300,9 +300,13 @@ All dispatch goes through the core helper (§3). Per `call_tool`:
    `_cancellation_token` is checked between hops; an in-flight inner call
    completes (or hits `per_call_timeout`) before the script aborts. Inner
    tools that check the token themselves (long-running ones do) abort sooner.
-8. **Concurrency:** one running script per session (per-session semaphore).
-   Scripts block a worker thread for their full duration; the semaphore plus
-   `max_tool_calls × per_call_timeout` bounds worst-case pool pressure.
+8. **Concurrency:** no limit on scripts at once; the agent decides, as for its
+   parallel tool calls and sub-agents. Each script runs in a thread of its own,
+   not in the server's default executor: a script holds its thread for its
+   whole run, which starved the rest of the API, and a tool it called that
+   needed a thread there waited behind the script. A bounded pool of its own
+   would only move that wait (a script whose tool runs a sub-agent's script)
+   and let a queued script's deadline run out before it started.
 9. **Namespace reality (review finding, accepted):** data params like
    json_store's `namespace` remain caller-controlled — a script can pass any
    namespace *exactly like the agent could directly*. No new capability, no
@@ -443,7 +447,7 @@ The agent gets the tool via the normal allowlist, e.g. `- "pipe/*"`.
 | Error report dumps big payloads | Variables snapshot capped: scalars verbatim, else type+size (§4) |
 | Script forges `_session_id` / `_agent` | Data-only param validation, unconditional runtime overwrite after validation (§6.4) |
 | Sandbox subset ambushes the model | SafeExecutor extension (slicing at minimum) + cheatsheet in tool description (§5) |
-| Thread-pool pressure / concurrency | One script per session; bounded worst-case wall-clock (§6.8) |
+| Thread-pool pressure / concurrency | Bounded worst-case wall-clock (§6.8); the number of scripts at once is the agent's call |
 | Agent uses scripts for single calls | Tool description: direct call for 1 op; script for ≥2 dependent calls |
 
 ---

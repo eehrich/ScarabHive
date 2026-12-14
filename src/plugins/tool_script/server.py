@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import ast
 import concurrent.futures
+import contextvars
 import json
 import logging
 import fnmatch
@@ -38,7 +39,7 @@ import math
 import re
 import threading
 import time
-from typing import Any, Dict, List, Optional, TYPE_CHECKING
+from typing import Any, Callable, Dict, List, Optional, TYPE_CHECKING
 
 from agent_system.tools.schema_based import SchemaBasedToolServer
 from plugins.script_interpreter.config import ScriptInterpreterConfig
@@ -55,6 +56,29 @@ _SEEDED_NAMES = ("call_tool", "log", "ToolCallError", "parse_json")
 
 # The prefix an MCP client puts before a gateway tool's name (_flat_name).
 _MCP_CLIENT_PREFIX = re.compile(r"^(?:mcp__.+?__|mcp_gateway_)")
+
+# A script holds its thread while it runs, minutes for a long one, waiting on
+# its tool calls. In the process's default executor those threads starved the
+# rest of the API, and a tool the script calls that needs a thread of that pool
+# itself waited behind the scripts that waited on it. A pool of their own only
+# moves that wait (a script whose tool runs a sub-agent's script), and a queued
+# script's deadline ran while it waited. So each script gets a thread of its own.
+def _run_in_own_thread(fn: Callable[..., Any], *args: Any) -> "asyncio.Future[Any]":
+    done: concurrent.futures.Future = concurrent.futures.Future()
+    # As asyncio.to_thread does: the script's thread sees the caller's
+    # context variables.
+    context = contextvars.copy_context()
+
+    def run() -> None:
+        if not done.set_running_or_notify_cancel():
+            return
+        try:
+            done.set_result(context.run(fn, *args))
+        except BaseException as exc:
+            done.set_exception(exc)
+
+    threading.Thread(target=run, name="tool_script", daemon=True).start()
+    return asyncio.wrap_future(done)
 
 
 def _parse_json(text: Any) -> Any:
@@ -193,10 +217,6 @@ class ToolScriptServer(SchemaBasedToolServer):
                 sorted(self._inject_params),
             )
 
-        # One running script per session — scripts hold a worker thread and
-        # per-session serialization bounds pool pressure and state races.
-        self._session_locks: Dict[str, asyncio.Lock] = {}
-
     # ------------------------------------------------------------------
     # Tool entrypoint
     # ------------------------------------------------------------------
@@ -233,94 +253,82 @@ class ToolScriptServer(SchemaBasedToolServer):
                              f"(at most {self._timeout:g})."}
         timeout = min(requested, self._timeout)
 
-        # Bound the lock map in long-running server processes: idle (unlocked)
-        # entries carry no state and can be dropped once the map grows.
-        if len(self._session_locks) > 500:
-            for key in [k for k, v in self._session_locks.items()
-                        if not v.locked()][:250]:
-                self._session_locks.pop(key, None)
-        lock = self._session_locks.setdefault(str(session_id or "global"),
-                                              asyncio.Lock())
-        if lock.locked():
-            return {"status": "error",
-                    "error": "Another script is already running in this session — "
-                             "wait for it to finish (one script per session)."}
+        # No limit on scripts running at once: the agent decides, as it does
+        # for its parallel tool calls and sub-agents.
+        loop = asyncio.get_running_loop()
+        ctx = _ScriptContext()
+        deadline = time.monotonic() + timeout
 
-        async with lock:
-            loop = asyncio.get_running_loop()
-            ctx = _ScriptContext()
-            deadline = time.monotonic() + timeout
+        call_tool = self._make_call_tool(
+            ctx=ctx, agent=agent, loop=loop, deadline=deadline,
+            timeout=timeout, session_id=session_id, user_id=user_id, request_id=request_id,
+            cancellation_token=cancellation_token, status=status)
 
-            call_tool = self._make_call_tool(
-                ctx=ctx, agent=agent, loop=loop, deadline=deadline,
-                timeout=timeout, session_id=session_id, user_id=user_id, request_id=request_id,
-                cancellation_token=cancellation_token, status=status)
+        def log(msg: Any) -> None:
+            # str() of a big container is one long C call: estimated first.
+            room = self._max_output_length - ctx.log_chars
+            if not isinstance(msg, str) and estimate_text_size(msg, room) > 2 * room + 64:
+                raise OutputLimitExceeded(
+                    f"log() output exceeds max_output_length "
+                    f"({self._max_output_length} chars)")
+            line = str(msg)
+            # Same cap as print(): the log lines go back to the model in
+            # full, so an uncapped log() in a loop filled its context.
+            ctx.log_chars += len(line) + 1
+            if ctx.log_chars > self._max_output_length:
+                raise OutputLimitExceeded(
+                    f"log() output exceeds max_output_length "
+                    f"({self._max_output_length} chars)")
+            ctx.log_lines.append(line)
+            if status is not None:
+                # Fire-and-forget progress from the worker thread.
+                try:
+                    asyncio.run_coroutine_threadsafe(
+                        status.progress(f"script: {line}"), loop)
+                except Exception:  # pragma: no cover - progress is best-effort
+                    pass
 
-            def log(msg: Any) -> None:
-                # str() of a big container is one long C call: estimated first.
-                room = self._max_output_length - ctx.log_chars
-                if not isinstance(msg, str) and estimate_text_size(msg, room) > 2 * room + 64:
-                    raise OutputLimitExceeded(
-                        f"log() output exceeds max_output_length "
-                        f"({self._max_output_length} chars)")
-                line = str(msg)
-                # Same cap as print(): the log lines go back to the model in
-                # full, so an uncapped log() in a loop filled its context.
-                ctx.log_chars += len(line) + 1
-                if ctx.log_chars > self._max_output_length:
-                    raise OutputLimitExceeded(
-                        f"log() output exceeds max_output_length "
-                        f"({self._max_output_length} chars)")
-                ctx.log_lines.append(line)
-                if status is not None:
-                    # Fire-and-forget progress from the worker thread.
-                    try:
-                        asyncio.run_coroutine_threadsafe(
-                            status.progress(f"script: {line}"), loop)
-                    except Exception:  # pragma: no cover - progress is best-effort
-                        pass
+        executor = ScriptExecutor(ScriptInterpreterConfig(
+            max_execution_time=timeout,
+            # The sandbox's own per-loop limit is 2 s -- written for pure
+            # computation, it killed any loop over tool calls that took
+            # longer in total. The script's timeout bounds a loop here.
+            loop_timeout_seconds=timeout,
+            max_output_length=self._max_output_length,
+        ))
+        executor.safe_executor.variables["call_tool"] = call_tool
+        executor.safe_executor.variables["log"] = log
+        executor.safe_executor.variables["ToolCallError"] = ToolCallError
+        # No `import json` in the sandbox — but tools return JSON text all
+        # the time (json_store read -> {"json": "..."}). Observed in the
+        # first live run: the model immediately reached for json.loads.
+        executor.safe_executor.variables["parse_json"] = _parse_json
 
-            executor = ScriptExecutor(ScriptInterpreterConfig(
-                max_execution_time=timeout,
-                # The sandbox's own per-loop limit is 2 s -- written for pure
-                # computation, it killed any loop over tool calls that took
-                # longer in total. The script's timeout bounds a loop here.
-                loop_timeout_seconds=timeout,
-                max_output_length=self._max_output_length,
-            ))
-            executor.safe_executor.variables["call_tool"] = call_tool
-            executor.safe_executor.variables["log"] = log
-            executor.safe_executor.variables["ToolCallError"] = ToolCallError
-            # No `import json` in the sandbox — but tools return JSON text all
-            # the time (json_store read -> {"json": "..."}). Observed in the
-            # first live run: the model immediately reached for json.loads.
-            executor.safe_executor.variables["parse_json"] = _parse_json
+        # The sandbox checks its clock at every statement and expression;
+        # checking the cancel there too stops a script that only computes.
+        sandbox_check = executor.safe_executor.check_timeout
 
-            # The sandbox checks its clock at every statement and expression;
-            # checking the cancel there too stops a script that only computes.
-            sandbox_check = executor.safe_executor.check_timeout
+        def check_timeout() -> None:
+            if ctx.stopped.is_set() or (cancellation_token is not None and getattr(
+                    cancellation_token, "is_cancelled", False)):
+                raise ctx.abort("Request cancelled — script aborted.")
+            sandbox_check()
 
-            def check_timeout() -> None:
-                if ctx.stopped.is_set() or (cancellation_token is not None and getattr(
-                        cancellation_token, "is_cancelled", False)):
-                    raise ctx.abort("Request cancelled — script aborted.")
-                sandbox_check()
+        executor.safe_executor.check_timeout = check_timeout
 
-            executor.safe_executor.check_timeout = check_timeout
-
-            try:
-                exec_result = await asyncio.to_thread(executor.execute, script)
-            except _ScriptAbort as e:
-                ctx.abort(str(e))
-            except asyncio.CancelledError:
-                ctx.stopped.set()
-                if ctx.in_flight is not None:
-                    ctx.in_flight.cancel()
-                raise
-            if ctx.abort_reason is not None:
-                return self._failure(
-                    ctx, executor, ctx.abort_reason, line=None,
-                    output="\n".join(executor.safe_executor.output_buffer))
+        try:
+            exec_result = await _run_in_own_thread(executor.execute, script)
+        except _ScriptAbort as e:
+            ctx.abort(str(e))
+        except asyncio.CancelledError:
+            ctx.stopped.set()
+            if ctx.in_flight is not None:
+                ctx.in_flight.cancel()
+            raise
+        if ctx.abort_reason is not None:
+            return self._failure(
+                ctx, executor, ctx.abort_reason, line=None,
+                output="\n".join(executor.safe_executor.output_buffer))
 
         shaped = self._shape_result(ctx, executor, exec_result, status)
         # _shape_result took `status` and never used it, so the informative

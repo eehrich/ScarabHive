@@ -101,8 +101,7 @@ characters as they are, larger ones only as type and size.
 Nothing is rolled back: a call marked @{tt}ok: true@{utt} has happened. The
 agent sends a new script that goes on after the last such call.
 
-A refusal before anything ran -- no script, a bad timeout, another script
-still running in the session -- is only @{tt}{"status": "error", "error":
+A refusal before anything ran -- no script, a bad timeout -- is only @{tt}{"status": "error", "error":
 "..."}@{utt}.
 
 @{h2}dry_run
@@ -311,11 +310,11 @@ big container into text (@{tt}str@{utt}, @{tt}print@{utt}, f-strings,
 before the text is built. Unbounded recursion ends in a RecursionError.
 @{bullet}A memory fuse: when the server process grows by more than 1 GB
 while the script runs, the script ends ("Memory grew by more than 1024 MB
-during the script; aborted"), and no except catches that. It is read every
-50 ms.
-@{bullet}One script per session at a time. A second one is refused: "Another
-script is already running in this session — wait for it to finish (one
-script per session)."
+during the script; aborted. It is the server process's memory: scripts
+running at the same time count too."), and no except catches that. It is
+read every 50 ms.
+@{bullet}No limit on scripts at once: the agent may start several, each runs
+in a thread of its own.
 
 A cancel of the run is checked at every step of the script, before every
 call and while a call waits; the script then ends with "Request cancelled —

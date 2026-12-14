@@ -414,7 +414,8 @@ class SafeExecutor:
         elif rss - self._rss_start > self._memory_fuse_bytes:
             raise MemoryLimitExceeded(
                 f"Memory grew by more than {self._memory_fuse_bytes // (1024 * 1024)} MB "
-                f"during the script; aborted")
+                "during the script; aborted. It is the server process's memory: "
+                "scripts running at the same time count too.")
     
     def check_loop_timeout(self, loop_start_time):
         """Check if a loop has timed out."""

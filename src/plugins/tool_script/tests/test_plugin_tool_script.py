@@ -497,7 +497,7 @@ class TestSecurityAndCaps:
         assert "reference" in res["error"]
 
     @pytest.mark.asyncio
-    async def test_one_script_per_session(self, agent):
+    async def test_scripts_of_one_session_run_side_by_side(self, agent):
         server = make_server()
 
         async def slow_tool(params):
@@ -509,10 +509,63 @@ class TestSecurityAndCaps:
             run(server, agent, 'call_tool("slow_tool")\nresult = 1'))
         await asyncio.sleep(0.05)
         res2 = await run(server, agent, 'result = 2')
+        assert not t1.done(), "the first script ended before the second started"
         res1 = await t1
-        assert res1["status"] == "ok"
-        assert res2["status"] == "error"
-        assert "Another script" in res2["error"]
+        assert res1["status"] == "ok" and res1["result"] == 1
+        assert res2["status"] == "ok" and res2["result"] == 2
+
+    @pytest.mark.asyncio
+    async def test_a_script_does_not_take_the_thread_its_tools_need(self, agent):
+        # The process's default executor down to one thread: a script running
+        # in it would hold that thread while its tool waited for it.
+        import concurrent.futures
+        loop = asyncio.get_running_loop()
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        loop.set_default_executor(pool)
+
+        async def threaded_tool(params):
+            return {"status": "ok", "v": await asyncio.to_thread(lambda: 7)}
+
+        agent.add_tool("threaded_tool", lambda p: threaded_tool(p))
+        try:
+            res = await asyncio.wait_for(run(
+                make_server(per_call_timeout=2), agent,
+                'result = call_tool("threaded_tool")["v"]', timeout=3), 10)
+        finally:
+            loop.set_default_executor(concurrent.futures.ThreadPoolExecutor())
+            pool.shutdown(wait=False, cancel_futures=True)
+        assert res["status"] == "ok" and res["result"] == 7, res
+
+    @pytest.mark.asyncio
+    async def test_scripts_do_not_queue_for_a_thread(self, agent):
+        # A script waiting for a thread is the deadlock of a script whose tool
+        # runs another script, and its deadline ran out while it waited. More
+        # scripts than any pool sizes a thread for: every one is in its tool
+        # call at the same time.
+        count = 100
+        entered = 0
+        release = asyncio.Event()
+        all_in = asyncio.Event()
+
+        async def gate(params):
+            nonlocal entered
+            entered += 1
+            if entered == count:
+                all_in.set()
+            await release.wait()
+            return {"status": "ok"}
+
+        agent.add_tool("gate", lambda p: gate(p))
+        server = make_server(per_call_timeout=20)
+        tasks = [asyncio.create_task(run(server, agent, f'call_tool("gate")\nresult = {i}',
+                                         timeout=20))
+                 for i in range(count)]
+        try:
+            await asyncio.wait_for(all_in.wait(), 10)
+        finally:
+            release.set()
+        results = await asyncio.gather(*tasks)
+        assert [r["result"] for r in results] == list(range(count)), results[:3]
 
     @pytest.mark.asyncio
     async def test_different_sessions_run_independently(self, agent):
