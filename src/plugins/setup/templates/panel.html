@@ -23,6 +23,16 @@
     <div id="access"><span class="pk-skeleton"></span></div>
   </section>
 
+  <section class="pk-card" aria-labelledby="configTitle">
+    <div class="pk-card-head">
+      <h2 id="configTitle" class="pk-card-title pk-grow">Configuration</h2>
+      <button type="button" class="pk-btn pk-btn--primary pk-btn--sm" id="configAssistant">{{ icon('sparkles', size='sm') }} Ask the configuration assistant</button>
+    </div>
+    <p class="pk-help" id="configAssistantHelp">Tell it what to change — an agent's tools or step limit, a plugin's
+      settings, a default — in your own words. It finds the setting, looks up what it needs on the web, shows you
+      the change and writes only what you agree to.</p>
+  </section>
+
   <section class="pk-card" aria-labelledby="keysTitle">
     <div class="pk-card-head"><h2 id="keysTitle" class="pk-card-title">API keys</h2></div>
     <p class="pk-help">Each key the configuration names. A key entered here is saved in <code>config/local.env</code>
@@ -44,8 +54,8 @@
 
   <div class="pk-row">
     <button type="button" class="pk-btn pk-btn--primary pk-btn--sm" id="llmCurator">{{ icon('sparkles', size='sm') }} Ask the model assistant</button>
-    <span class="pk-help pk-grow" id="llmCuratorHelp">It looks up the providers' current models and prices, proposes
-      entries and writes only what you agree to.</span>
+    <span class="pk-help pk-grow" id="llmCuratorHelp">It looks up the providers' current models and prices on the web,
+      proposes entries and prices and writes only what you agree to.</span>
     <button type="button" class="pk-btn pk-btn--ghost pk-btn--sm" id="llmReload"
       title="Read the configuration files again, so the chat takes what the assistant or an editor wrote there">{{ icon('refresh-cw', size='sm') }} Reload configuration</button>
   </div>

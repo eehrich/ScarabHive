@@ -25,6 +25,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Setup: the configuration assistant. A `config_assistant` agent, opened from the Setup panel's new *Configuration*
+  card (admins only), changes any setting with the user's consent: `setup_config_read` reads a value by its path of
+  keys as the merged configuration, the defining file and `config/local.yaml` hold it, or finds the paths a query
+  matches; `setup_config_write` sets or removes one value in the file whose value wins or in `config/local.yaml` --
+  dry run first, comments kept, never a literal secret, nothing kept the configuration would not load with. It reads
+  the documentation, the config schemas and the plugins' READMEs through a read-only `config_docs` file instance.
+  `setup_llm_price` reads and writes a model's rates in `config/llm_pricing.yaml`; the LLM curator now keeps prices
+  current with the models (the average where a model has several), and both agents are told to search the web for
+  every outside fact on their own.
+
 - `boot_id`: `GET /health`, every answer of `GET /api/requests/{id}/status` and the 202 of a detached `POST /run`
   carry an id that is new on every start of the server. A caller that watches a run sees that the process was
   restarted under it -- a restart that replaces its own process keeps the pid.

@@ -254,24 +254,28 @@ def write(cfg_path: Path, section: str, name: str, new: Optional[dict], target: 
             # on the configuration the write would leave: neither a preview the write refuses nor a file another
             # process reads while it does not load
             _verify(cfg_path, broken_before)
-        if dry_run:
-            return result
-        written: list[_Plan] = []
-        for plan in changes:
-            try:
-                atomic_write(plan.path, plan.data)
-            except OSError as error:
-                stuck = []
-                for done in written:   # all or nothing: the first file without the second is a third state
-                    try:
-                        _put_back(done.path, done.raw)
-                    except OSError:
-                        stuck.append(done.rel)
-                raise StoreError(400, f"{plan.rel} cannot be written: {error}" + (
-                    f"; {', '.join(stuck)} was changed and could not be put back: compare it with the diff" if stuck
-                    else "")) from None
-            written.append(plan)
+        if not dry_run:
+            apply(changes)
     return result
+
+
+def apply(changes: list["_Plan"]) -> None:
+    """Write each planned file, all or nothing: the first file without the second is a third state."""
+    written: list[_Plan] = []
+    for plan in changes:
+        try:
+            atomic_write(plan.path, plan.data)
+        except OSError as error:
+            stuck = []
+            for done in written:
+                try:
+                    _put_back(done.path, done.raw)
+                except OSError:
+                    stuck.append(done.rel)
+            raise StoreError(400, f"{plan.rel} cannot be written: {error}" + (
+                f"; {', '.join(stuck)} was changed and could not be put back: compare it with the diff" if stuck
+                else "")) from None
+        written.append(plan)
 
 
 class _Plan(NamedTuple):

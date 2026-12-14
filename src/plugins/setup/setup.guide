@@ -25,6 +25,7 @@ repository.
 For users
   @{"  The Setup panel  " link panel}
   @{"  LLM models and the curator  " link llm}
+  @{"  The configuration assistant  " link config}
 
 For agents and developers
   @{"  setup_status  " link status}
@@ -274,7 +275,7 @@ the owner). The POST endpoints take JSON only -- anything else is answered
 @{table}
 Method and path | Does | Answers
 GET / | the panel page; it carries no data | HTML
-GET /state | keys, chat, auth: the fields of setup_status (the signing key as above) | JSON
+GET /state | keys, chat, auth: the fields of setup_status (the signing key as above); whether the configuration assistant can be asked | JSON, with "assistant": {"name", "available", "reason"}
 POST /probe | the chat test through the default agent's first profile; the body is ignored | as setup_probe_chat without the status field
 POST /key | writes one key: {"name": ..., "value": ...} | {"name", "reload_error", "state"}
 POST /signing-key | an own signing key in the local layer | {"message", "state"}
@@ -283,6 +284,7 @@ GET /llm/entry?section=&name= | one entry as config file and local layer hold it
 POST /llm/entry | writes one entry: {"section", "name", "target", "dry_run", "create", "changed"} and either "entry" (the fields; null takes it out) or "yaml" (empty takes it out); a dry run is refused as the write would be; create true refuses a name there is (409); changed names the fields the form set; a real write reloads the config | {"file", "diff"}, plus "reload_error" after a real write
 POST /llm/reload | re-reads the configuration | {"reload_error"}
 POST /llm/curator | a new chat session with the curator agent; 409 with the reason where the chat does not offer it (not loaded, hidden) -- it would run another agent there | {"session_id"}
+POST /config/assistant | a new chat session with the configuration assistant; 409 as for the curator | {"session_id"}
 @{body}
 
 @{h2}POST /key
@@ -320,10 +322,12 @@ including that the installation already has an own key.
 
 @{h2}The tools
 
-Two tool descriptions from @{tt}schema.yaml@{utt}, about 1,600 characters
-of JSON together. The status tool's description tells the model never to ask for a
-key in the chat: the user enters it in the Setup panel. Neither tool
-writes anything; answers never carry a key's value.
+The tool descriptions come from @{tt}schema.yaml@{utt}. The status tool's
+description tells the model never to ask for a key in the chat: the user
+enters it in the Setup panel. setup_status and setup_probe_chat write
+nothing; the writing tools answer a diff first (dry_run defaults to true)
+and never write a key's value. Answers never carry a key's value, and
+setup_config_read shows a literal secret as hidden.
 
 @{h2}Answers and errors
 
@@ -440,12 +444,56 @@ Tool | Does
 setup_llm_models | lists models and profiles, at most 120 each; query narrows them
 setup_llm_entry | one entry as the config file and the local layer hold it, and resolved
 setup_llm_write | sets an entry or takes it out (entry null) in config or local; create true refuses a name in use; dry_run (default true) answers the diff only
+setup_llm_price | without price: a model's rates in config/llm_pricing.yaml (by the provider's model id); with price ({input, output, cached_input?, cache_write?, batch_discount?}, USD per 1M tokens): replaces them; remove true takes them out; dry_run (default true) answers the diff only
 @{body}
+
+Where a model has more than one price -- several providers at different
+rates, a tier by prompt length -- the curator enters their average and
+says which prices it averaged; for a time-of-day tariff the table lists
+the base price, outside the dearer hours. A price written takes
+effect with the cost estimate's next call; no reload is needed.
 
 Administrators only, as the other setup tools. Errors come as
 @{tt}{"status": "error", "error": ...}@{utt}: "api_key must name a
 variable like ...", "the configuration does not load with this change,
 nothing kept: ...", "profiles would name a model there is not: ...".
+@endnode
+
+@node config "The configuration assistant"
+@{h1}The configuration assistant
+
+@{b}Ask the configuration assistant@{ub}, on the @{b}Configuration@{ub}
+card of the Installation tab, opens a chat with the
+@{tt}config_assistant@{utt} agent. Tell it in your own words what to
+change -- an agent's tools or step limit, a plugin's settings, a default.
+It finds the setting, reads what it means in the documentation, the
+configuration schemas and the plugin's own README and schema.yaml (through
+@{tt}config_docs@{utt}, a file instance that only reads @{tt}docs@{utt},
+@{tt}schemas@{utt} and @{tt}src/plugins@{utt}), searches the web for any
+outside fact, shows each change as a diff and writes only what you agree
+to, to the place you name. Off, with the reason, where the chat would not
+run it, as the curator's button.
+
+@{h2}The tools
+
+A setting is addressed by its path, a list of keys from the top:
+@{tt}["plugins", "servers", "chat", "agent_config", "max_steps"]@{utt} --
+a list, not a dotted name, because model names hold dots.
+
+@{table}
+Tool | Does
+setup_config_read | with path: the value as the layers merge it (effective), as the file that defines it holds it (config, config_file, defined_in) and as config/local.yaml sets it (local); a value too long to show comes as its keys. With query: the paths whose key or value contains it, at most 60
+setup_config_write | sets one value (YAML text) or takes it out (remove true): target config writes the file whose value wins, a new value the first file holding most of its path, and takes config/local.yaml's value at that path out; target local writes config/local.yaml. dry_run (default true) answers the diff only
+@{body}
+
+A key named like a secret (api_key, X-API-Key, password, token,
+secret_key, Authorization, credentials, ...) and everything below it may
+only name a variable such as @{tt}${OPENROUTER_API_KEY}@{utt}, also
+inside a text ("Bearer ${TOKEN}"): "... may only name a variable". A
+true or false is no secret. setup_config_read shows a literal one as
+hidden, and a query does not search a secret's value. Nothing is kept the configuration would not load
+with, or that would leave a profile name pointing at nothing. A path that
+runs through a value that is no mapping is refused.
 @endnode
 
 @node setup "Setting it up"
@@ -473,8 +521,9 @@ The panel's route rule, in @{tt}config/security.yaml@{utt}:
   description: "Setup panel requires admin role"
 @{body}
 
-No agent is allowed the tools in the shipped configuration. One that
-should have them names them in its allowlist:
+In the shipped configuration @{tt}llm_curator@{utt} is allowed
+@{tt}setup_llm_*@{utt} and @{tt}config_assistant@{utt} all of them.
+Another agent that should have them names them in its allowlist:
 
 @{code yaml}
 agent_config:

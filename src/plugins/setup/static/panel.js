@@ -1,5 +1,5 @@
 // Setup: what this installation still lacks, and one request to see whether the chat answers.
-import { api, html, update, toast, notice, withBusy, emptyState, isAborted, confirm } from '/static/kit/panel-kit.js';
+import { api, html, update, toast, notice, withBusy, emptyState, isAborted, confirm, openSession } from '/static/kit/panel-kit.js';
 import { loadLlm } from './llm.js';
 
 const BASE = new URL('..', import.meta.url).pathname;  // /plugins/<instance>/
@@ -203,7 +203,35 @@ async function load() {
   renderChat(state.chat, lastProbe, testing);
   renderAccess(state.auth, me, state.config_writable);
   renderKeys(state.keys, state.config_writable);
+  renderAssistant(state.assistant);
 }
+
+const ASSISTANT_HELP = $('configAssistantHelp').textContent;
+
+/** The configuration assistant's button: off, with the reason, where the chat cannot run it. */
+function renderAssistant(assistant) {
+  const available = Boolean(assistant?.available);
+  $('configAssistant').disabled = !available;
+  $('configAssistant').title = available ? 'Opens a chat with the configuration assistant' : assistant?.reason || '';
+  $('configAssistantHelp').textContent = available ? ASSISTANT_HELP
+    : assistant?.reason || 'The configuration assistant is not available here.';
+}
+
+$('configAssistant').addEventListener('click', async (event) => {
+  await withBusy(event.currentTarget, async () => {
+    let created;
+    try {
+      created = await api(`${BASE}config/assistant`, { method: 'POST', json: {} });
+    } catch {
+      await load();  // the kit's toast says why; the button says it from now on
+      return;
+    }
+    if (!openSession(created.session_id)) {
+      toast(`A chat with the configuration assistant is ready: session ${created.session_id}. Open it in the chat.`,
+        { kind: 'info' });
+    }
+  });
+});
 
 $('probe').addEventListener('click', async () => {
   const tested = await withBusy($('probe'), async () => {

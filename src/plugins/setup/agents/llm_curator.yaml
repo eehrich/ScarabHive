@@ -3,7 +3,7 @@
 # Opened from the Setup panel (LLM models: Ask the curator) as a chat of its own. It searches the
 # providers' pages for current model ids, prices and limits, reads the entries through the setup
 # tools, and writes only what the user agreed to -- into the config file or config/local.yaml,
-# whichever they choose. The setup tools are for administrators; anyone else gets a refusal.
+# whichever they choose, and prices into config/llm_pricing.yaml. The setup tools are for administrators; anyone else gets a refusal.
 plugins:
   servers:
 
@@ -26,7 +26,7 @@ plugins:
 
         tools:
           allowed:
-            - "+setup/setup_llm_*"     # list, read and write model and profile entries
+            - "+setup/setup_llm_*"     # list, read and write model and profile entries and prices
             - "+tavily_search/*"       # search, when a key is set
             - "+duckduckgo_search/*"   # search without an account
             - "+web_scraper/*"         # read a provider's model page
@@ -34,7 +34,7 @@ plugins:
             - "+ask_user/*"            # which models, config or local, agree to a diff
 
       metadata:
-        version: "1.1.0"
+        version: "1.2.0"
         tags: ["setup", "llm", "models", "config"]
         # Offered in the chat: the Setup panel opens a session with it, and the chat runs only agents it offers --
         # any other it replaces with its default agent. Admins only, as the setup tools are.

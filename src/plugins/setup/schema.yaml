@@ -122,6 +122,107 @@ tools:
         required: ["section", "name", "entry", "target"]
         additionalProperties: false
 
+  - type: function
+    function:
+      name: "{{ name }}_llm_price"
+      description: >-
+        A model's rates in the price table (config/llm_pricing.yaml), keyed by the provider's model id
+        (a model entry's `model` field, e.g. "deepseek-flash" or "openai/gpt-5.4"): USD per 1M tokens.
+        The cost estimate uses them where the provider bills no cost itself (direct APIs; OpenRouter
+        only as a fallback). Without `price` and `remove` it reads the rates. With `price` it sets them --
+        input and output required; cached_input (cache reads; default: input), cache_write (the premium
+        a cache write costs ON TOP of input, e.g. 0.25x input), batch_discount (a multiplier, 0.5 = half)
+        optional; the entry is replaced whole, so read it first and keep what stays. `remove` true
+        takes the entry out. dry_run (default true) answers the diff only: show it, write with dry_run
+        false once the user agrees. Administrators only.
+      parameters:
+        type: object
+        properties:
+          model:
+            type: string
+            description: "The provider's model id, as a model entry's `model` field names it"
+          price:
+            type: object
+            description: "The rates, USD per 1M tokens: {input, output, cached_input?, cache_write?, batch_discount?}"
+            properties:
+              input: {type: number}
+              output: {type: number}
+              cached_input: {type: number}
+              cache_write: {type: number}
+              batch_discount: {type: number}
+            required: ["input", "output"]
+            additionalProperties: false
+          remove:
+            type: boolean
+            description: "true: take the model's entry out of the price table"
+          dry_run:
+            type: boolean
+            description: "true (default): only the diff; false: write it"
+        required: ["model"]
+        additionalProperties: false
+
+  - type: function
+    function:
+      name: "{{ name }}_config_read"
+      description: >-
+        Reads the configuration (config/config.yaml, the files it includes, config/local.yaml over
+        them). With `path` (a list of keys, e.g. ["plugins", "servers", "chat", "agent_config",
+        "max_steps"]): `effective` is the value as the layers merge it, `config` as the file that
+        defines it holds it (`config_file`; `defined_in` lists every file that sets it), `local` what
+        config/local.yaml sets there (absent: nothing). A value too long to show comes as its keys:
+        read one below it. ["llm_system"], ["plugins", "servers"] and the like list a section's keys.
+        With `query` instead: the paths whose key or value contains that text. A literal secret is
+        shown as hidden. Administrators only.
+      parameters:
+        type: object
+        properties:
+          path:
+            type: array
+            items: {type: string}
+            description: "The keys from the top, e.g. [\"llm_system\", \"default_profile\"]"
+          query:
+            type: string
+            description: "Instead of path: text a key or value contains, case-insensitive"
+        additionalProperties: false
+
+  - type: function
+    function:
+      name: "{{ name }}_config_write"
+      description: >-
+        Sets one value of the configuration, or takes it out (remove true). `path` is the list of keys;
+        `value` the value as YAML text (a mapping replaces the mapping there: read it first and change
+        what is to change). target "config": the file that defines the value (where several do, the one whose
+        value wins; a new value goes into the first file holding most of its path); config/local.yaml
+        loses what it set at that path, so that what is saved runs -- the diff shows both files.
+        target "local": config/local.yaml, this machine only, merged over the files. The file's
+        comments and layout stay. A key, password or token may only name a variable like
+        ${OPENROUTER_API_KEY}; its value is never written here. dry_run (default true) answers the
+        diff without writing: show it to the user and write with dry_run false once they agree. Nothing
+        is written unless the configuration loads with the change. For LLM models and profiles
+        prefer setup_llm_write. Administrators only.
+      parameters:
+        type: object
+        properties:
+          path:
+            type: array
+            items: {type: string}
+            description: "The keys from the top, e.g. [\"plugins\", \"servers\", \"chat\", \"agent_config\", \"max_steps\"]"
+          value:
+            type: string
+            description: "The value to set there, as YAML: 40, true, \"a text\", [a, b], {key: value}, null"
+          target:
+            type: string
+            enum: ["config", "local"]
+            description: "config: the file that defines it; local: config/local.yaml, this machine only"
+          remove:
+            type: boolean
+            description: "true: take the value out of that place instead of setting it"
+          dry_run:
+            type: boolean
+            description: "true (default): only the diff; false: write it"
+        required: ["path", "target"]
+        additionalProperties: false
+
 web_ui:
   panel:
     endpoint: "/plugins/{{ name }}/"
@@ -145,7 +246,7 @@ web_ui:
       method: "GET"
       handler: "get_state"
       response_type: "json"
-      description: "Keys (state, never the value), default chat profile, admin password and signing key"
+      description: "Keys (state, never the value), default chat profile, admin password, signing key and whether the configuration assistant can be asked"
 
     - path: "/probe"
       method: "POST"
@@ -188,6 +289,12 @@ web_ui:
       handler: "post_llm_curator"
       response_type: "json"
       description: "A new chat session with the LLM curator agent"
+
+    - path: "/config/assistant"
+      method: "POST"
+      handler: "post_config_assistant"
+      response_type: "json"
+      description: "A new chat session with the configuration assistant agent"
 
     - path: "/signing-key"
       method: "POST"

@@ -164,8 +164,8 @@ function drawCurator() {
   $('llmCurator').disabled = !curator.available;
   $('llmCurator').title = curator.available ? 'Opens a chat with the model assistant' : curator.reason || '';
   if (curator.available) {
-    $('llmCuratorHelp').textContent = "It looks up the providers' current models and prices, proposes entries and "
-      + 'writes only what you agree to.';
+    $('llmCuratorHelp').textContent = "It looks up the providers' current models and prices on the web, proposes "
+      + 'entries and prices and writes only what you agree to.';
   } else {
     $('llmCuratorHelp').textContent = curator.reason || 'The model assistant is not available here.';
   }

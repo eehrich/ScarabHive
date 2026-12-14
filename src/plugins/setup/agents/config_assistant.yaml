@@ -1,0 +1,64 @@
+# The configuration assistant: changes any setting of this installation, for the admin who asks.
+#
+# Opened from the Setup panel (Installation: Ask the configuration assistant) as a chat of its own. It finds the
+# setting with the setup tools, reads the documentation and the plugins' schemas to know what a setting means, looks
+# up outside facts on the web, and writes only what the user agreed to -- into the file that defines the setting or
+# config/local.yaml. The setup tools are for administrators; anyone else gets a refusal.
+plugins:
+  servers:
+
+    # The documentation, the config schemas and the plugins' own files (README, schema.yaml): read only.
+    config_docs:
+      type: file_ops
+      enabled: true
+      description: "Read-only: the documentation, the configuration schemas and the plugins' READMEs and schemas"
+      read_only: true
+      allowed_directories:
+        - docs
+        - schemas
+        - src/plugins
+      max_unpaginated_file_size_kb: 100
+      default_line_limit: 400
+      search:
+        enable_indexing: false
+        index_on_startup: false
+
+    config_assistant:
+      type: multi_turn_agent
+      enabled: true
+      description: "Changes this installation's configuration -- agents, plugins, defaults, models and prices -- with the user's consent"
+
+      agent_config:
+        # Cheap: finding a setting, reading its documentation, small YAML edits.
+        llm_profile: [or-deepseek-flash, deepseek-chat]
+        llm_profile_advanced: []
+        max_steps: 80
+
+        # A question to the user (which value, config or local, write this diff?) comes with the reply they will
+        # likely give, ready for Tab.
+        reply_suggestion: true
+
+        system_template: "./prompts/config_assistant.md"
+
+        tools:
+          allowed:
+            - "+setup/*"               # status, read/find/write any setting, models, profiles, prices
+            # what a setting means: docs, schemas, plugin READMEs -- the reading tools only (the instance is
+            # read-only as well)
+            - "+config_docs/config_docs_read_file"
+            - "+config_docs/config_docs_list_directory"
+            - "+config_docs/config_docs_search_files"
+            - "+config_docs/config_docs_grep_search"
+            - "+tavily_search/*"       # search, when a key is set
+            - "+duckduckgo_search/*"   # search without an account
+            - "+web_scraper/*"         # read a provider's or a project's page
+            - "+datetime/*"            # "current" needs today's date
+            - "+ask_user/*"            # which value, config or local, agree to a diff
+
+      metadata:
+        version: "1.0.0"
+        tags: ["setup", "config"]
+        # Offered in the chat: the Setup panel opens a session with it, and the chat runs only agents it offers --
+        # any other it replaces with its default agent. Admins only, as the setup tools are.
+        visibility: "ui"
+        min_role: "admin"

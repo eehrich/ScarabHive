@@ -31,13 +31,16 @@ from agent_system.ui.resources import ui_templates
 from agent_system.utils import yaml_io
 from plugins.agent_editor.store import StoreError, dump, to_node
 
-from . import llm_models
+from . import config_edit, llm_models
 from .probe import default_chat_profile, probe_chat, runs_as_a_batch
 from .status import SHIPPED_SIGNING_KEYS, api_keys, auth_status, config_writable, keys_status, user_database
 
 logger = logging.getLogger(__name__)
-#: The agent the panel's "Ask the curator" opens a chat with (agents/llm_curator.yaml), and the profile it starts on.
+#: The agents the panel opens a chat with -- "Ask the model assistant" (agents/llm_curator.yaml) and "Ask the
+#: configuration assistant" (agents/config_assistant.yaml) -- with the title of their session and their first profile.
 CURATOR = "llm_curator"
+ASSISTANTS = {"llm_curator": ("LLM models", "the model assistant"),
+              "config_assistant": ("Configuration", "the configuration assistant")}
 CURATOR_PROFILE = "or-deepseek-flash"
 #: Entries per section a tool answer lists; a query narrows the rest.
 LISTED_ENTRIES = 120
@@ -212,14 +215,75 @@ class SetupServer(SchemaBasedToolServer):
         if not result["diff"]:
             await status.end(f"{name}: nothing to change in {result['file']}"[:140])
             return {"status": "success", **result, "note": "nothing to write: that place already reads like this (in local, a field left out keeps what the config file says; set it to null to take it away there)"}
-        if dry_run:
-            await status.end(f"{name}: change to {result['file']} shown, not written"[:140])
-            return {"status": "success", **result, "written": False,
-                    "note": "nothing written: show the user this diff, and write it with dry_run false once they agree"}
-        await status.end(f"{name}: written to {result['file']}"[:140])
-        return {"status": "success", **result, "written": True,
-                "note": "written; the API takes it with its next config reload (Setup panel, Models: Reload configuration) "
-                        "or restart -- agent-cli runs and newly started runs read it at their start"}
+        return await written(status, name, result, dry_run, WRITTEN_NOTE)
+
+    async def llm_price(self, params: dict[str, Any]) -> dict[str, Any]:
+        status = params["_status"]
+        model = params.get("model")
+        writes = "price" in params or params.get("remove") is True
+        refused = await refusal(params, self.system_config, status, "llm_price",
+                                "change the price table" if writes else "read the price table")
+        if refused:
+            return refused
+        try:
+            if not writes:
+                found = await asyncio.to_thread(config_edit.read_price, str(model or ""))
+                await status.end(f"price of {model}: {'listed' if found['price'] else 'none listed'}"[:140])
+                return {"status": "success", **found}
+            dry_run = params.get("dry_run", True) is not False
+            result = await asyncio.to_thread(config_edit.write_price, model, params.get("price"), dry_run,
+                                             params.get("remove") is True)
+        except StoreError as error:
+            await status.error(f"llm_price {model}: {str(error)}"[:140])
+            return {"status": "error", "error": str(error)}
+        return await written(status, str(model), result, dry_run,
+                             "written; the cost estimate uses it from its next call, no reload needed")
+
+    async def config_read(self, params: dict[str, Any]) -> dict[str, Any]:
+        status = params["_status"]
+        refused = await refusal(params, self.system_config, status, "config_read", "read the configuration")
+        if refused:
+            return refused
+        query, path = params.get("query"), params.get("path")
+        try:
+            if query is not None:
+                found = await asyncio.to_thread(config_edit.find, self._config_path_or_error(), str(query))
+                await status.end(f"{len(found['found']) + found.get('left_out', 0)} places match {query!r}"[:140])
+            else:
+                found = await asyncio.to_thread(config_edit.read, self._config_path_or_error(), path)
+                await status.end(f"{'.'.join(found['path'])}: in {found['config_file']}"[:140])
+        except StoreError as error:
+            await status.error(f"config_read: {str(error)}"[:140])
+            return {"status": "error", "error": str(error)}
+        return {"status": "success", **found}
+
+    async def config_write(self, params: dict[str, Any]) -> dict[str, Any]:
+        status = params["_status"]
+        refused = await refusal(params, self.system_config, status, "config_write", "change the configuration")
+        if refused:
+            return refused
+        dry_run = params.get("dry_run", True) is not False
+        path = params.get("path")
+        shown = ".".join(path) if isinstance(path, list) and all(isinstance(key, str) for key in path) else "?"
+        remove = params.get("remove") is True
+        value = None
+        if not remove:
+            if not isinstance(params.get("value"), str):
+                await status.error("config_write: no value")
+                return {"status": "error", "error": "give the value to set as YAML text (40, true, \"a text\", "
+                                                    "[a, b], {key: value}), or remove true to take it out"}
+            try:
+                value = yaml_io.safe_load(params["value"])
+            except Exception as error:  # noqa: BLE001 -- whatever the parser says is the answer
+                await status.error("config_write: value is no YAML")
+                return {"status": "error", "error": f"value is no YAML: {error}"}
+        try:
+            result = await asyncio.to_thread(config_edit.write, self._config_path_or_error(), path, value,
+                                             str(params.get("target") or ""), dry_run, remove)
+        except StoreError as error:
+            await status.error(f"config_write {shown}: {str(error)}"[:140])
+            return {"status": "error", "error": str(error)}
+        return await written(status, shown, result, dry_run, WRITTEN_NOTE)
 
     def _config_path_or_error(self) -> Path:
         path = getattr(self.system_config, "source_path", None)
@@ -242,7 +306,8 @@ class SetupServer(SchemaBasedToolServer):
         return templates.TemplateResponse(request, "panel.html", {"plugin": self.name})
 
     async def get_state(self, request: Request, _admin: None = Depends(require_admin_viewer)) -> dict[str, Any]:
-        return await asyncio.to_thread(installation_state, self.system_config, running_signing_key())
+        state = await asyncio.to_thread(installation_state, self.system_config, running_signing_key())
+        return {**state, "assistant": curator_state(registry_of(request), "config_assistant")}
 
     async def post_probe(self, request: Request, _admin: None = Depends(require_admin_viewer)) -> dict[str, Any]:
         require_json(request)
@@ -359,10 +424,19 @@ class SetupServer(SchemaBasedToolServer):
             return {"reload_error": str(error)}
 
     async def post_llm_curator(self, request: Request, _admin: None = Depends(require_admin_viewer)) -> dict[str, Any]:
-        """A new chat session with the LLM curator, for the panel to open in the chat -- none where the chat would
-        not run it: it puts its default agent in place of one it does not offer."""
+        """A new chat session with the LLM curator, for the panel to open in the chat."""
+        return await self._assistant_session(request, CURATOR)
+
+    async def post_config_assistant(self, request: Request,
+                                    _admin: None = Depends(require_admin_viewer)) -> dict[str, Any]:
+        """A new chat session with the configuration assistant, for the panel to open in the chat."""
+        return await self._assistant_session(request, "config_assistant")
+
+    async def _assistant_session(self, request: Request, agent: str) -> dict[str, Any]:
+        """A new chat session with *agent* -- none where the chat would not run it: it puts its default agent in place
+        of one it does not offer."""
         require_json(request)
-        state = curator_state(registry_of(request))
+        state = curator_state(registry_of(request), agent)
         if not state["available"]:
             raise HTTPException(status_code=409, detail=state["reason"])
         from agent_system.auth.session_access import viewer
@@ -371,7 +445,7 @@ class SetupServer(SchemaBasedToolServer):
 
         user = await request.app.state.context.enforce_endpoint_security(request)
         created = await SessionManager(storage_path=str(sessions_dir())).create_session(
-            user_id=viewer(user), title="LLM models", agent_name=CURATOR, llm_profile=CURATOR_PROFILE)
+            user_id=viewer(user), title=ASSISTANTS[agent][0], agent_name=agent, llm_profile=CURATOR_PROFILE)
         return {"session_id": str(created["session_id"])}
 
     async def post_signing_key(self, request: Request, _admin: None = Depends(require_admin_viewer)) -> dict[str, Any]:
@@ -392,20 +466,40 @@ class SetupServer(SchemaBasedToolServer):
                 "state": await asyncio.to_thread(installation_state, self.system_config, running_signing_key())}
 
 
-def curator_state(registry: Any) -> dict[str, Any]:
-    """Whether the chat can run the curator -- GET /agents lists it, which is what the chat picks from -- and why not."""
+WRITTEN_NOTE = ("written; the API takes it with its next config reload (Setup panel: Reload configuration) or restart "
+                "-- agent-cli runs and newly started runs read it at their start")
+
+
+async def written(status: Any, name: str, result: dict[str, Any], dry_run: bool, note: str) -> dict[str, Any]:
+    """A write tool's answer: nothing to change, the diff not written yet, or written."""
+    if not result["diff"]:
+        await status.end(f"{name}: nothing to change in {result['file']}"[:140])
+        return {"status": "success", **result, "note": "nothing to write: that place already reads like this"}
+    if dry_run:
+        await status.end(f"{name}: change to {result['file']} shown, not written"[:140])
+        return {"status": "success", **result, "written": False,
+                "note": "nothing written: show the user this diff, and write it with dry_run false once they agree"}
+    await status.end(f"{name}: written to {result['file']}"[:140])
+    return {"status": "success", **result, "written": True, "note": note}
+
+
+def curator_state(registry: Any, agent: str = CURATOR) -> dict[str, Any]:
+    """Whether the chat can run an assistant -- GET /agents lists it, which is what the chat picks from -- and why
+    not."""
+    what = ASSISTANTS[agent][1]
+    what = what[0].upper() + what[1:]
     if registry is None:
-        reason: Optional[str] = "This API has no agent registry: the model assistant cannot run here."
-    elif CURATOR not in registry.list():   # GET /agents walks the built servers: a declaration alone is not offered
-        reason = f"The model assistant ({CURATOR}) is not loaded in this API: restart the API to load it."
+        reason: Optional[str] = f"This API has no agent registry: {ASSISTANTS[agent][1]} cannot run here."
+    elif agent not in registry.list():   # GET /agents walks the built servers: a declaration alone is not offered
+        reason = f"{what} ({agent}) is not loaded in this API: restart the API to load it."
     else:
         try:
-            listed, _ = listed_agent(registry, CURATOR)
-            reason = None if listed else (f"The model assistant ({CURATOR}) is loaded but not offered in the chat: "
+            listed, _ = listed_agent(registry, agent)
+            reason = None if listed else (f"{what} ({agent}) is loaded but not offered in the chat: "
                                           "its configuration hides it (metadata.visibility).")
         except KeyError:
-            reason = f"The model assistant ({CURATOR}) is not loaded in this API: restart the API to load it."
-    return {"name": CURATOR, "available": reason is None, "reason": reason}
+            reason = f"{what} ({agent}) is not loaded in this API: restart the API to load it."
+    return {"name": agent, "available": reason is None, "reason": reason}
 
 
 def agent_names(registry: Any) -> set[str]:
