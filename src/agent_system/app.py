@@ -451,6 +451,13 @@ def build_app(config_path: Optional[str] = None) -> FastAPI:
                     archive.sweep_interval_hours, archive.first_sweep_delay_seconds,
                 )
 
+            # Log lines older than logging.retention_days go (utils/log_retention.py), every hour.
+            if config.logging.enabled and config.logging.retention_days > 0:
+                from .utils.log_retention import retention_loop
+                app.state.log_retention_task = _asyncio.create_task(
+                    retention_loop(config.logging.retention_days))
+                logger.info("Log retention started: lines are kept %d days", config.logging.retention_days)
+
             # Finished jobs keep only how their run ended once COMPLETED_JOB_TTL is past.
             # Nothing else starts this: a module-level lifespan that did was never the
             # app's, and every job kept its whole event buffer until the process ended.
@@ -508,6 +515,10 @@ def build_app(config_path: Optional[str] = None) -> FastAPI:
                 await asyncio.sleep(0.1)
 
             await get_background_job_manager().stop_cleanup_task()
+
+            retention = getattr(app.state, "log_retention_task", None)
+            if retention is not None:
+                retention.cancel()
 
             # Stop profiling
             if PROFILING_ENABLED:

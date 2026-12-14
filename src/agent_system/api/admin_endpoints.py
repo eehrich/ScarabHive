@@ -358,6 +358,37 @@ async def delete_user(
     )
 
 
+@router.post("/users/{user_id}/remove-data", response_model=MessageResponse)
+async def remove_user_data_keep_account(
+    user_id: int,
+    admin_user: User = Depends(require_admin),
+    db: UserDatabase = Depends(get_db),
+) -> MessageResponse:
+    """
+    Remove everything kept under a user -- sessions, their backups, the archive, handed-over files and
+    what plugins hold -- and keep the account (admin only): someone has left, and the account stays
+    for the record. Runs still going in their sessions are stopped first.
+
+    Raises:
+        HTTPException: 404 for an unknown user, 400 for the admin's own account
+    """
+    if user_id == admin_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot remove your own data here"
+        )
+    user = db.get_user_by_id(user_id)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"User with ID {user_id} not found"
+        )
+    from agent_system.services.user_data import remove_user_data
+    removal = await remove_user_data(user.username)
+    logger.info(f"Admin {admin_user.username} removed the data of user ID {user_id}")
+    return MessageResponse(message=f"{removal.summary()}; the account {user.username} stays.")
+
+
 def _apply_user_update(
     db: UserDatabase,
     user_id: int,

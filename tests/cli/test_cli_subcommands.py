@@ -317,7 +317,7 @@ def test_users_purge_removes_what_a_deleted_account_left_and_refuses_a_live_acco
 
     runner = CliRunner()
     refused = runner.invoke(users_cli.app, ["purge", "eve", "--force"])
-    assert refused.exit_code == 1 and "is an account" in refused.output
+    assert refused.exit_code == 1 and "is an active account" in refused.output
     assert (users_with_data / "sessions" / "eve").exists()
     taken = runner.invoke(users_cli.app, ["create", "mallory", "m@example.com", "--password", "correct-horse"])
     assert taken.exit_code == 1 and "users purge mallory" in taken.output
@@ -326,3 +326,15 @@ def test_users_purge_removes_what_a_deleted_account_left_and_refuses_a_live_acco
     assert purged.exit_code == 0, purged.output
     assert not (users_with_data / "sessions" / "mallory").exists()
     assert runner.invoke(users_cli.app, ["purge", "mallory"]).output.startswith("Nothing is kept")
+
+
+def test_users_purge_of_a_deactivated_account_removes_its_data_and_keeps_it(users_with_data):
+    from typer.testing import CliRunner
+
+    runner = CliRunner()
+    assert runner.invoke(users_cli.app, ["update", "eve", "--deactivate"]).exit_code == 0
+    purged = runner.invoke(users_cli.app, ["purge", "eve"], input="y\n")
+    assert purged.exit_code == 0, purged.output
+    assert "The account stays" in purged.output
+    assert not (users_with_data / "sessions" / "eve").exists()
+    assert users_cli.get_configured_db().get_user_by_username("eve") is not None

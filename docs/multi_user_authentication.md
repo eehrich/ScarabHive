@@ -80,7 +80,8 @@ The `EndpointSecurityEnforcer` class (`src/agent_system/auth/enforcement.py`) pr
    - `agent-cli users list`: List all users
    - `agent-cli users create`: Create a new user
    - `agent-cli users delete`: Delete a user, with everything kept under the account
-   - `agent-cli users purge`: Remove what an account deleted earlier left behind
+   - `agent-cli users purge`: Remove what an account deleted earlier left behind, or the data of a deactivated
+     account that stays
    - `agent-cli users update`: Update user details
    - `agent-cli users info`: Show user information
    - `agent-cli users generate-api-key`: Generate API key
@@ -236,7 +237,6 @@ auth:
   llm_security:
     require_valid_user: true          # LLM calls require authenticated user
     validate_session_ownership: true  # Users can only access their own sessions
-    audit_llm_requests: true          # Log all LLM requests with user info
     max_requests_per_hour_anonymous: 0  # 0 = anonymous users cannot make LLM requests
 ```
 
@@ -424,6 +424,14 @@ curl -X PATCH http://localhost:8000/auth/me \
   -H "Content-Type: application/json" \
   -d '{"email": "newemail@example.com", "password": "newsecurepassword", "current_password": "oldpassword123"}'
 ```
+
+#### GET /auth/me/export
+Everything kept for the logged-in account, as one zip to download (Settings -> Your data):
+`account.json` (the account without its password, and its preferences), `sessions/` (each session as
+recorded, and its markdown transcript beside it; `.backup_*` are copies kept from sessions deleted lately),
+`archive/`, `files/` (files agents handed over) and `plugins/<name>/` -- what a plugin keeps for the
+account (task lists, memories, the OpenAI-compatible API's responses). A `README.txt` names what could not
+be exported. Only one's own: the endpoint takes no user. Without a login: 401.
 
 #### GET/PUT /auth/me/preferences
 Display settings of the logged-in account (the chat, and where a panel opens). `GET` always answers
@@ -666,6 +674,19 @@ That happens for accounts deleted before deleting removed their data:
 ```bash
 agent-cli users purge johndoe           # lists what is left, then removes it; -f skips the question
 ```
+
+### Remove a User's Data, Keep the Account
+
+Someone has left, and the account is to stay for the record: an admin removes
+everything kept under it -- the same as deleting the account removes -- and the
+account stays. Runs still going in the person's sessions are stopped first.
+
+- Users panel: the eraser in the account's row
+- API: `POST /admin/users/{id}/remove-data` (not one's own)
+- CLI: `agent-cli users purge johndoe` -- for a deactivated account only
+  (`agent-cli users update johndoe --deactivate` first): the CLI cannot stop a
+  run of the app. What plugins keep goes when the app next starts, as with
+  `users delete`.
 
 ### Update User
 

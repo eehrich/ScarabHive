@@ -191,6 +191,15 @@ class OpenAIApiPlugin(SchemaBasedPluginWebInterface):
             if store is not self._store:
                 store.close()
 
+    async def export_user_data(self, username: str, session_ids: list[str]) -> dict[str, list]:
+        """The user's responses and instructions, for their export."""
+        store = ResponseStore(self.responses_db) if self._stopped else self.store
+        try:
+            return await asyncio.to_thread(store.export_user, username, session_ids)
+        finally:
+            if store is not self._store:
+                store.close()
+
     async def call(self, tool: Optional[str] = None, params: Optional[dict] = None, *args: Any, **kwargs: Any):
         return {"status": "ok", "name": self.name, "type": "web_only", "active": True}
 

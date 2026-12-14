@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Each user downloads what is kept for them as one zip (Settings -> Your data, `GET /auth/me/export`): the account
+  and its settings, the sessions as recorded and as markdown, the archive, the handed-over files and what plugins
+  keep for them (todo, memory, openai_api). A plugin offers its part with `export_user_data(username,
+  session_ids)` on its user data holder.
+- An admin removes everything kept under a user and keeps the account (someone left; the account stays for the
+  record): the eraser in the Users panel, `POST /admin/users/{id}/remove-data`, and `agent-cli users purge <name>`
+  for a deactivated account.
+- `logging.retention_days` (shipped: 0, off): log lines go after that many days, a day later at most -- a log file
+  holding a line older than a day is rotated, rotated files past the retention are deleted; the app checks hourly.
 - A memory limit for each process a tool starts: terminal commands, coding CLIs and what they start in turn
   (`processes.memory_limit_gb`, default 20, 0 = none). Past it a runaway process fails alone with its own
   out-of-memory error instead of exhausting the machine. A limit per process, not for a tree; the API, its
@@ -52,6 +61,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The copy a session delete keeps (`.backup_<id>_<time>.json`) is removed after
   `session_archive.backup_retention_days` (shipped: 7; 0 keeps it), by the archive's timer -- also with the archive
   switched off.
+- `auth.llm_security.audit_llm_requests` is gone: nothing read it, and no LLM request was ever logged for it. A
+  configuration that still sets it loads as before.
+- `agent-cli users purge` on an active account says to deactivate it first (it used to say to delete it).
 - context_engineer: the shipped values cut deep -- all three layers from 140k down to 25k in one run
   (`layers_due_at_start`), a prune from 190 down to 40 messages; the window shares follow.
 - context_engineer: after a model switch the target model's cache is cold when the agent never called it in the

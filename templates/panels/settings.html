@@ -88,6 +88,13 @@
     <div class="pk-form-actions"><button type="submit" class="pk-btn pk-btn--primary">Change password</button></div>
   </form>
 </section>
+
+<section class="pk-card pk-stack" id="yourData">
+  <div class="pk-card-head"><h3 class="pk-card-title">Your data</h3></div>
+  <span class="pk-help">One zip with everything kept for you: the account and its settings, your sessions (as recorded and as
+    markdown), the archive, the files agents handed you and what plugins keep for you.</span>
+  <div class="pk-form-actions"><a class="pk-btn" href="/auth/me/export" download>{{ icon('download') }} Download my data</a></div>
+</section>
 </div>
 {% endblock %}
 {% block scripts %}<script type="module" src="/static/js/panels/settings.js"></script>{% endblock %}

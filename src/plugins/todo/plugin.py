@@ -57,6 +57,10 @@ class TodoManagementHybridPlugin:
     async def remove_user_data(self, username: str, session_ids: list[str]) -> int:
         """Delete the task lists of a deleted user's sessions (they are kept by session only)."""
         return await asyncio.to_thread(self.server.remove_sessions, session_ids)
+
+    async def export_user_data(self, username: str, session_ids: list[str]) -> dict[str, bytes]:
+        """The task lists of the user's sessions, for their export."""
+        return await asyncio.to_thread(self.server.export_sessions, session_ids)
     
     # =========================================================================
     # Tool interface (delegate to server)

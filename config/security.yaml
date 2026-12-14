@@ -204,7 +204,6 @@ auth:
   llm_security:
     require_valid_user: true          # LLM calls require authenticated user
     validate_session_ownership: true  # Users can only access their own sessions
-    audit_llm_requests: true          # Log all LLM requests with user info
     max_tokens_per_request_anonymous: null  # Token limit for anonymous (null = blocked)
     max_requests_per_hour_anonymous: 0      # 0 = anonymous users cannot make LLM requests
 

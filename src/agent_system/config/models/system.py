@@ -55,6 +55,9 @@ class LoggingConfig(BaseModel):
     rotation_enabled: bool = True  # Enable log rotation
     max_bytes: Union[int, str] = Field(default="10MB")  # Max size per log file (int in bytes or string like "10MB", "100KB", "1GB")
     backup_count: int = 5  # Number of backup files to keep
+    # Lines older than this many days are deleted, a day later at most (utils/log_retention.py); 0 keeps
+    # them as rotation does. The logs name users and their addresses.
+    retention_days: int = Field(default=0, ge=0)
     
     @field_validator('max_bytes', mode='before')
     @classmethod

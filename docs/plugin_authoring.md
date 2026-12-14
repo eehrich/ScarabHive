@@ -548,7 +548,22 @@ and archived, for data kept by session only. For a SQLite delete,
 returns the subquery. The registry holds the plugin weakly. A method that
 raises is asked again when the app next starts (`data/user_removals.json`),
 so raise for what cannot go yet -- a run still going -- rather than report
-it done.
+it done. The same call removes the data of an account an admin keeps
+(`POST /admin/users/{id}/remove-data`): delete by the user and their sessions,
+not on the assumption that the account is gone.
+
+What the user gave -- a task list, a memory, a text they wrote -- the plugin
+also offers for their export (`GET /auth/me/export`), with an optional
+method on the same holder: file names (in `plugins/<instance>/` of the zip)
+to content -- bytes and text as they are, anything else as JSON:
+
+```python
+    async def export_user_data(self, username: str, session_ids: list[str]) -> dict:
+        return {"tasks.json": await asyncio.to_thread(self.store.tasks_of, username, session_ids)}
+```
+
+Derived records -- debug captures, run journals, usage figures -- need not be
+exported; the sessions they came from are in the zip.
 
 ## Defining Schema (`schema.yaml`)
 
