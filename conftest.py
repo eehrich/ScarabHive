@@ -233,6 +233,33 @@ import logging.handlers  # noqa: F401,E402
 _configure_test_logging()
 
 
+# build_app() configures logging again after the lines above -- an early
+# FileHandler on logs/api.log, then the configured one -- so a test that builds
+# the app wrote its tracebacks (raised on purpose by mocks) into the running
+# server's log. A file handler aimed at the repo's logs/ opens in a temporary
+# directory instead; a test's own tmp_path log is left alone.
+_REPO_LOGS = Path(__file__).resolve().parent / "logs"
+_TEST_LOGS = Path(tempfile.mkdtemp(prefix="pytest-logs-"))
+_original_file_handler_init = logging.FileHandler.__init__
+
+
+def _file_handler_outside_repo_logs(self, filename, *args, **kwargs):
+    path = Path(os.fsdecode(filename)).resolve()
+    if path.is_relative_to(_REPO_LOGS):
+        filename = _TEST_LOGS / path.relative_to(_REPO_LOGS)
+        filename.parent.mkdir(parents=True, exist_ok=True)
+    _original_file_handler_init(self, filename, *args, **kwargs)
+
+
+logging.FileHandler.__init__ = _file_handler_outside_repo_logs
+def _remove_test_logs():
+    logging.shutdown()  # Windows cannot delete a log file a handler still holds open
+    shutil.rmtree(_TEST_LOGS, ignore_errors=True)
+
+
+atexit.register(_remove_test_logs)
+
+
 # Ensure any subprocess.Popen calls that open text streams default to UTF-8
 # to avoid UnicodeDecodeError in the subprocess reader threads on Windows
 # where the locale encoding can be cp1252. We wrap Popen early so it affects
