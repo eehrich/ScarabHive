@@ -116,9 +116,50 @@ def _read_secrets_file(path: Path, skipped: Optional[list[str]] = None) -> dict[
 LOCAL_SECRETS = "local.env"
 
 
+#: The secrets files ``paths.secrets_file`` named in this process, as secrets_files() spelled them: private like
+#: config/*.env (path_sandbox.private_files) for as long as the process runs -- it holds their values.
+_named_files: dict[str, None] = {}
+
+
+def named_secrets_files() -> tuple[Path, ...]:
+    """The secrets files outside the config folder ``paths.secrets_file`` named in this process."""
+    return tuple(map(Path, _named_files))
+
+
+def _named_secrets_file(cfg_path: Path) -> Optional[Path]:
+    """``paths.secrets_file`` as a start takes it -- the master's, the local layer's over it; ``${VAR}`` from the
+    real environment, relative to the config's folder. None where none is named or the config does not load (the
+    start says why)."""
+    import yaml
+
+    from .layers import master_section  # imported here: the layers' module is the loader's, which imports this one
+
+    try:
+        section = master_section(cfg_path, "paths") if cfg_path.is_file() else None
+    except (OSError, ValueError, yaml.YAMLError):  # a config that does not load fails the start, which says why
+        return None
+    value = section.get("secrets_file") if isinstance(section, dict) else None
+    if not value:
+        return None
+    missing: set[str] = set()
+    real = {key: text for key, text in os.environ.items() if not _came_from_a_file(key, text)}
+    text = expand_env(str(value), missing, real)
+    if missing or not text.strip():  # "" would name the config folder, ${UNSET}/env a file at the top of the disk
+        logger.warning("paths.secrets_file %r is empty or names unset variable(s) %s: no credentials from it",
+                       value, ", ".join(sorted(missing)) or "-")
+        return None
+    path = Path(text)
+    return path if path.is_absolute() else cfg_path.parent / path
+
+
 def secrets_files(cfg_path: Path) -> list[Path]:
-    """The credential files beside *cfg_path*, in the order a start reads them: the first to name a variable wins."""
-    return [cfg_path.parent / LOCAL_SECRETS, cfg_path.parent / "secrets.env"]
+    """The credential files of the config at *cfg_path*, in the order a start reads them: the first to name a
+    variable wins. ``paths.secrets_file`` first -- the installation's own, outside the checkout (a service
+    manager's environment file used to set these, and the real environment wins) -- then those beside it."""
+    named = _named_secrets_file(cfg_path)
+    if named is not None:
+        _named_files.setdefault(str(named))
+    return [*([named] if named is not None else []), cfg_path.parent / LOCAL_SECRETS, cfg_path.parent / "secrets.env"]
 
 
 def environment_at_restart(config_path: str) -> dict[str, str]:
@@ -150,6 +191,22 @@ def set_by_the_environment(name: str) -> bool:
     the environment wins at every start."""
     value = os.environ.get(name)
     return value is not None and not _came_from_a_file(name, value)
+
+
+def set_before_local_env(name: str) -> Optional[str]:
+    """Where *name* is set so that config/local.env -- the Setup panel's file -- cannot change it at a start: the
+    real environment, or a ``paths.secrets_file`` read before local.env. None where local.env decides."""
+    if set_by_the_environment(name):
+        return "the environment the API was started with"
+    wanted = _env_name(name)
+    for path in named_secrets_files():
+        try:
+            found = _read_secrets_file(path) if path.is_file() else {}
+        except OSError:  # a start goes on without it (_load_secrets_file)
+            continue
+        if any(_env_name(key) == wanted for key in found):
+            return f"{path} (paths.secrets_file)"
+    return None
 
 
 def without_file_secrets(env: Optional[Mapping[str, str]] = None) -> dict[str, str]:
@@ -204,7 +261,10 @@ def _load_secrets_file(path: Path) -> None:
     if key in _secrets_loaded:
         return
     _secrets_loaded.add(key)
+    named = str(path) in _named_files
     if not path.is_file():
+        if named:
+            logger.warning("paths.secrets_file names %s, which is not there: no credentials from it", path)
         return
     skipped: list[str] = []
     try:
@@ -216,6 +276,11 @@ def _load_secrets_file(path: Path) -> None:
     for name, value in found.items():
         try:
             if name in os.environ:
+                # The named file's own value, set by a service manager reading the same file (systemd's
+                # EnvironmentFile=): still the file's, kept from the processes that run an agent's code.
+                if named and os.environ[name] == value:
+                    _secrets_from_file[_env_name(name)] = _fingerprint(value)
+                    loaded += 1
                 continue
             os.environ[name] = value
         except (ValueError, OSError):  # longer than Windows lets a variable be; a setenv that fails

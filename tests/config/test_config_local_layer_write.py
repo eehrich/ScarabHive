@@ -177,6 +177,20 @@ class TestEnsureSigningKey:
             ensure_signing_key(master)
         assert not (master.parent / "local.env").exists() and not (master.parent / "local.yaml").exists()
 
+    def test_a_key_the_installations_secrets_file_sets_is_not_overruled_and_nothing_is_touched(
+            self, master, monkeypatch, tmp_path):
+        """paths.secrets_file is read before local.env: a key written there would never sign."""
+        from agent_system.config import environment
+
+        named = tmp_path / "etc" / "env"
+        named.parent.mkdir()
+        named.write_text("AUTH_SECRET_KEY=short\n")
+        monkeypatch.setattr(environment, "_named_files", {str(named): None})
+
+        with pytest.raises(ValueError, match="paths.secrets_file"):
+            ensure_signing_key(master)
+        assert not (master.parent / "local.env").exists() and not (master.parent / "local.yaml").exists()
+
     def test_a_weak_value_in_local_env_is_replaced(self, master):
         (master.parent / "local.env").write_text("AUTH_SECRET_KEY=short\n", encoding="utf-8")
 

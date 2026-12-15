@@ -31,6 +31,7 @@ from agent_system.utils.process_sandbox import (
 )
 
 CMD = ("/bin/bash", "-c", "echo hi")
+_PRIVATE_PLACES = ps._private_places  # the real one, before no_private_places stands in for it
 
 
 @pytest.fixture(autouse=True)
@@ -553,6 +554,45 @@ class TestPrivatePlacesAreHidden:
         fixed = profile.index("(deny file-write*\n", deny)
         kept = {params[name] for name in params if name.startswith("PRIVATE_ANCESTOR_") and name in profile[fixed:]}
         assert {str(places["install"] / "config"), str(data), str(places["install"])} <= kept
+
+
+class TestTheNamedSecretsFileIsHidden:
+    """paths.secrets_file (outside config/): a private file like the user store, through the real places."""
+
+    @pytest.fixture
+    def named(self, tmp_path, monkeypatch):
+        """The real _private_places over an installation without its other places."""
+        from agent_system.config import environment
+        from agent_system.utils import path_sandbox
+
+        gone = tmp_path / "no-installation"
+        monkeypatch.setattr(path_sandbox, "private_places", lambda: (gone / "config", gone / "users.db", ()))
+        monkeypatch.setattr(ps, "_private_places", _PRIVATE_PLACES)
+        file = tmp_path / "etc" / "env"
+        file.parent.mkdir()
+        file.write_text("KEY=x\n")
+        monkeypatch.setattr(environment, "_named_files", {str(file): None})
+        return file
+
+    def test_bubblewrap_binds_dev_null_over_it(self, named, tmp_path):
+        argv = list(ps._Bubblewrap("/usr/bin/bwrap").wrap(
+            ProcessSandbox(mode="read-only", workspace_root=tmp_path / "ws"), CMD, None).argv)
+        at = argv.index(os.path.realpath(named))
+        assert argv[at - 2:at] == ["--ro-bind", "/dev/null"]
+
+    def test_seatbelt_denies_it_and_its_folder_may_not_be_renamed(self, named, tmp_path, monkeypatch):
+        monkeypatch.setattr(ps, "_kernel_path", lambda p: str(p))
+        monkeypatch.setattr(ps, "_case_sensitive_ancestor", lambda p: None)
+        argv = list(ps._Seatbelt("/usr/bin/sandbox-exec", str(tmp_path / "t")).wrap(
+            ProcessSandbox(mode="read-only", workspace_root=tmp_path / "ws"), CMD, None).argv)
+        profile = argv[argv.index("-p") + 1]
+        params = {argv[i + 1].split("=", 1)[0]: argv[i + 1].split("=", 1)[1]
+                  for i, a in enumerate(argv) if a == "-D"}
+        deny = profile.index("(deny file-read* file-write*")
+        fixed = profile.index("(deny file-write*\n", deny)
+        assert str(named) in {params[n] for n in params if n.startswith("USER_STORE_") and n in profile[deny:fixed]}
+        assert str(named.parent) in {params[n] for n in params if n.startswith("PRIVATE_ANCESTOR_")
+                                     and n in profile[fixed:]}
 
 
 class TestReadableRoots:

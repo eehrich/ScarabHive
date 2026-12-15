@@ -2508,6 +2508,18 @@
           ],
           "default": null,
           "title": "Data Dir"
+        },
+        "secrets_file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Secrets File"
         }
       },
       "title": "PathsConfig",

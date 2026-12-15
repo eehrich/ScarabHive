@@ -298,12 +298,13 @@ def _announce(confined: ConfinedCommand, mode: str) -> None:
 
 def _private_places() -> tuple[Path, tuple[Path, ...], tuple[Path, ...]]:
     """The installation's private places (``path_sandbox.private_places``), read at each wrap -- they are
-    configurable: the secrets directory (its ``*.env`` files are the private ones), the user store with its
-    companion files, and the private directories."""
+    configurable: the secrets directory (its ``*.env`` files are the private ones), the private files -- the user
+    store with its companion files, and ``paths.secrets_file`` (path_sandbox.private_files) -- and the private
+    directories."""
     from agent_system.utils import path_sandbox  # lazily: it reads the configuration
 
     secrets, users_db, folders = path_sandbox.private_places()
-    stores = tuple(Path(f"{users_db}{suffix}") for suffix in path_sandbox._DB_COMPANIONS)
+    stores = (*(Path(f"{users_db}{suffix}") for suffix in path_sandbox._DB_COMPANIONS), *path_sandbox.private_files())
     return secrets, stores, folders
 
 
@@ -505,8 +506,8 @@ class _Bubblewrap:
 
         The secrets directory gets a tmpfs with its other entries bound back, so a ``.env`` written AFTER the
         spawn (the Setup panel's) stays hidden as well; the directory is read-only then, its entries as the
-        workspace makes them. A private directory becomes an empty read-only tmpfs. The user store's files get
-        /dev/null bound over them, which bwrap mounts without device access, so opening one fails with
+        workspace makes them. A private directory becomes an empty read-only tmpfs. The private files (the user
+        store's, ``paths.secrets_file``) get /dev/null bound over them, which bwrap mounts without device access, so opening one fails with
         "Permission denied" for reading and writing (measured). Only those that exist at spawn time: a
         companion SQLite creates after the spawn (a ``-journal`` during a write, a ``-wal`` when the store is
         opened again) is not covered. Hiding it would take a tmpfs over its whole directory, the data
@@ -898,7 +899,8 @@ def _seatbelt_privacy(sandbox: "ProcessSandbox") -> tuple[str, list[str]]:
     # carry the files out from under it -- ``mv config c2; cat c2/local.env``. So those directories themselves
     # may not be written: renamed, removed, their attributes changed. Creating files in them stays allowed,
     # as with the literal rule on the workspace's .git, which commits pass (measured there).
-    anchors = (_kernel_path(secrets), _kernel_path(stores[0].parent), *(_kernel_path(f) for f in folders))
+    anchors = (_kernel_path(secrets), *(_kernel_path(store.parent) for store in stores),
+               *(_kernel_path(f) for f in folders))
     above = dict.fromkeys(str(p) for anchor in anchors for p in (Path(anchor), *Path(anchor).parents))
     fixed = []
     for i, directory in enumerate(above):

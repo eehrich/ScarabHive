@@ -154,6 +154,10 @@ class PathsConfig(BaseModel):
     can set it, and changing it needs a restart.
     """
     data_dir: Optional[str] = None  # default: data (in the project)
+    # The installation's own secrets file outside the checkout (e.g. /etc/scarabhive/env), read first, before
+    # config/local.env: its values never reach the processes that run an agent's code, and confined commands do
+    # not see the file. Relative to the config's folder; set it in config/local.yaml. Read at each start.
+    secrets_file: Optional[str] = None
 
 
 class VisionConfig(BaseModel):

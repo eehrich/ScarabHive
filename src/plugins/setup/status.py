@@ -16,7 +16,7 @@ from agent_system.auth import database
 from agent_system.auth.security import PUBLISHED_SIGNING_KEYS
 from agent_system.config.local_layer import signing_key_at_restart
 from agent_system.config.settings import (_ENV_PLACEHOLDER, LOCAL_CONFIG, config_files, local_text,
-                                          set_by_the_environment)
+                                          set_before_local_env)
 from agent_system.utils import yaml_io
 
 logger = logging.getLogger(__name__)
@@ -106,9 +106,9 @@ def key_state(value: Optional[str]) -> str:
 
 def keys_status(config_path: Optional[str] = None) -> list[dict[str, Any]]:
     """The state of every key the configuration names, sorted by name. Never the value. ``from_environment``: set by
-    the real environment, which a secrets file -- the Setup panel's too -- cannot change."""
+    the real environment or a ``paths.secrets_file``, which the Setup panel's file cannot change."""
     return [{"name": name, "state": key_state(os.environ.get(name)), "named_in": sections,
-             "from_environment": set_by_the_environment(name)}
+             "from_environment": set_before_local_env(name) is not None}
             for name, sections in sorted(api_keys(config_path).items())]
 
 

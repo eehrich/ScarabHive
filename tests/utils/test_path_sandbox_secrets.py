@@ -45,9 +45,40 @@ def install(tmp_path: Path, monkeypatch) -> Path:
     monkeypatch.setattr(path_sandbox, "SECRETS_DIR", config)
     # the places as this installation keeps them, not as the test process happens to
     from agent_system.auth import database
+    from agent_system.config import environment
     monkeypatch.setattr(database, "_db", None)
+    monkeypatch.setattr(environment, "_named_files", {})
     monkeypatch.delenv("AGENT_SESSION_STORAGE_PATH", raising=False)
     return config
+
+
+@pytest.fixture
+def named(install, monkeypatch) -> Path:
+    """The installation's own secrets file outside config/ (paths.secrets_file) as a start named it -- inside the
+    workbench, so a refusal comes from its privacy, not from containment."""
+    from agent_system.config import environment
+
+    file = install.parents[1] / "etc" / "scarabhive" / "env"
+    file.parent.mkdir(parents=True)
+    file.write_text("TOKEN=secret")
+    monkeypatch.setattr(environment, "_named_files", {str(file): None})
+    return file
+
+
+def test_the_named_secrets_file_is_refused_and_its_folder_holds_it(sandbox, named):
+    with pytest.raises(PathSandboxDenied):
+        sandbox.resolve(str(named))
+    assert is_secret(named) and path_sandbox.might_be_private("env")
+    assert holds_secrets(named.parent) and not holds_secrets(named.parents[2] / "repo" / "data" / "workspace")
+    assert not is_secret(named.parent / "other")
+
+
+def test_coding_cli_denies_the_named_secrets_file_too(named):
+    from plugins.coding_cli.run import secret_rules
+
+    text = named.resolve().as_posix()
+    spelled = f"/{text[0].lower()}{text[2:]}" if text[1:3] == ":/" else text
+    assert {f"Read(/{spelled})", f"Edit(/{spelled})"} <= set(secret_rules())
 
 
 @pytest.fixture

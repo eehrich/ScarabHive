@@ -440,6 +440,23 @@ class TestTheKeyEndpoints:
         assert answer.status_code == 409, answer.text
         assert not (master.parent / "local.env").exists()
 
+    def test_a_key_the_installations_secrets_file_sets_cannot_be_entered(self, machine, monkeypatch, tmp_path):
+        """paths.secrets_file is read before local.env: a key saved here would be gone at the next start."""
+        from agent_system.config import environment
+        from plugins.setup.status import keys_status
+
+        app, master = machine
+        named = tmp_path / "etc" / "env"
+        named.parent.mkdir()
+        named.write_text("SETUP_TEST_KEY=from-the-installation\n")
+        monkeypatch.setattr(environment, "_named_files", {str(named): None})
+
+        answer = TestClient(app).post("/plugins/setup/key", json={"name": "SETUP_TEST_KEY", "value": "other"})
+
+        assert answer.status_code == 409 and "paths.secrets_file" in answer.text, answer.text
+        assert not (master.parent / "local.env").exists()
+        assert [key["from_environment"] for key in keys_status(str(master)) if key["name"] == "SETUP_TEST_KEY"] == [True]
+
     @pytest.mark.parametrize("value", ["a\nB=c", "a\u2028AUTH_SECRET_KEY=mine", "a\x85B=c", "tab\there"])
     def test_a_value_the_file_cannot_hold_is_refused(self, machine, value):
         """splitlines() breaks at U+2028 and U+0085 too: such a value would set another variable on the next read."""

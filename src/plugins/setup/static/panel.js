@@ -41,7 +41,7 @@ function renderKeys(keys, writable) {
         <td data-sort-value="${key.state}">${badge(kind, text)}</td>
         <td title="${key.named_in.join('\n')}">${key.named_in.slice(0, 3).join(', ')}${more}</td>
         <td>${key.from_environment
-          ? html`<span class="pk-help">set by the environment the API started with</span>`
+          ? html`<span class="pk-help">set by the environment or the secrets file the API started with</span>`
           : readOnly ? html`<span class="pk-help">read-only here, see above</span>` : html`<form class="pk-row" data-name="${key.name}" autocomplete="off">
             <input class="pk-input" type="password" name="value" required aria-label="${key.name}"
               data-key="value:${key.name}" placeholder="${key.state === 'set' ? 'replace' : 'paste the key'}"

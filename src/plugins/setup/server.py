@@ -23,7 +23,7 @@ from agent_system.api.agent_routes import listed_agent
 from agent_system.api.app_context import registry_of
 from agent_system.api.debug_endpoints import require_admin_viewer
 from agent_system.config.local_layer import SIGNING_KEY_VARIABLE, WRITING, ensure_signing_key, write_secret
-from agent_system.config.settings import LOCAL_SECRETS, environment_takes, set_by_the_environment, take_secret
+from agent_system.config.settings import LOCAL_SECRETS, environment_takes, set_before_local_env, take_secret
 from agent_system.plugins.schema_router import create_schema_router
 from agent_system.tools.schema_based import SchemaBasedToolServer
 from agent_system.ui.resources import ui_templates
@@ -534,9 +534,10 @@ def write_key(cfg_path: Path, name: str, value: str) -> None:
     if name not in api_keys(str(cfg_path)):
         raise HTTPException(status_code=400, detail=f"{name} is no API key the configuration names (the signing "
                                                     "key has a button of its own)")
-    if set_by_the_environment(name):
-        raise HTTPException(status_code=409, detail=f"{name} is set in the environment the API was started with, "
-                                                    "which wins over any file: change it there")
+    where = set_before_local_env(name)
+    if where:
+        raise HTTPException(status_code=409, detail=f"{name} is set in {where}, which wins over the file this panel "
+                                                    "writes: change it there")
     if not environment_takes(name, value.strip()):  # before the file: written but not taken would be both
         raise HTTPException(status_code=400, detail=f"{name} not written: longer than an environment variable can be")
     try:
