@@ -934,3 +934,28 @@ class TestCallsThatDoNotReportBack:
             await asyncio.sleep(0.05)
 
         assert counted(entries) == ["shell_execute (not recorded: the look before it was cut off)"], entries
+
+
+def test_git_runs_the_repositorys_filters_without_the_file_secrets(tmp_path, monkeypatch):
+    """A snapshot asks git about a repository the agent may have configured: its filters get no LLM key."""
+    from secret_probe import CLEAN, a_secret_from_the_file, snooping_repo
+    from plugins.file_checkpoints import snapshot
+    repo, seen = snooping_repo(tmp_path)
+    a_secret_from_the_file(monkeypatch)
+    assert repo / "a.txt" in snapshot._status(repo, [])[0]
+    assert seen.read_text() == CLEAN
+
+
+def test_git_runs_no_fsmonitor_command_the_repository_names(tmp_path):
+    """core.fsmonitor in a config the agent wrote names a command git runs on every status (measured)."""
+    import sys
+    from plugins.file_checkpoints import snapshot
+    repo, ran, hook = tmp_path / "repo", tmp_path / "ran.txt", tmp_path / "hook.py"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    (repo / "a.txt").write_text("one\n", encoding="utf-8")
+    hook.write_text(f"open({str(ran)!r}, 'w').write('ran')\n", encoding="utf-8")
+    subprocess.run(["git", "config", "core.fsmonitor", f'"{Path(sys.executable).as_posix()}" "{hook.as_posix()}"'],
+                   cwd=repo, check=True)
+    assert repo / "a.txt" in snapshot._status(repo, [])[0]
+    assert not ran.exists()

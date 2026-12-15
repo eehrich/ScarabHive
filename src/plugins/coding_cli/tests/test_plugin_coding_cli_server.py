@@ -3097,3 +3097,11 @@ def test_get_run_is_a_status_query_with_its_clock_left_out(repo):
     server = make_server(repo)
     assert server.status_query_tools == {"coding_cli_get_run": frozenset({"running_s"})}
     assert all("status_query" not in tool for tool in server.get_tools())
+
+
+def test_git_runs_the_worktrees_filters_without_the_file_secrets(tmp_path, monkeypatch):
+    from secret_probe import CLEAN, a_secret_from_the_file, snooping_repo
+    repo, seen = snooping_repo(tmp_path)
+    a_secret_from_the_file(monkeypatch)
+    assert cli.git(repo, "status", "--porcelain", "--untracked-files=no").strip() == "M a.txt"
+    assert seen.read_text() == CLEAN

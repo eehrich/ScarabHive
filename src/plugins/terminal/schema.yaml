@@ -109,6 +109,8 @@ config:
   sandbox:
     mode: danger-full-access   # read-only | workspace-write | danger-full-access
     # workspace_root: .        # what workspace-write may write to; default = initial_cwd
+    # readable_roots: [docs]   # reads held to the system's directories, the workspace and these (Linux);
+                               # omitted = reads everywhere but the installation's private places
   platform:
     # 'auto' = automatically detect bash location on system
     # Every command runs in a fresh `bash -c` (executor.py): a `cd` or an

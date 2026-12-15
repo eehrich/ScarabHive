@@ -239,8 +239,9 @@ class CommandExecutor:
 
         Without ``pass_secrets_env`` the variables the server took from its
         secrets files (config/secrets.env and the local one) are left out, so
-        ``env`` and a logged environment do not show them. Not a boundary:
-        reads are not confined, and the files stay readable to the command.
+        ``env`` and a logged environment do not show them. Not a boundary on
+        its own: unconfined (danger-full-access), the command can still read
+        the files; a confining sandbox hides them.
         """
         from agent_system.config.settings import without_file_secrets
         exec_env = os.environ.copy() if self.pass_secrets_env else without_file_secrets()

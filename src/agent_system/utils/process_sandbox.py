@@ -18,7 +18,7 @@ caller stops checking.
 
 Modes describe file effects only. No network, syscall or device restrictions
 are expressed here; claiming them would be a lie the vocabulary cannot keep.
-Reads stay allowed everywhere, in every mode and on every backend -- except
+Reads stay allowed everywhere unless ``readable_roots`` lists where -- except
 the installation's private places (``path_sandbox.private_places``: the
 credential files, the user store, the sessions and the message debugger's
 store), which both confining modes hide, for reading and for writing; the
@@ -28,6 +28,12 @@ them is refused, not confined loosely.
     read-only            the process may not modify files
     workspace-write      it may modify files under the workspace root
     danger-full-access   no restriction (what the plugin did before)
+
+``readable_roots`` narrows reads in both confining modes, as Codex does: the
+process then reads the system's own directories (``_PLATFORM_READ_ROOTS``,
+what a shell and its tools need to start), the workspace, and these roots --
+nothing else. Not set, it reads everywhere as before. Linux only so far; on
+macOS it is refused (see ``_Seatbelt.wrap``).
 
 Both confining modes leave the process what it needs to run at all: the
 harmless devices (``/dev/null`` and friends, its terminal, pseudo-terminals it
@@ -67,6 +73,7 @@ from __future__ import annotations
 
 import logging
 import os
+import posixpath
 import re
 import shutil
 import stat
@@ -86,7 +93,13 @@ SANDBOX_MODES: tuple[SandboxMode, ...] = (
     "read-only", "workspace-write", "danger-full-access")
 
 #: The keys a ``sandbox:`` block may hold; any other is a typo (``from_config``).
-_CONFIG_KEYS = frozenset({"mode", "workspace_root"})
+_CONFIG_KEYS = frozenset({"mode", "workspace_root", "readable_roots"})
+
+#: What a process reads under ``readable_roots`` besides them: the system's own
+#: directories -- Codex's list (``LINUX_PLATFORM_DEFAULT_READ_ROOTS``), system
+#: paths only, so that it opens no user data. Those that exist.
+_PLATFORM_READ_ROOTS = ("/bin", "/sbin", "/usr", "/etc", "/lib", "/lib64", "/nix/store",
+                        "/run/current-system/sw")
 
 #: Enforcement completeness a backend claims. "none" is only ever reported for
 #: danger-full-access, so a caller can tell "not confined" from "confined by a
@@ -118,6 +131,8 @@ class ProcessSandbox:
 
     mode: SandboxMode = "danger-full-access"
     workspace_root: Path = Path(".")
+    #: Where a confined process may read besides the system and the workspace; None: everywhere.
+    readable_roots: tuple[Path, ...] | None = None
 
     @classmethod
     def from_config(cls, config: object, *, base: Path | str) -> "ProcessSandbox":
@@ -147,11 +162,26 @@ class ProcessSandbox:
             raise ValueError(
                 f"unknown sandbox mode {mode!r}; expected one of "
                 f"{', '.join(SANDBOX_MODES)}")
-        root = cfg.get("workspace_root") or base
-        resolved = Path(root)
-        if not resolved.is_absolute():
-            resolved = Path(base) / resolved
-        return cls(mode=mode, workspace_root=resolved.resolve())
+        def resolved(path: object) -> Path:
+            absolute = Path(str(path))
+            return (absolute if absolute.is_absolute() else Path(base) / absolute).resolve()
+
+        readable = cfg.get("readable_roots")
+        if readable is not None:
+            if not isinstance(readable, (list, tuple)) or not all(
+                    isinstance(entry, str) and entry.strip() for entry in readable):
+                raise ValueError(
+                    f"readable_roots must be a list of folders, not {readable!r}")
+            if mode == "danger-full-access":
+                raise ValueError(
+                    "readable_roots needs a confining mode (read-only or "
+                    "workspace-write); under danger-full-access it would hold nothing")
+            for entry in readable:  # as written, and as resolved (a link to /proc)
+                _refuse_sandbox_owned(entry, ValueError)
+                _refuse_sandbox_owned(resolved(entry), ValueError)
+            readable = tuple(resolved(entry) for entry in readable)
+        return cls(mode=mode, workspace_root=resolved(cfg.get("workspace_root") or base),
+                   readable_roots=readable)
 
     @property
     def confines(self) -> bool:
@@ -200,6 +230,13 @@ class ProcessSandbox:
                 "confinement)" if enforcement == "partial" else "a private /tmp")
         hidden = (" This installation's credential files, user store and session "
                   "stores are hidden from them.")
+        if self.readable_roots is not None and _host() == "macos":
+            return ("Commands are refused here: readable_roots is set, and this host's "
+                    "sandbox backend (macOS) does not support it yet.")
+        if self.readable_roots is not None:
+            hidden += (" They can read only the system's directories, the workspace"
+                       + "".join(f", {root}" for root in self.readable_roots)
+                       + "; other paths do not exist for them.")
         if self.mode == "read-only":
             return (f"Commands run sandboxed (read-only): they cannot modify files "
                     f"except in {temp}; writes fail with a permission error.{hidden}")
@@ -207,6 +244,23 @@ class ProcessSandbox:
                 f"only under {self.workspace_root} and in {temp}; other writes fail "
                 f"with a permission error, and so do writes to the git hooks and "
                 f"config of the workspace's repository.{hidden}")
+
+
+def _posix(root: object) -> str:
+    """*root* as the kernel walks it: ``..`` and doubled slashes gone (a root built without from_config is not
+    resolved), so ``/tmp/../proc`` and ``//proc`` are judged as /proc."""
+    posix = posixpath.normpath(Path(str(root)).as_posix())
+    return "/" + posix.lstrip("/") if posix.startswith("/") else posix
+
+
+def _refuse_sandbox_owned(root: object, error: type[Exception] = SandboxUnavailable) -> None:
+    """A readable root the sandbox mounts its own over (/dev, /proc, the private /tmp) is refused: bound before
+    those mounts it is covered, after them it replaces them -- a root of /proc showed the host's processes."""
+    posix = _posix(root)
+    if posix in ("/tmp", "/dev", "/proc") or posix.startswith(("/dev/", "/proc/")):
+        raise error(
+            f"the readable root {root} lies where the sandbox mounts its own /dev, /proc "
+            f"or private /tmp; list the folders inside it instead (a folder below /tmp is fine).")
 
 
 def expected_enforcement() -> "Enforcement | None":
@@ -357,12 +411,17 @@ class _Bubblewrap:
         wrapped: list[str] = [
             self.executable,
             "--new-session", "--die-with-parent", "--unshare-pid",
-            "--ro-bind", "/", "/",
+            *self._root(sandbox),
+            # Before the sandbox's own /dev, /proc and /tmp: a root of / lies under them, not over them
+            # (measured: over them, the host's /proc showed other processes' environment).
+            *self._readable(sandbox, under_tmp=False),
             "--dev", "/dev",
             "--proc", "/proc",
             # A private /tmp: mkstemp-family tools keep working and their
             # leftovers cannot reach the host.
             "--tmpfs", "/tmp",
+            # A root below /tmp after the tmpfs, as the workspace below: before it, it was covered (measured).
+            *self._readable(sandbox, under_tmp=True),
         ]
         # The workspace is bound in BOTH modes, always after the tmpfs. Live
         # test caught this: a workspace under /tmp is shadowed by the private
@@ -384,12 +443,61 @@ class _Bubblewrap:
         else:
             wrapped += ["--ro-bind", root, root]
         wrapped += self._masks(sandbox)
+        if sandbox.readable_roots is not None:
+            # Last: the empty root holds the mount points made above; read-only after them. Not recursive, so the
+            # binds keep their own mode.
+            wrapped += ["--remount-ro", "/"]
         if cwd is not None:
             wrapped += ["--chdir", str(cwd)]
         wrapped += ["--"]
         wrapped += list(argv)
         return ConfinedCommand(argv=tuple(wrapped), enforcement=self.enforcement,
                                backend=self.name)
+
+    @staticmethod
+    def _root(sandbox: "ProcessSandbox") -> list[str]:
+        """The whole file system read-only; under ``readable_roots`` an empty root (Codex's order), which
+        ``_readable`` fills and ``wrap`` turns read-only last."""
+        if sandbox.readable_roots is None:
+            return ["--ro-bind", "/", "/"]
+        for root in sandbox.readable_roots:
+            _refuse_sandbox_owned(root)
+        return ["--tmpfs", "/"]
+
+    @staticmethod
+    def _readable(sandbox: "ProcessSandbox", under_tmp: bool) -> list[str]:
+        """Under ``readable_roots``: the system's directories and those roots bound read-only into the empty root
+        (the workspace follows in ``wrap``). A root that is a link mounts its target under the link's name (/bin on
+        a merged /usr); a link that points outside every root dangles inside (measured). The resolver's
+        configuration is one: /etc/resolv.conf points into /run (systemd-resolved) or /mnt/wsl, and without its
+        target no host name resolves (measured). ``under_tmp``: the roots below /tmp, or the others.
+
+        A system directory that is a link into another one (/lib -> usr/lib on a merged /usr) is recreated as
+        that link, not bound: a bind shows the target's files under a second name, where no mask of a private
+        place below the target reaches (measured with an installation under /usr/lib)."""
+        if sandbox.readable_roots is None:
+            return []
+        visible = _Bubblewrap._visible(sandbox, workspace=False)
+        args: list[str] = []
+        for root in visible:
+            if _posix(root).startswith("/tmp/") != under_tmp:
+                continue
+            if root in _PLATFORM_READ_ROOTS and os.path.islink(root):
+                target = Path(os.path.realpath(root))
+                if any(other != root and _within(target, Path(other)) for other in visible):
+                    args += ["--symlink", os.readlink(root), root]
+                    continue
+            args += ["--ro-bind-try", root, root]
+        return args
+
+    @staticmethod
+    def _visible(sandbox: "ProcessSandbox", workspace: bool = True) -> list[str]:
+        """What a process sees under ``readable_roots``, as given (the bind target) -- and the workspace."""
+        found = list(_PLATFORM_READ_ROOTS)
+        if os.path.islink("/etc/resolv.conf"):
+            found.append(os.path.realpath("/etc/resolv.conf"))
+        found += [str(p) for p in (*(sandbox.readable_roots or ()), *([sandbox.workspace_root] if workspace else []))]
+        return list(dict.fromkeys(found))
 
     @staticmethod
     def _masks(sandbox: "ProcessSandbox") -> list[str]:
@@ -409,11 +517,25 @@ class _Bubblewrap:
         folders = tuple(Path(os.path.realpath(f)) for f in raw_folders)
         root = Path(os.path.realpath(sandbox.workspace_root))
         _refuse_a_private_workspace(root, secrets, folders)
+        visible = (None if sandbox.readable_roots is None
+                   else [Path(os.path.realpath(p)) for p in _Bubblewrap._visible(sandbox)])
+
+        def shown(place: Path) -> bool:
+            """Whether ``place`` is there to hide: under readable_roots, only where a visible place holds it or
+            lies in it. Masking one nobody sees would make its path appear (measured: config/'s other files)."""
+            return visible is None or any(_within(place, v) or _within(v, place) for v in visible)
+
         args: list[str] = []
-        if secrets.is_dir():
+        if secrets.is_dir() and shown(secrets):
             args += ["--tmpfs", str(secrets)]
-            for entry in sorted(secrets.iterdir()):
-                name = entry.name.lower()
+            # Under readable_roots with only folders inside it visible, those folders alone come back: the
+            # directory's other files are no more there than any other path (measured: config/llm.yaml read).
+            if visible is None or any(_within(secrets, v) for v in visible):
+                entries = sorted(secrets.iterdir())
+            else:
+                entries = sorted(v for v in visible if v != secrets and _within(v, secrets))
+            for entry in entries:
+                name = "/".join(entry.relative_to(secrets).parts).lower()
                 # Every name holding .env (path_sandbox.might_be_private), and every write in progress: the
                 # atomic writer's temp file becomes the file it replaces (.local.env.<hex>.tmp is local.env
                 # after the rename -- measured: bound back, it showed the live credentials), and it may be
@@ -429,13 +551,14 @@ class _Bubblewrap:
                 if not entry.exists():
                     continue
                 writable = sandbox.mode == "workspace-write" and _within(entry, root)
-                args += ["--bind" if writable else "--ro-bind", str(entry), str(entry)]
+                # -try: an entry deleted before bwrap mounts it is skipped, not a failed command (or probe).
+                args += ["--bind-try" if writable else "--ro-bind-try", str(entry), str(entry)]
             args += ["--remount-ro", str(secrets)]
         for store in raw_stores:
-            if os.path.isfile(store):
+            if os.path.isfile(store) and shown(Path(os.path.realpath(store))):
                 args += ["--ro-bind", "/dev/null", os.path.realpath(store)]
         for folder in dict.fromkeys(folders):
-            if folder.is_dir():
+            if folder.is_dir() and shown(folder):
                 args += ["--tmpfs", str(folder), "--remount-ro", str(folder)]
         return args
 
@@ -721,6 +844,13 @@ class _Seatbelt:
 
     def wrap(self, sandbox: "ProcessSandbox", argv: tuple[str, ...],
              cwd: Path | str | None) -> ConfinedCommand:
+        if sandbox.readable_roots is not None:
+            # Codex's macOS list rests on a deny-default profile and a list of system services this one does not
+            # have; untried without a Mac, so refused rather than run with reads open.
+            raise SandboxUnavailable(
+                "readable_roots is not supported on macOS yet; refusing to run the "
+                "command with reads unrestricted. Remove readable_roots, or run "
+                "the consumer on Linux.")
         profile = _SEATBELT_HEAD
         params = ["-D", f"TEMP_DIR={self.temp_dir}"]
         if sandbox.mode == "workspace-write":

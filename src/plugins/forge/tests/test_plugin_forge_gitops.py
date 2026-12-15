@@ -316,3 +316,12 @@ def test_auth_env_hands_git_no_credential_from_the_secrets_files(monkeypatch):
     env = gitops.auth_env("https://git.example.com/team/app.git", "oauth2", "tok-123")
     assert "FORGE_PROBE_SECRET" not in env
     assert env["FORGE_PROBE_PLAIN"] == "plain" and env["FORGE_GIT_TOKEN"] == "tok-123"
+
+
+def test_git_runs_the_clones_filters_without_the_file_secrets(tmp_path, monkeypatch):
+    """Without an env of its own, git still hands the clone's clean filter no LLM key."""
+    from secret_probe import CLEAN, a_secret_from_the_file, snooping_repo
+    repo, seen = snooping_repo(tmp_path)
+    a_secret_from_the_file(monkeypatch)
+    assert gitops.dirty(repo) == [" M a.txt"]
+    assert seen.read_text() == CLEAN

@@ -343,7 +343,10 @@ class FileOpsServer(SchemaBasedToolServer):
             allowed_dirs = resolved_dirs
 
         # Initialize components
-        self._validator = PathValidator(allowed_dirs, base=request_base, data_base=project_root)
+        # Writes into .git are refused unless this instance is let in (PathValidator).
+        self._git_writable = bool(getattr(server_config, "git_writable", False))
+        self._validator = PathValidator(allowed_dirs, base=request_base, data_base=project_root,
+                                        git_writable=self._git_writable)
         self._bases = (request_base, project_root)
         self._held_validators: Dict[Path, PathValidator] = {}   # call: the sandbox of each folder a run is held to
         
@@ -422,7 +425,8 @@ class FileOpsServer(SchemaBasedToolServer):
         held = self._held_validators.get(folder)
         if held is None:   # one per folder: a new one each call logged its setup every time
             held = self._held_validators[folder] = PathValidator([str(folder)], base=self._bases[0],
-                                                                 data_base=self._bases[1])
+                                                                 data_base=self._bases[1],
+                                                                 git_writable=self._git_writable)
         token = _HELD.set(held)
         try:
             return await super().call(tool, params)

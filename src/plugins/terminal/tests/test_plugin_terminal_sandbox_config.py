@@ -44,3 +44,10 @@ def test_no_block_still_means_unconfined(tmp_path, sandbox):
 def test_a_valid_block_is_taken(tmp_path):
     server = build(tmp_path, sandbox={"mode": "read-only", "workspace_root": str(tmp_path)})
     assert (server.sandbox.mode, server.sandbox.workspace_root) == ("read-only", tmp_path.resolve())
+
+
+def test_readable_roots_reach_the_sandbox(tmp_path):
+    """The terminal's block is the sandbox's: a folder listed there is where its commands read."""
+    server = build(tmp_path, sandbox={"mode": "read-only", "workspace_root": str(tmp_path),
+                                      "readable_roots": ["docs"]})
+    assert server.sandbox.readable_roots == ((tmp_path / "docs").resolve(),)

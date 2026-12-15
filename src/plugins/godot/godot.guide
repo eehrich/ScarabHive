@@ -333,6 +333,12 @@ hides nor counts), @{tt}output@{utt}, @{tt}truncated@{utt},
 Exports with a preset from the project's @{tt}export_presets.cfg@{utt}.
 Needs the export templates for that Godot version.
 
+Godot runs the project's scripts, so it gets no variable from the
+secrets files (@{tt}config/*.env@{utt}). A signing key it reads from the
+environment (@{tt}GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD@{utt},
+@{tt}GODOT_SCRIPT_ENCRYPTION_KEY@{utt}) has to be set where ScarabHive
+is started, and is then readable to those scripts as well.
+
 @{table}
 Parameter | Meaning
 project | required

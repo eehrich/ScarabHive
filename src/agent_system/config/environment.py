@@ -155,8 +155,9 @@ def set_by_the_environment(name: str) -> bool:
 def without_file_secrets(env: Optional[Mapping[str, str]] = None) -> dict[str, str]:
     """*env* -- this process's environment when not given -- less the variables a start took from the secrets
     files and less the list naming them (a 12-hex fingerprint of each value: enough to confirm a guessed short
-    secret). The environment of a process that runs code an agent wrote or chose: it needs no LLM key. Not a
-    boundary on its own: the files stay readable to a process whose reads are not confined."""
+    secret). The environment of a process that runs code an agent wrote or chose. Only the secrets files'
+    variables go: one set where the process was started (the shell, a service manager's EnvironmentFile) passes. Not
+    a boundary on its own: the files stay readable to a process whose reads are not confined."""
     source = os.environ if env is None else env
     hidden = _env_name(SECRETS_FROM_FILE_ENV)
     return {name: value for name, value in source.items()

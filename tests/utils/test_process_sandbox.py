@@ -452,6 +452,36 @@ class TestPrivatePlacesAreHidden:
         return list(ps._Bubblewrap("/usr/bin/bwrap").wrap(
             ProcessSandbox(mode=mode, workspace_root=Path(root)), CMD, None).argv)
 
+    @staticmethod
+    def _held(tmp_path, *roots):
+        sandbox = ProcessSandbox(mode="read-only", workspace_root=tmp_path / "ws", readable_roots=tuple(roots))
+        return list(ps._Bubblewrap("/usr/bin/bwrap").wrap(sandbox, CMD, None).argv)
+
+    def test_under_readable_roots_a_place_nobody_sees_is_not_masked(self, places, tmp_path):
+        """A mask in the empty root makes the place's path appear (measured: config/'s other files read)."""
+        argv = self._held(tmp_path, tmp_path / "elsewhere")
+        assert places["secrets"] not in argv and places["sessions"] not in argv
+        assert places["real"](places["data"] / "users.db") not in argv
+
+    def test_under_readable_roots_a_place_a_root_shows_is_masked(self, places, tmp_path):
+        argv = self._held(tmp_path, places["install"])
+        assert argv[argv.index(places["secrets"]) - 1] == "--tmpfs"
+        assert argv[argv.index(places["sessions"]) - 1] == "--tmpfs"
+        assert places["real"](places["data"] / "users.db") in argv
+
+    def test_under_readable_roots_a_root_inside_a_private_folder_is_masked_over(self, places, tmp_path):
+        inner = places["data"] / "sessions" / "admin"
+        argv = self._held(tmp_path, inner)
+        mask = argv.index(places["sessions"])
+        assert argv[mask - 1] == "--tmpfs" and mask > argv.index(str(inner))
+
+    def test_under_readable_roots_a_root_inside_the_secrets_brings_back_itself_alone(self, places, tmp_path):
+        """Not the directory's other files (measured: config/llm.yaml read through a root of config/agents)."""
+        agents = os.path.join(places["secrets"], "agents")
+        argv = self._held(tmp_path, Path(agents))
+        assert argv[argv.index(places["secrets"]) - 1] == "--tmpfs"
+        assert argv.count(agents) >= 2 and os.path.join(places["secrets"], "config.yaml") not in argv
+
     def test_the_env_files_are_hidden_and_the_rest_bound_back(self, places, tmp_path):
         argv = self._bwrap("read-only", tmp_path / "ws")
         secrets, real = places["secrets"], places["real"]
@@ -460,7 +490,7 @@ class TestPrivatePlacesAreHidden:
         for name in ("agents", "config.yaml"):
             entry = os.path.join(secrets, name)
             at = argv.index(entry)
-            assert argv[at - 1:at + 2] == ["--ro-bind", entry, entry] and at > tmpfs
+            assert argv[at - 1:at + 2] == ["--ro-bind-try", entry, entry] and at > tmpfs
         assert not any(a.endswith(("local.env", "UPPER.ENV", ".tmp")) for a in argv), \
             "a credential file or a write in progress was bound back"
         assert argv[argv.index("--remount-ro"):argv.index("--remount-ro") + 2] == ["--remount-ro", secrets]
@@ -471,7 +501,7 @@ class TestPrivatePlacesAreHidden:
         argv = self._bwrap("workspace-write", root)
         assert argv.index(places["secrets"]) > argv.index(root), "the workspace bind would expose them again"
         entry = os.path.join(places["secrets"], "config.yaml")
-        assert argv[argv.index(entry) - 1] == "--bind", "an entry of the workspace stays writable"
+        assert argv[argv.index(entry) - 1] == "--bind-try", "an entry of the workspace stays writable"
 
     def test_the_user_store_files_that_exist_are_bound_to_dev_null(self, places, tmp_path):
         argv = self._bwrap("read-only", tmp_path / "ws")
@@ -523,6 +553,123 @@ class TestPrivatePlacesAreHidden:
         fixed = profile.index("(deny file-write*\n", deny)
         kept = {params[name] for name in params if name.startswith("PRIVATE_ANCESTOR_") and name in profile[fixed:]}
         assert {str(places["install"] / "config"), str(data), str(places["install"])} <= kept
+
+
+class TestReadableRoots:
+    """Reads held to the system, the workspace and the listed roots (Codex's restricted read). Measured live under
+    bubblewrap 0.9.0: a listed root and the workspace read, another folder and /root, /home do not exist, python3
+    and git run, /, /usr and the roots refuse writes, /tmp takes them, a credential below a root stays hidden."""
+
+    @staticmethod
+    def _argv(tmp_path, mode="workspace-write", roots=("listed",)):
+        sandbox = ProcessSandbox.from_config(
+            {"mode": mode, "workspace_root": str(tmp_path / "ws"), "readable_roots": list(roots)}, base=tmp_path)
+        return list(ps._Bubblewrap("/usr/bin/bwrap").wrap(sandbox, CMD, None).argv), sandbox
+
+    def test_the_root_is_empty_and_the_readable_places_are_bound_into_it(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(ps.os.path, "islink", lambda p: False)  # a merged /usr links /bin: its own test below
+        argv, sandbox = self._argv(tmp_path)
+        assert ["--ro-bind", "/", "/"] not in [argv[i:i + 3] for i in range(len(argv))]
+        start = argv.index("--tmpfs")
+        assert argv[start:start + 2] == ["--tmpfs", "/"]
+        listed = str(tmp_path / "listed")
+        for root in (*ps._PLATFORM_READ_ROOTS, listed):
+            at = argv.index(root)
+            assert argv[at - 1:at + 2] == ["--ro-bind-try", root, root] and at > start, root
+        workspace = argv.index(str(sandbox.workspace_root))
+        assert workspace > argv.index(listed), "the workspace's own bind comes after the roots"
+
+    @staticmethod
+    def _plain(*roots):
+        sandbox = ProcessSandbox(mode="read-only", workspace_root=Path("/srv/ws"), readable_roots=tuple(map(Path, roots)))
+        return list(ps._Bubblewrap("/usr/bin/bwrap").wrap(sandbox, CMD, None).argv)
+
+    def test_the_roots_lie_under_the_sandboxs_own_mounts_but_one_below_tmp_over_its_tmpfs(self):
+        """A root of / bound after /dev, /proc and /tmp showed the host's /proc (other processes' environment);
+        one below /tmp bound before the tmpfs was covered by it (both measured)."""
+        argv = self._plain("/", "/tmp/build")
+        tmpfs = argv.index("/tmp")
+        assert argv[tmpfs - 1] == "--tmpfs"
+        triples = [argv[i:i + 3] for i in range(len(argv))]
+        whole = triples.index(["--ro-bind-try", str(Path("/")), str(Path("/"))])  # as this host spells it
+        below = argv.index(str(Path("/tmp/build")))
+        assert whole < argv.index("/dev") < argv.index("/proc") < tmpfs < below
+
+    @pytest.mark.parametrize("root", ["/tmp", "/proc", "/proc/1", "/dev", "/dev/shm",
+                                      "/tmp/../proc", "//proc", "/tmp/", "/tmp/build/../../dev"])
+    def test_a_root_where_the_sandbox_mounts_its_own_is_refused(self, root):
+        with pytest.raises(SandboxUnavailable, match="mounts its own"):
+            self._plain(root)
+
+    @pytest.mark.parametrize("root", ["/tmp", "/proc/1", "/tmp/../dev"])
+    def test_such_a_root_does_not_even_load(self, tmp_path, root):
+        """Refused at load, not at the first command: the model's tool text would promise reads that fail."""
+        with pytest.raises(ValueError, match="mounts its own"):
+            ProcessSandbox.from_config({"mode": "read-only", "readable_roots": [root]}, base=tmp_path)
+
+    def test_a_system_directory_linking_into_another_is_recreated_as_the_link(self, monkeypatch):
+        """/lib -> usr/lib bound showed /usr/lib's files a second time, beyond the masks (measured)."""
+        real_islink, real_realpath = os.path.islink, os.path.realpath
+        monkeypatch.setattr(ps.os.path, "islink", lambda p: p == "/lib" or real_islink(p))
+        monkeypatch.setattr(ps.os.path, "realpath", lambda p, **kw: "/usr/lib" if p == "/lib" else real_realpath(p))
+        monkeypatch.setattr(ps.os, "readlink", lambda p: "usr/lib")
+        argv = self._plain("/srv/docs")
+        at = argv.index("/lib")
+        assert argv[at - 2:at + 1] == ["--symlink", "usr/lib", "/lib"]
+
+    def test_the_resolvers_configuration_is_bound_where_it_points(self, tmp_path, monkeypatch):
+        """/etc/resolv.conf links into /run or /mnt/wsl; without its target no host name resolved (measured)."""
+        target = "/run/systemd/resolve/stub-resolv.conf"
+        real = os.path.realpath
+        monkeypatch.setattr(ps.os.path, "islink", lambda p: p == "/etc/resolv.conf")
+        monkeypatch.setattr(ps.os.path, "realpath", lambda p, **kw: target if p == "/etc/resolv.conf" else real(p))
+        argv, _ = self._argv(tmp_path)
+        at = argv.index(target)
+        assert argv[at - 1:at + 2] == ["--ro-bind-try", target, target]
+
+    def test_the_root_turns_read_only_last(self, tmp_path):
+        argv, _ = self._argv(tmp_path, mode="read-only")
+        assert argv[argv.index("--") - 2:argv.index("--")] == ["--remount-ro", "/"]
+
+    def test_without_them_everything_reads_as_before(self, tmp_path):
+        argv = list(ps._Bubblewrap("/usr/bin/bwrap").wrap(
+            ProcessSandbox(mode="read-only", workspace_root=tmp_path), CMD, None).argv)
+        assert argv[4:7] == ["--ro-bind", "/", "/"]
+        assert ["--remount-ro", "/"] not in [argv[i:i + 2] for i in range(len(argv))]
+
+    def test_relative_roots_count_against_the_base(self, tmp_path):
+        _, sandbox = self._argv(tmp_path, roots=("a", str(tmp_path / "b")))
+        assert sandbox.readable_roots == ((tmp_path / "a").resolve(), (tmp_path / "b").resolve())
+
+    @pytest.mark.parametrize("config", [
+        {"mode": "read-only", "readable_roots": "src"},
+        {"mode": "read-only", "readable_roots": ["src", ""]},
+        {"mode": "read-only", "readable_roots": [3]},
+        {"readable_roots": ["src"]},
+        {"mode": "danger-full-access", "readable_roots": ["src"]},
+    ], ids=["bare_value", "empty_entry", "not_a_path", "no_mode", "full_access"])
+    def test_a_setting_that_would_hold_nothing_refuses_to_load(self, tmp_path, config):
+        with pytest.raises(ValueError, match="readable_roots"):
+            ProcessSandbox.from_config(config, base=tmp_path)
+
+    def test_seatbelt_refuses_them_rather_than_reading_everywhere(self, tmp_path):
+        _, sandbox = self._argv(tmp_path)
+        with pytest.raises(SandboxUnavailable, match="readable_roots"):
+            ps._Seatbelt("/usr/bin/sandbox-exec", str(tmp_path / "t")).wrap(sandbox, CMD, None)
+
+    def test_the_model_is_told_where_it_reads(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(ps, "_host", lambda: "linux")
+        _, sandbox = self._argv(tmp_path)
+        assert str(tmp_path / "listed") in sandbox.describe_for_model()
+        assert "read only" not in ProcessSandbox(mode="read-only", workspace_root=tmp_path).describe_for_model()
+
+    def test_on_macos_the_model_is_told_its_commands_are_refused(self, tmp_path, monkeypatch):
+        """Seatbelt refuses readable_roots at every command; the tool text must not promise a sandboxed run."""
+        monkeypatch.setattr(ps, "_host", lambda: "macos")
+        _, sandbox = self._argv(tmp_path)
+        assert sandbox.describe_for_model().startswith("Commands are refused here")
+        assert ProcessSandbox(mode="read-only", workspace_root=tmp_path).describe_for_model().startswith(
+            "Commands run sandboxed")
 
 
 class TestTheProbeAsksTheRightQuestions:
