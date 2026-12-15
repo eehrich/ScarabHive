@@ -16,6 +16,7 @@ run them live.
 """
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -30,6 +31,13 @@ from agent_system.utils.process_sandbox import (
 )
 
 CMD = ("/bin/bash", "-c", "echo hi")
+
+
+@pytest.fixture(autouse=True)
+def no_private_places(tmp_path, monkeypatch):
+    """Private places that do not exist: the argv of a test stays its own, not this installation's."""
+    gone = tmp_path / "no-installation"
+    monkeypatch.setattr(ps, "_private_places", lambda: (gone / "config", (gone / "users.db",), (gone / "sessions",)))
 
 
 @pytest.fixture
@@ -349,3 +357,208 @@ class TestTerminalPluginUsesIt:
         assert spawns == 2, f"spawn sites changed ({spawns}) — re-check the wiring"
         assert confines == spawns, \
             f"{spawns} spawn sites but {confines} confine() calls"
+
+
+class TestBubblewrapIsFoundOnlyWhereRootPutIt:
+    """Which bwrap the probe takes, and when it believes it.
+
+    The probe once took the first ``bwrap`` on PATH and believed it when
+    ``true`` ran. Under the shipped systemd unit ``.venv/bin`` comes first on
+    PATH and the checkout is the service user's: a stand-in that just runs the
+    command counted as enforcement "full". Here the real probe runs; only the
+    bwrap behind it is replaced by a Python stand-in, so this runs on any host.
+    The kernel side was run live against bubblewrap 0.9.0 in WSL (2026-12-15):
+    /usr/bin/bwrap taken, a PATH stand-in ignored, a stand-in below the
+    world-writable /tmp not trusted, a stand-in at a trusted place failing the
+    bait.
+    """
+
+    @pytest.fixture(autouse=True)
+    def fresh(self):
+        ps.reset_backend_cache()
+        yield
+        ps.reset_backend_cache()
+
+    @staticmethod
+    def stand_in(monkeypatch, *, escapes: bool):
+        """A trusted bwrap at a fixed place that writes inside, and outside when ``escapes``."""
+        monkeypatch.setattr(ps, "_BWRAP_PLACES", (sys.executable,))
+        monkeypatch.setattr(ps, "_not_ours_to_trust", lambda executable: "")
+        script = ("import pathlib, sys; pathlib.Path(sys.argv[1]).touch()"
+                  + ("; pathlib.Path(sys.argv[2]).touch()" if escapes else ""))
+
+        def wrap(self, sandbox, argv, cwd):
+            # argv is ("/bin/sh", "-c", <script>, inside, outside): the probe's own command
+            return ps.ConfinedCommand(argv=(sys.executable, "-c", script, *argv[3:]),
+                                      enforcement="full", backend="bubblewrap")
+        monkeypatch.setattr(ps._Bubblewrap, "wrap", wrap)
+
+    def test_bwrap_is_never_looked_up_on_path(self, monkeypatch):
+        monkeypatch.setattr(ps, "_BWRAP_PLACES", ())
+        monkeypatch.setattr(ps.shutil, "which", lambda name, *a, **k: sys.executable)
+        assert ps._probe_bubblewrap() is None
+        assert "not installed" in ps._backend_problem
+
+    def test_a_bwrap_that_does_not_confine_fails_the_bait(self, monkeypatch):
+        self.stand_in(monkeypatch, escapes=True)
+        assert ps._probe_bubblewrap() is None
+        assert "does not enforce" in ps._backend_problem
+
+    def test_a_bwrap_that_confines_is_taken(self, monkeypatch):
+        self.stand_in(monkeypatch, escapes=False)
+        backend = ps._probe_bubblewrap()
+        assert backend is not None and backend.executable == sys.executable, ps._backend_problem
+
+    def test_a_bwrap_others_could_have_planted_is_refused(self, monkeypatch):
+        self.stand_in(monkeypatch, escapes=False)
+        monkeypatch.setattr(ps, "_not_ours_to_trust", lambda executable: "/x is writable by others than root")
+        assert ps._probe_bubblewrap() is None
+        assert "not trusted" in ps._backend_problem
+
+    @pytest.mark.skipif(os.name == "nt", reason="Windows reports every file as root's (st_uid 0)")
+    def test_a_file_of_an_ordinary_user_is_not_trusted(self, tmp_path):
+        if os.geteuid() == 0:
+            pytest.skip("as root the file belongs to root")
+        planted = tmp_path / "bwrap"
+        planted.write_text("#!/bin/sh\n")
+        assert "does not belong to root" in ps._not_ours_to_trust(str(planted))
+
+
+class TestPrivatePlacesAreHidden:
+    """The installation's private places (path_sandbox.private_places) are hidden from a confined process, for
+    reading and writing. Argv and profile here; the kernel side ran live under bwrap 0.9.0 (WSL)."""
+
+    @pytest.fixture
+    def places(self, tmp_path, monkeypatch):
+        install = tmp_path / "install"
+        secrets = install / "config"
+        (secrets / "agents").mkdir(parents=True)
+        (secrets / "local.env").write_text("KEY=x\n")
+        (secrets / "config.yaml").write_text("a: 1\n")
+        for name in ("UPPER.ENV", ".local.env.0123abcd.tmp", ".config.yaml.89abcdef.tmp"):
+            (secrets / name).write_text("x\n")  # by case, a credential on its way in, any write in progress
+        data = install / "data"
+        (data / "sessions").mkdir(parents=True)
+        (data / "users.db").write_text("")
+        (data / "users.db-wal").write_text("")
+        stores = tuple(data / f"users.db{suffix}" for suffix in ("", "-wal", "-shm", "-journal"))
+        monkeypatch.setattr(ps, "_private_places", lambda: (secrets, stores, (data / "sessions",)))
+        real = lambda p: os.path.realpath(p)  # noqa: E731
+        return {"install": install, "secrets": real(secrets), "data": data, "real": real,
+                "sessions": real(data / "sessions")}
+
+    @staticmethod
+    def _bwrap(mode, root):
+        return list(ps._Bubblewrap("/usr/bin/bwrap").wrap(
+            ProcessSandbox(mode=mode, workspace_root=Path(root)), CMD, None).argv)
+
+    def test_the_env_files_are_hidden_and_the_rest_bound_back(self, places, tmp_path):
+        argv = self._bwrap("read-only", tmp_path / "ws")
+        secrets, real = places["secrets"], places["real"]
+        tmpfs = argv.index(secrets) - 1
+        assert argv[tmpfs] == "--tmpfs"
+        for name in ("agents", "config.yaml"):
+            entry = os.path.join(secrets, name)
+            at = argv.index(entry)
+            assert argv[at - 1:at + 2] == ["--ro-bind", entry, entry] and at > tmpfs
+        assert not any(a.endswith(("local.env", "UPPER.ENV", ".tmp")) for a in argv), \
+            "a credential file or a write in progress was bound back"
+        assert argv[argv.index("--remount-ro"):argv.index("--remount-ro") + 2] == ["--remount-ro", secrets]
+        assert real(places["data"] / "users.db") in argv
+
+    def test_the_masks_come_after_a_workspace_that_holds_them(self, places):
+        root = places["real"](places["install"])
+        argv = self._bwrap("workspace-write", root)
+        assert argv.index(places["secrets"]) > argv.index(root), "the workspace bind would expose them again"
+        entry = os.path.join(places["secrets"], "config.yaml")
+        assert argv[argv.index(entry) - 1] == "--bind", "an entry of the workspace stays writable"
+
+    def test_the_user_store_files_that_exist_are_bound_to_dev_null(self, places, tmp_path):
+        argv = self._bwrap("read-only", tmp_path / "ws")
+        real = places["real"]
+        for name in ("users.db", "users.db-wal"):
+            target = real(places["data"] / name)
+            assert argv[argv.index(target) - 2:argv.index(target) + 1] == ["--ro-bind", "/dev/null", target]
+        assert real(places["data"] / "users.db-shm") not in argv, "bwrap fails on a target that does not exist"
+
+    def test_a_private_directory_becomes_an_empty_read_only_tmpfs(self, places, tmp_path):
+        argv = self._bwrap("workspace-write", tmp_path / "ws")
+        at = argv.index(places["sessions"])
+        assert argv[at - 1:at + 3] == ["--tmpfs", places["sessions"], "--remount-ro", places["sessions"]]
+
+    def test_a_link_in_the_secrets_directory_is_recreated_not_bound(self, places, tmp_path):
+        """A bind would mount the target under the link's name, beyond the workspace rule and the masks."""
+        link = Path(places["secrets"]) / "linkdir"
+        try:
+            os.symlink(str(tmp_path / "outside"), link, target_is_directory=True)
+        except OSError:
+            pytest.skip("this host may not create symlinks")
+        argv = self._bwrap("workspace-write", places["real"](places["install"]))
+        at = argv.index(str(link))
+        assert argv[at - 2:at + 1] == ["--symlink", os.readlink(link), str(link)]
+        assert argv.count(str(link)) == 1, "the link was bound as well"
+
+    @pytest.mark.parametrize("inside", ["secrets", "sessions"])
+    def test_a_workspace_inside_a_private_place_is_refused(self, places, bubblewrap, inside):
+        sandbox = ProcessSandbox(mode="workspace-write", workspace_root=Path(places[inside]) / "sub")
+        with pytest.raises(SandboxUnavailable, match="lies inside"):
+            sandbox.confine(CMD)
+
+    def test_seatbelt_denies_them_by_path_after_the_workspace(self, places, tmp_path, monkeypatch):
+        monkeypatch.setattr(ps, "_kernel_path", lambda p: str(p))
+        monkeypatch.setattr(ps, "_case_sensitive_ancestor", lambda p: None)
+        argv = list(ps._Seatbelt("/usr/bin/sandbox-exec", str(tmp_path / "t")).wrap(
+            ProcessSandbox(mode="workspace-write", workspace_root=tmp_path / "ws"), CMD, None).argv)
+        profile = argv[argv.index("-p") + 1]
+        deny = profile.index("(deny file-read* file-write*")
+        assert deny > profile.index('(allow file-write* (subpath (param "WORKSPACE_ROOT")))')
+        params = {argv[i + 1].split("=", 1)[0]: argv[i + 1].split("=", 1)[1]
+                  for i, a in enumerate(argv) if a == "-D"}
+        named = {params[name] for name in params if name in profile[deny:]}
+        data = places["data"]
+        assert {str(data / "users.db"), str(data / "users.db-journal"), str(data / "sessions")} <= named
+        assert '(require-all (subpath (param "SECRETS_DIR")) (regex #"\\.env$"))' in profile[deny:]
+        # The directories holding them, and every one above, may not be renamed: a rule by path would
+        # no longer match their files.
+        fixed = profile.index("(deny file-write*\n", deny)
+        kept = {params[name] for name in params if name.startswith("PRIVATE_ANCESTOR_") and name in profile[fixed:]}
+        assert {str(places["install"] / "config"), str(data), str(places["install"])} <= kept
+
+
+class TestTheProbeAsksTheRightQuestions:
+    @pytest.fixture(autouse=True)
+    def fresh(self):
+        ps.reset_backend_cache()
+        yield
+        ps.reset_backend_cache()
+
+    def test_its_scratch_lies_outside_tmp(self, monkeypatch):
+        """Under /tmp the sandbox's private tmpfs takes the write outside, and the bait proves nothing."""
+        monkeypatch.setattr(ps, "_BWRAP_PLACES", (sys.executable,))
+        monkeypatch.setattr(ps, "_not_ours_to_trust", lambda executable: "")
+        real_isdir = os.path.isdir
+        monkeypatch.setattr(ps.os.path, "isdir", lambda p: p == "/var/tmp" or real_isdir(p))
+        asked = {}
+
+        def mkdtemp(**kwargs):
+            asked.update(kwargs)
+            raise OSError("stop here")
+        monkeypatch.setattr(ps.tempfile, "mkdtemp", mkdtemp)
+        assert ps._probe_bubblewrap() is None
+        assert asked["dir"] == "/var/tmp"
+
+    def test_the_file_checked_is_the_file_run(self, monkeypatch, tmp_path):
+        link = tmp_path / "bwrap"
+        try:
+            os.symlink(sys.executable, link)
+        except OSError:
+            pytest.skip("this host may not create symlinks")
+        checked = []
+        monkeypatch.setattr(ps, "_BWRAP_PLACES", (str(link),))
+        monkeypatch.setattr(ps, "_not_ours_to_trust", lambda executable: checked.append(executable) or "")
+        script = "import pathlib, sys; pathlib.Path(sys.argv[1]).touch()"
+        monkeypatch.setattr(ps._Bubblewrap, "wrap", lambda self, sandbox, argv, cwd: ps.ConfinedCommand(
+            argv=(sys.executable, "-c", script, *argv[3:]), enforcement="full", backend="bubblewrap"))
+        backend = ps._probe_bubblewrap()
+        assert backend is not None, ps._backend_problem
+        assert backend.executable == checked[0] == os.path.realpath(sys.executable)

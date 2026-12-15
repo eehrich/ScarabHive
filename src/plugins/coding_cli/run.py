@@ -27,7 +27,7 @@ import yaml
 
 from agent_system.utils import proctree as _proctree
 from agent_system import own_console
-from agent_system.config.settings import _secrets_file_entries
+from agent_system.config.settings import _secrets_file_entries, without_file_secrets
 from agent_system.utils import yaml_io
 from agent_system.utils import path_sandbox
 
@@ -854,7 +854,9 @@ def _when(epoch: float) -> str:
 def git(cwd: Path, *args: str, timeout: float = 120, pinned: Sequence[str] = (), stdin: Optional[str] = None,
         ok: tuple[int, ...] = (0,)) -> str:
     try:
-        done = _proctree.run_bounded(["git", *pinned, *args], cwd=cwd, timeout=timeout, input=stdin or "")
+        # No credential from the secrets files: the worktree's filters run in git.
+        done = _proctree.run_bounded(["git", *pinned, *args], cwd=cwd, timeout=timeout, input=stdin or "",
+                                     env=without_file_secrets())
     except OSError as exc:
         raise GitError(f"git {args[0]}: {exc}") from exc
     except subprocess.TimeoutExpired as exc:

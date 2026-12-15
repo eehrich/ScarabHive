@@ -18,7 +18,12 @@ caller stops checking.
 
 Modes describe file effects only. No network, syscall or device restrictions
 are expressed here; claiming them would be a lie the vocabulary cannot keep.
-Reads stay allowed everywhere, in every mode and on every backend.
+Reads stay allowed everywhere, in every mode and on every backend -- except
+the installation's private places (``path_sandbox.private_places``: the
+credential files, the user store, the sessions and the message debugger's
+store), which both confining modes hide, for reading and for writing; the
+same places file_ops and the coding CLI refuse. A workspace inside one of
+them is refused, not confined loosely.
 
     read-only            the process may not modify files
     workspace-write      it may modify files under the workspace root
@@ -62,13 +67,16 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Sequence
+from typing import Any, Literal, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +84,9 @@ SandboxMode = Literal["read-only", "workspace-write", "danger-full-access"]
 
 SANDBOX_MODES: tuple[SandboxMode, ...] = (
     "read-only", "workspace-write", "danger-full-access")
+
+#: The keys a ``sandbox:`` block may hold; any other is a typo (``from_config``).
+_CONFIG_KEYS = frozenset({"mode", "workspace_root"})
 
 #: Enforcement completeness a backend claims. "none" is only ever reported for
 #: danger-full-access, so a caller can tell "not confined" from "confined by a
@@ -109,13 +120,28 @@ class ProcessSandbox:
     workspace_root: Path = Path(".")
 
     @classmethod
-    def from_config(cls, config: dict | None, *, base: Path | str) -> "ProcessSandbox":
+    def from_config(cls, config: object, *, base: Path | str) -> "ProcessSandbox":
         """Build from a plugin's ``sandbox:`` block.
 
-        An unknown mode is refused at load rather than silently downgraded —
-        a typo in the mode name must not become "no confinement".
+        Anything that is not exactly a known setting is refused at load rather
+        than silently downgraded -- a typo must not become "no confinement".
+        That covers an unknown mode, a misspelled key (``mod:``) and a bare
+        value (``sandbox: workspace-write``), which once read as an empty block
+        and so as danger-full-access. The refusal costs this server alone: a
+        server that fails to build is logged and skipped (``runtime.py``).
         """
-        cfg = config or {}
+        if config is None:
+            config = {}
+        if not isinstance(config, Mapping):
+            raise ValueError(
+                f"the sandbox setting must be a block such as "
+                f"{{mode: workspace-write}}, not {config!r}")
+        unknown = sorted(str(key) for key in config if key not in _CONFIG_KEYS)
+        if unknown:
+            raise ValueError(
+                f"unknown sandbox setting(s) {', '.join(unknown)}; expected "
+                f"{', '.join(sorted(_CONFIG_KEYS))}")
+        cfg = config
         mode = cfg.get("mode", "danger-full-access")
         if mode not in SANDBOX_MODES:
             raise ValueError(
@@ -172,13 +198,15 @@ class ProcessSandbox:
                     f"this host has no sandbox backend.")
         temp = ("$TMPDIR, which is shared with the user's other programs (partial "
                 "confinement)" if enforcement == "partial" else "a private /tmp")
+        hidden = (" This installation's credential files, user store and session "
+                  "stores are hidden from them.")
         if self.mode == "read-only":
             return (f"Commands run sandboxed (read-only): they cannot modify files "
-                    f"except in {temp}; writes fail with a permission error.")
+                    f"except in {temp}; writes fail with a permission error.{hidden}")
         return (f"Commands run sandboxed (workspace-write): they can modify files "
                 f"only under {self.workspace_root} and in {temp}; other writes fail "
                 f"with a permission error, and so do writes to the git hooks and "
-                f"config of the workspace's repository.")
+                f"config of the workspace's repository.{hidden}")
 
 
 def expected_enforcement() -> "Enforcement | None":
@@ -210,6 +238,34 @@ def _announce(confined: ConfinedCommand, mode: str) -> None:
     else:
         logger.info("process sandbox: %s confines %s, enforcement %s",
                     confined.backend, mode, confined.enforcement)
+
+
+# ── private places ─
+
+def _private_places() -> tuple[Path, tuple[Path, ...], tuple[Path, ...]]:
+    """The installation's private places (``path_sandbox.private_places``), read at each wrap -- they are
+    configurable: the secrets directory (its ``*.env`` files are the private ones), the user store with its
+    companion files, and the private directories."""
+    from agent_system.utils import path_sandbox  # lazily: it reads the configuration
+
+    secrets, users_db, folders = path_sandbox.private_places()
+    stores = tuple(Path(f"{users_db}{suffix}") for suffix in path_sandbox._DB_COMPANIONS)
+    return secrets, stores, folders
+
+
+def _within(path: Path, place: Path) -> bool:
+    return path == place or place in path.parents
+
+
+def _refuse_a_private_workspace(root: Path, secrets: Path, folders: Sequence[Path]) -> None:
+    """A workspace inside a private place would be hidden by its mask, or would expose it: neither is
+    confinement."""
+    for place in (secrets, *folders):
+        if _within(root, place):
+            raise SandboxUnavailable(
+                f"the workspace {root} lies inside {place}, which the sandbox hides or "
+                f"rebuilds to keep this installation's private files from a confined "
+                f"process; choose a workspace outside it.")
 
 
 # ── git metadata ────────────────────────────────────────────────────────
@@ -327,6 +383,7 @@ class _Bubblewrap:
                 wrapped += ["--ro-bind", str(path), str(path)]
         else:
             wrapped += ["--ro-bind", root, root]
+        wrapped += self._masks(sandbox)
         if cwd is not None:
             wrapped += ["--chdir", str(cwd)]
         wrapped += ["--"]
@@ -334,30 +391,136 @@ class _Bubblewrap:
         return ConfinedCommand(argv=tuple(wrapped), enforcement=self.enforcement,
                                backend=self.name)
 
+    @staticmethod
+    def _masks(sandbox: "ProcessSandbox") -> list[str]:
+        """The private places hidden, after every bind above (a workspace that holds one would expose it again).
+
+        The secrets directory gets a tmpfs with its other entries bound back, so a ``.env`` written AFTER the
+        spawn (the Setup panel's) stays hidden as well; the directory is read-only then, its entries as the
+        workspace makes them. A private directory becomes an empty read-only tmpfs. The user store's files get
+        /dev/null bound over them, which bwrap mounts without device access, so opening one fails with
+        "Permission denied" for reading and writing (measured). Only those that exist at spawn time: a
+        companion SQLite creates after the spawn (a ``-journal`` during a write, a ``-wal`` when the store is
+        opened again) is not covered. Hiding it would take a tmpfs over its whole directory, the data
+        directory, where anything a command wrote would vanish without an error.
+        """
+        raw_secrets, raw_stores, raw_folders = _private_places()
+        secrets = Path(os.path.realpath(raw_secrets))
+        folders = tuple(Path(os.path.realpath(f)) for f in raw_folders)
+        root = Path(os.path.realpath(sandbox.workspace_root))
+        _refuse_a_private_workspace(root, secrets, folders)
+        args: list[str] = []
+        if secrets.is_dir():
+            args += ["--tmpfs", str(secrets)]
+            for entry in sorted(secrets.iterdir()):
+                name = entry.name.lower()
+                # Every name holding .env (path_sandbox.might_be_private), and every write in progress: the
+                # atomic writer's temp file becomes the file it replaces (.local.env.<hex>.tmp is local.env
+                # after the rename -- measured: bound back, it showed the live credentials), and it may be
+                # gone by the time bwrap mounts it, which fails the command and, in the probe, the backend.
+                if ".env" in name or _WRITE_IN_PROGRESS.match(name):
+                    continue
+                if entry.is_symlink():
+                    # Recreated, not bound: a bind mounts the target under the link's name, beyond the
+                    # workspace rule and the masks (measured: a link to a directory outside became writable,
+                    # one to the sessions readable). Recreated, it resolves inside the sandbox.
+                    args += ["--symlink", os.readlink(entry), str(entry)]
+                    continue
+                if not entry.exists():
+                    continue
+                writable = sandbox.mode == "workspace-write" and _within(entry, root)
+                args += ["--bind" if writable else "--ro-bind", str(entry), str(entry)]
+            args += ["--remount-ro", str(secrets)]
+        for store in raw_stores:
+            if os.path.isfile(store):
+                args += ["--ro-bind", "/dev/null", os.path.realpath(store)]
+        for folder in dict.fromkeys(folders):
+            if folder.is_dir():
+                args += ["--tmpfs", str(folder), "--remount-ro", str(folder)]
+        return args
+
+
+#: The temp file of ``utils.io``'s atomic writer: ``.<name>.<8 hex>.tmp`` beside the file it replaces.
+_WRITE_IN_PROGRESS = re.compile(r"^\..+\.[0-9a-f]{8}\.tmp$")
+
+
+#: Where a bwrap is taken from: the distribution's place first, then the
+#: administrator's. Never looked up on PATH -- under the shipped systemd unit
+#: ``.venv/bin`` comes first there, and the checkout is the service user's, so
+#: anything that may write the checkout could name its own "bwrap" and have
+#: every command run unconfined while the sandbox reported "full". Ubuntu's
+#: AppArmor grants user namespaces to /usr/bin/bwrap by that path (the reason
+#: Codex prefers it, codex#14963).
+_BWRAP_PLACES = ("/usr/bin/bwrap", "/usr/local/bin/bwrap")
+
+
+def _not_ours_to_trust(executable: str) -> str:
+    """Why *executable* could have been planted, or "" when only root can have put it there.
+
+    The file and every directory above it (symlinks resolved) belong to root
+    and are writable by no group and no one else -- the rule sudo and sshd
+    apply to what they run. A process that can replace such a file is root
+    already, and then no sandbox of ours holds anyway.
+    """
+    resolved = Path(os.path.realpath(executable))
+    for path in (resolved, *resolved.parents):
+        try:
+            info = os.stat(path)
+        except OSError as exc:
+            return f"{path} cannot be checked: {exc}"
+        if info.st_uid != 0:
+            return f"{path} does not belong to root"
+        if info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+            return f"{path} is writable by others than root"
+    return ""
+
 
 def _probe_bubblewrap() -> "_Bubblewrap | None":
-    """Find a bwrap that actually runs — presence on PATH is not enough.
+    """Find a bwrap that confines -- presence is not enough, nor is running.
 
     In containers and on hosts with user namespaces disabled, bwrap installs
-    fine and fails at exec time. A functional probe is what makes the
-    fail-closed promise true instead of hopeful.
+    fine and fails at exec time; and a stand-in that just runs the command
+    would pass any probe that only asks whether ``true`` succeeds. So one run
+    of the REAL wrap, in workspace-write: a file inside the workspace must
+    appear, and one beside it, outside, must not -- like the Seatbelt probe.
     """
-    executable = shutil.which("bwrap")
-    if not executable:
-        return _unusable("bwrap is not installed")
+    found = [place for place in _BWRAP_PLACES if os.path.exists(place)]
+    if not found:
+        return _unusable(f"bwrap is not installed (looked for {', '.join(_BWRAP_PLACES)})")
+    # The resolved file runs, the one the check looked at: a link in a directory others may write could be
+    # turned elsewhere after the check.
+    executable = os.path.realpath(found[0])
+    problem = _not_ours_to_trust(executable)
+    if problem:
+        return _unusable(f"bwrap at {executable} is not trusted: {problem}")
+    backend = _Bubblewrap(executable)
     try:
-        probe = subprocess.run(
-            # The flags wrap() uses: a bwrap too old to know them must fail
-            # here, not on every command.
-            [executable, "--new-session", "--die-with-parent", "--unshare-pid",
-             "--ro-bind", "/", "/", "--proc", "/proc", "--", "true"],
-            capture_output=True, timeout=10)
-    except (OSError, subprocess.SubprocessError) as exc:
-        return _unusable(f"bwrap at {executable} does not start: {exc}")
-    if probe.returncode != 0:
-        return _unusable(f"bwrap at {executable} failed its probe: "
-                         f"{_first_line(probe.stderr)}")
-    return _Bubblewrap(executable)
+        # Not below /tmp: the sandbox's private /tmp would take the write outside the workspace, and the bait
+        # would no longer ask whether the root is read-only (measured).
+        scratch = tempfile.mkdtemp(prefix="scarabhive-sandbox-probe-",
+                                   dir="/var/tmp" if os.path.isdir("/var/tmp") else None)
+    except OSError as exc:
+        return _unusable(f"no scratch directory for the probe: {exc}")
+    try:
+        workspace = Path(scratch) / "workspace"
+        workspace.mkdir()
+        inside, outside = workspace / "inside", Path(scratch) / "escaped"
+        confined = backend.wrap(
+            ProcessSandbox(mode="workspace-write", workspace_root=workspace),
+            ("/bin/sh", "-c", ': > "$0"; : > "$1"', str(inside), str(outside)), None)
+        try:
+            ran = subprocess.run(confined.argv, capture_output=True, timeout=10)
+        except (OSError, subprocess.SubprocessError) as exc:
+            return _unusable(f"bwrap at {executable} does not start: {exc}")
+        if os.path.lexists(outside):
+            return _unusable(f"bwrap at {executable} runs but does not enforce: a "
+                             f"write outside the workspace went through")
+        if not inside.exists():
+            return _unusable(f"bwrap at {executable} failed its probe (exit "
+                             f"{ran.returncode}): {_first_line(ran.stderr)}")
+        return backend
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
 
 
 # ── macOS: Seatbelt ─────────────────────────────────────────────────────
@@ -575,10 +738,44 @@ class _Seatbelt:
             profile += _SEATBELT_WORKSPACE
             params += ["-D", f"WORKSPACE_ROOT={root}",
                        "-D", f"WORKSPACE_GIT={os.path.join(root, '.git')}"]
-        profile += _SEATBELT_TAIL
+        privacy, private_params = _seatbelt_privacy(sandbox)
+        profile += privacy + _SEATBELT_TAIL
+        params += private_params
         wrapped = [self.executable, "-p", profile, *params, "--", *argv]
         return ConfinedCommand(argv=tuple(wrapped), enforcement=self.enforcement,
                                backend=self.name)
+
+
+def _seatbelt_privacy(sandbox: "ProcessSandbox") -> tuple[str, list[str]]:
+    """The private places denied for reading and writing, by path -- so a ``.env`` or a user store companion
+    created after the spawn is covered too, unlike under bubblewrap. Last in the profile but the tail, so the
+    workspace's allow does not win over them. Text built from indices only; every path is a parameter. Paths
+    folded by case, as Seatbelt compares them, can only deny more. Not yet run on macOS (no Mac at hand,
+    2026-12-15): a rule that does not compile fails the probe, so the backend refuses commands rather than
+    run them unconfined."""
+    secrets, stores, folders = _private_places()
+    _refuse_a_private_workspace(Path(_kernel_path(sandbox.workspace_root)), Path(_kernel_path(secrets)),
+                                [Path(_kernel_path(folder)) for folder in folders])
+    params = ["-D", f"SECRETS_DIR={_kernel_path(secrets)}"]
+    rules = ['    (require-all (subpath (param "SECRETS_DIR")) (regex #"\\.env$"))']
+    for i, store in enumerate(stores):
+        params += ["-D", f"USER_STORE_{i}={_kernel_path(store)}"]
+        rules.append(f'    (literal (param "USER_STORE_{i}"))')
+    for i, folder in enumerate(dict.fromkeys(_kernel_path(f) for f in folders)):
+        params += ["-D", f"PRIVATE_DIR_{i}={folder}"]
+        rules.append(f'    (subpath (param "PRIVATE_DIR_{i}"))')
+    # A rule by path holds only while the path does: renaming config/ or data/ (or any directory above) would
+    # carry the files out from under it -- ``mv config c2; cat c2/local.env``. So those directories themselves
+    # may not be written: renamed, removed, their attributes changed. Creating files in them stays allowed,
+    # as with the literal rule on the workspace's .git, which commits pass (measured there).
+    anchors = (_kernel_path(secrets), _kernel_path(stores[0].parent), *(_kernel_path(f) for f in folders))
+    above = dict.fromkeys(str(p) for anchor in anchors for p in (Path(anchor), *Path(anchor).parents))
+    fixed = []
+    for i, directory in enumerate(above):
+        params += ["-D", f"PRIVATE_ANCESTOR_{i}={directory}"]
+        fixed.append(f'    (literal (param "PRIVATE_ANCESTOR_{i}"))')
+    return ("(deny file-read* file-write*\n" + "\n".join(rules) + ")\n"
+            + "(deny file-write*\n" + "\n".join(fixed) + ")\n"), params
 
 
 def _kernel_path(path: Path | str) -> str:
@@ -717,7 +914,7 @@ _backend_cache: object = ...
 _backend_problem: str = ""
 
 
-def _unusable(reason: str) -> None:
+def _unusable(reason: str) -> Any:  # None, typed Any so a probe can `return _unusable(...)`
     """Record why no backend is usable, and answer None for the probe."""
     global _backend_problem
     _backend_problem = reason

@@ -169,13 +169,11 @@ class TerminalServer(SchemaBasedToolServer):
             initial_cwd = str(launch_dir())
 
         # Process confinement. Absent or unset, the mode is
-        # danger-full-access and nothing about spawning changes; an
-        # unknown mode raises here rather than silently not confining.
-        sandbox_config = getattr(server_config, 'sandbox', None)
-        if not isinstance(sandbox_config, dict):
-            sandbox_config = {}
+        # danger-full-access and nothing about spawning changes; anything
+        # that is not a valid block (a bare value, a misspelled key, an
+        # unknown mode) raises here rather than silently not confining.
         self.sandbox = ProcessSandbox.from_config(
-            sandbox_config, base=initial_cwd)
+            getattr(server_config, 'sandbox', None), base=initial_cwd)
         if self.sandbox.confines:
             logger.info("Terminal confinement: mode=%s workspace=%s",
                         self.sandbox.mode, self.sandbox.workspace_root)

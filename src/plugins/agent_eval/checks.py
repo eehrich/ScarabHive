@@ -15,6 +15,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Dict, List
 
+from agent_system.config.settings import without_file_secrets
+
 from .proc import run_bounded, tail
 from .suite import Check, Suite, Task
 
@@ -37,9 +39,11 @@ def run_check(check: Check, suite: Suite, task: Task, workspace: Path, run: Dict
 
 
 def _bounded(check: Check, args, workspace: Path, shell: bool = False, env=None) -> tuple:
-    """(exit code or None at the timeout, output) of a check's process; output in a file beside the workspace."""
+    """(exit code or None at the timeout, output) of a check's process; output in a file beside the workspace.
+    It runs what the run left in the workspace, so it gets no credential from the secrets files."""
     log = workspace.parent / "check.log"
-    code = run_bounded(args, cwd=workspace, log=log, timeout=check.timeout_s, env=env, shell=shell)
+    code = run_bounded(args, cwd=workspace, log=log, timeout=check.timeout_s, env=without_file_secrets(env),
+                       shell=shell)
     return code, tail(log, _DETAIL_CHARS)
 
 

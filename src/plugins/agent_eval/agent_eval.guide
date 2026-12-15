@@ -503,7 +503,11 @@ forged report, for one. For an agent you trust that is no concern. For one
 you do not (a variant a model wrote), score the result in a process the
 agent's code never runs in -- a @{tt}script@{utt} or @{tt}python@{utt} check
 that reads files instead of importing them. The checks also run with the
-runner's rights and environment, not in the agent's sandbox.
+runner's rights, not in the agent's sandbox. @{tt}command@{utt} and
+@{tt}pytest@{utt} checks run what the agent left in the workspace, so they
+get the runner's environment without the keys from the secrets files
+(config/secrets.env, config/local.env); @{tt}script@{utt} and
+@{tt}python@{utt} checks get all of it.
 @endnode
 
 @node judge "Judging by a model"

@@ -242,15 +242,8 @@ class CommandExecutor:
         ``env`` and a logged environment do not show them. Not a boundary:
         reads are not confined, and the files stay readable to the command.
         """
-        exec_env = os.environ.copy()
-        if not self.pass_secrets_env:
-            from agent_system.config.settings import SECRETS_FROM_FILE_ENV, set_by_the_environment
-            for name in list(exec_env):
-                if not set_by_the_environment(name):
-                    del exec_env[name]
-            # It names every one of them with a 12-hex SHA-256 prefix of its
-            # value: enough to confirm a guessed short secret.
-            exec_env.pop(SECRETS_FROM_FILE_ENV, None)
+        from agent_system.config.settings import without_file_secrets
+        exec_env = os.environ.copy() if self.pass_secrets_env else without_file_secrets()
         if env:
             exec_env.update(env)
         return exec_env

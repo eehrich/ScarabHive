@@ -47,6 +47,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
+from agent_system.config.settings import without_file_secrets
+
 from .fs import ABSENT, FILE, SYMLINK, UNREADABLE, State, fingerprint, snapshot as read_state
 
 logger = logging.getLogger(__name__)
@@ -69,12 +71,19 @@ _GIT_WORKERS = 8
 REGIONS_SECONDS = 60.0
 _GITLINK = "160000"
 
-#: git without the caller's GIT_* (a GIT_DIR of a hook would point every call at one
-#: repository); pathspecs literal, so a file named ":!x" is that file.
-_ENV = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-_ENV.update(GIT_TERMINAL_PROMPT="0")
-_PLAIN_ENV = dict(_ENV)
-_ENV["GIT_LITERAL_PATHSPECS"] = "1"
+
+
+def _git_env(*, literal: bool = True) -> Dict[str, str]:
+    """git's environment, built per call: without the caller's GIT_* (a GIT_DIR of a hook would point every call
+    at one repository) and without the credentials from the secrets files, one taken at runtime included -- the
+    repository's filters run in it (``cat-file --filters``). Pathspecs literal unless *literal* is off, so a file
+    named ":!x" is that file."""
+    env = {key: value for key, value in without_file_secrets().items() if not key.startswith("GIT_")}
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    if literal:
+        env["GIT_LITERAL_PATHSPECS"] = "1"
+    return env
+
 _HAS_GIT = shutil.which("git") is not None
 
 #: A cache entry: (mtime_ns, size, kind, digest, kept, mode).
@@ -111,8 +120,9 @@ class Found:
 
 
 def _git(cwd: Path, *args: str, env: Optional[Dict[str, str]] = None) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "--no-optional-locks", "-c", "core.quotepath=off", *args],
-                          cwd=str(cwd), capture_output=True, timeout=GIT_TIMEOUT, env=env or _ENV)
+    # core.fsmonitor off: a config the agent wrote could name a command for it, run on every status.
+    return subprocess.run(["git", "--no-optional-locks", "-c", "core.quotepath=off", "-c", "core.fsmonitor=false",
+                           *args], cwd=str(cwd), capture_output=True, timeout=GIT_TIMEOUT, env=env or _git_env())
 
 
 def _checked(cwd: Path, *args: str) -> bytes:
@@ -151,7 +161,7 @@ def _toplevel(directory: Path) -> Optional[Path]:
 def _ignored(top: Path, path: Path) -> bool:
     """Whether ``top`` ignores ``path``. check-ignore knows no literal pathspecs (it fails on them); a
     failure counts as ignored: the directory is then looked at without git, which assumes nothing."""
-    done = _git(top, "check-ignore", "-q", "--", path.relative_to(top).as_posix(), env=_PLAIN_ENV)
+    done = _git(top, "check-ignore", "-q", "--", path.relative_to(top).as_posix(), env=_git_env(literal=False))
     return done.returncode != 1
 
 
