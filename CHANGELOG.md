@@ -50,6 +50,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `logs/security.log` rotates with a file lock (ConcurrentRotatingFileHandler, as the other logs): several
+  processes write it, and on Windows a rollover failed while another held it open -- the line was lost and the
+  backups pushed away.
 - A panel table whose column widths had been dragged lost its last column when the table was wider than the panel:
   its box stayed at the panel's width and clipped the rest, with nothing left to scroll to.
 - A message written into a run that waited for a sub-agent was read only when the sub-agent was done -- hours, for one
