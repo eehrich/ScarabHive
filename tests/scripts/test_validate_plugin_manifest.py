@@ -415,6 +415,28 @@ class TestToolMethodRouting:
         assert [w for w in warnings if "'gone()'" in w], warnings
         assert not [w for w in warnings if "'projects()'" in w or "'status()'" in w], warnings
 
+    def test_a_handler_the_shared_base_imports_relatively_counts(self, tmp_path):
+        """The shared base takes its own base from beside it (``from .base import Root``) or from the package
+        above (``from ..common.root import Far``): both count, and a tool neither defines is still reported."""
+        src = tmp_path / "src"
+        kit = src / "plugins_t" / "kit"
+        common = src / "plugins_t" / "common"
+        kit.mkdir(parents=True)
+        common.mkdir()
+        (common / "root.py").write_text("class Far:\n    async def far(self, params): ...\n", encoding="utf-8")
+        (kit / "base.py").write_text("class Root:\n    async def status(self, params): ...\n", encoding="utf-8")
+        (kit / "server.py").write_text("from .base import Root\nfrom ..common.root import Far\n\n"
+                                       "class Shared(Root, Far):\n    async def projects(self, params): ...\n",
+                                       encoding="utf-8")
+        plugin = self._plugin(src / "plugins_t", ["{{ name }}_projects", "{{ name }}_status", "{{ name }}_far",
+                                                  "{{ name }}_gone"], {
+            "server.py": "from plugins_t.kit.server import Shared\n\nclass S(Shared):\n    pass\n"})
+
+        warnings = self._warnings(plugin)
+
+        assert [w for w in warnings if "'gone()'" in w], warnings
+        assert not [w for w in warnings if "'status()'" in w or "'far()'" in w], warnings
+
     def test_another_class_beside_the_base_lends_no_handler(self, tmp_path):
         """Only the base's own chain counts: a class next to it in its module, with bases of its own, does not."""
         src = tmp_path / "src"

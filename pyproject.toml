@@ -70,6 +70,7 @@ test = [
     "pytest-cov>=6.0.0",
     "pytest-xdist>=3.6",
     "anyio>=3.0",
+    "setuptools>=77",  # tests/other/test_console_scripts.py reads the commands through setuptools' pyproject reader
 ]
 gpu = [
     "onnxruntime-gpu>=1.20.0",  # For systems with NVIDIA GPU - replaces onnxruntime
