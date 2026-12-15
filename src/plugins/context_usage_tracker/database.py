@@ -35,18 +35,40 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 
 logger = logging.getLogger(__name__)
 
-#: Snapshots older than this are pruned. Age, not size: the volume is tiny
-#: (~250 rows/day measured over the JSON file's four days) and an age window is
-#: what someone reading the panel actually reasons about.
+#: Snapshots older than this are pruned. Age, not size: an age window is what
+#: someone reading the panel actually reasons about.
 DEFAULT_RETENTION_DAYS = 90
 
 #: Backstop against a runaway loop filling the table faster than the age window
-#: prunes it. Well above 90 days of normal traffic.
-MAX_SNAPSHOT_ROWS = 500_000
+#: prunes it; never what decides how far back the usage goes. Measured: a busy
+#: installation writes ~18k rows a day, so 90 days are ~1.6M; 500k cut the
+#: history to 27 days.
+MAX_SNAPSHOT_ROWS = 5_000_000
 
-#: How often retention runs, in write calls. Every write would cost a DELETE
-#: scan per LLM call for nothing.
+#: How often retention runs, in write calls: one pass is a write transaction of
+#: its own, not worth paying on every LLM call.
 _RETENTION_EVERY_N_WRITES = 500
+
+#: The most rows one pass deletes. A pass runs on the writer thread and holds the
+#: write lock, and every snapshot of the process queues behind it, so it has to
+#: stay short however much is due (after a pause of the writers, weeks age out at
+#: once). Measured on 500k rows: 5,000 deleted in 0.035 s. Ten times what a pass
+#: brings in, so a backlog drains over the following passes.
+_RETENTION_CHUNK = 5_000
+
+#: The oldest rows past the age window, at most one chunk, walked on
+#: idx_usage_timestamp.
+_AGE_DELETE = """DELETE FROM usage_snapshots WHERE id IN (
+    SELECT id FROM usage_snapshots WHERE timestamp < ? ORDER BY timestamp LIMIT ?)"""
+
+#: The rows more than `max_rows` ids below the newest, at most one chunk, both
+#: bounds read off the rowid tree. Ids are AUTOINCREMENT, so that never keeps more
+#: than `max_rows` rows; a gap only keeps a few fewer. Counting the boundary out
+#: instead (ORDER BY id DESC LIMIT 1 OFFSET n) scanned the table inside the write
+#: transaction: 1-3 s idle on 500k rows, past the hooks' 15 s timeout under load.
+_CAP_DELETE = """DELETE FROM usage_snapshots WHERE id <= MIN(
+    (SELECT MAX(id) FROM usage_snapshots) - ?,
+    (SELECT MIN(id) FROM usage_snapshots) + ? - 1)"""
 
 #: How long one attempt waits for another writer (busy_timeout), in seconds.
 BUSY_TIMEOUT_S = 10.0
@@ -468,16 +490,9 @@ class UsageDatabase:
         cutoff = time.time() - self.retention_days * 86400
         try:
             with conn:
-                cur = conn.execute(
-                    "DELETE FROM usage_snapshots WHERE timestamp < ?", (cutoff,))
+                cur = conn.execute(_AGE_DELETE, (cutoff, _RETENTION_CHUNK))
                 by_age = cur.rowcount or 0
-                # Backstop: a runaway loop can outrun the age window.
-                cur = conn.execute("""
-                    DELETE FROM usage_snapshots WHERE id <= (
-                        SELECT id FROM usage_snapshots
-                        ORDER BY id DESC LIMIT 1 OFFSET ?
-                    )
-                """, (self.max_rows,))
+                cur = conn.execute(_CAP_DELETE, (self.max_rows, _RETENTION_CHUNK))
                 by_count = cur.rowcount or 0
         except sqlite3.Error as e:
             logger.error(f"Usage retention failed: {e}")

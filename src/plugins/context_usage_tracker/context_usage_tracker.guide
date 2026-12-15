@@ -299,7 +299,7 @@ max_history | 1000 | how many of the newest calls a history asked for without a 
 With the defaults the calls are in
 @{tt}data/context_usage_tracker/usage.db@{utt}, an SQLite database that
 the API, the command line and workers write at the same time. Calls older
-than 90 days are pruned, and at most 500,000 are kept; the agents' totals
+than 90 days are pruned, and at most 5,000,000 are kept; the agents' totals
 are kept apart and are not pruned. A @{tt}context_usage_tracker.json@{utt}
 from an older version at @{tt}storage_path@{utt} is imported once, the
 first time the database is opened, and left in place.

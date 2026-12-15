@@ -1291,6 +1291,64 @@ class TestCrossProcessStorage:
         assert db.summary()["totals"]["agent_calls"] == {"A": 1}, (
             "an agent's calls over all sessions counted what retention dropped: the list can never reach that")
 
+    def test_the_row_cap_keeps_the_newest_rows(self, tmp_path):
+        import time as _time
+        from plugins.context_usage_tracker.database import UsageDatabase
+
+        db = UsageDatabase(tmp_path / "u.db", max_rows=3)
+        for i in range(5):
+            db.record({"timestamp": _time.time(), "agent_id": "a", "agent_name": "A",
+                       "session_id": "s", "request_id": f"r{i}", "total_tokens": 1,
+                       "context_window": 1000})
+
+        db._apply_retention()
+
+        kept = [s["request_id"] for s in db.recent_snapshots(10)]
+        assert sorted(kept) == ["r2", "r3", "r4"], f"the cap kept {kept}, not the newest three"
+
+    def test_retention_does_not_scan_the_table(self, tmp_path):
+        """A pass holds the writer thread and the write lock: a scan in it (the cap's
+        OFFSET, 1-3 s on 500k rows) kept every hook waiting past its timeout."""
+        import time as _time
+        from plugins.context_usage_tracker.database import UsageDatabase
+
+        db = UsageDatabase(tmp_path / "u.db", retention_days=1, max_rows=2)
+        for i in range(4):
+            db.record({"timestamp": _time.time() - (5 - i) * 86400, "agent_id": "a", "agent_name": "A",
+                       "session_id": "s", "request_id": f"r{i}", "total_tokens": 1, "context_window": 1000})
+        conn = db._get_conn()
+        ran = []
+        conn.set_trace_callback(ran.append)
+        db._apply_retention()
+        conn.set_trace_callback(None)
+
+        deletes = [sql for sql in ran if sql.lstrip().upper().startswith("DELETE")]
+        assert len(deletes) == 2, ran
+        for sql in deletes:
+            plan = [row[-1] for row in conn.execute("EXPLAIN QUERY PLAN " + sql)]
+            assert not [step for step in plan if step.startswith("SCAN")], (sql, plan)
+
+    def test_one_pass_deletes_at_most_one_chunk(self, tmp_path, monkeypatch):
+        """However much is due (weeks aging out at once after a pause), one pass stays
+        short; the rest goes in the next passes, oldest first."""
+        import time as _time
+        from plugins.context_usage_tracker import database
+        from plugins.context_usage_tracker.database import UsageDatabase
+
+        monkeypatch.setattr(database, "_RETENTION_CHUNK", 2)
+        for kw, stamp in (({"retention_days": 1}, _time.time() - 5 * 86400),
+                          ({"max_rows": 1}, _time.time())):
+            db = UsageDatabase(tmp_path / f"{next(iter(kw))}.db", **kw)
+            for i in range(5):
+                db.record({"timestamp": stamp + i, "agent_id": "a", "agent_name": "A", "session_id": "s",
+                           "request_id": f"r{i}", "total_tokens": 1, "context_window": 1000})
+
+            db._apply_retention()
+            assert sorted(s["request_id"] for s in db.recent_snapshots(10)) == ["r2", "r3", "r4"], kw
+            db._apply_retention()
+            db._apply_retention()
+            assert [s["request_id"] for s in db.recent_snapshots(10)] == (["r4"] if "max_rows" in kw else []), kw
+
 
 class TestSharedStoreRegressions:
     """Properties that only became reachable once the store was shared.
