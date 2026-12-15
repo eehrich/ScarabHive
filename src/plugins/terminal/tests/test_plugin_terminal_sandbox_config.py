@@ -8,9 +8,13 @@ build; the runtime logs that and skips this server alone.
 """
 from __future__ import annotations
 
+import logging
+
 import pytest
 
 from agent_system.config.models import AgentSystemConfig, ToolServerConfig
+from agent_system.utils import process_sandbox as ps
+from plugins.terminal import server as server_module
 from plugins.terminal.server import TerminalServer
 
 
@@ -34,11 +38,41 @@ def test_a_block_that_is_not_exactly_valid_refuses_to_build(tmp_path, block):
         build(tmp_path, sandbox=block)
 
 
+@pytest.fixture
+def setting(monkeypatch):
+    """processes.sandbox as the server reads it, and a Linux host with (or without) a working bubblewrap."""
+    def install(value, backend=True):
+        monkeypatch.setattr(server_module, "configured_default", lambda path=None: value)
+        monkeypatch.setattr(ps, "_host", lambda: "linux")
+        monkeypatch.setattr(ps, "_select_backend", lambda: ps._Bubblewrap("/usr/bin/bwrap") if backend else None)
+        monkeypatch.setattr(ps, "_backend_problem", "" if backend else "bwrap is not installed")
+        monkeypatch.setattr(ps, "_warned", set())
+    return install
+
+
 @pytest.mark.parametrize("sandbox", [{}, {"sandbox": None}, {"sandbox": {}}],
                          ids=["absent", "empty_value", "empty_block"])
-def test_no_block_still_means_unconfined(tmp_path, sandbox):
-    """Nothing set is today's behaviour on every shipped instance."""
-    assert build(tmp_path, **sandbox).sandbox.mode == "danger-full-access"
+def test_no_mode_is_confined_where_the_host_can(tmp_path, setting, sandbox):
+    setting("auto")
+    server = build(tmp_path, **sandbox)
+    assert (server.sandbox.mode, server.sandbox.workspace_root) == ("workspace-write", tmp_path.resolve())
+
+
+def test_no_mode_without_a_backend_runs_unconfined_and_warns_once(tmp_path, setting, caplog):
+    setting("auto", backend=False)
+    with caplog.at_level(logging.WARNING, logger=ps.__name__):
+        first, second = build(tmp_path), build(tmp_path)
+    assert first.sandbox.mode == second.sandbox.mode == "danger-full-access"
+    warnings = [record.getMessage() for record in caplog.records if "bwrap is not installed" in record.getMessage()]
+    assert len(warnings) == 1, warnings
+
+
+def test_off_runs_unconfined_without_a_warning(tmp_path, setting, caplog):
+    setting("off")
+    with caplog.at_level(logging.WARNING, logger=ps.__name__):
+        server = build(tmp_path)
+    assert server.sandbox.mode == "danger-full-access"
+    assert not [record for record in caplog.records if record.name == ps.__name__]
 
 
 def test_a_valid_block_is_taken(tmp_path):
@@ -51,3 +85,8 @@ def test_readable_roots_reach_the_sandbox(tmp_path):
     server = build(tmp_path, sandbox={"mode": "read-only", "workspace_root": str(tmp_path),
                                       "readable_roots": ["docs"]})
     assert server.sandbox.readable_roots == ((tmp_path / "docs").resolve(),)
+
+
+def test_network_access_reaches_the_sandbox(tmp_path):
+    server = build(tmp_path, sandbox={"mode": "read-only", "workspace_root": str(tmp_path), "network_access": False})
+    assert server.sandbox.network_access is False

@@ -146,6 +146,8 @@ class TestTerminalServerBasic:
     async def test_command_with_cwd(self, mock_system_config, mock_server_config, mock_status, tmp_path):
         """The command runs in the directory it is given. Asked of the system temp directory, the
         answer had to contain "temp", "tmp" or "appdata" -- macOS's is /var/folders/.../T."""
+        # cwd handling, not confinement: confined, a command sees a /tmp of its own, without tmp_path.
+        mock_server_config.sandbox = {"mode": "danger-full-access"}
         server = TerminalServer("test", mock_system_config, mock_server_config)
         
         try:

@@ -2596,6 +2596,15 @@
           "minimum": 0,
           "title": "Memory Limit Gb",
           "type": "number"
+        },
+        "sandbox": {
+          "default": "auto",
+          "enum": [
+            "auto",
+            "off"
+          ],
+          "title": "Sandbox",
+          "type": "string"
         }
       },
       "title": "ProcessesConfig",

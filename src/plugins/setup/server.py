@@ -33,7 +33,8 @@ from plugins.agent_editor.store import StoreError, dump, to_node
 
 from . import config_edit, llm_models
 from .probe import default_chat_profile, probe_chat, runs_as_a_batch
-from .status import SHIPPED_SIGNING_KEYS, api_keys, auth_status, config_writable, keys_status, user_database
+from .status import (SHIPPED_SIGNING_KEYS, api_keys, auth_status, config_writable, keys_status, sandbox_status,
+                     user_database)
 
 logger = logging.getLogger(__name__)
 #: The agents the panel opens a chat with -- "Ask the model assistant" (agents/llm_curator.yaml) and "Ask the
@@ -58,7 +59,8 @@ def installation_state(config: Any, signing_key: Optional[str] = None) -> dict[s
     agent, profile = default_chat_profile(config)
     source = getattr(config, "source_path", None)
     return {"keys": keys_status(source), "chat": {"agent": agent, "profile": profile},
-            "auth": auth_status(config, signing_key), "config_writable": config_writable(source)}
+            "auth": auth_status(config, signing_key), "config_writable": config_writable(source),
+            "sandbox": sandbox_status(source)}
 
 
 def running_signing_key() -> Optional[str]:
@@ -464,6 +466,27 @@ class SetupServer(SchemaBasedToolServer):
         logger.info("setup signing key: %s", message)
         return {"message": message,
                 "state": await asyncio.to_thread(installation_state, self.system_config, running_signing_key())}
+
+    async def post_sandbox(self, request: Request, _admin: None = Depends(require_admin_viewer)) -> dict[str, Any]:
+        """Set processes.sandbox (auto or off) in config/local.yaml; the terminals take it at the next start."""
+        require_json(request)
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        setting = body.get("setting") if isinstance(body, dict) else None
+        if setting not in ("auto", "off"):
+            raise HTTPException(status_code=400, detail="Send {\"setting\": \"auto\"} or {\"setting\": \"off\"}")
+        cfg_path = self._config_path()
+        try:
+            await asyncio.to_thread(config_edit.write, cfg_path, ["processes", "sandbox"], setting, "local", False)
+        except StoreError as error:
+            raise HTTPException(status_code=error.status, detail=f"Not written: {error}") from None
+        except OSError as error:
+            raise not_written("Not written", error, "Set processes: sandbox: in config/local.yaml where that folder "
+                              "is writable, then restart the API.", cfg_path) from None
+        logger.info("setup: processes.sandbox set to %s", setting)
+        return {"state": await asyncio.to_thread(installation_state, self.system_config, running_signing_key())}
 
 
 WRITTEN_NOTE = ("written; the API takes it with its next config reload (Setup panel: Reload configuration) or restart "

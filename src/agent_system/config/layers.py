@@ -302,8 +302,20 @@ def read_layers(cfg_path: Path) -> dict:
             if key in ("includes", "files"):
                 logger.warning("%s: '%s' is read from %s only -- ignored here", name, key, cfg_path.name)
                 continue
+            if key == "processes" and layer is not local:
+                value = _without_sandbox(value, name, cfg_path.name)
             data[key] = overlay_section(data.get(key), value)
     return data
+
+
+def _without_sandbox(section: Any, source: str, master_name: str) -> Any:
+    """*section* (processes) without ``sandbox``: only the master and the local layer set it, as
+    process_sandbox.configured_default reads it -- a plugin's file or an eval suite must not turn the
+    terminals' confinement off, nor make the loaded config show a value no terminal uses."""
+    if not (isinstance(section, dict) and "sandbox" in section):
+        return section
+    logger.warning("%s: 'processes.sandbox' is read from %s only -- ignored here", source, master_name)
+    return {k: v for k, v in section.items() if k != "sandbox"}
 
 
 def _merge_include(data: dict, part: Any, inc: str, inc_path: Path, named: set[str], master_name: str) -> None:
@@ -370,6 +382,8 @@ def _merge_include(data: dict, part: Any, inc: str, inc_path: Path, named: set[s
             logger.warning("%s: '%s' is read from %s only -- ignored here", inc_path.name, key,
                            master_name)
             continue
+        if key == "processes":
+            value = _without_sandbox(value, inc_path.name, master_name)
         data[key] = overlay_section(data.get(key), value)
 
 

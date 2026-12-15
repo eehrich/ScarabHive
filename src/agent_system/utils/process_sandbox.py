@@ -16,9 +16,14 @@ backend can enforce the requested mode it RAISES. It never returns the argv
 unconfined — a sandbox that silently degrades is worse than none, because the
 caller stops checking.
 
-Modes describe file effects only. No network, syscall or device restrictions
-are expressed here; claiming them would be a lie the vocabulary cannot keep.
-Reads stay allowed everywhere unless ``readable_roots`` lists where -- except
+Modes describe file effects only. The network stays open unless
+``network_access: false`` cuts it (Codex's setting of that name): a network
+namespace of its own per command, loopback only, plus a seccomp filter that
+refuses every socket family a network namespace does not separate (AF_VSOCK
+reached the VM host through ``--unshare-net``, measured). Linux on x86_64 and
+aarch64 so far; refused on macOS.
+No syscall or device restrictions are expressed here; claiming them would be a
+lie the vocabulary cannot keep. Reads stay allowed everywhere unless ``readable_roots`` lists where -- except
 the installation's private places (``path_sandbox.private_places``: the
 credential files, the user store, the sessions and the message debugger's
 store), which both confining modes hide, for reading and for writing; the
@@ -58,12 +63,16 @@ backends do close: the git hooks and config of the workspace's repository,
 which the next unconfined ``git`` would run. What the modes hold is the
 process and everything it spawns.
 
-**The default is ``danger-full-access``.** Not because it is right, but
-because every existing deployment runs that way today and a stricter default
-would fail closed on the spot — on Windows always, since no backend exists
-there. Confinement is opt-in until a backend covers every platform we run on.
-That is a deliberate step, not the destination: with Linux and macOS covered,
-the default change waits on a Windows backend alone.
+**The default** -- a ``sandbox:`` block that names no mode, or none at all --
+is ``processes.sandbox`` in the master config (``default_mode``): ``auto``
+confines in ``workspace-write`` where a backend holds fully (Linux with a
+working bubblewrap), and elsewhere runs the command unconfined and says once,
+in the log and in the Setup panel, what is missing. ``off`` runs unconfined
+without saying so: the installation chose it. A mode a block names is never
+downgraded: no backend, the command is refused. The default does not refuse,
+because then ScarabHive would not run a command on Windows (no backend yet), in
+most containers (no user namespaces) or on macOS (Seatbelt is partial and
+unmeasured, so it confines only when asked).
 
 Policy travels with the call, not with the backend: two callers may confine
 under different modes at the same instant, and an approved escalation is just
@@ -71,12 +80,15 @@ another call with a wider mode.
 """
 from __future__ import annotations
 
+import atexit
 import logging
 import os
+import platform
 import posixpath
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -93,7 +105,7 @@ SANDBOX_MODES: tuple[SandboxMode, ...] = (
     "read-only", "workspace-write", "danger-full-access")
 
 #: The keys a ``sandbox:`` block may hold; any other is a typo (``from_config``).
-_CONFIG_KEYS = frozenset({"mode", "workspace_root", "readable_roots"})
+_CONFIG_KEYS = frozenset({"mode", "workspace_root", "readable_roots", "network_access"})
 
 #: What a process reads under ``readable_roots`` besides them: the system's own
 #: directories -- Codex's list (``LINUX_PLATFORM_DEFAULT_READ_ROOTS``), system
@@ -133,9 +145,14 @@ class ProcessSandbox:
     workspace_root: Path = Path(".")
     #: Where a confined process may read besides the system and the workspace; None: everywhere.
     readable_roots: tuple[Path, ...] | None = None
+    #: False: a confined process has no network (Linux; refused on macOS). True: as the host's.
+    network_access: bool = True
+    #: Set where the default left commands unconfined because this host cannot confine them: what is missing.
+    unconfined_because: str = ""
 
     @classmethod
-    def from_config(cls, config: object, *, base: Path | str) -> "ProcessSandbox":
+    def from_config(cls, config: object, *, base: Path | str,
+                    default: str | None = None) -> "ProcessSandbox":
         """Build from a plugin's ``sandbox:`` block.
 
         Anything that is not exactly a known setting is refused at load rather
@@ -144,6 +161,13 @@ class ProcessSandbox:
         value (``sandbox: workspace-write``), which once read as an empty block
         and so as danger-full-access. The refusal costs this server alone: a
         server that fails to build is logged and skipped (``runtime.py``).
+
+        A block without ``mode`` takes *default* (``processes.sandbox``, see
+        ``default_mode``; read from this installation's config when not
+        given) -- unless it lists ``readable_roots`` or sets
+        ``network_access: false``: that asks for confinement, so it gets
+        workspace-write and the refusal where no backend holds, on every host
+        alike.
         """
         if config is None:
             config = {}
@@ -157,7 +181,16 @@ class ProcessSandbox:
                 f"unknown sandbox setting(s) {', '.join(unknown)}; expected "
                 f"{', '.join(sorted(_CONFIG_KEYS))}")
         cfg = config
-        mode = cfg.get("mode", "danger-full-access")
+        unconfined_because = ""
+        network = cfg.get("network_access", True)
+        if not isinstance(network, bool):
+            raise ValueError(f"network_access must be true or false, not {network!r}")
+        if "mode" in cfg:
+            mode = cfg["mode"]
+        elif cfg.get("readable_roots") is not None or not network:
+            mode = "workspace-write"
+        else:
+            mode, unconfined_because = default_mode(configured_default() if default is None else default)
         if mode not in SANDBOX_MODES:
             raise ValueError(
                 f"unknown sandbox mode {mode!r}; expected one of "
@@ -180,8 +213,12 @@ class ProcessSandbox:
                 _refuse_sandbox_owned(entry, ValueError)
                 _refuse_sandbox_owned(resolved(entry), ValueError)
             readable = tuple(resolved(entry) for entry in readable)
+        if not network and mode == "danger-full-access":
+            raise ValueError("network_access: false needs a confining mode (read-only or "
+                             "workspace-write); under danger-full-access it would hold nothing")
         return cls(mode=mode, workspace_root=resolved(cfg.get("workspace_root") or base),
-                   readable_roots=readable)
+                   readable_roots=readable, network_access=network,
+                   unconfined_because=unconfined_because)
 
     @property
     def confines(self) -> bool:
@@ -208,6 +245,12 @@ class ProcessSandbox:
                 f"unconfined. Linux needs bubblewrap, macOS a working "
                 f"/usr/bin/sandbox-exec, Windows has none — otherwise switch the "
                 f"consumer to danger-full-access.")
+        if not self.network_access:
+            problem = getattr(backend, "network_problem", lambda: "")()
+            if problem:
+                raise SandboxUnavailable(
+                    f"network_access: false is set, but this host cannot cut the network: {problem}; "
+                    f"refusing to run the command.")
         confined = backend.wrap(self, argv, cwd)
         _announce(confined, self.mode)
         return confined
@@ -230,9 +273,15 @@ class ProcessSandbox:
                 "confinement)" if enforcement == "partial" else "a private /tmp")
         hidden = (" This installation's credential files, user store and session "
                   "stores are hidden from them.")
-        if self.readable_roots is not None and _host() == "macos":
-            return ("Commands are refused here: readable_roots is set, and this host's "
+        unsupported = [name for name, set_ in (("readable_roots", self.readable_roots is not None),
+                                                ("network_access: false", not self.network_access)) if set_]
+        if unsupported and _host() == "macos":
+            return (f"Commands are refused here: {' and '.join(unsupported)} "
+                    f"{'are' if len(unsupported) > 1 else 'is'} set, and this host's "
                     "sandbox backend (macOS) does not support it yet.")
+        if not self.network_access:
+            hidden += (" They have no network access: each command has a loopback of its own, so a "
+                       "server one command starts is unreachable from the next.")
         if self.readable_roots is not None:
             hidden += (" They can read only the system's directories, the workspace"
                        + "".join(f", {root}" for root in self.readable_roots)
@@ -272,6 +321,56 @@ def expected_enforcement() -> "Enforcement | None":
     """
     return {"macos": _Seatbelt.enforcement,
             "linux": _Bubblewrap.enforcement}.get(_host())
+
+
+#: What ``processes.sandbox`` may say (``default_mode``).
+DEFAULT_SETTINGS = ("auto", "off")
+
+
+def configured_default(config_path: Path | str | None = None) -> str:
+    """``processes.sandbox`` as the master config and config/local.yaml set it -- an include
+    (a plugin's agents/*.yaml) cannot turn confinement off. ``auto`` where it is not set or the config
+    does not read: the stricter of the two."""
+    try:
+        from agent_system.config.layers import master_path, master_section
+        section = master_section(master_path(str(config_path) if config_path else None), "processes")
+    except Exception:  # noqa: BLE001 - the start reports a broken config; here the stricter default holds
+        logger.debug("processes.sandbox not read, auto holds", exc_info=True)
+        return "auto"
+    setting = section.get("sandbox", "auto") if isinstance(section, dict) else "auto"
+    # YAML 1.1 reads an unquoted off/on as a boolean (ProcessesConfig does the same).
+    return {False: "off", True: "auto"}[setting] if isinstance(setting, bool) else setting
+
+
+def default_mode(setting: str) -> tuple[SandboxMode, str]:
+    """The mode for a ``sandbox:`` block that names none, and, where it stays unconfined only because
+    this host cannot confine, what is missing (empty otherwise)."""
+    if setting not in DEFAULT_SETTINGS:
+        raise ValueError(f"unknown processes.sandbox {setting!r}; expected one of {', '.join(DEFAULT_SETTINGS)}")
+    if setting == "off":
+        return "danger-full-access", ""
+    host = _host()
+    if host == "linux" and _select_backend() is not None:
+        return "workspace-write", ""
+    if host == "linux":
+        missing = _backend_problem or "no sandbox backend"
+    elif host == "macos":
+        missing = ("macOS confines only on request (Seatbelt, partial): set sandbox: {mode: workspace-write} "
+                   "on a terminal")
+    else:
+        missing = "Windows has no sandbox backend yet"
+    return "danger-full-access", (f"terminal commands run unconfined: {missing}. Set processes.sandbox: off "
+                                  f"in config/local.yaml to run them unconfined on purpose.")
+
+
+_warned: set[str] = set()
+
+
+def warn_once(message: str) -> None:
+    """Log *message* as a warning once per process: every terminal instance builds its sandbox."""
+    if message not in _warned:
+        _warned.add(message)
+        logger.warning("process sandbox: %s", message)
 
 
 #: (backend, mode) pairs already logged: once per process is information,
@@ -406,12 +505,43 @@ class _Bubblewrap:
 
     def __init__(self, executable: str) -> None:
         self.executable = executable
+        self._network_problem: str | None = None
+
+    def network_problem(self) -> str:
+        """Empty where a command without network runs on this host, else why not (no network namespaces,
+        a bwrap without ``--seccomp``): asked by running one, at the first such command. A run that ended is
+        the verdict for this process; one that could not run (a timeout under load, no fork) is asked again."""
+        if self._network_problem is not None:
+            return self._network_problem
+        scratch = tempfile.mkdtemp(prefix="scarabhive-sandbox-probe-")
+        try:
+            confined = self.wrap(ProcessSandbox(mode="read-only", workspace_root=Path(scratch),
+                                                network_access=False), ("/bin/sh", "-c", ":"), None)
+            ran = subprocess.run(confined.argv, capture_output=True, timeout=10)
+        except SandboxUnavailable as exc:  # no filter for this architecture: that does not change
+            self._network_problem = str(exc)
+            return self._network_problem
+        except (OSError, subprocess.SubprocessError) as exc:
+            return f"the check did not run: {str(exc) or type(exc).__name__}"
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+        self._network_problem = ("" if ran.returncode == 0 else
+                                 f"bwrap failed (exit {ran.returncode}): {_first_line(ran.stderr)}")
+        return self._network_problem
 
     def wrap(self, sandbox: "ProcessSandbox", argv: tuple[str, ...],
              cwd: Path | str | None) -> ConfinedCommand:
+        # Without network: bwrap reads the seccomp filter from fd 9, which a shell opens for it and replaces
+        # itself with bwrap (same pid, so a kill still reaches bwrap).
+        launcher = [] if sandbox.network_access else [
+            "/bin/sh", "-c", 'f=$1; shift; exec "$@" 9<"$f"', "sh", _no_network_filter_path()]
         wrapped: list[str] = [
+            *launcher,
             self.executable,
             "--new-session", "--die-with-parent", "--unshare-pid",
+            # A network namespace of its own: loopback only, the host's (and the local API's) ports unreachable;
+            # the filter closes the socket families no network namespace separates.
+            *([] if sandbox.network_access else ["--unshare-net", "--seccomp", "9"]),
             *self._root(sandbox),
             # Before the sandbox's own /dev, /proc and /tmp: a root of / lies under them, not over them
             # (measured: over them, the host's /proc showed other processes' environment).
@@ -421,6 +551,7 @@ class _Bubblewrap:
             # A private /tmp: mkstemp-family tools keep working and their
             # leftovers cannot reach the host.
             "--tmpfs", "/tmp",
+            *self._without_host_services(sandbox),
             # A root below /tmp after the tmpfs, as the workspace below: before it, it was covered (measured).
             *self._readable(sandbox, under_tmp=True),
         ]
@@ -454,6 +585,19 @@ class _Bubblewrap:
         wrapped += list(argv)
         return ConfinedCommand(argv=tuple(wrapped), enforcement=self.enforcement,
                                backend=self.name)
+
+    @staticmethod
+    def _without_host_services(sandbox: "ProcessSandbox") -> list[str]:
+        """Without network, and with the whole root visible: an empty /run (and /var/run where it is its own
+        directory). Its sockets are the host's services -- systemd-resolved answered DNS over D-Bus and sent
+        the queries out, a docker socket would be a way out whole (measured). NixOS's system path is bound back.
+        Under ``readable_roots`` /run is not there to begin with. Before the workspace: one below /run stays."""
+        if sandbox.network_access or sandbox.readable_roots is not None:
+            return []
+        hidden = ["--tmpfs", "/run"]
+        if os.path.isdir("/var/run") and not os.path.islink("/var/run"):
+            hidden += ["--tmpfs", "/var/run"]
+        return hidden + ["--ro-bind-try", "/run/current-system", "/run/current-system"]
 
     @staticmethod
     def _root(sandbox: "ProcessSandbox") -> list[str]:
@@ -599,6 +743,43 @@ def _not_ours_to_trust(executable: str) -> str:
     return ""
 
 
+#: Where the kernel lists its binfmt_misc handlers.
+_BINFMT_MISC = Path("/proc/sys/fs/binfmt_misc")
+#: Names the kernel; a WSL kernel says "microsoft".
+_OSRELEASE = Path("/proc/sys/kernel/osrelease")
+
+
+def _wsl_interop() -> str:
+    """Why bwrap holds nothing here, if this is WSL with Windows interop on; empty otherwise.
+
+    Interop hands every Windows executable to WSL's /init, which starts it on Windows, as the user, outside
+    any namespace. Measured from a workspace-write cage: ``/mnt/c/Windows/System32/cmd.exe`` and
+    ``whoami.exe`` ran on Windows. The handler carries flag F, so hiding /init does not help, and a cage that
+    hides /mnt and /run/WSL is a further claim nobody measured against the vsock channel. So no backend.
+    A WSL kernel whose handlers cannot be read (binfmt_misc not mounted: the handler still runs) counts as
+    interop on.
+    """
+    try:
+        wsl = "microsoft" in _OSRELEASE.read_text().lower()
+    except OSError:
+        wsl = False
+    try:
+        handlers = ([entry.read_text() for entry in _BINFMT_MISC.iterdir()
+                     if entry.name not in ("register", "status")]
+                    if (_BINFMT_MISC / "status").exists() else None)
+    except OSError:
+        handlers = None
+    if handlers is None:
+        on = wsl
+    else:
+        on = any(text.startswith("enabled") and "interpreter /init" in text for text in handlers)
+    if not on:
+        return ""
+    return ("this is WSL with Windows interop on: a confined command starts Windows programs (cmd.exe) "
+            "outside the sandbox. Turn it off in /etc/wsl.conf ([interop] enabled=false, "
+            "appendWindowsPath=false) and restart the distro (wsl --terminate <distro>)")
+
+
 def _probe_bubblewrap() -> "_Bubblewrap | None":
     """Find a bwrap that confines -- presence is not enough, nor is running.
 
@@ -608,9 +789,13 @@ def _probe_bubblewrap() -> "_Bubblewrap | None":
     of the REAL wrap, in workspace-write: a file inside the workspace must
     appear, and one beside it, outside, must not -- like the Seatbelt probe.
     """
+    interop = _wsl_interop()
+    if interop:
+        return _unusable(interop)
     found = [place for place in _BWRAP_PLACES if os.path.exists(place)]
     if not found:
-        return _unusable(f"bwrap is not installed (looked for {', '.join(_BWRAP_PLACES)})")
+        return _unusable(f"bwrap is not installed (looked for {', '.join(_BWRAP_PLACES)}); install "
+                         f"bubblewrap (apt install bubblewrap, dnf install bubblewrap)")
     # The resolved file runs, the one the check looked at: a link in a directory others may write could be
     # turned elsewhere after the check.
     executable = os.path.realpath(found[0])
@@ -645,6 +830,86 @@ def _probe_bubblewrap() -> "_Bubblewrap | None":
         return backend
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
+
+
+# ── Linux: the seccomp filter of a command without network ───────────────
+
+#: Socket families a command without network may open: inside its own network namespace they reach nothing
+#: beyond it. Every other family is refused -- AF_VSOCK above all, which no network namespace separates
+#: (measured: from bwrap with --unshare-net in WSL, a vsock socket connected to the Windows host).
+_NO_NETWORK_FAMILIES = (1, 2, 10, 16)  # AF_UNIX, AF_INET, AF_INET6, AF_NETLINK
+
+#: platform.machine() -> (AUDIT_ARCH_*, socket, io_uring_setup): the native syscall numbers.
+_SECCOMP_ARCHES = {"x86_64": (0xC000003E, 41, 425), "amd64": (0xC000003E, 41, 425),
+                   "aarch64": (0xC00000B7, 198, 425), "arm64": (0xC00000B7, 198, 425)}
+
+_X32_SYSCALL_BIT = 0x40000000
+_SECCOMP_RET_ALLOW = 0x7FFF0000
+_SECCOMP_RET_ERRNO = 0x00050000
+#: Linux's numbers (x86_64 and aarch64 share them), not the host's errno module: it is Windows' under test.
+_ENOSYS, _EAFNOSUPPORT = 38, 97
+
+
+def _no_network_filter(machine: str | None = None) -> bytes:
+    """The classic-BPF seccomp program bwrap's ``--seccomp`` loads (an array of ``struct sock_filter``).
+
+    ``socket()`` with a family outside ``_NO_NETWORK_FAMILIES`` fails with EAFNOSUPPORT. ENOSYS for the
+    ways around that check: ``io_uring_setup`` (io_uring opens sockets without the syscall), the x32 ABI
+    and any foreign architecture (a 32-bit binary's socketcall) -- such programs do not run without network.
+    """
+    arch = _SECCOMP_ARCHES.get((machine or platform.machine()).lower())
+    if arch is None:
+        raise SandboxUnavailable(
+            f"network_access: false has no seccomp filter for this architecture ({machine or platform.machine()}); "
+            f"refusing to run the command with other socket families open.")
+    audit_arch, socket_nr, io_uring_nr = arch
+    load, jeq, jge, ret = 0x20, 0x15, 0x35, 0x06  # BPF_LD|W|ABS, BPF_JMP|JEQ|K, BPF_JMP|JGE|K, BPF_RET|K
+    enosys, eafnosupport = _SECCOMP_RET_ERRNO | _ENOSYS, _SECCOMP_RET_ERRNO | _EAFNOSUPPORT
+    program: list[tuple[int, int, int, int]] = [
+        (load, 0, 0, 4),                    # seccomp_data.arch
+        (jeq, 1, 0, audit_arch), (ret, 0, 0, enosys),
+        (load, 0, 0, 0),                    # seccomp_data.nr
+        (jeq, 0, 1, io_uring_nr), (ret, 0, 0, enosys),
+    ]
+    if audit_arch == 0xC000003E:
+        program += [(jge, 0, 1, _X32_SYSCALL_BIT), (ret, 0, 0, enosys)]
+    families = len(_NO_NETWORK_FAMILIES)
+    program += [(jeq, 1, 0, socket_nr), (ret, 0, 0, _SECCOMP_RET_ALLOW),
+                (load, 0, 0, 16)]           # seccomp_data.args[0], its low half: socket()'s int family
+    program += [(jeq, families - i, 0, family) for i, family in enumerate(_NO_NETWORK_FAMILIES)]
+    program += [(ret, 0, 0, eafnosupport), (ret, 0, 0, _SECCOMP_RET_ALLOW)]
+    return b"".join(struct.pack("=HBBI", code, jt, jf, k) for code, jt, jf, k in program)
+
+
+_filter_file: str = ""
+
+
+def _holds(path: str, program: bytes) -> bool:
+    """Whether *path* is still our filter: a regular file of this user with exactly *program* in it. A temp
+    cleaner may have taken it, and the name is no proof -- whoever writes there could put an allow-all in."""
+    try:
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != getattr(os, "getuid", lambda: info.st_uid)():
+            return False
+        with open(path, "rb") as handle:
+            return handle.read() == program
+    except OSError:
+        return False
+
+
+def _no_network_filter_path() -> str:
+    """The filter as a file for the launcher to open, in a directory of its own only this user can write:
+    written once per process and again whenever it is not ours any more; removed at exit."""
+    global _filter_file
+    program = _no_network_filter()
+    if not (_filter_file and _holds(_filter_file, program)):
+        folder = tempfile.mkdtemp(prefix="scarabhive-no-network-")  # 0700
+        path = os.path.join(folder, "filter.bpf")
+        with open(path, "wb") as handle:
+            handle.write(program)
+        atexit.register(shutil.rmtree, folder, True)
+        _filter_file = path
+    return _filter_file
 
 
 # ── macOS: Seatbelt ─────────────────────────────────────────────────────
@@ -717,8 +982,8 @@ class _Seatbelt:
 
     * ``(allow default)`` and a denial of ``file-write*`` -- the same surface
       bubblewrap restricts with its read-only root. Network, IPC, process
-      creation and reads stay as they were; so they do under bubblewrap, which
-      unshares nothing but the mount table.
+      creation and reads stay as they were; bubblewrap unshares the process
+      table, and the network where ``network_access`` is false.
     * ``--dev /dev`` becomes writes to /dev/null, zero, random, urandom, the
       process's terminal (/dev/tty), its own descriptors (/dev/fd, so
       /dev/stdout) and pseudo-terminals. bubblewrap gives the process a private
@@ -852,6 +1117,11 @@ class _Seatbelt:
                 "readable_roots is not supported on macOS yet; refusing to run the "
                 "command with reads unrestricted. Remove readable_roots, or run "
                 "the consumer on Linux.")
+        if not sandbox.network_access:
+            # Untried without a Mac, like readable_roots: refused rather than run with the network open.
+            raise SandboxUnavailable(
+                "network_access: false is not supported on macOS yet; refusing to run the "
+                "command with the network open. Remove it, or run the consumer on Linux.")
         profile = _SEATBELT_HEAD
         params = ["-D", f"TEMP_DIR={self.temp_dir}"]
         if sandbox.mode == "workspace-write":
@@ -1056,7 +1326,7 @@ def _unusable(reason: str) -> Any:  # None, typed Any so a probe can `return _un
 
 def _first_line(raw: bytes) -> str:
     text = raw.decode(errors="replace").strip()
-    return text.splitlines()[0][:200] if text else "no output"
+    return text.splitlines()[0][:300] if text else "no output"
 
 
 def _host() -> str:

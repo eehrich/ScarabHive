@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import re
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
-from typing import Optional, Dict, List, Any, Union
+from typing import Optional, Dict, List, Any, Literal, Union
 
 from .agent import PluginsConfig
 from .auth import AuthConfig
@@ -142,6 +142,16 @@ class ProcessesConfig(BaseModel):
     # Memory each such process may commit, its children each on their own; past it its allocations fail.
     # 0 = no limit. Read once per process: a change needs a restart.
     memory_limit_gb: float = Field(default=20.0, ge=0)
+    # What a terminal gets whose sandbox block names no mode (process_sandbox.default_mode): auto confines its
+    # commands to its workspace where this host can (Linux with bubblewrap) and says what is missing elsewhere;
+    # off runs them unconfined. Read from the master config and config/local.yaml only, at each start.
+    sandbox: Literal["auto", "off"] = "auto"
+
+    @field_validator("sandbox", mode="before")
+    @classmethod
+    def _yaml_boolean(cls, value: Any) -> Any:
+        # YAML 1.1 reads an unquoted off/on as a boolean (process_sandbox.configured_default does the same).
+        return {False: "off", True: "auto"}.get(value, value) if isinstance(value, bool) else value
 
 
 class PathsConfig(BaseModel):

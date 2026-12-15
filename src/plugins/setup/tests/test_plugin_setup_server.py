@@ -252,7 +252,8 @@ class TestThePanelContract:
         """static/panel.js reads these; a renamed field left the panel on its skeletons, the stubbed browser test green."""
         state = installation_state(config)
 
-        assert set(state) == {"keys", "chat", "auth", "config_writable"}
+        assert set(state) == {"keys", "chat", "auth", "config_writable", "sandbox"}
+        assert set(state["sandbox"]) == {"setting", "confines", "missing"}
         assert state["keys"] and set(state["keys"][0]) == {"name", "state", "named_in", "from_environment"}
         assert set(state["chat"]) == {"agent", "profile"}
         assert set(state["auth"]) == {"admin", "default_admin_password", "shared_signing_key",
@@ -276,6 +277,7 @@ class TestThePanelEndpoints:
         # the app's config is this machine's: a gate that let the write through must fail here, not write there
         monkeypatch.setattr(module, "write_key", lambda *args: pytest.fail("a key was written past the gate"))
         monkeypatch.setattr(module, "ensure_signing_key", lambda *args: pytest.fail("a signing key past the gate"))
+        monkeypatch.setattr(module.config_edit, "write", lambda *args: pytest.fail("the config written past the gate"))
 
         from agent_system.auth.security import create_access_token
         headers = {}
@@ -292,6 +294,7 @@ class TestThePanelEndpoints:
             assert client.post("/plugins/setup/key", headers=headers,
                                json={"name": "OPENROUTER_API_KEY", "value": "x"}).status_code == code
             assert client.post("/plugins/setup/signing-key", headers=headers, json={}).status_code == code
+            assert client.post("/plugins/setup/sandbox", headers=headers, json={"setting": "off"}).status_code == code
 
     def test_without_authentication_the_owner_reads_it(self, app, config):
         app.state.config = without_auth(config)
@@ -539,7 +542,7 @@ class TestTheKeyEndpoints:
         assert answer.status_code == 400, answer.text
         assert settings_file(master)["AUTH_SECRET_KEY"] != "short"
 
-    @pytest.mark.parametrize("path", ["key", "signing-key"])
+    @pytest.mark.parametrize("path", ["key", "signing-key", "sandbox"])
     def test_a_page_elsewhere_cannot_send_it(self, machine, path):
         app, master = machine
 
@@ -547,6 +550,7 @@ class TestTheKeyEndpoints:
 
         assert forged.status_code == 415, forged.text
         assert not (master.parent / "local.env").exists()
+        assert not (master.parent / "local.yaml").exists()
 
     def test_an_own_signing_key_is_made_for_the_next_start(self, machine, monkeypatch):
         from agent_system.config import environment
@@ -567,6 +571,39 @@ class TestTheKeyEndpoints:
         answer = TestClient(app).post("/plugins/setup/signing-key", json={})
 
         assert answer.status_code == 409 and "itself" in answer.json()["detail"], answer.text
+
+
+class TestTheSandboxSwitch:
+    def test_off_is_written_to_local_yaml_and_the_next_start_reads_it(self, machine):
+        from agent_system.utils.process_sandbox import configured_default
+        app, master = machine
+        client = TestClient(app)
+        assert client.get("/plugins/setup/state").json()["sandbox"]["setting"] == "auto"
+
+        answer = client.post("/plugins/setup/sandbox", json={"setting": "off"})
+
+        assert answer.status_code == 200, answer.text
+        assert answer.json()["state"]["sandbox"] == {"setting": "off", "confines": False, "missing": ""}
+        assert configured_default(master) == "off"
+        assert load_settings(str(master)).processes.sandbox == "off"  # the start takes what was written
+
+    def test_back_on_is_auto_again(self, machine):
+        from agent_system.utils.process_sandbox import configured_default
+        app, master = machine
+        client = TestClient(app)
+        client.post("/plugins/setup/sandbox", json={"setting": "off"})
+
+        assert client.post("/plugins/setup/sandbox", json={"setting": "auto"}).status_code == 200
+        assert configured_default(master) == "auto"
+
+    @pytest.mark.parametrize("body", [{"setting": "of"}, {"setting": None}, {}, ["off"]])
+    def test_anything_but_auto_or_off_is_refused_and_nothing_written(self, machine, body):
+        app, master = machine
+
+        answer = TestClient(app).post("/plugins/setup/sandbox", json=body)
+
+        assert answer.status_code == 400, answer.text
+        assert not (master.parent / "local.yaml").exists()
 
 
 class TestAReadOnlyConfigFolder:

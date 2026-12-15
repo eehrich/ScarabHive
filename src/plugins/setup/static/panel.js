@@ -118,6 +118,42 @@ $('access').addEventListener('submit', async (event) => {
   });
 });
 
+/** What a terminal without its own sandbox mode gets at the next start, and the switch between auto and off. */
+function renderSandbox(sandbox, writable) {
+  if (!sandbox) return;
+  const off = sandbox.setting === 'off';
+  const state = off
+    ? html`${badge('warn', 'Off')} terminal commands run unconfined: this installation turned the sandbox off`
+    : sandbox.confines === true
+      ? html`${badge('ok', 'On')} terminal commands can change files only in their terminal’s workspace`
+      : sandbox.confines === false
+        ? html`${badge('warn', 'Not available')} ${sandbox.missing}`
+        : html`${badge('danger', 'Fix')} ${sandbox.missing}`;
+  update($('sandbox'), html`<p>${state}</p>
+  <p class="pk-help">A terminal whose configuration names its own sandbox mode keeps it. The running API
+    applies a change at its next restart, a new agent-cli run at once.</p>
+  ${writable === false ? '' : html`<div><button type="button" class="pk-btn pk-btn--sm" id="sandboxSwitch"
+    data-setting="${off ? 'auto' : 'off'}">${off ? 'Turn the sandbox on' : 'Turn the sandbox off'}</button></div>`}`);
+}
+
+$('sandbox').addEventListener('click', async (event) => {
+  const button = event.target.closest('button');
+  if (button?.id !== 'sandboxSwitch') return;
+  const setting = button.dataset.setting;
+  if (setting === 'off' && !await confirm('Terminal commands then run with all the rights of the user the API runs '
+    + 'as: they can read and change every file that user can. It applies after the next restart of the API.',
+  { title: 'Turn the sandbox off', confirmLabel: 'Turn it off', danger: true })) return;
+  await withBusy(button, async () => {
+    try {
+      const result = await api(`${BASE}sandbox`, { method: 'POST', json: { setting } });
+      renderSandbox(result.state.sandbox, result.state.config_writable);
+      toast('Saved in config/local.yaml: restart the API to apply it', { kind: 'ok' });
+    } catch {
+      // the kit's toast says why
+    }
+  });
+});
+
 $('access').addEventListener('click', async (event) => {
   const button = event.target.closest('button');
   if (button?.id !== 'ownKey') return;
@@ -202,6 +238,7 @@ async function load() {
   lastState = state;
   renderChat(state.chat, lastProbe, testing);
   renderAccess(state.auth, me, state.config_writable);
+  renderSandbox(state.sandbox, state.config_writable);
   renderKeys(state.keys, state.config_writable);
   renderAssistant(state.assistant);
 }

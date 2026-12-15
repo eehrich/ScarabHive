@@ -18,6 +18,7 @@ from agent_system.config.local_layer import signing_key_at_restart
 from agent_system.config.settings import (_ENV_PLACEHOLDER, LOCAL_CONFIG, config_files, local_text,
                                           set_before_local_env)
 from agent_system.utils import yaml_io
+from agent_system.utils.process_sandbox import DEFAULT_SETTINGS, configured_default, default_mode
 
 logger = logging.getLogger(__name__)
 
@@ -219,3 +220,13 @@ def _signing_key_state(configured: Optional[str], signing_key: Optional[str]) ->
     return {"shared": known(running),
             "needs_restart": None if signing_key is None or configured is None else running != configured,
             "configured_known": known(configured)}
+
+
+def sandbox_status(config_path: Optional[str] = None) -> dict[str, Any]:
+    """What a terminal without its own sandbox mode gets at the next start: processes.sandbox (auto or off), whether
+    its commands are confined, and where this host cannot confine them, what is missing."""
+    setting = configured_default(config_path)
+    if setting not in DEFAULT_SETTINGS:  # the start refuses such a config; the panel says so instead of guessing
+        return {"setting": setting, "confines": None, "missing": f"processes.sandbox {setting!r} is neither auto nor off"}
+    mode, missing = default_mode(setting)
+    return {"setting": setting, "confines": mode != "danger-full-access", "missing": missing}

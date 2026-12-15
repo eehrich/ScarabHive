@@ -232,9 +232,10 @@ the record: it is read once.
 
 @{h2}Everything the server can
 
-A plain terminal -- no whitelist, no confinement, the default -- runs any
-command as the user the server runs as, in any directory, with any
-environment. Its pattern lists are a hand-brake against slips, not a
+A plain terminal -- no whitelist and no confinement
+(@{tt}processes.sandbox: off@{utt}, or a host the default cannot confine) --
+runs any command as the user the server runs as, in any directory, with
+any environment. Its pattern lists are a hand-brake against slips, not a
 boundary. What keeps an agent from the shell is whether it gets the tool
 at all: its allowlist (@{tt}+terminal/*@{utt}), its role gate
 (@{tt}metadata.min_role@{utt}; the shipped agents with a full terminal are
@@ -273,9 +274,10 @@ its value, enough to confirm a guessed short secret) is left out too.
 
 This keeps keys out of @{tt}env@{utt} output, out of a build log that
 prints its environment and out of the model's context by accident. It is
-not a boundary: reads are not confined, so @{tt}cat config/secrets.env@{utt}
-still shows them, confined or not. Only a whitelist that names no program
-able to read that file keeps an agent from it.
+not a boundary by itself: unconfined, @{tt}cat config/secrets.env@{utt} still
+shows them. Both confining modes hide that file (see Confinement below);
+without one, only a whitelist that names no program able to read it keeps an
+agent from it.
 
 Commands get no input: a command reads the end of its input at once, a
 background command an input that stays open but brings nothing. Nothing
@@ -381,7 +383,7 @@ write outside a workspace, whatever it runs:
 
 @{table}
 Mode | The command may write
-danger-full-access | anywhere the server may; the default
+danger-full-access | anywhere the server may
 workspace-write | under @{tt}sandbox.workspace_root@{utt} (default: the start directory) and a temp directory
 read-only | only a temp directory
 @{body}
@@ -393,9 +395,20 @@ macOS | Seatbelt (@{tt}/usr/bin/sandbox-exec@{utt}) | the user's $TMPDIR, shared
 Windows | none | --
 @{body}
 
-A mode that cannot be enforced refuses every command
-(@{tt}SandboxUnavailable@{utt}) instead of running it unconfined -- on
-Windows always, on Linux without bubblewrap. In @{tt}workspace-write@{utt} the
+Without a @{tt}mode@{utt}, @{tt}processes.sandbox@{utt} in
+@{tt}config/config.yaml@{utt} or @{tt}config/local.yaml@{utt} decides (the
+Setup panel switches it): @{tt}auto@{utt}, the default, runs commands in
+@{tt}workspace-write@{utt} where the host confines fully -- Linux with a
+working bubblewrap -- and elsewhere unconfined, saying once in the log and
+in the Setup panel what is missing; @{tt}off@{utt} runs them unconfined.
+WSL with Windows interop on counts as no backend: a command there starts
+Windows programs outside any sandbox (measured), so turn interop off in
+@{tt}/etc/wsl.conf@{utt} to confine.
+
+A mode the configuration names that cannot be enforced refuses every
+command (@{tt}SandboxUnavailable@{utt}) instead of running it unconfined --
+on Windows always, on Linux without bubblewrap. So does a sandbox that lists
+@{tt}readable_roots@{utt} without a mode: it asks for confinement. In @{tt}workspace-write@{utt} the
 git hooks and config of the workspace's repository are read-only too. Both
 confining modes hide the installation's credential files, user store and
 session stores, for reading too.
@@ -408,7 +421,15 @@ folders included. A folder that is @{tt}/tmp@{utt} or lies in @{tt}/dev@{utt}
 or @{tt}/proc@{utt} does not load (the sandbox mounts its own there); one
 below @{tt}/tmp@{utt} is fine. Linux only so far: on macOS a sandbox with
 @{tt}readable_roots@{utt} refuses every command, as it does without a
-backend. The network stays as it is. The
+backend. The network stays as it is unless @{tt}sandbox.network_access: false@{utt}
+cuts it: each command then has a loopback of its own -- no internet, not
+this host's own services, and not a server an earlier command started.
+Its @{tt}/run@{utt} is empty, so the host's service sockets there (D-Bus, the
+DNS resolver, a docker socket) are gone too; a socket elsewhere is the gap
+named below. A seccomp filter refuses the socket families a network
+namespace does not separate (vsock reaches a VM's host). Like @{tt}readable_roots@{utt} it asks
+for confinement; Linux on x86_64 and aarch64 only so far (refused on macOS
+and elsewhere). The
 backends' details and gaps are in
 @{tt}src/agent_system/utils/process_sandbox.py@{utt} -- among them: a
 confined command can still ask an unconfined process over its socket (a
@@ -580,9 +601,10 @@ limits.max_timeout_seconds | 3600 | the largest timeout a call may ask for
 limits.max_concurrent_background | 10 | background processes running at once per session; four times it over all sessions
 platform.bash_path | auto | the bash to run; auto finds one (see @{" The shell " link security})
 platform.initial_cwd | the directory the server was started from | where commands run; relative to the server's working directory
-sandbox.mode | danger-full-access | read-only, workspace-write or danger-full-access; an unknown mode keeps the instance from loading
+sandbox.mode | processes.sandbox decides: auto = workspace-write where the host confines, else unconfined | read-only, workspace-write or danger-full-access; an unknown mode keeps the instance from loading
 sandbox.workspace_root | the start directory | what workspace-write may write to
 sandbox.readable_roots | none: reads everywhere | folders a confined command may read besides the system's and the workspace; relative to the start directory
+sandbox.network_access | true | false: a confined command has no network, loopback only (Linux)
 @{body}
 
 The @{tt}config:@{utt} block in the plugin's @{tt}schema.yaml@{utt} only

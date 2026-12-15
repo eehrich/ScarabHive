@@ -75,6 +75,10 @@ network:
 # agent runs are not held to it. 0 = no limit. Changes need a restart.
 processes: # type ProcessesConfig
   memory_limit_gb: 20
+  # Terminal commands, where a terminal's own sandbox block names no mode: auto confines them to the
+  # terminal's workspace where this host can (Linux with bubblewrap) and logs what is missing elsewhere
+  # (Windows, macOS, containers); off runs them unconfined. Set it in config/local.yaml. Needs a restart.
+  # sandbox: auto
 
 # define the agent which will be startet by default if no other agent is specified
 default_agent: chat_agent

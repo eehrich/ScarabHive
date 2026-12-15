@@ -282,8 +282,8 @@ class TestConfigIsValidatedAtLoad:
         with pytest.raises(ValueError, match="unknown sandbox mode"):
             ProcessSandbox.from_config({"mode": "workspace_write"}, base=tmp_path)
 
-    def test_absent_config_is_full_access(self, tmp_path):
-        assert ProcessSandbox.from_config(None, base=tmp_path).mode == \
+    def test_absent_config_with_the_default_off_is_full_access(self, tmp_path):
+        assert ProcessSandbox.from_config(None, base=tmp_path, default="off").mode == \
             "danger-full-access"
 
     def test_workspace_root_defaults_to_the_base(self, tmp_path):
@@ -408,7 +408,8 @@ class TestBubblewrapIsFoundOnlyWhereRootPutIt:
     def test_a_bwrap_that_confines_is_taken(self, monkeypatch):
         self.stand_in(monkeypatch, escapes=False)
         backend = ps._probe_bubblewrap()
-        assert backend is not None and backend.executable == sys.executable, ps._backend_problem
+        # The probe takes the resolved path: a venv's python is a symlink.
+        assert backend is not None and backend.executable == os.path.realpath(sys.executable), ps._backend_problem
 
     def test_a_bwrap_others_could_have_planted_is_refused(self, monkeypatch):
         self.stand_in(monkeypatch, escapes=False)
@@ -685,9 +686,8 @@ class TestReadableRoots:
         {"mode": "read-only", "readable_roots": "src"},
         {"mode": "read-only", "readable_roots": ["src", ""]},
         {"mode": "read-only", "readable_roots": [3]},
-        {"readable_roots": ["src"]},
         {"mode": "danger-full-access", "readable_roots": ["src"]},
-    ], ids=["bare_value", "empty_entry", "not_a_path", "no_mode", "full_access"])
+    ], ids=["bare_value", "empty_entry", "not_a_path", "full_access"])
     def test_a_setting_that_would_hold_nothing_refuses_to_load(self, tmp_path, config):
         with pytest.raises(ValueError, match="readable_roots"):
             ProcessSandbox.from_config(config, base=tmp_path)
@@ -710,6 +710,176 @@ class TestReadableRoots:
         assert sandbox.describe_for_model().startswith("Commands are refused here")
         assert ProcessSandbox(mode="read-only", workspace_root=tmp_path).describe_for_model().startswith(
             "Commands run sandboxed")
+
+
+class TestNetworkAccess:
+    """``network_access: false`` as Codex names it: the command gets a network namespace of its own (loopback
+    only). Measured live under bubblewrap: see the commit; the argv and the load rules here."""
+
+    @staticmethod
+    def _argv(sandbox):
+        return list(ps._Bubblewrap("/usr/bin/bwrap").wrap(sandbox, CMD, None).argv)
+
+    def test_off_unshares_the_network(self, tmp_path):
+        sandbox = ProcessSandbox.from_config({"mode": "workspace-write", "network_access": False}, base=tmp_path)
+        argv = self._argv(sandbox)
+        assert "--unshare-net" in argv[:argv.index("--")]
+
+    @pytest.mark.parametrize("config", [{"mode": "workspace-write"}, {"mode": "read-only", "network_access": True}])
+    def test_by_default_the_network_stays(self, tmp_path, config):
+        assert "--unshare-net" not in self._argv(ProcessSandbox.from_config(config, base=tmp_path))
+
+    def test_without_a_mode_it_asks_for_confinement_even_when_the_default_is_off(self, tmp_path):
+        sandbox = ProcessSandbox.from_config({"network_access": False}, base=tmp_path, default="off")
+        assert (sandbox.mode, sandbox.network_access) == ("workspace-write", False)
+
+    def test_naming_it_open_asks_for_nothing(self, tmp_path):
+        sandbox = ProcessSandbox.from_config({"network_access": True}, base=tmp_path, default="off")
+        assert sandbox.mode == "danger-full-access"
+
+    def test_off_loads_the_filter_through_a_launcher(self, tmp_path):
+        """bwrap reads ``--seccomp 9`` from fd 9, which the shell in front opens from the filter file."""
+        argv = self._argv(ProcessSandbox(mode="workspace-write", workspace_root=tmp_path, network_access=False))
+        launcher = argv[:argv.index("/usr/bin/bwrap")]
+        assert launcher[:2] == ["/bin/sh", "-c"] and "9<" in launcher[2]
+        assert Path(launcher[-1]).read_bytes() == ps._no_network_filter()
+        assert argv[argv.index("--seccomp") + 1] == "9"
+
+    def test_open_needs_no_launcher(self, tmp_path):
+        argv = self._argv(ProcessSandbox(mode="workspace-write", workspace_root=tmp_path))
+        assert argv[0] == "/usr/bin/bwrap" and "--seccomp" not in argv
+
+    def test_a_host_that_cannot_cut_it_refuses_the_command(self, tmp_path, monkeypatch):
+        backend = ps._Bubblewrap("/usr/bin/bwrap")
+        backend._network_problem = "bwrap: loopback: Failed RTM_NEWADDR"
+        monkeypatch.setattr(ps, "_select_backend", lambda: backend)
+        sandbox = ProcessSandbox(mode="workspace-write", workspace_root=tmp_path, network_access=False)
+        with pytest.raises(SandboxUnavailable, match="RTM_NEWADDR"):
+            sandbox.confine(CMD)
+
+
+    def test_off_hides_the_hosts_run_where_the_whole_root_shows(self, tmp_path):
+        """systemd-resolved answered DNS over D-Bus from a cage without network and sent the query out (measured)."""
+        argv = self._argv(ProcessSandbox(mode="workspace-write", workspace_root=tmp_path, network_access=False))
+        pairs = [argv[i:i + 2] for i in range(len(argv))]
+        at = pairs.index(["--tmpfs", "/run"])
+        assert pairs.index(["--ro-bind", "/"]) < at < argv.index(str(tmp_path)), "after the root, before the workspace"
+
+    @pytest.mark.parametrize("sandbox", [
+        dict(network_access=True), dict(network_access=False, readable_roots=(Path("/srv/docs"),))],
+        ids=["network_on", "readable_roots"])
+    def test_run_stays_where_the_network_is_on_or_run_is_not_there(self, tmp_path, sandbox):
+        argv = self._argv(ProcessSandbox(mode="workspace-write", workspace_root=tmp_path, **sandbox))
+        assert ["--tmpfs", "/run"] not in [argv[i:i + 2] for i in range(len(argv))]
+
+    def test_a_filter_file_that_is_not_ours_any_more_is_written_anew(self):
+        first = ps._no_network_filter_path()
+        Path(first).write_bytes(b"\x06\x00\x00\x00\x00\x00\xff\x7f")  # return ALLOW: an allow-all
+        second = ps._no_network_filter_path()
+        assert second != first and Path(second).read_bytes() == ps._no_network_filter()
+
+    def test_a_check_that_could_not_run_is_asked_again(self, monkeypatch):
+        backend = ps._Bubblewrap("/usr/bin/bwrap")
+        def timeout(*args, **kwargs):
+            raise ps.subprocess.TimeoutExpired("bwrap", 10)
+        monkeypatch.setattr(ps.subprocess, "run", timeout)
+        assert "did not run" in backend.network_problem()
+        assert backend._network_problem is None
+
+    @pytest.mark.skipif(os.name == "nt", reason="runs a shell script as the bwrap")
+    def test_a_bwrap_that_cannot_cut_it_is_found_by_running_it(self, tmp_path):
+        fake = tmp_path / "bwrap"
+        fake.write_text("#!/bin/sh\necho 'bwrap: loopback: Failed RTM_NEWADDR' >&2\nexit 1\n")
+        fake.chmod(0o755)
+        problem = ps._Bubblewrap(str(fake)).network_problem()
+        assert "exit 1" in problem and "RTM_NEWADDR" in problem
+
+    @pytest.mark.skipif(os.name == "nt", reason="runs the launcher")
+    def test_the_launcher_hands_bwrap_the_filter_on_fd_9(self, tmp_path):
+        out, fake = tmp_path / "fd9", tmp_path / "bwrap"
+        fake.write_text(f"#!/bin/sh\ncat <&9 > '{out}'\n")
+        fake.chmod(0o755)
+        argv = ps._Bubblewrap(str(fake)).wrap(
+            ProcessSandbox(mode="read-only", workspace_root=tmp_path, network_access=False), CMD, None).argv
+        ps.subprocess.run(argv, check=True, timeout=10)
+        assert out.read_bytes() == ps._no_network_filter()
+
+
+def _run_bpf(program: bytes, nr: int, arch: int, arg0: int = 0) -> int:
+    """Run a classic-BPF seccomp program over one seccomp_data (nr, arch, ip, args) -- the instructions
+    the filter uses: load word, jeq, jge, return."""
+    import struct
+    data = struct.pack("=iIQ6Q", nr, arch, 0, arg0, 0, 0, 0, 0, 0)
+    code = [struct.unpack_from("=HBBI", program, i) for i in range(0, len(program), 8)]
+    pc, acc = 0, 0
+    while True:
+        op, jt, jf, k = code[pc]
+        if op == 0x20:
+            acc = struct.unpack_from("=I", data, k)[0]
+        elif op in (0x15, 0x35):
+            taken = acc == k if op == 0x15 else acc >= k
+            pc += jt if taken else jf
+        elif op == 0x06:
+            return k
+        else:
+            raise AssertionError(f"unexpected BPF op {op:#x}")
+        pc += 1
+
+
+class TestTheNoNetworkFilter:
+    """What the kernel answers, by running the program the filter file holds. Live under bwrap: see the commit."""
+
+    X86, ARM, I386 = 0xC000003E, 0xC00000B7, 0x40000003
+    ALLOW = 0x7FFF0000
+    EAFNOSUPPORT = 0x00050000 | 97
+    ENOSYS = 0x00050000 | 38
+
+    @pytest.mark.parametrize("machine,arch,socket_nr", [("x86_64", X86, 41), ("aarch64", ARM, 198)])
+    @pytest.mark.parametrize("family,allowed", [(1, True), (2, True), (10, True), (16, True),
+                                                (40, False), (17, False), (31, False), (0, False)],
+                             ids=["unix", "inet", "inet6", "netlink", "vsock", "packet", "bluetooth", "unspec"])
+    def test_socket_opens_only_the_families_the_namespace_holds(self, machine, arch, socket_nr, family, allowed):
+        verdict = _run_bpf(ps._no_network_filter(machine), socket_nr, arch, family)
+        assert verdict == (self.ALLOW if allowed else self.EAFNOSUPPORT)
+
+    def test_only_the_low_half_counts_as_the_kernel_reads_an_int(self):
+        assert _run_bpf(ps._no_network_filter("x86_64"), 41, self.X86, (1 << 32) | 40) == self.EAFNOSUPPORT
+
+    @pytest.mark.parametrize("machine,arch", [("x86_64", X86), ("aarch64", ARM)])
+    def test_other_syscalls_pass(self, machine, arch):
+        assert _run_bpf(ps._no_network_filter(machine), 0, arch, 40) == self.ALLOW
+
+    @pytest.mark.parametrize("nr,arch", [(425, X86), (425, ARM), (0x40000000 | 41, X86), (102, I386)],
+                             ids=["io_uring_x86", "io_uring_arm", "x32", "foreign_arch"])
+    def test_the_ways_around_the_family_check_are_closed(self, nr, arch):
+        machine = "aarch64" if arch == self.ARM else "x86_64"
+        assert _run_bpf(ps._no_network_filter(machine), nr, arch, 2) == self.ENOSYS
+
+    def test_an_architecture_without_a_filter_refuses(self):
+        with pytest.raises(SandboxUnavailable, match="architecture"):
+            ps._no_network_filter("riscv64")
+
+    @pytest.mark.parametrize("config", [
+        {"mode": "danger-full-access", "network_access": False},
+        {"mode": "workspace-write", "network_access": "false"},
+        {"mode": "workspace-write", "network_access": 0},
+    ], ids=["full_access", "string", "number"])
+    def test_a_setting_that_would_hold_nothing_refuses_to_load(self, tmp_path, config):
+        with pytest.raises(ValueError, match="network_access"):
+            ProcessSandbox.from_config(config, base=tmp_path)
+
+    def test_seatbelt_refuses_it_rather_than_leaving_the_network_open(self, tmp_path):
+        sandbox = ProcessSandbox(mode="workspace-write", workspace_root=tmp_path, network_access=False)
+        with pytest.raises(SandboxUnavailable, match="network_access"):
+            ps._Seatbelt("/usr/bin/sandbox-exec", str(tmp_path / "t")).wrap(sandbox, CMD, None)
+
+    def test_the_model_is_told(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(ps, "_host", lambda: "linux")
+        sandbox = ProcessSandbox(mode="workspace-write", workspace_root=tmp_path, network_access=False)
+        assert "no network" in sandbox.describe_for_model()
+        assert "no network" not in ProcessSandbox(mode="workspace-write", workspace_root=tmp_path).describe_for_model()
+        monkeypatch.setattr(ps, "_host", lambda: "macos")
+        assert sandbox.describe_for_model().startswith("Commands are refused here")
 
 
 class TestTheProbeAsksTheRightQuestions:

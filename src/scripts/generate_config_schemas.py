@@ -252,6 +252,8 @@ def build_config_part_schema() -> dict:
     _allow_empty_hook_keys(defs["GlobalHooksConfig"], defs)
     schema["properties"]["hooks"] = _null_or(schema["properties"]["hooks"])
 
+    # Like the master-only sections: an include's processes.sandbox is dropped (config/layers.py).
+    del defs["ProcessesConfig"]["properties"]["sandbox"]
     # A null section (every line commented out) sets nothing in the loader.
     properties = {name: value if name == "hooks" else _null_or(value)
                   for name, value in schema["properties"].items() if name not in MASTER_ONLY_SECTIONS}
@@ -261,7 +263,8 @@ def build_config_part_schema() -> dict:
         "description": (
             "JSON Schema for a config file pulled in by config/config.yaml's "
             "includes: (agent configs, mcp_servers.yaml). Any section but paths, "
-            "auth, includes and files, which config.yaml sets; config/local.yaml "
+            "auth, includes and files, which config.yaml sets, and not "
+            "processes.sandbox; config/local.yaml "
             "may set paths and auth too, and an include config.yaml names by its "
             "path auth's route rules (config/security.yaml, which this schema "
             "does not describe). " + _GENERATED_NOTE
