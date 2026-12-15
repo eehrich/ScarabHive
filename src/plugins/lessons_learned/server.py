@@ -302,7 +302,7 @@ class LessonsLearnedServer(SchemaBasedHookToolServer):
         # Vector store for semantic search/dedup
         self.vector_store_path = self.db_path.parent / "vectors"
         self.vector_store_path.mkdir(parents=True, exist_ok=True)
-        self.vector_store = VectorStore(persist_path=str(self.vector_store_path))
+        self._vector_store: Optional[VectorStore] = VectorStore(persist_path=str(self.vector_store_path))
         #: Agents whose rows and vectors were reconciled in this process
         #: (_heal_index); a failed vector write or delete forgets the agent again.
         self._indexed_agents: set[str] = set()
@@ -2279,3 +2279,23 @@ class LessonsLearnedServer(SchemaBasedHookToolServer):
 
         logger.info(f"Extraction for '{agent_name}': {totals}")
         return HookResult(success=True, modified=False, metadata=totals)
+
+    async def stop_plugin(self) -> None:
+        """Release the vector store -- the framework's one teardown hook (capabilities.stop_plugin),
+        reached through the hybrid plugin. Left open, every server that goes (a plugin reload, a test)
+        keeps its chroma client with the store's files and its runtime's threads."""
+        store, self._vector_store = self._vector_store, None
+        if store is not None:
+            await asyncio.to_thread(store.close)
+
+    @property
+    def vector_store(self) -> VectorStore:
+        """The store; opened afresh after stop_plugin closed it -- a plugin stopped at shutdown stays
+        startable (PluginToolRegistry.shutdown_all)."""
+        if self._vector_store is None:
+            self._vector_store = VectorStore(persist_path=str(self.vector_store_path))
+        return self._vector_store
+
+    @vector_store.setter
+    def vector_store(self, store: VectorStore) -> None:
+        self._vector_store = store

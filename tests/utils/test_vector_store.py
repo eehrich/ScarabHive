@@ -527,10 +527,26 @@ class TestVectorStoreConcurrency:
 
     def test_reentrant_lock_allows_nested_calls(self, store):
         """The lock is reentrant: a synchronized method may call another."""
-        # close() is @_synchronized and is safe to call twice; a non-reentrant
+        # close() takes the lock and is safe to call twice; a non-reentrant
         # lock would be fine here, but this documents the reentrancy guarantee.
         store.close()
         store.close()  # must not deadlock
+
+    def test_a_closed_store_refuses_instead_of_reopening(self, store):
+        """An operation bound before close -- ``to_thread(owner.store.add, ...)``
+        racing the owner's stop -- must not open a client on the released
+        access: nothing would ever close it again.
+
+        Mutation: drop the ``_released`` check in ``_synchronized`` -> the add
+        goes through and this test fails.
+        """
+        store.add("notes", ids=["a"], documents=["before"], embeddings=[[0.1] * 384])
+        store.close()
+
+        with pytest.raises(RuntimeError, match="is closed"):
+            store.add("notes", ids=["b"], documents=["after"], embeddings=[[0.2] * 384])
+        with pytest.raises(RuntimeError, match="is closed"):
+            store.count("notes")
 
 
 class TestCloseReleasesChromaSystem:

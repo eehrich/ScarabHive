@@ -100,6 +100,10 @@ class LessonsLearnedHybridPlugin:
         """Return FastAPI router for web UI."""
         return self.web_factory.get_web_router()
 
+    async def stop_plugin(self) -> None:
+        """The framework's teardown reaches this object, not the server: pass it on."""
+        await self.server.stop_plugin()
+
     def get_static_assets(self) -> Path:
         """The panel's script and stylesheet, served under /plugins/<name>/static/."""
         return Path(__file__).parent / "static"

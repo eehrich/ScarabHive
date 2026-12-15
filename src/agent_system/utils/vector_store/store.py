@@ -27,10 +27,20 @@ def _synchronized(method):
     The bug this guards against: callers fan operations out via
     asyncio.to_thread, so the single sqlite3.Connection / shared chroma dict
     would be used from multiple threads concurrently. See VectorStore.__init__.
+
+    A closed store refuses: its access is released, so the client an operation
+    would open hangs on an access nobody closes again. The call that gets here
+    after close was bound before it -- ``to_thread(owner.store.add, ...)``
+    racing the owner's stop -- and the owner no longer holds this store.
     """
     @functools.wraps(method)
     def wrapper(self, *args, **kwargs):
         with self._lock:
+            if self._released:
+                raise RuntimeError(
+                    f"VectorStore at {self.persist_path} is closed; "
+                    f"{method.__name__}() needs a new one"
+                )
             return method(self, *args, **kwargs)
     return wrapper
 
@@ -91,11 +101,12 @@ class VectorStore:
 
         logger.info(f"VectorStore initialized: path={persist_path}, backend={backend}")
     
-    @_synchronized
     def close(self) -> None:
-        """Close connections and release resources."""
-        self._backend.close()
-        if not self._released:
+        """Close connections and release resources; a second close does nothing."""
+        with self._lock:  # not @_synchronized: that refuses a closed store
+            if self._released:
+                return
+            self._backend.close()
             self._released = True
             if _release_access(self._access, self._access_key):
                 self._access.close_client()
