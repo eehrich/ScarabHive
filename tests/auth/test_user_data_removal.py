@@ -169,8 +169,8 @@ def test_a_new_account_of_a_name_with_old_data_is_refused_until_the_data_is_gone
     body = {"username": "Eve", "email": "eve2@example.com", "password": PASSWORD}
     refused = client.post("/admin/users", json=body)
     assert refused.status_code == 400 and "purge" in refused.json()["detail"]
-    for name in ("Eve", "eve"):  # the folders a later account would read
-        assert (store / "sessions" / name).exists()
+    # The data stays where it lies -- under "Eve"; on Windows "eve" names the same folder, on Linux it is none.
+    assert (store / "sessions" / "Eve").exists()
 
 
 def test_self_registration_on_such_a_name_learns_nothing_about_the_deleted_account(web):
