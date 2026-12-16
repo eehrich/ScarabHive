@@ -56,7 +56,7 @@ Response Requirements:
 def parse_evaluation_file(file_path: Path) -> list[dict[str, Any]]:
     """Parse XML evaluation file with qa_pair elements."""
     try:
-        tree = ET.parse(file_path)
+        tree = ET.parse(file_path)  # noqa: S314 -- an evaluation file the user wrote
         root = tree.getroot()
         evaluations = []
 

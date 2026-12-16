@@ -67,8 +67,13 @@ New user | opens the form for a new account
 Edit (pencil) | opens the form with the account's e-mail, full name, role and state
 Deactivate (ban) | asks, then switches the account off
 Activate (check) | shown instead on an inactive account; switches it on again
-Delete (bin) | asks, then deletes the account; it cannot be undone
+Remove data (eraser) | asks, then removes everything kept under the account -- sessions, their backups, the archive, handed-over files, what plugins hold -- and keeps the account; runs still going in its sessions stop; it cannot be undone
+Delete (bin) | asks, then deletes the account and everything kept under it; it cannot be undone
 @{body}
+
+Remove data is for someone who has left while the account is to stay for
+the record; a toast says what went. Deleting removes the same and the
+account with it.
 
 @{h2}The form
 
@@ -83,7 +88,7 @@ appears in the form and nothing is saved; see @{" Account rules " link rules}.
 
 @{h2}Your own account
 
-You cannot deactivate, delete or demote yourself here: those buttons are
+You cannot deactivate, delete, demote yourself or remove your own data here: those buttons are
 off on your row, and in the form role and Active are locked with a note
 that another admin changes them. The server refuses the same, whatever a
 client sends. You can change your own e-mail, full name and password. A
@@ -175,6 +180,7 @@ password | yes; their other logins end, this browser's login is renewed (a cooki
 role other than admin | no (409)
 deactivate | no (409)
 delete | no (409)
+remove its data | no (409)
 @{body}
 
 @{h2}The last admin
@@ -218,7 +224,8 @@ GET | / | the panel page
 GET | /users | @{tt}{"me": <your id>, "users": [...]}@{utt}: every account, newest first
 POST | /users | creates an account: username, email, password; full_name, role, is_active optional
 PUT | /users/{id} | changes any of email, full_name, role, is_active, password; only the fields sent
-DELETE | /users/{id} | deletes the account; answers @{tt}{"deleted": <id>}@{utt}
+DELETE | /users/{id} | deletes the account and its data; answers @{tt}{"deleted": <id>, "removed": {...}, "summary": "..."}@{utt}
+DELETE | /users/{id}/data | removes the account's data, keeps the account; answers @{tt}{"user": <id>, "removed": {...}, "summary": "..."}@{utt}
 @{body}
 
 Each account in an answer has @{tt}id@{utt}, @{tt}username@{utt},

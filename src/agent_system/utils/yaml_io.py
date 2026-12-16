@@ -48,7 +48,7 @@ def safe_load(stream: str | bytes | IO[str] | IO[bytes]) -> Any:
     """
     active = loader()
     try:
-        return yaml.load(stream, Loader=active)
+        return yaml.load(stream, Loader=active)  # noqa: S506 -- a SafeLoader
     except (yaml.YAMLError, UnicodeEncodeError):
         if active is not yaml.SafeLoader and isinstance(stream, (str, bytes)):
             return yaml.load(stream, Loader=yaml.SafeLoader)

@@ -103,7 +103,7 @@ def renew_own_login(response: Response, user, generation: int, request: Optional
     _set_session_cookie(response, create_access_token(
         data=_claims(user, generation + 1, signed_in),
         expires_delta=_security.access_lifetime(signed_in, signed_in),
-        token_type="access",
+        token_type="access",  # noqa: S106 -- a token type or marker, not a secret
     ), request)
 
 
@@ -157,6 +157,13 @@ async def register(
     if not settings.enabled:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Self-registration is disabled on this server")
+    from agent_system.services.user_data import NameHoldsData, refuse_name_with_data
+    try:
+        refuse_name_with_data(user_data.username)
+    except NameHoldsData:
+        # whoever registers learns nothing about a deleted account: the name is just not free
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=f"Username '{user_data.username}' is not available")
     try:
         user_in_db = db.create_user(UserCreate(
             **user_data.model_dump(), role=UserRole(settings.default_role),
@@ -244,7 +251,7 @@ async def login(
     access_token = create_access_token(
         data=_claims(user, generation, signed_in),
         expires_delta=access_token_expires,
-        token_type="access",
+        token_type="access",  # noqa: S106 -- a token type or marker, not a secret
     )
 
     # Create refresh token (never longer than the session limit)
@@ -252,7 +259,7 @@ async def login(
     refresh_token = create_access_token(
         data=_claims(user, generation, signed_in),
         expires_delta=refresh_token_expires,
-        token_type="refresh",
+        token_type="refresh",  # noqa: S106 -- a token type or marker, not a secret
     )
 
     # Update last login
@@ -266,7 +273,7 @@ async def login(
     return Token(
         access_token=access_token,
         refresh_token=refresh_token,
-        token_type="bearer",
+        token_type="bearer",  # noqa: S106 -- a token type or marker, not a secret
         expires_in=int(access_token_expires.total_seconds()),
     )
 
@@ -328,7 +335,7 @@ async def refresh_token(
     # Decode and validate refresh token
     token_data = decode_access_token(refresh_request.refresh_token)
 
-    if not token_data or token_data.token_type != "refresh":
+    if not token_data or token_data.token_type != "refresh":  # noqa: S105 -- a name or marker, not a secret
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid refresh token",
@@ -368,7 +375,7 @@ async def refresh_token(
     access_token = create_access_token(
         data=_claims(user, token_data.generation, signed_in),  # the count just checked, not one read again
         expires_delta=access_token_expires,
-        token_type="access",
+        token_type="access",  # noqa: S106 -- a token type or marker, not a secret
     )
 
     # Optionally create new refresh token (rotation)
@@ -376,7 +383,7 @@ async def refresh_token(
     new_refresh_token = create_access_token(
         data=_claims(user, token_data.generation, signed_in),
         expires_delta=refresh_token_expires,
-        token_type="refresh",
+        token_type="refresh",  # noqa: S106 -- a token type or marker, not a secret
     )
 
     logger.info(f"Token refreshed for user: {user.username}")
@@ -384,7 +391,7 @@ async def refresh_token(
     return Token(
         access_token=access_token,
         refresh_token=new_refresh_token,
-        token_type="bearer",
+        token_type="bearer",  # noqa: S106 -- a token type or marker, not a secret
         expires_in=int(access_token_expires.total_seconds()),
     )
 
@@ -422,6 +429,54 @@ async def put_my_preferences(
 ):
     """Replace the signed-in user's display preferences (the whole object: what is left out is the default)."""
     return db.set_preferences(current_user.id, preferences)
+
+
+@router.get("/me/export")
+async def export_my_data(
+    current_user: User = Depends(get_current_active_user),
+    db: UserDatabase = Depends(get_db),
+):
+    """Everything kept for the signed-in user, as one zip to download: the account and its settings, the
+    sessions (as recorded and as markdown), the archive, handed-over files and what plugins keep for
+    them (services/user_data.py). Only one's own: there is no user to name."""
+    import tempfile
+    from datetime import datetime, timezone
+    from fastapi.responses import StreamingResponse
+    from agent_system.services.user_data import export_user_data
+
+    account = {
+        "username": current_user.username,
+        "email": current_user.email,
+        "full_name": current_user.full_name,
+        "role": current_user.role,
+        "created_at": current_user.created_at,
+        "last_login": current_user.last_login,
+        "preferences": db.get_preferences(current_user.id).model_dump(mode="json"),
+    }
+    # An anonymous file, gone when closed: a download broken off leaves nobody's data behind.
+    target = tempfile.TemporaryFile()
+    try:
+        await export_user_data(current_user.username, account, target)
+        size = target.tell()
+        target.seek(0)
+    except BaseException:
+        target.close()
+        raise
+
+    def chunks():
+        try:
+            while block := target.read(1024 * 1024):
+                yield block
+        finally:
+            target.close()
+
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    logger.info("User %s exported their data", current_user.username)
+    return StreamingResponse(chunks(), media_type="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="scarabhive-{current_user.username}-{stamp}.zip"',
+        "Content-Length": str(size),
+        "Cache-Control": "no-store",
+    })
 
 
 @router.patch("/me", response_model=User)

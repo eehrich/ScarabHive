@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any, Optional
 from urllib.parse import urlsplit
 
 from agent_system.paths import PROJECT_ROOT, data_path, resolve_data_path
+from agent_system.services.user_data import register_user_data_holder
 from agent_system.tools.schema_based import SchemaBasedToolServer
 from agent_system.utils.params import as_int
 
@@ -248,6 +249,12 @@ class ForgeServer(SchemaBasedToolServer):
         self.events = Store(data_path("forge", "events.db"))
         self.hooks_plugin = ForgeHooks(name, self.events)
         self._intake = Intake(self)
+        # a deleted user's bindings and messages go with the account (agent_system/services/user_data.py)
+        register_user_data_holder(name, self)
+
+    async def remove_user_data(self, username: str, session_ids: list[str]) -> int:
+        """Delete the bindings, waiting messages and outcomes of a deleted user and their sessions."""
+        return await asyncio.to_thread(self.events.delete_user, username, session_ids)
 
     def _load(self, hosts: Any, repos: Any) -> None:
         """Repositories whose host, provider and token are all there. A broken

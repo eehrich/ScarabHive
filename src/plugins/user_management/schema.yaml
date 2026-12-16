@@ -46,4 +46,10 @@ web_ui:
       method: "DELETE"
       handler: "delete_user"
       response_type: "json"
-      description: "Delete an account"
+      description: "Delete an account, and everything kept under it"
+
+    - path: "/users/{user_id}/data"
+      method: "DELETE"
+      handler: "remove_data"
+      response_type: "json"
+      description: "Remove everything kept under an account; the account stays"

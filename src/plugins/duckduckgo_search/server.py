@@ -101,7 +101,7 @@ class DuckDuckGoSearchServer(SchemaBasedToolServer):
                 # land here too; every one of these is worth another attempt.
                 if attempt == MAX_ATTEMPTS - 1:
                     return await self._failed(status, query, e)
-                delay = 2 ** attempt + random.uniform(0, 1)
+                delay = 2 ** attempt + random.uniform(0, 1)  # noqa: S311 -- jitter, order or load spread, not a secret
                 logger.warning("DuckDuckGo attempt %d failed (%s); retrying in %.1fs",
                                attempt + 1, type(e).__name__, delay)
                 await asyncio.sleep(delay)

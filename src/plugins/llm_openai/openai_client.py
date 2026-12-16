@@ -273,7 +273,7 @@ class OpenAIAsyncClient(LLMClient):
                 # No wait helps a spent quota, and one past the cap is not slept
                 # here: the server blocks the model for it and falls back.
                 return None
-            return "Rate limit (429)", (max(hint, backoff) if hint else backoff + random.random() * 0.5)
+            return "Rate limit (429)", (max(hint, backoff) if hint else backoff + random.random() * 0.5)  # noqa: S311 -- jitter, order or load spread, not a secret
         if status is not None and status >= 500:
             return f"Server error ({status})", backoff
         if status is None and isinstance(error, (APIConnectionError, *NETWORK_ERRORS)) \

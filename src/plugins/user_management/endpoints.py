@@ -75,7 +75,9 @@ class UserManagementWebEndpoints:
         # (strict_content_type, on by default); before, it read it as JSON, and a router that turns that off does.
         if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
             raise HTTPException(status_code=415, detail="Send the account as JSON")
+        from agent_system.services.user_data import refuse_name_with_data
         try:
+            refuse_name_with_data(user.username)
             created = db.create_user(user)
         except ValueError as error:
             raise HTTPException(status_code=409, detail=str(error))
@@ -109,7 +111,25 @@ class UserManagementWebEndpoints:
         admin, db = await self._admin(request)
         if user_id == admin.id:
             raise HTTPException(status_code=409, detail="You cannot delete your own account")
-        if not db.delete_user(user_id):
+        user = db.get_user_by_id(user_id)
+        if user is None or not db.delete_user(user_id):
             raise HTTPException(status_code=404, detail="User not found")
+        # the account first, so nobody signs in with it while its data goes
+        from agent_system.services.user_data import remove_user_data
+        removal = await remove_user_data(user.username)
         logger.info("Admin %s deleted user %s", admin.username, user_id)
-        return {"deleted": user_id}
+        return {"deleted": user_id, "removed": removal.as_dict(), "summary": removal.summary()}
+
+    async def remove_data(self, request: Request, user_id: int):
+        """Everything kept under the user goes, the account stays (someone left; the account is kept for
+        the record)."""
+        admin, db = await self._admin(request)
+        if user_id == admin.id:
+            raise HTTPException(status_code=409, detail="You cannot remove your own data here")
+        user = db.get_user_by_id(user_id)
+        if user is None:
+            raise HTTPException(status_code=404, detail="User not found")
+        from agent_system.services.user_data import remove_user_data
+        removal = await remove_user_data(user.username)
+        logger.info("Admin %s removed the data of user %s", admin.username, user_id)
+        return {"user": user_id, "removed": removal.as_dict(), "summary": removal.summary()}

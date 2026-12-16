@@ -27,7 +27,7 @@ ICONS = sorted({
     "sun", "moon", "monitor", "user", "log-out", "settings", "key-round",
     # actions
     "refresh-cw", "play", "square", "paperclip", "send-horizontal", "plus",
-    "trash-2", "pencil", "copy", "check", "download", "upload", "filter",
+    "trash-2", "eraser", "pencil", "copy", "check", "download", "upload", "filter",
     "arrow-up", "arrow-down", "rotate-ccw", "save", "eye", "eye-off", "link", "power",
     # debugger (stategraph)
     "pause", "step-forward", "circle-dot", "crosshair",
@@ -75,7 +75,7 @@ _BODY = re.compile(r"<svg[^>]*>(.*)</svg>", re.DOTALL)
 
 
 def fetch(path: str) -> str:
-    with urllib.request.urlopen(f"{SOURCE}/{path}", timeout=30) as response:
+    with urllib.request.urlopen(f"{SOURCE}/{path}", timeout=30) as response:  # noqa: S310 -- a fixed https URL
         return response.read().decode("utf-8")
 
 
