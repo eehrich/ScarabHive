@@ -60,7 +60,9 @@ it; the Seatbelt profile closes the macOS channels it can name (see there).
 Nor does it bind an unconfined tool that writes into the workspace and
 follows a symlink a confined process left there. One deferred channel both
 backends do close: the git hooks and config of the workspace's repository,
-which the next unconfined ``git`` would run. What the modes hold is the
+which the next unconfined ``git`` would run -- in their place only: a
+``.git/commondir`` a command writes sends that git to a directory of the
+command's own (measured, open). What the modes hold is the
 process and everything it spawns.
 
 **The default** -- a ``sandbox:`` block that names no mode, or none at all --
@@ -399,12 +401,34 @@ def _private_places() -> tuple[Path, tuple[Path, ...], tuple[Path, ...]]:
     """The installation's private places (``path_sandbox.private_places``), read at each wrap -- they are
     configurable: the secrets directory (its ``*.env`` files are the private ones), the private files -- the user
     store with its companion files, and ``paths.secrets_file`` (path_sandbox.private_files) -- and the private
-    directories."""
+    directories. Where each place led when this process first asked stays in the answer: where the data directory
+    is a link in the workspace, a command can replace the link, and the next one would otherwise find the old
+    target unhidden (measured: ``rm data && mkdir data``, then the user store read). The first target only: one a
+    command made up must not stay hidden, or refuse another terminal's workspace, after it is gone."""
     from agent_system.utils import path_sandbox  # lazily: it reads the configuration
 
     secrets, users_db, folders = path_sandbox.private_places()
     stores = (*(Path(f"{users_db}{suffix}") for suffix in path_sandbox._DB_COMPANIONS), *path_sandbox.private_files())
+    # A credential file kept elsewhere and linked in: the link itself is hidden with config/. Remembered from the
+    # first question only: in a replaced config/ a command may make up any number of them.
+    linked = (tuple(entry for entry in sorted(secrets.iterdir()) if ".env" in entry.name.lower() and entry.is_symlink())
+              if secrets.is_dir() else ())
+    for place in (*stores, *(() if _first_folders else linked)):
+        _first_files.setdefault(str(place), os.path.realpath(place))
+    stores += linked
+    for place in (secrets, *folders):
+        _first_folders.setdefault(str(place), os.path.realpath(place))
+    # list(): confine runs in worker threads. A secrets directory that was replaced is hidden whole: none of its
+    # other files is in use any more.
+    now = {os.path.realpath(place) for place in (secrets, *stores, *folders)}
+    stores += tuple(Path(p) for p in dict.fromkeys(list(_first_files.values())) if p not in now)
+    folders += tuple(Path(p) for p in dict.fromkeys(list(_first_folders.values())) if p not in now)
     return secrets, stores, folders
+
+
+#: Each private file and folder, as configured, and where it led when this process first asked.
+_first_files: dict[str, str] = {}
+_first_folders: dict[str, str] = {}
 
 
 def _within(path: Path, place: Path) -> bool:
@@ -463,6 +487,19 @@ def _git_protected(root: Path) -> list[Path]:
             else:  # part of a submodule name with a slash
                 pending.append(child)
     return found
+
+
+def _pinned(root: Path, places: Sequence[Path]) -> list[str]:
+    """Binds that keep the way from ``root`` to each of ``places`` in place: every directory between them, onto
+    itself, outermost first. A mount point cannot be renamed or removed, but a directory ABOVE one can -- and the
+    masks are computed by path for each command, so ``mv data d2`` left the next command the user store, the
+    sessions and (through a workspace above the installation) the credentials under a name no mask knew
+    (measured). Writing in those directories goes on. Both arguments resolved. Not for the directories below
+    .git: a writable bind follows a link a command left in its source (measured: .git/worktrees as a link made
+    the folder above the workspace writable), and any command may make those."""
+    between = {above for place in places for above in place.parents if root in above.parents}
+    return [arg for directory in sorted(between, key=lambda p: (len(p.parts), str(p))) if directory.is_dir()
+            for arg in ("--bind", str(directory), str(directory))]
 
 
 class _Bubblewrap:
@@ -563,6 +600,9 @@ class _Bubblewrap:
         root = str(sandbox.workspace_root)
         if sandbox.mode == "workspace-write":
             wrapped += ["--bind", root, root]
+            secrets, stores, folders = _private_places()
+            wrapped += _pinned(Path(os.path.realpath(root)),
+                               [Path(os.path.realpath(place)) for place in (secrets, *stores, *folders)])
             git = sandbox.workspace_root / ".git"
             if git.is_dir() and not git.is_symlink():
                 wrapped += ["--bind", str(git), str(git)]
@@ -671,7 +711,9 @@ class _Bubblewrap:
             return visible is None or any(_within(place, v) or _within(v, place) for v in visible)
 
         args: list[str] = []
-        if secrets.is_dir() and shown(secrets):
+        hidden_by_tmpfs = secrets.is_dir() and shown(secrets)
+        back: list[Path] = []
+        if hidden_by_tmpfs:
             args += ["--tmpfs", str(secrets)]
             # Under readable_roots with only folders inside it visible, those folders alone come back: the
             # directory's other files are no more there than any other path (measured: config/llm.yaml read).
@@ -698,10 +740,14 @@ class _Bubblewrap:
                 writable = sandbox.mode == "workspace-write" and _within(entry, root)
                 # -try: an entry deleted before bwrap mounts it is skipped, not a failed command (or probe).
                 args += ["--bind-try" if writable else "--ro-bind-try", str(entry), str(entry)]
+                back.append(entry)
             args += ["--remount-ro", str(secrets)]
-        for store in raw_stores:
-            if os.path.isfile(store) and shown(Path(os.path.realpath(store))):
-                args += ["--ro-bind", "/dev/null", os.path.realpath(store)]
+        for store in dict.fromkeys(Path(os.path.realpath(s)) for s in raw_stores):
+            # Gone with the tmpfs already (local.env -> prod.env): no place left to mount over, and bwrap would
+            # refuse every command.
+            gone = hidden_by_tmpfs and _within(store, secrets) and not any(_within(store, entry) for entry in back)
+            if os.path.isfile(store) and shown(store) and not gone:
+                args += ["--ro-bind", "/dev/null", str(store)]
         for folder in dict.fromkeys(folders):
             if folder.is_dir() and shown(folder):
                 args += ["--tmpfs", str(folder), "--remount-ro", str(folder)]

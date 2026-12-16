@@ -411,7 +411,19 @@ on Windows always, on Linux without bubblewrap. So does a sandbox that lists
 @{tt}readable_roots@{utt} without a mode: it asks for confinement. In @{tt}workspace-write@{utt} the
 git hooks and config of the workspace's repository are read-only too. Both
 confining modes hide the installation's credential files, user store and
-session stores, for reading too.
+session stores, for reading too. Under bubblewrap the folders above those
+places cannot be renamed or removed, or a command could move them from
+under the mask. Where the workspace holds the whole installation, that
+makes @{tt}data/@{utt} a mount of its own: @{tt}mv@{utt} across its edge copies,
+@{tt}git mv@{utt} and a program's plain rename there fail with "Invalid
+cross-device link". Such a workspace is no boundary against the
+installation itself: whoever may write its code decides what the next start
+runs. Give an agent you do not trust a project folder.
+
+The git protection covers the hooks and config in their place. A command
+can still write a @{tt}.git/commondir@{utt} that sends git to a prepared
+directory, and the next @{tt}git@{utt} outside the sandbox runs what that
+directory's config names (measured).
 
 Reads stay open everywhere else unless @{tt}sandbox.readable_roots@{utt}
 lists folders: the command then reads the system's own directories

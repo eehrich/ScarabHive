@@ -39,6 +39,8 @@ def no_private_places(tmp_path, monkeypatch):
     """Private places that do not exist: the argv of a test stays its own, not this installation's."""
     gone = tmp_path / "no-installation"
     monkeypatch.setattr(ps, "_private_places", lambda: (gone / "config", (gone / "users.db",), (gone / "sessions",)))
+    monkeypatch.setattr(ps, "_first_files", {})  # what this process hid so far: no other test's folders
+    monkeypatch.setattr(ps, "_first_folders", {})
 
 
 @pytest.fixture
@@ -245,6 +247,14 @@ class TestBubblewrapGitMetadata:
         argv = ps._Bubblewrap("/usr/bin/bwrap").wrap(
             ProcessSandbox(mode="workspace-write", workspace_root=tmp_path), CMD, None).argv
         assert str(git) in self._pairs(argv, "--bind")
+
+    def test_no_directory_below_git_is_bound_writable(self, tmp_path):
+        """A writable bind follows a link in its source, and a command may make one there: .git/worktrees as a
+        link gave the next command the folder above the workspace (measured)."""
+        git = self._repo(tmp_path)
+        argv = ps._Bubblewrap("/usr/bin/bwrap").wrap(
+            ProcessSandbox(mode="workspace-write", workspace_root=tmp_path), CMD, None).argv
+        assert self._pairs(argv, "--bind") == {str(tmp_path), str(git)}
 
     def test_objects_and_refs_stay_writable(self, tmp_path):
         """The walk stops at each git directory: a branch named config is a
@@ -555,6 +565,134 @@ class TestPrivatePlacesAreHidden:
         fixed = profile.index("(deny file-write*\n", deny)
         kept = {params[name] for name in params if name.startswith("PRIVATE_ANCESTOR_") and name in profile[fixed:]}
         assert {str(places["install"] / "config"), str(data), str(places["install"])} <= kept
+
+
+class TestAMaskCannotBeSlippedOff:
+    """The masks go by path, computed for each command: a command that moves the folder above a private place, or
+    replaces a link on the way to it, must not leave the next command the old files. The command line here; by hand
+    the same attacks ran under bwrap 0.9.0: they read and wrote the user store before, and fail now."""
+
+    @pytest.fixture
+    def install(self, tmp_path, monkeypatch):
+        """An installation through the real _private_places; ``data`` is asked for at each call, as there."""
+        from agent_system.utils import path_sandbox
+
+        root = Path(os.path.realpath(tmp_path)) / "above" / "install"
+        (root / "config").mkdir(parents=True)
+        (root / "data" / "sessions").mkdir(parents=True)
+        (root / "data" / "users.db").write_text("")
+        now = {"config": root / "config", "data": root / "data"}
+        monkeypatch.setattr(path_sandbox, "private_places", lambda: (
+            now["config"], now["data"] / "users.db", (now["data"] / "sessions",)))
+        monkeypatch.setattr(path_sandbox, "private_files", lambda: ())
+        monkeypatch.setattr(ps, "_private_places", _PRIVATE_PLACES)
+        return root, now
+
+    @staticmethod
+    def _argv(root, mode="workspace-write"):
+        argv = list(ps._Bubblewrap("/usr/bin/bwrap").wrap(
+            ProcessSandbox(mode=mode, workspace_root=root), CMD, None).argv)
+        return argv[:argv.index("--")]
+
+    @staticmethod
+    def _bound(argv):
+        return [argv[i + 1] for i, a in enumerate(argv) if a == "--bind" and argv[i + 1] == argv[i + 2]]
+
+    def test_the_data_directory_is_a_mount_point_below_the_masks(self, install):
+        root, _ = install
+        argv = self._argv(root)
+        assert self._bound(argv) == [str(root), str(root / "data")]
+        for hidden in (root / "data" / "users.db", root / "data" / "sessions"):
+            assert argv.index(str(hidden)) > argv.index(str(root / "data"))
+
+    def test_every_folder_between_the_workspace_and_a_private_place_is(self, install):
+        root, _ = install
+        top = root.parent.parent
+        assert self._bound(self._argv(top)) == [str(top), str(root.parent), str(root), str(root / "data")]
+
+    def test_nothing_is_bound_writable_for_a_workspace_elsewhere_or_in_read_only(self, install, tmp_path):
+        root, _ = install
+        elsewhere = Path(os.path.realpath(tmp_path)) / "ws"
+        assert self._bound(self._argv(elsewhere)) == [str(elsewhere)]
+        assert self._bound(self._argv(root, mode="read-only")) == []
+
+    def test_a_place_hidden_once_stays_hidden_when_the_path_leads_elsewhere(self, install, tmp_path):
+        root, now = install
+        before = self._argv(root)
+        other = Path(os.path.realpath(tmp_path)) / "other"
+        (other / "config").mkdir(parents=True)
+        now.update(config=other / "config", data=other)
+        argv = self._argv(root)
+        store = argv.index(str(root / "data" / "users.db"))
+        assert argv[store - 2:store] == ["--ro-bind", "/dev/null"]
+        for folder in (root / "data" / "sessions", root / "config"):
+            at = argv.index(str(folder))
+            assert str(folder) in before and argv[at - 1] == "--tmpfs"
+
+    def test_a_target_a_command_made_up_is_hidden_only_while_it_is_there(self, install, tmp_path, monkeypatch):
+        """A private folder linked to another terminal's workspace: that terminal was refused until the process
+        restarted, the link long gone (measured)."""
+        root, _ = install
+        real, leads = os.path.realpath, {}
+        monkeypatch.setattr(os.path, "realpath", lambda p, **kw: leads.get(str(p)) or real(p, **kw))
+        other = Path(real(tmp_path)) / "other"
+        self._argv(other)
+        leads[str(root / "data" / "sessions")] = str(other)
+        with pytest.raises(SandboxUnavailable):
+            self._argv(other)
+        leads.clear()
+        assert self._bound(self._argv(other)) == [str(other)]
+
+    def test_the_target_of_a_linked_credential_file_is_hidden(self, install, tmp_path):
+        root, _ = install
+        target = Path(os.path.realpath(tmp_path)) / "keys"
+        target.write_text("KEY=x")
+        self._link(root / "config" / "local.env", target)
+        argv = self._argv(tmp_path / "ws")
+        at = argv.index(str(target))
+        assert argv[at - 2:at] == ["--ro-bind", "/dev/null"]
+
+    @staticmethod
+    def _link(link, target):
+        try:
+            link.symlink_to(target)
+        except OSError:
+            pytest.skip("this account may not create symlinks")
+
+    def test_a_credential_file_linked_within_config_is_not_mounted_over_twice(self, install, tmp_path):
+        """local.env -> prod.env: the tmpfs over config/ hides both. A mount over the second found no place, bwrap
+        refused every command, and under auto they ran unconfined (measured). A target that comes back is hidden."""
+        root, _ = install
+        config = root / "config"
+        (config / "prod.env").write_text("KEY=x")
+        (config / "keys.txt").write_text("KEY=x")
+        self._link(config / "local.env", config / "prod.env")
+        self._link(config / "other.env", config / "keys.txt")
+        argv = self._argv(tmp_path / "ws")
+        assert str(config / "prod.env") not in argv
+        last = len(argv) - 1 - argv[::-1].index(str(config / "keys.txt"))
+        assert argv[last - 2:last] == ["--ro-bind", "/dev/null"]
+
+    def test_a_credential_link_a_command_made_up_is_forgotten_with_it(self, install, tmp_path):
+        """In a config/ a command put in place of a linked one: its links' targets stayed hidden from every
+        terminal until the process restarted (measured)."""
+        root, _ = install
+        self._argv(root)
+        target = Path(os.path.realpath(tmp_path)) / "theirs"
+        target.write_text("x")
+        link = root / "config" / "made-up.env"
+        self._link(link, target)
+        assert str(target) in self._argv(tmp_path / "ws")
+        link.unlink()
+        assert str(target) not in self._argv(tmp_path / "ws")
+
+    def test_an_unchanged_installation_gets_the_same_command_line_every_time(self, install):
+        root, _ = install
+        argv = self._argv(root)
+        assert argv == self._argv(root)
+        # Asked twice within one command already: config/ taken for an earlier place would be hidden whole.
+        hidden = [argv[i + 1] for i, a in enumerate(argv) if a == "--tmpfs"]
+        assert hidden == ["/tmp", str(root / "config"), str(root / "data" / "sessions")]
 
 
 class TestTheNamedSecretsFileIsHidden:
