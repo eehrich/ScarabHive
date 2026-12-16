@@ -22,6 +22,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   []`; an empty list now installs no CORS layer instead of the wildcard). Self-registration is off by default, with
   approval when switched on. The general rate limit's model default is off like the shipped config: it counts every
   request of an address, the UI's own included. The container does not start with `auth.enabled: false`.
+- The terminal confines its commands where the host can: without a `sandbox.mode`, `processes.sandbox` decides, and its
+  default `auto` runs them in `workspace-write` on Linux with a working bubblewrap -- writes only in the workspace and a
+  private `/tmp`, the installation's credential files, user store and sessions hidden. Elsewhere they run unconfined as
+  before, with a warning; `off` switches it off. **Operator-visible:** a confined command only reads the workspace's
+  `.git`, so `git commit`, `add` and `checkout` fail there unless the terminal sets `sandbox.git_writable: true` (the
+  coder's shell ships with it). A `.git` that is a link, or holds a `commondir`, refuses the command. A server running
+  as root: its confined commands have no capabilities, get no user namespace to regain them in and cannot write the
+  kernel settings in `/proc` (before, a command could unmount the sandbox); this needs bubblewrap 0.8, and an
+  installation and a workspace that root may use without privileges. Where one of these is missing (a folder of another
+  user), a named mode refuses and `auto` runs the commands unconfined, with a warning: run the server as its own user.
 
 ### Added
 

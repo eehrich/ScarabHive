@@ -59,11 +59,14 @@ connects), systemd over D-Bus. That is IPC, and the vocabulary does not claim
 it; the Seatbelt profile closes the macOS channels it can name (see there).
 Nor does it bind an unconfined tool that writes into the workspace and
 follows a symlink a confined process left there. One deferred channel both
-backends do close: the git hooks and config of the workspace's repository,
-which the next unconfined ``git`` would run -- in their place only: a
-``.git/commondir`` a command writes sends that git to a directory of the
-command's own (measured, open). What the modes hold is the
-process and everything it spawns.
+backends do close: the ``.git`` of the workspace, whose hooks and config the
+next unconfined ``git`` would run, is read-only as a whole, so a confined
+command reads the repository and does not commit. ``git_writable: true`` opens
+it for a consumer that has to commit; then only the hooks and config stay
+read-only, in their place, and that is no boundary: a ``.git/commondir`` a
+command writes sends the next git to a directory of the command's own
+(measured). Repositories below the workspace root are not covered either way.
+What the modes hold is the process and everything it spawns.
 
 **The default** -- a ``sandbox:`` block that names no mode, or none at all --
 is ``processes.sandbox`` in the master config (``default_mode``): ``auto``
@@ -107,7 +110,7 @@ SANDBOX_MODES: tuple[SandboxMode, ...] = (
     "read-only", "workspace-write", "danger-full-access")
 
 #: The keys a ``sandbox:`` block may hold; any other is a typo (``from_config``).
-_CONFIG_KEYS = frozenset({"mode", "workspace_root", "readable_roots", "network_access"})
+_CONFIG_KEYS = frozenset({"mode", "workspace_root", "readable_roots", "network_access", "git_writable"})
 
 #: What a process reads under ``readable_roots`` besides them: the system's own
 #: directories -- Codex's list (``LINUX_PLATFORM_DEFAULT_READ_ROOTS``), system
@@ -149,6 +152,8 @@ class ProcessSandbox:
     readable_roots: tuple[Path, ...] | None = None
     #: False: a confined process has no network (Linux; refused on macOS). True: as the host's.
     network_access: bool = True
+    #: True: a confined process may write the workspace's .git, but for its hooks and config (commits work).
+    git_writable: bool = False
     #: Set where the default left commands unconfined because this host cannot confine them: what is missing.
     unconfined_because: str = ""
 
@@ -187,6 +192,9 @@ class ProcessSandbox:
         network = cfg.get("network_access", True)
         if not isinstance(network, bool):
             raise ValueError(f"network_access must be true or false, not {network!r}")
+        git_writable = cfg.get("git_writable", False)
+        if not isinstance(git_writable, bool):
+            raise ValueError(f"git_writable must be true or false, not {git_writable!r}")
         if "mode" in cfg:
             mode = cfg["mode"]
         elif cfg.get("readable_roots") is not None or not network:
@@ -218,9 +226,15 @@ class ProcessSandbox:
         if not network and mode == "danger-full-access":
             raise ValueError("network_access: false needs a confining mode (read-only or "
                              "workspace-write); under danger-full-access it would hold nothing")
-        return cls(mode=mode, workspace_root=resolved(cfg.get("workspace_root") or base),
+        root = resolved(cfg.get("workspace_root") or base)
+        if mode == "workspace-write" and "mode" not in cfg and readable is None and network and _is_root():
+            try:  # the default confines where it can; a mode that was asked for refuses instead (wrap)
+                _refuse_a_foreign_workspace(root)
+            except SandboxUnavailable as exc:
+                mode, unconfined_because = "danger-full-access", f"terminal commands run unconfined: {exc}"
+        return cls(mode=mode, workspace_root=root,
                    readable_roots=readable, network_access=network,
-                   unconfined_because=unconfined_because)
+                   git_writable=git_writable, unconfined_because=unconfined_because)
 
     @property
     def confines(self) -> bool:
@@ -291,10 +305,12 @@ class ProcessSandbox:
         if self.mode == "read-only":
             return (f"Commands run sandboxed (read-only): they cannot modify files "
                     f"except in {temp}; writes fail with a permission error.{hidden}")
+        git = ("the git hooks and config of the workspace's repository"
+               if self.git_writable and not _git_lies_outside(self.workspace_root) else
+               "the workspace's .git (git reads there, but add, commit, checkout and stash fail)")
         return (f"Commands run sandboxed (workspace-write): they can modify files "
                 f"only under {self.workspace_root} and in {temp}; other writes fail "
-                f"with a permission error, and so do writes to the git hooks and "
-                f"config of the workspace's repository.{hidden}")
+                f"with a permission error, and so do writes to {git}.{hidden}")
 
 
 def _posix(root: object) -> str:
@@ -455,17 +471,108 @@ def _refuse_a_private_workspace(root: Path, secrets: Path, folders: Sequence[Pat
 _GIT_EXECUTABLE_METADATA = ("hooks", "config", "config.worktree")
 
 
-def _git_protected(root: Path) -> list[Path]:
-    """The existing paths below ``root/.git`` that must stay read-only.
+def _git_directory(root: Path) -> Path | None:
+    """The workspace's git directory where a command could reach it: ``root/.git``, or the folder inside the
+    workspace a gitfile names (``gitdir: ./.bare``). None without one, and for a linked worktree or a submodule,
+    whose git directory lies outside and is read-only anyway.
+
+    Refused: a link on the way to it. A mount holds a link's target, not the link, so a command could put its own
+    repository there (measured). And a worktree's directory inside the workspace, whose config lies elsewhere."""
+    git = root / ".git"
+    if git.is_symlink():
+        raise SandboxUnavailable(
+            f"{git} is a link (to {os.readlink(git)}), which a command could replace by a repository of its own; "
+            f"refusing to run the command. Make it a file holding 'gitdir: <folder>', which git reads the same "
+            f"way, or remove it.")
+    if git.is_dir():
+        if os.path.lexists(git / "commondir"):
+            raise SandboxUnavailable(
+                f"{git / 'commondir'} sends git to another directory for its config and hooks, which a command may "
+                f"have prepared; refusing to run the command. Look where it points, and remove it.")
+        return git
+    if not git.is_file():  # none -- or a pipe, where open would wait for ever (a command may make one)
+        return None
+    with git.open("rb") as file:
+        head = file.read(4096 + 8)
+    if not head.startswith(b"gitdir: "):
+        return None
+    top = os.path.realpath(root)
+    # Read as git reads it: a blank more belongs to the name.
+    named = Path(top, os.fsdecode(head[len(b"gitdir: "):].rstrip(b"\r\n")))
+    for i, part in enumerate(named.parts):
+        # Back out of a folder in the workspace: a command could make that folder a link (measured), and the
+        # kernel follows it before the "..".
+        if part == ".." and Path(top) in Path(os.path.normpath(Path(*named.parts[:i]))).parents:
+            raise SandboxUnavailable(
+                f"{git} names {named}, which leads through a folder a command could replace by a link; refusing to "
+                f"run the command. Write the path without '..' behind a folder name.")
+    written = os.path.normpath(named)
+    target = Path(os.path.realpath(written))
+    if Path(top) not in (target, *target.parents) and Path(top) not in Path(written).parents:
+        return None
+    if str(target) != written or str(target) == top or os.path.lexists(target / "commondir"):
+        raise SandboxUnavailable(
+            f"{git} names {written}, inside the workspace but behind a link or as a worktree of another repository "
+            f"there, where a command could change what git runs; refusing to run the command. Choose a workspace "
+            f"whose .git is a folder.")
+    return target if target.is_dir() else None
+
+
+def _git_lies_outside(root: Path) -> bool:
+    """Whether the workspace is a linked worktree or a submodule: its git directory lies elsewhere, read-only, so
+    nothing can be committed there even under ``git_writable``."""
+    try:
+        return (root / ".git").is_file() and _git_directory(root) is None
+    except (SandboxUnavailable, OSError, ValueError):
+        return False  # the command is refused, with the reason
+
+
+def _git_binds(sandbox: "ProcessSandbox") -> tuple[Path | None, list[str]]:
+    """The workspace's git directory (``_git_directory``) and bubblewrap's binds for it. What cannot be read there
+    refuses the command: it cannot be held either."""
+    dot_git = sandbox.workspace_root / ".git"
+    binds: list[str] = []
+    try:
+        git = _git_directory(sandbox.workspace_root)
+        if git is not None:
+            binds += ["--bind" if sandbox.git_writable else "--ro-bind", str(git), str(git)]
+            for path in _git_protected(git) if sandbox.git_writable else ():
+                binds += ["--ro-bind", str(path), str(path)]
+        if git != dot_git and dot_git.exists():
+            # A gitfile names the git directory: re-pointing it is the same escape as rewriting a config.
+            binds += ["--ro-bind", str(dot_git), str(dot_git)]
+    except (OSError, ValueError) as exc:  # ValueError: a NUL in the name
+        raise SandboxUnavailable(f"{dot_git} cannot be read ({exc}); refusing to run the command.") from exc
+    return git, binds
+
+
+def _is_root() -> bool:
+    return getattr(os, "geteuid", lambda: 1)() == 0
+
+
+def _refuse_a_foreign_workspace(root: Path) -> None:
+    """For a server running as root: its confined commands have no capabilities, so in a workspace that belongs to
+    another user they could write nothing (or not even start, mode 0750) -- said once and clearly instead."""
+    try:
+        at = root.stat()
+    except OSError:
+        return  # bwrap names what is missing
+    if at.st_uid == 0 or (at.st_gid == 0 and at.st_mode & 0o030 == 0o030) or at.st_mode & 0o003 == 0o003:
+        return
+    raise SandboxUnavailable(
+        f"the server runs as root and the workspace {root} belongs to another user (uid {at.st_uid}): confined "
+        f"commands have none of root's privileges and could not write there. Run the server as that user, or "
+        f"give root the folder.")
+
+
+def _git_protected(git: Path) -> list[Path]:
+    """The existing paths below the git directory that stay read-only under ``git_writable``.
 
     The repository's own hooks and config, those of every submodule git
     directory under ``.git/modules`` (nested submodules included), and the
     per-worktree ``config.worktree`` files. The walk under ``modules`` stops
     at each git directory, so it does not wander through objects.
     """
-    git = root / ".git"
-    if not git.is_dir() or git.is_symlink():
-        return []
     found = [git / name for name in _GIT_EXECUTABLE_METADATA
              if (git / name).exists() or (git / name).is_symlink()]
     worktrees = git / "worktrees"
@@ -526,13 +633,27 @@ class _Bubblewrap:
     its own processes only (``--proc`` mounts the namespace's /proc), so
     ``ps`` or ``kill`` inside cannot reach the user's other processes; the
     terminal needs nothing from there, it signals the bwrap pid it spawned.
-    None of the three flags has run live -- no Linux host was at hand when
-    they were added (2026-09-28); they come from bwrap(1) and its source.
 
-    In workspace-write the workspace's git metadata that runs code is bound
-    read-only again on top (see ``_git_protected``), and ``.git`` itself is
-    bound onto itself, which makes it a mount point: it cannot be renamed or
-    removed, so no prepared directory can take its place. Only what exists at
+    ``--cap-drop ALL`` for a server that runs as root: bwrap leaves root its
+    capabilities, and with them a command unmounted the masks, remounted the
+    root writable and wrote wherever it liked (measured). Root also gets
+    ``--unshare-user --disable-userns`` (bwrap 0.8; an older one fails the
+    probe): in a user namespace of its own a command had them all back, and a
+    fresh /proc and /sys to set the kernel with (measured). Without them root
+    has the rights of the files' owner, so another user's workspace cannot be
+    written: a mode that was asked for refuses there, the default runs
+    unconfined and says so, as it does where the probe fails because the
+    installation lies in another user's private folder. The
+    kernel settings in /proc belong to root by uid, so they are bound read-only
+    (see ``_kernel_settings``). What is left to root is what it may ASK of the
+    host's services over their sockets (systemd, docker): do not run the server
+    as root where a command is not trusted.
+
+    In workspace-write the workspace's ``.git`` is bound read-only again on
+    top; under ``git_writable`` it is bound onto itself instead, and what in it
+    runs code read-only (see ``_git_protected``). Either way it is a mount
+    point: it cannot be renamed or removed, so no prepared directory can take
+    its place. Only what exists at
     spawn time is covered: a ``.git`` created later (``git init`` at the root)
     is not -- Seatbelt refuses that one by path.
     """
@@ -575,7 +696,8 @@ class _Bubblewrap:
         wrapped: list[str] = [
             *launcher,
             self.executable,
-            "--new-session", "--die-with-parent", "--unshare-pid",
+            "--new-session", "--die-with-parent", "--unshare-pid", "--cap-drop", "ALL",
+            *(["--unshare-user", "--disable-userns"] if _is_root() else []),
             # A network namespace of its own: loopback only, the host's (and the local API's) ports unreachable;
             # the filter closes the socket families no network namespace separates.
             *([] if sandbox.network_access else ["--unshare-net", "--seccomp", "9"]),
@@ -585,6 +707,7 @@ class _Bubblewrap:
             *self._readable(sandbox, under_tmp=False),
             "--dev", "/dev",
             "--proc", "/proc",
+            *self._kernel_settings(),
             # A private /tmp: mkstemp-family tools keep working and their
             # leftovers cannot reach the host.
             "--tmpfs", "/tmp",
@@ -599,19 +722,15 @@ class _Bubblewrap:
         # (read-only or writable, per mode) restores it in either case.
         root = str(sandbox.workspace_root)
         if sandbox.mode == "workspace-write":
+            if _is_root():
+                _refuse_a_foreign_workspace(sandbox.workspace_root)
             wrapped += ["--bind", root, root]
             secrets, stores, folders = _private_places()
+            git, git_binds = _git_binds(sandbox)
             wrapped += _pinned(Path(os.path.realpath(root)),
-                               [Path(os.path.realpath(place)) for place in (secrets, *stores, *folders)])
-            git = sandbox.workspace_root / ".git"
-            if git.is_dir() and not git.is_symlink():
-                wrapped += ["--bind", str(git), str(git)]
-            elif git.exists() or git.is_symlink():
-                # A gitfile (worktree, submodule) names the git directory;
-                # re-pointing it is the same escape as rewriting a config.
-                wrapped += ["--ro-bind", str(git), str(git)]
-            for path in _git_protected(sandbox.workspace_root):
-                wrapped += ["--ro-bind", str(path), str(path)]
+                               [Path(os.path.realpath(place)) for place in
+                                (secrets, *stores, *folders, *([git] if git else []))])
+            wrapped += git_binds
         else:
             wrapped += ["--ro-bind", root, root]
         wrapped += self._masks(sandbox)
@@ -625,6 +744,17 @@ class _Bubblewrap:
         wrapped += list(argv)
         return ConfinedCommand(argv=tuple(wrapped), enforcement=self.enforcement,
                                backend=self.name)
+
+    @staticmethod
+    def _kernel_settings() -> list[str]:
+        """For root: the parts of /proc that set the kernel, read-only. The kernel asks for the uid there, not for a
+        capability: without them a command could write /proc/sys/kernel/core_pattern, a program the host's kernel
+        then runs as root (measured: 1014 files writable below /proc/sys). The list Docker binds, and those found
+        writable beside it."""
+        if not _is_root():
+            return []
+        return [arg for name in ("sys", "sysrq-trigger", "irq", "bus", "fs", "acpi", "scsi", "mtrr", "dynamic_debug")
+                for arg in ("--ro-bind-try", f"/proc/{name}", f"/proc/{name}")]
 
     @staticmethod
     def _without_host_services(sandbox: "ProcessSandbox") -> list[str]:
@@ -871,8 +1001,13 @@ def _probe_bubblewrap() -> "_Bubblewrap | None":
             return _unusable(f"bwrap at {executable} runs but does not enforce: a "
                              f"write outside the workspace went through")
         if not inside.exists():
+            # As root bwrap runs without root's privileges (--unshare-user): it cannot pass another user's
+            # private folder to hide what lies in it.
+            advice = (". The server runs as root: its commands then go without root's privileges, "
+                      "which needs bubblewrap 0.8 and an installation that does not lie in another user's private "
+                      "folder; better run the server as the user it belongs to" if _is_root() else "")
             return _unusable(f"bwrap at {executable} failed its probe (exit "
-                             f"{ran.returncode}): {_first_line(ran.stderr)}")
+                             f"{ran.returncode}): {_first_line(ran.stderr)}{advice}")
         return backend
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
@@ -998,7 +1133,10 @@ _SEATBELT_HEAD = r"""(version 1)
 """
 _SEATBELT_WORKSPACE = r"""(allow file-write* (subpath (param "WORKSPACE_ROOT")))
 (deny file-write-unlink (literal (param "WORKSPACE_ROOT")))
-(deny file-write*
+"""
+_SEATBELT_GIT_LOCKED = r"""(deny file-write* (subpath (param "WORKSPACE_GIT")))
+"""
+_SEATBELT_GIT_WRITABLE = r"""(deny file-write*
     (literal (param "WORKSPACE_GIT"))
     (require-all
         (subpath (param "WORKSPACE_GIT"))
@@ -1049,8 +1187,9 @@ class _Seatbelt:
     * The workspace root, writable in workspace-write; bubblewrap's writable
       bind. Its mount point cannot be removed there (EBUSY), so the root itself
       may not be unlinked here either.
-    * The workspace repository's git hooks and config stay read-only, like
-      bubblewrap's read-only binds over them: ``.git`` itself may not be
+    * The workspace's ``.git`` is read-only, like bubblewrap's read-only bind
+      over it (the rule for it came 2026-12-16 and has not run on macOS).
+      Under ``git_writable`` its hooks and config stay read-only: ``.git`` itself may not be
       created, renamed or removed, nor anything named hooks, config or
       config.worktree directly below it, below a submodule's git directory
       in ``.git/modules`` or a worktree's in ``.git/worktrees``. Measured:
@@ -1182,7 +1321,12 @@ class _Seatbelt:
                     f"confine loosely -- put the workspace on a "
                     f"case-insensitive volume, or switch the consumer to "
                     f"danger-full-access.")
+            if _git_binds(sandbox)[0] not in (None, sandbox.workspace_root / ".git"):
+                raise SandboxUnavailable(
+                    f"{sandbox.workspace_root / '.git'} names a git directory inside the workspace, which is not "
+                    f"protected on macOS yet; refusing to run the command.")
             profile += _SEATBELT_WORKSPACE
+            profile += _SEATBELT_GIT_WRITABLE if sandbox.git_writable else _SEATBELT_GIT_LOCKED
             params += ["-D", f"WORKSPACE_ROOT={root}",
                        "-D", f"WORKSPACE_GIT={os.path.join(root, '.git')}"]
         privacy, private_params = _seatbelt_privacy(sandbox)

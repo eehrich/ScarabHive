@@ -453,7 +453,8 @@ GIT = ["git", "-c", "user.email=t@example.invalid", "-c", "user.name=t"]
 @pytest.mark.skipif(not git_available(), reason="needs a working git")
 class TestGitMetadata:
     """Hooks and config run code for the NEXT unconfined git: a confined
-    process must not write them, while commits keep working."""
+    process must not write them; under ``git_writable`` commits keep working,
+    without it .git is read-only."""
 
     @pytest.fixture
     def repo(self, area, seatbelt):
@@ -464,7 +465,16 @@ class TestGitMetadata:
 
     @pytest.fixture
     def box(self, repo):
-        return ProcessSandbox(mode="workspace-write", workspace_root=repo)
+        return ProcessSandbox(mode="workspace-write", workspace_root=repo, git_writable=True)
+
+    def test_by_default_git_reads_and_does_not_write(self, repo):
+        box = ProcessSandbox(mode="workspace-write", workspace_root=repo)
+        git = " ".join(GIT)
+        assert sh(box, f"{git} status && {git} log -1", cwd=repo).returncode == 0
+        for command in ("echo x > .git/commondir", "echo x > .git/HEAD", "mv .git g2", "mkdir .git/modules",
+                        f"echo a > f && {git} add f"):
+            assert sh(box, command, cwd=repo).returncode != 0, command
+        assert not (repo / ".git" / "commondir").exists()
 
     def test_commits_branches_and_checkouts_still_work(self, box, repo):
         git = " ".join(GIT)

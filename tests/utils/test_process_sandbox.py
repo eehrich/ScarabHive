@@ -9,10 +9,7 @@ tested on a host without a backend. The one thing these tests cannot show is
 that the kernel honours the argv; that was verified live against bubblewrap
 0.9.0 (writes outside the workspace refused through ``sh -c``, ``python3 -c``,
 ``$HOME`` and a bind-mounted drive; reads still allowed; read-only refusing
-writes inside the workspace). ``--new-session``, ``--die-with-parent``,
-``--unshare-pid`` and the read-only binds over git metadata came later
-(2026-09-28) and are pinned here as argv only: no Linux host was at hand to
-run them live.
+writes inside the workspace).
 """
 from __future__ import annotations
 
@@ -162,6 +159,62 @@ class TestBubblewrapArgv:
         argv = self._wrap("read-only").argv
         assert "--die-with-parent" in argv[:argv.index("--")]
 
+    def test_the_command_has_no_capabilities(self):
+        """bwrap leaves root its own: a command unmounted the masks and wrote outside (measured)."""
+        argv = self._wrap("workspace-write").argv
+        at = argv.index("--cap-drop")
+        assert argv[at + 1] == "ALL" and at < argv.index("--")
+
+    def test_root_may_not_set_the_kernel(self, monkeypatch):
+        """/proc/sys/kernel/core_pattern asks for uid 0, not for a capability, and names a program the host runs."""
+        monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
+        argv = self._wrap("workspace-write").argv
+        assert argv.index("/proc/sys") > argv.index("--proc"), "bound before /proc is mounted, which covers it"
+        assert argv[argv.index("/proc/sys") - 1] == "--ro-bind-try"
+        monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
+        assert "/proc/sys" not in self._wrap("workspace-write").argv
+
+    def test_root_gets_no_user_namespace_to_regain_them_in(self, monkeypatch):
+        """In one of its own a command had every capability again, and a fresh /proc without the binds (measured)."""
+        monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
+        argv = self._wrap("workspace-write").argv
+        assert {"--unshare-user", "--disable-userns"} <= set(argv[:argv.index("--")])
+
+    @pytest.mark.parametrize("uid, gid, mode, refused", [
+        (0, 0, 0o700, False), (1000, 1000, 0o755, True), (1000, 1000, 0o777, False), (1000, 0, 0o775, False)])
+    def test_root_is_told_when_the_workspace_is_another_users(self, tmp_path, monkeypatch, uid, gid, mode, refused):
+        """Without capabilities every write there fails, while the model was told it may write."""
+        import types
+
+        workspace = types.SimpleNamespace(stat=lambda: types.SimpleNamespace(st_uid=uid, st_gid=gid, st_mode=mode))
+        if refused:
+            with pytest.raises(SandboxUnavailable, match="belongs to another user"):
+                ps._refuse_a_foreign_workspace(workspace)
+        else:
+            ps._refuse_a_foreign_workspace(workspace)
+        asked = []
+        monkeypatch.setattr(ps, "_refuse_a_foreign_workspace", asked.append)
+        monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
+        self._wrap("workspace-write", root=str(tmp_path))
+        assert asked == [tmp_path]
+
+    @pytest.mark.parametrize("config, confined", [
+        ({}, False), ({"git_writable": True}, False), ({"mode": "workspace-write"}, True),
+        ({"network_access": False}, True), ({"readable_roots": []}, True)])
+    def test_as_root_in_a_foreign_workspace_only_the_default_gives_way(self, tmp_path, monkeypatch, config, confined):
+        """What was asked for stays, and refuses at the command; the default runs and says why."""
+        def refuse(root):
+            raise SandboxUnavailable("belongs to another user")
+
+        monkeypatch.setattr(ps, "default_mode", lambda setting: ("workspace-write", ""))
+        monkeypatch.setattr(ps, "_refuse_a_foreign_workspace", refuse)
+        monkeypatch.setattr(ps, "_is_root", lambda: False)
+        assert ProcessSandbox.from_config(config, base=tmp_path, default="auto").confines
+        monkeypatch.setattr(ps, "_is_root", lambda: True)
+        sandbox = ProcessSandbox.from_config(config, base=tmp_path, default="auto")
+        assert sandbox.confines is confined
+        assert ("belongs to another user" in sandbox.unconfined_because) is not confined
+
     def test_workspace_write_binds_the_workspace_writable(self):
         argv = self._wrap("workspace-write").argv
         assert "--bind" in argv
@@ -203,8 +256,8 @@ class TestBubblewrapArgv:
 
 
 class TestBubblewrapGitMetadata:
-    """Hooks and config run code for the next unconfined git. Argv only: the
-    kernel side was not run -- no Linux host (2026-09-28)."""
+    """Hooks and config run code for the next unconfined git: .git is read-only, or under ``git_writable`` those
+    alone. Argv only here."""
 
     @staticmethod
     def _repo(root: Path) -> Path:
@@ -231,7 +284,7 @@ class TestBubblewrapGitMetadata:
     def test_hooks_and_configs_are_bound_read_only_after_the_workspace(self, tmp_path):
         git = self._repo(tmp_path)
         argv = ps._Bubblewrap("/usr/bin/bwrap").wrap(
-            ProcessSandbox(mode="workspace-write", workspace_root=tmp_path), CMD, None).argv
+            ProcessSandbox(mode="workspace-write", workspace_root=tmp_path, git_writable=True), CMD, None).argv
         expected = {str(p) for p in (git / "hooks", git / "config",
                                      git / "modules/libs/sub/hooks", git / "modules/libs/sub/config",
                                      git / "worktrees/wt/config.worktree")}
@@ -245,7 +298,7 @@ class TestBubblewrapGitMetadata:
         can take the place of .git."""
         git = self._repo(tmp_path)
         argv = ps._Bubblewrap("/usr/bin/bwrap").wrap(
-            ProcessSandbox(mode="workspace-write", workspace_root=tmp_path), CMD, None).argv
+            ProcessSandbox(mode="workspace-write", workspace_root=tmp_path, git_writable=True), CMD, None).argv
         assert str(git) in self._pairs(argv, "--bind")
 
     def test_no_directory_below_git_is_bound_writable(self, tmp_path):
@@ -253,7 +306,7 @@ class TestBubblewrapGitMetadata:
         link gave the next command the folder above the workspace (measured)."""
         git = self._repo(tmp_path)
         argv = ps._Bubblewrap("/usr/bin/bwrap").wrap(
-            ProcessSandbox(mode="workspace-write", workspace_root=tmp_path), CMD, None).argv
+            ProcessSandbox(mode="workspace-write", workspace_root=tmp_path, git_writable=True), CMD, None).argv
         assert self._pairs(argv, "--bind") == {str(tmp_path), str(git)}
 
     def test_objects_and_refs_stay_writable(self, tmp_path):
@@ -261,15 +314,36 @@ class TestBubblewrapGitMetadata:
         ref, and commits must go on."""
         git = self._repo(tmp_path)
         argv = ps._Bubblewrap("/usr/bin/bwrap").wrap(
-            ProcessSandbox(mode="workspace-write", workspace_root=tmp_path), CMD, None).argv
+            ProcessSandbox(mode="workspace-write", workspace_root=tmp_path, git_writable=True), CMD, None).argv
         bound = self._pairs(argv, "--ro-bind")
         assert str(git / "refs/heads/config") not in bound
         assert str(git / "modules/libs/sub/refs/heads/config") not in bound
 
-    def test_a_gitfile_is_bound_read_only(self, tmp_path):
+    def test_by_default_the_whole_git_directory_is_read_only(self, tmp_path):
+        """Binding only hooks and config left .git/commondir, which sends the next git to a directory of the
+        command's own, and a submodule's HEAD, without which its config was no longer recognised (measured)."""
+        git = self._repo(tmp_path)
+        argv = ps._Bubblewrap("/usr/bin/bwrap").wrap(ProcessSandbox.from_config(
+            {"mode": "workspace-write"}, base=tmp_path), CMD, None).argv
+        assert self._pairs(argv, "--bind") == {str(tmp_path)}
+        assert str(git) in self._pairs(argv, "--ro-bind")
+        assert argv.index(str(git)) > argv.index("--bind"), "bound before the workspace, which then covers it"
+
+    @pytest.mark.parametrize("value", ["yes", 1, None])
+    def test_git_writable_is_true_or_false(self, tmp_path, value):
+        with pytest.raises(ValueError, match="git_writable"):
+            ProcessSandbox.from_config({"mode": "workspace-write", "git_writable": value}, base=tmp_path)
+
+    def test_git_writable_alone_asks_for_no_confinement(self, tmp_path):
+        """The shipped coder_shell sets it, on Windows too: naming it must not refuse the commands there."""
+        sandbox = ProcessSandbox.from_config({"git_writable": True}, base=tmp_path, default="off")
+        assert (sandbox.mode, sandbox.git_writable) == ("danger-full-access", True)
+
+    @pytest.mark.parametrize("writable", [False, True])
+    def test_a_gitfile_is_bound_read_only(self, tmp_path, writable):
         (tmp_path / ".git").write_text("gitdir: /elsewhere/.git/worktrees/x\n")
         argv = ps._Bubblewrap("/usr/bin/bwrap").wrap(
-            ProcessSandbox(mode="workspace-write", workspace_root=tmp_path), CMD, None).argv
+            ProcessSandbox(mode="workspace-write", workspace_root=tmp_path, git_writable=writable), CMD, None).argv
         assert str(tmp_path / ".git") in self._pairs(argv, "--ro-bind")
 
     def test_no_repository_no_extra_binds(self, tmp_path):
@@ -283,6 +357,131 @@ class TestBubblewrapGitMetadata:
             ProcessSandbox(mode="read-only", workspace_root=tmp_path), CMD, None).argv
         assert "--bind" not in argv
         assert argv.count("--ro-bind") == 2
+
+
+class TestWhereTheGitDirectoryLies:
+    """The lock holds only on the directory git really uses, and only where no link leads there."""
+
+    @staticmethod
+    def _argv(root, **fields):
+        sandbox = ProcessSandbox(mode="workspace-write", workspace_root=root, **fields)
+        return list(ps._Bubblewrap("/usr/bin/bwrap").wrap(sandbox, CMD, None).argv)
+
+    def test_a_git_directory_a_gitfile_names_in_the_workspace_is_locked_and_held_in_place(self, tmp_path):
+        bare = tmp_path / "repos" / ".bare"
+        (bare / "hooks").mkdir(parents=True)
+        (tmp_path / ".git").write_text("gitdir: ./repos/.bare\n")
+        pairs = TestBubblewrapGitMetadata._pairs
+        locked, opened = self._argv(tmp_path), self._argv(tmp_path, git_writable=True)
+        assert pairs(locked, "--ro-bind") >= {str(tmp_path / ".git"), str(bare)}
+        assert pairs(locked, "--bind") == {str(tmp_path), str(bare.parent)}, "its parent could be renamed"
+        assert pairs(opened, "--bind") == {str(tmp_path), str(bare.parent), str(bare)}
+        assert pairs(opened, "--ro-bind") >= {str(tmp_path / ".git"), str(bare / "hooks")}
+
+    def test_one_outside_the_workspace_needs_no_bind(self, tmp_path):
+        """A linked worktree or a submodule as the workspace: everything outside is read-only anyway."""
+        outside, root = tmp_path / "main" / ".git" / "worktrees" / "w", tmp_path / "w"
+        outside.mkdir(parents=True)
+        (outside / "commondir").write_text("../..\n")
+        root.mkdir()
+        (root / ".git").write_text(f"gitdir: {outside}\n")
+        argv = self._argv(root)
+        assert str(outside) not in argv
+        assert str(root / ".git") in TestBubblewrapGitMetadata._pairs(argv, "--ro-bind")
+
+    def test_a_worktrees_directory_inside_the_workspace_is_refused(self, tmp_path):
+        """Its config lies in another directory there, which nothing would hold."""
+        inside = tmp_path / ".bare" / "worktrees" / "w"
+        inside.mkdir(parents=True)
+        (inside / "commondir").write_text("../..\n")
+        (tmp_path / ".git").write_text("gitdir: .bare/worktrees/w\n")
+        with pytest.raises(SandboxUnavailable, match="worktree"):
+            self._argv(tmp_path)
+
+    @pytest.mark.parametrize("writable", [False, True])
+    def test_a_git_folder_that_sends_git_elsewhere_is_refused(self, tmp_path, writable):
+        """Planted while .git was writable, it names a config the lock does not hold (measured)."""
+        (tmp_path / ".git").mkdir()
+        (tmp_path / ".git" / "commondir").write_text("../evil\n")
+        with pytest.raises(SandboxUnavailable, match="commondir"):
+            self._argv(tmp_path, git_writable=writable)
+
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes here")
+    def test_a_pipe_named_git_does_not_hang(self, tmp_path):
+        """Opening one waits for a writer, before any timeout of the command applies."""
+        import threading
+
+        os.mkfifo(tmp_path / ".git")
+        wrapped: list = []
+        done = threading.Thread(target=lambda: wrapped.append(self._argv(tmp_path)), daemon=True)
+        done.start()
+        done.join(10)
+        assert wrapped
+
+    @pytest.mark.parametrize("name", ["sub/../.bare", "./sub/../.bare", "sub/../../elsewhere/.git"])
+    def test_a_gitfile_leading_back_out_of_a_folder_is_refused(self, tmp_path, name):
+        """A command makes ``sub`` a link, and the next git follows it before the ".."."""
+        work = tmp_path / "work"
+        for folder in (work / "sub", work / ".bare", tmp_path / "elsewhere" / ".git"):
+            folder.mkdir(parents=True)
+        (work / ".git").write_text(f"gitdir: {name}\n")
+        with pytest.raises(SandboxUnavailable, match="replace by a link"):
+            self._argv(work)
+
+    def test_a_submodules_gitfile_starting_with_dots_is_fine(self, tmp_path):
+        (tmp_path / ".git" / "modules" / "sub").mkdir(parents=True)
+        (tmp_path / "sub").mkdir()
+        (tmp_path / "sub" / ".git").write_text("gitdir: ../.git/modules/sub\n")
+        assert str(tmp_path / "sub" / ".git") in TestBubblewrapGitMetadata._pairs(
+            self._argv(tmp_path / "sub"), "--ro-bind")
+
+    def test_the_model_does_not_expect_a_commit_where_the_git_directory_lies_outside(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(ps, "_host", lambda: "linux")
+        work = tmp_path / "work"
+        work.mkdir()
+        sandbox = ProcessSandbox(mode="workspace-write", workspace_root=work, git_writable=True)
+        assert "commit" not in sandbox.describe_for_model()
+        (tmp_path / "main").mkdir()
+        (work / ".git").write_text("gitdir: ../main\n")
+        assert "commit" in sandbox.describe_for_model()
+
+    def test_the_gitfile_is_read_as_git_reads_it(self, tmp_path):
+        """git keeps a second blank as part of the name: the folder protected must be the one git uses."""
+        (tmp_path / " g").mkdir()
+        (tmp_path / ".git").write_bytes(b"gitdir:  g\r\n")
+        assert str(tmp_path / " g") in TestBubblewrapGitMetadata._pairs(self._argv(tmp_path), "--ro-bind")
+
+    def test_a_gitfile_that_cannot_be_followed_refuses_with_a_reason(self, tmp_path, monkeypatch):
+        (tmp_path / ".git").write_text("gitdir: g\n")
+        for error in (ValueError("embedded null byte"), OSError(36, "File name too long")):
+            def fail(path, error=error):
+                raise error
+            with monkeypatch.context() as patched:
+                patched.setattr(ps, "_git_directory", fail)
+                with pytest.raises(SandboxUnavailable, match="cannot be read"):
+                    self._argv(tmp_path)
+
+    @pytest.mark.parametrize("target", ["repo", "nowhere"])
+    def test_a_linked_git_is_refused_by_name(self, tmp_path, target):
+        """A mount lies on the link's target: the link itself could be swapped for a repository of the command's."""
+        (tmp_path / "repo").mkdir()
+        link = tmp_path / ".git"
+        try:
+            link.symlink_to(target, target_is_directory=True)
+        except OSError:
+            pytest.skip("this account may not create links")
+        with pytest.raises(SandboxUnavailable, match="is a link"):
+            self._argv(tmp_path)
+
+    def test_a_gitfile_that_leads_through_a_link_is_refused(self, tmp_path):
+        (tmp_path / "repo").mkdir()
+        try:
+            (tmp_path / "via").symlink_to("repo", target_is_directory=True)
+        except OSError:
+            pytest.skip("this account may not create links")
+        (tmp_path / ".git").write_text("gitdir: via\n")
+        with pytest.raises(SandboxUnavailable, match="behind a link"):
+            self._argv(tmp_path)
 
 
 class TestConfigIsValidatedAtLoad:
@@ -813,7 +1012,8 @@ class TestReadableRoots:
     def test_without_them_everything_reads_as_before(self, tmp_path):
         argv = list(ps._Bubblewrap("/usr/bin/bwrap").wrap(
             ProcessSandbox(mode="read-only", workspace_root=tmp_path), CMD, None).argv)
-        assert argv[4:7] == ["--ro-bind", "/", "/"]
+        at = argv.index("--ro-bind")
+        assert argv[at:at + 3] == ["--ro-bind", "/", "/"]
         assert ["--remount-ro", "/"] not in [argv[i:i + 2] for i in range(len(argv))]
 
     def test_relative_roots_count_against_the_base(self, tmp_path):

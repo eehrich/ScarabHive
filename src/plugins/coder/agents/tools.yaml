@@ -133,6 +133,14 @@ plugins:
     # do. The enforced boundary in this harness is coder_fs, not this shell.
     # Read that as: do not hand this instance to an agent you would not trust
     # with the whole machine.
+    #
+    # `git_writable`: confined, a command may not write the workspace's .git
+    # unless this says so. The coder commits when the user asks and gives a
+    # second writer a worktree, both of which write there. The price: the
+    # sandbox then cannot keep a command from preparing the repository so that
+    # the next git you run yourself executes its code. Remove the line to
+    # close that; the coder then edits and you commit. Started in a linked
+    # worktree it cannot commit either way: the git directory lies outside.
     coder_shell:
       type: terminal
       enabled: true
@@ -152,6 +160,8 @@ plugins:
           - 'git checkout --'
           - 'git clean -'
         allow_command_chains: true
+      sandbox:
+        git_writable: true
       platform:
         # Unset: the directory the command was started in -- the base coder_fs
         # resolves relative paths against, since it allows ".", so one

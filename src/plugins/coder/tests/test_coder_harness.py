@@ -539,6 +539,21 @@ def test_one_relative_path_names_one_file_in_the_shell_and_the_file_tools(config
     assert Path(shell.executor.initial_cwd) / relative == files.validator.validate_path(relative)
 
 
+def test_the_coders_shell_can_commit_where_it_is_confined(config, monkeypatch):
+    """Confined, a shell does not write the workspace's .git unless its config says so -- and the coder commits
+    when the user asks, and gives a second writer a worktree."""
+    from agent_system.utils import process_sandbox
+    from plugins.terminal.plugin import PLUGIN_FACTORY as TERMINAL
+    from plugins.terminal import server
+
+    monkeypatch.setattr(server, "configured_default", lambda path=None: "auto")
+    monkeypatch.setattr(process_sandbox, "_select_backend", lambda: process_sandbox._Bubblewrap("/usr/bin/bwrap"))
+    monkeypatch.setattr(process_sandbox, "_host", lambda: "linux")
+    shell = TERMINAL(name="coder_shell", system_config=config,
+                     server_config=get_tool_server_config("coder_shell", config))
+    assert (shell.sandbox.mode, shell.sandbox.git_writable) == ("workspace-write", True)
+
+
 def test_started_in_another_project_both_tools_work_there(config, tmp_path, monkeypatch):
     """Started outside the checkout, coder_fs allowed the person's directory
     while the shell -- and every relative path the file tools took -- stayed in

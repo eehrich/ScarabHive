@@ -57,8 +57,11 @@ in another project, it works there. The shell starts in that same directory
 and relative paths count from it in both tools -- only @{tt}data/...@{utt}
 always names the installation's data directory in the file tools, as in
 every other plugin -- so one relative path names the
-same file in both. The shell is not sandboxed: it
-runs what an admin could run there, and its blacklist (@{tt}rm -rf /@{utt},
+same file in both. On Linux with bubblewrap the shell writes only below that
+directory, its repository included (@{tt}sandbox.git_writable@{utt}, so that
+the coder can commit when asked; started in a linked worktree it cannot,
+because that one's git directory lies outside). Elsewhere it is not sandboxed: it
+runs what an admin could run there. Its blacklist (@{tt}rm -rf /@{utt},
 @{tt}git push@{utt}, @{tt}git reset --hard@{utt}, @{tt}git checkout --@{utt},
 @{tt}git clean -@{utt} and a few more) is a guard against typos, not a
 boundary (see @{" What an agent can run " link terminal/security}).
@@ -422,6 +425,7 @@ Key | Value | Default in code
 platform.initial_cwd | null (where the command was started) | where the command was started
 security.blacklist | rm -rf /, dd if=, mkfs, chmod 777, git push, git reset --hard, git checkout --, git clean - | none
 security.allow_command_chains | true | true
+sandbox.git_writable | true: where the shell is confined (Linux with bubblewrap) it can still commit | false
 limits.max_output_size_kb | 60 | 60
 limits.default_timeout_seconds | 300 | 300
 limits.max_timeout_seconds | 1800 | 3600

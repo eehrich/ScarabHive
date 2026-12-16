@@ -409,7 +409,7 @@ A mode the configuration names that cannot be enforced refuses every
 command (@{tt}SandboxUnavailable@{utt}) instead of running it unconfined --
 on Windows always, on Linux without bubblewrap. So does a sandbox that lists
 @{tt}readable_roots@{utt} without a mode: it asks for confinement. In @{tt}workspace-write@{utt} the
-git hooks and config of the workspace's repository are read-only too. Both
+workspace's @{tt}.git@{utt} is read-only too (see below). Both
 confining modes hide the installation's credential files, user store and
 session stores, for reading too. Under bubblewrap the folders above those
 places cannot be renamed or removed, or a command could move them from
@@ -420,10 +420,34 @@ cross-device link". Such a workspace is no boundary against the
 installation itself: whoever may write its code decides what the next start
 runs. Give an agent you do not trust a project folder.
 
-The git protection covers the hooks and config in their place. A command
-can still write a @{tt}.git/commondir@{utt} that sends git to a prepared
-directory, and the next @{tt}git@{utt} outside the sandbox runs what that
-directory's config names (measured).
+A repository's hooks and config name commands git runs, so whoever writes
+them has the next @{tt}git@{utt} outside the sandbox run their code. That is
+why a confined command only reads the workspace's @{tt}.git@{utt}:
+@{tt}git status@{utt}, @{tt}log@{utt} and @{tt}diff@{utt} work,
+@{tt}add@{utt}, @{tt}commit@{utt}, @{tt}checkout@{utt}, @{tt}stash@{utt} and
+@{tt}fetch@{utt} fail. @{tt}sandbox.git_writable: true@{utt} opens it for an
+agent that has to commit (the coder's shell ships so). Hooks and config stay
+read-only then, but only in their place: a command can still write a
+@{tt}.git/commondir@{utt} that sends git to a prepared directory (measured).
+In a linked worktree or a submodule nothing can be committed even so: its
+git directory lies outside the workspace, where a confined command writes
+nothing. Both hold for the repository whose @{tt}.git@{utt} lies directly in the
+workspace folder when the command starts -- not for one a command creates
+there, nor for one in a subfolder, which stays writable so that
+@{tt}git clone@{utt} works. A submodule is one in a subfolder: a plain
+@{tt}git status@{utt} in the workspace folder looks into it too, and runs
+what its config names (measured). A @{tt}.git@{utt} that is a link refuses every
+command: the link could be replaced; so does a @{tt}.git/commondir@{utt}. Write a file instead that holds
+@{tt}gitdir: <folder>@{utt}; a folder inside the workspace is then
+protected the same way.
+
+A server that runs as root confines too, but its commands lose root's
+privileges for it. That needs bubblewrap 0.8 and an installation and a
+workspace root may use without them. Where they belong to another user, a
+mode you named refuses, and the default runs the commands
+@{b}unconfined, as root@{ub}, with a warning in the log. Confined, root can
+still ask the host's services for anything (systemd, docker over their
+sockets). Run the server as a user of its own.
 
 Reads stay open everywhere else unless @{tt}sandbox.readable_roots@{utt}
 lists folders: the command then reads the system's own directories
@@ -489,8 +513,8 @@ the commands its configuration allows, in its configured working directory
 and environment." A confinement mode adds one sentence, for example on
 Linux: "Commands run sandboxed (workspace-write): they can modify files
 only under /srv/work and in a private /tmp; other writes fail with a
-permission error, and so do writes to the git hooks and config of the
-workspace's repository." Where no backend exists: "Commands are refused
+permission error, and so do writes to the workspace's .git (git reads
+there, but add, commit, checkout and stash fail)." Where no backend exists: "Commands are refused
 here: sandbox mode workspace-write is set, and this host has no sandbox
 backend."
 
@@ -617,6 +641,7 @@ sandbox.mode | processes.sandbox decides: auto = workspace-write where the host 
 sandbox.workspace_root | the start directory | what workspace-write may write to
 sandbox.readable_roots | none: reads everywhere | folders a confined command may read besides the system's and the workspace; relative to the start directory
 sandbox.network_access | true | false: a confined command has no network, loopback only (Linux)
+sandbox.git_writable | false | true: a confined command may write the workspace's .git but for its hooks and config, so it can commit (not in a linked worktree: its git directory lies outside)
 @{body}
 
 The @{tt}config:@{utt} block in the plugin's @{tt}schema.yaml@{utt} only

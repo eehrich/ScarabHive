@@ -18,12 +18,12 @@ from plugins.terminal.server import TerminalServer
 PLAIN = "Run a shell command, in the foreground or in the background."
 
 
-def description(tmp_path, mode: str, cwd=None) -> str:
+def description(tmp_path, mode: str, cwd=None, **sandbox) -> str:
     config = ToolServerConfig(
         type="terminal", enabled=True,
         security={"whitelist": None, "blacklist": [], "allow_command_chains": True},
         limits={}, platform={"bash_path": "auto", "initial_cwd": str(cwd or tmp_path)},
-        sandbox={"mode": mode})
+        sandbox={"mode": mode, **sandbox})
     server = TerminalServer("terminal", AgentSystemConfig(), config)
     return server.get_tools()[0]["function"]["description"]
 
@@ -38,7 +38,15 @@ def test_a_partial_sandbox_says_so(tmp_path, monkeypatch):
     assert text.startswith(PLAIN + " Commands run sandboxed (workspace-write)")
     assert str(tmp_path.resolve()) in text
     assert "partial confinement" in text
-    assert "git hooks and config" in text
+
+
+@pytest.mark.parametrize("writable", [False, True])
+def test_the_model_learns_whether_it_can_commit(tmp_path, monkeypatch, writable):
+    """Else it retries a commit that cannot work, or does not try one that would."""
+    monkeypatch.setattr(ps, "_host", lambda: "linux")
+    text = description(tmp_path, "workspace-write", git_writable=writable)
+    assert ("commit" in text) is not writable
+    assert ("git hooks and config" in text) is writable
 
 
 def test_a_full_sandbox_does_not_claim_partial(tmp_path, monkeypatch):

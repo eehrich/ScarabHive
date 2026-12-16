@@ -115,6 +115,8 @@ config:
     # readable_roots: [docs]   # reads held to the system's directories, the workspace and these (Linux);
                                # omitted = reads everywhere but the installation's private places
     # network_access: false   # no network for a confined command, loopback only (Linux); default true
+    # git_writable: true      # a confined command may commit: .git is writable but for hooks and config; default
+                               # false = .git is read-only. true lets a command prepare code your next git runs
   platform:
     # 'auto' = automatically detect bash location on system
     # Every command runs in a fresh `bash -c` (executor.py): a `cd` or an
