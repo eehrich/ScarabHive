@@ -114,7 +114,7 @@ class SimplePromptInjectPlugin(SchemaBasedPluginHook):
         # below skips Jinja while there is none -- changed at the call where
         # the first variable appeared: `prompt_text: |` ends in a newline,
         # and the head behind the system prompt moved for nothing.
-        self._jinja_env = Environment(loader=BaseLoader(), autoescape=False,
+        self._jinja_env = Environment(loader=BaseLoader(), autoescape=False,  # noqa: S701 -- prompt text, not HTML
                                       keep_trailing_newline=True)
 
     # ------------------------------------------------------------------

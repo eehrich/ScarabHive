@@ -75,7 +75,7 @@ _BODY = re.compile(r"<svg[^>]*>(.*)</svg>", re.DOTALL)
 
 
 def fetch(path: str) -> str:
-    with urllib.request.urlopen(f"{SOURCE}/{path}", timeout=30) as response:
+    with urllib.request.urlopen(f"{SOURCE}/{path}", timeout=30) as response:  # noqa: S310 -- a fixed https URL
         return response.read().decode("utf-8")
 
 

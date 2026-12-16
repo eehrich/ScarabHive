@@ -184,7 +184,7 @@ class AuthConfig(BaseModel):
     5. Request Context: User context in agent execution
     """
     enabled: bool = False  # Master switch for authentication system; in the container it cannot be off
-    secret_key: str = "CHANGE_THIS_SECRET_KEY_IN_PRODUCTION"
+    secret_key: str = "CHANGE_THIS_SECRET_KEY_IN_PRODUCTION"  # noqa: S105 -- the published placeholder; reject_default_secret_key refuses it
     # A published signing key (this default, the development key the repository ships) stops the start.
     # false only logs an error -- for a development checkout that knows what it does. Empty and short
     # keys are always refused, and so is a published one in the container.

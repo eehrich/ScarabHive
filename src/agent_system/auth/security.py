@@ -73,7 +73,7 @@ def create_access_token(
     expires_delta: Optional[timedelta] = None,
     secret_key: Optional[str] = None,
     algorithm: Optional[str] = None,
-    token_type: str = "access",
+    token_type: str = "access",  # noqa: S107 -- a token type, not a secret
 ) -> str:
     """
     Create a JWT access token.

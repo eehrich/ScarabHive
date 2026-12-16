@@ -777,7 +777,7 @@ class Caches:
         self.regions: Dict[Tuple[str, ...], Tuple[float, List[Path], List[Path]]] = {}
 
     def get(self, directory: Path) -> LooseCache:
-        key = hashlib.sha1(_key(directory).encode("utf-8")).hexdigest()[:16]
+        key = hashlib.sha1(_key(directory).encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
         with self.guard:
             cache = self._caches.get(key)
             if cache is None:

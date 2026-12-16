@@ -240,7 +240,7 @@ class ComfyUIServer(SchemaBasedToolServer):
             ]
             if not healthy:
                 healthy = list(self._servers)
-            best_srv = _rng.choice(healthy)
+            best_srv = _rng.choice(healthy)  # noqa: S311 -- jitter, order or load spread, not a secret
             logger.debug(
                 "ComfyUI load balancer (random): selected %s:%s",
                 best_srv["host"], best_srv.get("port", 8188),
