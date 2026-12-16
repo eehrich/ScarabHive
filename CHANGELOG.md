@@ -177,7 +177,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `shutdown` ends `interrupted` and resumes later -- also when the stop comes while a terminate runs its finally
   activities: the resume carries the terminate out. An agent activity the stop cancelled is no `agent_failed`, and
   a run that reaches its end in the same moment ends normally, finally activities included.
-
 - `logs/security.log` rotates with a file lock (ConcurrentRotatingFileHandler, as the other logs): several
   processes write it, and on Windows a rollover failed while another held it open -- the line was lost and the
   backups pushed away.

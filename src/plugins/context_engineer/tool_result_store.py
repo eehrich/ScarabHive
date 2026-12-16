@@ -413,7 +413,7 @@ class ToolResultStore:
             WHERE session_id = ?
             ORDER BY timestamp ASC, id ASC
             LIMIT ? OFFSET ?
-            """,
+            """,  # noqa: S608 -- only constant ? placeholders are joined in
             (*OUTSIDE_KEYS, session_id, limit, offset),
         )
         return [

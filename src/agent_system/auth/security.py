@@ -308,7 +308,7 @@ def renewed_token(payload: Mapping[str, Any], now: Optional[float] = None) -> Op
     if not lifetime:
         return None
     claims = {key: payload[key] for key in ("sub", "user_id", "role", "gen", "auth") if key in payload}
-    return create_access_token(claims, expires_delta=lifetime, token_type="access")
+    return create_access_token(claims, expires_delta=lifetime, token_type="access")  # noqa: S106 -- a token type or marker, not a secret
 
 
 def cookie_secure(setting: str, scheme: str, forwarded_proto: str = "") -> bool:

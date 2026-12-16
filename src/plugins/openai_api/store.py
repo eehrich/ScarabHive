@@ -38,10 +38,10 @@ class ResponseStore:
         from agent_system.services.user_data import removed_sessions_table
         with self._lock, self._db:
             sessions = removed_sessions_table(self._db, session_ids)
-            mine = f"SELECT session_id FROM responses WHERE user = ? UNION {sessions}"
-            deleted = sum(self._db.execute(f"DELETE FROM {table} WHERE session_id IN ({mine})", (user,)).rowcount
+            mine = f"SELECT session_id FROM responses WHERE user = ? UNION {sessions}"  # noqa: S608 -- constant table names and subquery
+            deleted = sum(self._db.execute(f"DELETE FROM {table} WHERE session_id IN ({mine})", (user,)).rowcount  # noqa: S608 -- constant table names and subquery
                           for table in ("conversations", "instructions"))
-            deleted += self._db.execute(f"DELETE FROM responses WHERE user = ? OR session_id IN ({sessions})",
+            deleted += self._db.execute(f"DELETE FROM responses WHERE user = ? OR session_id IN ({sessions})",  # noqa: S608 -- constant table names and subquery
                                         (user,)).rowcount
             self._db.execute("DELETE FROM removed_sessions")
             return deleted
@@ -53,11 +53,11 @@ class ResponseStore:
         with self._lock, self._db:
             sessions = removed_sessions_table(self._db, session_ids)
             responses = [dict(zip(("id", "session_id", "agent", "created"), row)) for row in self._db.execute(
-                f"SELECT id, session_id, agent, created FROM responses WHERE user = ? OR session_id IN ({sessions}) "
+                f"SELECT id, session_id, agent, created FROM responses WHERE user = ? OR session_id IN ({sessions}) "  # noqa: S608 -- constant table names and subquery
                 "ORDER BY created", (user,))]
-            mine = f"SELECT session_id FROM responses WHERE user = ? UNION {sessions}"
+            mine = f"SELECT session_id FROM responses WHERE user = ? UNION {sessions}"  # noqa: S608 -- constant table names and subquery
             instructions = [dict(zip(("session_id", "text"), row)) for row in self._db.execute(
-                f"SELECT session_id, text FROM instructions WHERE session_id IN ({mine})", (user,))]
+                f"SELECT session_id, text FROM instructions WHERE session_id IN ({mine})", (user,))]  # noqa: S608 -- constant table names and subquery
             self._db.execute("DELETE FROM removed_sessions")
         return {"responses.json": responses, "instructions.json": instructions}
 
