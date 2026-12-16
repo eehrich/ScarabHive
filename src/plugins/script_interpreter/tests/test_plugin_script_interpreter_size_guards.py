@@ -356,3 +356,23 @@ def test_the_tool_decides_a_listed_value_by_its_own_length():
     assert "error" not in res, res
     assert "v=[999, 999" in res["result"]
     assert "w=<dict_values" in res["result"] and len(res["result"]) < 1000
+
+
+@pytest.mark.parametrize("code", [
+    "T = type(type(1))\nL = T('L', (list,), {'__len__': lambda: 0})\nx = L([1])",
+    "F = type(lambda: 0)\nx = F(1, [], 2)",
+])
+def test_a_type_found_with_type_cannot_be_called(code):
+    """``type(type(1))`` is ``type``: it made classes whose methods the guards trusted."""
+    executor = ScriptExecutor(ScriptInterpreterConfig())
+    result = executor.execute(code)
+    assert not result["success"]
+    assert "cannot be called here" in str(result["error"])
+    assert "x" not in executor.safe_executor.variables
+
+
+def test_the_known_types_stay_callable_under_another_name():
+    executor = ScriptExecutor(ScriptInterpreterConfig())
+    assert executor.execute("t = type(1)\nx = t('5')\nf = list\ny = f((1, 2))")["success"]
+    assert executor.safe_executor.variables["x"] == 5
+    assert executor.safe_executor.variables["y"] == [1, 2]

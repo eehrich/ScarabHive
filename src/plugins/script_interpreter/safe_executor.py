@@ -1278,6 +1278,10 @@ class SafeExecutor:
                 seeded = _SEEDED_BY_TYPE.get(func_obj) if isinstance(func_obj, type) else None
                 if seeded is not None:
                     self._guard_type_call(seeded, args)
+                elif isinstance(func_obj, type) and not issubclass(func_obj, BaseException):
+                    # type(type(1)) is `type` itself: called, it makes classes, whose methods (a __len__ that
+                    # lies) the size guards and checks here would trust.
+                    raise RuntimeError(f"'{func_name}' is the type {func_obj.__name__}, which cannot be called here")
                 if callable(func_obj):
                     return func_obj(*args, **kwargs)
                 else:
