@@ -109,6 +109,51 @@ def is_link(path: Path | str) -> bool:
     return stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) in _LINK_TAGS
 
 
+def links_on(path: Path | str) -> list[Path]:
+    """Every link followed on the way to *path*, each where it really lies (its folder resolved) -- the links of a
+    link's target included. Who may write such a folder decides where *path* leads."""
+    named = Path(os.path.abspath(path)) if not Path(path).is_absolute() else Path(path)
+    at, rest = Path(named.anchor), list(named.parts[1:])
+    found: list[Path] = []
+    while rest:
+        part = rest.pop(0)
+        if part == "..":
+            at = at.parent
+            continue
+        here = at / part
+        if not is_link(here):
+            at = here
+            continue
+        if len(found) == 40:  # the kernel's own limit: a loop
+            break
+        found.append(here)
+        target = Path(os.readlink(here).removeprefix("\\\\?\\"))  # a junction's target carries the prefix
+        if target.is_absolute():
+            at = Path(target.anchor)
+            rest[:0] = target.parts[1:]
+        else:
+            rest[:0] = target.parts
+    return found
+
+
+def data_dir_of(roots: Iterable[Path]) -> Path | None:
+    """The data directory, where it really lies, if one of *roots* (resolved) holds the whole installation: who is
+    given the installation is given its data, also where ``data`` is a link or ``paths.data_dir`` names another
+    disk. None otherwise, or where there is none yet."""
+    if not any(root == PROJECT_ROOT or root in PROJECT_ROOT.parents for root in roots):
+        return None
+    data = Path(os.path.realpath(PROJECT_ROOT / data_path()))
+    return data if data.is_dir() else None
+
+
+def changeable_link(written: Path | str, writable: Iterable[Path]) -> Path | None:
+    """The first link on the way to *written* that lies in one of the *writable* folders (resolved): whoever works
+    there could turn it, and after the next start the permission would hold for a place of their choice."""
+    folders = tuple(writable)
+    return next((link for link in links_on(written)
+                 if any(link.parent == f or f in link.parent.parents for f in folders)), None)
+
+
 def _canonical(path: Path | str) -> str | None:
     try:
         return os.path.normcase(str(Path(path).resolve()))

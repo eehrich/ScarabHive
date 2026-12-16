@@ -32,9 +32,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   kernel settings in `/proc` (before, a command could unmount the sandbox); this needs bubblewrap 0.8, and an
   installation and a workspace that root may use without privileges. Where one of these is missing (a folder of another
   user), a named mode refuses and `auto` runs the commands unconfined, with a warning: run the server as its own user.
+- Who is given the whole installation (a terminal's workspace, `allowed_directories: [.]` of file_ops) is given its data
+  directory too, also where `data` is a link or `paths.data_dir` names another disk. file_ops ignores an
+  `allowed_directories` entry that leads over a link in a folder the same instance may write, with a warning that names
+  the real folder.
 
 ### Added
 
+- Terminal sandbox: `writable_roots` (more folders to write), `readable_roots` (reads held to the system, the workspace
+  and these, Linux) and `network_access: false` (Linux). Relative entries count from the installation, `data/...` from
+  the data directory. A folder configured over a link is the folder it leads to at the start and keeps its written path
+  in the sandbox; a link inside a folder opens nothing. Before each command every folder must still be the one resolved
+  at the start, else the command is refused with the path to configure.
 - Setup: the configuration assistant. A `config_assistant` agent, opened from the Setup panel's new *Configuration*
   card (admins only), changes any setting with the user's consent: `setup_config_read` reads a value by its path of
   keys as the merged configuration, the defining file and `config/local.yaml` hold it, or finds the paths a query

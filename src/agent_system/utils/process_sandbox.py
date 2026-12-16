@@ -110,7 +110,8 @@ SANDBOX_MODES: tuple[SandboxMode, ...] = (
     "read-only", "workspace-write", "danger-full-access")
 
 #: The keys a ``sandbox:`` block may hold; any other is a typo (``from_config``).
-_CONFIG_KEYS = frozenset({"mode", "workspace_root", "readable_roots", "network_access", "git_writable"})
+_CONFIG_KEYS = frozenset({"mode", "workspace_root", "writable_roots", "readable_roots", "network_access",
+                          "git_writable"})
 
 #: What a process reads under ``readable_roots`` besides them: the system's own
 #: directories -- Codex's list (``LINUX_PLATFORM_DEFAULT_READ_ROOTS``), system
@@ -148,12 +149,21 @@ class ProcessSandbox:
 
     mode: SandboxMode = "danger-full-access"
     workspace_root: Path = Path(".")
+    #: Further folders a confined process may write (workspace-write), each treated as the workspace is.
+    writable_roots: tuple[Path, ...] = ()
     #: Where a confined process may read besides the system and the workspace; None: everywhere.
     readable_roots: tuple[Path, ...] | None = None
     #: False: a confined process has no network (Linux; refused on macOS). True: as the host's.
     network_access: bool = True
     #: True: a confined process may write the workspace's .git, but for its hooks and config (commits work).
     git_writable: bool = False
+    #: The folders above whose path as configured leads over a link: (as written, real path at the start).
+    linked: tuple[tuple[str, str], ...] = ()
+    #: The installation's data directory, where a folder above holds the whole installation (``data_dir_of``).
+    data_dir: Path | None = None
+    #: Those of the writable folders that are a git directory (or lie in one), as found at the start: a command may
+    #: move what one is told by, HEAD or objects, and the next one would no longer keep its config (measured).
+    git_directories: tuple[Path, ...] = ()
     #: Set where the default left commands unconfined because this host cannot confine them: what is missing.
     unconfined_because: str = ""
 
@@ -174,8 +184,17 @@ class ProcessSandbox:
         given) -- unless it lists ``readable_roots`` or sets
         ``network_access: false``: that asks for confinement, so it gets
         workspace-write and the refusal where no backend holds, on every host
-        alike.
+        alike. ``writable_roots`` ask for nothing: they widen what a confined
+        command may do.
+
+        Every folder is resolved here, once. A relative one of the two lists
+        counts as in ``allowed_directories``: from the installation,
+        ``data/...`` in the data directory, ``.`` is *base*. A relative
+        ``workspace_root`` counts from *base*.
         """
+        from agent_system.paths import PROJECT_ROOT, resolve_data_path
+        from agent_system.utils.path_sandbox import data_dir_of  # lazily: they read the configuration
+
         if config is None:
             config = {}
         if not isinstance(config, Mapping):
@@ -205,41 +224,109 @@ class ProcessSandbox:
             raise ValueError(
                 f"unknown sandbox mode {mode!r}; expected one of "
                 f"{', '.join(SANDBOX_MODES)}")
-        def resolved(path: object) -> Path:
-            absolute = Path(str(path))
-            return (absolute if absolute.is_absolute() else Path(base) / absolute).resolve()
+        start = Path(base).absolute()
+        linked: dict[str, str] = {}
+
+        def resolved(written: Path) -> Path:
+            real = Path(os.path.realpath(written))  # resolve() raises on a loop of links; _check_folders names it
+            if str(real) != str(written):
+                linked[str(written)] = str(real)
+            return real
+
+        def listed(key: str) -> tuple[Path, ...]:
+            entries = cfg.get(key)
+            if not isinstance(entries, (list, tuple)) or not all(
+                    isinstance(entry, str) and entry.strip() for entry in entries):
+                raise ValueError(f"{key} must be a list of folders, not {entries!r}")
+            folders = []
+            for entry in entries:
+                written = start if Path(entry) == Path(".") else PROJECT_ROOT / resolve_data_path(entry)
+                for path in (entry, os.path.realpath(written)):  # as written, and as resolved (a link to /proc)
+                    _refuse_sandbox_owned(path, ValueError)
+                folders.append(resolved(written))
+            return tuple(dict.fromkeys(folders))
 
         readable = cfg.get("readable_roots")
         if readable is not None:
-            if not isinstance(readable, (list, tuple)) or not all(
-                    isinstance(entry, str) and entry.strip() for entry in readable):
-                raise ValueError(
-                    f"readable_roots must be a list of folders, not {readable!r}")
             if mode == "danger-full-access":
                 raise ValueError(
                     "readable_roots needs a confining mode (read-only or "
                     "workspace-write); under danger-full-access it would hold nothing")
-            for entry in readable:  # as written, and as resolved (a link to /proc)
-                _refuse_sandbox_owned(entry, ValueError)
-                _refuse_sandbox_owned(resolved(entry), ValueError)
-            readable = tuple(resolved(entry) for entry in readable)
+            readable = listed("readable_roots")
         if not network and mode == "danger-full-access":
             raise ValueError("network_access: false needs a confining mode (read-only or "
                              "workspace-write); under danger-full-access it would hold nothing")
-        root = resolved(cfg.get("workspace_root") or base)
+        root = resolved(start / str(cfg.get("workspace_root") or "."))
+        writable = listed("writable_roots") if cfg.get("writable_roots") is not None else ()
+        if any(folder == Path(folder.anchor) for folder in writable):
+            raise ValueError("writable_roots may not hold the root of the file system; list the folders in it")
+        if writable and mode == "read-only":
+            raise ValueError("writable_roots needs workspace-write; under read-only no folder is written")
+        data_dir = data_dir_of((root, *writable, *(readable or ())))
+        if data_dir is not None:
+            if mode == "workspace-write" and data_dir_of((root, *writable)):
+                writable += () if any(_within(data_dir, folder) for folder in (root, *writable)) else (data_dir,)
+            elif readable is not None and not any(_within(data_dir, folder) for folder in (root, *readable)):
+                readable += (data_dir,)
+            name = str(PROJECT_ROOT / "data")
+            if os.path.realpath(name) == str(data_dir) != name:
+                linked.setdefault(name, str(data_dir))
         if mode == "workspace-write" and "mode" not in cfg and readable is None and network and _is_root():
             try:  # the default confines where it can; a mode that was asked for refuses instead (wrap)
-                _refuse_a_foreign_workspace(root)
+                for folder in (root, *writable):
+                    _refuse_a_foreign_workspace(folder)
             except SandboxUnavailable as exc:
                 mode, unconfined_because = "danger-full-access", f"terminal commands run unconfined: {exc}"
-        return cls(mode=mode, workspace_root=root,
+        return cls(mode=mode, workspace_root=root, writable_roots=writable,
                    readable_roots=readable, network_access=network,
-                   git_writable=git_writable, unconfined_because=unconfined_because)
+                   git_writable=git_writable, linked=tuple(linked.items()), data_dir=data_dir,
+                   git_directories=tuple(f for f in dict.fromkeys((root, *writable)) if _is_git_directory(f)),
+                   unconfined_because=unconfined_because)
 
     @property
     def confines(self) -> bool:
         """Whether this sandbox restricts anything at all."""
         return self.mode != "danger-full-access"
+
+    @property
+    def writable(self) -> tuple[Path, ...]:
+        """The folders a confined process may write besides the temp directory."""
+        return (self.workspace_root, *self.writable_roots) if self.mode == "workspace-write" else ()
+
+    def _check_folders(self) -> None:
+        """Before each command: every folder still is the one resolved at the start, and no command of this sandbox
+        could have chosen it. A bind follows a link in its source, so a folder replaced by a link between two
+        commands made the link's target writable (measured); and a link a command may turn decides what the next
+        start resolves to -- but for the data directory of an installation these commands may write whole."""
+        from agent_system.utils.path_sandbox import changeable_link, is_link
+
+        if self.workspace_root.anchor and self.workspace_root == Path(self.workspace_root.anchor):
+            raise SandboxUnavailable(
+                f"the workspace is {self.workspace_root}, the whole file system; refusing to run the command. "
+                f"Start in a project folder, or name one as the terminal's initial_cwd.")
+        for folder in (*dict.fromkeys((self.workspace_root, *self.writable_roots, *(self.readable_roots or ()))),):
+            if not os.path.lexists(folder):
+                raise SandboxUnavailable(f"the folder {folder}, which the sandbox is to open, does not exist; "
+                                         f"refusing to run the command. Create it, or remove it from the configuration.")
+            now = os.path.realpath(folder)
+            if now == str(folder) and is_link(folder):
+                raise SandboxUnavailable(f"{folder} is a link that leads back to itself; refusing to run the command. "
+                                         f"Remove the link, or configure the folder that is meant.")
+            if now != str(folder):
+                raise SandboxUnavailable(
+                    f"{folder} was a folder when this terminal started and now leads to {now} over a link; refusing "
+                    f"to run the command. Restore it, or configure the folder that is meant and restart.")
+        # Readable only, the data directory is no exemption: a link turned to a folder in it opened that for writing.
+        data_is_writable = self.data_dir is not None and any(_within(self.data_dir, f) for f in self.writable)
+        for written, real in self.linked:
+            if data_is_writable and self.data_dir is not None and _within(Path(real), self.data_dir):
+                continue
+            link = changeable_link(written, self.writable)
+            if link is not None:
+                raise SandboxUnavailable(
+                    f"{written} leads over the link {link}, which lies where this terminal's commands may write: one "
+                    f"of them could turn it elsewhere. Refusing to run the command. It leads to {real} now: if that is the "
+                    f"folder you mean, configure that path.")
 
     def confine(self, argv: Sequence[str], *, cwd: Path | str | None = None) -> ConfinedCommand:
         """Return the argv to spawn instead of ``argv``.
@@ -267,6 +354,7 @@ class ProcessSandbox:
                 raise SandboxUnavailable(
                     f"network_access: false is set, but this host cannot cut the network: {problem}; "
                     f"refusing to run the command.")
+        self._check_folders()
         confined = backend.wrap(self, argv, cwd)
         _announce(confined, self.mode)
         return confined
@@ -290,7 +378,9 @@ class ProcessSandbox:
         hidden = (" This installation's credential files, user store and session "
                   "stores are hidden from them.")
         unsupported = [name for name, set_ in (("readable_roots", self.readable_roots is not None),
-                                                ("network_access: false", not self.network_access)) if set_]
+                                                ("network_access: false", not self.network_access),
+                                                ("a git directory in writable_roots", bool(self.git_directories)))
+                       if set_]
         if unsupported and _host() == "macos":
             return (f"Commands are refused here: {' and '.join(unsupported)} "
                     f"{'are' if len(unsupported) > 1 else 'is'} set, and this host's "
@@ -300,16 +390,16 @@ class ProcessSandbox:
                        "server one command starts is unreachable from the next.")
         if self.readable_roots is not None:
             hidden += (" They can read only the system's directories, the workspace"
-                       + "".join(f", {root}" for root in self.readable_roots)
+                       + "".join(f", {root}" for root in dict.fromkeys((*self.writable[1:], *self.readable_roots)))
                        + "; other paths do not exist for them.")
         if self.mode == "read-only":
             return (f"Commands run sandboxed (read-only): they cannot modify files "
                     f"except in {temp}; writes fail with a permission error.{hidden}")
         git = ("the git hooks and config of the workspace's repository"
-               if self.git_writable and not _git_lies_outside(self.workspace_root) else
+               if _git_is_writable(self) else
                "the workspace's .git (git reads there, but add, commit, checkout and stash fail)")
         return (f"Commands run sandboxed (workspace-write): they can modify files "
-                f"only under {self.workspace_root} and in {temp}; other writes fail "
+                f"only under {', '.join(map(str, self.writable))} and in {temp}; other writes fail "
                 f"with a permission error, and so do writes to {git}.{hidden}")
 
 
@@ -321,12 +411,12 @@ def _posix(root: object) -> str:
 
 
 def _refuse_sandbox_owned(root: object, error: type[Exception] = SandboxUnavailable) -> None:
-    """A readable root the sandbox mounts its own over (/dev, /proc, the private /tmp) is refused: bound before
+    """A listed root the sandbox mounts its own over (/dev, /proc, the private /tmp) is refused: bound before
     those mounts it is covered, after them it replaces them -- a root of /proc showed the host's processes."""
     posix = _posix(root)
     if posix in ("/tmp", "/dev", "/proc") or posix.startswith(("/dev/", "/proc/")):
         raise error(
-            f"the readable root {root} lies where the sandbox mounts its own /dev, /proc "
+            f"the folder {root} lies where the sandbox mounts its own /dev, /proc "
             f"or private /tmp; list the folders inside it instead (a folder below /tmp is fine).")
 
 
@@ -518,25 +608,61 @@ def _git_directory(root: Path) -> Path | None:
     return target if target.is_dir() else None
 
 
-def _git_lies_outside(root: Path) -> bool:
-    """Whether the workspace is a linked worktree or a submodule: its git directory lies elsewhere, read-only, so
-    nothing can be committed there even under ``git_writable``."""
+def _is_git_directory(folder: Path) -> bool:
+    """Whether *folder* is a git directory, or lies in one: by its name, or by what it holds. (A checkout may be
+    called ``x.git`` too.)"""
+    return (any(part.lower() == ".git" for part in folder.parts)
+            or (folder.name.lower().endswith(".git") and not os.path.lexists(folder / ".git"))
+            or ((folder / "HEAD").is_file()
+                and ((folder / "objects").is_dir() or os.path.lexists(folder / "commondir"))))
+
+
+def _git_is_writable(sandbox: "ProcessSandbox") -> bool:
+    """Whether a commit in the workspace can work. A linked worktree or a submodule has its git directory elsewhere
+    (a worktree's objects in the repository's, which ``commondir`` names): there it takes that one in a writable
+    root, and no lock of another root's .git over it -- which a root named inside that .git lifts."""
+    root = sandbox.workspace_root
     try:
-        return (root / ".git").is_file() and _git_directory(root) is None
+        git = _git_directory(root)
+        if git is None and (root / ".git").is_file():
+            named = (root / ".git").read_bytes()[:4096].removeprefix(b"gitdir: ").rstrip(b"\r\n")
+            git = Path(os.path.realpath(root / os.fsdecode(named)))
+            if (git / "commondir").is_file():
+                git = Path(os.path.realpath(git / (git / "commondir").read_text(encoding="utf-8").strip()))
+        if git is None:
+            return sandbox.git_writable
+        opened = [folder for folder in sandbox.writable if _within(git, folder)]
+        locks = [] if sandbox.git_writable else [
+            lock for folder in sandbox.writable if (lock := _git_directory(folder)) is not None and _within(git, lock)]
+        return bool(opened) and all(any(_within(folder, lock) for folder in opened) for lock in locks)
     except (SandboxUnavailable, OSError, ValueError):
-        return False  # the command is refused, with the reason
+        pass  # the command is refused, with the reason
+    return sandbox.git_writable
 
 
-def _git_binds(sandbox: "ProcessSandbox") -> tuple[Path | None, list[str]]:
-    """The workspace's git directory (``_git_directory``) and bubblewrap's binds for it. What cannot be read there
-    refuses the command: it cannot be held either."""
-    dot_git = sandbox.workspace_root / ".git"
+def _git_binds(root: Path, git_writable: bool, is_git: bool = False,
+               locks: Sequence[Path] = ()) -> tuple[Path | None, list[str]]:
+    """The git directory of a writable folder (``_git_directory``) and bubblewrap's binds for it. What cannot be
+    read there refuses the command: it cannot be held either. A folder that is a git directory itself (*is_git*:
+    ``main/.git``, a bare repository) was opened by name, over the lock of a root above it (*locks*: the git
+    directories of those): what in it runs code stays read-only."""
+    dot_git = root / ".git"
     binds: list[str] = []
     try:
-        git = _git_directory(sandbox.workspace_root)
+        git = _git_directory(root)
+        if is_git:  # whatever .git a command made in it
+            if os.path.lexists(root / "commondir"):
+                raise SandboxUnavailable(
+                    f"{root / 'commondir'} sends git to another directory for its config and hooks, and a command that "
+                    f"may write {root} could turn it; refusing to run the command. For a worktree, list the .git of "
+                    f"its repository instead.")
+            if any(_within(root, lock) for lock in locks):  # only there: elsewhere it would cover a lock inside it
+                binds += ["--bind", str(root), str(root)]
+            for path in _git_protected(root):
+                binds += ["--ro-bind", str(path), str(path)]
         if git is not None:
-            binds += ["--bind" if sandbox.git_writable else "--ro-bind", str(git), str(git)]
-            for path in _git_protected(git) if sandbox.git_writable else ():
+            binds += ["--bind" if git_writable else "--ro-bind", str(git), str(git)]
+            for path in _git_protected(git) if git_writable else ():
                 binds += ["--ro-bind", str(path), str(path)]
         if git != dot_git and dot_git.exists():
             # A gitfile names the git directory: re-pointing it is the same escape as rewriting a config.
@@ -723,16 +849,32 @@ class _Bubblewrap:
         root = str(sandbox.workspace_root)
         if sandbox.mode == "workspace-write":
             if _is_root():
-                _refuse_a_foreign_workspace(sandbox.workspace_root)
-            wrapped += ["--bind", root, root]
+                for folder in sandbox.writable:
+                    _refuse_a_foreign_workspace(folder)
+            # One bind for each that lies in no other: a second one inside would be a mount of its own.
+            outer = [f for f in dict.fromkeys(sandbox.writable)
+                     if not any(f != other and _within(f, other) for other in sandbox.writable)]
+            for folder in outer:
+                wrapped += ["--bind", str(folder), str(folder)]
             secrets, stores, folders = _private_places()
-            git, git_binds = _git_binds(sandbox)
-            wrapped += _pinned(Path(os.path.realpath(root)),
-                               [Path(os.path.realpath(place)) for place in
-                                (secrets, *stores, *folders, *([git] if git else []))])
+            held: list[Path] = [secrets, *stores, *folders]
+            git_binds: list[str] = []
+            locks: list[Path] = []
+            # The outer first: a git directory named as a root of its own goes over the lock of the one above it.
+            for folder in sorted(dict.fromkeys(sandbox.writable), key=lambda p: len(p.parts)):
+                git, binds = _git_binds(folder, sandbox.git_writable, folder in sandbox.git_directories, locks)
+                locks += [git] if git else []
+                # Pinned with its folders, whatever its .git is: moved away, the folder a command put in its place
+                # held a repository of the command's own (measured with a worktree in a writable root).
+                held += [folder / ".git", *([git] if git else [])]
+                git_binds += binds
+            places = [Path(os.path.realpath(place)) for place in held]
+            for folder in outer:
+                wrapped += _pinned(Path(os.path.realpath(folder)), places)
             wrapped += git_binds
         else:
             wrapped += ["--ro-bind", root, root]
+        wrapped += self._as_written(sandbox)
         wrapped += self._masks(sandbox)
         if sandbox.readable_roots is not None:
             # Last: the empty root holds the mount points made above; read-only after them. Not recursive, so the
@@ -755,6 +897,41 @@ class _Bubblewrap:
             return []
         return [arg for name in ("sys", "sysrq-trigger", "irq", "bus", "fs", "acpi", "scsi", "mtrr", "dynamic_debug")
                 for arg in ("--ro-bind-try", f"/proc/{name}", f"/proc/{name}")]
+
+    @staticmethod
+    def _as_written(sandbox: "ProcessSandbox") -> list[str]:
+        """The folders' paths as configured, where they lead over a link the sandbox does not show: made anew as a
+        link to the real folder. A path the person writes into a prompt is that one, and under ``readable_roots`` it
+        did not exist (measured). The shorter first: what lies below one is there with it."""
+        from agent_system.utils.path_sandbox import links_on
+
+        whole = sandbox.readable_roots is None
+        shown = [Path(os.path.realpath(p)) for p in _Bubblewrap._visible(sandbox)]
+        # The folders the sandbox empties show nothing from a place above them.
+        emptied = [Path("/tmp"), *([Path("/run")] if whole and not sandbox.network_access else [])]
+
+        def there(path: Path, place: Path) -> bool:
+            return _within(path, place) and not any(_within(path, e) and not _within(place, e) for e in emptied)
+
+        args: list[str] = []
+        made: list[Path] = []
+        for written, real in sorted(sandbox.linked, key=lambda pair: (len(Path(pair[0]).parts), pair[0])):
+            path = Path(written)
+            if ".." in path.parts:
+                continue
+
+            def visible(path: Path) -> bool:
+                return any(there(path, place) for place in (
+                    *shown, *made, Path("/dev"), Path("/proc"), *([Path(path.anchor)] if whole else [])))
+
+            # Visible itself, it may still lead over a link in an emptied folder -- not where one made lies below that:
+            # there it is a folder.
+            for link in [path] if not visible(path) else [
+                    hop for hop in links_on(path) if any(_within(hop, e) for e in emptied)
+                    and not visible(hop) and not any(_within(m, hop) for m in made)]:
+                args += ["--symlink", real if link == path else os.path.realpath(link), str(link)]
+                made.append(link)
+        return args
 
     @staticmethod
     def _without_host_services(sandbox: "ProcessSandbox") -> list[str]:
@@ -811,7 +988,8 @@ class _Bubblewrap:
         found = list(_PLATFORM_READ_ROOTS)
         if os.path.islink("/etc/resolv.conf"):
             found.append(os.path.realpath("/etc/resolv.conf"))
-        found += [str(p) for p in (*(sandbox.readable_roots or ()), *([sandbox.workspace_root] if workspace else []))]
+        found += [str(p) for p in (*(sandbox.readable_roots or ()), *sandbox.writable_roots,
+                                   *([sandbox.workspace_root] if workspace else []))]
         return list(dict.fromkeys(found))
 
     @staticmethod
@@ -830,8 +1008,9 @@ class _Bubblewrap:
         raw_secrets, raw_stores, raw_folders = _private_places()
         secrets = Path(os.path.realpath(raw_secrets))
         folders = tuple(Path(os.path.realpath(f)) for f in raw_folders)
-        root = Path(os.path.realpath(sandbox.workspace_root))
-        _refuse_a_private_workspace(root, secrets, folders)
+        roots = [Path(os.path.realpath(f)) for f in (sandbox.workspace_root, *sandbox.writable_roots)]
+        for root in roots:
+            _refuse_a_private_workspace(root, secrets, folders)
         visible = (None if sandbox.readable_roots is None
                    else [Path(os.path.realpath(p)) for p in _Bubblewrap._visible(sandbox)])
 
@@ -867,7 +1046,7 @@ class _Bubblewrap:
                     continue
                 if not entry.exists():
                     continue
-                writable = sandbox.mode == "workspace-write" and _within(entry, root)
+                writable = sandbox.mode == "workspace-write" and any(_within(entry, root) for root in roots)
                 # -try: an entry deleted before bwrap mounts it is skipped, not a failed command (or probe).
                 args += ["--bind-try" if writable else "--ro-bind-try", str(entry), str(entry)]
                 back.append(entry)
@@ -1310,25 +1489,40 @@ class _Seatbelt:
         profile = _SEATBELT_HEAD
         params = ["-D", f"TEMP_DIR={self.temp_dir}"]
         if sandbox.mode == "workspace-write":
-            root = _kernel_path(sandbox.workspace_root)
-            refusal = _case_sensitive_ancestor(root)
-            if refusal:
-                raise SandboxUnavailable(
-                    f"the workspace {root} lies below {refusal}, a directory "
-                    f"that tells names apart by case alone; Seatbelt compares "
-                    f"paths without regard to case, so a case variant of the "
-                    f"workspace would be writable as well. Refusing to "
-                    f"confine loosely -- put the workspace on a "
-                    f"case-insensitive volume, or switch the consumer to "
-                    f"danger-full-access.")
-            if _git_binds(sandbox)[0] not in (None, sandbox.workspace_root / ".git"):
-                raise SandboxUnavailable(
-                    f"{sandbox.workspace_root / '.git'} names a git directory inside the workspace, which is not "
-                    f"protected on macOS yet; refusing to run the command.")
-            profile += _SEATBELT_WORKSPACE
-            profile += _SEATBELT_GIT_WRITABLE if sandbox.git_writable else _SEATBELT_GIT_LOCKED
-            params += ["-D", f"WORKSPACE_ROOT={root}",
-                       "-D", f"WORKSPACE_GIT={os.path.join(root, '.git')}"]
+            allow, deny = "", ""
+            for i, folder in enumerate(dict.fromkeys(sandbox.writable)):
+                root = _kernel_path(folder)
+                refusal = _case_sensitive_ancestor(root)
+                if refusal:
+                    raise SandboxUnavailable(
+                        f"the workspace {root} lies below {refusal}, a directory "
+                        f"that tells names apart by case alone; Seatbelt compares "
+                        f"paths without regard to case, so a case variant of the "
+                        f"workspace would be writable as well. Refusing to "
+                        f"confine loosely -- put the workspace on a "
+                        f"case-insensitive volume, or switch the consumer to "
+                        f"danger-full-access.")
+                git, _ = _git_binds(folder, sandbox.git_writable)
+                if git not in (None, folder / ".git") or folder in sandbox.git_directories:
+                    raise SandboxUnavailable(
+                        f"{folder} is a git directory or names one inside it, which is not protected on macOS yet; "
+                        f"refusing to run the command.")
+                # The templates once per folder, under parameter names of its own; every .git rule after every allow.
+                names = [("WORKSPACE_ROOT", f"WORKSPACE_ROOT_{i}"), ("WORKSPACE_GIT", f"WORKSPACE_GIT_{i}")] if i else []
+                rules = (_SEATBELT_WORKSPACE, _SEATBELT_GIT_WRITABLE if sandbox.git_writable else _SEATBELT_GIT_LOCKED)
+                for old, new in names:
+                    rules = (rules[0].replace(old, new), rules[1].replace(old, new))
+                allow, deny = allow + rules[0], deny + rules[1]
+                params += ["-D", f"WORKSPACE_ROOT{f'_{i}' if i else ''}={root}",
+                           "-D", f"WORKSPACE_GIT{f'_{i}' if i else ''}={os.path.join(root, '.git')}"]
+            # A root inside another, and the folders between: renamed, they would carry it past its rules. The
+            # template's own rule for the inner root does not hold there, the outer one's allow comes after it.
+            roots = [Path(_kernel_path(folder)) for folder in dict.fromkeys(sandbox.writable)]
+            between = sorted({str(p) for r in roots for p in (r, *r.parents) if any(o in p.parents for o in roots)})
+            for i, directory in enumerate(between):
+                params += ["-D", f"BETWEEN_{i}={directory}"]
+                deny += f'(deny file-write-unlink (literal (param "BETWEEN_{i}")))\n'
+            profile += allow + deny
         privacy, private_params = _seatbelt_privacy(sandbox)
         profile += privacy + _SEATBELT_TAIL
         params += private_params
@@ -1345,8 +1539,9 @@ def _seatbelt_privacy(sandbox: "ProcessSandbox") -> tuple[str, list[str]]:
     2026-12-15): a rule that does not compile fails the probe, so the backend refuses commands rather than
     run them unconfined."""
     secrets, stores, folders = _private_places()
-    _refuse_a_private_workspace(Path(_kernel_path(sandbox.workspace_root)), Path(_kernel_path(secrets)),
-                                [Path(_kernel_path(folder)) for folder in folders])
+    for root in (sandbox.workspace_root, *sandbox.writable_roots):
+        _refuse_a_private_workspace(Path(_kernel_path(root)), Path(_kernel_path(secrets)),
+                                    [Path(_kernel_path(folder)) for folder in folders])
     params = ["-D", f"SECRETS_DIR={_kernel_path(secrets)}"]
     rules = ['    (require-all (subpath (param "SECRETS_DIR")) (regex #"\\.env$"))']
     for i, store in enumerate(stores):

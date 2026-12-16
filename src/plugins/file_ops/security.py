@@ -32,7 +32,7 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import Any, List
+from typing import Any, Iterable, List
 
 from agent_system.utils.path_sandbox import PathSandbox, PathSandboxDenied, is_link
 
@@ -85,7 +85,8 @@ class PathValidator:
     """Validates and sanitizes file paths for secure file operations."""
 
     def __init__(self, allowed_dirs: List[str], base: Path | str | None = None,
-                 data_base: Path | str | None = None, git_writable: bool = False):
+                 data_base: Path | str | None = None, git_writable: bool = False,
+                 beside: Iterable[str] = ()):
         """
         Args:
             allowed_dirs: directories allowed for file operations. Relative
@@ -99,17 +100,25 @@ class PathValidator:
                 they are refused: hooks, config and info/attributes there name
                 commands git runs -- the next commit, status or checkout by a
                 person or a plugin would run what the agent wrote.
+            beside: directories allowed as well, but not in ``allowed_dirs``: a search without a folder does not
+                walk them (the data directory of an installation that is allowed whole).
         """
         self._git_writable = git_writable
         self._sandbox = PathSandbox.from_config(
-            allowed_dirs, base=base if base is not None else Path.cwd(), data_base=data_base)
+            [*allowed_dirs, *beside], base=base if base is not None else Path.cwd(), data_base=data_base)
         logger.info(
             "PathValidator initialized with %d allowed directories",
             len(self._sandbox.roots))
+        self._listed = len(allowed_dirs)
 
     @property
     def allowed_dirs(self) -> List[Path]:
-        """The resolved allow-list (kept for callers and tests that read it)."""
+        """The resolved allow-list (kept for callers and tests that read it), without ``beside``."""
+        return list(self._sandbox.roots[:self._listed])
+
+    @property
+    def roots(self) -> List[Path]:
+        """Every directory a path may lie in, ``beside`` included."""
         return list(self._sandbox.roots)
 
     def validate_path(self, path: str, must_exist: bool = False, write: bool = False) -> Path:

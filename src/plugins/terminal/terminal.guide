@@ -384,7 +384,7 @@ write outside a workspace, whatever it runs:
 @{table}
 Mode | The command may write
 danger-full-access | anywhere the server may
-workspace-write | under @{tt}sandbox.workspace_root@{utt} (default: the start directory) and a temp directory
+workspace-write | under @{tt}sandbox.workspace_root@{utt} (default: the start directory), in @{tt}sandbox.writable_roots@{utt} and in a temp directory
 read-only | only a temp directory
 @{body}
 
@@ -420,6 +420,52 @@ cross-device link". Such a workspace is no boundary against the
 installation itself: whoever may write its code decides what the next start
 runs. Give an agent you do not trust a project folder.
 
+@{tt}sandbox.writable_roots@{utt} adds folders a command may write, each held
+like the workspace: private places in it stay hidden, its @{tt}.git@{utt} is
+read-only. They do not ask for confinement: where commands run unconfined
+they change nothing. One that lies in another (or in the workspace) cannot be
+moved or renamed by a command, and a plain rename across its edge fails as
+described above for @{tt}data/@{utt}. @{tt}/@{utt}, @{tt}/tmp@{utt}, @{tt}/dev@{utt} and
+@{tt}/proc@{utt} do not load.
+
+Folders over links: the workspace and the folders of both lists are
+resolved once, when the terminal starts. A link in one of them opens nothing,
+for a command could have made it; list the folder it leads to, or one above
+all such folders. Before each command every folder must exist and still be
+what it was at the start, and no link on the way to it may lie where these
+commands write. Otherwise the command is refused, and the message names the
+real path to configure. A workspace that holds the whole installation brings
+the data directory along, also where @{tt}data@{utt} is a link.
+
+One terminal per project, each keeping to its own -- also where
+@{tt}data/workspace/alpha@{utt} is a link to the real folder:
+
+@{code yaml}
+alpha_shell:
+  type: terminal
+  enabled: true
+  platform:
+    initial_cwd: data/workspace/alpha
+  sandbox:
+    readable_roots: []
+@{body}
+
+Without @{tt}readable_roots@{utt} it could not write the other project, but
+read it.
+
+One terminal for all projects, some of them links to folders below
+@{tt}/srv/projects@{utt}:
+
+@{code yaml}
+projects_shell:
+  type: terminal
+  enabled: true
+  platform:
+    initial_cwd: data/workspace
+  sandbox:
+    writable_roots: [/srv/projects]
+@{body}
+
 A repository's hooks and config name commands git runs, so whoever writes
 them has the next @{tt}git@{utt} outside the sandbox run their code. That is
 why a confined command only reads the workspace's @{tt}.git@{utt}:
@@ -430,8 +476,9 @@ agent that has to commit (the coder's shell ships so). Hooks and config stay
 read-only then, but only in their place: a command can still write a
 @{tt}.git/commondir@{utt} that sends git to a prepared directory (measured).
 In a linked worktree or a submodule nothing can be committed even so: its
-git directory lies outside the workspace, where a confined command writes
-nothing. Both hold for the repository whose @{tt}.git@{utt} lies directly in the
+git directory lies outside the workspace. On Linux, list that one
+(@{tt}/srv/main/.git@{utt}) in @{tt}writable_roots@{utt}; its hooks and config
+stay read-only, at the same price as with @{tt}git_writable@{utt}; on macOS every command is refused then. Both hold for the repository whose @{tt}.git@{utt} lies directly in the
 workspace folder when the command starts -- not for one a command creates
 there, nor for one in a subfolder, which stays writable so that
 @{tt}git clone@{utt} works. A submodule is one in a subfolder: a plain
@@ -639,9 +686,10 @@ platform.bash_path | auto | the bash to run; auto finds one (see @{" The shell "
 platform.initial_cwd | the directory the server was started from | where commands run; relative to the server's working directory
 sandbox.mode | processes.sandbox decides: auto = workspace-write where the host confines, else unconfined | read-only, workspace-write or danger-full-access; an unknown mode keeps the instance from loading
 sandbox.workspace_root | the start directory | what workspace-write may write to
-sandbox.readable_roots | none: reads everywhere | folders a confined command may read besides the system's and the workspace; relative to the start directory
+sandbox.writable_roots | none | further folders workspace-write may write to; relative entries count from the installation, data/... from the data directory, . is the start directory
+sandbox.readable_roots | none: reads everywhere | folders a confined command may read besides the system's and the workspace; relative entries as in writable_roots
 sandbox.network_access | true | false: a confined command has no network, loopback only (Linux)
-sandbox.git_writable | false | true: a confined command may write the workspace's .git but for its hooks and config, so it can commit (not in a linked worktree: its git directory lies outside)
+sandbox.git_writable | false | true: a confined command may write the workspace's .git but for its hooks and config, so it can commit (in a linked worktree that takes its git directory in writable_roots, Linux)
 @{body}
 
 The @{tt}config:@{utt} block in the plugin's @{tt}schema.yaml@{utt} only

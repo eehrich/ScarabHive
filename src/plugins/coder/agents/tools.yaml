@@ -140,7 +140,8 @@ plugins:
     # sandbox then cannot keep a command from preparing the repository so that
     # the next git you run yourself executes its code. Remove the line to
     # close that; the coder then edits and you commit. Started in a linked
-    # worktree it cannot commit either way: the git directory lies outside.
+    # worktree it can commit only with the main repository's .git in
+    # sandbox.writable_roots.
     coder_shell:
       type: terminal
       enabled: true

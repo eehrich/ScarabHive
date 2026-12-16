@@ -18,10 +18,12 @@ from plugins.file_ops.security import SecurityError
 from plugins.file_ops.server import FileOpsServer
 
 
-def _server(allowed: list[str]) -> FileOpsServer:
+def _server(allowed: list[str], **settings) -> FileOpsServer:
     system_config = Mock(spec=AgentSystemConfig)
     server_config = ToolServerConfig(type="file_ops", enabled=True)
     server_config.allowed_directories = allowed
+    for key, value in settings.items():
+        setattr(server_config, key, value)
     server_config.search = {"enable_indexing": False,
                             "enable_semantic_search": False,
                             "index_on_startup": False}
@@ -166,3 +168,61 @@ def test_project_instructions_reads_a_root_as_file_ops_does(here_and_project, sp
 def test_an_empty_entry_allows_nothing(here_and_project):
     """pathlib reads "" as "." -- the entry must not open the launch folder."""
     assert _server([""]).validator.allowed_dirs == []
+
+class TestLinkedFolders:
+    """What a link on the way to an allowed folder means; the terminal's sandbox reads it the same way."""
+
+    @pytest.fixture
+    def install(self, tmp_path, monkeypatch):
+        """An installation whose data directory is a link to another disk."""
+        from agent_system.utils import path_sandbox
+
+        top = tmp_path.resolve()
+        for folder in ("inst/src", "disk/notes", "disk/workspace", "projects/alpha"):
+            (top / folder).mkdir(parents=True)
+        monkeypatch.setattr(paths, "_launch_dir", None)
+        monkeypatch.setattr(paths, "configured_data_dir", lambda: None)
+        monkeypatch.setattr(path_sandbox, "PROJECT_ROOT", top / "inst")
+        monkeypatch.chdir(top / "inst")
+        self._link(top / "inst" / "data", top / "disk")
+        return top
+
+    @staticmethod
+    def _link(at: Path, to: Path) -> None:
+        try:
+            at.symlink_to(to, target_is_directory=True)
+        except OSError:
+            pytest.skip("this host may not create symlinks")
+
+    def test_the_whole_installation_brings_its_data_but_a_search_does_not_walk_it(self, install):
+        server = _server(["."])
+        assert server.validator.validate_path("data/notes/x.txt", write=True) == install / "disk" / "notes" / "x.txt"
+        assert server.file_access_roots() == [install / "inst"]
+        assert server.reachable_roots() == [install / "inst", install / "disk"]
+        with pytest.raises(SecurityError, match="itself"):
+            server._refuse_root(install / "disk", "delete")
+
+    def test_part_of_the_installation_does_not(self, install):
+        with pytest.raises(SecurityError):
+            _server(["src"]).validator.validate_path("data/notes/x.txt")
+
+    def test_a_link_the_agent_could_turn_is_ignored_with_a_warning(self, install, caplog):
+        self._link(install / "disk" / "workspace" / "alpha", install / "projects" / "alpha")
+        with caplog.at_level("WARNING"):
+            server = _server([".", "data/workspace/alpha", "data/workspace"])
+        assert server.validator.allowed_dirs == [install / "inst", install / "disk" / "workspace"]
+        assert str(install / "projects" / "alpha") in caplog.text
+        with pytest.raises(SecurityError):
+            server.validator.validate_path("data/workspace/alpha/a.txt")
+
+    def test_an_instance_that_only_reads_keeps_an_entry_over_a_link(self, install):
+        self._link(install / "inst" / "alpha", install / "projects" / "alpha")
+        assert _server(["src", "alpha", "."], read_only=True).validator.allowed_dirs == [
+            install / "inst" / "src", install / "projects" / "alpha", install / "inst"]
+        assert _server([".", "alpha"]).validator.allowed_dirs == [install / "inst"]
+
+    def test_a_project_linked_in_is_allowed_by_its_path_here(self, install):
+        """One agent per project: nothing this instance may write holds the link."""
+        self._link(install / "disk" / "workspace" / "alpha", install / "projects" / "alpha")
+        server = _server(["data/workspace/alpha"])
+        assert server.validator.validate_path("data/workspace/alpha/a.txt", write=True) == install / "projects" / "alpha" / "a.txt"

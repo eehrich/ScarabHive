@@ -59,8 +59,8 @@ always names the installation's data directory in the file tools, as in
 every other plugin -- so one relative path names the
 same file in both. On Linux with bubblewrap the shell writes only below that
 directory, its repository included (@{tt}sandbox.git_writable@{utt}, so that
-the coder can commit when asked; started in a linked worktree it cannot,
-because that one's git directory lies outside). Elsewhere it is not sandboxed: it
+the coder can commit when asked; started in a linked worktree it needs the main repository's .git in
+@{tt}sandbox.writable_roots@{utt}). Elsewhere it is not sandboxed: it
 runs what an admin could run there. Its blacklist (@{tt}rm -rf /@{utt},
 @{tt}git push@{utt}, @{tt}git reset --hard@{utt}, @{tt}git checkout --@{utt},
 @{tt}git clean -@{utt} and a few more) is a guard against typos, not a

@@ -112,8 +112,12 @@ config:
   sandbox:
     # mode: workspace-write    # read-only | workspace-write | danger-full-access
     # workspace_root: .        # what workspace-write may write to; default = initial_cwd
+    # writable_roots: [data/workspace/shared, /srv/projects]   # more folders to write to, each held as the workspace
+                               # is; they confine nothing by themselves (mode and processes.sandbox do)
     # readable_roots: [docs]   # reads held to the system's directories, the workspace and these (Linux);
-                               # omitted = reads everywhere but the installation's private places
+                               # omitted = reads everywhere but the installation's private places. Relative
+                               # entries of both lists count from the installation, data/... from the data
+                               # directory; "." is the start directory
     # network_access: false   # no network for a confined command, loopback only (Linux); default true
     # git_writable: true      # a confined command may commit: .git is writable but for hooks and config; default
                                # false = .git is read-only. true lets a command prepare code your next git runs

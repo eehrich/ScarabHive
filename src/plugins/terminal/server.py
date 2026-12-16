@@ -158,15 +158,19 @@ class TerminalServer(SchemaBasedToolServer):
         # The same value serves as the working directory of every command and
         # as the base the sandbox resolves its workspace root against, and the
         # harness writes it relative ("data/workspace"). A relative base puts
-        # that segment into the cage path twice, so resolve it once, here.
+        # that segment into the cage path twice, so resolve it once, here --
+        # the sandbox gets it as written as well: over a link, that is the path
+        # the person names in a prompt, and it has to exist in there.
         if initial_cwd:
-            initial_cwd = str(Path(initial_cwd).resolve())
+            start = Path(initial_cwd).absolute()
+            initial_cwd = str(start.resolve())
         else:
             # No directory configured means the one the person started in --
             # not the working directory, which since the CLIs enter the project
             # at startup is the checkout. Started from the project, as
             # everything was until now, the two are the same.
-            initial_cwd = str(launch_dir())
+            start = launch_dir()
+            initial_cwd = str(start)
 
         # Process confinement. Without a mode, processes.sandbox decides
         # (default_mode): auto confines where this host can, and otherwise
@@ -174,7 +178,7 @@ class TerminalServer(SchemaBasedToolServer):
         # valid block (a bare value, a misspelled key, an unknown mode)
         # raises here rather than silently not confining.
         self.sandbox = ProcessSandbox.from_config(
-            getattr(server_config, 'sandbox', None), base=initial_cwd,
+            getattr(server_config, 'sandbox', None), base=start,
             default=configured_default(getattr(system_config, 'source_path', None)))
         if self.sandbox.unconfined_because:
             warn_once(self.sandbox.unconfined_because)

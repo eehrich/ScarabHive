@@ -1513,7 +1513,7 @@ class FileCheckpointsPlugin(SchemaBasedPluginHook):
                         instance = registry.get(server)
                     except Exception:  # noqa: BLE001 - not loaded: said below
                         instance = None
-                roots_of[server] = server_roots(instance) if instance is not None else None
+                roots_of[server] = server_roots(instance, reachable=True) if instance is not None else None
             roots = roots_of[server]
             if roots is None:
                 return f"its tool server {server} is not loaded here, so its directories cannot be checked"

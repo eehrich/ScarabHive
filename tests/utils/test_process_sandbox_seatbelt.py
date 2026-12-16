@@ -647,9 +647,9 @@ class TestTheFirstConfineIsLogged:
     def fresh(self, monkeypatch):
         monkeypatch.setattr(ps, "_announced", set())
 
-    def test_partial_enforcement_warns_once(self, monkeypatch, caplog):
+    def test_partial_enforcement_warns_once(self, monkeypatch, caplog, tmp_path):
         monkeypatch.setattr(ps, "_select_backend", lambda: self.Backend("partial"))
-        box = ProcessSandbox(mode="workspace-write")
+        box = ProcessSandbox(mode="workspace-write", workspace_root=tmp_path.resolve())
         with caplog.at_level("INFO", logger=ps.logger.name):
             box.confine(["a"])
             box.confine(["b"])
@@ -658,10 +658,10 @@ class TestTheFirstConfineIsLogged:
         assert records[0].levelname == "WARNING"
         assert "stub" in records[0].getMessage() and "PARTIAL" in records[0].getMessage()
 
-    def test_full_enforcement_is_information(self, monkeypatch, caplog):
+    def test_full_enforcement_is_information(self, monkeypatch, caplog, tmp_path):
         monkeypatch.setattr(ps, "_select_backend", lambda: self.Backend("full"))
         with caplog.at_level("INFO", logger=ps.logger.name):
-            ProcessSandbox(mode="read-only").confine(["a"])
+            ProcessSandbox(mode="read-only", workspace_root=tmp_path.resolve()).confine(["a"])
         records = [r for r in caplog.records if "process sandbox" in r.getMessage()]
         assert [r.levelname for r in records] == ["INFO"]
         assert "enforcement full" in records[0].getMessage()

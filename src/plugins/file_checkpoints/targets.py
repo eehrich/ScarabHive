@@ -94,15 +94,16 @@ def tool_of(server: str, name: str) -> str:
     return name[len(prefix):] if name.startswith(prefix) else name
 
 
-def server_roots(instance: Any) -> Tuple[Path, ...]:
+def server_roots(instance: Any, reachable: bool = False) -> Tuple[Path, ...]:
     """The directories a file tool server may touch, resolved -- and spelled the
     way their directories are stored, like every recorded path: a root
     configured as "bücher" for a folder stored as "Bücher" (case, NFC/NFD) put
-    every path of that server outside it."""
+    every path of that server outside it. ``reachable``: those it may write but
+    does not search as well -- to judge a path by, not to walk."""
     from .fs import spelled_on_disk
 
     roots: Any = ()
-    for attribute in ("file_access_roots", "allowed_roots"):
+    for attribute in (*(("reachable_roots",) if reachable else ()), "file_access_roots", "allowed_roots"):
         value = getattr(instance, attribute, None)
         if callable(value):
             value = value()

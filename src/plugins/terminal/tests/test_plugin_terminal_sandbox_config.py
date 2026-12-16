@@ -83,10 +83,22 @@ def test_a_valid_block_is_taken(tmp_path):
 def test_readable_roots_reach_the_sandbox(tmp_path):
     """The terminal's block is the sandbox's: a folder listed there is where its commands read."""
     server = build(tmp_path, sandbox={"mode": "read-only", "workspace_root": str(tmp_path),
-                                      "readable_roots": ["docs"]})
+                                      "readable_roots": [str(tmp_path / "docs")]})
     assert server.sandbox.readable_roots == ((tmp_path / "docs").resolve(),)
 
 
 def test_network_access_reaches_the_sandbox(tmp_path):
     server = build(tmp_path, sandbox={"mode": "read-only", "workspace_root": str(tmp_path), "network_access": False})
     assert server.sandbox.network_access is False
+
+def test_a_start_directory_over_a_link_reaches_the_sandbox_as_written(tmp_path):
+    """The person's prompt names that path, and under readable_roots it only exists if the sandbox makes it."""
+    real, link = tmp_path.resolve() / "real", tmp_path.resolve() / "link"
+    real.mkdir()
+    try:
+        link.symlink_to(real, target_is_directory=True)
+    except OSError:
+        pytest.skip("this host may not create symlinks")
+    server = build(link, sandbox={"mode": "workspace-write", "readable_roots": []})
+    assert (server.sandbox.workspace_root, server.executor.initial_cwd) == (real, str(real))
+    assert (str(link), str(real)) in server.sandbox.linked

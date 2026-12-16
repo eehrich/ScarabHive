@@ -116,11 +116,11 @@ class TestFailClosed:
         with pytest.raises(SandboxUnavailable, match="bubblewrap"):
             ProcessSandbox(mode="workspace-write").confine(CMD)
 
-    def test_with_a_backend_the_same_call_succeeds(self, bubblewrap):
+    def test_with_a_backend_the_same_call_succeeds(self, bubblewrap, tmp_path):
         """Counter-check: the tests above must fail for lack of a backend, not
         because confine() refuses everything."""
         assert ProcessSandbox(mode="workspace-write",
-                              workspace_root=Path("/ws")).confine(CMD).argv != CMD
+                              workspace_root=tmp_path.resolve()).confine(CMD).argv != CMD
 
 
 class TestBubblewrapArgv:
@@ -741,7 +741,9 @@ class TestPrivatePlacesAreHidden:
 
     @pytest.mark.parametrize("inside", ["secrets", "sessions"])
     def test_a_workspace_inside_a_private_place_is_refused(self, places, bubblewrap, inside):
-        sandbox = ProcessSandbox(mode="workspace-write", workspace_root=Path(places[inside]) / "sub")
+        root = Path(os.path.realpath(places[inside])) / "sub"
+        root.mkdir()
+        sandbox = ProcessSandbox(mode="workspace-write", workspace_root=root)
         with pytest.raises(SandboxUnavailable, match="lies inside"):
             sandbox.confine(CMD)
 
@@ -939,9 +941,10 @@ class TestReadableRoots:
     and git run, /, /usr and the roots refuse writes, /tmp takes them, a credential below a root stays hidden."""
 
     @staticmethod
-    def _argv(tmp_path, mode="workspace-write", roots=("listed",)):
+    def _argv(tmp_path, mode="workspace-write", roots=None):
         sandbox = ProcessSandbox.from_config(
-            {"mode": mode, "workspace_root": str(tmp_path / "ws"), "readable_roots": list(roots)}, base=tmp_path)
+            {"mode": mode, "workspace_root": str(tmp_path / "ws"),
+             "readable_roots": [str(tmp_path / "listed")] if roots is None else list(roots)}, base=tmp_path)
         return list(ps._Bubblewrap("/usr/bin/bwrap").wrap(sandbox, CMD, None).argv), sandbox
 
     def test_the_root_is_empty_and_the_readable_places_are_bound_into_it(self, tmp_path, monkeypatch):
@@ -1016,9 +1019,17 @@ class TestReadableRoots:
         assert argv[at:at + 3] == ["--ro-bind", "/", "/"]
         assert ["--remount-ro", "/"] not in [argv[i:i + 2] for i in range(len(argv))]
 
-    def test_relative_roots_count_against_the_base(self, tmp_path):
-        _, sandbox = self._argv(tmp_path, roots=("a", str(tmp_path / "b")))
-        assert sandbox.readable_roots == ((tmp_path / "a").resolve(), (tmp_path / "b").resolve())
+    @pytest.mark.parametrize("key", ["readable_roots", "writable_roots"])
+    def test_relative_roots_count_as_in_allowed_directories(self, tmp_path, monkeypatch, key):
+        """From the installation, data/... in the data directory, "." where the terminal starts."""
+        from agent_system import paths
+
+        monkeypatch.setattr(paths, "PROJECT_ROOT", tmp_path / "inst")
+        monkeypatch.setenv(paths.DATA_DIR_ENV, str(tmp_path / "disk"))
+        sandbox = ProcessSandbox.from_config(
+            {"mode": "workspace-write", key: ["docs", "data/ws", ".", str(tmp_path / "b")]}, base=tmp_path / "start")
+        assert getattr(sandbox, key) == tuple(
+            (tmp_path / part).resolve() for part in ("inst/docs", "disk/ws", "start", "b"))
 
     @pytest.mark.parametrize("config", [
         {"mode": "read-only", "readable_roots": "src"},
@@ -1257,3 +1268,327 @@ class TestTheProbeAsksTheRightQuestions:
         backend = ps._probe_bubblewrap()
         assert backend is not None, ps._backend_problem
         assert backend.executable == checked[0] == os.path.realpath(sys.executable)
+
+
+class TestGrantedFolders:
+    """Folders given to a sandbox, over links and beyond the workspace. The command line and the refusals here; the
+    same cases ran by hand under a real bubblewrap."""
+
+    @pytest.fixture
+    def install(self, tmp_path, monkeypatch):
+        """An installation, a project beside it and a data directory on "another disk"."""
+        from agent_system import paths
+        from agent_system.utils import path_sandbox
+
+        top = Path(os.path.realpath(tmp_path))
+        for folder in ("inst/src", "disk/data/workspace", "projects/alpha", "projects/beta"):
+            (top / folder).mkdir(parents=True)
+        monkeypatch.setattr(paths, "PROJECT_ROOT", top / "inst")
+        monkeypatch.setattr(path_sandbox, "PROJECT_ROOT", top / "inst")
+        monkeypatch.delenv(paths.DATA_DIR_ENV, raising=False)
+        monkeypatch.setattr(ps, "_select_backend", lambda: ps._Bubblewrap("/usr/bin/bwrap"))
+        return top
+
+    @staticmethod
+    def _link(at: Path, to: Path) -> None:
+        try:
+            at.symlink_to(to, target_is_directory=True)
+        except OSError:
+            pytest.skip("this host may not create symlinks")
+
+    @staticmethod
+    def _sandbox(start: Path, **config) -> ProcessSandbox:
+        return ProcessSandbox.from_config({"mode": "workspace-write", **config}, base=start)
+
+    @staticmethod
+    def _triples(argv):
+        return [tuple(argv[i:i + 3]) for i in range(len(argv))]
+
+    def test_writable_roots_are_bound_after_the_private_tmp(self, install):
+        projects, alpha = install / "projects", install / "projects" / "alpha"
+        argv = self._sandbox(alpha, writable_roots=[str(projects), str(install / "inst" / "src")]).confine(CMD).argv
+        bound = [t[1] for t in self._triples(argv) if t[0] == "--bind"]
+        assert sorted(bound) == sorted(map(str, (projects, alpha, install / "inst" / "src")))
+        assert bound.index(str(projects)) < bound.index(str(alpha)), "the outer one over it would unpin it"
+        assert argv.index(str(projects)) > argv.index("--tmpfs")
+
+    def test_each_writable_root_gets_the_git_lock(self, install):
+        projects = install / "projects"
+        for name in ("alpha", "beta"):
+            (projects / name / ".git").mkdir()
+        triples = self._triples(
+            self._sandbox(projects / "beta", writable_roots=[str(projects / "alpha")]).confine(CMD).argv)
+        for name in ("alpha", "beta"):
+            git = str(projects / name / ".git")
+            assert triples.index(("--ro-bind", git, git)) > triples.index(("--bind",) + (str(projects / name),) * 2)
+
+    def test_a_git_directory_opened_by_name_keeps_its_hooks_and_config(self, install):
+        """``main/.git`` for a terminal in a linked worktree: commits work, what git runs stays."""
+        git = install / "projects" / "alpha" / ".git"
+        for folder in ("objects", "hooks"):
+            (git / folder).mkdir(parents=True)
+        (git / "HEAD").write_text("ref: refs/heads/main\n")
+        (git / "config").write_text("")
+        triples = self._triples(self._sandbox(install / "projects" / "beta", writable_roots=[str(git)]).confine(CMD).argv)
+        opened = triples.index(("--bind", str(git), str(git)))
+        for name in ("hooks", "config"):
+            assert triples.index(("--ro-bind", str(git / name), str(git / name))) > opened
+        (git / "commondir").write_text("../evil\n")
+        with pytest.raises(SandboxUnavailable, match="commondir"):
+            self._sandbox(install / "projects" / "beta", writable_roots=[str(git)]).confine(CMD)
+
+    @pytest.mark.parametrize("git", ["gitfile", "none", "named"])
+    def test_a_writable_root_in_another_cannot_be_moved_away(self, install, git):
+        """Moved, a folder of the command's own took its place, with a repository of its own for the next git."""
+        projects, work = install / "projects", install / "projects" / "group" / "work"
+        work.mkdir(parents=True)
+        roots = [str(projects)]
+        if git == "gitfile":
+            (work / ".git").write_text(f"gitdir: {install / 'elsewhere' / '.git'}\n")
+        elif git == "named":
+            (work / ".git" / "objects").mkdir(parents=True)
+            (work / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+            roots.append(str(work / ".git"))
+        start = projects / "alpha" if git == "named" else work
+        bound = [t[1] for t in self._triples(self._sandbox(start, writable_roots=roots).confine(CMD).argv)
+                 if t[0] == "--bind"]
+        for folder in (work.parent, work, *([work / ".git"] if git == "named" else [])):
+            assert str(folder) in bound, f"{folder} can be renamed"
+
+    def test_on_macos_the_folders_between_two_roots_cannot_be_renamed(self, install, monkeypatch):
+        monkeypatch.setattr(ps, "_kernel_path", lambda path: os.path.realpath(path))
+        monkeypatch.setattr(ps, "_case_sensitive_ancestor", lambda path: None)
+        projects, work = install / "projects", install / "projects" / "group" / "work"
+        work.mkdir(parents=True)
+        argv = ps._Seatbelt("/usr/bin/sandbox-exec", str(install / "t")).wrap(
+            self._sandbox(work, writable_roots=[str(projects)]), CMD, None).argv
+        profile = argv[argv.index("-p") + 1]
+        assert [a for a in argv if a.startswith("BETWEEN_")] == [f"BETWEEN_0={work.parent}", f"BETWEEN_1={work}"]
+        for i in (0, 1):  # the last match wins: after the outer root's allow
+            deny = f'(deny file-write-unlink (literal (param "BETWEEN_{i}")))'
+            assert profile.index(deny) > profile.rindex("(allow file-write* (subpath (param \"WORKSPACE_ROOT")
+
+    @pytest.mark.parametrize("name", [".git", "plain"])
+    @pytest.mark.parametrize("gone", ["HEAD", "objects", "decoy"])
+    def test_a_git_directory_a_command_took_apart_keeps_its_config(self, install, name, gone):
+        git = install / "projects" / "alpha" / name
+        (git / "objects").mkdir(parents=True)
+        (git / "HEAD").write_text("ref: refs/heads/main\n")
+        (git / "config").write_text("")
+        sandbox = self._sandbox(install / "projects" / "beta", writable_roots=[str(git)])
+        if gone == "decoy":
+            (git / ".git").mkdir()
+        else:
+            (git / gone).rename(git / "away")
+        locked = ("--ro-bind", str(git / "config"), str(git / "config"))
+        assert locked in self._triples(sandbox.confine(CMD).argv)
+        if name == ".git":  # its name tells it also after a restart
+            again = self._sandbox(install / "projects" / "beta", writable_roots=[str(git)])
+            assert locked in self._triples(again.confine(CMD).argv)
+            assert ps._is_git_directory(git / "modules" / "sub"), "whatever lies in one, HEAD or not"
+
+    def test_a_checkout_called_like_a_git_directory_is_none(self, install):
+        (install / "projects" / "x.git" / ".git").mkdir(parents=True)
+        (install / "projects" / "x.git" / "config").mkdir()
+        config = str(install / "projects" / "x.git" / "config")
+        assert config not in self._sandbox(install / "projects" / "x.git").confine(CMD).argv
+
+    def test_a_root_that_holds_the_git_directory_of_another_does_not_cover_its_lock(self, install):
+        """``gitdir: n/.bare`` with n a root too, and n made to look like a git directory."""
+        work, inner = install / "projects" / "alpha", install / "projects" / "alpha" / "n"
+        (inner / ".bare").mkdir(parents=True)
+        (inner / "objects").mkdir()
+        (inner / "HEAD").write_text("x")
+        (work / ".git").write_text("gitdir: n/.bare\n")
+        triples = self._triples(self._sandbox(work, writable_roots=[str(inner)]).confine(CMD).argv)
+        lock = triples.index(("--ro-bind",) + (str(inner / ".bare"),) * 2)
+        assert ("--bind", str(inner), str(inner)) not in triples[lock:]
+
+    def test_on_macos_the_model_learns_that_a_named_git_directory_refuses(self, install, monkeypatch):
+        monkeypatch.setattr(ps, "_host", lambda: "macos")
+        git = install / "projects" / "alpha" / ".git"
+        git.mkdir()
+        assert "refused here" in self._sandbox(install, writable_roots=[str(git)]).describe_for_model()
+
+    def test_a_git_directory_named_beside_its_folder_is_open(self, install, monkeypatch):
+        """``[main, main/.git]``: the lock of main's .git, then the .git itself over it, then its config locked."""
+        monkeypatch.setattr(ps, "_host", lambda: "linux")
+        main, work = install / "projects" / "alpha", install / "projects" / "beta"
+        git = main / ".git"
+        for folder in ("objects", "worktrees/w"):
+            (git / folder).mkdir(parents=True)
+        (git / "HEAD").write_text("ref: refs/heads/main\n")
+        (git / "config").write_text("")
+        (git / "worktrees" / "w" / "HEAD").write_text("ref: refs/heads/w\n")
+        (git / "worktrees" / "w" / "commondir").write_text("../..\n")
+        (work / ".git").write_text(f"gitdir: {git / 'worktrees' / 'w'}\n")
+
+        sandbox = self._sandbox(work, writable_roots=[str(git), str(main)])
+        triples = self._triples(sandbox.confine(CMD).argv)
+        lock = triples.index(("--ro-bind", str(git), str(git)))
+        opened = triples.index(("--bind", str(git), str(git)), lock)
+        assert triples.index(("--ro-bind", str(git / "config"), str(git / "config"))) > opened
+        assert "commit" not in sandbox.describe_for_model()
+
+        assert "commit" in self._sandbox(work, writable_roots=[str(main)]).describe_for_model(), "main's .git is locked"
+        assert "commit" not in self._sandbox(
+            work, writable_roots=[str(main)], git_writable=True).describe_for_model()
+        # The worktree's own directory is not enough, and its commondir would be a command's to turn.
+        alone = self._sandbox(work, writable_roots=[str(git / "worktrees" / "w")])
+        assert "commit" in alone.describe_for_model()
+        with pytest.raises(SandboxUnavailable, match="commondir"):
+            alone.confine(CMD)
+
+    def test_the_model_learns_that_a_worktree_can_commit_with_its_git_directory_open(self, install, monkeypatch):
+        monkeypatch.setattr(ps, "_host", lambda: "linux")
+        git = install / "projects" / "alpha" / ".git"
+        (git / "worktrees" / "w").mkdir(parents=True)
+        work = install / "projects" / "beta"
+        (work / ".git").write_text(f"gitdir: {git / 'worktrees' / 'w'}\n")
+        assert "commit" in self._sandbox(work, git_writable=True).describe_for_model()
+        opened = self._sandbox(work, writable_roots=[str(git)]).describe_for_model()
+        assert "commit" not in opened and str(git) in opened
+
+    @pytest.mark.parametrize("entry", ["/", "/tmp", "/dev", "/dev/shm", "/proc/1"])
+    def test_a_writable_root_the_sandbox_owns_does_not_load(self, install, entry):
+        with pytest.raises(ValueError):
+            self._sandbox(install / "projects", writable_roots=[entry])
+
+    def test_writable_roots_do_not_confine_by_themselves_and_need_a_mode_that_writes(self, install):
+        alpha = str(install / "projects" / "alpha")
+        assert not ProcessSandbox.from_config({"writable_roots": [alpha]}, base=install, default="off").confines
+        with pytest.raises(ValueError, match="read-only"):
+            self._sandbox(install, mode="read-only", writable_roots=[alpha])
+
+    def test_a_private_place_in_a_writable_root_stays_hidden(self, install, monkeypatch):
+        data = install / "disk" / "data"
+        (data / "sessions").mkdir()
+        (data / "users.db").write_text("")
+        monkeypatch.setattr(ps, "_private_places", lambda: (
+            install / "inst" / "config", (data / "users.db",), (data / "sessions",)))
+        argv = self._sandbox(install / "projects", writable_roots=[str(install / "disk")]).confine(CMD).argv
+        triples = self._triples(argv)
+        opened = triples.index(("--bind", str(install / "disk"), str(install / "disk")))
+        assert triples.index(("--bind", str(data), str(data))) > opened, "data/ could be renamed"
+        assert triples.index(("--ro-bind", "/dev/null", str(data / "users.db"))) > opened
+        assert argv.index(str(data / "sessions")) > opened
+        with pytest.raises(SandboxUnavailable, match="lies inside"):
+            self._sandbox(install / "projects", writable_roots=[str(data / "sessions")]).confine(CMD)
+
+    def test_the_whole_file_system_is_no_workspace(self, install):
+        with pytest.raises(SandboxUnavailable, match="whole file system"):
+            self._sandbox(Path(install.anchor)).confine(CMD)
+
+    @pytest.mark.parametrize("key", ["writable_roots", "readable_roots"])
+    def test_a_folder_that_is_not_there_refuses_and_names_itself(self, install, key):
+        with pytest.raises(SandboxUnavailable, match="gone.*does not exist"):
+            self._sandbox(install / "projects", **{key: [str(install / "gone")]}).confine(CMD)
+
+    def test_the_path_as_written_exists_in_the_sandbox(self, install):
+        """The workspace over a link: under readable_roots neither the link nor its folder is there."""
+        self._link(install / "inst" / "data", install / "disk" / "data")
+        self._link(install / "disk" / "data" / "workspace" / "alpha", install / "projects" / "alpha")
+        written = install / "inst" / "data" / "workspace" / "alpha"
+        argv = self._sandbox(written, readable_roots=[]).confine(CMD).argv
+        real = str(install / "projects" / "alpha")
+        made = self._triples(argv).index(("--symlink", real, str(written)))
+        assert argv.index("--remount-ro") > made > argv.index("--bind")
+        assert ("--bind", real, real) in self._triples(argv)
+        if Path("/tmp") not in install.parents:  # there the private /tmp hides it, see below
+            assert str(written) not in self._sandbox(written).confine(CMD).argv, "the whole root shows the link itself"
+
+    @pytest.mark.parametrize("config, made", [
+        ({}, ["/tmp/a/w"]),
+        ({"network_access": False}, ["/run/a/w", "/tmp/a/w"]),
+        ({"readable_roots": (Path("/"),)}, ["/tmp/a/w"]),
+    ], ids=["whole", "without_network", "root_readable"])
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX paths")
+    def test_a_written_path_in_a_folder_the_sandbox_empties_is_made_anew(self, config, made):
+        sandbox = ProcessSandbox(mode="workspace-write", workspace_root=Path("/srv/w"), linked=tuple(
+            (written, "/srv/w") for written in ("/tmp/a/w", "/run/a/w", "/home/a/w")), **config)
+        args = ps._Bubblewrap._as_written(sandbox)
+        assert args == [arg for written in made for arg in ("--symlink", "/srv/w", written)]
+
+    def test_of_two_written_paths_the_shorter_carries_the_longer(self, install):
+        self._link(install / "inst" / "data", install / "disk" / "data")
+        workspace = install / "inst" / "data" / "workspace"
+        (install / "disk" / "data" / "workspace" / "alpha").mkdir()
+        sandbox = self._sandbox(workspace / "alpha", writable_roots=[str(workspace)], readable_roots=[])
+        argv = sandbox.confine(CMD).argv
+        assert [argv[i + 2] for i, a in enumerate(argv) if a == "--symlink"
+                and argv[i + 2].startswith(str(install))] == [str(workspace)]
+
+    def test_a_folder_replaced_by_a_link_refuses_the_next_command(self, install):
+        """bwrap binds a link's target: the neighbour's project became writable."""
+        assets = install / "projects" / "alpha" / "assets"
+        assets.mkdir()
+        sandbox = self._sandbox(install / "projects" / "alpha", writable_roots=[str(assets)])
+        sandbox.confine(CMD)
+        assets.rmdir()
+        self._link(assets, install / "projects" / "beta")
+        with pytest.raises(SandboxUnavailable, match="now leads to .*beta"):
+            sandbox.confine(CMD)
+
+    @pytest.mark.parametrize("hop", [False, True], ids=["direct", "over_an_outer_link"])
+    def test_a_link_its_commands_could_turn_grants_nothing(self, install, hop):
+        alpha = install / "projects" / "alpha"
+        self._link(alpha / "other", install / "projects" / "beta")
+        named = alpha / "other"
+        if hop:
+            named = install / "outer"
+            self._link(named, alpha / "other")
+        for key in ("writable_roots", "readable_roots"):
+            with pytest.raises(SandboxUnavailable, match="could turn it elsewhere.*beta"):
+                self._sandbox(alpha, **{key: [str(named)]}).confine(CMD)
+        self._sandbox(install / "inst", writable_roots=[str(named)]).confine(CMD)  # no command of this one gets there
+
+    def test_a_link_on_the_way_in_an_emptied_folder_is_made_anew(self, install, monkeypatch):
+        """``/x/hop -> /tmp/ln -> /real``: the path shows, the link in the middle does not."""
+        from agent_system.utils import path_sandbox
+
+        hop = Path("/tmp/l/ln")
+        monkeypatch.setattr(path_sandbox, "links_on", lambda path: [Path("/x/hop"), hop])
+        sandbox = ProcessSandbox(mode="workspace-write", workspace_root=Path("/real"), linked=(("/x/hop", "/real"),))
+        assert ps._Bubblewrap._as_written(sandbox) == ["--symlink", os.path.realpath(hop), str(hop)]
+        # One made below that link already: it is a folder there, and bwrap fails on a link over it.
+        both = ProcessSandbox(mode="workspace-write", workspace_root=Path("/real"), readable_roots=(),
+                              linked=((str(hop / "w"), "/real"), (str(hop / "w" / "deep"), "/real/deep")))
+        assert ps._Bubblewrap._as_written(both) == ["--symlink", "/real", str(hop / "w")]
+
+    def test_a_data_directory_that_is_only_readable_exempts_no_link(self, install):
+        """The link turned to another folder of the data directory, the next start opened that for writing."""
+        data = install / "inst" / "data"
+        (data / "share").mkdir(parents=True)
+        alpha = install / "projects" / "alpha"
+        self._link(alpha / "share", data / "share")
+        config = {"readable_roots": [str(install / "inst")], "writable_roots": [str(alpha / "share")]}
+        with pytest.raises(SandboxUnavailable, match="could turn it elsewhere"):
+            self._sandbox(alpha, **config).confine(CMD)
+
+    @pytest.mark.parametrize("key", ["writable_roots", "readable_roots"])
+    def test_a_loop_of_links_loads_and_refuses_each_command(self, install, key):
+        loop = install / "projects" / "loop"
+        self._link(loop, loop)
+        sandbox = self._sandbox(install / "projects" / "alpha", **{key: [str(loop)]})
+        with pytest.raises(SandboxUnavailable, match="loop"):
+            sandbox.confine(CMD)
+
+    def test_the_whole_installation_brings_its_data_directory(self, install):
+        self._link(install / "inst" / "data", install / "disk" / "data")
+        data = install / "disk" / "data"
+        sandbox = self._sandbox(install / "inst")
+        assert sandbox.writable == (install / "inst", data)
+        sandbox.confine(CMD)
+        # Named as well, over that same link: no refusal.
+        assert self._sandbox(install / "inst", writable_roots=["data/workspace"]).confine(CMD)
+        # A link in there to somewhere else is one a command could turn.
+        self._link(data / "workspace" / "alpha", install / "projects" / "alpha")
+        with pytest.raises(SandboxUnavailable, match="could turn it elsewhere"):
+            self._sandbox(install / "inst", writable_roots=["data/workspace/alpha"]).confine(CMD)
+
+    def test_part_of_the_installation_does_not(self, install):
+        self._link(install / "inst" / "data", install / "disk" / "data")
+        assert self._sandbox(install / "inst" / "src").writable == (install / "inst" / "src",)
+        reading = self._sandbox(install / "projects", readable_roots=[str(install / "inst")])
+        assert reading.writable == (install / "projects",)
+        assert reading.readable_roots == (install / "inst", install / "disk" / "data")

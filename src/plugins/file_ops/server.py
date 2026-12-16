@@ -19,7 +19,7 @@ from agent_system.config import AgentSystemConfig, ToolServerConfig
 from agent_system.llm.message_roles import ASSISTANT, DEVELOPER, opens_a_turn, role_of
 from agent_system.utils.fields import field_of
 from agent_system.paths import launch_dir
-from agent_system.utils.path_sandbox import is_secret, might_be_private
+from agent_system.utils.path_sandbox import changeable_link, data_dir_of, is_secret, might_be_private
 from agent_system.tools.schema_based import SchemaBasedToolServer
 from agent_system.utils.params import bool_param as _bool_param
 
@@ -311,6 +311,7 @@ class FileOpsServer(SchemaBasedToolServer):
         # file there, as it is to the shell that starts in the same place.
         # data/... stays the installation's (prompts and skills name it so).
         request_base = project_root
+        beside: list[str] = []
         if allowed_dirs is None:
             logger.warning("%s: no allowed_directories configured -- every path is refused; "
                            "list the folders this instance may use", name)
@@ -318,6 +319,7 @@ class FileOpsServer(SchemaBasedToolServer):
         else:
             # Resolve relative paths relative to project root
             resolved_dirs = []
+            named_dirs = []
             for dir_path in allowed_dirs:
                 if not str(dir_path).strip():
                     # pathlib reads "" as "." -- an empty entry would open
@@ -335,18 +337,38 @@ class FileOpsServer(SchemaBasedToolServer):
                     # the project, as everything was until now, the two are
                     # the same directory and nothing changes.
                     resolved_dirs.append(str(launch_dir()))
+                    named_dirs.append(launch_dir())
                     request_base = launch_dir()
                 else:
                     # Resolve relative to project root
                     resolved_path = (project_root / dir_path).resolve()
                     resolved_dirs.append(str(resolved_path))
-            allowed_dirs = resolved_dirs
+                    named_dirs.append(project_root / dir_path)
+            real_dirs = [Path(d).resolve() for d in resolved_dirs]
+            # Who may use the whole installation may use its data, wherever
+            # `data` leads -- the terminal's sandbox reads it the same way.
+            # Beside the list: a search of the project must not start walking
+            # another disk.
+            data_dir = data_dir_of(real_dirs)
+            if data_dir is not None and not any(d == data_dir or d in data_dir.parents for d in real_dirs):
+                beside = [str(data_dir)]
+            writable = [] if getattr(server_config, "read_only", False) else [*real_dirs, *map(Path, beside)]
+            allowed_dirs = []
+            for named, real in zip(named_dirs, real_dirs):
+                link = (None if data_dir is not None and (real == data_dir or data_dir in real.parents)
+                        else changeable_link(named, writable))
+                if link is not None:
+                    logger.warning("%s: allowed_directories: %s leads over the link %s, which lies in a folder this "
+                                   "instance may write -- an agent could turn it; entry ignored. It leads to "
+                                   "%s now: if that is the folder you mean, name that path", name, named, link, real)
+                    continue
+                allowed_dirs.append(str(real))
 
         # Initialize components
         # Writes into .git are refused unless this instance is let in (PathValidator).
         self._git_writable = bool(getattr(server_config, "git_writable", False))
         self._validator = PathValidator(allowed_dirs, base=request_base, data_base=project_root,
-                                        git_writable=self._git_writable)
+                                        git_writable=self._git_writable, beside=beside)
         self._bases = (request_base, project_root)
         self._held_validators: Dict[Path, PathValidator] = {}   # call: the sandbox of each folder a run is held to
         
@@ -488,6 +510,11 @@ class FileOpsServer(SchemaBasedToolServer):
         from it.
         """
         return self.validator.allowed_dirs
+
+    def reachable_roots(self) -> list[Path]:
+        """``file_access_roots`` plus what is allowed but not searched (the data directory of an installation
+        allowed whole): whether a path may be written is judged by these."""
+        return self.validator.roots
 
     def _similar_paths(self, file_path: Any, count: int = 3) -> list[str]:
         """Up to ``count`` entries of a missing file's folder whose names are close to its own -- only in a folder
@@ -669,7 +696,7 @@ class FileOpsServer(SchemaBasedToolServer):
         on an instance allowed "." removed the whole folder the person had
         started in, and a moved or renamed root takes the boundary with it.
         """
-        if path in self.validator.allowed_dirs:
+        if path in self.validator.roots:
             raise SecurityError(f"Cannot {operation} {path}: it is one of the allowed "
                                 f"directories itself. Work on what is inside it.")
 

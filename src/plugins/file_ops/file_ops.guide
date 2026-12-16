@@ -65,6 +65,15 @@ agent can reach everything below that folder, the configuration and its
 secrets included when it is the project.
 @{bullet}A @{tt}data/...@{utt} entry follows the data directory when that
 is moved (@{tt}AGENT_DATA_DIR@{utt}, @{tt}paths.data_dir@{utt}).
+@{bullet}An entry may be or lead over a link: the folder it leads to when the
+instance starts is allowed. Not where the link lies in a folder the same
+instance may write -- an agent could turn it, and the next start would allow
+a place of its choice: such an entry is ignored, and the log names the real
+folder to write instead. A link inside an allowed folder never opens what
+it points to.
+@{bullet}An entry that holds the whole installation brings the data
+directory along, also where @{tt}data@{utt} is a link or the directory was
+moved. A search without a folder does not walk it there.
 @{bullet}Without the key, as with an empty list, the instance allows
 nothing: every path is refused. (It used to get @{tt}src@{utt},
 @{tt}docs@{utt}, @{tt}tests@{utt} and @{tt}tmp@{utt} of the project,

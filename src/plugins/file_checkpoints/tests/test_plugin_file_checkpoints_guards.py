@@ -28,6 +28,7 @@ import pytest
 from agent_system.config.models import AgentSystemConfig, ToolServerConfig
 from agent_system.file_rewind import NOTHING, PARTIAL, REFUSED, REWOUND, UNKNOWN_CHECKPOINT
 from agent_system.tools.base import ToolServer, ToolServerRegistry
+from plugins.file_checkpoints.targets import server_roots
 from file_rewind_rig import (AFTER, BEFORE, SESSION, USER, Rig, ScriptedModel, call, create, delete,
                              replace, tree)
 
@@ -406,6 +407,21 @@ class TestIsolation:
         assert "no longer inside" in report["unrestorable"][0]["reason"]
         assert "not loaded" in unloaded["unrestorable"][0]["reason"]
         assert (rig.work / "a.txt").read_text() == "A"
+
+    async def test_a_path_the_server_reaches_but_does_not_search_is_put_back(self, rig, tmp_path):
+        """The data directory of an installation allowed whole: judged by it, never walked before a call."""
+        await rig.turn("create", [create(rig.work / "a.txt", "A")])
+        (tmp_path / "elsewhere").mkdir()
+        server = rig._file_server("fs_beside", [tmp_path / "elsewhere"])
+        server.reachable_roots = lambda: [*server.file_access_roots(), rig.work]
+        registry = ToolServerRegistry()
+        registry.register("fs", server)
+
+        assert server_roots(server) == ((tmp_path / "elsewhere").resolve(),)
+        report = await rig.rewind(registry=registry)
+
+        assert not report["unrestorable"]
+        assert not (rig.work / "a.txt").exists()
 
     async def test_a_directory_swapped_for_a_link_out_of_the_root_is_not_followed(self, rig, tmp_path):
         work = rig.work
