@@ -1240,3 +1240,16 @@ def test_the_vendored_addon_is_what_setup_and_the_autoload_expect():
     assert (ADDON_SOURCE.parent / "LICENSE").is_file()
     vendored = (ADDON_SOURCE.parent / "VENDORED.md").read_text(encoding="utf-8")
     assert "4.1.11" in vendored
+
+
+def test_the_binary_gets_no_credential_from_the_secrets_files(server, monkeypatch):
+    """A project's scripts run in the binary: they must not see the LLM keys."""
+    from agent_system.config import environment
+    monkeypatch.setattr(environment, "_secrets_from_file", {})
+    monkeypatch.setenv("GODOT_PROBE_SECRET", "s3cret")
+    environment._secrets_from_file[environment._env_name("GODOT_PROBE_SECRET")] = environment._fingerprint("s3cret")
+    monkeypatch.setenv("GODOT_PROBE_PLAIN", "plain")
+    server._godot = [sys.executable, "-c",
+                     "import os; print(os.environ.get('GODOT_PROBE_SECRET'), os.environ.get('GODOT_PROBE_PLAIN'))"]
+    result = server._run_binary([], timeout=30)
+    assert result["stdout"].split() == ["None", "plain"], result

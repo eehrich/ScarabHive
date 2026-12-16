@@ -2508,6 +2508,18 @@
           ],
           "default": null,
           "title": "Data Dir"
+        },
+        "secrets_file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Secrets File"
         }
       },
       "title": "PathsConfig",
@@ -2584,6 +2596,15 @@
           "minimum": 0,
           "title": "Memory Limit Gb",
           "type": "number"
+        },
+        "sandbox": {
+          "default": "auto",
+          "enum": [
+            "auto",
+            "off"
+          ],
+          "title": "Sandbox",
+          "type": "string"
         }
       },
       "title": "ProcessesConfig",

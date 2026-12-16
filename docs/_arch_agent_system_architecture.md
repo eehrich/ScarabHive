@@ -352,6 +352,17 @@ portable paths stored in a database). If nothing is set, nothing changes.
 Not covered: shell commands in `terminal` (an `ls data/...` runs in the
 working directory) and the `ReadWritePaths` of the systemd units.
 
+**Secrets files (`config/environment.py`):** a start reads `KEY=value` files
+into its environment without overriding it: first the installation's own file
+outside the checkout, named by `paths: secrets_file:` (master or
+`config/local.yaml`, relative = relative to the config's folder; on a server
+e.g. `/etc/scarabhive/env`), then `config/local.env` and `config/secrets.env`.
+The first file to name a variable wins. What came from a file is remembered by
+fingerprint: `without_file_secrets()` keeps it from the processes that run an
+agent's code, and the named file is a private place like `config/*.env`
+(`path_sandbox.private_files`: refused to the file tools, masked in a confined
+terminal, denied to coding_cli).
+
 ---
 
 ## 5. Key Design Decisions

@@ -115,3 +115,13 @@ def test_the_habits_are_read_from_the_runs_own_session(tmp_path):
 
     assert checks.habits(messages).startswith("habits: steps 1, calls 1,")
     assert checks._messages({"data_dir": str(tmp_path), "session_id": "none"}) == []
+
+
+def test_the_hidden_tests_run_the_agents_code_without_the_file_secrets(tmp_path, monkeypatch):
+    from secret_probe import CLEAN, a_secret_from_the_file, snoop_source
+    a_secret_from_the_file(monkeypatch)
+    workspace, seen = tmp_path / "workspace", tmp_path / "seen.txt"
+    workspace.mkdir()
+    (workspace / "test_probe.py").write_text(snoop_source(seen) + "def test_x():\n    pass\n", encoding="utf-8")
+    assert checks._pytest(workspace, ["test_probe.py"], "probe")[0] == (1, 1)
+    assert seen.read_text() == CLEAN

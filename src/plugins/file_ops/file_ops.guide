@@ -123,6 +123,18 @@ path sandbox.
 @{bullet}A path starting with @{tt}~@{utt} is refused: it is not your home
 folder here, and would otherwise become a folder named @{tt}~@{utt}.
 @{bullet}A path with a NUL character is refused.
+@{bullet}Nothing is written into a @{tt}.git@{utt} folder, nor is one
+deleted, moved or renamed -- also through a link, in any case of the name,
+and in the spellings Windows stores as @{tt}.git@{utt} (@{tt}.git.@{utt},
+@{tt}.git @{utt}, @{tt}.git::$INDEX_ALLOCATION@{utt}). The same holds
+for a folder git takes for a repository without that name: HEAD with
+objects and refs (a bare repository), or HEAD with a @{tt}commondir@{utt}
+naming where they are -- nothing is written into it, it is not deleted,
+moved or renamed, and no write may complete such a folder. Its hooks, config and
+@{tt}info/attributes@{utt} name commands git runs: a hook an agent wrote
+would run on the next commit of whoever commits there. Reading stays allowed, and so does @{tt}.gitignore@{utt}
+beside it. An instance that has to write there gets
+@{tt}git_writable: true@{utt}.
 
 Paths an agent never types are guarded too. A search only walks the
 allowed folders and never enters a linked folder or a junction; a linked
@@ -634,6 +646,7 @@ every session. Switch it on only for an agent you trust with all of that.
 Key | Default | Meaning
 allowed_directories | none: nothing allowed | the folders; see "Where an agent can read and write"
 read_only | false | true: no write tools
+git_writable | false | true: writes into .git folders and repository folders without that name are allowed
 max_unpaginated_file_size_kb | 100 | read_file returns a file up to this size whole
 default_line_limit | 500 | lines read_file returns of a larger file without limit
 @{body}

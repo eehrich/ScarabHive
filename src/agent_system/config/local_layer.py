@@ -20,7 +20,7 @@ import yaml
 from agent_system.utils import yaml_io
 from agent_system.utils.io import atomic_write_text
 
-from .environment import LOCAL_SECRETS, _read_secrets_file, environment_at_restart, expand_env, set_by_the_environment
+from .environment import LOCAL_SECRETS, _read_secrets_file, environment_at_restart, expand_env, set_before_local_env
 from .layers import LOCAL_CONFIG, local_text, master_section
 
 SIGNING_KEY_VARIABLE = "AUTH_SECRET_KEY"
@@ -106,9 +106,10 @@ def ensure_signing_key(cfg_path: Path, known: Collection[str] = ()) -> str:
         raise ValueError("the auth section of the configuration does not load: fix it first") from None
     if _own(current, known):
         return "this installation already has its own signing key"
-    if set_by_the_environment(SIGNING_KEY_VARIABLE):  # before any file is touched: nothing here could apply
-        raise ValueError(f"{SIGNING_KEY_VARIABLE} is set in the environment of this process, which wins over "
-                         f"{LOCAL_SECRETS}: set an own key there")
+    where = set_before_local_env(SIGNING_KEY_VARIABLE)
+    if where:  # before any file is touched: nothing here could apply
+        raise ValueError(f"{SIGNING_KEY_VARIABLE} is set in {where}, which wins over {LOCAL_SECRETS}: set an own "
+                         f"key there")
     with WRITING:
         return _make_signing_key(cfg_path, known)
 

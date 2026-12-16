@@ -48,6 +48,20 @@ class SecurityError(PathSandboxDenied):
     """
 
 
+def _same_name(name: str, wanted: str) -> bool:
+    """Whether writing *name* may make the entry *wanted*: as a Windows or case-insensitive disk stores it (macOS,
+    WSL's /mnt, casefolded ext4 -- measured: REFS completed a repository there). On a case-sensitive disk this
+    refuses a stray ``Refs`` beside HEAD and objects too."""
+    return _as_stored(name) == wanted.casefold()
+
+
+def _as_stored(name: str) -> str:
+    """*name* as a Windows file system stores it, case folded: trailing dots and spaces dropped, a colon starting a
+    stream (``.git.``, ``.git `` and ``.git::$INDEX_ALLOCATION`` all are ``.git`` -- git's own ``is_ntfs_dotgit``).
+    Applied everywhere: elsewhere it only refuses a few more names."""
+    return name.split(":", 1)[0].rstrip(". ").casefold()
+
+
 #: Git Bash writes a Windows drive as its letter: `/e/Projects/x` is E:\Projects\x.
 _GIT_BASH_DRIVE = re.compile(r"^/([a-zA-Z])(/.*)?$")
 
@@ -71,7 +85,7 @@ class PathValidator:
     """Validates and sanitizes file paths for secure file operations."""
 
     def __init__(self, allowed_dirs: List[str], base: Path | str | None = None,
-                 data_base: Path | str | None = None):
+                 data_base: Path | str | None = None, git_writable: bool = False):
         """
         Args:
             allowed_dirs: directories allowed for file operations. Relative
@@ -81,7 +95,12 @@ class PathValidator:
                 shared sandbox existed.
             data_base: what a relative ``data/...`` counts against (PathSandbox);
                 None means ``base``.
+            git_writable: writes inside a ``.git`` directory are allowed. Off,
+                they are refused: hooks, config and info/attributes there name
+                commands git runs -- the next commit, status or checkout by a
+                person or a plugin would run what the agent wrote.
         """
+        self._git_writable = git_writable
         self._sandbox = PathSandbox.from_config(
             allowed_dirs, base=base if base is not None else Path.cwd(), data_base=data_base)
         logger.info(
@@ -113,6 +132,8 @@ class PathValidator:
         except PathSandboxDenied as exc:
             raise SecurityError(str(exc)) from exc
 
+        if write:
+            self._refuse_git_metadata(path, resolved)
         if must_exist and not resolved.exists():
             raise FileNotFoundError(f"Path does not exist: {path}")
 
@@ -140,8 +161,47 @@ class PathValidator:
             if folder is not None:
                 entry = folder / named.name
                 if is_link(entry):
+                    self._refuse_git_metadata(path, entry)
                     return entry
         return self.validate_path(path, must_exist=True, write=True)
+
+    def _refuse_git_metadata(self, named: str, resolved: Path) -> None:
+        """SecurityError, unless this instance is let in, when the write lands in git's own data: a ``.git`` (named
+        or resolved, so a link into one counts too), or a folder it would complete into the shape git takes for a
+        repository without that name -- a hook or config planted there runs on the next git inside."""
+        if self._git_writable:
+            return
+        if any(_as_stored(part) == ".git" for part in (*Path(from_git_bash(named)).parts, *resolved.parts)):
+            raise SecurityError(f"{named} is git's own data (.git): this instance does not write there, "
+                                f"its hooks and config run commands. Use git itself for that.")
+        folder = self._completed_repository(resolved)
+        if folder is not None:
+            raise SecurityError(f"{named} is in or completes {folder}, which git takes for a repository (HEAD "
+                                f"with objects and refs, or with a commondir); its config runs commands: this "
+                                f"instance does not write there.")
+
+    @staticmethod
+    def _completed_repository(resolved: Path) -> Path | None:
+        """``resolved`` itself or the folder above it that is, or once ``resolved`` is written becomes, what git
+        takes for a repository without the name .git -- by git's own test (``is_git_directory``): HEAD that is no
+        folder, and ``commondir`` naming where objects and refs are, or objects and refs themselves (a bare
+        repository; ``safe.bareRepository`` is "all" by default). ``resolved`` itself: deleting, moving or renaming
+        such a folder is refused as for a .git. Every folder up to the top of the disk: one above the allowed root
+        makes everything below it git's data (a run held to a subfolder of a bare repository). Asked by name, as
+        git asks, so the file system's case rules are git's. None when there is none."""
+        below: Path | None = None
+        for folder in (resolved, *resolved.parents):
+            present = {name for name in ("commondir", "objects", "refs")
+                       if os.path.lexists(folder / name) or (below is not None and _same_name(below.name, name))}
+            head = folder / "HEAD"
+            # git takes a HEAD link by its text, not its target (validate_headref): one naming refs/... counts.
+            has_head = ((Path(os.readlink(head)).as_posix().startswith("refs/") if os.path.islink(head)
+                         else os.path.lexists(head) and not os.path.isdir(head))
+                        or (below == resolved and _same_name(resolved.name, "HEAD")))
+            if has_head and ("commondir" in present or {"objects", "refs"} <= present):
+                return folder
+            below = folder
+        return None
 
     def describe_roots(self) -> str:
         """The allowed directories as a relative path names them (PathSandbox.describe_roots)."""

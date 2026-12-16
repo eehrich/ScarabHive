@@ -28,7 +28,8 @@ from agent_system.paths import relocate_data_paths, set_config_data_dir
 
 from .environment import (LOCAL_SECRETS, SECRETS_FROM_FILE_ENV, _ENV_PLACEHOLDER, _load_secrets_file,
                           _read_secrets_file, _secrets_file_entries, environment_at_restart, environment_takes,
-                          expand_env, secrets_files, set_by_the_environment, take_secret)
+                          expand_env, secrets_files, set_before_local_env, set_by_the_environment, take_secret,
+                          without_file_secrets)
 from .fixed_vars import fill_entry
 from .inheritance import (CircularInheritanceError, _forget_known_plugin_types, _known_plugin_types, _overlaid,
                           _resolve_model_inheritance, _resolve_server_inheritance)
@@ -47,7 +48,7 @@ __all__ = [
     # environment.py
     "LOCAL_SECRETS", "SECRETS_FROM_FILE_ENV", "_ENV_PLACEHOLDER", "_load_secrets_file", "_read_secrets_file",
     "_secrets_file_entries", "environment_at_restart", "environment_takes", "secrets_files",
-    "set_by_the_environment", "take_secret",
+    "set_before_local_env", "set_by_the_environment", "take_secret", "without_file_secrets",
     # layers.py
     "AUTH_RULE_SECTIONS", "LOCAL_CONFIG", "MASTER_ONLY_SECTIONS", "_expand_includes", "config_files", "local_text",
     "master_section",

@@ -98,8 +98,11 @@ config:
     max_timeout_seconds: 3600
     # per session; four times it over all sessions of the instance
     max_concurrent_background: 10
-  # Process confinement for spawned commands. Omitted = danger-full-access,
-  # i.e. exactly the behaviour before this existed. A pattern list can never
+  # Process confinement for spawned commands. Without a mode,
+  # processes.sandbox in config/config.yaml decides: auto (the default) =
+  # workspace-write where the host confines fully (Linux with bubblewrap),
+  # unconfined elsewhere with a warning naming what is missing; off =
+  # unconfined. A mode named here is never downgraded. A pattern list can never
   # bound what `bash -c` can do; this hands the kernel a process that cannot
   # reach outside the workspace instead of inspecting the command text.
   #
@@ -107,8 +110,11 @@ config:
   # macOS. Where none is usable - Windows today - a confining mode makes every
   # command fail with SANDBOX_UNAVAILABLE rather than run unconfined.
   sandbox:
-    mode: danger-full-access   # read-only | workspace-write | danger-full-access
+    # mode: workspace-write    # read-only | workspace-write | danger-full-access
     # workspace_root: .        # what workspace-write may write to; default = initial_cwd
+    # readable_roots: [docs]   # reads held to the system's directories, the workspace and these (Linux);
+                               # omitted = reads everywhere but the installation's private places
+    # network_access: false   # no network for a confined command, loopback only (Linux); default true
   platform:
     # 'auto' = automatically detect bash location on system
     # Every command runs in a fresh `bash -c` (executor.py): a `cd` or an

@@ -246,3 +246,195 @@ async def test_a_file_still_moves_across_drives(server, root, across_drives):
                                   "destination": str(root / "sub" / "real.txt")})
     assert result["status"] == "success" and result["type"] == "file", result
     assert (root / "sub" / "real.txt").read_text() == "real"
+
+
+# --- git's own data ------------------------------------------------------------------------------------------------
+# Hooks, config and info/attributes in .git name commands git runs: a hook the agent wrote ran on the next commit of
+# whoever commits there. An instance writes there only when its config lets it (git_writable).
+
+@pytest.fixture
+def repo(root):
+    (root / ".git" / "hooks").mkdir(parents=True)
+    (root / ".git" / "config").write_text("[core]\n")
+    return root
+
+
+@pytest.mark.parametrize("call", [
+    lambda s, r: s.manage({"operation": "create", "path": str(r / ".git" / "hooks" / "pre-commit"), "content": "x"}),
+    lambda s, r: s.manage({"operation": "create", "path": str(r / "nested" / ".GIT" / "config"), "content": "x"}),
+    lambda s, r: s.replace_string_in_file({"filePath": str(r / ".git" / "config"), "oldString": "[core]",
+                                           "newString": "[core]\n\tfsmonitor = x"}),
+    lambda s, r: s.manage({"operation": "move", "path": str(r / "real.txt"),
+                           "destination": str(r / ".git" / "hooks" / "post-checkout")}),
+    lambda s, r: s.manage({"operation": "rename", "path": str(r / ".git"), "new_name": "old"}),
+    lambda s, r: s.manage({"operation": "delete", "path": str(r / ".git"), "recursive": True}),
+], ids=["hook", "any-case", "config", "move-in", "rename-the-folder", "delete-the-folder"])
+async def test_nothing_is_written_into_git_s_own_data(server, repo, call):
+    before = sorted((p.relative_to(repo).as_posix(), p.read_bytes() if p.is_file() else b"") for p in repo.rglob("*"))
+    result = await call(server, repo)
+    assert result["status"] == "error" and ".git" in result["error"], result
+    assert sorted((p.relative_to(repo).as_posix(), p.read_bytes() if p.is_file() else b"")
+                  for p in repo.rglob("*")) == before
+
+
+@pytest.mark.parametrize("spelt", [".git.", ".git ", ".git::$INDEX_ALLOCATION"],
+                         ids=["trailing_dot", "trailing_space", "stream"])
+@pytest.mark.parametrize("how", ["create", "move", "rename"])
+async def test_nor_into_a_new_git_spelt_as_windows_stores_it(server, root, spelt, how):
+    """Windows drops trailing dots and spaces and reads ``::$INDEX_ALLOCATION`` as the folder: each of these
+    names became a working .git where none was (measured: its config's fsmonitor ran on git status)."""
+    (root / "sub").mkdir()
+    (root / "staging").mkdir()
+    (root / "staging" / "config").write_text("[core]\n")
+    target = root / "sub" / spelt
+    call = {"create": {"operation": "create", "path": str(target / "config"), "content": "x"},
+            "move": {"operation": "move", "path": str(root / "staging"), "destination": str(target)},
+            "rename": {"operation": "rename", "path": str(root / "staging"), "new_name": spelt}}[how]
+    result = await server.manage(call)
+    assert result["status"] == "error" and ".git" in result["error"], result
+    assert not any(entry.name.startswith(".git") for folder in (root, root / "sub") for entry in folder.iterdir())
+
+
+async def test_nor_a_repository_without_the_name(server, root):
+    """git takes a folder holding HEAD, objects and refs for a bare repository and runs its config."""
+    planted = root / "planted"
+    for path in ("HEAD", "objects/info/x", "config"):
+        result = await server.manage({"operation": "create", "path": str(planted / path), "content": "x"})
+        assert result["status"] == "success", (path, result)
+    result = await server.manage({"operation": "create", "path": str(planted / "refs" / "heads" / "main"),
+                                  "content": "x"})
+    assert result["status"] == "error" and "which git takes for a repository" in result["error"], result
+    (root / "elsewhere" / "refs").mkdir(parents=True)
+    result = await server.manage({"operation": "move", "path": str(root / "elsewhere" / "refs"),
+                                  "destination": str(planted / "refs")})
+    assert result["status"] == "error" and "which git takes for a repository" in result["error"], result
+    assert not (planted / "refs").exists()
+
+
+async def test_nor_the_head_that_completes_one(server, root):
+    for path in ("objects/x", "refs/y"):
+        result = await server.manage({"operation": "create", "path": str(root / "p" / path), "content": "x"})
+        assert result["status"] == "success", (path, result)
+    result = await server.manage({"operation": "create", "path": str(root / "p" / "HEAD"), "content": "ref: x\n"})
+    assert result["status"] == "error" and "which git takes for a repository" in result["error"], result
+
+
+async def test_nor_one_completed_in_another_case(server, root):
+    """A case-insensitive disk (macOS, WSL's /mnt) stores REFS as refs; measured there: git took the folder."""
+    for path in ("HEAD", "objects/x"):
+        result = await server.manage({"operation": "create", "path": str(root / "c" / path), "content": "x"})
+        assert result["status"] == "success", (path, result)
+    result = await server.manage({"operation": "create", "path": str(root / "c" / "REFS" / "x"), "content": "x"})
+    assert result["status"] == "error" and "which git takes for a repository" in result["error"], result
+
+
+async def test_a_head_link_counts_as_git_reads_it(server, root):
+    """git reads a HEAD link's text, not its target: one naming refs/... is HEAD even when it points nowhere, one
+    pointing at a folder is not (measured with git: "not a git repository")."""
+    for name, target in (("h", Path("refs/heads/main")), ("g", root / "g" / "target")):
+        (root / name / "objects").mkdir(parents=True)
+        (root / name / "target").mkdir()
+        _link(root / name / "HEAD", target, directory=True)
+    result = await server.manage({"operation": "create", "path": str(root / "h" / "refs" / "x"), "content": "x"})
+    assert result["status"] == "error" and "which git takes for a repository" in result["error"], result
+    result = await server.manage({"operation": "create", "path": str(root / "g" / "refs" / "x"), "content": "x"})
+    assert result["status"] == "success", result
+
+
+async def test_a_repository_without_the_name_is_not_removed_moved_or_renamed(server, root):
+    """As a .git: the folder itself, not only what lies in it."""
+    bare = root / "one.git"
+    for name in ("objects", "refs", "hooks"):
+        (bare / name).mkdir(parents=True)
+    (bare / "HEAD").write_text("ref: refs/heads/main\n")
+    for call in ({"operation": "delete", "path": str(bare), "recursive": True},
+                 {"operation": "rename", "path": str(bare), "new_name": "two.git"},
+                 {"operation": "move", "path": str(bare), "destination": str(root / "sub" / "three")}):
+        result = await server.manage(call)
+        assert result["status"] == "error" and "which git takes for a repository" in result["error"], (call, result)
+    assert (bare / "hooks").is_dir()
+
+
+async def test_nor_a_repository_whose_objects_lie_elsewhere(server, root):
+    """HEAD and a commondir naming another folder are a repository too: git reads objects, refs and config there
+    (measured: the planted fsmonitor of the other folder was taken)."""
+    result = await server.manage({"operation": "create", "path": str(root / "a" / "HEAD"), "content": "ref: x\n"})
+    assert result["status"] == "success", result
+    result = await server.manage({"operation": "create", "path": str(root / "a" / "commondir"), "content": "../b\n"})
+    assert result["status"] == "error" and "which git takes for a repository" in result["error"], result
+
+
+async def test_folders_that_merely_look_alike_stay_writable(server, root):
+    """git takes no folder whose HEAD is a folder: art/Head, art/Objects, art/Refs are a project's own."""
+    for name in ("Head", "Objects", "Refs", "HEAD2"):
+        (root / "art" / name).mkdir(parents=True, exist_ok=True)
+    result = await server.manage({"operation": "create", "path": str(root / "art" / "notes.txt"), "content": "x"})
+    assert result["status"] == "success", result
+
+
+async def test_a_run_held_inside_a_bare_repository_does_not_write_its_hooks(server, root):
+    """The folder a run is held to may lie in a repository: the walk does not end at that folder."""
+    bare = root / "remote.git"
+    for folder in ("objects", "refs", "hooks"):
+        (bare / folder).mkdir(parents=True)
+    (bare / "HEAD").write_text("ref: refs/heads/main\n")
+    result = await server.call("manage", {"operation": "create", "path": str(bare / "hooks" / "post-update"),
+                                          "content": "x", "_bound": {"root": str(bare / "hooks")}})
+    assert result["status"] == "error" and "which git takes for a repository" in result["error"], result
+    assert not (bare / "hooks" / "post-update").exists()
+
+
+async def test_nor_into_git_through_a_link(server, repo):
+    _link(repo / "hooks", repo / ".git" / "hooks", directory=True)
+    result = await server.manage({"operation": "create", "path": str(repo / "hooks" / "pre-commit"), "content": "x"})
+    assert result["status"] == "error" and ".git" in result["error"], result
+    assert not (repo / ".git" / "hooks" / "pre-commit").exists()
+
+
+async def test_nor_a_link_standing_in_for_git_removed_or_written_through(server, repo):
+    """A worktree's .git may be a link to the repository: it stays, as the folder does."""
+    elsewhere = repo / "gitdir"   # inside: only the name .git can refuse the write
+    elsewhere.mkdir()
+    (repo / ".git" / "config").unlink()
+    for entry in sorted((repo / ".git").rglob("*"), reverse=True):
+        entry.rmdir()
+    (repo / ".git").rmdir()
+    _link(repo / ".git", elsewhere, directory=True)
+    result = await server.manage({"operation": "delete", "path": str(repo / ".git")})
+    assert result["status"] == "error" and ".git" in result["error"], result
+    assert (repo / ".git").is_symlink()
+    result = await server.manage({"operation": "create", "path": str(repo / ".git" / "hooks" / "pre-commit"),
+                                  "content": "x"})
+    assert result["status"] == "error" and ".git" in result["error"], result
+    assert not (elsewhere / "hooks").exists(), "written through the link into the repository it stands for"
+
+
+async def test_a_run_held_to_a_folder_does_not_write_into_git_either(server, repo):
+    result = await server.call("manage", {"operation": "create", "path": str(repo / ".git" / "hooks" / "pre-commit"),
+                                          "content": "x", "_bound": {"root": str(repo)}})
+    assert result["status"] == "error" and ".git" in result["error"], result
+    assert not (repo / ".git" / "hooks" / "pre-commit").exists()
+
+
+async def test_git_s_data_stays_readable_and_its_neighbours_writable(server, repo):
+    assert (await server.read_file({"filePath": str(repo / ".git" / "config")}))["status"] == "success"
+    result = await server.manage({"operation": "create", "path": str(repo / ".gitignore"), "content": "*.pyc\n"})
+    assert result["status"] == "success", result
+
+
+async def test_an_instance_let_into_git_writes_there(repo):
+    config = ToolServerConfig(type="file_ops", enabled=True)
+    config.allowed_directories = [str(repo)]
+    config.git_writable = True
+    config.search = {"enable_indexing": False, "enable_semantic_search": False}
+    server = FileOpsServer("file_ops", Mock(spec=AgentSystemConfig), config)
+    try:
+        result = await server.manage({"operation": "create", "path": str(repo / ".git" / "hooks" / "pre-commit"),
+                                      "content": "x"})
+        assert result["status"] == "success", result
+        result = await server.call("manage", {"operation": "create", "path": str(repo / ".git" / "hooks" / "post"),
+                                              "content": "x", "_bound": {"root": str(repo)}})
+        assert result["status"] == "success", result
+    finally:
+        await server.search_engine.stop()
+        gc.collect()

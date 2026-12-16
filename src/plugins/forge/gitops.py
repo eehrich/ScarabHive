@@ -17,12 +17,12 @@ be programs started with the token in their environment.
 """
 from __future__ import annotations
 
-import os
 import re
 import subprocess
 from pathlib import Path
 from typing import Optional
 from urllib.parse import urlsplit
+from agent_system.config.settings import without_file_secrets
 from agent_system.utils.proctree import run_bounded
 
 from .http import ForgeError
@@ -95,7 +95,8 @@ def auth_env(clone_url: str, user: str, token: str, ca_bundle: str = "", *, veri
               ("push.pushOption", "")]
     if ca_bundle:
         config.append((f"http.{origin}/.sslCAInfo", ca_bundle))
-    env = {key: value for key, value in os.environ.items() if key != "GIT_SSL_NO_VERIFY"}
+    # No credential from the secrets files: git runs the filters of the repository it works in.
+    env = {key: value for key, value in without_file_secrets().items() if key != "GIT_SSL_NO_VERIFY"}
     env.update({"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never", "GIT_CONFIG_COUNT": str(len(config)),
                 "FORGE_GIT_USER": user, "FORGE_GIT_TOKEN": token})
     for i, (key, value) in enumerate(config):
@@ -114,7 +115,9 @@ def git(path: Optional[Path], *args: str, env: Optional[dict] = None, timeout: f
     try:
         # The whole tree on a timeout: git-remote-https or a credential helper
         # outlived a plain subprocess.run kill (and held its pipes on Windows).
-        done = run_bounded(cmd, timeout=timeout, env=env)
+        # No credential from the secrets files: the clone's filters (clean on status, smudge on a checkout)
+        # and git-lfs run in this process.
+        done = run_bounded(cmd, timeout=timeout, env=env if env is not None else without_file_secrets())
     except subprocess.TimeoutExpired:
         raise GitError(f"git {args[0]} took longer than {timeout:g} s") from None
     except OSError as exc:

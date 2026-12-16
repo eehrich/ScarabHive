@@ -4,10 +4,13 @@
 # 1. A service user; clone the checkout and create its .venv as that user, so it owns
 #    them (the server writes data/, logs/ and, from the agent editor, config/agents/):
 #      sudo useradd --system --user-group --home-dir /opt/scarabhive --create-home --shell /usr/sbin/nologin scarabhive
-# 2. Secrets (AUTH_SECRET_KEY, provider keys) go into /etc/scarabhive/env, mode 600,
-#    owned by root -- systemd reads it before it switches to the service user. Not into
-#    the checkout. config/config.yaml ships a published signing key: set
-#    `secret_key: "${AUTH_SECRET_KEY}"` and `reject_default_secret_key: true` there.
+# 2. Secrets (AUTH_SECRET_KEY, provider keys) go into /etc/scarabhive/env, owned by root,
+#    group scarabhive, mode 640 -- not into the checkout. ScarabHive reads it itself: name
+#    it in config/local.yaml as `paths: secrets_file:`, so its values never reach the
+#    processes that run an agent's code and confined commands do not see it. The service
+#    user reads it but cannot change it. config/config.yaml ships a published signing key:
+#    set `secret_key: "${AUTH_SECRET_KEY}"` and `reject_default_secret_key: true` in
+#    config/local.yaml (README.md).
 # 3. Copy this file to /etc/systemd/system/scarabhive.service, adjust the paths, then
 #      sudo systemctl daemon-reload && sudo systemctl enable --now scarabhive.service
 #
@@ -31,7 +34,6 @@ Type=simple
 User=scarabhive
 Group=scarabhive
 WorkingDirectory=/opt/scarabhive/agentsystem
-EnvironmentFile=/etc/scarabhive/env
 Environment="PATH=/opt/scarabhive/agentsystem/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 Environment="AGENT_LOG_LEVEL=info"
 

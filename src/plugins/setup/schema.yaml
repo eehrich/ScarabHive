@@ -301,3 +301,9 @@ web_ui:
       handler: "post_signing_key"
       response_type: "json"
       description: "Give the installation its own signing key in config/local.env, named in config/local.yaml; a restart applies it"
+
+    - path: "/sandbox"
+      method: "POST"
+      handler: "post_sandbox"
+      response_type: "json"
+      description: "Set processes.sandbox (auto: terminal commands confined where this host can; off) in config/local.yaml; a restart applies it"

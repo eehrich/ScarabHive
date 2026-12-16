@@ -16,8 +16,9 @@ from agent_system.auth import database
 from agent_system.auth.security import PUBLISHED_SIGNING_KEYS
 from agent_system.config.local_layer import signing_key_at_restart
 from agent_system.config.settings import (_ENV_PLACEHOLDER, LOCAL_CONFIG, config_files, local_text,
-                                          set_by_the_environment)
+                                          set_before_local_env)
 from agent_system.utils import yaml_io
+from agent_system.utils.process_sandbox import DEFAULT_SETTINGS, configured_default, default_mode
 
 logger = logging.getLogger(__name__)
 
@@ -106,9 +107,9 @@ def key_state(value: Optional[str]) -> str:
 
 def keys_status(config_path: Optional[str] = None) -> list[dict[str, Any]]:
     """The state of every key the configuration names, sorted by name. Never the value. ``from_environment``: set by
-    the real environment, which a secrets file -- the Setup panel's too -- cannot change."""
+    the real environment or a ``paths.secrets_file``, which the Setup panel's file cannot change."""
     return [{"name": name, "state": key_state(os.environ.get(name)), "named_in": sections,
-             "from_environment": set_by_the_environment(name)}
+             "from_environment": set_before_local_env(name) is not None}
             for name, sections in sorted(api_keys(config_path).items())]
 
 
@@ -219,3 +220,13 @@ def _signing_key_state(configured: Optional[str], signing_key: Optional[str]) ->
     return {"shared": known(running),
             "needs_restart": None if signing_key is None or configured is None else running != configured,
             "configured_known": known(configured)}
+
+
+def sandbox_status(config_path: Optional[str] = None) -> dict[str, Any]:
+    """What a terminal without its own sandbox mode gets at the next start: processes.sandbox (auto or off), whether
+    its commands are confined, and where this host cannot confine them, what is missing."""
+    setting = configured_default(config_path)
+    if setting not in DEFAULT_SETTINGS:  # the start refuses such a config; the panel says so instead of guessing
+        return {"setting": setting, "confines": None, "missing": f"processes.sandbox {setting!r} is neither auto nor off"}
+    mode, missing = default_mode(setting)
+    return {"setting": setting, "confines": mode != "danger-full-access", "missing": missing}

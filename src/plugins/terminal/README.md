@@ -4,7 +4,9 @@ A shell for agents: every command runs in a fresh `bash -c` (Git Bash on Windows
 or in the background, where the agent reads its output later, ends it, or asks to be woken when it finishes. A plain
 terminal runs whatever the agent asks, with the server's rights and environment -- its pattern lists are a hand-brake,
 not a boundary. A whitelist narrows it to named commands in a fixed directory and environment; confinement
-(`sandbox.mode`, bubblewrap on Linux, Seatbelt on macOS) keeps its writes inside one directory.
+(`sandbox.mode`, bubblewrap on Linux, Seatbelt on macOS) keeps its writes inside one directory. Without a mode,
+`processes.sandbox` decides: `auto` (the default) confines where the host can -- Linux with bubblewrap, not WSL with
+Windows interop on -- and names what is missing elsewhere, in the log and in the Setup panel; `off` does not confine.
 
 - **Tools** `terminal_execute` (foreground or background), `terminal_get_output`, `terminal_kill_process`. A timeout,
   a stopped run or a kill ends the command at once, with what it started -- except, on Linux and macOS, a process that

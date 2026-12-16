@@ -22,9 +22,11 @@ from plugins.terminal.executor import CommandExecutor
 from plugins.terminal.server import TerminalServer
 
 
-def _server(**limits) -> TerminalServer:
+def _server(sandbox: dict | None = None, **limits) -> TerminalServer:
     config = MagicMock(spec=ToolServerConfig)
     config.security = {}
+    if sandbox is not None:
+        config.sandbox = sandbox
     config.limits = limits
     config.platform = {"bash_path": "auto", "initial_cwd": None}
     return TerminalServer("test", {}, config)
@@ -137,7 +139,8 @@ async def test_a_relative_cwd_is_taken_from_the_start_directory(tmp_path):
     checkout once the CLIs enter it -- not where the commands run."""
     (tmp_path / "sub").mkdir()
     (tmp_path / "sub" / "marker.txt").write_text("x")
-    server = _server()
+    # cwd handling, not confinement: confined, a command sees a /tmp of its own, without tmp_path.
+    server = _server(sandbox={"mode": "danger-full-access"})
     server.executor.initial_cwd = str(tmp_path)
     try:
         result = await server.execute_command(

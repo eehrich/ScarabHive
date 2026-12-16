@@ -20,7 +20,7 @@ from agent_system.utils.params import bool_param
 from .executor import CommandExecutor
 from .platform_detect import PlatformDetector
 from .process_manager import ProcessManager
-from agent_system.utils.process_sandbox import ProcessSandbox
+from agent_system.utils.process_sandbox import ProcessSandbox, configured_default, warn_once
 from .security import CommandSecurityValidator
 
 if TYPE_CHECKING:
@@ -168,14 +168,16 @@ class TerminalServer(SchemaBasedToolServer):
             # everything was until now, the two are the same.
             initial_cwd = str(launch_dir())
 
-        # Process confinement. Absent or unset, the mode is
-        # danger-full-access and nothing about spawning changes; an
-        # unknown mode raises here rather than silently not confining.
-        sandbox_config = getattr(server_config, 'sandbox', None)
-        if not isinstance(sandbox_config, dict):
-            sandbox_config = {}
+        # Process confinement. Without a mode, processes.sandbox decides
+        # (default_mode): auto confines where this host can, and otherwise
+        # runs unconfined and says what is missing. Anything that is not a
+        # valid block (a bare value, a misspelled key, an unknown mode)
+        # raises here rather than silently not confining.
         self.sandbox = ProcessSandbox.from_config(
-            sandbox_config, base=initial_cwd)
+            getattr(server_config, 'sandbox', None), base=initial_cwd,
+            default=configured_default(getattr(system_config, 'source_path', None)))
+        if self.sandbox.unconfined_because:
+            warn_once(self.sandbox.unconfined_because)
         if self.sandbox.confines:
             logger.info("Terminal confinement: mode=%s workspace=%s",
                         self.sandbox.mode, self.sandbox.workspace_root)

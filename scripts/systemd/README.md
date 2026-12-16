@@ -3,8 +3,8 @@
 ## agent-system.service.template
 
 A systemd unit for running the ScarabHive API server in production: as its own
-unprivileged user, listening on `127.0.0.1:8000` only, with its secrets in an
-environment file outside the checkout.
+unprivileged user, listening on `127.0.0.1:8000` only, with its secrets in a
+file outside the checkout.
 
 ### Installation
 
@@ -14,9 +14,9 @@ sudo useradd --system --user-group --home-dir /opt/scarabhive --create-home --sh
 sudo -u scarabhive git clone <repository> /opt/scarabhive/agentsystem
 # ...create the venv and install as described in INSTALLATION.md, as that user
 
-# 2. Secrets: read by systemd before it switches to the service user
-sudo install -d -m 700 /etc/scarabhive
-sudo install -m 600 /dev/null /etc/scarabhive/env
+# 2. Secrets: readable to the service user, writable to root only
+sudo install -d -m 750 -o root -g scarabhive /etc/scarabhive
+sudo install -m 640 -o root -g scarabhive /dev/null /etc/scarabhive/env
 sudo nano /etc/scarabhive/env      # AUTH_SECRET_KEY=<openssl rand -hex 32>, OPENROUTER_API_KEY=..., ...
 
 # 3. The unit
@@ -27,21 +27,34 @@ sudo systemctl enable --now scarabhive.service
 sudo systemctl status scarabhive.service
 ```
 
-Then make the config read the signing key from there -- `config/config.yaml`
-ships a published development key, and the environment alone does not replace
-it. Put this into `config/local.yaml`, this machine's own layer (read after
-`config/config.yaml`, never in the repository):
+Then name the file and the signing key in `config/local.yaml`, this machine's
+own layer (read after `config/config.yaml`, never in the repository) --
+`config/config.yaml` ships a published development key:
 
 ```yaml
+paths:
+  secrets_file: /etc/scarabhive/env
 auth:
   secret_key: "${AUTH_SECRET_KEY}"
   reject_default_secret_key: true
 ```
 
-A new key signs out everyone who is logged in; API keys keep working. Provider
-keys referenced as `${VAR}` come from the environment file the same way -- a
-real environment variable wins over `config/local.env` and `config/secrets.env`,
-so keep the keys out of the checkout.
+ScarabHive reads the file itself at each start, before `config/local.env` and
+`config/secrets.env`: a name it holds wins over theirs, and a variable set in the
+unit wins over all of them. Because it knows which values came from the file, it
+keeps them from the processes that run an agent's code (terminal commands, git,
+test runs), and a confined terminal does not see the file. A value systemd sets
+from anywhere else (an `Environment=` line, another `EnvironmentFile=`) reaches
+them -- keep secrets out of the unit. Only credentials belong in the file: a variable the server reads
+before it loads its config (`AGENT_DATA_DIR`, `AGENT_LOG_LEVEL`) stays an
+`Environment=` line.
+
+A new key signs out everyone who is logged in; API keys keep working.
+
+An older installation with `EnvironmentFile=/etc/scarabhive/env` in its unit:
+give the file to group `scarabhive` as above, name it in `config/local.yaml`,
+remove the `EnvironmentFile=` line and restart. Until the line is gone, the values
+systemd took from that same file are still recognised as the file's.
 
 ### Access from other machines: a reverse proxy
 
@@ -148,4 +161,4 @@ sudo journalctl -u scarabhive.service --since "2026-01-07 14:00"
 | `AGENT_ENABLE_PROFILING` | unset | Enable performance profiling |
 | `AGENT_ENABLE_MEMORY_PROFILING` | unset | Enable memory profiling |
 | `AGENT_MEMORY_SNAPSHOT_INTERVAL` | unset (the code's default: 300; the commented-out line: 3600) | Memory snapshot interval (seconds) |
-| `AUTH_SECRET_KEY` etc. | from `/etc/scarabhive/env` | Secrets, never in the unit file |
+| `AUTH_SECRET_KEY` etc. | from `/etc/scarabhive/env` (`paths.secrets_file`) | Secrets, never in the unit file |

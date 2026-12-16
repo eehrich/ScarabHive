@@ -304,3 +304,24 @@ def test_dirty_ignores_untracked_files(platform):
     assert gitops.dirty(clone) == []
     (clone / "a.txt").write_text("changed")
     assert len(gitops.dirty(clone)) == 1
+
+
+def test_auth_env_hands_git_no_credential_from_the_secrets_files(monkeypatch):
+    """git runs hooks and helpers of the repository it works in: they must not see the LLM keys."""
+    from agent_system.config import environment
+    monkeypatch.setattr(environment, "_secrets_from_file", {})
+    monkeypatch.setenv("FORGE_PROBE_SECRET", "s3cret")
+    environment._secrets_from_file[environment._env_name("FORGE_PROBE_SECRET")] = environment._fingerprint("s3cret")
+    monkeypatch.setenv("FORGE_PROBE_PLAIN", "plain")
+    env = gitops.auth_env("https://git.example.com/team/app.git", "oauth2", "tok-123")
+    assert "FORGE_PROBE_SECRET" not in env
+    assert env["FORGE_PROBE_PLAIN"] == "plain" and env["FORGE_GIT_TOKEN"] == "tok-123"
+
+
+def test_git_runs_the_clones_filters_without_the_file_secrets(tmp_path, monkeypatch):
+    """Without an env of its own, git still hands the clone's clean filter no LLM key."""
+    from secret_probe import CLEAN, a_secret_from_the_file, snooping_repo
+    repo, seen = snooping_repo(tmp_path)
+    a_secret_from_the_file(monkeypatch)
+    assert gitops.dirty(repo) == [" M a.txt"]
+    assert seen.read_text() == CLEAN

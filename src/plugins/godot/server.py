@@ -53,6 +53,7 @@ from typing import Any, TYPE_CHECKING
 
 import psutil
 
+from agent_system.config.settings import without_file_secrets
 from agent_system.utils.clip import clip_value, file_fingerprint, middle_cut
 from agent_system.utils.params import as_bool
 from agent_system.paths import data_path
@@ -274,7 +275,8 @@ class GodotServer(SchemaBasedToolServer):
         """
         cmd = [*self._godot, *args]
         try:
-            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
+            # The project's scripts run in it: no credential from the secrets files.
+            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, env=without_file_secrets(),
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         except OSError as exc:
             raise GodotNotReachable(

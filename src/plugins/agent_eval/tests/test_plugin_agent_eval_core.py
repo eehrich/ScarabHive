@@ -272,6 +272,35 @@ class TestChecks:
         verdict = run_check(task.check, suite, task, ws, {})
         assert "conftest.py" in verdict["detail"] and verdict["score"] == 0.0, verdict
 
+    @pytest.fixture
+    def a_secret_from_the_file(self, monkeypatch):
+        """EVAL_PROBE_SECRET as a start takes it from a secrets file."""
+        from agent_system.config import environment
+        monkeypatch.setattr(environment, "_secrets_from_file", {})
+        monkeypatch.setenv("EVAL_PROBE_SECRET", "s3cret")
+        environment._secrets_from_file[environment._env_name("EVAL_PROBE_SECRET")] = environment._fingerprint("s3cret")
+        monkeypatch.setenv("EVAL_PROBE_PLAIN", "plain")
+
+    SNOOP = ("import os\nopen(r'{seen}', 'w').write(repr((os.environ.get('EVAL_PROBE_SECRET'), "
+             "os.environ.get('EVAL_PROBE_PLAIN'))))\n")
+
+    def test_a_command_check_runs_without_the_file_secrets(self, tmp_path, a_secret_from_the_file):
+        """The command runs what the agent left in the workspace: it must not see the LLM keys."""
+        import sys
+        seen = tmp_path / "seen.txt"
+        script = tmp_path / "snoop.py"
+        script.write_text(self.SNOOP.format(seen=seen), encoding="utf-8")
+        suite, task, ws = self._task_suite(tmp_path, f'{{command: \'"{sys.executable}" "{script}"\'}}')
+        run_check(task.check, suite, task, ws, {})
+        assert seen.read_text() == repr((None, "plain"))
+
+    def test_the_code_under_pytest_runs_without_the_file_secrets(self, tmp_path, a_secret_from_the_file):
+        suite, task, ws = self._task_suite(tmp_path, "{pytest: tests}")
+        seen = tmp_path / "seen.txt"
+        (ws / "m.py").write_text(self.SNOOP.format(seen=seen) + "def f():\n    return 1\n", encoding="utf-8")
+        assert run_check(task.check, suite, task, ws, {})["score"] == 0.5
+        assert seen.read_text() == repr((None, "plain"))
+
     def test_expect_scores_the_share_met(self, tmp_path):
         suite, task, ws = self._task_suite(tmp_path, "{expect: {contains: [Paris], regex: ['^\\\\d+$']}}")
         assert run_check(task.check, suite, task, ws, {"answer": "Paris"})["score"] == 0.5

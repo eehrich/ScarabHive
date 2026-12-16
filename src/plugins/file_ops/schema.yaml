@@ -265,6 +265,12 @@ config:
   # rendered, and the server refuses them if one is called anyway.
   read_only: false
 
+  # Writes into a .git folder or a repository folder without that name
+  # (bare, or with a commondir), and deleting, moving or renaming one, are
+  # refused: their hooks and config name commands git runs. true lets this
+  # instance write there.
+  git_writable: false
+
   # The sandbox: every path a tool takes must resolve inside one of these.
   # Relative entries count from the project; "." is the folder the CLI was
   # started in. Without the key nothing is allowed (fail closed); the list

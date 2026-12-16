@@ -12,13 +12,14 @@ workspace (rootdir, confcutdir, an ini beside it), ``-P`` so the workspace canno
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
+
+from agent_system.config.settings import without_file_secrets
 
 HERE = Path(__file__).resolve().parent
 #: Per task: its hidden tests, below this directory.
@@ -135,7 +136,8 @@ def _pytest(workspace: Path, paths: list[str], name: str) -> tuple[tuple[int, in
             f"--confcutdir={workspace}", "-c", str(ini), f"--junitxml={report}", "--continue-on-collection-errors"]
     try:
         done = subprocess.run(args, cwd=workspace, capture_output=True, text=True, timeout=TIMEOUT_S,
-                              env={**os.environ, "AGENT_SYSTEM_TEST_NO_REAP": "1", "PYTHONIOENCODING": "utf-8"})
+                              env={**without_file_secrets(), "AGENT_SYSTEM_TEST_NO_REAP": "1",
+                                   "PYTHONIOENCODING": "utf-8"})  # it runs the agent's code
         output = done.stdout + done.stderr
     except subprocess.TimeoutExpired:
         return (0, len(paths)), f"{name}: timed out after {TIMEOUT_S}s"

@@ -63,6 +63,7 @@ taught the model this machine's paths, which no prompt can carry.
 """
 from __future__ import annotations
 
+import functools
 import logging
 import os
 import stat
@@ -79,6 +80,7 @@ logger = logging.getLogger(__name__)
 #: roots allow -- a root on the repository (".") or above it would otherwise
 #: hand them out:
 #:   config/*.env               the secrets (local.env, secrets.env)
+#:   paths.secrets_file         the installation's own secrets file outside the checkout (private_files)
 #:   data/users.db              the user store (password hashes), with its -wal/-shm/-journal
 #:                              -- or wherever auth keeps it
 #:   data/sessions/             every user's conversations (AGENT_SESSION_STORAGE_PATH when set)
@@ -137,6 +139,26 @@ def private_places() -> tuple[Path, Path, tuple[Path, ...]]:
     return SECRETS_DIR, users_db, tuple(dict.fromkeys(folders))
 
 
+def private_files() -> tuple[Path, ...]:
+    """The secrets files outside config/ (``paths.secrets_file``) this process was told of -- private as long as it
+    runs, since it holds their values."""
+    from agent_system.config import environment  # lazily, as the auth package above
+
+    return environment.named_secrets_files()
+
+
+@functools.lru_cache(maxsize=8)
+def _private_file_names(files: tuple[str, ...]) -> frozenset[str]:
+    """The names a private file goes by, as named and as resolved -- once per set of files: might_be_private runs
+    for every entry of a walk."""
+    return frozenset(os.path.basename(f).lower() for f in (*files, *(_canonical(f) or f for f in files)))
+
+
+def _private_files() -> tuple[str, ...]:
+    """private_files, canonical."""
+    return tuple(c for c in (_canonical(f) for f in private_files()) if c)
+
+
 def _private_places() -> tuple[str, str, tuple[str, ...]]:
     """private_places, canonical."""
     secrets, users_db, folders = private_places()
@@ -155,6 +177,8 @@ def might_be_private(name: str) -> bool:
     so only these are resolved (is_secret)."""
     name = name.lower()
     if ".env" in name or name.startswith(USERS_DB.name) or name in (SESSIONS_DIR.name, ARCHIVE_DIR.name, DEBUGGER_DIR.name):
+        return True
+    if name in _private_file_names(tuple(map(str, private_files()))):
         return True
     from agent_system.auth import database  # a user store auth keeps under a name of its own
 
@@ -187,6 +211,7 @@ def is_secret(path: Path | str) -> bool:
     cleaned = os.path.join(parent, name)
     return ((parent == secrets and name.endswith(".env"))
             or any(cleaned == users_db + suffix for suffix in _DB_COMPANIONS)
+            or any(cleaned == _folded(file) for file in _private_files())
             or any(_within(cleaned, folder) for folder in folders))
 
 
@@ -198,7 +223,8 @@ def holds_secrets(directory: Path | str) -> bool:
         return False
     secrets, users_db, folders = _private_places()
     return any(_within(_folded(place), _folded(full))
-               for place in (secrets, os.path.dirname(users_db), *folders))
+               for place in (secrets, os.path.dirname(users_db), *folders,
+                             *(os.path.dirname(file) for file in _private_files())))
 
 
 def remote_outside(path: str, base: Path, roots: Iterable[Path]) -> bool:

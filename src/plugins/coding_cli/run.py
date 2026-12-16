@@ -27,7 +27,7 @@ import yaml
 
 from agent_system.utils import proctree as _proctree
 from agent_system import own_console
-from agent_system.config.settings import _secrets_file_entries
+from agent_system.config.settings import _secrets_file_entries, without_file_secrets
 from agent_system.utils import yaml_io
 from agent_system.utils import path_sandbox
 
@@ -89,7 +89,7 @@ def shell_tool() -> str:
 
 def secret_rules() -> list[str]:
     """Deny rules for the installation's private files (path_sandbox.private_places: config/*.env, the user store,
-    the sessions and their archive, the message debugger's store):
+    the sessions and their archive, the message debugger's store; path_sandbox.private_files: paths.secrets_file):
     a worktree holds no copy (they are git-ignored), but the read tools reach outside it. Claude
     Code writes an absolute path as //<path>, a Windows drive as /c/ (its permission docs); Read
     covers the read tools, Edit the writing ones."""
@@ -98,7 +98,8 @@ def secret_rules() -> list[str]:
         return f"/{text[0].lower()}{text[2:]}" if re.match(r"^[A-Za-z]:/", text) else text
 
     secrets, users_db, folders = path_sandbox.private_places()
-    patterns = [f"{spelled(secrets)}/*.env", f"{spelled(users_db)}*", *(f"{spelled(folder)}/**" for folder in folders)]
+    patterns = [f"{spelled(secrets)}/*.env", f"{spelled(users_db)}*", *(f"{spelled(folder)}/**" for folder in folders),
+                *(spelled(file) for file in path_sandbox.private_files())]
     return [f"{tool}(/{pattern})" for pattern in patterns for tool in ("Read", "Edit")]
 
 
@@ -854,7 +855,9 @@ def _when(epoch: float) -> str:
 def git(cwd: Path, *args: str, timeout: float = 120, pinned: Sequence[str] = (), stdin: Optional[str] = None,
         ok: tuple[int, ...] = (0,)) -> str:
     try:
-        done = _proctree.run_bounded(["git", *pinned, *args], cwd=cwd, timeout=timeout, input=stdin or "")
+        # No credential from the secrets files: the worktree's filters run in git.
+        done = _proctree.run_bounded(["git", *pinned, *args], cwd=cwd, timeout=timeout, input=stdin or "",
+                                     env=without_file_secrets())
     except OSError as exc:
         raise GitError(f"git {args[0]}: {exc}") from exc
     except subprocess.TimeoutExpired as exc:
