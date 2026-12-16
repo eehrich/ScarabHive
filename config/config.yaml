@@ -52,6 +52,7 @@ session_archive: # type SessionArchiveConfig
   first_sweep_delay_seconds: 300.0  # let the app finish starting before the first sweep
   max_trees_per_sweep: 0        # 0 = no cap: one pass takes everything old enough
   # archive_path: null          # default: data/session_archive
+  backup_retention_days: 7      # the copy a session delete keeps goes after this; 0 keeps it
 
 # Network settings
 network:
@@ -212,6 +213,7 @@ logging:
   rotation_enabled: true  # Enable automatic log rotation
   max_bytes: "10MB"  # Maximum size per log file before rotation (supports KB, MB, GB or plain bytes as int)
   backup_count: 5  # Number of backup files to keep (e.g., agent.log.1, agent.log.2, ...)
+  retention_days: 0  # Delete log lines after this many days (a day later at most); 0 keeps them as rotation does
 
   # Cancellation system configuration
   cancellation: # type CancellationConfig

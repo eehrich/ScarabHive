@@ -10,10 +10,13 @@ This module provides the PLUGIN_FACTORY function required by the plugin system.
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter
+
+from agent_system.services.user_data import register_user_data_holder
 
 if TYPE_CHECKING:
     from agent_system.config import AgentSystemConfig, ToolServerConfig
@@ -44,6 +47,9 @@ class ContextEngineerHybridPlugin:
         # Create tool server instance (provides tools + hooks)
         self.server = ContextEngineerServer(name, system_config, server_config)
         
+        # a deleted user's sessions' data goes with the account (agent_system/services/user_data.py)
+        register_user_data_holder(name, self)
+
         # Create web factory (provides REST API + HTML panel)
         self.web_factory = ContextEngineerWebFactory(
             self.server,
@@ -54,6 +60,10 @@ class ContextEngineerHybridPlugin:
     # Tool interface (delegate to server)
     # =========================================================================
     
+    async def remove_user_data(self, username: str, session_ids: list[str]) -> int:
+        """Delete what is kept for a deleted user's sessions (kept by session only)."""
+        return await asyncio.to_thread(self.server._hooks_impl.remove_sessions, session_ids)
+
     async def call(
         self,
         tool: str | None = None,

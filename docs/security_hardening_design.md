@@ -90,7 +90,6 @@ auth:
   llm_security:
     require_valid_user: true        # LLM calls require authenticated user
     validate_session_ownership: true # Users can only use their own sessions
-    audit_llm_requests: true        # Log all LLM requests with user info
 ```
 
 ### 3. Endpoint Security Matrix
@@ -175,7 +174,6 @@ class LLMSecurityConfig(BaseModel):
     """Security configuration for LLM requests."""
     require_valid_user: bool = True
     validate_session_ownership: bool = True
-    audit_llm_requests: bool = True
 
 
 class AuthConfig(BaseModel):
@@ -439,7 +437,6 @@ auth:
   llm_security:
     require_valid_user: true
     validate_session_ownership: true
-    audit_llm_requests: true
     max_requests_per_hour_anonymous: 0  # Block anonymous LLM requests
 
   # Plugin endpoint security - centralized control

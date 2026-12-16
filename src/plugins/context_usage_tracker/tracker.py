@@ -438,6 +438,10 @@ class UsageTracker:
             "agent_calls": totals["agent_calls"],
         }
 
+    def remove_sessions(self, session_ids: List[str]) -> int:
+        """Delete what was tracked for sessions whose user was deleted, in line with the writes."""
+        return _WRITER.submit(lambda: self.db.delete_sessions(session_ids)).result()
+
     def clear_history(self) -> None:
         """Clear all usage history."""
         # In line with the writes: an invalidation still queued would otherwise land after the clear.

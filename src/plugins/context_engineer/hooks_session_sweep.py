@@ -8,6 +8,7 @@ hooks.py re-exports the same objects.
 from __future__ import annotations
 
 import logging
+import re
 import shutil
 import threading
 import time
@@ -188,6 +189,30 @@ class SessionDataSweep:
             "more than %d days (%.1fs)",
             removed, scanned, ttl_days, time.monotonic() - started,
         )
+        return removed
+
+    def remove_sessions(self: ContextEngineerPlugin, session_ids: list[str]) -> int:
+        """Delete the data of sessions whose user was deleted (agent_system/services/user_data.py): the
+        session's directory and its vectors, as the sweep does, but now and whatever their age. A session
+        being compacted right now raises after the rest: the app tries again at its next start."""
+        base = self._storage_base
+        removed = 0
+        busy = []
+        for session_id in session_ids:
+            path = base / session_id
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", session_id) or not path.is_dir():
+                continue
+            if session_id in self._active_compactions or session_id in self._creating:
+                busy.append(session_id)
+                continue
+            self.cleanup_session(session_id)  # closes its databases: Windows removes no open file
+            if not self._forget_session_vectors(session_id):
+                busy.append(session_id)
+                continue
+            shutil.rmtree(path, ignore_errors=True)
+            removed += not path.exists()
+        if busy:
+            raise RuntimeError(f"{len(busy)} sessions busy or their vectors not removed; tried again at the next start")
         return removed
 
     def _forget_session_vectors(self: ContextEngineerPlugin, session_id: str) -> bool:

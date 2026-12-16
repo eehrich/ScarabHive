@@ -442,6 +442,36 @@ class TodoServer(SchemaBasedHookToolServer):
         async with self._session_locks[session_id]:
             await asyncio.to_thread(self._save_session, session_id, collection)
 
+    def remove_sessions(self, session_ids: list[str]) -> int:
+        """Delete the task lists of sessions whose user was deleted (agent_system/services/user_data.py).
+        The lists deleted."""
+        removed = 0
+        for session_id in session_ids:
+            try:
+                path = self._get_storage_path(session_id)
+            except StorageError:
+                continue
+            with self._cache_lock:
+                self._sessions.pop(session_id, None)
+                self._task_counters.pop(session_id, None)
+            if path.exists():
+                path.unlink(missing_ok=True)
+                removed += 1
+        return removed
+
+    def export_sessions(self, session_ids: list[str]) -> dict[str, bytes]:
+        """The task lists of these sessions as they are stored, by file name -- for a user's export
+        (agent_system/services/user_data.py)."""
+        found: dict[str, bytes] = {}
+        for session_id in session_ids:
+            try:
+                path = self._get_storage_path(session_id)
+            except StorageError:
+                continue
+            if path.is_file():
+                found[path.name] = path.read_bytes()
+        return found
+
     def _get_storage_path(self, session_id: str) -> Path:
         """Get file path for session storage.
 

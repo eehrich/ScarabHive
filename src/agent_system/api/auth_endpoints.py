@@ -157,6 +157,13 @@ async def register(
     if not settings.enabled:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Self-registration is disabled on this server")
+    from agent_system.services.user_data import NameHoldsData, refuse_name_with_data
+    try:
+        refuse_name_with_data(user_data.username)
+    except NameHoldsData:
+        # whoever registers learns nothing about a deleted account: the name is just not free
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=f"Username '{user_data.username}' is not available")
     try:
         user_in_db = db.create_user(UserCreate(
             **user_data.model_dump(), role=UserRole(settings.default_role),
@@ -422,6 +429,54 @@ async def put_my_preferences(
 ):
     """Replace the signed-in user's display preferences (the whole object: what is left out is the default)."""
     return db.set_preferences(current_user.id, preferences)
+
+
+@router.get("/me/export")
+async def export_my_data(
+    current_user: User = Depends(get_current_active_user),
+    db: UserDatabase = Depends(get_db),
+):
+    """Everything kept for the signed-in user, as one zip to download: the account and its settings, the
+    sessions (as recorded and as markdown), the archive, handed-over files and what plugins keep for
+    them (services/user_data.py). Only one's own: there is no user to name."""
+    import tempfile
+    from datetime import datetime, timezone
+    from fastapi.responses import StreamingResponse
+    from agent_system.services.user_data import export_user_data
+
+    account = {
+        "username": current_user.username,
+        "email": current_user.email,
+        "full_name": current_user.full_name,
+        "role": current_user.role,
+        "created_at": current_user.created_at,
+        "last_login": current_user.last_login,
+        "preferences": db.get_preferences(current_user.id).model_dump(mode="json"),
+    }
+    # An anonymous file, gone when closed: a download broken off leaves nobody's data behind.
+    target = tempfile.TemporaryFile()
+    try:
+        await export_user_data(current_user.username, account, target)
+        size = target.tell()
+        target.seek(0)
+    except BaseException:
+        target.close()
+        raise
+
+    def chunks():
+        try:
+            while block := target.read(1024 * 1024):
+                yield block
+        finally:
+            target.close()
+
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    logger.info("User %s exported their data", current_user.username)
+    return StreamingResponse(chunks(), media_type="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="scarabhive-{current_user.username}-{stamp}.zip"',
+        "Content-Length": str(size),
+        "Cache-Control": "no-store",
+    })
 
 
 @router.patch("/me", response_model=User)
