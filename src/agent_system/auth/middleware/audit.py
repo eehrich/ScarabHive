@@ -5,11 +5,11 @@ from __future__ import annotations
 import logging
 import time
 from datetime import datetime, timezone
-from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, TYPE_CHECKING
 from urllib.parse import quote
 
+from concurrent_log_handler import ConcurrentRotatingFileHandler
 from fastapi import HTTPException, Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -41,8 +41,12 @@ def security_audit_logger() -> logging.Logger:
         security_logger.propagate = False
         log_dir = Path("logs")
         log_dir.mkdir(exist_ok=True)
-        handler = RotatingFileHandler(log_dir / "security.log", maxBytes=10 * 1024 * 1024, backupCount=5,
-                                      encoding="utf-8")
+        # Several processes (server, worker, test runs) write this file. The stdlib
+        # RotatingFileHandler cannot rename it on Windows while another holds it open:
+        # each failed rollover lost the line and pushed the backups away. The file lock
+        # of ConcurrentRotatingFileHandler rotates it safely, as utils/logging.py does.
+        handler = ConcurrentRotatingFileHandler(log_dir / "security.log", maxBytes=10 * 1024 * 1024,
+                                                backupCount=5, encoding="utf-8", use_gzip=False)
         handler.setFormatter(logging.Formatter("%(asctime)s | %(levelname)s | %(message)s",
                                                datefmt="%Y-%m-%d %H:%M:%S"))
         handler.addFilter(KeyInPathFilter())
