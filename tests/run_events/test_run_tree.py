@@ -4,6 +4,7 @@ rows. And the two places that print it: ``agent-cli runs`` and the chat's ``/run
 from __future__ import annotations
 
 import io
+import os
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -142,7 +143,7 @@ async def test_agent_cli_runs_prints_every_users_runs_as_they_stand(store, capsy
     theirs = RunReporter("s2", "reviewer", who="bob", title="A report", source="chat", task="turn")
     await theirs.started()
     await theirs.done("ok")
-    monkeypatch.setattr(runs_command.shutil, "get_terminal_size", lambda fallback=None: SimpleNamespace(columns=61))
+    monkeypatch.setattr(runs_command.shutil, "get_terminal_size", lambda fallback=None: os.terminal_size((61, 24)))
 
     # as agent-cli reads its command line: `runs` is the command, not a task for the default agent
     typed, rest = preliminary_parser().parse_known_args(["runs"])

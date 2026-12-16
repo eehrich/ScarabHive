@@ -177,6 +177,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `logs/security.log` rotates with a file lock (ConcurrentRotatingFileHandler, as the other logs): several
   processes write it, and on Windows a rollover failed while another held it open -- the line was lost and the
   backups pushed away.
+- `validate_all_tool_schemas.py` followed a shared base only through absolute imports: a handler the base takes
+  from beside it (`from .bench import TestBench`) read as missing. Relative imports count now; the core mixin's
+  `_get_method_name`, reached that way, no longer counts as a plugin's own routing.
+- The test extras install setuptools, which `tests/other/test_console_scripts.py` reads the commands with -- a
+  Python 3.12+ venv has none of its own. A file_ops search test wrote its long s in the locale's encoding and
+  failed on Windows.
 - A panel table whose column widths had been dragged lost its last column when the table was wider than the panel:
   its box stayed at the panel's width and clipped the rest, with nothing left to scroll to.
 - A message written into a run that waited for a sub-agent was read only when the sub-agent was done -- hours, for one
