@@ -141,6 +141,22 @@ async def test_a_quiet_run_gets_a_heartbeat_until_it_ends(store, bus):
     assert store.events("s1")[-1]["type"] == "run.done"
 
 
+async def test_a_heartbeat_that_fails_waits_for_the_next_one(store, bus, monkeypatch):
+    """A machine out of memory answered each write with an I/O error: the heartbeats followed each other at once."""
+    run = reporter(store, bus, heartbeat_s=0.05)
+    await run.started()
+    tried = []
+
+    def broken(*args, **kwargs):
+        tried.append(args)
+        raise OSError("disk I/O error")
+    monkeypatch.setattr(store, "append", broken)
+    run.keep_alive()
+    await asyncio.sleep(0.28)
+    run.stop_keep_alive()
+    assert 1 <= len(tried) <= 6
+
+
 async def test_a_heartbeat_keeps_the_step_it_is_on(store, bus):
     queue = bus.subscribe()
     run = reporter(store, bus)

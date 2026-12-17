@@ -162,6 +162,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A run whose heartbeat cannot be written waits for the next one (5 s). Before, it tried again at once, for as long as
+  the disk refused, and filled the log with `event run.heartbeat not kept`.
 - The shell opens a session with thousands of tool calls faster: what a call was asked and answered is drawn when its
   line is first opened. Measured with 5700 calls: 0.7 s instead of 2.3 s.
 - file_ops edits latin-1 and cp1252 files: `read_file` shows their characters (before, replacement characters) and names

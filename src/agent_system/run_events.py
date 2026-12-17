@@ -601,6 +601,7 @@ class RunReporter:
                 except Exception:
                     logger.exception("run %s: event %s not kept", self.run_id, type_)
                     if left == 1:
+                        self._last = time.monotonic()  # else the next heartbeat is due at once, and fails as fast
                         return None
                     await asyncio.sleep(END_RETRY_S)
             self._last = time.monotonic()
