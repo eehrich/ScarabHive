@@ -45,6 +45,18 @@ def test_a_confined_process_and_what_it_starts_cannot_pass_the_limit(small_limit
     assert _outcome(held) == "REFUSED"
 
 
+@pytest.mark.parametrize("general", [0, 8 * LIMIT], ids=["no-general-limit", "higher-general-limit"])
+def test_a_caller_may_set_a_lower_limit_but_never_a_higher_one(monkeypatch, general):
+    monkeypatch.setattr(process_limits, "memory_limit_bytes", lambda: general)
+    held = subprocess.Popen([sys.executable, "-c", ALLOCATE], stdout=subprocess.PIPE, text=True)
+    assert process_limits.confine(held.pid, LIMIT / 2**30)
+    assert _outcome(held) == "REFUSED"
+    monkeypatch.setattr(process_limits, "memory_limit_bytes", lambda: LIMIT)
+    held = subprocess.Popen([sys.executable, "-c", ALLOCATE], stdout=subprocess.PIPE, text=True)
+    assert process_limits.confine(held.pid, 8 * LIMIT / 2**30)
+    assert _outcome(held) == "REFUSED"
+
+
 def test_a_coding_cli_is_held_and_an_agent_run_is_not(small_limit):
     """popen_outliving starts both: a coding CLI and its commands are held, a woken agent run is not."""
     cli = own_console.popen_outliving([sys.executable, "-c", ALLOCATE], stdout=subprocess.PIPE, text=True)

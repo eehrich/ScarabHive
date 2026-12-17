@@ -60,9 +60,16 @@ def _kernel32():
     return k32
 
 
-def limit_job(job) -> bool:
+def _limit(limit_gb: float | None) -> int:
+    """The installation's limit in bytes, or *limit_gb* where that is lower; 0 for none."""
+    general = memory_limit_bytes()
+    own = int(limit_gb * 2**30) if limit_gb else 0
+    return min(own, general) if own and general else own or general
+
+
+def limit_job(job, limit_gb: float | None = None) -> bool:
     """Hold every process of *job* (a job handle) to the limit, keeping the job's other limits; whether it is."""
-    limit = memory_limit_bytes()
+    limit = _limit(limit_gb)
     if os.name != "nt" or not limit or not job:
         return False
     from agent_system.own_console import _JobLimits
@@ -75,26 +82,27 @@ def limit_job(job) -> bool:
     return bool(k32.SetInformationJobObject(job, _EXTENDED_LIMITS, ctypes.byref(info), ctypes.sizeof(info)))
 
 
-def confine(pid: int) -> bool:
-    """Hold process *pid*, and all it starts from now, to the limit; whether it is held.
+def confine(pid: int, limit_gb: float | None = None) -> bool:
+    """Hold process *pid*, and all it starts from now, to the limit; whether it is held. *limit_gb*: a lower limit
+    for a program known to run away, in force also where the installation sets none.
 
     A process it started before this call escapes, and one that cannot be held runs without the limit, as before.
     """
-    if not memory_limit_bytes():
+    if not _limit(limit_gb):
         return False
     if os.name == "nt":
-        return _confine_in_job(pid)
+        return _confine_in_job(pid, limit_gb)
     if sys.platform.startswith("linux"):
-        return _confine_by_rlimit(pid)
+        return _confine_by_rlimit(pid, limit_gb)
     return False
 
 
-def _confine_by_rlimit(pid: int) -> bool:
+def _confine_by_rlimit(pid: int, limit_gb: float | None = None) -> bool:
     """RLIMIT_DATA of *pid*, never above the hard limit it has: raising that needs privileges it should not."""
     if not sys.platform.startswith("linux"):   # also tells mypy that resource.prlimit exists below
         return False
     import resource  # type: ignore[unreachable,unused-ignore]  # mypy on Windows sees the rest as dead
-    limit = memory_limit_bytes()
+    limit = _limit(limit_gb)
     try:
         _soft, hard = resource.prlimit(pid, resource.RLIMIT_DATA)
         if hard != resource.RLIM_INFINITY:
@@ -106,7 +114,7 @@ def _confine_by_rlimit(pid: int) -> bool:
         return False
 
 
-def _confine_in_job(pid: int) -> bool:
+def _confine_in_job(pid: int, limit_gb: float | None = None) -> bool:
     """A job of its own for *pid*. The job lasts as long as a process is in it, so its handle is closed here."""
     try:
         k32 = _kernel32()
@@ -114,7 +122,7 @@ def _confine_in_job(pid: int) -> bool:
         if not job:
             return False
         try:
-            if not limit_job(job):
+            if not limit_job(job, limit_gb):
                 return False
             handle = k32.OpenProcess(_SET_QUOTA_AND_TERMINATE, False, pid)
             if not handle:
