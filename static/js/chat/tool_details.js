@@ -28,6 +28,18 @@
   // of text in the DOM for a panel almost nobody opens.
   const TOOL_DETAIL_CHARS = 4000;
 
+  // What each part nobody has opened yet will show. Drawn at once, the 5700 calls of one
+  // stored session were 180000 elements, and the page stood still for two seconds over them.
+  const undrawn = new WeakMap();
+
+  function drawParts(body) {
+    for (const part of body.children) {
+      if (!undrawn.has(part)) continue;
+      part.append(...toolPartNodes(undrawn.get(part)));
+      undrawn.delete(part);
+    }
+  }
+
   /**
    * The one folded block a tool's row carries, created on the first half that arrives.
    *
@@ -55,7 +67,7 @@
     // Quiet on purpose, and without a tooltip to explain itself either: the hover
     // says the line can be pressed, and what comes out is named in the block.
     row.classList.add('has-detail');
-    foldOnActivate(trigger, body);
+    foldOnActivate(trigger, body, () => drawParts(body));
     return body;
   }
 
@@ -67,8 +79,11 @@
    * lines, so the row is already there to hang them on. Neither event had a branch in
    * this switch at all until now: the status lines say what a tool did, and what it was
    * asked and what it answered went nowhere.
+   *
+   * `at`: the call's row, from a caller that has it. Looked up in the run's block instead, the 5700 calls of one
+   * stored session took most of a second.
    */
-  function toolDetail(blk, data, kind, payload, live = false) {
+  function toolDetail(blk, data, kind, payload, live = false, at = null) {
     if (!blk || !blk.steps) return;
     const action = data.action || 'tool';
     const key = data.request_id ? CSS.escape(data.request_id) : null;
@@ -80,11 +95,11 @@
     // same way). A replayed part stays in its block -- a session older than the stamps keys
     // it by the provider's id, which another run may use too.
     const scope = live ? D.chatContainer : blk.steps;
-    const known = key && scope.querySelector(`.tool-detail[data-key="${key}"] > .tool-detail-body, `
+    const known = key && !at && scope.querySelector(`.tool-detail[data-key="${key}"] > .tool-detail-body, `
       + `.operation-progress:not(.virtual-parent)[data-request-id="${key}"] > .tool-detail-body`);
     // not the stand-in a child's line made before its parent's came (addStatusEvent): it has no line to click
-    const row = key && !known
-      ? scope.querySelector(`.operation-progress:not(.virtual-parent)[data-request-id="${key}"]`) : null;
+    const row = at || (key && !known
+      ? scope.querySelector(`.operation-progress:not(.virtual-parent)[data-request-id="${key}"]`) : null);
     // No row means the call opened no status scope -- an unknown tool, say. What it was
     // asked still belongs to the call that asked, rather than nowhere; with no line to
     // click it brings a line of its own, naming the tool.
@@ -99,8 +114,10 @@
     const label = document.createElement('span');
     label.className = 'tool-detail-label';
     label.textContent = kind;
-    part.append(label, ...toolPartNodes(payload));
+    part.appendChild(label);
+    undrawn.set(part, payload);
     body.appendChild(part);
+    if (!body.hidden) drawParts(body);   // the result of a call the viewer has open
   }
 
   /** The spellings of an edit's two halves, as file tools name them. */
@@ -198,7 +215,7 @@
     body.hidden = true;
     loose.append(trigger, body);
     host.appendChild(loose);
-    foldOnActivate(trigger, body);
+    foldOnActivate(trigger, body, () => drawParts(body));
     return body;
   }
 
@@ -287,13 +304,13 @@
       lines.forEach((line) => {
         const nth = seen.get(line.request_id) || 0;
         seen.set(line.request_id, nth + 1);
-        replayLine(blk, line, kept, nth);
+        const row = replayLine(blk, line, kept, nth);
         // a call made in process (a script's), in no message's tool_calls: its line keeps what it was asked
         // and answered (status_forwarding.report_dispatched_call)
         if (line.call) {
           const data = { action: line.server || 'tool', request_id: line.request_id };
-          toolDetail(blk, data, 'arguments', line.call.arguments);
-          toolDetail(blk, data, 'result', line.call.result);
+          toolDetail(blk, data, 'arguments', line.call.arguments, false, row);
+          toolDetail(blk, data, 'result', line.call.result, false, row);
         }
       });
       calls.forEach((tc) => {
@@ -324,11 +341,11 @@
    * under the run's own id, in every step). One whose end was never said stays open, marked
    * so, and is nobody's to end -- unless the stream speaks of it again (addStatusEvent).
    * `kept`: the ids of the step's lines another may stand under; a line whose parent is
-   * none of them (the run itself) stands on its own.
+   * none of them (the run itself) stands on its own. Returns the row, or null.
    */
   function replayLine(view, line, kept, nth = 0) {
     const container = statusBodyFor(view);
-    if (!container) return;
+    if (!container) return null;
     // A background run re-read as it goes (rereadBackground) replays steps whose rows are
     // already on screen: update the nth matching row in place rather than stacking a second
     // one (preserving multiple same-step lines that share a request_id), and never roll a
@@ -339,7 +356,7 @@
     if (existing) {
       const done = existing.classList.contains('completed') || existing.classList.contains('error');
       const finalPhase = line.phase === 'end' || line.phase === 'error';
-      if (done && !finalPhase) return;
+      if (done && !finalPhase) return existing;
       const msg = existing.querySelector(':scope > .progress-line .progress-message');
       const time = existing.querySelector(':scope > .progress-line .progress-time');
       const icon = existing.querySelector(':scope > .progress-line .progress-icon');
@@ -355,7 +372,7 @@
         if (question) question.remove();
         if (existing.dataset.operation) activeOperations.delete(existing.dataset.operation);
       }
-      return;
+      return existing;
     }
     const tree = line.tree || {};
     const row = addStatusEvent(
@@ -364,13 +381,14 @@
       view,
       true,
     );
-    if (!row) return;
+    if (!row) return null;
     row.dataset.replayed = 'true';
-    if (line.phase === 'end' || line.phase === 'error') return;
+    if (line.phase === 'end' || line.phase === 'error') return row;
     // not an operation of a run this page follows: the end of a later run does not say "still running" of it
     activeOperations.delete(row.dataset.operation);
     const icon = row.querySelector('.progress-icon');
     if (icon) icon.innerHTML = '<div class="open-mark">⋯</div>';
+    return row;
   }
 
   /** Whether what a tool answered reports a failure, in either shape tools use (tool_call_contract.py). */

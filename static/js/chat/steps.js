@@ -324,8 +324,9 @@
    * text, and a button there would be a second control on a line that already has one.
    * A span has to be given what a button brings along -- the role, a tab stop, the
    * state, and Enter/Space -- or the detail exists for mouse users only.
+   * `onOpen` runs as the body is about to be seen: it draws what was left undrawn.
    */
-  function foldOnActivate(trigger, body) {
+  function foldOnActivate(trigger, body, onOpen = null) {
     trigger.setAttribute('role', 'button');
     trigger.setAttribute('tabindex', '0');
     trigger.setAttribute('aria-expanded', 'false');
@@ -333,6 +334,7 @@
       body.hidden = !body.hidden;
       trigger.setAttribute('aria-expanded', body.hidden ? 'false' : 'true');
       if (body.hidden) return;
+      if (onOpen) onOpen();
       // A call's thinking still being written opens at its newest words, unless the viewer
       // scrolled up in it before; opened at the chat's end, it is watched as it comes, and
       // the chat keeps following.

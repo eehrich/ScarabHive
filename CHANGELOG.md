@@ -162,6 +162,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The shell opens a session with thousands of tool calls faster: what a call was asked and answered is drawn when its
+  line is first opened. Measured with 5700 calls: 0.7 s instead of 2.3 s.
 - file_ops edits latin-1 and cp1252 files: `read_file` shows their characters (before, replacement characters) and names
   the encoding, `replace_string_in_file` keeps it (before, it refused the file). A character the encoding lacks is an
   `EncodingError`, and nothing is written. `grep_search` finds and shows their umlauts.
