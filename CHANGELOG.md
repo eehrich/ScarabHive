@@ -39,6 +39,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Terminal sandbox on Windows, optional: `agent-cli sandbox setup <project folder>`, run once per project by an
+  administrator, lets the commands of that project's terminals run as a local account of their own. They write only in
+  the project's folders, and read neither the other projects nor the installation's credential files, user store and
+  sessions. `sandbox status` shows it, `sandbox remove` undoes it. Without a setup nothing changes: commands run
+  unconfined as before. Once one project is set up, a confined terminal in any other folder refuses its commands. The
+  limits are in the terminal guide.
 - Terminal sandbox: `writable_roots` (more folders to write), `readable_roots` (reads held to the system, the workspace
   and these, Linux) and `network_access: false` (Linux). Relative entries count from the installation, `data/...` from
   the data directory. A folder configured over a link is the folder it leads to at the start and keeps its written path

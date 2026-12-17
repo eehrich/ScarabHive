@@ -133,8 +133,9 @@ def _main() -> None:
     # as an ambiguous option, `-p --conf x` became the config path. Only what
     # precedes `users` is global; after it, typer refuses global options out
     # loud.
-    if "users" in orig_args:
-        at = orig_args.index("users")
+    # sandbox the same way: an administrator's command with a parser of its own.
+    at = next((i for i, word in enumerate(orig_args) if word in ("users", "sandbox")), None)
+    if at is not None:
         ns_before, stray = prelim.parse_known_args(orig_args[:at])
         if not stray:  # nothing but global options before it: it is the subcommand
             # --color/--no-color before `users` count there as everywhere else.
@@ -143,9 +144,11 @@ def _main() -> None:
             # Resolved here as well: this branch RETURNS, so the --config the
             # run path resolves further down never reaches it, and the same
             # flag would have named two different files.
-            return _run_users_cli(
-                orig_args[at + 1:],
-                str(user_path(ns_before.config)) if ns_before.config else None)
+            config_path = str(user_path(ns_before.config)) if ns_before.config else None
+            if orig_args[at] == "sandbox":
+                from .cli_utils.commands.sandbox import run_sandbox_command
+                sys.exit(run_sandbox_command(orig_args[at + 1:], config_path))
+            return _run_users_cli(orig_args[at + 1:], config_path)
 
     ns, rest = prelim.parse_known_args(orig_args)
     _apply_colour_flags(getattr(ns, "no_color", False), getattr(ns, "color", "auto"))

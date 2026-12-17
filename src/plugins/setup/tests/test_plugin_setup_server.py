@@ -1,6 +1,7 @@
 """The setup server: its two tools through call_with_status, the panel's endpoints through the router the
 app mounts. The real configuration throughout; the root conftest fakes only the LLM's network edge."""
 import json
+import os
 import secrets
 from pathlib import Path
 
@@ -253,7 +254,7 @@ class TestThePanelContract:
         state = installation_state(config)
 
         assert set(state) == {"keys", "chat", "auth", "config_writable", "sandbox"}
-        assert set(state["sandbox"]) == {"setting", "confines", "missing"}
+        assert set(state["sandbox"]) == {"setting", "confines", "missing", "optional"}
         assert state["keys"] and set(state["keys"][0]) == {"name", "state", "named_in", "from_environment"}
         assert set(state["chat"]) == {"agent", "profile"}
         assert set(state["auth"]) == {"admin", "default_admin_password", "shared_signing_key",
@@ -583,7 +584,8 @@ class TestTheSandboxSwitch:
         answer = client.post("/plugins/setup/sandbox", json={"setting": "off"})
 
         assert answer.status_code == 200, answer.text
-        assert answer.json()["state"]["sandbox"] == {"setting": "off", "confines": False, "missing": ""}
+        assert answer.json()["state"]["sandbox"] == {"setting": "off", "confines": False, "missing": "",
+                                                       "optional": os.name == "nt"}
         assert configured_default(master) == "off"
         assert load_settings(str(master)).processes.sandbox == "off"  # the start takes what was written
 

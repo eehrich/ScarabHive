@@ -351,7 +351,7 @@ class CommandExecutor:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,  # Merge for interleaved output
                 cwd=cwd,
-                env=exec_env,
+                env=confined.environment(exec_env),
                 **_SPAWN_OPTIONS,
             )
             _contain(process)
@@ -488,7 +488,7 @@ class CommandExecutor:
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                     cwd=cwd,
-                    env=exec_env,
+                    env=confined.environment(exec_env),
                     **{**_SPAWN_OPTIONS, "stdin": reading},
                 )
             except BaseException:

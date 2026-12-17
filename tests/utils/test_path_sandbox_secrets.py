@@ -48,6 +48,7 @@ def install(tmp_path: Path, monkeypatch) -> Path:
     from agent_system.config import environment
     monkeypatch.setattr(database, "_db", None)
     monkeypatch.setattr(environment, "_named_files", {})
+    monkeypatch.setattr(environment, "user_store", "")
     monkeypatch.delenv("AGENT_SESSION_STORAGE_PATH", raising=False)
     return config
 
@@ -256,6 +257,24 @@ def test_a_session_store_and_a_user_store_kept_elsewhere_are_refused(install, tm
     assert is_secret(users) and is_secret(str(users) + "-wal")
     assert path_sandbox.might_be_private("accounts.db")
     assert holds_secrets(tmp_path / "elsewhere") and not holds_secrets(tmp_path / "auth" / "nothing")
+
+
+def test_a_configured_user_store_is_private_before_anything_opened_it(install, tmp_path, monkeypatch):
+    """agent-cli and `agent-cli sandbox setup` judge by the configuration alone."""
+    from agent_system.config import environment, load_settings
+
+    config = tmp_path / "other.yaml"
+    config.write_text(f"auth:\n  database_path: '{(tmp_path / 'auth' / 'accounts.db').as_posix()}'\n", encoding="utf-8")
+    load_settings(str(config))
+    assert environment.user_store
+    assert is_secret(tmp_path / "auth" / "accounts.db") and path_sandbox.might_be_private("accounts.db")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the Windows sandbox's passwords")
+def test_a_state_directory_closed_to_this_user_breaks_nothing(install, monkeypatch):
+    """Path.is_dir raises there; the file tools of another Windows user would fail at every call."""
+    monkeypatch.setattr(Path, "is_dir", lambda self: (_ for _ in ()).throw(PermissionError(13, "closed")))
+    path_sandbox.private_places()
 
 
 @pytest.mark.parametrize("spelling", ["CONFIG/local.env", "config/Local.ENV", "Config/LOCAL.env"])

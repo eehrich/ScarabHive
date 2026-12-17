@@ -621,6 +621,7 @@ agent-cli reload [--url URL] [--api-key KEY] [--timeout SEC] [--format json|tabl
 agent-cli mcp list | status [SERVER] | test SERVER | tools SERVER
 agent-cli hooks [list|inspect] [NAME] [--type TYPE] [--format json|table]
 agent-cli users list | create | delete | update | info | generate-api-key | revoke-api-key
+agent-cli sandbox setup FOLDER | status | remove FOLDER
 @{body}
 
 @{bullet}@{tt}plugins@{utt}: what was discovered. @{tt}info NAME@{utt}
@@ -645,6 +646,9 @@ USERNAME, @{tt}delete@{utt} and @{tt}revoke-api-key@{utt} also
 @{tt}--force@{utt} (no question first). @{tt}create@{utt} without
 @{tt}--password@{utt} asks for one. See
 @{" Users, roles and login " link auth}.
+@{bullet}@{tt}sandbox@{utt}: Windows only, optional, needs an administrator's
+console: the commands of a project's terminals run as an account of their own.
+See Confinement in the terminal plugin's guide.
 @{bullet}@{tt}reload --timeout@{utt}: seconds to wait for the server
 (default @{tt}network.cli_request_timeout@{utt}).
 

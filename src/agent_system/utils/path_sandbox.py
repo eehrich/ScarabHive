@@ -168,6 +168,16 @@ def _within(path: str, folder: str) -> bool:
         return False
 
 
+def _user_store() -> Path:
+    """The user store this process opened, else the one its configuration names (auth.database_path)."""
+    from agent_system.auth import database  # the auth package is imported lazily throughout the tools
+    from agent_system.config import environment
+
+    if database._db is not None:
+        return Path(database._db.db_path)
+    return PROJECT_ROOT / database.user_db_path(environment.user_store or None)
+
+
 def private_places() -> tuple[Path, Path, tuple[Path, ...]]:
     """(secrets directory, user store, the private directories) -- read at each
     call: the data directory, the session store and the user store's place are
@@ -175,13 +185,12 @@ def private_places() -> tuple[Path, Path, tuple[Path, ...]]:
     here (its config lives with the plugin)."""
     data = PROJECT_ROOT / data_path()
     sessions = Path(os.getenv("AGENT_SESSION_STORAGE_PATH") or data / SESSIONS_DIR)
-    users_db = data / USERS_DB
-    from agent_system.auth import database  # the auth package is imported lazily throughout the tools
-
-    if database._db is not None:  # the user store this process opened (auth's db_path)
-        users_db = Path(database._db.db_path)
     folders = (sessions, sessions.parent / ARCHIVE_DIR, data / SESSIONS_DIR, data / ARCHIVE_DIR, data / DEBUGGER_DIR)
-    return SECRETS_DIR, users_db, tuple(dict.fromkeys(folders))
+    if os.name == "nt":  # the passwords of the Windows sandbox's accounts, which the server's user can read
+        from agent_system.utils.windows_sandbox import keys_dir
+        # os.path, not Path.is_dir: that raises for a user whom the state directory is closed to
+        folders += (keys_dir(),) if os.path.isdir(keys_dir()) else ()  # only where it was set up
+    return SECRETS_DIR, _user_store(), tuple(dict.fromkeys(folders))
 
 
 def private_files() -> tuple[Path, ...]:
@@ -221,13 +230,11 @@ def might_be_private(name: str) -> bool:
     """A cheap test on one name of a directory walk: only these can be private,
     so only these are resolved (is_secret)."""
     name = name.lower()
-    if ".env" in name or name.startswith(USERS_DB.name) or name in (SESSIONS_DIR.name, ARCHIVE_DIR.name, DEBUGGER_DIR.name):
+    if ".env" in name or name.startswith(USERS_DB.name) or name in (SESSIONS_DIR.name, ARCHIVE_DIR.name, DEBUGGER_DIR.name, "keys"):
         return True
     if name in _private_file_names(tuple(map(str, private_files()))):
         return True
-    from agent_system.auth import database  # a user store auth keeps under a name of its own
-
-    return database._db is not None and name.startswith(Path(database._db.db_path).name.lower())
+    return name.startswith(_user_store().name.lower())  # one auth keeps under a name of its own
 
 
 def _folded(path: str) -> str:

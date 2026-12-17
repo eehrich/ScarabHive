@@ -26,6 +26,7 @@ from typing import Mapping, Optional, Sequence
 
 from agent_system.paths import relocate_data_paths, set_config_data_dir
 
+from . import environment
 from .environment import (LOCAL_SECRETS, SECRETS_FROM_FILE_ENV, _ENV_PLACEHOLDER, _load_secrets_file,
                           _read_secrets_file, _secrets_file_entries, environment_at_restart, environment_takes,
                           expand_env, secrets_files, set_before_local_env, set_by_the_environment, take_secret,
@@ -164,6 +165,7 @@ def load_settings(config_path: Optional[str] = None) -> AgentSystemConfig:
         logger.debug(f"Failed configuration data: {data}")
         raise
     cfg._source_path = str(cfg_path)
+    environment.user_store = cfg.auth.database_path
     if AUTH_REQUIRED_BY_WAKER:
         cfg.auth.enabled = True  # a woken run judges its user as the API that woke it does
     _report_dropped_llm_params(data, cfg)

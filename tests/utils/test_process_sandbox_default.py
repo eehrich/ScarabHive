@@ -37,12 +37,21 @@ class TestDefaultMode:
         assert mode == "danger-full-access"
         assert "bwrap is not installed" in missing and "processes.sandbox: off" in missing
 
-    @pytest.mark.parametrize("host, named", [("windows", "Windows"), ("macos", "macOS")])
-    def test_auto_elsewhere_runs_unconfined_and_says_so(self, monkeypatch, host, named):
-        monkeypatch.setattr(ps, "_host", lambda: host)
+    def test_auto_on_macos_runs_unconfined_and_says_so(self, monkeypatch):
+        monkeypatch.setattr(ps, "_host", lambda: "macos")
         monkeypatch.setattr(ps, "_select_backend", lambda: pytest.fail("no probe where the default does not confine"))
         mode, missing = default_mode("auto")
-        assert mode == "danger-full-access" and named in missing
+        assert mode == "danger-full-access" and "macOS" in missing
+
+    def test_auto_on_windows_confines_only_once_it_was_set_up(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(ps, "_host", lambda: "windows")
+        monkeypatch.setenv("ProgramData", str(tmp_path))
+        ps.reset_backend_cache()
+        mode, missing = default_mode("auto")
+        assert mode == "danger-full-access" and "optional" in missing and "agent-cli sandbox setup" in missing
+        monkeypatch.setattr(ps, "_select_backend", lambda: object())
+        assert default_mode("auto") == ("workspace-write", "")
+        ps.reset_backend_cache()
 
     def test_off_is_unconfined_without_a_word(self, linux_with):
         linux_with(ps._Bubblewrap("/usr/bin/bwrap"))

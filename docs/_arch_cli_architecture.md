@@ -197,6 +197,7 @@ stderr.
 | `commands/plugins.py` | `plugins list` / `info` / `search` |
 | `commands/mcp.py` | `mcp list` / `status` / `test` / `tools` |
 | `commands/reload.py` | `reload` |
+| `commands/sandbox.py` | `sandbox setup` / `status` / `remove`: the optional Windows sandbox; dispatched before the main parser, `setup` and `status` load the configuration themselves |
 | `commands/table.py` | the table `plugins list` and `mcp list` print (tabulate, or a plain fallback) |
 | `session_defaults.py` | agent/LLM of a resumed session |
 | `session_listing.py` | `--list-sessions` |

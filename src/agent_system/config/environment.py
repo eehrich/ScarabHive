@@ -120,6 +120,10 @@ LOCAL_SECRETS = "local.env"
 #: config/*.env (path_sandbox.private_files) for as long as the process runs -- it holds their values.
 _named_files: dict[str, None] = {}
 
+#: ``auth.database_path`` of the configuration this process loaded last: private also where nothing opened it
+#: (path_sandbox.private_places).
+user_store: str = ""
+
 
 def named_secrets_files() -> tuple[Path, ...]:
     """The secrets files outside the config folder ``paths.secrets_file`` named in this process."""

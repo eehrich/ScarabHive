@@ -671,7 +671,8 @@ class TestSelectionFollowsThePlatform:
     """Automatic by platform, and a missing backend still raises -- on every host."""
 
     @pytest.fixture(autouse=True)
-    def probes(self, monkeypatch):
+    def probes(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("ProgramData", str(tmp_path))  # not this machine's Windows setup
         ps.reset_backend_cache()
         calls = []
         monkeypatch.setattr(ps, "_probe_seatbelt", lambda: calls.append("seatbelt") or "SB")
@@ -696,15 +697,14 @@ class TestSelectionFollowsThePlatform:
         assert ps._select_backend() == "BW"
         assert probes == ["bwrap"]
 
-    def test_windows_has_none_and_the_refusal_says_so(self, monkeypatch, probes):
+    def test_windows_has_none_until_it_is_set_up_and_the_refusal_says_so(self, monkeypatch, probes):
         self._on(monkeypatch, "windows")
         assert ps._select_backend() is None
         assert probes == []
-        with pytest.raises(SandboxUnavailable, match="no sandbox backend for Windows"):
+        with pytest.raises(SandboxUnavailable, match="not set up"):
             ProcessSandbox(mode="read-only").confine(["x"])
 
     def test_the_default_still_needs_no_backend(self, monkeypatch, probes):
-        """The default stays danger-full-access until Windows has a backend."""
         self._on(monkeypatch, "windows")
         assert ProcessSandbox.from_config(None, base=".").confine(["x"]).argv == ("x",)
         assert probes == []

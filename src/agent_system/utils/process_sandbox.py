@@ -50,7 +50,8 @@ for a weaker one:
 
     Linux    bubblewrap (``bwrap``), enforcement "full"
     macOS    Seatbelt (``/usr/bin/sandbox-exec``), enforcement "partial"
-    Windows  none — a confining mode raises
+    Windows  an account per project (windows_sandbox.py), enforcement "partial"; optional, and only after an
+             administrator set it up (``agent-cli sandbox setup``) — before that a confining mode raises
 
 What neither backend binds in general: a confined process may still ASK an
 unconfined one to act for it — a tmux server, an ssh agent, an editor over its
@@ -75,8 +76,8 @@ working bubblewrap), and elsewhere runs the command unconfined and says once,
 in the log and in the Setup panel, what is missing. ``off`` runs unconfined
 without saying so: the installation chose it. A mode a block names is never
 downgraded: no backend, the command is refused. The default does not refuse,
-because then ScarabHive would not run a command on Windows (no backend yet), in
-most containers (no user namespaces) or on macOS (Seatbelt is partial and
+because then ScarabHive would not run a command on Windows (where the sandbox is
+something one sets up), in most containers (no user namespaces) or on macOS (Seatbelt is partial and
 unmeasured, so it confines only when asked).
 
 Policy travels with the call, not with the backend: two callers may confine
@@ -97,7 +98,7 @@ import struct
 import subprocess
 import sys
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Sequence
@@ -141,6 +142,13 @@ class ConfinedCommand:
     argv: tuple[str, ...]
     enforcement: Enforcement
     backend: str
+    #: Hands the command's environment over where what is spawned is not the command itself but a program of the
+    #: server's user, which it may not steer (Windows).
+    hand_over: Callable[[Mapping[str, str]], dict[str, str]] | None = None
+
+    def environment(self, env: Mapping[str, str]) -> dict[str, str]:
+        """What to spawn ``argv`` with, so that the command gets *env*."""
+        return dict(env) if self.hand_over is None else self.hand_over(env)
 
 
 @dataclass(frozen=True)
@@ -268,7 +276,7 @@ class ProcessSandbox:
                 writable += () if any(_within(data_dir, folder) for folder in (root, *writable)) else (data_dir,)
             elif readable is not None and not any(_within(data_dir, folder) for folder in (root, *readable)):
                 readable += (data_dir,)
-            name = str(PROJECT_ROOT / "data")
+            name = str(PROJECT_ROOT / "data")  # not-the-data-dir: the name a link to it may go by
             if os.path.realpath(name) == str(data_dir) != name:
                 linked.setdefault(name, str(data_dir))
         if mode == "workspace-write" and "mode" not in cfg and readable is None and network and _is_root():
@@ -346,8 +354,8 @@ class ProcessSandbox:
                 f'sandbox mode "{self.mode}" is requested but no sandbox backend '
                 f"is usable on this host{why}; refusing to run the command "
                 f"unconfined. Linux needs bubblewrap, macOS a working "
-                f"/usr/bin/sandbox-exec, Windows has none — otherwise switch the "
-                f"consumer to danger-full-access.")
+                f"/usr/bin/sandbox-exec, Windows `agent-cli sandbox setup` — otherwise "
+                f"switch the consumer to danger-full-access.")
         if not self.network_access:
             problem = getattr(backend, "network_problem", lambda: "")()
             if problem:
@@ -373,10 +381,19 @@ class ProcessSandbox:
         if enforcement is None:
             return (f"Commands are refused here: sandbox mode {self.mode} is set, and "
                     f"this host has no sandbox backend.")
-        temp = ("$TMPDIR, which is shared with the user's other programs (partial "
+        windows = _host() == "windows"
+        temp = ("the temp directory (TEMP), which the project's commands share" if windows else
+                "$TMPDIR, which is shared with the user's other programs (partial "
                 "confinement)" if enforcement == "partial" else "a private /tmp")
         hidden = (" This installation's credential files, user store and session "
                   "stores are hidden from them.")
+        if windows:
+            from agent_system.utils.windows_sandbox import unsupported_settings
+            if refused := unsupported_settings(self):
+                return (f"Commands are refused here: the Windows sandbox does not support "
+                        f"{' and '.join(refused)} yet.")
+            hidden += (" They run as a Windows account of their own: the user's profile, registry and credentials are "
+                       "not theirs, HOME is a folder of the sandbox.")
         unsupported = [name for name, set_ in (("readable_roots", self.readable_roots is not None),
                                                 ("network_access: false", not self.network_access),
                                                 ("a git directory in writable_roots", bool(self.git_directories)))
@@ -427,6 +444,8 @@ def expected_enforcement() -> "Enforcement | None":
     its probe refuses every command -- it never runs one less confined than
     this says.
     """
+    if _host() == "windows":
+        return "partial" if _select_backend() is not None else None  # reads one file
     return {"macos": _Seatbelt.enforcement,
             "linux": _Bubblewrap.enforcement}.get(_host())
 
@@ -458,15 +477,13 @@ def default_mode(setting: str) -> tuple[SandboxMode, str]:
     if setting == "off":
         return "danger-full-access", ""
     host = _host()
-    if host == "linux" and _select_backend() is not None:
+    if host in ("linux", "windows") and _select_backend() is not None:
         return "workspace-write", ""
-    if host == "linux":
+    if host in ("linux", "windows"):
         missing = _backend_problem or "no sandbox backend"
-    elif host == "macos":
+    else:
         missing = ("macOS confines only on request (Seatbelt, partial): set sandbox: {mode: workspace-write} "
                    "on a terminal")
-    else:
-        missing = "Windows has no sandbox backend yet"
     return "danger-full-access", (f"terminal commands run unconfined: {missing}. Set processes.sandbox: off "
                                   f"in config/local.yaml to run them unconfined on purpose.")
 
@@ -475,10 +492,11 @@ _warned: set[str] = set()
 
 
 def warn_once(message: str) -> None:
-    """Log *message* as a warning once per process: every terminal instance builds its sandbox."""
+    """Log *message* once per process: every terminal instance builds its sandbox. On Windows no warning: the sandbox
+    is something one sets up there, and most will not."""
     if message not in _warned:
         _warned.add(message)
-        logger.warning("process sandbox: %s", message)
+        logger.log(logging.INFO if _host() == "windows" else logging.WARNING, "process sandbox: %s", message)
 
 
 #: (backend, mode) pairs already logged: once per process is information,
@@ -568,8 +586,9 @@ def _git_directory(root: Path) -> Path | None:
 
     Refused: a link on the way to it. A mount holds a link's target, not the link, so a command could put its own
     repository there (measured). And a worktree's directory inside the workspace, whose config lies elsewhere."""
+    from agent_system.utils.path_sandbox import is_link  # lazily: it reads the configuration
     git = root / ".git"
-    if git.is_symlink():
+    if is_link(git):  # on Windows a junction too, which a command may make
         raise SandboxUnavailable(
             f"{git} is a link (to {os.readlink(git)}), which a command could replace by a repository of its own; "
             f"refusing to run the command. Make it a file holding 'gitdir: <folder>', which git reads the same "
@@ -699,19 +718,20 @@ def _git_protected(git: Path) -> list[Path]:
     per-worktree ``config.worktree`` files. The walk under ``modules`` stops
     at each git directory, so it does not wander through objects.
     """
+    from agent_system.utils.path_sandbox import is_link  # lazily: it reads the configuration
     found = [git / name for name in _GIT_EXECUTABLE_METADATA
              if (git / name).exists() or (git / name).is_symlink()]
     worktrees = git / "worktrees"
-    if worktrees.is_dir():
+    if worktrees.is_dir() and not is_link(worktrees):
         found += [w / "config.worktree" for w in sorted(worktrees.iterdir())
                   if (w / "config.worktree").exists()]
     pending = [git / "modules"]
     while pending:
         current = pending.pop()
-        if not current.is_dir() or current.is_symlink():
+        if not current.is_dir() or is_link(current):
             continue
         for child in sorted(current.iterdir()):
-            if not child.is_dir() or child.is_symlink():
+            if not child.is_dir() or is_link(child):
                 continue
             if (child / "HEAD").exists():  # a submodule's git directory
                 found += [child / name for name in _GIT_EXECUTABLE_METADATA
@@ -1734,7 +1754,9 @@ def _select_backend():
         if host == "macos":
             _backend_cache = _probe_seatbelt()
         elif host == "windows":
-            _backend_cache = _unusable("there is no sandbox backend for Windows")
+            from agent_system.utils import windows_sandbox
+            backend, why = windows_sandbox.probe()
+            _backend_cache = backend or _unusable(why)
         else:
             _backend_cache = _probe_bubblewrap()
         logger.info("process sandbox backend: %s",

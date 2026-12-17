@@ -26,7 +26,7 @@ RUN_DEFAULT_TASK = "What can you do?"
 
 #: The words the main parser knows as its first token; anything else gets an
 #: implicit `run` in front of it.
-_SUBCOMMANDS = ("plugins", "mcp", "hooks", "run", "chat", "users", "reload", "runs", "-h", "--help")
+_SUBCOMMANDS = ("plugins", "mcp", "hooks", "run", "chat", "users", "sandbox", "reload", "runs", "-h", "--help")
 _HELP = ("-h", "--help")
 
 
@@ -382,5 +382,7 @@ def main_parser() -> tuple[argparse.ArgumentParser, argparse.ArgumentParser]:
     # Listed for `agent-cli --help` only: `users` is handed to its typer app
     # before any parser runs (agent_cli._run_users_cli).
     subparsers.add_parser("users", help="Manage users (admin) -- see `agent-cli users --help`")
+    # The same way: its own parser is in commands/sandbox.py.
+    subparsers.add_parser("sandbox", help="Set up the optional Windows sandbox -- see `agent-cli sandbox --help`")
 
     return parser, mcp_parser

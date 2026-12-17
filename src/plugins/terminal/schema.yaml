@@ -100,14 +100,15 @@ config:
     max_concurrent_background: 10
   # Process confinement for spawned commands. Without a mode,
   # processes.sandbox in config/config.yaml decides: auto (the default) =
-  # workspace-write where the host confines fully (Linux with bubblewrap),
-  # unconfined elsewhere with a warning naming what is missing; off =
+  # workspace-write where the host confines (Linux with bubblewrap; Windows
+  # once an administrator ran `agent-cli sandbox setup <folder>`, optional),
+  # unconfined elsewhere, the log naming what is missing; off =
   # unconfined. A mode named here is never downgraded. A pattern list can never
   # bound what `bash -c` can do; this hands the kernel a process that cannot
   # reach outside the workspace instead of inspecting the command text.
   #
   # Requires a backend: bubblewrap on Linux, Seatbelt (sandbox-exec) on
-  # macOS. Where none is usable - Windows today - a confining mode makes every
+  # macOS, the setup on Windows. Where none is usable a confining mode makes every
   # command fail with SANDBOX_UNAVAILABLE rather than run unconfined.
   sandbox:
     # mode: workspace-write    # read-only | workspace-write | danger-full-access

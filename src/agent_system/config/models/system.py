@@ -143,7 +143,7 @@ class ProcessesConfig(BaseModel):
     # 0 = no limit. Read once per process: a change needs a restart.
     memory_limit_gb: float = Field(default=20.0, ge=0)
     # What a terminal gets whose sandbox block names no mode (process_sandbox.default_mode): auto confines its
-    # commands to its workspace where this host can (Linux with bubblewrap) and says what is missing elsewhere;
+    # commands to its workspace where this host can (Linux with bubblewrap, Windows once set up) and says what is missing elsewhere;
     # off runs them unconfined. Read from the master config and config/local.yaml only, at each start.
     sandbox: Literal["auto", "off"] = "auto"
 

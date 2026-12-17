@@ -15,6 +15,7 @@ import pytest
 
 from agent_system import paths
 from agent_system.config import AgentSystemConfig, ToolServerConfig
+from agent_system.utils.process_sandbox import ConfinedCommand
 from plugins.terminal.server import TerminalServer
 
 
@@ -69,3 +70,23 @@ class TestNoInitialCwd:
 
         assert Path(server.executor.initial_cwd) == tmp_path
         assert server.sandbox.workspace_root == tmp_path.resolve()
+
+
+async def test_a_backend_that_hands_the_environment_over_gets_to(server_config_with_relative_cwd, monkeypatch, tmp_path):
+    """Windows: what is spawned is the server user's launcher, which the command's variables may not steer."""
+    server_config_with_relative_cwd.platform = {'bash_path': 'auto', 'initial_cwd': str(tmp_path)}
+    server = TerminalServer("test", MagicMock(spec=AgentSystemConfig), server_config_with_relative_cwd)
+
+    class Launcher:
+        def confine(self, argv, cwd=None):
+            return ConfinedCommand(tuple(argv), "partial", "stand-in",
+                                   hand_over=lambda env: {**env, "chosen": "by the launcher"})
+
+    monkeypatch.setattr(server.executor, "sandbox", Launcher())
+    asked = ("echo $chosen-$given", None)
+    env = {"chosen": "by the model", "given": "yes"}
+    started = await server.executor.execute_background(*asked, env=env)
+    output, _ = await started["process"].communicate()
+    assert output.decode().strip() == "by the launcher-yes"
+    result = await server.executor.execute(asked[0], env=env)
+    assert result["stdout"].strip() == "by the launcher-yes"

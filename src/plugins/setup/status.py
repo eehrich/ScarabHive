@@ -224,9 +224,11 @@ def _signing_key_state(configured: Optional[str], signing_key: Optional[str]) ->
 
 def sandbox_status(config_path: Optional[str] = None) -> dict[str, Any]:
     """What a terminal without its own sandbox mode gets at the next start: processes.sandbox (auto or off), whether
-    its commands are confined, and where this host cannot confine them, what is missing."""
+    its commands are confined, and where this host cannot confine them, what is missing. ``optional``: this host
+    (Windows) confines only the folders an administrator set up, and nothing is wrong before."""
     setting = configured_default(config_path)
     if setting not in DEFAULT_SETTINGS:  # the start refuses such a config; the panel says so instead of guessing
         return {"setting": setting, "confines": None, "missing": f"processes.sandbox {setting!r} is neither auto nor off"}
     mode, missing = default_mode(setting)
-    return {"setting": setting, "confines": mode != "danger-full-access", "missing": missing}
+    return {"setting": setting, "confines": mode != "danger-full-access", "missing": missing,
+            "optional": os.name == "nt"}

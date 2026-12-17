@@ -392,14 +392,14 @@ read-only | only a temp directory
 Platform | Backend | Temp directory
 Linux | bubblewrap (install it: @{tt}apt install bubblewrap@{utt}) | a private /tmp that vanishes with the command
 macOS | Seatbelt (@{tt}/usr/bin/sandbox-exec@{utt}) | the user's $TMPDIR, shared with the user's other programs (partial confinement)
-Windows | none | --
+Windows | an account per project, once set up (see Confinement on Windows below) | one per project, kept between commands (partial confinement)
 @{body}
 
 Without a @{tt}mode@{utt}, @{tt}processes.sandbox@{utt} in
 @{tt}config/config.yaml@{utt} or @{tt}config/local.yaml@{utt} decides (the
 Setup panel switches it): @{tt}auto@{utt}, the default, runs commands in
-@{tt}workspace-write@{utt} where the host confines fully -- Linux with a
-working bubblewrap -- and elsewhere unconfined, saying once in the log and
+@{tt}workspace-write@{utt} where the host can -- Linux with a
+working bubblewrap, or Windows once it was set up -- and elsewhere unconfined, saying once in the log and
 in the Setup panel what is missing; @{tt}off@{utt} runs them unconfined.
 WSL with Windows interop on counts as no backend: a command there starts
 Windows programs outside any sandbox (measured), so turn interop off in
@@ -407,7 +407,7 @@ Windows programs outside any sandbox (measured), so turn interop off in
 
 A mode the configuration names that cannot be enforced refuses every
 command (@{tt}SandboxUnavailable@{utt}) instead of running it unconfined --
-on Windows always, on Linux without bubblewrap. So does a sandbox that lists
+on Windows without a setup, on Linux without bubblewrap. So does a sandbox that lists
 @{tt}readable_roots@{utt} without a mode: it asks for confinement. In @{tt}workspace-write@{utt} the
 workspace's @{tt}.git@{utt} is read-only too (see below). Both
 confining modes hide the installation's credential files, user store and
@@ -512,13 +512,78 @@ DNS resolver, a docker socket) are gone too; a socket elsewhere is the gap
 named below. A seccomp filter refuses the socket families a network
 namespace does not separate (vsock reaches a VM's host). Like @{tt}readable_roots@{utt} it asks
 for confinement; Linux on x86_64 and aarch64 only so far (refused on macOS
-and elsewhere). The
+and Windows). The
 backends' details and gaps are in
 @{tt}src/agent_system/utils/process_sandbox.py@{utt} -- among them: a
 confined command can still ask an unconfined process over its socket (a
 tmux server, an ssh agent) to act for it, and an unconfined tool that
 writes into the workspace follows the symlinks a confined command left
 there.
+
+@{h2}Confinement on Windows
+
+Optional, and off until an administrator sets a project up. Until then
+commands run with the rights of the server's user and reach whatever that
+user reaches, other projects included.
+
+@{code bash}
+agent-cli sandbox setup D:\\projects\\alpha     # in an administrator's console
+agent-cli sandbox status
+agent-cli sandbox remove D:\\projects\\alpha    # or --all
+@{body}
+
+Setup shows what it will do and asks first. It creates a local account
+without administrator's rights for the project, gives it rights on the
+project folder, and closes the installation's private places and the other
+projects to it. Existing rights stay, and @{tt}remove@{utt} takes out only
+what was added. A server started with another configuration file needs the
+same @{tt}--config@{utt} here, before @{tt}sandbox@{utt}, and an
+@{tt}AGENT_SESSION_STORAGE_PATH@{utt} set only for its service has to be set in
+this console too. Restart ScarabHive afterwards. A terminal whose start
+directory is the project folder, or lies in it, then runs its commands as
+that account.
+
+@{table}
+Option | Meaning
+--write FOLDER | a further folder the commands may write; list it in sandbox.writable_roots too
+--read FOLDER | a folder Windows keeps to its user, such as a toolchain in a profile
+--server-user NAME | the Windows user the server runs as, if it is not you
+--yes | do not ask
+@{body}
+
+With one project set up, @{b}every@{ub} confined terminal needs its folder
+set up: elsewhere its commands are refused, and the message names the setup
+command. @{tt}sandbox.mode: danger-full-access@{utt} exempts one terminal,
+@{tt}processes.sandbox: off@{utt} all that name no mode.
+
+Running setup again for a project gives it exactly the folders named then: one
+left out loses its rights. A project inside another one's folder is closed to
+the outer project.
+
+The commands have a home folder and a temp directory of their own, not the
+server user's: no saved logins, no ssh keys. The name and address git signs
+commits with are taken from the administrator's git settings at setup.
+
+What it does not do:
+
+@{bullet}Refused with a message: @{tt}mode: read-only@{utt},
+@{tt}readable_roots@{utt}, @{tt}network_access: false@{utt}, a git directory
+in @{tt}writable_roots@{utt}.
+@{bullet}Reading stays possible wherever Windows lets every user read,
+outside the projects and the private places. A folder @{tt}Everyone@{utt}
+may write stays writable.
+@{bullet}The other projects and the private places are kept by the account.
+What a command may write inside that (the read-only @{tt}.git@{utt}, for
+one) is a second lock, which a deliberate attack by a background command
+that is still running can get around.
+@{bullet}A command may change the rights of files it made itself. A folder it
+makes private, as Python's tempfile does, is closed to the server's user
+too.
+@{bullet}A file the server moves from one project into another keeps its
+old rights.
+@{bullet}The server has to run as a user, not as SYSTEM.
+@{bullet}Measured on Windows 10 with local accounts; not on Windows Server,
+nor in a domain.
 
 @{h2}Time, output and processes
 
@@ -626,7 +691,7 @@ stops or their id is reused.
 narrow as its patterns.
 @{bullet}Credentials set by the real environment reach every command, and
 the secrets file stays readable to it.
-@{bullet}Windows has no confinement backend.
+@{bullet}On Windows nothing is confined until an administrator sets it up.
 @endnode
 
 @node setup "Setting it up"

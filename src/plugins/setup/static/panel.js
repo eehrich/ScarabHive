@@ -125,7 +125,9 @@ function renderSandbox(sandbox, writable) {
   const state = off
     ? html`${badge('warn', 'Off')} terminal commands run unconfined: this installation turned the sandbox off`
     : sandbox.confines === true
-      ? html`${badge('ok', 'On')} terminal commands can change files only in their terminal’s workspace`
+      ? html`${badge('ok', 'On')} terminal commands can change files only in their terminal’s workspace${sandbox.optional ? ' where it was set up, and are refused elsewhere; agent-cli sandbox status checks it' : ''}`
+      : sandbox.optional && sandbox.missing
+        ? html`${badge('', 'Optional, not set up')} ${sandbox.missing}`
       : sandbox.confines === false
         ? html`${badge('warn', 'Not available')} ${sandbox.missing}`
         : html`${badge('danger', 'Fix')} ${sandbox.missing}`;
