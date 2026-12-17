@@ -27,15 +27,16 @@ tools:
           last committed call — never repeat calls marked ok:true.
 
         SANDBOX (Python subset — no imports, no file/network access):
-        - Works: if/for/while, try/except, def, lambda, f-strings, slicing
+        - Works: if/for/while, break/continue, try/except, def, lambda, f-strings, slicing
           x[1:3], dicts/lists/sets + their common methods, str + - in
-          comparisons, list comprehensions, print(), parse_json().
+          comparisons, list comprehensions, zip/any/all, print(), parse_json().
         - NOT available: import (also no json module — use parse_json),
-          break/continue, while True, del, with, class, assert,
-          zip/any/all/map/filter/reversed, str.format (use f-strings),
+          while True without a break, del, with, class, assert,
+          map/filter/reversed, str.format (use f-strings),
           variables starting with "_", open()/eval()/exec(), attribute tricks.
-        - Own functions take positional arguments only. One exception type
-          per except clause.
+        - One exception type per except clause.
+        - any(call_tool(...) for x in xs) makes every call; to stop at the
+          first hit use a loop with break.
 
         Example:
           delta = call_tool("my_json_manage_json", operation="read", doc="d1")

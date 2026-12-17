@@ -448,6 +448,26 @@ class TestSecurityAndCaps:
         assert "recursion" in res["error"].lower()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("ending", ["result = 1", "raise ValueError('x')"])
+    async def test_a_long_run_lists_its_first_and_last_calls_and_counts_the_rest(self, agent, ending):
+        res = await run(make_server(max_tool_calls=300), agent, (
+            'for i in range(200):\n'
+            '    try:\n'
+            '        call_tool("store_manage_json", operation="read", doc="d1" if i % 2 else "gone")\n'
+            '    except ToolCallError:\n'
+            '        continue\n' + ending))
+        calls = res["calls"]
+        assert len(agent.dispatched) == 200 and len(calls) == 51
+        assert calls[10] == {"omitted": 150, "committed": 75, "failed": 75}
+        assert [c["ok"] for c in calls[:10] + calls[11:]] == [False, True] * 25
+
+    @pytest.mark.asyncio
+    async def test_fifty_one_calls_are_listed_whole(self, agent):
+        res = await run(make_server(max_tool_calls=60), agent,
+                        'for i in range(51):\n    call_tool("forum_post", content="x")')
+        assert len(res["calls"]) == 51 and all(c.get("ok") for c in res["calls"])
+
+    @pytest.mark.asyncio
     async def test_max_tool_calls_not_catchable(self, agent):
         # The abort must NOT be swallowed by `except ToolCallError` — a script
         # cannot loop forever by catching its own budget errors.
@@ -1091,6 +1111,12 @@ class TestDryRun:
         res = await run(server, agent, 'x = (1', dry_run=True)
         assert res["status"] == "error"
         assert "line" in res["error"].lower()
+
+    @pytest.mark.asyncio
+    async def test_dry_run_reports_a_stray_break(self, agent):
+        res = await run(make_server(), agent, 'x = 1\nbreak', dry_run=True)
+        assert res["status"] == "error"
+        assert res["error"] == "Syntax error at line 2: 'break' outside loop"
 
 
 # ---------------------------------------------------------------------------

@@ -299,11 +299,11 @@ print(result)
 
 
 @pytest.mark.asyncio
-async def test_forbidden_builtin_all_error(server, mock_status):
-    """Test that forbidden builtin 'all' reports correct error message."""
+async def test_forbidden_builtin_vars_error(server, mock_status):
+    """Test that forbidden builtin 'vars' reports correct error message."""
     code = """
 data = [True, True, False]
-result = all(data)
+result = vars(data)
 print(result)
 """
     result = await server.call("script_interpreter_execute", {"code": code, "_status": mock_status})
@@ -313,7 +313,7 @@ print(result)
     
     # Should get specific function not allowed error
     assert error["type"] == "RuntimeError"
-    assert "Function 'all' is not allowed" in error["message"]
+    assert "Function 'vars' is not allowed" in error["message"]
     assert "category" in error
 
 
@@ -518,7 +518,7 @@ async def test_error_message_consistency(server, mock_status):
     test_cases = [
         ("x = 5\ny = x @ 1", "Unsupported binary operator: MatMult"),
         ("result = repr([1,2,3])", "Function 'repr' is not allowed"),
-        ("result = all([True, False])", "Function 'all' is not allowed"),
+        ("result = vars([True, False])", "Function 'vars' is not allowed"),
         ("_bad_var = 1", "Variable name '_bad_var' is not allowed"),
     ]
     

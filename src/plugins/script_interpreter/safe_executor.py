@@ -10,6 +10,7 @@ import inspect
 import math
 import operator
 import re
+import sys
 from .errors import UnsupportedFeatureError
 
 try:
@@ -182,6 +183,38 @@ class FunctionReturn(Exception):
     def __init__(self, value):
         self.value = value
         super().__init__()
+
+
+class LoopBreak(BaseException):
+    """A ``break`` on its way to its loop. Not an Exception: a script's ``except Exception:`` must not catch it."""
+
+
+class LoopContinue(BaseException):
+    """A ``continue`` on its way to its loop, like LoopBreak."""
+
+
+def parse_script(code):
+    """The script's syntax tree. ``ast.parse`` accepts a ``break`` or ``continue`` outside a loop and a ``return``
+    outside a function (only compiling refuses them); here each is a syntax error with its line, so none ever leaves
+    a loop or a function at run time."""
+    tree = ast.parse(code)
+    todo = [(node, False, False) for node in tree.body]
+    while todo:
+        node, in_loop, in_def = todo.pop()
+        if isinstance(node, (ast.Break, ast.Continue, ast.Return)):
+            needs, inside = ("function", in_def) if isinstance(node, ast.Return) else ("loop", in_loop)
+            if not inside:
+                raise SyntaxError(f"'{type(node).__name__.lower()}' outside {needs}",
+                                  ("<unknown>", node.lineno, node.col_offset + 1, None))
+        elif isinstance(node, (ast.For, ast.While)):
+            todo.extend((child, True, in_def) for child in node.body)
+            todo.extend((child, in_loop, in_def) for child in node.orelse)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            todo.extend((child, False, True) for child in node.body)
+        elif not isinstance(node, ast.expr):
+            todo.extend((child, in_loop, in_def) for child in ast.iter_child_nodes(node))
+    return tree
+
 
 class SafeExecutor:
     """Safe Python executor that allows more AST features while maintaining security."""
@@ -580,6 +613,13 @@ class SafeExecutor:
                 return [(i, value) for i, value in enumerate(iterable, start)]
             else:
                 raise ValueError("enumerate() takes 1 or 2 arguments")
+        elif func_name == "zip":
+            # zip(*[big] * 1000) would build rows of 1000 from every item in one C call
+            if all(hasattr(a, "__len__") for a in args):
+                self._refuse_length("zip()", min(map(len, args), default=0) * len(args))
+            return list(zip(*args, **kwargs))
+        elif func_name in ("any", "all"):
+            return getattr(builtins, func_name)(*args, **kwargs)
         # Exception constructors
         elif func_name == "ValueError":
             if len(args) == 0:
@@ -939,16 +979,25 @@ class SafeExecutor:
                 self.assign_target(node.target, item)
                 
                 # Execute loop body
-                for stmt in node.body:
+                try:
+                    for stmt in node.body:
+                        result = self.execute_ast_node(stmt)
+                except LoopContinue:
+                    continue
+                except LoopBreak:
+                    break
+            else:
+                for stmt in node.orelse:
                     result = self.execute_ast_node(stmt)
             
             return result
             
         elif isinstance(node, ast.While):
             # While loop with timeout protection
-            # Check for infinite 'while True:' loops
-            if isinstance(node.test, ast.Constant) and node.test.value is True:
-                raise RuntimeError("Infinite 'while True' loops are not allowed")
+            # A 'while True:' nothing in it can end is refused at once
+            if (isinstance(node.test, ast.Constant) and node.test.value is True
+                    and not any(isinstance(n, (ast.Break, ast.Return, ast.Raise)) for n in ast.walk(node))):
+                raise RuntimeError("Infinite 'while True' loops are not allowed: end it with break")
             
             loop_start_time = time.time()
             result = None
@@ -964,7 +1013,15 @@ class SafeExecutor:
                     raise RuntimeError(f"Loop exceeded maximum iterations: {self.config.max_loop_iterations}")
                 
                 # Execute loop body
-                for stmt in node.body:
+                try:
+                    for stmt in node.body:
+                        result = self.execute_ast_node(stmt)
+                except LoopContinue:
+                    continue
+                except LoopBreak:
+                    break
+            else:
+                for stmt in node.orelse:
                     result = self.execute_ast_node(stmt)
             
             return result
@@ -1005,6 +1062,12 @@ class SafeExecutor:
             else:
                 raise FunctionReturn(None)
                 
+        elif isinstance(node, ast.Break):
+            raise LoopBreak()
+
+        elif isinstance(node, ast.Continue):
+            raise LoopContinue()
+
         elif isinstance(node, ast.Pass):
             # Pass statement - do nothing
             return None
@@ -1023,6 +1086,7 @@ class SafeExecutor:
             # Try/except statement
             result = None
             exception_caught = False
+            outer_error = sys.exc_info()[1]
             
             try:
                 # Execute try block
@@ -1087,14 +1151,15 @@ class SafeExecutor:
                         raise
             
             finally:
-                # Execute finally block (but allow FunctionReturn to pass through)
-                if node.finalbody:
-                    try:
-                        for stmt in node.finalbody:
-                            self.execute_ast_node(stmt)
-                    except FunctionReturn:
-                        # Don't catch function returns - let them pass through  
-                        raise
+                # A break, continue, return or raise in the finally block replaces the error on its way out, as in
+                # Python -- but not an output or memory limit, which ends the script whatever it does.
+                error = sys.exc_info()[1]
+                try:
+                    for stmt in node.finalbody:
+                        self.execute_ast_node(stmt)
+                finally:
+                    if error is not outer_error and isinstance(error, (OutputLimitExceeded, MemoryLimitExceeded)):
+                        raise error
             
             return result
             
@@ -1799,7 +1864,7 @@ class SafeExecutor:
         
         try:
             # Parse the code
-            tree = ast.parse(code)
+            tree = parse_script(code)
             
             # Execute each statement
             last_result = None

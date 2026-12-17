@@ -94,10 +94,10 @@ it printed.
 
 Nothing is rolled back: what the lines before the error assigned stays in
 the session. A syntax error runs nothing. Something the sandbox does not
-support -- @{tt}import@{utt}, @{tt}break@{utt}, @{tt}del@{utt} -- fails
+support -- @{tt}import@{utt}, @{tt}with@{utt}, @{tt}del@{utt} -- fails
 with the type @{tt}UnsupportedFeatureError@{utt} and a message such as
 "Import statements are not allowed in sandbox: import math" or "Unsupported
-AST node type: Break".
+AST node type: Delete".
 
 @{h2}reset
 
@@ -131,7 +131,8 @@ text, lists, dicts and sets (their listed methods) and a type's
 
 @{bullet}Assignments, also @{tt}a, *rest = items@{utt} and
 @{tt}+=@{utt}; @{tt}if@{utt}/@{tt}elif@{utt}/@{tt}else@{utt}, @{tt}for@{utt},
-@{tt}while@{utt}, @{tt}x if c else y@{utt}.
+@{tt}while@{utt} with @{tt}break@{utt}, @{tt}continue@{utt} and a loop's
+@{tt}else@{utt}; @{tt}x if c else y@{utt}.
 @{bullet}@{tt}def@{utt} with positional parameters and defaults,
 @{tt}return@{utt}, recursion; @{tt}lambda@{utt}.
 @{bullet}@{tt}try@{utt}/@{tt}except@{utt}/@{tt}else@{utt}/@{tt}finally@{utt},
@@ -148,7 +149,7 @@ insert remove pop clear count index reverse sort copy@{utt}; dicts --
 @{tt}get items keys values pop popitem update setdefault clear copy@{utt};
 sets -- @{tt}add remove discard pop clear copy update union intersection
 difference symmetric_difference issubset issuperset isdisjoint@{utt}.
-@{bullet}Functions: @{tt}len range sorted enumerate min max sum abs round
+@{bullet}Functions: @{tt}len range sorted enumerate zip any all min max sum abs round
 int float str bool list dict set tuple type isinstance print format hex
 bin oct chr ord@{utt}, math (@{tt}sqrt floor ceil pow log log10 exp sin cos
 tan asin acos atan sinh cosh tanh degrees radians@{utt}) and @{tt}mean
@@ -164,25 +165,24 @@ and the like.
 
 @{bullet}@{tt}import@{utt} -- nothing can be imported, not even math; the
 math functions above are there without it.
-@{bullet}@{tt}break@{utt} and @{tt}continue@{utt}: use a flag, or a
-function that returns.
 @{bullet}@{tt}del@{utt}, @{tt}with@{utt}, @{tt}class@{utt},
 @{tt}assert@{utt}, @{tt}nonlocal@{utt}.
-@{bullet}@{tt}zip any all map filter reversed divmod@{utt},
+@{bullet}@{tt}map filter reversed divmod@{utt},
 @{tt}str.format@{utt} (use f-strings), @{tt}str.encode@{utt}.
 @{bullet}Names starting with @{tt}_@{utt} (@{tt}_@{utt} alone is allowed),
 and the bare name @{tt}__name__@{utt}: call a function directly instead
 of @{tt}if __name__ == "__main__":@{utt}.
-@{bullet}@{tt}while True:@{utt} is refused as written; any other loop is
-bounded (see @{" Limits " link limits}).
+@{bullet}@{tt}while True:@{utt} without a @{tt}break@{utt}, @{tt}return@{utt}
+or @{tt}raise@{utt} in it; every loop is bounded (see @{" Limits " link limits}).
 
 @{h2}Surprises
 
 @{bullet}@{tt}pi@{utt} and @{tt}e@{utt} are functions: @{tt}pi()@{utt},
 @{tt}e()@{utt}. @{tt}pow(2, 10)@{utt} gives the float 1024.0; with a third
 argument it stays an integer.
-@{bullet}Your own functions take positional arguments only:
-@{tt}f(1, b=5)@{utt} ignores @{tt}b@{utt} and uses its default.
+@{bullet}A generator expression is computed in full before it is used:
+@{tt}any(f(x) for x in items)@{utt} calls @{tt}f@{utt} for every item. To
+stop at the first hit, use a loop with @{tt}break@{utt}.
 @{bullet}A function reads the session's variables, but names it assigns are
 gone when it returns; a list or dict it changes stays changed.
 @{bullet}One exception type per @{tt}except@{utt}: @{tt}except (KeyError,
@@ -246,8 +246,7 @@ limit.
 @{h2}The tools
 
 The tool descriptions come from the plugin's @{tt}schema.yaml@{utt}: what
-the sandbox supports, no imports and no @{tt}break@{utt}/@{tt}continue@{utt},
-and that a value needs @{tt}print()@{utt}. The error answer is made for the model to correct the
+the sandbox supports, no imports, and that a value needs @{tt}print()@{utt}. The error answer is made for the model to correct the
 next call from: the line, the code around it, what was printed before.
 
 In the chat, the status line shows "Python execution started" and ends

@@ -36,7 +36,7 @@ class ScriptInterpreterConfig:
                 # Basic math functions
                 "abs", "min", "max", "round", "sum",
                 "int", "float", "str", "bool", "type", "isinstance",
-                "len", "range", "sorted", "enumerate",
+                "len", "range", "sorted", "enumerate", "zip", "any", "all",
                 # Advanced math functions
                 "sqrt", "sin", "cos", "tan", "log", "log10", "exp", "floor", "ceil", "pow", 
                 "pi", "e", "degrees", "radians", "asin", "acos", "atan", "sinh", "cosh", "tanh",

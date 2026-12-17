@@ -44,7 +44,7 @@ from typing import Any, Callable, Dict, List, Optional, TYPE_CHECKING
 from agent_system.tools.schema_based import SchemaBasedToolServer
 from plugins.script_interpreter.config import ScriptInterpreterConfig
 from plugins.script_interpreter.executor import ScriptExecutor
-from plugins.script_interpreter.safe_executor import OutputLimitExceeded, estimate_text_size
+from plugins.script_interpreter.safe_executor import OutputLimitExceeded, estimate_text_size, parse_script
 
 if TYPE_CHECKING:
     from agent_system.config import AgentSystemConfig, ToolServerConfig
@@ -103,6 +103,22 @@ _SNAPSHOT_VALUE_LIMIT = 200
 # text is the report's `error` (capped at max_result_chars); the trace only
 # needs enough to tell the calls apart.
 _CALL_ERROR_LIMIT = 500
+
+#: Calls an answer lists: the first and the last ones. A script may make a thousand; listed in full, with their
+#: errors, they were 570,000 characters.
+_TRACE_HEAD = 10
+_TRACE_TAIL = 40
+
+
+def _call_trace(calls: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The calls for the model, in order; in a long run one entry stands for those in the middle."""
+    middle = calls[_TRACE_HEAD:-_TRACE_TAIL]
+    if len(middle) < 2:
+        return calls
+    ok = sum(1 for c in middle if c.get("ok"))
+    return [*calls[:_TRACE_HEAD],
+            {"omitted": len(middle), "committed": ok, "failed": len(middle) - ok},
+            *calls[-_TRACE_TAIL:]]
 
 
 def _clip(text: str, limit: int) -> str:
@@ -679,7 +695,7 @@ class ToolScriptServer(SchemaBasedToolServer):
     def _dry_run(self, script: str) -> Dict[str, Any]:
         """Syntax check + the call_tool targets found in the script."""
         try:
-            tree = ast.parse(script)
+            tree = parse_script(script)
         except SyntaxError as e:
             return {"status": "error",
                     "error": f"Syntax error at line {e.lineno}: {e.msg}"}
@@ -747,7 +763,7 @@ class ToolScriptServer(SchemaBasedToolServer):
             # raise ValueError("x" * n) went back to the model whole. The floor
             # keeps this plugin's own messages whole under a tiny cap.
             "error": _clip(error, max(self._max_result_chars, 1000)),
-            "calls": ctx.calls,
+            "calls": _call_trace(ctx.calls),
             "committed_side_effects": self._committed_summary(ctx),
             "variables": self._snapshot_variables(executor),
         }
@@ -812,7 +828,7 @@ class ToolScriptServer(SchemaBasedToolServer):
         shaped: Dict[str, Any] = {
             "status": "ok",
             "result": result_value,
-            "calls": ctx.calls,
+            "calls": _call_trace(ctx.calls),
         }
         output = exec_result.get("output")
         if output:

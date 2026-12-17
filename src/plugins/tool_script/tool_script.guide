@@ -76,7 +76,9 @@ A script that ran to the end:
 JSON does not know come back as their text (a set as
 @{tt}"{'a'}"@{utt}).
 @{bullet}@{tt}calls@{utt}: every call in order, with its time in
-milliseconds.
+milliseconds. Of a long run the first 10 and the last 40; one entry between
+them, @{tt}{"omitted": 150, "committed": 148, "failed": 2}@{utt}, counts the
+rest.
 @{bullet}@{tt}output@{utt}: what the script printed, when it printed.
 @{bullet}@{tt}log@{utt}: the log lines, when there are any.
 
@@ -213,7 +215,8 @@ only way out of the sandbox is @{tt}call_tool@{utt}.
 
 @{bullet}Assignments, also @{tt}a, *rest = items@{utt} and
 @{tt}+=@{utt}; @{tt}if@{utt}/@{tt}elif@{utt}/@{tt}else@{utt}, @{tt}for@{utt},
-@{tt}while@{utt}, @{tt}x if c else y@{utt}.
+@{tt}while@{utt} with @{tt}break@{utt}, @{tt}continue@{utt} and a loop's
+@{tt}else@{utt}; @{tt}x if c else y@{utt}.
 @{bullet}@{tt}def@{utt} with positional parameters and defaults,
 @{tt}return@{utt}, recursion; @{tt}lambda@{utt}.
 @{bullet}@{tt}try@{utt}/@{tt}except@{utt}/@{tt}else@{utt}/@{tt}finally@{utt},
@@ -229,7 +232,7 @@ insert remove pop clear count index reverse sort copy@{utt}; dicts --
 @{tt}get items keys values pop popitem update setdefault clear copy@{utt};
 sets -- @{tt}add remove discard pop clear copy update union intersection
 difference symmetric_difference issubset issuperset isdisjoint@{utt}.
-@{bullet}Functions: @{tt}len range sorted enumerate min max sum abs round
+@{bullet}Functions: @{tt}len range sorted enumerate zip any all min max sum abs round
 int float str bool list dict set tuple type isinstance print format hex
 bin oct chr ord@{utt}, math (@{tt}sqrt floor ceil pow log exp sin cos
 ...@{utt}) and @{tt}mean median mode stdev@{utt}. @{tt}min@{utt} and
@@ -245,20 +248,19 @@ and the like.
 
 @{bullet}@{tt}import@{utt} -- there is no json module; use
 @{tt}parse_json@{utt}.
-@{bullet}@{tt}break@{utt} and @{tt}continue@{utt}: use a flag, or a
-function that returns.
 @{bullet}@{tt}del@{utt}, @{tt}with@{utt}, @{tt}class@{utt},
 @{tt}assert@{utt}, @{tt}nonlocal@{utt}.
-@{bullet}@{tt}zip any all map filter reversed@{utt}, @{tt}str.format@{utt}
+@{bullet}@{tt}map filter reversed@{utt}, @{tt}str.format@{utt}
 (use f-strings), @{tt}str.encode@{utt}.
 @{bullet}Names starting with @{tt}_@{utt} (@{tt}_@{utt} alone is allowed).
-@{bullet}@{tt}while True:@{utt} is refused as written; any other loop is
-bounded (see @{" Limits " link limits}).
+@{bullet}@{tt}while True:@{utt} without a @{tt}break@{utt}, @{tt}return@{utt}
+or @{tt}raise@{utt} in it; every loop is bounded (see @{" Limits " link limits}).
 
 @{h2}Surprises
 
-@{bullet}Your own functions take positional arguments only:
-@{tt}f(1, b=5)@{utt} ignores @{tt}b@{utt} and uses its default.
+@{bullet}A generator expression is computed in full before it is used:
+@{tt}any(call_tool(...) for x in items)@{utt} makes every call. To
+stop at the first hit, use a loop with @{tt}break@{utt}.
 @{bullet}A function reads the script's variables, but names it assigns are
 gone when it returns; a list or dict it changes stays changed.
 @{bullet}One exception type per @{tt}except@{utt}: @{tt}except (KeyError,

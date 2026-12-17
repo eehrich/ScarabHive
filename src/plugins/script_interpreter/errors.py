@@ -24,7 +24,7 @@ class RuntimeError(ScriptInterpreterError):
 
 
 class UnsupportedFeatureError(ScriptInterpreterError):
-    """Raised for a construct the sandbox does not support (import, del, break, ...)."""
+    """Raised for a construct the sandbox does not support (import, del, with, ...)."""
     pass
 
 

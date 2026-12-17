@@ -166,6 +166,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the disk refused, and filled the log with `event run.heartbeat not kept`.
 - The shell opens a session with thousands of tool calls faster: what a call was asked and answered is drawn when its
   line is first opened. Measured with 5700 calls: 0.7 s instead of 2.3 s.
+- Scripts of `script_interpreter` and `tool_script` may use `break`, `continue`, the `else` of a loop (it was
+  silently skipped), `zip`, `any` and `all`, and `while True:` when a `break`, `return` or `raise` can end it. A
+  `return` outside a function is a syntax error with its line (before, an error without a text), and nothing in a
+  `finally:` gets past the output or the memory limit any more.
+- `tool_script` lists at most 50 calls in its answer, the first 10 and the last 40; an `omitted` entry counts the rest.
 - file_ops edits latin-1 and cp1252 files: `read_file` shows their characters (before, replacement characters) and names
   the encoding, `replace_string_in_file` keeps it (before, it refused the file). A character the encoding lacks is an
   `EncodingError`, and nothing is written. `grep_search` finds and shows their umlauts.
