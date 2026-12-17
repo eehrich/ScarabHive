@@ -265,6 +265,67 @@ async def test_a_utf16_file_is_edited_in_its_own_byte_order(ops, codec):
     assert path.read_bytes() == ("﻿Grüße\r\nLinie\r\n").encode(codec)
 
 
+@pytest.mark.parametrize("codec, text", [
+    ("latin-1", "; H\u00f6he \xa9 1992\r\nmove.w d0,d1\r\n"),
+    ("cp1252", "; \u201eH\u00f6he\u201c 5 \u20ac\r\nmove.w d0,d1\r\n"),
+])
+@pytest.mark.parametrize("pad", [0, 3000], ids=["whole", "paged"])
+async def test_a_single_byte_file_is_read_as_text_and_keeps_its_bytes(ops, codec, text, pad):
+    """An old source: read_file showed replacement characters and the edit was refused, so it was edited past
+    the tool with a script."""
+    server, root = ops
+    path = root / "old.s"
+    text += "nop\r\n" * pad
+    path.write_bytes(text.encode(codec))
+
+    shown = await server.read_file({"filePath": str(path)})
+    assert shown["encoding"] == codec and shown["content"].split("\r\n")[0] == text.split("\r\n")[0], shown
+    result = await edit(server, path, "H\u00f6he", "Gr\u00f6\u00dfe")
+
+    assert result["status"] == "success", result
+    assert path.read_bytes() == text.replace("H\u00f6he", "Gr\u00f6\u00dfe").encode(codec)
+
+
+async def test_a_character_the_files_encoding_lacks_changes_nothing(ops):
+    server, root = ops
+    path = root / "old.s"
+    path.write_bytes("; H\u00f6he\n".encode("latin-1"))
+
+    result = await edit(server, path, "H\u00f6he", "5 \u20ac")
+
+    assert result["error_type"] == "EncodingError" and "latin-1" in result["error"] and "\u20ac" in result["error"], result
+    assert path.read_bytes() == "; H\u00f6he\n".encode("latin-1") and [p.name for p in root.iterdir()] == ["old.s"]
+
+
+async def test_one_damaged_character_does_not_make_a_utf8_file_latin1(ops):
+    """Read as latin-1 every umlaut of it would come back as two wrong characters."""
+    server, root = ops
+    path = root / "notes.txt"
+    path.write_bytes("Gr\u00fc\u00dfe, H\u00f6he\n".encode("utf-8") + b"\xff\n")
+
+    shown = await server.read_file({"filePath": str(path)})
+
+    assert shown["encoding"] == "utf-8" and shown["content"].startswith("Gr\u00fc\u00dfe, H\u00f6he\n"), shown
+
+
+async def test_a_binary_file_is_not_edited_as_latin1(ops):
+    server, root = ops
+    path = root / "data.bin"
+    path.write_bytes(b"\x00\xff\xfename\x00")
+
+    result = await edit(server, path, "name", "game")
+
+    assert result["status"] == "error" and path.read_bytes() == b"\x00\xff\xfename\x00", result
+
+
+async def test_a_utf8_character_across_the_first_chunk_is_not_damage(ops):
+    server, root = ops
+    path = root / "long.txt"
+    path.write_bytes(b"a" * 4095 + "\u00e4 \u00e4\n".encode("utf-8"))
+
+    assert (await server.read_file({"filePath": str(path), "limit": 1}))["encoding"] == "utf-8"
+
+
 @pytest.mark.parametrize("tool, params", [
     ("list_directory", {}),
     ("read_file", {}),

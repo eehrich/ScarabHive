@@ -276,6 +276,9 @@ class FileOperations:
                     "error_type": "BinaryFileError",
                     "file_path": str(path)
                 }
+            elif encoding == "utf-8":
+                single_byte: Optional[str] = await asyncio.to_thread(textsearch.single_byte_codec, path)
+                encoding = single_byte or encoding
 
             # If no pagination (offset=0 and no limit), read entire file preserving original line endings
             # BUT only if file is small enough
@@ -480,8 +483,8 @@ class FileOperations:
 
             # A UTF-16 file is edited in its own byte order, its BOM kept as the first character: read_file
             # shows it as text, and a strict UTF-8 read refused the edit -- the next try was an overwrite
-            # that turned the file into UTF-8.
-            encoding = _utf16_codec(path) or encoding
+            # that turned the file into UTF-8. The same for latin-1 and cp1252, in which old sources are written.
+            encoding = (_utf16_codec(path) or await asyncio.to_thread(textsearch.single_byte_codec, path) or encoding)
             # newline='' keeps the file's own line endings. The default
             # translation turned every CRLF file into LF on its first edit —
             # the whole file rewritten, whatever the edit was.
@@ -730,8 +733,16 @@ class FileOperations:
                 "lines": [first, first + added.count('\n')]
             }
 
-
-            await _write_through_temp(path, new_content, encoding, keep_mode=True)
+            try:
+                await _write_through_temp(path, new_content, encoding, keep_mode=True)
+            except UnicodeEncodeError as e:
+                return {
+                    "status": "error",
+                    "error": f"The file is {encoding}, which has no {e.object[e.start]!r}. Nothing was changed.",
+                    "error_type": "EncodingError",
+                    "file_path": str(path),
+                    "hint": "Write newString with characters the file's encoding has.",
+                }
 
             return {
                 "status": "success",

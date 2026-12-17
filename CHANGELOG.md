@@ -162,6 +162,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- file_ops edits latin-1 and cp1252 files: `read_file` shows their characters (before, replacement characters) and names
+  the encoding, `replace_string_in_file` keeps it (before, it refused the file). A character the encoding lacks is an
+  `EncodingError`, and nothing is written. `grep_search` finds and shows their umlauts.
 - Stopping the server ends every run with a reason. At the stop signal -- not after uvicorn's wait for the open
   requests -- every run's token is cancelled with the reason `shutdown`, and a run that starts while the process
   stops is cancelled before its first step. A tool call that does not look at its token is force-cancelled after

@@ -544,12 +544,35 @@ class TestBothEnginesAnswerAlike:
         assert len(line) <= textsearch.MAX_LINE_CHARS + 20
         assert line.endswith("[line cut]")
 
-    def test_a_line_that_is_not_utf8_is_decoded_like_read_text(self, tmp_path, search_engine):
+    def test_a_line_that_is_not_utf8_reads_as_read_file_shows_it(self, tmp_path, search_engine):
+        """Its accented letter was dropped: the line, copied into an edit, was not in the file."""
         (tmp_path / "latin.txt").write_bytes(b"needle caf\xe9 here\n")
+        (tmp_path / "quotes.txt").write_bytes(b"caf\xe9\nneedle \x84here\x93\n")
+        (tmp_path / "utf8.txt").write_bytes("Gr\u00fc\u00dfe\n".encode() + b"needle \xff here\n")   # one damaged byte
 
-        line = textsearch.grep([tmp_path], "needle")["matches"][0]["line_content"]
+        lines = {Path(m["file_path"]).stem: m["line_content"] for m in textsearch.grep([tmp_path], "needle")["matches"]}
 
-        assert line == "needle caf here"
+        assert lines == {"latin": "needle caf\u00e9 here", "quotes": "needle \u201ehere\u201c", "utf8": "needle  here"}
+
+    @pytest.mark.parametrize("query, how, lines", [
+        ("H\u00f6he (a.b)", {}, {1, 2}),
+        ("h\u00d6HE (A.B)", {}, {1, 2}),
+        ("H\u00f6he (a.b)", {"case_sensitive": True}, {1}),
+        ("h\u00f6+he \\(a", {"is_regex": True}, {1, 2}),
+        ("5 \u20ac", {}, {3}),
+        ("H\u00f6he-\u4e2d #&~", {}, {4}),
+    ])
+    def test_an_umlaut_is_found_whatever_the_files_encoding(self, tmp_path, search_engine, query, how, lines):
+        """read_file shows a latin-1 file's umlauts, so a search for one has to find it."""
+        text = "; H\u00f6he (a.b)\n; H\u00d6HE (a.b)\n; 5 \u20ac\n"
+        (tmp_path / "old.s").write_bytes(text.encode("cp1252"))
+        (tmp_path / "new.s").write_text(text + "; H\u00f6he-\u4e2d #&~\n", encoding="utf-8")
+
+        result = textsearch.grep([tmp_path], query, **how)
+
+        assert result["engine"] == search_engine   # not answered by falling back to the walk
+        found = {(Path(m["file_path"]).name, m["line_number"]) for m in result["matches"]}
+        assert found == {(name, n) for name in ("old.s", "new.s") for n in lines if name == "new.s" or n < 4}
 
     def test_a_secret_beside_the_code_is_never_a_hit(self, tmp_path, search_engine, monkeypatch):
         secret = tmp_path / "local.env"

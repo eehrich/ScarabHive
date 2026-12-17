@@ -193,7 +193,10 @@ agent reaches whatever the shell reaches.
 
 @{h2}read_file
 
-Reads a text file. Always UTF-8; bytes that are not are replaced. A
+Reads a text file as UTF-8. A file whose non-ASCII bytes are mostly not
+UTF-8 is read as @{tt}latin-1@{utt}, or @{tt}cp1252@{utt} when it uses the
+characters only that has, and @{tt}encoding@{utt} in the answer says so; in
+a UTF-8 file with a few damaged bytes those are replaced. A
 binary file -- a NUL byte or many control characters in its first 4 KB --
 is refused with @{tt}BinaryFileError@{utt}; an empty file reads as empty,
 and a UTF-16 file (with its BOM, as PowerShell writes them) as UTF-16.
@@ -315,7 +318,9 @@ regular expression answers @{tt}RegexError@{utt}. The expression is read as
 Python reads it: one ripgrep cannot read (look-around, back references) or
 reads differently (@{tt}\\<@{utt}, @{tt}\\>@{utt}, @{tt}[[:@{utt}) is
 answered by the Python walk, and every line ripgrep reports is checked
-against Python's reading. A file with old Mac line ends (CR alone) is split
+against Python's reading. Lines of a latin-1 or cp1252 file read as
+read_file shows them, and an umlaut in the query is found in them -- through
+ripgrep not one inside a character class, nor by a @{tt}.@{utt}. A file with old Mac line ends (CR alone) is split
 into lines by the walk only.
 
 @{h2}What is skipped
@@ -482,6 +487,10 @@ and last line the new text now stands on.
 @{bullet}The model's @{tt}\\n@{utt} matches a file's @{tt}\\r\\n@{utt}.
 Only the matched span changes, in that span's own line endings: a file
 with mixed endings keeps them.
+@{bullet}The file keeps its encoding too (UTF-8, UTF-16 with its BOM,
+latin-1, cp1252). New text with a character that encoding lacks is refused
+with @{tt}EncodingError@{utt}, nothing is changed. (A create with
+@{tt}overwrite@{utt} always writes UTF-8.)
 @{bullet}Found more than once, overlapping matches included:
 @{tt}AmbiguousMatchError@{utt} with @{tt}occurrences@{utt} -- nothing is
 changed; add surrounding lines.

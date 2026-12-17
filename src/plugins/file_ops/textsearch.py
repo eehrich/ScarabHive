@@ -54,8 +54,10 @@ lived with:
   through :func:`is_text_file` like a walked file -- left to itself, ripgrep
   drops a file with a NUL byte without a word, and ``--binary`` turned the
   NUL into a line break, which moved every later line number;
-* non-UTF-8 lines arrive as bytes in ripgrep's JSON and are decoded the way
-  ``read_text(errors="ignore")`` decodes them;
+* non-UTF-8 lines arrive as bytes in ripgrep's JSON and are decoded as
+  read_file shows them (``single_byte_codec``), damaged UTF-8 without the
+  broken bytes; a non-ASCII letter of the query is also looked for as the
+  byte latin-1 and cp1252 write (:func:`_rg_query`);
 * a regex ripgrep's dialect rejects (look-around, back references) is answered
   by the walker, not with "0 matches"; ``\\<``, ``\\>`` and ``[[:`` mean
   something else in each dialect and go to the walker too, and every line
@@ -97,6 +99,7 @@ being left to look like absence.
 from __future__ import annotations
 
 import base64
+import codecs
 import functools
 import json
 import logging
@@ -107,7 +110,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 from agent_system.utils.path_sandbox import is_secret, might_be_private, private_places
 
@@ -521,6 +524,58 @@ def looks_like_text(chunk: bytes) -> bool:
     # counted although this line exempted it: a coloured test log read as binary.
     control = sum(1 for byte in chunk if byte < 0x09 or (0x0e <= byte < 0x20 and byte != 0x1b))
     return control / len(chunk) <= 0.10
+
+
+_UTF8_SEQUENCE = re.compile(rb"[\xc2-\xdf][\x80-\xbf]|[\xe0-\xef][\x80-\xbf]{2}|[\xf0-\xf4][\x80-\xbf]{3}")
+_HIGH_BYTE = re.compile(rb"[\x80-\xff]")
+_C1_BYTE = re.compile(rb"[\x80-\x9f]")
+
+
+def codec_of(chunks: Iterable[bytes]) -> Optional[str]:
+    """The codec of a text from before UTF-8, else None: cp1252 when it uses the characters only that has
+    (curly quotes, the euro sign), else latin-1, which maps every byte, so a rewrite changes nothing but the edit.
+
+    A text whose non-ASCII bytes are mostly UTF-8 stays UTF-8: one damaged character does not make it latin-1."""
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    cp1252 = codecs.getincrementaldecoder("cp1252")()
+    broken = c1 = False
+    fits_cp1252 = True
+    high = in_utf8 = 0
+    for chunk in chunks:
+        if not broken:
+            try:
+                decoder.decode(chunk)
+            except UnicodeDecodeError:
+                broken = True
+        high += len(_HIGH_BYTE.findall(chunk))
+        in_utf8 += sum(map(len, _UTF8_SEQUENCE.findall(chunk)))
+        c1 = c1 or _C1_BYTE.search(chunk) is not None
+        if fits_cp1252:
+            try:
+                cp1252.decode(chunk)
+            except UnicodeDecodeError:
+                fits_cp1252 = False
+    if not broken:
+        try:
+            decoder.decode(b"", final=True)
+        except UnicodeDecodeError:
+            broken = True    # it ends inside a character
+    if not broken or in_utf8 * 2 > high:
+        return None
+    return "cp1252" if c1 and fits_cp1252 else "latin-1"
+
+
+def single_byte_codec(path: Path) -> Optional[str]:
+    """``codec_of`` the file at *path*; None also for a binary file and one that cannot be read."""
+    try:
+        with open(path, "rb") as handle:
+            chunk = handle.read(SNIFF_BYTES)
+            if not chunk or not looks_like_text(chunk):
+                return None
+            handle.seek(0)
+            return codec_of(iter(lambda: handle.read(1 << 20), b""))
+    except OSError:
+        return None      # the read or edit that follows says what it is
 
 
 def gitignore_spec(root: Path) -> Optional[Any]:
@@ -1014,8 +1069,13 @@ def _grep_with_walk(roots: List[Path], configured: List[Path], query: str,
             return "miss", ""   # empty: searched, and nothing in it
         if not looks_like_text(data[:SNIFF_BYTES]):
             return "binary", None
-        # What read_text gives: universal newlines, undecodable bytes dropped.
-        text = data.decode("utf-8", "ignore").replace("\r\n", "\n").replace("\r", "\n")
+        # What read_text gives: universal newlines, undecodable bytes dropped. A latin-1 or cp1252 file as
+        # read_file shows it; the codec is asked only where UTF-8 fails, which few files do.
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            text = data.decode(codec_of([data]) or "utf-8", "ignore")
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
         if text.startswith("\ufeff"):
             text = text[1:]   # a BOM is not part of line 1 -- not to ripgrep either
         if compiled is None:
@@ -1220,12 +1280,37 @@ def _rg_relative(raw: str) -> str:
     return rel
 
 
-def _rg_text(data: Dict[str, Any]) -> str:
-    """A line from ripgrep's JSON, decoded as read_text(errors='ignore') would."""
+def _rg_query(query: str, is_regex: bool, case_sensitive: bool) -> str:
+    """*query* as a ripgrep regex that finds its non-ASCII letters in latin-1 and cp1252 files too.
+
+    ripgrep reads every file as UTF-8, where the single byte of an old file's umlaut matches nothing. What the
+    byte hits by chance in another encoding fails Python's reading of the line (``accept``). A letter in a
+    character class keeps its UTF-8 reading alone.
+    """
+    def either(match: "re.Match[str]") -> str:
+        char = match.group()
+        if char.isascii():   # an escape or a class of a regex, or what a plain text has to escape
+            return char if is_regex else "\\" + char
+        found = set()
+        for variant in {char} if case_sensitive else {char, char.lower(), char.upper()}:
+            for codec in ("latin-1", "cp1252"):
+                try:
+                    found.add(variant.encode(codec))
+                except UnicodeEncodeError:
+                    pass
+        single = "|".join(f"\\x{byte[0]:02x}" for byte in sorted(found) if len(byte) == 1)
+        return f"(?:{char}|(?-u:{single}))" if single else char
+
+    special = r"\\.|\[\^?\]?(?:\\.|[^\]\\])*\]" if is_regex else r"[\\.+*?()|\[\]{}^$#&~-]"
+    return re.sub(special + r"|[^\x00-\x7f]", either, query)
+
+
+def _rg_text(data: Dict[str, Any], codec: str = "utf-8") -> str:
+    """A line from ripgrep's JSON; *codec* reads one that is not UTF-8, without the bytes it cannot."""
     if "text" in data:
         text = data["text"]
     else:
-        text = base64.b64decode(data.get("bytes", "")).decode("utf-8", "ignore")
+        text = base64.b64decode(data.get("bytes", "")).decode(codec, "ignore")
     return text.rstrip("\n").rstrip("\r")
 
 
@@ -1359,6 +1444,7 @@ def _consume(run: "_RipgrepRun", to_path: Callable[[Dict[str, Any]], Optional[Pa
     """Read one run's JSON into *matches*; returns the files it searched."""
     searched = 0
     current: Optional[Path] = None
+    codec: Optional[str] = None     # of the current file, asked at its first line that is not UTF-8
     lines: Dict[int, str] = {}
     hits: List[int] = []
     try:
@@ -1370,7 +1456,7 @@ def _consume(run: "_RipgrepRun", to_path: Callable[[Dict[str, Any]], Optional[Pa
             kind, data = message.get("type"), message.get("data") or {}
             if kind == "begin":
                 current = to_path(data.get("path") or {})
-                lines, hits = {}, []
+                codec, lines, hits = None, {}, []
                 if current is not None and current in seen:
                     current = None
                 if current is not None and not is_text_file(current):
@@ -1381,7 +1467,10 @@ def _consume(run: "_RipgrepRun", to_path: Callable[[Dict[str, Any]], Optional[Pa
             elif kind in ("match", "context") and current is not None:
                 number = data.get("line_number")
                 if number is not None:
-                    lines[number] = _rg_text(data.get("lines") or {})
+                    line = data.get("lines") or {}
+                    if codec is None and "text" not in line:
+                        codec = single_byte_codec(current) or "utf-8"
+                    lines[number] = _rg_text(line, codec or "utf-8")
                     if kind == "match":
                         hits.append(number)
             elif kind == "end":
@@ -1414,7 +1503,8 @@ def _grep_with_rg(binary: str, roots: List[Path], configured: List[Path], query:
     search = (["--json", "--context", str(context_lines), "--max-filesize", str(size_ceiling),
                "--text", "--crlf",
                "--case-sensitive" if case_sensitive else "--ignore-case"]
-              + ([] if is_regex else ["--fixed-strings"]))
+              + ([] if is_regex or not query.isascii() else ["--fixed-strings"]))
+    pattern = query if query.isascii() else _rg_query(query, is_regex, case_sensitive)
 
     def floor() -> int:
         # A run stopped before its summary: the files it got to are a floor.
@@ -1447,7 +1537,7 @@ def _grep_with_rg(binary: str, roots: List[Path], configured: List[Path], query:
                 return matches, 0
             for batch in _explicit_batches(sorted(listed)):
                 run = _RipgrepRun(binary, cwd, search + [
-                    "--no-config", "--no-messages", "--regexp", query, "--", *batch])
+                    "--no-config", "--no-messages", "--regexp", pattern, "--", *batch])
                 searched += _consume(run, lambda data: Path(_rg_name(data)), accept,
                                      context_lines, ceiling, matches, seen, report)
                 if run.stopped:
@@ -1467,7 +1557,7 @@ def _grep_with_rg(binary: str, roots: List[Path], configured: List[Path], query:
             admit = _HitFilter(root, scope, roots, excludes, local_include)
             run = _RipgrepRun(binary, scope, search
                               + _rg_filters(scope, excludes, include_hidden, include_ignored)
-                              + ["--regexp", query, "--", "."])
+                              + ["--regexp", pattern, "--", "."])
             files = _consume(run, lambda data, admit=admit: admit(_rg_rel(data)), accept,
                              context_lines, ceiling, matches, seen, report)
             if count_runs:

@@ -545,7 +545,7 @@ class FileOpsServer(SchemaBasedToolServer):
             if offset > 0:
                 offset -= 1  # Convert 1-indexed to 0-indexed for internal use
             limit = _int_param(params, "limit", None, low=1)
-            encoding = "utf-8"  # Always UTF-8
+            encoding = "utf-8"  # unless the file shows another (read_file_safe)
 
             if status:
                 await status.progress(f"Reading: {Path(file_path).name}")
