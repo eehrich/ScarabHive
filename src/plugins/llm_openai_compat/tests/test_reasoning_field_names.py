@@ -173,6 +173,21 @@ def test_a_streamed_tool_call_keeps_its_extra_content():
                               "extra_content": signature}
 
 
+def test_empty_id_on_later_chunks_keeps_the_first_id():
+    """A provider repeated ``"id": ""`` and empty type/name on every later chunk
+    of the call (raw chunks of a real stream). Taking the empty id lost the call
+    id; the validator then dropped the tool result as orphaned and the agent
+    called the same tool again and again."""
+    accumulated: dict[int, dict] = {}
+    for delta in ({"index": 0, "id": "call_01", "type": "function",
+                   "function": {"name": "get_weather", "arguments": ""}},
+                  {"index": 0, "id": "", "type": "", "function": {"name": "", "arguments": "{\"city\": \"Berlin\""}},
+                  {"index": 0, "id": "", "type": "", "function": {"name": None, "arguments": "}"}}):
+        HTTPXOpenAIClient._accumulate_tool_call_delta(accumulated, delta)
+    assert accumulated[0] == {"id": "call_01", "type": "function",
+                              "function": {"name": "get_weather", "arguments": "{\"city\": \"Berlin\"}"}}
+
+
 # --- the block types disagree on WHERE the text sits ------------------------
 
 def test_reasoning_text_from_details_reads_the_summary_field():

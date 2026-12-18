@@ -172,14 +172,15 @@ class HTTPXStreamingMixin:
                 "type": "function",
                 "function": {"name": "", "arguments": ""}
             }
-        if "id" in tc_delta:
+        # Some providers repeat ``"id": ""`` (and empty type/name) on every
+        # later chunk of the same call; only a non-empty id may set it, or the
+        # call loses its id and its tool result is dropped as orphaned.
+        if tc_delta.get("id"):
             accumulated[index]["id"] = tc_delta["id"]
         if "function" in tc_delta:
-            func_delta = tc_delta["function"]
-            if "name" in func_delta:
-                accumulated[index]["function"]["name"] += func_delta["name"]
-            if "arguments" in func_delta:
-                accumulated[index]["function"]["arguments"] += func_delta["arguments"]
+            func_delta = tc_delta["function"] or {}
+            accumulated[index]["function"]["name"] += func_delta.get("name") or ""
+            accumulated[index]["function"]["arguments"] += func_delta.get("arguments") or ""
         for key, value in tc_delta.items():
             if key not in ("index", "id", "type", "function") and value is not None:
                 accumulated[index][key] = value
