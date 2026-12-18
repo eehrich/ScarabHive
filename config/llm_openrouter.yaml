@@ -85,6 +85,17 @@ llm_system:
       extends: openrouter-gemini-hydrogen
       max_tokens: 0
 
+    # Gemini Helium (18.12.2026): Hydrogen's successor, same price 1.50 / 7.50 per M
+    # (regular price). OpenRouter lists 65536 as its output cap.
+    openrouter-gemini-helium:
+      extends: openrouter-gemini
+      model: google/gemini-helium
+      context_window: 1048576     # no long-context tier
+
+    openrouter-gemini-helium-unlimited:
+      extends: openrouter-gemini-helium
+      max_tokens: 0
+
     # Gemini 4 Carbon (12.11.2026): Argon's sibling for coding and agentic work, same
     # price. AI Studio's standard endpoint caps the output at 32768, Vertex's regional
     # ones at 65536; flex, priority and Vertex global do not.
@@ -503,6 +514,16 @@ llm_system:
     or-gemini-hydrogen-unlimited:
       model_ref: openrouter-gemini-hydrogen-unlimited
       description: "OpenRouter Gemini 4 Hydrogen - No output token limit"
+      max_steps: 500
+
+    or-gemini-helium:
+      model_ref: openrouter-gemini-helium
+      description: "OpenRouter Gemini Helium"
+      max_steps: 500
+
+    or-gemini-helium-unlimited:
+      model_ref: openrouter-gemini-helium-unlimited
+      description: "OpenRouter Gemini Helium - No output token limit"
       max_steps: 500
 
     or-gemini-carbon:

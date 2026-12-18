@@ -138,6 +138,22 @@ llm_system:
       extends: gemini-4-argon-batch
       model: gemini-4-hydrogen
 
+    # Gemini Helium (18.12.2026): Hydrogen's successor, same price (1.50 / 7.50 per M);
+    # everything else as Hydrogen. The API also lists it as gemini-4-helium.
+    gemini-helium:
+      extends: gemini-4-hydrogen
+      model: gemini-helium
+
+    gemini-helium-nostream:
+      extends: gemini-helium
+      include_thoughts: false
+      capabilities:
+        streaming: false
+
+    gemini-helium-batch:
+      extends: gemini-4-hydrogen-batch
+      model: gemini-helium
+
     # Gemini 4 Carbon (12.11.2026): Argon's sibling for coding and agentic work, same price;
     # everything else as Argon.
     gemini-4-carbon:
@@ -599,6 +615,21 @@ llm_system:
     gemini-hydrogen-batch:
       model_ref: gemini-4-hydrogen-batch
       description: "Google Gemini 4 Hydrogen (batch)"
+      max_steps: 500
+
+    gemini-helium:
+      model_ref: gemini-helium-nostream
+      description: "Google Gemini Helium"
+      max_steps: 500
+
+    gemini-helium-stream:
+      model_ref: gemini-helium
+      description: "Google Gemini Helium"
+      max_steps: 500
+
+    gemini-helium-batch:
+      model_ref: gemini-helium-batch
+      description: "Google Gemini Helium (batch)"
       max_steps: 500
 
     gemini-carbon:

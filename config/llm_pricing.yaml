@@ -99,6 +99,13 @@ gemini-4-hydrogen:
   cached_input: 0.075
   batch_discount: 0.5
 
+# Hydrogen's successor, same regular price (OpenRouter 18.12.2026). Implicit caching only.
+gemini-helium:
+  input: 1.50
+  output: 7.50
+  cached_input: 0.075
+  batch_discount: 0.5
+
 # Regular price (no promotion, OpenRouter 19.11.2026). Implicit caching only.
 gemini-4-neon:
   input: 3.00
@@ -397,6 +404,12 @@ google/gemini-4-carbon:
 
 # Regular price, no promotion (endpoints report discount 0, 12.11.2026).
 google/gemini-4-hydrogen:
+  input: 1.50
+  output: 7.50
+  cached_input: 0.075
+
+# Regular price, same as Hydrogen (OpenRouter 18.12.2026).
+google/gemini-helium:
   input: 1.50
   output: 7.50
   cached_input: 0.075
