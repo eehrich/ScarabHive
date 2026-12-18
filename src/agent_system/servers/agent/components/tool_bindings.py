@@ -16,7 +16,8 @@ with its own on top -- it can only be held tighter; an AgentCaller call goes thr
 other run it starts (an agent or a machine called as a tool) starts with bindings of its own (none, unless its caller
 passes some); a run that must stay inside its bindings gets no such tool, its allowlist decides that. The model
 sees a bound parameter in the tool's schema as before (schemas are shared by every session of an agent, for the
-prompt cache); a call that asks for another value is refused with the value to leave out. A parameter a server
+prompt cache); a call that asks for another value is refused with the value to leave out, while an empty or null
+value asks for nothing and gets the bound one. A parameter a server
 takes only from bindings (``bound_only:`` in its schema.yaml -- file_ops's ``root``) is in no schema at all: its
 value reaches the tool under ``_bound``.
 
@@ -104,8 +105,11 @@ def hold(bindings: Optional[Bindings], tool_name: str, server_name: Optional[str
                         "this run's tool bindings fix")
     shown = {key: value for key, value in values.items() if key not in hidden}
     for key, value in shown.items():
-        if key in params and params[key] != value:
-            return params, (f"{key} is fixed to {value!r} for this run; this call asked for {params[key]!r}. "
+        # A model fills optional parameters with '' or null: that asks for no value, and the bound one goes in.
+        asked = params.get(key)
+        blank = asked is None or (isinstance(asked, str) and not asked.strip())
+        if not blank and asked != value:
+            return params, (f"{key} is fixed to {value!r} for this run; this call asked for {asked!r}. "
                             f"Leave {key} out.")
     bound = {key: value for key, value in values.items() if key in hidden}
     return {**params, **shown, **({"_bound": bound} if bound else {})}, None

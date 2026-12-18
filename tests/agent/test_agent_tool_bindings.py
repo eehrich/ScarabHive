@@ -120,6 +120,15 @@ class TestTheModelsCalls:
         refused = model.tool_results()["c3"]
         assert refused["status"] == "error" and "path is fixed to 'out.md'" in refused["error"]
 
+    async def test_a_blank_value_asks_for_nothing_and_gets_the_bound_one(self):
+        """A model fills optional parameters with '' or null; refusing that cost a step per call."""
+        files, model = await _run(_call("c1", "files_write", text="a", path=""),
+                                  _call("c2", "files_write", text="b", path="  "),
+                                  _call("c3", "files_write", text="c", path=None))
+        assert [(n, p["path"], p["text"]) for n, p in files.received] == [("write", "out.md", "a"),
+                                                                          ("write", "out.md", "b"),
+                                                                          ("write", "out.md", "c")], model.tool_results()
+
     async def test_a_named_tool_without_the_parameter_does_not_run_and_others_are_free(self):
         files, model = await _run(_call("c1", "files_note", text="named"), _call("c2", "files_note", text="free"),
                                   bindings={"files/*": {"path": "out.md"}})

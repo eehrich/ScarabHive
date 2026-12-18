@@ -160,7 +160,8 @@ values. A tool no pattern matches is not touched.
 A bound parameter is the run's, not the model's: it is left out of the tool
 list the CLI sees, set in every call, and a call that names it with another
 value is refused -- the model learns it asked for the wrong thing instead of
-being corrected without a word. A tool a pattern matches that does not take
+being corrected without a word. An empty or null value asks for nothing: the
+run's value goes in. A tool a pattern matches that does not take
 the parameter, or that two patterns hold to different values, is not shown
 and cannot be called with this token: it could not be held to the run's
 values. The values go in after the runner's pre_tool_call hooks, in
