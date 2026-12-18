@@ -241,7 +241,7 @@ def test_a_package_the_plugin_carries_is_no_finding(tmp_path):
     assert _third_party_imports(plugin) == {"inner", "numpy"}
 
 
-def test_scan_covers_packages_without_a_manifest():
+def test_scan_covers_packages_without_a_manifest(tmp_path, monkeypatch):
     """A package with no plugin.toml must be scanned, not skipped.
 
     The enumeration used to require a manifest, so a package without one was
@@ -249,17 +249,33 @@ def test_scan_covers_packages_without_a_manifest():
     guard saw it. It has a manifest now, which is exactly why this needs its
     own test: with every offender declared, reverting the enumeration would
     leave the suite green and the hole open.
+
+    The test builds its own plugin roots. Whether a real root still holds a
+    package without a manifest depends on which roots a checkout has, and
+    tells nothing about the enumeration: with every package declared, the
+    test would fail in every checkout that has a further root.
     """
-    if not any(d.is_dir() and d.name.isidentifier() for d in (REPO_ROOT / "src").glob("plugins_*")):
-        pytest.skip("every package under src/plugins has a manifest; the examples live in further roots")
+    for root, name, manifest in (("plugins", "declared", True), ("plugins", "bare", False),
+                                 ("plugins_extra", "also_bare", False), ("plugins", "_private", False),
+                                 ("plugins", ".hidden", False)):
+        package = tmp_path / "src" / root / name
+        package.mkdir(parents=True)
+        if manifest:
+            (package / "plugin.toml").write_text(
+                '[plugin]\nname = "declared"\ndependencies = ["numpy>=2"]\n', encoding="utf-8")
+    (tmp_path / "src" / "plugins" / "loose.py").write_text("", encoding="utf-8")
+    monkeypatch.setattr(sys.modules[__name__], "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(sys.modules[__name__], "PLUGIN_ROOTS", ["plugins", "plugins_extra", "plugins_absent"])
+
     dirs = _plugin_dirs()
+
+    assert [(d.parent.name, d.name) for d in dirs] == [
+        ("plugins", "bare"), ("plugins", "declared"), ("plugins_extra", "also_bare")]
     manifestless = [d for d in dirs if not (d / "plugin.toml").exists()]
-    assert manifestless, (
-        "no manifest-less package left to prove the enumeration covers them — "
-        "if that is really true, this test and the empty-set branch in "
-        "_declared() can go")
+    assert [d.name for d in manifestless] == ["bare", "also_bare"]
     for d in manifestless:
         assert _declared(d) == set(), f"{d.name}: expected an empty declaration set"
+    assert _declared(tmp_path / "src" / "plugins" / "declared") == {"numpy"}
 
 
 def test_every_import_is_declared_in_core_or_the_plugins_toml():
