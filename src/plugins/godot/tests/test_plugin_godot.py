@@ -26,8 +26,8 @@ from websockets.asyncio.server import serve
 from agent_system.config.models import AgentSystemConfig, ToolServerConfig
 from agent_system.tools.status import StatusPhase, get_status_bus
 from plugins.godot.plugin import PLUGIN_FACTORY
-from plugins.godot.server import (ADDON_RES_PATH, ADDON_SOURCE, dedupe_load_failures,
-                                  parse_godot_stderr)
+from plugins.godot.base import ADDON_RES_PATH, ADDON_SOURCE
+from plugins.godot.stderr import dedupe_load_failures, parse_godot_stderr
 
 STUB = Path(__file__).parent / "godot_stub.py"
 PNG = b"\x89PNG\r\n\x1a\n" + b"x" * 300
@@ -479,7 +479,7 @@ def test_the_tree_kill_reaps_through_the_popen():
     returncode stayed None and the reaped-process guard no longer held."""
     import subprocess
 
-    from plugins.godot import server as mod
+    from plugins.godot import process as mod
     proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"])
     mod._kill_tree(proc)
     assert proc.returncode is not None
@@ -488,7 +488,7 @@ def test_the_tree_kill_reaps_through_the_popen():
 def test_the_binary_gets_no_stdin(server, project, monkeypatch):
     import subprocess
 
-    from plugins.godot import server as mod
+    from plugins.godot import process as mod
     seen = {}
     real = subprocess.Popen
 
@@ -502,7 +502,7 @@ def test_the_binary_gets_no_stdin(server, project, monkeypatch):
 
 
 def test_a_character_split_across_two_reads_is_decoded_whole():
-    from plugins.godot import server as mod
+    from plugins.godot import process as mod
     data = "Größe ✓".encode("utf-8")
     chunks = [data[:3], data[3:9], data[9:]]  # both multibyte characters cut
     assert mod._text(chunks) == "Größe ✓"
@@ -514,7 +514,7 @@ def test_the_tree_kill_leaves_a_reaped_process_alone(monkeypatch):
 
     import psutil
 
-    from plugins.godot import server as mod
+    from plugins.godot import process as mod
     proc = subprocess.Popen([sys.executable, "-c", "pass"])
     proc.wait()
     touched = []
@@ -1150,7 +1150,8 @@ def test_clip_bounds_a_dict_with_no_list_to_halve():
     """A scene tree is a dict of dicts; a screenshot through the passthrough
     is a dict with one huge string. Neither has a list, and both came back
     whole with `truncated: True` before this guard."""
-    from plugins.godot.server import GodotServer, MAX_RESULT_CHARS
+    from plugins.godot.base import MAX_RESULT_CHARS
+    from plugins.godot.server import GodotServer
     big_string, note = GodotServer._clip({"image_base64": "x" * 200_000, "width": 1})
     assert len(json.dumps(big_string)) <= MAX_RESULT_CHARS and "image_base64" in note
     assert big_string["width"] == 1

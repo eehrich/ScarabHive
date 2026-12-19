@@ -1,7 +1,7 @@
 """A run's output is bounded in memory: the head and the latest part are kept."""
 import io
 
-from plugins.godot.server import _drain, _text
+from plugins.godot.process import _drain, _text
 
 
 def test_a_long_output_keeps_head_and_tail_within_the_cap():
