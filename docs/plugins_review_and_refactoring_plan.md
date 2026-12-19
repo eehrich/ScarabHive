@@ -176,7 +176,7 @@ small enough to review on its own. Order: shared mechanism first, then its users
 | File | Split into |
 |---|---|
 | `llm_openai_compat/httpx_client.py` | `openrouter_routing.py`, `chat_payload.py`, `body_errors.py`, `sse.py`; one `_request_events` generator for stream and non-stream like `openai_responses_client` (fixes the retry-loop bug) |
-| `llm_gemini/gemini_utils.py` | conversion / stream detectors / thinking config / errors (errors → `llm_common`); batch uses the shared converters |
+| `llm_gemini/gemini_utils.py` | Done: `gemini_tool_filter.py`, `gemini_request_size.py`, `gemini_stream.py` (loop and progress detectors, filter reason, usage), `gemini_thinking.py`, `gemini_request_end.py` (`RequestEnd`, refusals, the error after retries); `gemini_utils.py` keeps the conversion and `prepare_messages_for_gemini`; open: errors → `llm_common`, batch on the shared converters |
 | `context_engineer/compaction.py` | `compaction_config.py`, `message_model.py`, `media.py` (`MediaCompactor`), `layers.py`, `archiving.py` |
 | `context_engineer/hooks.py` | `session_registry.py`, `token_reading.py`, pure `gate.py` (`decide_gate(...)`), `restoration.py`, `tool_handlers.py` |
 | `context_summarizer/hooks.py` | Done: `base.py` (config, history, summarizer LLM), `tokens.py`, `messages.py`, on it `summarizing.py`, `summarize.py` (the hook, cut into trigger, running-turn heads, stamp, apply; one `_record_unapplied` for the three runs that change nothing); `usage.py` |

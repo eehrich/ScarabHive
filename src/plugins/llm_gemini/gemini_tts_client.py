@@ -438,7 +438,7 @@ def _usage_from(response: Any) -> Optional[dict]:
             # pricing.normalize_usage looks for them under this exact nesting.
             # Dropped, a cached synthesis was priced as if every prompt token
             # had been read fresh -- the one direction that overstates spend.
-            # gemini_batch.py and gemini_utils.py read the same field off the
+            # gemini_batch.py and gemini_stream.py read the same field off the
             # same SDK object; only this reader did not.
             usage["prompt_tokens_details"] = {"cached_tokens": cached}
         if total is not None:

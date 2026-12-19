@@ -46,13 +46,10 @@ from .gemini_signatures import (
     current_turn_start, replay_signatures, signature_b64, signature_bytes, signed_call,
     text_signature, text_signature_details,
 )
-from .gemini_utils import (
-    build_thinking_config,
-    extract_available_tool_names,
-    extract_usage_from_metadata,
-    filter_unavailable_tool_calls_dict,
-    function_response_body,
-)
+from .gemini_stream import extract_usage_from_metadata
+from .gemini_thinking import build_thinking_config
+from .gemini_tool_filter import extract_available_tool_names, filter_unavailable_tool_calls_dict
+from .gemini_utils import function_response_body
 from typing import Callable, TypeVar
 
 logger = logging.getLogger(__name__)

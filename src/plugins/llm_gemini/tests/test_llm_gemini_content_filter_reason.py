@@ -12,7 +12,7 @@ from google.genai import types
 
 from agent_system.llm.models import ChatMessage
 from plugins.llm_gemini.gemini_sdk_client import GeminiSDKClient
-from plugins.llm_gemini.gemini_utils import content_filter_reason
+from plugins.llm_gemini.gemini_stream import content_filter_reason
 
 
 def test_a_safety_stop_names_its_reason_message_and_blocked_categories():

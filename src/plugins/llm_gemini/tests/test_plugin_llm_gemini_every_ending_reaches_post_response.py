@@ -19,7 +19,7 @@ from agent_system.llm.models import (ChatMessage, LLMConnectionError, LLMQuotaEx
                                      LLMRateLimitError, LLMServerError)
 from plugins.llm_gemini.gemini_client import GeminiClient
 from plugins.llm_gemini.gemini_sdk_client import GeminiSDKClient
-from plugins.llm_gemini.gemini_utils import extract_usage_from_metadata
+from plugins.llm_gemini.gemini_stream import extract_usage_from_metadata
 from plugins.llm_gemini.provider import build_gemini, build_gemini_sdk, make_batch_backend
 
 # google-genai subclasses aiohttp.ClientSession, which aiohttp warns about;

@@ -21,7 +21,7 @@ Audit findings these tests pin down:
 import pytest
 
 from agent_system.config.models import LLMModelConfig
-from plugins.llm_gemini.gemini_utils import (
+from plugins.llm_gemini.gemini_thinking import (
     adjust_thinking_for_retry,
     apply_retry_thinking_config,
     build_thinking_config,

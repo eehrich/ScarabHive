@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from agent_system.llm.models import LLMConnectionError
-from plugins.llm_gemini.gemini_utils import is_refusal, raise_after_retries
+from plugins.llm_gemini.gemini_request_end import is_refusal, raise_after_retries
 
 
 def _certificate_failure() -> httpx.ConnectError:

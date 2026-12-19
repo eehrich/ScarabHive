@@ -33,7 +33,7 @@ from plugins.llm_common.api_keys import _shown
 from plugins.llm_common.cancellation import await_call
 from plugins.llm_common.http_status import RETRYABLE_STATUS, retry_after_seconds
 
-from .gemini_utils import extract_usage_from_metadata
+from .gemini_stream import extract_usage_from_metadata
 
 if TYPE_CHECKING:
     from agent_system.config.models import ImageModelConfig

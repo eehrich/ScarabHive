@@ -7,10 +7,10 @@ See: https://github.com/google/generative-ai-python/issues/209
 """
 import pytest
 
+from plugins.llm_gemini.gemini_tool_filter import filter_unavailable_tool_calls
 from plugins.llm_gemini.gemini_utils import (
     convert_openai_messages_to_gemini,
     _merge_consecutive_same_role_messages,
-    filter_unavailable_tool_calls,
 )
 from agent_system.llm.models import ChatMessage
 
@@ -591,7 +591,7 @@ class TestFilterUnavailableToolCallsDict:
 
     def test_no_filtering_when_all_tools_available(self):
         """Test that dict messages are unchanged when all tools are available."""
-        from plugins.llm_gemini.gemini_utils import filter_unavailable_tool_calls_dict
+        from plugins.llm_gemini.gemini_tool_filter import filter_unavailable_tool_calls_dict
         
         messages = [
             {"role": "user", "content": "Check weather"},
@@ -621,7 +621,7 @@ class TestFilterUnavailableToolCallsDict:
 
     def test_filter_unavailable_tool_calls_dict(self):
         """Test that unavailable tool calls are converted to text in dict format."""
-        from plugins.llm_gemini.gemini_utils import filter_unavailable_tool_calls_dict
+        from plugins.llm_gemini.gemini_tool_filter import filter_unavailable_tool_calls_dict
         
         messages = [
             {"role": "user", "content": "Do stuff"},
@@ -656,7 +656,7 @@ class TestFilterUnavailableToolCallsDict:
 
     def test_empty_available_tools_filters_all_dict(self):
         """Test that empty available tools removes all tool calls in dict format."""
-        from plugins.llm_gemini.gemini_utils import filter_unavailable_tool_calls_dict
+        from plugins.llm_gemini.gemini_tool_filter import filter_unavailable_tool_calls_dict
         
         messages = [
             {"role": "user", "content": "Hello"},
@@ -687,7 +687,7 @@ class TestFilterUnavailableToolCallsDict:
 
     def test_no_tool_calls_unchanged_dict(self):
         """Test that dict messages without tool calls are unchanged."""
-        from plugins.llm_gemini.gemini_utils import filter_unavailable_tool_calls_dict
+        from plugins.llm_gemini.gemini_tool_filter import filter_unavailable_tool_calls_dict
         
         messages = [
             {"role": "user", "content": "Hello"},

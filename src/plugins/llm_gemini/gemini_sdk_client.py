@@ -40,23 +40,21 @@ from agent_system.llm.structured_output import JSON_OBJECT, JSON_SCHEMA, Respons
 from agent_system.llm.retry_utils import parse_retry_delay, is_rate_limit_error
 from plugins.llm_common.quota import quota_exhausted
 from .gemini_signatures import signature_b64, signature_bytes, signed_call, text_signature_details
-from .gemini_utils import (
+from .gemini_request_end import RequestEnd, is_refusal, raise_after_retries
+from .gemini_request_size import compact_contents_for_byte_limit
+from .gemini_stream import (
     content_filter_reason,
-    RequestEnd,
-    adjust_thinking_for_retry,
-    build_thinking_config,
-    compact_contents_for_byte_limit,
-    convert_openai_messages_to_gemini,
-    convert_openai_tools_to_gemini,
-    extract_available_tool_names,
     extract_usage_from_metadata,
-    filter_unavailable_tool_calls,
-    is_refusal,
-    raise_after_retries,
-    response_format_fields,
     StreamingLoopDetector,
     ThinkingProgressTracker,
 )
+from .gemini_thinking import (
+    adjust_thinking_for_retry,
+    build_thinking_config,
+    response_format_fields,
+)
+from .gemini_tool_filter import extract_available_tool_names, filter_unavailable_tool_calls
+from .gemini_utils import convert_openai_messages_to_gemini, convert_openai_tools_to_gemini
 
 logger = logging.getLogger(__name__)
 

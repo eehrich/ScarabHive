@@ -21,21 +21,20 @@ from agent_system.llm.structured_output import JSON_OBJECT, JSON_SCHEMA, Respons
 from agent_system.llm.retry_utils import parse_retry_delay, is_rate_limit_error
 from plugins.llm_common.quota import quota_exhausted
 from .gemini_signatures import signature_b64, signed_call, text_signature_details
-from .gemini_utils import (
-    RequestEnd,
-    adjust_thinking_for_retry,
-    apply_retry_thinking_config,
-    build_thinking_config,
+from .gemini_request_end import RequestEnd, is_refusal, raise_after_retries
+from .gemini_stream import (
     content_filter_reason,
-    convert_openai_tools_to_gemini,
     extract_usage_from_metadata,
-    is_refusal,
-    prepare_messages_for_gemini,
-    raise_after_retries,
-    response_format_fields,
     StreamingLoopDetector,
     ThinkingProgressTracker,
 )
+from .gemini_thinking import (
+    adjust_thinking_for_retry,
+    apply_retry_thinking_config,
+    build_thinking_config,
+    response_format_fields,
+)
+from .gemini_utils import convert_openai_tools_to_gemini, prepare_messages_for_gemini
 
 logger = logging.getLogger(__name__)
 
