@@ -51,7 +51,7 @@ class McpGatewayPlugin(SchemaBasedPluginWebInterface):
         port = int(os.getenv("PORT") or getattr(network, "port", 0) or 8000)  # as agent_system.app.run takes it
         host = str(os.getenv("HOST") or getattr(network, "host", "") or "")
         # A wildcard bind is reached on loopback; an IPv6 address goes in brackets.
-        host = "127.0.0.1" if host in ("", "0.0.0.0", "::") else host
+        host = "127.0.0.1" if host in ("", "0.0.0.0", "::") else host  # noqa: S104 -- a map of wildcard addresses to loopback, not a bind
         self.api_address = f"http://{f'[{host}]' if ':' in host else host}:{port}/plugins/{name}/mcp"
         self._listener: Any = None          # the uvicorn server of its own listener, while one runs
         self._listener_task: Optional[asyncio.Task] = None

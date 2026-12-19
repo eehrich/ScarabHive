@@ -571,7 +571,15 @@ def setup_role_logging(logging_config: Any, role: str) -> Optional[str]:
     if not path:
         base = Path(logging_config.file or "logs/agent.log")
         path = str(base.with_name(f"{base.stem or 'agent'}-{role}{''.join(base.suffixes) or '.log'}"))
-    return setup_logging(logging_config.enabled, logging_config.level, path,
-                         rotation_enabled=logging_config.rotation_enabled,
-                         max_bytes=logging_config.max_bytes,
-                         backup_count=logging_config.backup_count)
+    written = setup_logging(logging_config.enabled, logging_config.level, path,
+                            rotation_enabled=logging_config.rotation_enabled,
+                            max_bytes=logging_config.max_bytes,
+                            backup_count=logging_config.backup_count)
+    days = int(getattr(logging_config, "retention_days", 0) or 0)
+    if written and days > 0:
+        from .log_retention import keep_logs_within
+        try:
+            keep_logs_within(days)
+        except Exception:  # noqa: BLE001 - logging works all the same; the app tries every hour
+            logging.getLogger(__name__).warning("log retention failed", exc_info=True)
+    return written

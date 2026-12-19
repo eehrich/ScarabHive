@@ -34,6 +34,7 @@ from fastapi.background import BackgroundTasks
 
 from agent_system.paths import data_path, resolve_data_path
 from agent_system.plugins.web_base import SchemaBasedPluginWebInterface
+from agent_system.services.user_data import register_user_data_holder
 
 from agent_system.llm.structured_output import STRUCTURED_OUTPUT_INVALID, STRUCTURED_OUTPUT_UNAVAILABLE
 
@@ -178,6 +179,26 @@ class OpenAIApiPlugin(SchemaBasedPluginWebInterface):
         self._busy: set[str] = set()  # sessions with a turn in flight: a conversation takes one turn at a time
         self._turns: set[AgentTurn] = set()  # the turns not settled yet (stop_plugin waits for them)
         self._stopped = False  # stop_plugin ran: the response store is closed, and stays closed until a start
+        # a deleted user's responses go with the account (agent_system/services/user_data.py)
+        register_user_data_holder(name, self)
+
+    async def remove_user_data(self, username: str, session_ids: list[str]) -> int:
+        """Delete the responses of a deleted user and what is kept for their sessions."""
+        store = ResponseStore(self.responses_db) if self._stopped else self.store
+        try:
+            return await asyncio.to_thread(store.delete_user, username, session_ids)
+        finally:
+            if store is not self._store:
+                store.close()
+
+    async def export_user_data(self, username: str, session_ids: list[str]) -> dict[str, list]:
+        """The user's responses and instructions, for their export."""
+        store = ResponseStore(self.responses_db) if self._stopped else self.store
+        try:
+            return await asyncio.to_thread(store.export_user, username, session_ids)
+        finally:
+            if store is not self._store:
+                store.close()
 
     async def call(self, tool: Optional[str] = None, params: Optional[dict] = None, *args: Any, **kwargs: Any):
         return {"status": "ok", "name": self.name, "type": "web_only", "active": True}

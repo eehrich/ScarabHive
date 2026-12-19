@@ -395,6 +395,18 @@ class UsageDatabase:
             return False
         return row is not None
 
+    def delete_sessions(self, session_ids: List[str]) -> int:
+        """Delete the snapshots of sessions whose user was deleted; the per-agent totals stay (they name no
+        session). The rows deleted."""
+        from agent_system.services.user_data import removed_sessions_table
+        conn = self._get_conn()
+        with conn:
+            sessions = removed_sessions_table(conn, session_ids)
+            deleted = conn.execute(f"DELETE FROM usage_snapshots WHERE session_id IN ({sessions})").rowcount
+            deleted += conn.execute(f"DELETE FROM session_invalidations WHERE session_id IN ({sessions})").rowcount
+            conn.execute("DELETE FROM removed_sessions")
+        return deleted
+
     def clear(self) -> None:
         try:
             conn = self._get_conn()

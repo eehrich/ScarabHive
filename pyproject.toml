@@ -70,6 +70,7 @@ test = [
     "pytest-cov>=6.0.0",
     "pytest-xdist>=3.6",
     "anyio>=3.0",
+    "setuptools>=77",  # tests/other/test_console_scripts.py reads the commands through setuptools' pyproject reader
 ]
 gpu = [
     "onnxruntime-gpu>=1.20.0",  # For systems with NVIDIA GPU - replaces onnxruntime
@@ -82,7 +83,14 @@ exclude = [".venv", ".pytest_cache", "*.egg-info", "logs", "docs", "src/**/__pyc
 [tool.ruff.lint]
 # Ruff's default set before 0.16 (which widened it to ~400 rules). Named here so
 # that a newer ruff's default does not apply; CI pins the ruff version as well.
-select = ["E4", "E7", "E9", "F"]
+select = ["E4", "E7", "E9", "F", "S"]
+# S (flake8-bandit): security checks. Off, as they find nothing to fix here:
+#   S101 assert -- every assert in shipped code narrows a type or states an invariant;
+#        no access or input check relies on one (python -O drops them).
+#   S110/S112 try-except-pass/continue -- a question of error handling, not of security.
+#   S603/S607 a subprocess without a shell / by name on PATH -- every call passes an
+#        argument list (S602/S604, a shell, stay on).
+ignore = ["S101", "S110", "S112", "S603", "S607"]
 
 [tool.ruff.lint.per-file-ignores]
 # Test files commonly re-use pytest fixture names both at module level
@@ -93,8 +101,31 @@ select = ["E4", "E7", "E9", "F"]
 # AND colocated src/plugins*/*/tests/).
 # E731 (lambda assigned to a name) and E741 (ambiguous single-letter var like
 # `l`) are low-signal in test setup — relaxed for tests only.
-"**/test_*.py" = ["F811", "E402", "E702", "E731", "E741"]
-"tests/**/*.py" = ["F811", "E402", "E702", "E731", "E741"]
+# Tests are not shipped: no security rules (S) there -- they assert, use fixed passwords and /tmp paths.
+"**/test_*.py" = ["F811", "E402", "E702", "E731", "E741", "S"]
+"tests/**/*.py" = ["F811", "E402", "E702", "E731", "E741", "S"]
+"**/conftest.py" = ["S"]
+"**/tests/**/*.py" = ["S"]  # fakes and fixtures beside the tests
+# S608 (SQL built from strings), reviewed 2026-12 file by file: what is formatted into the SQL is a table or
+# column name from the code or an allowlist, a "?" list, or a fixed condition; every value is bound as a
+# parameter. A new file builds its SQL under the rule.
+"scripts/session_costs.py" = ["S608"]
+"src/agent_system/auth/database.py" = ["S608"]
+"src/agent_system/plugins/agent_tasks.py" = ["S608"]
+"src/agent_system/run_events.py" = ["S608"]
+"src/agent_system/utils/vector_store/sqlite_vec.py" = ["S608"]
+"src/plugins/agent_eval/runner.py" = ["S608"]
+"src/plugins/comfyui/job_tracker.py" = ["S608"]
+"src/plugins/context_engineer/archival_memory.py" = ["S608"]
+"src/plugins/context_engineer/web_endpoints.py" = ["S608"]
+"src/plugins/context_usage_tracker/database.py" = ["S608"]
+"src/plugins/debate_forum/database.py" = ["S608"]
+"src/plugins/file_checkpoints/store.py" = ["S608"]
+"src/plugins/forge/events.py" = ["S608"]
+"src/plugins/lessons_learned/server.py" = ["S608"]
+"src/plugins/mail/store.py" = ["S608"]
+"src/plugins/message_debugger/database.py" = ["S608"]
+"src/plugins/stategraph/engine/journal.py" = ["S608"]
 
 [tool.mypy]
 python_version = "3.12"

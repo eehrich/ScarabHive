@@ -182,7 +182,7 @@ class _OnnxMiniLM:
         self._tokenizer = self._ready()
         # Configured once, read by every thread after: a tokenizer changed while in use raises.
         self._tokenizer.enable_truncation(max_length=self.MAX_TOKENS)
-        self._tokenizer.enable_padding(pad_id=0, pad_token="[PAD]")  # to the batch's longest
+        self._tokenizer.enable_padding(pad_id=0, pad_token="[PAD]")  # to the batch's longest  # noqa: S106 -- a token type or marker, not a secret
 
     def _ready(self) -> Any:
         """Download, unpack and open the model, one process at a time; its tokenizer.

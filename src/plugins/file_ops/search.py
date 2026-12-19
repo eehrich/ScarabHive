@@ -51,7 +51,7 @@ logger = logging.getLogger(__name__)
 EMBED_BATCH_SIZE = 2000
 
 #: One index pass at a time across processes -- see rebuild_index.
-_PASS_LOCK_NAME = ".file_ops_index_pass.lock"
+_PASS_LOCK_NAME = ".file_ops_index_pass.lock"  # noqa: S105 -- a name or marker, not a secret
 #: How long a FULL rebuild waits for another process's pass. A full pass over
 #: this repository measured 423 s; twice that is a pass that is stuck.
 _FULL_PASS_WAIT = 900.0

@@ -41,21 +41,35 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-def _inherited_methods(tree: ast.Module, src: Path, seen: set | None = None) -> set[str]:
+def _import_stem(node: ast.ImportFrom, src: Path, here: Path | None) -> Path | None:
+    """Where ``node`` imports from, without the suffix: ``src/pkg/mod`` for ``from pkg.mod import ...``, and for
+    ``from .mod import ...`` the module beside ``here`` (the importing file) -- None for one that cannot be placed."""
+    if not node.level:
+        return src.joinpath(*node.module.split(".")) if node.module else None
+    if here is None:
+        return None
+    package = here.parent
+    for _ in range(node.level - 1):
+        package = package.parent
+    return package.joinpath(*node.module.split(".")) if node.module else package
+
+
+def _inherited_methods(tree: ast.Module, src: Path, seen: set | None = None, here: Path | None = None) -> set[str]:
     """The methods the classes of ``tree`` inherit from classes imported out of another module of ``src``
-    (``from pkg.mod import Base``; ``src/pkg/mod.py`` or its ``__init__.py``), those classes' bases included."""
+    (``from pkg.mod import Base``; ``src/pkg/mod.py`` or its ``__init__.py``; ``from .mod import Base`` beside
+    ``here``, the file ``tree`` was read from), those classes' bases included."""
     seen = set() if seen is None else seen
-    imported = {alias.asname or alias.name: (node.module, alias.name)
-                for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module and not node.level
+    imported = {alias.asname or alias.name: (stem, alias.name)
+                for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+                and (stem := _import_stem(node, src, here)) is not None
                 for alias in node.names}
     methods: set[str] = set()
     for cls in (node for node in ast.walk(tree) if isinstance(node, ast.ClassDef)):
         for base in cls.bases:
             if not isinstance(base, ast.Name) or base.id not in imported or imported[base.id] in seen:
                 continue
-            module, name = imported[base.id]
-            seen.add((module, name))
-            stem = src.joinpath(*module.split("."))
+            stem, name = imported[base.id]
+            seen.add((stem, name))
             source = next((p for p in (stem.with_suffix(".py"), stem / "__init__.py") if p.is_file()), None)
             if source is None:
                 continue  # outside the source tree (a library): not ours to look into
@@ -67,7 +81,7 @@ def _inherited_methods(tree: ast.Module, src: Path, seen: set | None = None) -> 
                 methods |= {n.name for n in found.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
                 # its own bases, through its module's imports -- not every class of that module
                 own = [n for n in base_tree.body if isinstance(n, ast.ImportFrom)] + [found]
-                methods |= _inherited_methods(ast.Module(body=own, type_ignores=[]), src, seen)
+                methods |= _inherited_methods(ast.Module(body=own, type_ignores=[]), src, seen, source)
     return methods
 
 
@@ -108,7 +122,7 @@ class ToolSchemaValidator:
         both are shapes the runtime really builds.
         """
         text = (plugin_path / "schema.yaml").read_text(encoding="utf-8")
-        variables = meta.find_undeclared_variables(Environment().parse(text))
+        variables = meta.find_undeclared_variables(Environment().parse(text))  # noqa: S701 -- parsed for its variables, never rendered
         documents = [load_schema_from_dir(plugin_path, {"name": plugin_path.name})]
         if variables - {"name"}:
             present = {**{v: self.PRESENT for v in variables},
@@ -234,6 +248,7 @@ class ToolSchemaValidator:
         would read as missing; it does not occur in the tree today.
         """
         defined: set[str] = set()
+        own: set[str] = set()  # the package's own methods: only these can replace the mixin's routing
         own_call = False
         for py_file in plugin_path.rglob("*.py"):
             if "tests" in py_file.relative_to(plugin_path).parts:
@@ -246,15 +261,17 @@ class ToolSchemaValidator:
             methods = [node for cls in ast.walk(tree) if isinstance(cls, ast.ClassDef)
                        for node in cls.body
                        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
-            defined |= _inherited_methods(tree, plugin_path.parent.parent)
+            defined |= _inherited_methods(tree, plugin_path.parent.parent, here=py_file)
             for node in methods:
-                defined.add(node.name)
+                own.add(node.name)
                 if node.name == "call" and not any(
                         isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute)
                         and sub.func.attr in self.HAND_ON
                         for sub in ast.walk(node)):
                     own_call = True
-        if own_call or "_get_method_name" in defined:
+        defined |= own
+        # the mixin's own _get_method_name, inherited through the bases followed above, is the routing this models
+        if own_call or "_get_method_name" in own:
             self.own_routing.append(plugin_path.name)
             return
         for tool in tools:

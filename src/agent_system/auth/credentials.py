@@ -14,7 +14,7 @@ from typing import Any, Dict, Optional
 from starlette.requests import cookie_parser
 
 #: The cookie a browser session signs in with.
-ACCESS_TOKEN_COOKIE = "access_token"
+ACCESS_TOKEN_COOKIE = "access_token"  # noqa: S105 -- a name or marker, not a secret
 
 
 def first_headers(scope: Dict[str, Any]) -> Dict[bytes, str]:

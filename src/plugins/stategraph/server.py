@@ -21,6 +21,7 @@ from typing import Any, Awaitable, Callable, Optional
 from agent_system import app_state
 from agent_system.core.cancellation import SHUTDOWN
 from agent_system.paths import data_path
+from agent_system.services.user_data import register_user_data_holder
 from agent_system.tools.schema_based import SchemaBasedToolServer
 
 from . import kinds as _kinds  # noqa: F401  -- registers the built-in activity kinds
@@ -165,6 +166,16 @@ class StateGraphServer(SchemaBasedToolServer):
         self._compacted_at = 0.0
         # checked_machines: one validation of every machine at a time, for the tool and the panel's route (API-2)
         self._checks = Coalesced(lambda: asyncio.to_thread(self.service.machine_checks))
+        # a deleted user's runs go with the account (agent_system/services/user_data.py)
+        register_user_data_holder(name, self)
+
+    async def remove_user_data(self, username: str, session_ids: list[str]) -> int:
+        """Terminate and delete the runs of a deleted user and of their sessions."""
+        run_ids = await asyncio.to_thread(self.run_store.user_run_ids, username, session_ids)
+        for run_id in run_ids:
+            if run_id in self.run_manager.live:
+                self.run_manager.control(run_id, "terminate", reason="its user was deleted")
+        return await asyncio.to_thread(self.run_store.delete_runs, run_ids)
 
     # ------------------------------------------------------------ plumbing
     def resolve_runner(self, name: Optional[str] = None) -> Any:

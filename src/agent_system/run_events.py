@@ -127,7 +127,7 @@ def _namespace() -> str:
         space = os.readlink("/proc/self/ns/pid")
     except OSError:      # no such thing here
         space = ""
-    return hashlib.sha1(f"{socket.gethostname()}|{space}".encode()).hexdigest()[:8]
+    return hashlib.sha1(f"{socket.gethostname()}|{space}".encode(), usedforsecurity=False).hexdigest()[:8]
 
 
 NAMESPACE = _namespace()
