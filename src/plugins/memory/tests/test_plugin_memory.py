@@ -19,8 +19,8 @@ from typing import Dict, Any
 from unittest.mock import MagicMock
 import json
 
-from plugins.memory.server import (
-    MemoryServer,
+from plugins.memory.server import MemoryServer
+from plugins.memory.models import (
     Memory,
     MemoryCollection,
     MemoryError,
@@ -796,7 +796,7 @@ def test_exception_hierarchy():
 
 
 if __name__ == "__main__":
-    pytest.main([__file__, "-v", "--cov=plugins.memory.server", "--cov-report=html"])
+    pytest.main([__file__, "-v", "--cov=plugins.memory", "--cov-report=html"])
 
 
 class TestNotFoundCarriesRecovery:

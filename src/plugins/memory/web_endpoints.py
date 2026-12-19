@@ -18,7 +18,7 @@ from agent_system.auth.session_access import may_see_session
 from agent_system.plugins.schema_router import create_schema_router
 from agent_system.ui.resources import ui_templates
 
-from .server import ChromaDBError, StorageError
+from .models import ChromaDBError, StorageError
 
 # the session ids the session manager hands out: the id names a file and a vector collection, so nothing else gets in
 SESSION = Query(..., pattern=r"^[A-Za-z0-9_-]+$", description="The session whose memories")

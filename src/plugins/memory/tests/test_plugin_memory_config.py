@@ -212,7 +212,7 @@ class TestHookFallback:
     async def test_a_failing_search_falls_back_to_importance_and_names_the_instance(self, tmp_path):
         from agent_system.hooks.plugin_hook import HookContext, HookType
         from agent_system.llm.models import ChatMessage
-        from plugins.memory.server import ChromaDBError
+        from plugins.memory.models import ChromaDBError
 
         srv = MemoryServer(name="notes", system_config=MagicMock(), server_config=_config(tmp_path))
         srv._store_memory_in_chroma = AsyncMock()
@@ -276,7 +276,7 @@ class TestIdsUnderPressure:
 class TestUpdateWithAFailingIndex:
     @pytest.mark.asyncio
     async def test_a_failed_reindex_keeps_the_memory_as_it_was(self, tmp_path):
-        from plugins.memory.server import ChromaDBError
+        from plugins.memory.models import ChromaDBError
 
         srv = _server(tmp_path)
         srv._store_memory_in_chroma = AsyncMock()
@@ -322,7 +322,7 @@ class TestTheSessionIdNamesAFile:
     @pytest.mark.parametrize("session_id", ["../outside", "a/b", "x.json", ""])
     def test_a_session_id_that_is_no_plain_name_is_refused(self, tmp_path, session_id):
         """The tool's session_id fallback and the hook reached the path unchecked."""
-        from plugins.memory.server import StorageError
+        from plugins.memory.models import StorageError
 
         with pytest.raises(StorageError):
             _server(tmp_path)._get_metadata_path(session_id)
