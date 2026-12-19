@@ -21,8 +21,8 @@ from unittest.mock import MagicMock
 
 from agent_system.llm.message_roles import DEVELOPER
 
-from plugins.todo.server import (
-    TodoServer,
+from plugins.todo.server import TodoServer
+from plugins.todo.models import (
     Task,
     TaskStatus,
     TaskPriority,
@@ -1438,4 +1438,4 @@ async def test_dependencies_set_twice_are_kept_once(server: TodoServer):
     assert (result["task"]["depends_on"], base["task"]["blocks"]) == (["task_001"], ["task_002"])
 
 if __name__ == "__main__":
-    pytest.main([__file__, "-v", "--cov=plugins.todo.server", "--cov-report=html"])
+    pytest.main([__file__, "-v", "--cov=plugins.todo", "--cov-report=html"])

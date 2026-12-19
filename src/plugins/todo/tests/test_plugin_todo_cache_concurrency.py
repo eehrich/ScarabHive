@@ -16,7 +16,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from plugins.todo.server import TodoServer, TaskCollection
+from plugins.todo.models import TaskCollection
+from plugins.todo.server import TodoServer
 
 
 @pytest.fixture
