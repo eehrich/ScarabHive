@@ -57,7 +57,7 @@ states:
 """
 
 SPEND = """\
-from plugins.stategraph.engine.backend import CALL_SPEND
+from plugins.stategraph.engine.backend_calls import CALL_SPEND
 
 calls = []
 
@@ -184,7 +184,7 @@ states:
 
 HANG = """\
 import asyncio
-from plugins.stategraph.engine.backend import CALL_SPEND
+from plugins.stategraph.engine.backend_calls import CALL_SPEND
 
 
 async def fail_later():

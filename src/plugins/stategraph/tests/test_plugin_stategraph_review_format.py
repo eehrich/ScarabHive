@@ -44,7 +44,7 @@ Mutation checks run (each turned the named tests red, then was restored byte-exa
                                                                                   -> test_python_and_imports_outside_the_roots_are_refused
 - runner._execute: current_request_id not set                                     -> test_inside_a_run_the_request_id_is_the_run_id
 - server: on_finish no longer releases the cancellation token                     -> test_the_cancellation_token_is_released_when_the_run_ends
-- backend.make_config_check: the sub_agent_manager type check removed             -> test_a_sam_that_is_no_sub_agent_manager_is_sg007[machine, activity]
+- backend_config.make_config_check: the sub_agent_manager type check removed      -> test_a_sam_that_is_no_sub_agent_manager_is_sg007[machine, activity]
 - debugger._step: the non-container raise / the list-range check removed          -> test_set_through_a_non_container_is_a_409_and_leaves_ctx[its case]
 - service.create_machine: the raw title formatted in again                        -> test_create_machine_title_reads_back_exactly[Review: ..., #1 loop]
 - service.create_machine: the control-character refusal removed                   -> test_create_machine_title_with_a_newline_is_refused
@@ -62,7 +62,8 @@ from typing import Any, Optional
 
 import pytest
 
-from plugins.stategraph.engine.backend import ScarabHiveBackend, make_config_check
+from plugins.stategraph.engine.backend import ScarabHiveBackend
+from plugins.stategraph.engine.backend_config import make_config_check
 from plugins.stategraph.kinds import describe_kinds
 from plugins.stategraph.server import StateGraphServer
 from plugins.stategraph.service import ServiceError

@@ -201,7 +201,7 @@ states:
 """
 
 BUDGET_PY = """\
-from plugins.stategraph.engine.backend import CALL_SPEND
+from plugins.stategraph.engine.backend_calls import CALL_SPEND
 
 calls = []
 
@@ -380,7 +380,7 @@ states:
 """
 
 RETRY_PY = """\
-from plugins.stategraph.engine.backend import CALL_SPEND
+from plugins.stategraph.engine.backend_calls import CALL_SPEND
 
 
 def spend():
@@ -443,7 +443,7 @@ states:
 """
 
 SPEND_FAIL_PY = """\
-from plugins.stategraph.engine.backend import CALL_SPEND
+from plugins.stategraph.engine.backend_calls import CALL_SPEND
 
 
 def spend_and_fail():

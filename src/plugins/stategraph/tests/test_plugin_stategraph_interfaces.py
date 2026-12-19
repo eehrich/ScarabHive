@@ -173,7 +173,7 @@ def test_a_tools_pattern_no_allowed_tool_matches_is_a_warning():
 def test_scope_pattern_problem_reads_the_allowlist():
     from types import SimpleNamespace
 
-    from plugins.stategraph.engine.backend import scope_pattern_problem
+    from plugins.stategraph.engine.backend_config import scope_pattern_problem
 
     config = SimpleNamespace(agent_config=SimpleNamespace(tools=SimpleNamespace(allowed=["files/*", "web"])))
     assert "reaches no server 'store'" in scope_pattern_problem("w", "store/*", config)
@@ -550,7 +550,7 @@ def test_an_interface_ref_is_found_in_a_branch_and_a_map():
 def test_a_bare_wildcard_in_the_allowlist_reaches_every_server():
     from types import SimpleNamespace
 
-    from plugins.stategraph.engine.backend import scope_pattern_problem
+    from plugins.stategraph.engine.backend_config import scope_pattern_problem
 
     config = SimpleNamespace(agent_config=SimpleNamespace(tools=SimpleNamespace(allowed=["*_read"])))
     assert scope_pattern_problem("w", "files/files_read", config) is None

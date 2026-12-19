@@ -18,14 +18,8 @@ resolved configuration, with the matchers the runtime itself uses.
 from __future__ import annotations
 
 import asyncio
-import collections
-import contextlib
-import contextvars
 import fnmatch
-import functools
-import json
 import logging
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional, Protocol
 
 import jsonschema
@@ -33,6 +27,11 @@ import jsonschema
 from agent_system.core import turn_runs
 from agent_system.core.cancellation import SHUTDOWN
 from plugins.stategraph.kinds import ActivityError
+
+from .backend_calls import _protect, _redact, _Spend, _unprotect
+from .backend_transcript import RunTranscript
+# re-exported: callers outside this plugin import it from here
+from .backend_config import make_config_check  # noqa: F401
 
 if TYPE_CHECKING:
     from .activity import ActivityRun
@@ -149,22 +148,6 @@ def validate_answer(value: Any, schema: dict[str, Any]) -> Optional[str]:
     return None
 
 
-#: What a run's session shows of an agent call's task and answer; the instance's session holds them whole.
-SHOWN_CHARS = 2000
-
-
-def _shown(text: str) -> str:
-    return text if len(text) <= SHOWN_CHARS else text[:SHOWN_CHARS] + " [... the agent's session holds it whole]"
-
-
-def _run_message(role: str, content: str) -> dict[str, Any]:
-    """A message of a run's session: written by the plugin, not by a person or a model (``injected_by``)."""
-    from datetime import datetime, timezone
-
-    return {"role": role, "content": content, "injected_by": "stategraph",
-            "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")}
-
-
 def inject(tool: str, args: dict[str, Any], inject_params: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """tool_script's rule: for every fnmatch pattern that matches the tool, its params win over the machine's."""
     merged = dict(args)
@@ -174,7 +157,7 @@ def inject(tool: str, args: dict[str, Any], inject_params: dict[str, dict[str, A
     return merged
 
 
-class ScarabHiveBackend:
+class ScarabHiveBackend(RunTranscript):
     def __init__(self, *, runner: Any, system_config: Any, session_id: str, user_id: Optional[str],
                  token: Any = None, inject_params: Optional[dict[str, dict[str, Any]]] = None,
                  config_check: Optional[Any] = None, nesting: Optional[dict[str, Any]] = None,
@@ -248,9 +231,7 @@ class ScarabHiveBackend:
         fallbacks run as configured."""
         if not profile and not params:
             return None, None
-        from agent_system.llm.factory import override_for_profile
-
-        from agent_system.llm.factory import UnknownLLMProfile
+        from agent_system.llm.factory import UnknownLLMProfile, override_for_profile
 
         config = agent.agent_config
         profile = profile or (advanced and config.advanced_llm_profile) or config.default_llm_profile
@@ -280,7 +261,10 @@ class ScarabHiveBackend:
         (§3.9); the agent's own template_vars stay under them. A continue loads the instance's
         conversation from its stored session, so it holds across a restart of the process.
         """
-        from agent_system.core.request_context import register_request_user, release_request_user_tree
+        from agent_system.core.request_context import (
+            register_request_user,
+            release_request_user_tree,
+        )
 
         if instance_id in self._busy:
             raise ActivityError("config", f"instance {instance_id!r} is already running in this run: "
@@ -478,128 +462,6 @@ class ScarabHiveBackend:
         except ValueError as exc:
             raise ActivityError("config", f"{agent.name}: {exc}") from None
 
-    # ------------------------------------------------------------ the run's own session
-    def _run_sessions(self) -> Any:
-        """The session service of the runner -- the host of runs -- or None: then the run keeps no session."""
-        service = getattr(self.runner, "_session_service", None)
-        return service if getattr(service, "session_manager", None) is not None else None
-
-    async def run_began(self, *, machine: str, title: str, params: dict[str, Any],
-                        category: Optional[str] = None) -> None:
-        """The run's own session, ``sg_<run id>``: its agents' instance sessions are its sub-sessions, so the
-        session list shows the run with them -- under the caller's session when an agent started it (a machine
-        facade, a tool call), at the top of its user's list otherwise. A resume finds it there already. The view
-        of a run: a run never fails over it. ``category`` is the machine's agent group (its ``agent:`` block): the
-        session's agent is the runner, which names none, so the list's folders file the run by this."""
-        service = self._run_sessions()
-        if service is None:
-            return
-        manager, user = service.session_manager, self.user_id or "anonymous"
-        try:
-            await manager.load_session(user, self.session_id)
-            return  # a resume: begun before
-        except Exception:
-            pass
-        try:
-            created = await manager.create_session(
-                user_id=user, title=f"{title or machine} · {self.session_id.removeprefix('sg_')}",
-                agent_name=getattr(self.runner, "name", "stategraph_runner"),
-                llm_profile=getattr(getattr(self.runner, "agent_config", None), "default_llm_profile", None) or "normal",
-                session_id=self.session_id, parent_session_id=(self.nesting or {}).get("session"))
-            # a level below its caller, or the top: the chat opens a session with a depth whose agent it cannot
-            # pick -- the runner is private -- read-only (static/js/shell/sessions.js), so nobody types a message
-            # that would run the runner on the session the run's tool activities use
-            created["depth"] = int((self.nesting or {}).get("depth") or 0) + 1
-            if category:
-                created.setdefault("metadata", {})["category"] = category
-            shown = json.dumps(params, ensure_ascii=False, indent=2) if params else "(none)"
-            created["messages"].append(_run_message("user", f"Run of the state machine `{machine}`, params:\n\n"
-                                                            f"```json\n{shown}\n```"))
-            await manager.save_session(created)
-        except Exception:
-            logger.warning("stategraph: the session of run %s could not be created", self.session_id, exc_info=True)
-
-    async def note(self, text: str) -> None:
-        """What the run tells about itself (an emit activity), as a message in its session."""
-        await self._append(text, "emit")
-
-    async def run_ended(self, *, status: str, final_state: Optional[str], output: Any, error: Any) -> None:
-        """How the run ended, as the answer in its session: status, final state, output or error."""
-        lines = [f"The run ended **{status}**" + (f" in `{final_state}`" if final_state else "") + "."]
-        if error:
-            lines.append(f"\n**{error.get('type', 'error')}**: {error.get('message', '')}" if isinstance(error, dict)
-                         else f"\n{error}")
-        if output is not None:
-            shown = output if isinstance(output, str) else json.dumps(output, ensure_ascii=False, indent=2)
-            lines.append(f"\nOutput:\n\n```json\n{shown}\n```" if not isinstance(output, str) else f"\n{shown}")
-        await self._append("\n".join(lines), "end")
-        if self.ended is not None:
-            try:
-                result = self.ended(status)
-                if asyncio.iscoroutine(result):
-                    await result
-            except Exception:  # the run has ended and is recorded: telling its caller must not change that
-                logger.warning("stategraph: the end of run %s was not handed on", self.session_id, exc_info=True)
-
-    async def _show_call(self, act: "ActivityRun", agent: str, instance_id: str, task: str, request_id: str,
-                         new: bool) -> None:
-        """An agent activity as a call of the run in its session, keyed by the agent run's request id
-        (``tool_request_ids``) -- the chat hangs the run read from the instance's session under it, as it hangs
-        a sub-agent's under the call that spawned it. A new instance is listed among the session's sub-agents
-        (``metadata.sub_agents``, the SAM's shape), which is what makes the chat look for them. Task and answer
-        are cut here (SHOWN_CHARS): the instance's session holds them whole, and the run's session is written
-        anew with every message."""
-        call_id = f"sg_{request_id}"
-        message = _run_message("assistant", "")
-        message.update(tool_calls=[{"id": call_id, "type": "function", "function": {
-            "name": agent, "arguments": json.dumps({"state": act.path, "task": _shown(task)}, ensure_ascii=False)}}],
-            tool_request_ids={call_id: request_id})
-        await self._append_message(message, "call")
-        service = self._run_sessions()
-        if new and service is not None:
-            try:  # merged into what is there (save_session keeps the file's metadata, by design)
-                await service.session_manager.update_session_metadata(
-                    self.user_id or "anonymous", self.session_id, {"sub_agents": {instance_id: {
-                        # not one of the SAM's open statuses: its limits count those, and these are not its
-                        "instance_id": instance_id, "agent_type": agent, "status": "stategraph",
-                        "created_at": message["timestamp"], "task_summary": task[:100]}}})
-            except Exception:
-                logger.warning("stategraph: instance %s was not listed in the session of run %s", instance_id,
-                               self.session_id, exc_info=True)
-
-    async def _show_answer(self, request_id: str, text: str) -> None:
-        """What the call of ``_show_call`` answered, or why it failed -- right behind that call: parallel
-        branches and emits write between a call and its answer, and the chat reads a call's answer from the
-        messages up to the next call."""
-        message = _run_message("tool", _shown(text))
-        message["tool_call_id"] = f"sg_{request_id}"
-        await self._append_message(message, "answer", behind=message["tool_call_id"])
-
-    async def _append(self, content: str, what: str) -> None:
-        """An assistant message in the run's session."""
-        await self._append_message(_run_message("assistant", content), what)
-
-    async def _append_message(self, message: dict[str, Any], what: str, behind: Optional[str] = None) -> None:
-        """A message in the run's session -- at its end, or right behind the call ``behind`` names -- a view of
-        the run: it never fails it."""
-        service = self._run_sessions()
-        if service is None:
-            return
-        manager, user = service.session_manager, self.user_id or "anonymous"
-        try:
-            lock = service.save_lock(self.session_id) if hasattr(service, "save_lock") else None
-            async with lock if lock is not None else contextlib.nullcontext():
-                data = await manager.load_session(user, self.session_id)
-                messages = data["messages"]
-                at = next((i + 1 for i in range(len(messages) - 1, -1, -1)
-                           if any(call.get("id") == behind for call in messages[i].get("tool_calls") or ())),
-                          len(messages)) if behind else len(messages)
-                messages.insert(at, message)
-                await manager.save_session(data)
-        except Exception:
-            logger.warning("stategraph: the %s of run %s was not written to its session", what, self.session_id,
-                           exc_info=True)
-
     async def agent_continue(self, act: "ActivityRun", *, agent: str, instance_id: str, message: str,
                              advanced: bool, vars: dict[str, Any], llm_profile: Optional[str] = None,
                              llm_params: Optional[dict[str, Any]] = None,
@@ -680,352 +542,3 @@ class ScarabHiveBackend:
         return {name: {"value": answer.value, "confidence": answer.confidence,
                        "probabilities": answer.probabilities}
                 for name, answer in result.answers.items()}
-
-
-#: The shortest injected value _redact hides wherever it appears.
-REDACT_MIN = 8
-
-
-def _redact(result: Any, tool: str, inject_params: dict[str, dict[str, Any]]) -> Any:
-    """Injected values never reach the journal, even when a tool echoes its arguments."""
-    # a value worth hiding: text or a number of some length -- an empty one (an unset ${VAR}) would put
-    # "[redacted]" between every character, a short one (5, "true") would garble every text that holds it (API-11)
-    secrets = {str(v) for pattern, extra in inject_params.items() if fnmatch.fnmatchcase(tool, pattern)
-               for v in (extra or {}).values()
-               if isinstance(v, (str, int, float)) and not isinstance(v, bool) and len(str(v)) >= REDACT_MIN}
-    if not secrets:
-        return result
-
-    def scrub(value: Any) -> Any:
-        if isinstance(value, dict):
-            return {k: scrub(v) for k, v in value.items()}
-        if isinstance(value, list):
-            return [scrub(v) for v in value]
-        if isinstance(value, str):
-            for secret in secrets:
-                value = value.replace(secret, "[redacted]")
-        return value
-
-    return scrub(result)
-
-
-# ------------------------------------------------------------------ config checks
-
-@functools.cache
-def _control_tools() -> tuple[str, ...]:
-    """stategraph's tools that save, run or control machines: all of schema.yaml but the read-only ones."""
-    import re
-
-    from plugins.stategraph.server import READ_ONLY_TOOLS
-
-    text = (Path(__file__).resolve().parents[1] / "schema.yaml").read_text(encoding="utf-8")
-    return tuple(tool for tool in re.findall(r'name: "\{\{ name \}\}_(\w+)"', text) if tool not in READ_ONLY_TOOLS)
-
-
-#: The meter of the call activity whose function runs now (CallKind): every LLM call made under it -- by the function,
-#: by the code it calls (a caller's pipeline), by a tool it runs -- adds to it (hooks.StateGraphHooks on
-#: post_llm_response). The context var goes along into tasks the function starts and into its worker thread.
-CALL_SPEND: contextvars.ContextVar[Optional["_Spend"]] = contextvars.ContextVar("stategraph_call_spend",
-                                                                                default=None)
-
-
-class _Spend:
-    """What an agent run cost: its LLM calls and its sub-agents' (their events come as ``sub_run``), each priced by
-    the core's rule -- the provider's billed cost wins, else the price table's estimate. A final event repeats its
-    run's last call: it counts only when it differs (the CLI counts so). LLM calls a tool makes itself are not in
-    the run's events and not in here."""
-
-    def __init__(self, model: Optional[str]) -> None:
-        self.models: dict[str, Optional[str]] = {"": model}  # by run: "" the agent's own, else a sub-agent's run id
-        self.batch: dict[str, bool] = {}
-        self.last: dict[str, Any] = {}
-        self.tokens = {"prompt": 0, "completion": 0, "cached": 0}
-        self.cost = 0.0
-        self.estimated = False
-        self.unpriced = 0
-        #: the calls counted last (hooks.py): each stategraph instance registers the hook and gets its own copy
-        #: of the call's context -- one call must count once, also while parallel calls interleave their hooks
-        self.counted: collections.deque = collections.deque(maxlen=64)
-
-    def add(self, event: dict[str, Any]) -> None:
-        run = ""
-        if event.get("type") == "sub_run" and isinstance(event.get("event"), dict):
-            run, event = str(event.get("run_id") or "?"), event["event"]
-        kind, usage = event.get("type"), event.get("usage")
-        if kind not in ("thinking_complete", "final") or not isinstance(usage, dict):
-            return
-        if kind == "final" and usage == self.last.get(run):
-            return
-        if kind == "thinking_complete" and isinstance(event.get("model"), str) and event["model"]:
-            self.models[run] = event["model"]  # a final names no model, nor a batch: its run's last call does
-            self.batch[run] = event.get("batch") is True
-        self.last[run] = usage
-        self.add_call(usage, self.models.get(run), is_batch=self.batch.get(run, False))
-
-    def add_call(self, usage: dict[str, Any], model: Optional[str], *, is_batch: bool = False) -> None:
-        """One LLM call, priced by the core's rule (what the tracker books for it)."""
-        from agent_system.llm.pricing import normalize_usage, resolve_call_cost
-
-        call = normalize_usage(usage)
-        self.tokens["prompt"] += call.prompt_tokens
-        self.tokens["completion"] += call.completion_tokens
-        self.tokens["cached"] += call.cached_tokens
-        cost, estimated = resolve_call_cost(usage, model, is_batch=is_batch)
-        if cost is None:
-            self.unpriced += 1
-            return
-        self.cost += cost
-        self.estimated = self.estimated or estimated
-
-    def into(self, meta: dict[str, Any]) -> None:
-        """Add to the activity's meta: a feedback round's run adds to the rounds before it."""
-        tokens = meta.setdefault("tokens", {"prompt": 0, "completion": 0, "cached": 0})
-        for key, value in self.tokens.items():
-            tokens[key] = tokens.get(key, 0) + value
-        meta["cost"] = round((meta.get("cost") or 0.0) + self.cost, 6)
-        if self.models.get(""):
-            meta["model"] = self.models[""]
-        if self.estimated:
-            meta["cost_is_estimate"] = True
-        if self.unpriced:  # the cost leaves these out: no billed figure, no price for their model
-            meta["cost_unpriced_calls"] = meta.get("cost_unpriced_calls", 0) + self.unpriced
-
-
-def _protect(act: "ActivityRun", request_id: str) -> None:
-    """A finally or close activity's request runs to its end (§3.10): no cancel of the requests around it cuts it --
-    a terminate of its run, nor a cancel of the caller's request tree above the run; only the platform's forced
-    cancel after the cleanup timeout does."""
-    if act.finalizer:
-        from agent_system.core.cancellation import get_cancellation_manager
-
-        get_cancellation_manager().protect(request_id)
-
-
-def _unprotect(act: "ActivityRun", request_id: str) -> None:
-    if act.finalizer:
-        from agent_system.core.cancellation import get_cancellation_manager
-
-        get_cancellation_manager().unprotect(request_id)
-
-
-def scope_pattern_problem(agent: str, pattern: str, config: Any) -> Optional[str]:
-    """Why an agent activity's ``tools`` pattern can match no tool the agent may call, as far as its configuration
-    shows (its tool names are known only once its servers run): a ``server/tool`` pattern whose server no allowlist
-    entry reaches, or whose tool name lacks that server's prefix -- tool names carry it (``files/files_read``)."""
-    import fnmatch
-
-    if config is None or "/" not in pattern:
-        return None
-    server_part, _, tool_part = pattern.partition("/")
-    tools = getattr(getattr(config, "agent_config", None), "tools", None)
-    allowed = [str(entry) for entry in getattr(tools, "allowed", None) or []]
-    servers = [entry.partition("/")[0] if "/" in entry else entry for entry in allowed]
-    # a wildcard without a slash matches bare tool names (tool_matches_patterns): any server's tools may pass it
-    any_server = any("/" not in entry and "*" in entry for entry in allowed)
-    if not any_server and not any(fnmatch.fnmatchcase(server_part, entry) or fnmatch.fnmatchcase(entry, server_part)
-                                  for entry in servers):
-        return (f"tools: {pattern!r} matches no tool {agent} may call -- its allowlist reaches no server "
-                f"{server_part!r} ({', '.join(allowed) or 'nothing allowed'})")
-    if not any(ch in pattern for ch in "*?[") and not tool_part.startswith(f"{server_part}_"):
-        return (f"tools: {pattern!r} matches no tool -- tool names carry their server's prefix "
-                f"({server_part}/{server_part}_{tool_part})")
-    return None
-
-
-def make_config_check(system_config: Any, *, runner: str, own_instance: str,
-                      is_agent: Optional[Callable[[str], Optional[bool]]] = None, default_runner: Optional[str] = None,
-                      semaphores: Optional[Callable[[], dict[str, Any]]] = None, caller: Optional[str] = None):
-    """SG007: can the configuration run what a machine names? Same matchers as the runtime.
-
-    ``caller``: the agent that wrote a dynamic workflow (service.start_workflow). Its machine may then name only the
-    agents that agent could start through a SAM of its own, and call only the tools it may call itself -- a
-    workflow never reaches further than its author. Without it (every other machine) nothing changes.
-
-    ``runner`` is the runner of a machine whose folder no runner claims (runners.py): a tool question that carries
-    the run's root file (``extra["root"]``, as the validator asks it) is checked against the root's runner, one
-    without it -- the run time's, whose backend knows its runner -- against ``runner``. ``default_runner``: the
-    instance's, when ``runner`` is another: it is a runner too, and no agent to call.
-
-    ``is_agent(name)`` answers from the running registry whether a server is an agent (None: it does not
-    know); without it the configuration alone is checked, and a tool server named as an agent fails at run
-    time instead. ``semaphores()``: the instance's semaphores as its runs read them (else its configuration's).
-    """
-    from agent_system.config.settings import _resolve_server_inheritance, get_tool_server_config
-    from agent_system.servers.agent.components.server_resolution import resolve_longest_prefix
-    from agent_system.servers.agent.tool_schema_builder import tool_matches_patterns
-
-    from plugins.stategraph.runners import DEFAULT_RUNNER, runner_names, runner_of
-
-    servers = getattr(getattr(system_config, "plugins", None), "servers", None) or {}
-    runners = runner_names(system_config, runner) | ({default_runner} if default_runner else set())
-    @functools.cache
-    def final_type(name: str) -> str:
-        try:
-            return _resolve_server_inheritance(name, system_config)[0]
-        except Exception:
-            return str(getattr(servers.get(name), "type", "") or "")
-
-    stategraphs = {own_instance} | {name for name in servers if final_type(name) == "stategraph"}
-
-    sams = sorted(name for name in servers if final_type(name) == "sub_agent_manager")
-
-    def may_call(config: Any, tool: str, owner: str) -> bool:
-        tools = getattr(getattr(config, "agent_config", None), "tools", None)
-        allowed = list(getattr(tools, "allowed", None) or [])
-        blocked = list(getattr(tools, "blocked", None) or [])
-        return tool_matches_patterns(tool, owner, allowed) and not tool_matches_patterns(tool, owner, blocked)
-
-    def own_reason(name: str) -> Optional[str]:
-        """Why agent ``name`` itself would save, start or control machines; None when it would not."""
-        if name in runners or any((getattr(server(sg), "runner_agent", None) or DEFAULT_RUNNER) == name
-                                  for sg in stategraphs if server(sg) is not None):
-            return f"{name!r} is a runner: it hosts runs' tool activities and is no agent to call"
-        if final_type(name) == "stategraph_machine":
-            return (f"{name!r} runs a machine as an agent: a machine may not start machines -- import that "
-                    "machine and use it as a submachine (machine:)")
-        config = server(name)
-        tool = next((f"{instance}_{tool}" for instance in sorted(stategraphs) for tool in _control_tools()
-                     if config is not None and may_call(config, f"{instance}_{tool}", instance)), None)
-        return f"agent {name!r} may call {tool}: a machine may not save, run or control machines" if tool else None
-
-    @functools.cache
-    def reaching() -> dict[str, str]:
-        """Every configured agent that reaches machines, and why: itself, or an agent it can start through a
-        SAM it may call -- the whole graph at once, walked back from the ones that reach them themselves."""
-        from agent_system.auth.agent_access import agent_allowed
-
-        names = sorted(name for name in servers if server(name) is not None)
-        why = {name: reason for name in names if (reason := own_reason(name))}
-        starters: dict[str, list[tuple[str, str]]] = {}  # spawned -> [(the agent that can start it, through)]
-        for sam in (s for s in sams if server(s) is not None):
-            allowed = list(getattr(server(sam), "allowed_agents", None) or ["*"])  # the SAM's own default
-            blocked = list(getattr(server(sam), "blocked_agents", None) or [])
-            callers = [name for name in names if may_call(server(name), f"{sam}_manage_sub_agent", sam)]
-            for spawned in (n for n in names if callers and agent_allowed(n, allowed, blocked)):
-                starters.setdefault(spawned, []).extend((caller, sam) for caller in callers if caller != spawned)
-        queue = sorted(why)
-        while queue:
-            spawned = queue.pop(0)
-            for caller, sam in starters.get(spawned, []):
-                if caller not in why:
-                    why[caller] = f"agent {caller!r} can start {spawned!r} through {sam} -- {why[spawned]}"
-                    queue.append(caller)
-        return why
-
-    @functools.cache
-    def server(name: str) -> Any:
-        try:
-            config = get_tool_server_config(name, system_config)
-        except Exception:
-            return None
-        return config if config is not None and getattr(config, "enabled", False) else None
-
-    def runner_refuses(tool: str, prefix: str, name: str) -> Optional[str]:
-        """Why runner ``name`` may not call ``tool`` (None: it may): tool activities go through its allowlist."""
-        host = server(name)
-        if host is None:
-            return f"runner agent {name!r} is not configured or not enabled"
-        tools = getattr(getattr(host, "agent_config", None), "tools", None)
-        allowed = list(getattr(tools, "allowed", None) or [])
-        blocked = list(getattr(tools, "blocked", None) or [])
-        if not tool_matches_patterns(tool, prefix, allowed) or tool_matches_patterns(tool, prefix, blocked):
-            return f"{tool!r} is not in {name}'s tool allowlist"
-        return None
-
-    def caller_cannot_start(name: str) -> Optional[str]:
-        """Why the workflow's author could not start agent ``name`` itself (None: it could, or no author)."""
-        if caller is None:
-            return None
-        from agent_system.auth.agent_access import agent_allowed
-
-        author = server(caller)
-        if author is None:
-            return f"the workflow's author {caller!r} is not configured or not enabled"
-        for sam in sams:
-            config = server(sam)
-            if (config is not None and may_call(author, f"{sam}_manage_sub_agent", sam)
-                    and agent_allowed(name, list(getattr(config, "allowed_agents", None) or ["*"]),
-                                      list(getattr(config, "blocked_agents", None) or []))):
-                return None
-        return (f"agent {name!r}: {caller} could not start it through a sub-agent manager of its own, so its "
-                "workflow may not either")
-
-    def caller_cannot_call(tool: str, prefix: str) -> Optional[str]:
-        """Why the workflow's author may not call ``tool`` itself (None: it may, or no author)."""
-        if caller is None:
-            return None
-        author = server(caller)
-        if author is None:
-            return f"the workflow's author {caller!r} is not configured or not enabled"
-        if may_call(author, tool, prefix):
-            return None
-        return f"tool {tool!r} is not in {caller}'s own tool allowlist, so its workflow may not call it"
-
-    def check(what: str, name: str, extra: dict[str, Any]) -> Optional[str]:
-        if what == "vars_from":
-            return None if server(name) is not None else f"agent {name!r} is not configured or not enabled"
-        if what == "agent":  # the backend runs the registered agent itself; the machine file names it
-            config = server(name)
-            if config is None:
-                return f"agent {name!r} is not configured or not enabled"
-            if is_agent is not None and is_agent(name) is False:
-                return f"{name!r} is not an agent"
-            return reaching().get(name) or caller_cannot_start(name)
-        if what == "tool":
-            owner, prefix = resolve_longest_prefix(lambda p: p if p in servers else None, name)
-            if owner is None:
-                return f"tool {name!r}: no configured server owns it (tool names carry the server prefix)"
-            if prefix == own_instance or server(prefix) is not None and final_type(prefix) == "stategraph":
-                return f"tool {name!r} belongs to stategraph itself: a machine may not save, run or control machines"
-            if server(prefix) is not None and final_type(prefix) == "sub_agent_manager":
-                return (f"tool {name!r} belongs to the SAM {prefix}: a machine starts agents with an agent activity, "
-                        "which the run journals and cancels with itself")
-            host, claimed_twice = runner_of(system_config, extra.get("root"), runner)
-            if claimed_twice:
-                return f"tool {name!r}: {claimed_twice}"
-            refused = runner_refuses(name, prefix, host)
-            if refused is None:
-                return caller_cannot_call(name, prefix)
-            return refused if server(host) is None else f"tool {refused} (the runner is the boundary)"
-        if what == "offer":  # an agent: block's name: free -- or this machine's own offer, declared at the start
-            held = servers.get(name)  # the offer is the machine's, whichever instance (sharing its folder) made it
-            same = final_type(name) == "stategraph_machine" and str(getattr(held, "machine", None) or "") == extra.get(
-                "machine")
-            if held is None or same and getattr(held, "from_machine_file", False):
-                return None
-            if same:
-                return (f"a config entry holds {name!r} for this machine: its settings run, not this block's -- "
-                        "remove the entry or name the agent")
-            return f"{name!r} is the name of another server ({final_type(name) or 'unknown type'}); name the agent"
-        if what == "llm_profile":
-            llm = getattr(system_config, "llm_system", None)
-            profiles = getattr(llm, "profiles", None) or {}
-            return None if name in profiles else (f"LLM profile {name!r} is not configured "
-                                                  f"(known: {', '.join(sorted(profiles)) or 'none'})")
-        if what == "profile":
-            llm = getattr(system_config, "llm_system", None)
-            profiles = getattr(llm, "decision_profiles", None) or {}
-            if name not in profiles:
-                return f"decision profile {name!r} is not configured (known: {', '.join(profiles) or 'none'})"
-            return None
-        if what == "tool_scope":  # a warning: an agent activity's literal tools pattern that can reach no tool
-            return scope_pattern_problem(name, extra["pattern"], server(name))
-        if what == "semaphore":  # the acquire and release kinds: the instance's semaphores setting (FEAT-2)
-            known = semaphores() if semaphores is not None else semaphores_of(server(own_instance))
-            if name not in known:
-                return (f"semaphore {name!r} is not in {own_instance}'s semaphores setting (known: "
-                        f"{', '.join(sorted(known)) or 'none'}): a run fails there with error 'config'")
-            return None
-        return None
-
-    return check
-
-
-def semaphores_of(config: Any) -> dict[str, int]:
-    """An instance's ``semaphores`` setting -- ``{name: capacity}`` -- with the entries that are a whole number of
-    at least 1; the others are left out (the server names them)."""
-    raw = getattr(config, "semaphores", None)
-    if not isinstance(raw, dict):
-        return {}
-    return {str(name): capacity for name, capacity in raw.items()
-            if isinstance(capacity, int) and not isinstance(capacity, bool) and capacity >= 1}

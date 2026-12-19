@@ -12,7 +12,7 @@ import textwrap
 
 import pytest
 
-from plugins.stategraph.engine.backend import make_config_check
+from plugins.stategraph.engine.backend_config import make_config_check
 from plugins.stategraph.tests.stategraph_testkit import FASTAPI_PY314, FakeBackend, Harness, errors, found, validate
 
 pytestmark = pytest.mark.filterwarnings(FASTAPI_PY314)

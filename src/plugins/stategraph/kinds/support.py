@@ -27,7 +27,7 @@ def _own_request(act: "ActivityRun") -> tuple[str, Any]:
     calls it makes report under it (the message debugger finds them by it; the run id stays its prefix). A finally
     or close activity's request is protected like an agent's: a terminate does not cut it."""
     from agent_system.tools.status import current_request_id
-    from plugins.stategraph.engine.backend import _protect
+    from plugins.stategraph.engine.backend_calls import _protect
 
     request_id = act.request_id()
     act.meta["request_id"] = request_id
@@ -37,7 +37,7 @@ def _own_request(act: "ActivityRun") -> tuple[str, Any]:
 
 def _end_request(act: "ActivityRun", requested: tuple[str, Any]) -> None:
     from agent_system.tools.status import current_request_id
-    from plugins.stategraph.engine.backend import _unprotect
+    from plugins.stategraph.engine.backend_calls import _unprotect
 
     current_request_id.reset(requested[1])
     _unprotect(act, requested[0])

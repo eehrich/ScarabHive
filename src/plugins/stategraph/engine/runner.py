@@ -36,7 +36,7 @@ from plugins.stategraph.model.spec import parse_duration
 
 from . import run_constants
 from .activity import ReplayDivergence
-from .backend import CALL_SPEND
+from .backend_calls import CALL_SPEND
 from .debugger import Debugger, UnknownState, check_points, known_states, unknown_state
 from .interpreter import Frame, RunAbort, bind_params
 from .journal import ACTIVE_STATUSES, TERMINAL_STATUSES, RunStore, resumable_failure, utc_now
@@ -379,7 +379,7 @@ class RunManager:
         ctx.root = root
         ctx.on_lost = self._drop
         # A run started inside a call function (run_to_end, a tool that runs a machine) is no part of that call's
-        # LLM spend: its own activities count what they cost (backend.CALL_SPEND).
+        # LLM spend: its own activities count what they cost (backend_calls.CALL_SPEND).
         context = contextvars.copy_context()
         context.run(CALL_SPEND.set, None)
         # Nor is it held to the tool scope or skills of the agent run that started it (a machine called as a tool,

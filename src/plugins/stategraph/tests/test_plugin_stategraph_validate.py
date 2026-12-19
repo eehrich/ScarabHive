@@ -17,11 +17,12 @@ Mutation checks run (each turned the named tests red, then was restored from a c
 - validate._check_code: ``unbound`` computed as empty                          -> test_sg004_name_not_bound_here
 - validate._check_activity: the parse/call companion check removed              -> test_sg004_missing_companion_function
 - validate._check_references: enum values not expanded                        -> test_sg007_fake_check_sees_every_enum_value
-- backend.make_config_check: own-instance clause removed                      -> test_sg007_production_check_refuses_stategraphs_own_tools
-- backend.make_config_check: the runner / facade / is_agent / own-allowlist clause removed, one at a
-  time; blocked patterns ignored; only own_instance searched; the raw type instead of the resolved one;
+- backend_config.make_config_check: own-instance clause removed               -> test_sg007_production_check_refuses_stategraphs_own_tools
+- backend_config.make_config_check: the runner / facade / is_agent / own-allowlist clause removed,
+  one at a time; blocked patterns ignored; only own_instance searched; the raw type instead of
+  the resolved one;
   the SAM walk removed; the SAM walk one level only                             -> test_sg007_refuses_agents_that_reach_machines[its case]
-- backend.make_config_check: the walk back from the refused agents stops after one step
+- backend_config.make_config_check: the walk back from the refused agents stops after one step
                                                                                -> test_sg007_follows_sams_through_a_cycle,
                                                                                   test_sg007_refuses_agents_that_reach_machines[chain_spawner]
 - validate._check_graph: SG101/SG102/SG103 blocks removed one at a time        -> the matching test_sg10x
@@ -39,7 +40,7 @@ import textwrap
 
 import pytest
 
-from plugins.stategraph.engine.backend import make_config_check
+from plugins.stategraph.engine.backend_config import make_config_check
 from plugins.stategraph.tests.stategraph_testkit import FASTAPI_PY314, errors, found, validate
 
 pytestmark = pytest.mark.filterwarnings(FASTAPI_PY314)

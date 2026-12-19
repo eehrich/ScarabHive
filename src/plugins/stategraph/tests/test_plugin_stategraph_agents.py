@@ -837,7 +837,7 @@ async def test_a_call_the_backend_refuses_leaves_no_instance_behind(tmp_path, ll
 
 def test_the_configuration_check_knows_the_llm_profiles():
     """SG007's own check, not a stand-in: a profile llm_system does not have is refused."""
-    from plugins.stategraph.engine.backend import make_config_check
+    from plugins.stategraph.engine.backend_config import make_config_check
 
     config = SimpleNamespace(llm_system=SimpleNamespace(profiles={"cheap": object()}), plugins=None)
     check = make_config_check(config, runner="runner", own_instance="stategraph")

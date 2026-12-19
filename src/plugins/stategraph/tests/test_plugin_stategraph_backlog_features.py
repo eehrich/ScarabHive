@@ -1695,7 +1695,7 @@ def test_an_agent_block_is_read_as_the_loader_reads_the_file_and_is_private_unle
 
 
 def test_an_agent_block_s_params_and_its_name_are_validated():
-    from plugins.stategraph.engine.backend import make_config_check
+    from plugins.stategraph.engine.backend_config import make_config_check
     from agent_system.config.models import AgentSystemConfig, PluginsConfig, ToolServerConfig
 
     wrong = OFFERED.replace("agent: {on_wait: block, visibility: both}", "agent: {task_param: subject}")

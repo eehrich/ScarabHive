@@ -1,9 +1,9 @@
 """What the LLM calls inside a ``call`` activity cost -- and a dynamic workflow's result for its caller.
 
-An agent activity counts its calls from its run's events (backend._Spend). A call activity runs Python -- the
+An agent activity counts its calls from its run's events (backend_calls._Spend). A call activity runs Python -- the
 caller's pipeline, a tool that asks a model -- whose LLM calls reach no run's events: they are counted here, on the
 one path every call takes, post_llm_response, into the meter of the call activity they run under
-(backend.CALL_SPEND). Every other call -- a chat, a job -- finds no meter: one context var read, nothing else.
+(backend_calls.CALL_SPEND). Every other call -- a chat, a job -- finds no meter: one context var read, nothing else.
 
 A dynamic workflow that ended waits for its caller (workflows.WaitingResults, in runs.db): the wake only rings,
 it carries no news. pre_llm_call hands it over, as one turn at the end of the caller's history. The hook is off
@@ -19,7 +19,7 @@ from typing import Any, Optional
 
 from agent_system.hooks import HookContext, HookResult, PluginHook
 
-from .engine.backend import CALL_SPEND
+from .engine.backend_calls import CALL_SPEND
 
 logger = logging.getLogger(__name__)
 

@@ -139,7 +139,7 @@ async def test_a_manager_started_again_after_shutdown_gets_a_heartbeat(tmp_path)
 async def test_a_run_started_inside_a_call_is_not_part_of_its_spend(tmp_path):
     """A run a call function starts (run_to_end, a tool that runs a machine) counts its own LLM calls; the call's
     meter must not reach its tasks (review of the call spend)."""
-    from plugins.stategraph.engine.backend import CALL_SPEND
+    from plugins.stategraph.engine.backend_calls import CALL_SPEND
 
     harness = Harness(tmp_path)
     manager = harness.manager()

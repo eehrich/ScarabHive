@@ -218,7 +218,7 @@ def _serve_mutated_sources(app: FastAPI) -> None:
 
 HELPED = "rh00000001"
 #: A state machine's run: its session keys each agent call by the agent run's own id, <run>_NNN
-#: (stategraph backend._show_call), not by a prefix of it.
+#: (stategraph backend_transcript._show_call), not by a prefix of it.
 MACHINE_RUN = "rm00000001_sgabcdef"
 
 

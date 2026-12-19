@@ -248,7 +248,7 @@ async def test_a_run_whose_runner_is_gone_fails_naming_it(server, monkeypatch):
 def test_every_stategraph_instance_s_runner_is_no_agent_to_call():
     from agent_system.config.models import AgentSystemConfig
 
-    from plugins.stategraph.engine.backend import make_config_check
+    from plugins.stategraph.engine.backend_config import make_config_check
 
     config = AgentSystemConfig.model_validate({"plugins": {"servers": {
         "stategraph": {"type": "stategraph", "enabled": True, "runner_agent": "mine_runner"},

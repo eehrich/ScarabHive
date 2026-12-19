@@ -12,7 +12,7 @@ import pytest
 from fastapi import FastAPI
 
 from agent_system.config.models import AgentSystemConfig
-from plugins.stategraph.engine.backend import _redact
+from plugins.stategraph.engine.backend_calls import _redact
 from plugins.stategraph.engine.journal import RunStore
 from plugins.stategraph.server import StateGraphServer
 from plugins.stategraph.service_common import usable_inject

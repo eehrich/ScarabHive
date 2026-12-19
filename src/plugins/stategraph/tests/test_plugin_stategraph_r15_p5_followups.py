@@ -416,7 +416,7 @@ states:
 """
 
 SPENDS_PY = """\
-from plugins.stategraph.engine.backend import CALL_SPEND
+from plugins.stategraph.engine.backend_calls import CALL_SPEND
 
 
 def spend():

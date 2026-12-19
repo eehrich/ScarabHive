@@ -57,7 +57,7 @@ class CallKind(ActivityKind):
         once and the thread's late result is dropped, while the thread keeps its worker until it returns. Its
         ``sg`` works there except ``sg.tool()``, which a sync function can only return (it is awaited on the
         loop), not run."""
-        from plugins.stategraph.engine.backend import CALL_SPEND, _Spend
+        from plugins.stategraph.engine.backend_calls import CALL_SPEND, _Spend
 
         fn = resolve_callable(spec.call, act, "call")
         args = act.render(spec.args, "args")

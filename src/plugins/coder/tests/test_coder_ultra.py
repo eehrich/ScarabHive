@@ -34,7 +34,7 @@ def _agent_config(config, name):
 
 
 def _machine_check(config, caller=None):
-    from plugins.stategraph.engine.backend import make_config_check
+    from plugins.stategraph.engine.backend_config import make_config_check
 
     return make_config_check(config, runner="stategraph_runner", own_instance="stategraph",
                              default_runner="stategraph_runner", caller=caller)

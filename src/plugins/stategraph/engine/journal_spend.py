@@ -41,7 +41,7 @@ class RunSpend:
     def spend(self, run_id: str, *, children: bool = False, _seen: Optional[set[str]] = None
               ) -> Optional[dict[str, Any]]:
         """What the run's agent and decide activities cost, its submachines' included: the sum of their
-        ``meta`` (backend._Spend), read from the journal itself -- so a resume, which replays rows instead of
+        ``meta`` (backend_calls._Spend), read from the journal itself -- so a resume, which replays rows instead of
         running them, counts nothing twice, and nothing has to be kept beside it. Rows a fork copied from its
         source are the source's spend. ``children=True``: with what the runs it started from its call activities spent
         (service.start_run; their spend stays their own too) -- under the state of the calling activity; off by

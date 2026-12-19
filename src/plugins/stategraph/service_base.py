@@ -9,7 +9,8 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
-from .engine.backend import NoBackend, ScarabHiveBackend, make_config_check
+from .engine.backend import NoBackend, ScarabHiveBackend
+from .engine.backend_config import make_config_check
 from .engine.journal import ACTIVE_STATUSES, RunStore, resumable_failure, utc_now
 from .engine.machine import CompileError
 from .engine.run_constants import failed_transiently
@@ -263,7 +264,7 @@ class ServiceBase:
         except Exception:  # no stored session of that user: the run's agents start a tree of their own
             return None
         depth, budget = data.get("depth"), data.get("depth_budget")
-        # session: the run's own session hangs below it (backend.run_began), where its caller's tree is shown
+        # session: the run's own session hangs below it (backend_transcript.run_began), where its caller's tree is shown
         return {"depth": depth if _is_int(depth) else 1, "depth_budget": budget if _is_int(budget) else None,
                 "session": caller_session}
 

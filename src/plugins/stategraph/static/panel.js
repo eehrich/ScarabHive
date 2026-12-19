@@ -3588,7 +3588,7 @@ const WHAT = { activity: 'activity', trace: 'trace', event: 'event', edit: 'edit
 const seconds = (value) => (value === undefined || value === null ? '' : `${Number(value).toFixed(1)} s`);
 const tokenCount = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n));
 
-/** What a run or an activity cost (the journal's spend, backend._Spend): the amount -- "~" estimated from the
+/** What a run or an activity cost (the journal's spend, backend_calls._Spend): the amount -- "~" estimated from the
  * price table, "+n unpriced" for calls with neither -- and with `tokens` what went in and came out. */
 function spendText(spend, { tokens = true } = {}) {
   if (typeof spend?.cost !== 'number') return '';

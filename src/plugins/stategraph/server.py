@@ -911,7 +911,7 @@ class StateGraphServer(SchemaBasedToolServer):
         """``semaphores`` ({name: capacity}) and ``semaphore_hold_seconds`` into the run manager, whose acquires
         read them at every try; the fields that changed. A bad entry is named in semaphore_problem -- this
         config's, so a reload that fixes it clears it."""
-        from .engine.backend import semaphores_of
+        from .engine.backend_config import semaphores_of
         from .engine.run_constants import SEMAPHORE_HOLD_SECONDS
 
         raw = getattr(server_config, "semaphores", None)

@@ -723,7 +723,8 @@ kinds/     base.py (registry, KindSpec, ActivityError)  builtin.py (registers th
 engine/    machine.py (compiled tree, LCA)  interpreter.py (frame, RTC; frame_ending.py, frame_moves.py over
            frame_base.py)  activity.py (mocks, replay, retries, journal)  runner.py (RunManager),
            run_context.py (RunContext)  journal.py (SQLite; journal_schema.py, journal_spend.py)
-           debugger.py  backend.py (ScarabHive + config checks)
+           debugger.py  backend.py (ScarabHive; backend_transcript.py the run's session,
+           backend_calls.py spend meter and redaction, backend_config.py the SG007 config checks)
 store.py   machine roots, versions   server.py  web_endpoints.py
 service.py StateGraphService: service_machines.py, service_starts.py, service_control.py over
            service_base.py; service_common.py (errors, waits, argument checks)  machine_head.py

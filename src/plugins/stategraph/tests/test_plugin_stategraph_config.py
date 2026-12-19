@@ -35,7 +35,7 @@ from agent_system.config.settings import get_tool_server_config, load_settings
 from agent_system.servers.agent.tool_schema_builder import tool_matches_patterns
 from agent_system.skills.registry import SkillRegistry
 from agent_system.utils.prompt_renderer import render_prompts
-from plugins.stategraph.engine.backend import make_config_check
+from plugins.stategraph.engine.backend_config import make_config_check
 from plugins.stategraph.model.loader import load_tree
 from plugins.stategraph.model.validate import validate_tree
 from plugins.stategraph.runners import runner_folders, runner_names

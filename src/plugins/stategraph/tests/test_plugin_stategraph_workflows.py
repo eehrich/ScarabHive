@@ -15,7 +15,7 @@ import pytest
 from agent_system.config.models import AgentSystemConfig
 from agent_system.hooks.plugin_hook import HookContext, HookType
 from agent_system.llm.models import ChatMessage
-from plugins.stategraph.engine.backend import make_config_check
+from plugins.stategraph.engine.backend_config import make_config_check
 from plugins.stategraph.server import StateGraphServer
 from plugins.stategraph.service import ServiceError
 from plugins.stategraph.tests.stategraph_testkit import FakeBackend, held, tool_config, until

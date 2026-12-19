@@ -48,7 +48,7 @@ copy and a control after the last mutant green):
     -> test_a_stopping_process_tries_each_end_write_once
 - service.control_run: steps checked after the action
     -> test_a_control_with_bad_steps_does_nothing
-- backend.run_began: the run session without a depth
+- backend_transcript.run_began: the run session without a depth
     -> test_a_run_s_session_is_one_the_chat_opens_read_only
 - server.control_run: steps dropped / no journal in the answer
     -> test_the_control_tool_answers_with_the_journal_rows_*
