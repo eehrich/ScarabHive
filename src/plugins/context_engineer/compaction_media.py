@@ -16,7 +16,7 @@ from agent_system.llm.token_utils import (
     inline_payload,
 )
 from agent_system.paths import resolve_data_path
-from agent_system.utils.multimodal_tool_content import extract_inline_media, frozen_media
+from agent_system.utils.multimodal_media import extract_inline_media, frozen_media
 
 from .compaction_config import (
     _SHARED_SESSION_ID,
@@ -495,7 +495,7 @@ class MediaCompaction:
 
         try:
             # ONE extractor for every wire shape, shared with media_ops:
-            # agent_system.utils.multimodal_tool_content.extract_inline_media.
+            # agent_system.utils.multimodal_media.extract_inline_media.
             # This used to be four hand-written format branches here, and they
             # were one short — `video_url` was missing, so inline video was
             # evicted without ever being stored and could not be restored.

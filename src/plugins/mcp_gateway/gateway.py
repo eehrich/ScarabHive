@@ -338,7 +338,7 @@ def _mcp_image_blocks(result: dict[str, Any], tool_name: str) -> list[types.Cont
     stays described in the JSON result, as it was before: taken out, the CLI would not learn it was there.
     """
     from agent_system.servers.agent.components.tool_call_contract import pop_multimodal_content
-    from agent_system.utils.multimodal_tool_content import EncodedMultimodalContent, encode_multimodal_item
+    from agent_system.utils.multimodal_media import EncodedMultimodalContent, encode_multimodal_item
 
     raw = result.get("_multimodal_content")
     raw_items = raw if isinstance(raw, list) else [raw]

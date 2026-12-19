@@ -34,7 +34,7 @@ def _prepare_media(task: str, raw_media: Any, *, agy: bool,
     """
     if not isinstance(raw_media, list) or not raw_media:
         return task, [], []
-    from agent_system.utils.multimodal_tool_content import attach_limit_mb
+    from agent_system.utils.multimodal_media import attach_limit_mb
 
     agy_files: list[tuple[str, bytes]] = []
     claude_images: list[dict[str, str]] = []

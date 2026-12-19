@@ -7,7 +7,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from agent_system.utils.multimodal_tool_content import attach_problem
+from agent_system.utils.multimodal_media import attach_problem
 from agent_system.utils.params import bool_param
 
 from .base import bad_prefix, capped_text

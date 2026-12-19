@@ -142,7 +142,7 @@ class MultimodalToolContent(BaseModel):
     mime_type: str  # e.g., "image/png", "audio/wav"
     description: Optional[str] = None  # Optional description for context
     # The file's content when the tool returned it: a later turn still shows
-    # that, not what a rerender to the same path wrote (multimodal_tool_content).
+    # that, not what a rerender to the same path wrote (multimodal_media).
     sha256: Optional[str] = None
 
 

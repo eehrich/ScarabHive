@@ -9,12 +9,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from agent_system.utils.multimodal_media import EncodedMultimodalContent, encode_multimodal_item
 from agent_system.utils.multimodal_tool_content import (
-    create_multimodal_injection,
-    encode_multimodal_item,
-    create_injection_message_content,
     create_gemini_parts,
-    EncodedMultimodalContent,
+    create_injection_message_content,
+    create_multimodal_injection,
 )
 
 
@@ -27,9 +26,9 @@ class TestAnEarlierTurnKeepsTheImageItsToolReturned:
     @pytest.fixture(autouse=True)
     def frozen(self, monkeypatch):
         from collections import OrderedDict
-        from agent_system.utils import multimodal_tool_content as mtc
-        monkeypatch.setattr(mtc, "_FROZEN", OrderedDict())
-        monkeypatch.setattr(mtc, "_frozen_size", 0)
+        from agent_system.utils import multimodal_media
+        monkeypatch.setattr(multimodal_media, "_FROZEN", OrderedDict())
+        monkeypatch.setattr(multimodal_media, "_frozen_size", 0)
 
     def _tool_message(self, image):
         from agent_system.llm.models import ChatMessage
@@ -90,13 +89,13 @@ class TestAnEarlierTurnKeepsTheImageItsToolReturned:
         assert "Missing files" in note and f"File not found: {image}" in note
 
     def test_a_file_too_large_to_send_is_not_hashed(self, tmp_path, monkeypatch):
-        from agent_system.utils import multimodal_tool_content as mtc
-        monkeypatch.setattr(mtc, "DEFAULT_MAX_IMAGE_SIZE_MB", 0.00001)
+        from agent_system.utils import multimodal_media
+        monkeypatch.setattr(multimodal_media, "DEFAULT_MAX_IMAGE_SIZE_MB", 0.00001)
         image = tmp_path / "big.png"
         image.write_bytes(b"\x89PNG" + b"x" * 100)
-        assert mtc.content_sha256(image, "image") is None
+        assert multimodal_media.content_sha256(image, "image") is None
         image.write_bytes(b"\x89PNG")
-        assert mtc.content_sha256(image, "image")
+        assert multimodal_media.content_sha256(image, "image")
 
 
 # An IFF ILBM picture, as found under a .png name in a project.
@@ -139,7 +138,7 @@ class TestOnlyImagesAVisionApiTakesAreSent:
         assert base64.b64decode(result.data).startswith(b"\x89PNG\r\n\x1a\n")
 
     def test_attach_problem_names_a_file_no_api_takes(self, tmp_path: Path):
-        from agent_system.utils.multimodal_tool_content import attach_problem
+        from agent_system.utils.multimodal_media import attach_problem
         bad = tmp_path / "banner.png"
         bad.write_bytes(_IFF_ILBM)
         good = tmp_path / "ok.png"
@@ -162,15 +161,15 @@ class TestAConversionStaysSendable:
         return Image.frombytes(mode, size, _os.urandom(size[0] * size[1] * len(mode)))
 
     def test_a_photo_too_large_as_png_goes_as_jpeg(self, tmp_path, monkeypatch):
-        from agent_system.utils import multimodal_tool_content as mtc
-        monkeypatch.setattr(mtc, "DEFAULT_MAX_IMAGE_SIZE_MB", 0.001)
+        from agent_system.utils import multimodal_media
+        monkeypatch.setattr(multimodal_media, "DEFAULT_MAX_IMAGE_SIZE_MB", 0.001)
         path = tmp_path / "photo.bmp"
         self._noise("RGB").save(path, "BMP")
-        data, mime = mtc.viewable_image(path.read_bytes())
+        data, mime = multimodal_media.viewable_image(path.read_bytes())
         assert mime == "image/jpeg" and data.startswith(b"\xff\xd8\xff")
 
     def test_a_conversion_over_the_limit_is_not_sent(self, tmp_path):
-        from agent_system.utils.multimodal_tool_content import viewable_image
+        from agent_system.utils.multimodal_media import viewable_image
         # Lossy inside, lossless out: the PNG is larger than the file.
         path = tmp_path / "photo.tif"
         self._noise("RGB").save(path, "TIFF", compression="jpeg", quality=30)
@@ -186,34 +185,34 @@ class TestAConversionStaysSendable:
             "fixture: the file is not sendable at all"
 
     def test_attach_problem_measures_the_converted_size(self, tmp_path, monkeypatch):
-        from agent_system.utils import multimodal_tool_content as mtc
+        from agent_system.utils import multimodal_media
         # Lossy inside, lossless out: the PNG is larger than the file.
         path = tmp_path / "photo.tif"
         self._noise("RGB").save(path, "TIFF", compression="jpeg", quality=30)
         raw_mb = path.stat().st_size / (1024 * 1024)
-        converted_mb = len(mtc.viewable_image(path.read_bytes())[0]) / (1024 * 1024)
+        converted_mb = len(multimodal_media.viewable_image(path.read_bytes())[0]) / (1024 * 1024)
         assert converted_mb > raw_mb, "fixture: the conversion does not grow the file"
-        monkeypatch.setattr(mtc, "attach_limit_mb", lambda kind: (raw_mb + converted_mb) / 2)
-        problem = mtc.attach_problem(path, "image")
+        monkeypatch.setattr(multimodal_media, "attach_limit_mb", lambda kind: (raw_mb + converted_mb) / 2)
+        problem = multimodal_media.attach_problem(path, "image")
         assert problem is not None and "converted" in problem
 
     def test_the_freeze_keeps_the_converted_bytes(self, tmp_path, monkeypatch):
         from collections import OrderedDict
-        from agent_system.utils import multimodal_tool_content as mtc
-        monkeypatch.setattr(mtc, "_FROZEN", OrderedDict())
-        monkeypatch.setattr(mtc, "_frozen_size", 0)
+        from agent_system.utils import multimodal_media
+        monkeypatch.setattr(multimodal_media, "_FROZEN", OrderedDict())
+        monkeypatch.setattr(multimodal_media, "_frozen_size", 0)
         path = tmp_path / "shot.bmp"
         self._noise("RGB").save(path, "BMP")
         item = {"type": "image", "path": str(path), "mime_type": "image/bmp",
-                "sha256": mtc.content_sha256(str(path), "image")}
-        assert mtc.encode_multimodal_item(item) is not None
-        frozen = mtc.frozen_media(item)
+                "sha256": multimodal_media.content_sha256(str(path), "image")}
+        assert multimodal_media.encode_multimodal_item(item) is not None
+        frozen = multimodal_media.frozen_media(item)
         assert frozen is not None and frozen.startswith(b"\x89PNG\r\n\x1a\n")
 
     def test_sixteen_bit_is_scaled_not_clipped(self, tmp_path):
         import io
         from PIL import Image
-        from agent_system.utils.multimodal_tool_content import viewable_image
+        from agent_system.utils.multimodal_media import viewable_image
         img = Image.new("I;16", (2, 1))
         img.putpixel((0, 0), 1000)
         img.putpixel((1, 0), 3000)

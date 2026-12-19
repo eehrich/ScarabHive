@@ -321,7 +321,7 @@ class ContextTools:
 
         # The encoder leaves out a file no model takes (wrong format, too
         # large): "will be loaded" for it announced what never arrives.
-        from agent_system.utils.multimodal_tool_content import attach_problem
+        from agent_system.utils.multimodal_media import attach_problem
         if problem := attach_problem(file_path, content_type):
             return {"status": "error", "error": problem}
 

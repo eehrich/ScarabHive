@@ -254,7 +254,7 @@ def estimate_file_tokens(path: Union[str, Path], file_type: str | None = None) -
     """
     try:
         # Read where the request encodes it from: a stored data/... path
-        # lands in the data directory (multimodal_tool_content)
+        # lands in the data directory (multimodal_media)
         file_path = resolve_data_path(path)
         if not file_path.exists():
             return 0
@@ -349,8 +349,8 @@ def estimate_media_tokens(item: Any) -> int:
         if tokens:
             return tokens
         # The file is gone, but a request still sends the bytes its tool
-        # returned (multimodal_tool_content): count those.
-        from agent_system.utils.multimodal_tool_content import frozen_media
+        # returned (multimodal_media): count those.
+        from agent_system.utils.multimodal_media import frozen_media
         frozen = frozen_media(item)
         if frozen is None:
             return 0

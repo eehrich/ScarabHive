@@ -116,7 +116,7 @@ test that fails without the fix.
 | Medium | context_engineer | Trailing walk stopped at tool_preload's injected tool message | Skips an injected tool exchange |
 | Medium | context_summarizer | Tool calls paired by id, last writer wins | `agent_system.llm.tool_pairs` (positional; context_engineer delegates to it) |
 | Medium | web_scraper | `download` had no overall deadline; 4xx/5xx pages were cached as success | `download_deadline_seconds` (600); error pages carry a warning and are not cached |
-| Medium | comfyui | Attachments over the size limit reported as loaded | `multimodal_tool_content.attach_problem`; such files are `not_attached` and named |
+| Medium | comfyui | Attachments over the size limit reported as loaded | `multimodal_media.attach_problem`; such files are `not_attached` and named |
 | Medium | context_engineer, context_summarizer | Usage-tracker SQLite reads and writes on the event loop | `asyncio.to_thread` |
 | Low-Med | audio_ops | Segment pieces listed as user files; silencedetect missed negative/exponent values | `TEMP_PREFIX` name (kept: later requests read them); `SILENCE_NUMBER` |
 | Low | debate_forum, ask_user, godot, datetime, terminal | `_handed_over` unbounded; cancelled exit without end line; `_drain` unbounded; day-by-day loops; 64 KiB buffered lines | FIFO cap; standard error shape; head + tail cap; O(1) arithmetic; 8192-char lines |
@@ -168,7 +168,7 @@ small enough to review on its own. Order: shared mechanism first, then its users
 | 1.13 | `plugins/hybrid.HybridPlugin` replacing the delegating wrappers; `SchemaBasedPluginHook.merged_config()` returning a copy (six hooks mutate `get_config()`'s internal dict today) | 9 + 6 | open |
 | 1.14 | `utils/proctree`: `run_bounded`, `kill_tree`, `process_start` | forge, coding_cli ×2, terminal | **done** for forge and coding_cli (remaining: terminal's asyncio kill, one `run_git`) |
 | 1.15 | `tools/background.BackgroundRegistry` + recorded results | terminal ≈ ssh_control (7 near-identical pieces) | open (brings terminal's output cap to ssh) |
-| 1.16 | `utils/media_types` (one ext → kind/MIME table) and `multimodal_tool_content.attach_problem` | media_ops, audio_ops, comfyui (tables disagree) | `attach_problem` **done** (comfyui; remaining: media_ops, audio_ops, the MIME table) |
+| 1.16 | `utils/media_types` (one ext → kind/MIME table) and `multimodal_media.attach_problem` | media_ops, audio_ops, comfyui (tables disagree) | `attach_problem` **done** (comfyui; remaining: media_ops, audio_ops, the MIME table) |
 | 1.17 | `utils/yaml_roundtrip` | agent_editor/yaml_text, stategraph/model/yamledit (already diverged) | open; removes stategraph → agent_editor import |
 
 ### P2 -- Split the god files (module boundaries from the review)
@@ -204,6 +204,7 @@ small enough to review on its own. Order: shared mechanism first, then its users
 | `coding_cli/run.py` | Done: `cli_claude.py`, `cli_agy.py` (command lines, homes, gateway grants), `cli_stream.py`, `cli_quota.py`, `git_worktree.py`; `run.py` keeps the environment and the start; callers name the module they take from |
 | `script_interpreter/safe_executor.py` | Done: the three dispatch chains (`eval_expression` 458 lines, `execute_ast_node` 307, `safe_builtin_function` 324) are one method per node type or builtin group behind a table; layers `limits.py`, `executor_base.py`, `builtin_calls.py`, `expressions.py`, `statements.py`; `SafeExecutor` is the composed class |
 | `file_ops/textsearch.py` | Done: `search_globs.py`, `text_sniff.py`, `walk_rules.py` (ignore files, hidden entries, the secret seam read as `walk_rules.is_secret`), `file_walk.py`, `search_hits.py`, `textsearch_rg.py` (the ripgrep path); `textsearch.py` keeps `find_files`, `grep`, `list_directory` |
+| `agent_system/utils/multimodal_tool_content.py` | Done: `multimodal_media.py` (limits, image checks, frozen copies, audio conversion, `encode_multimodal_item`); `multimodal_tool_content.py` keeps the provider-specific injection builders |
 | `image_compose/compositor.py` | Done: `layout.py` (error, pixel cap, sizes, colours, positions), `typefaces.py`, `analysis.py`, `image_layer.py` (with the cutout), `text_layer.py`, `shape_layers.py`, `svg_layer.py`, `canvas_layer.py`; `compositor.py` keeps `compose()`, the dispatch and the overlap warnings |
 
 ### P3 -- Contracts instead of internals

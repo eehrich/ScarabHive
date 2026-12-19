@@ -47,7 +47,7 @@ ALLOWED = {
     # Building a multimodal message needs the message model and what a model accepts; both live with the LLM layer.
     ("agent_system.utils.multimodal_processor", "agent_system.llm.models"),
     ("agent_system.utils.multimodal_processor", "agent_system.llm.capabilities"),
-    ("agent_system.utils.multimodal_tool_content", "agent_system.llm.models"),
+    ("agent_system.utils.multimodal_media", "agent_system.llm.models"),
     # A wake reports which request started it; the status bus knows the current one.
     ("agent_system.core.session_presence.wake", "agent_system.tools.status"),
     # The sandbox keeps the user database out of reach; it asks auth where that is.

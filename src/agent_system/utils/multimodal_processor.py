@@ -15,7 +15,7 @@ from typing import List, Optional, Union
 from PIL import Image as PILImage
 
 from ..llm.models import ChatMessage, TextContent, ImageContent, AudioContent, TextFileContent
-from .multimodal_tool_content import viewable_image
+from .multimodal_media import viewable_image
 
 
 logger = logging.getLogger(__name__)

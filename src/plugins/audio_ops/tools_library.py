@@ -7,7 +7,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from agent_system.utils.multimodal_tool_content import DEFAULT_MAX_AUDIO_SIZE_MB
+from agent_system.utils.multimodal_media import DEFAULT_MAX_AUDIO_SIZE_MB
 
 from .base import AudioOpsBase
 from .errors import AudioOpsError, _seconds
@@ -231,7 +231,7 @@ class LibraryTools(AudioOpsBase):
                     "segment_duration_seconds": round(segment_duration, 2)
                 }
             
-            # The attachment is encoded per request by multimodal_tool_content,
+            # The attachment is encoded per request by multimodal_media,
             # which silently drops audio above its limit: refuse it here instead
             # of answering success for a file the model never hears.
             size_mb = output_path.stat().st_size / (1024 * 1024)

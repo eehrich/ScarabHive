@@ -33,7 +33,7 @@ from agent_system.llm.models import (
     MultimodalToolContent,
     TextContent,
 )
-from agent_system.utils.multimodal_tool_content import encode_multimodal_item
+from agent_system.utils.multimodal_media import encode_multimodal_item
 from plugins.media_ops.server import MEDIA_TYPES, MediaOpsServer
 
 REPO_ROOT = Path(__file__).resolve().parents[4]

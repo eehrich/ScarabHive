@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from agent_system.paths import data_path, resolve_data_path
 from agent_system.tools.schema_based import SchemaBasedToolServer
-from agent_system.utils.multimodal_tool_content import (
+from agent_system.utils.multimodal_media import (
     DEFAULT_MAX_AUDIO_SIZE_MB,
     DEFAULT_MAX_IMAGE_SIZE_MB,
     attach_problem,
@@ -182,7 +182,7 @@ class MediaOpsServer(SchemaBasedToolServer):
 
         size_bytes = full.stat().st_size
         size_mb = size_bytes / (1024 * 1024)
-        # The attachment is encoded per request by multimodal_tool_content,
+        # The attachment is encoded per request by multimodal_media,
         # which silently drops a file above ITS limit: a larger configured
         # limit would answer "success" for a file the model never sees.
         limit_mb = min(self.max_file_size_mb,

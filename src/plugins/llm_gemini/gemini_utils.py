@@ -543,7 +543,7 @@ def convert_openai_messages_to_gemini(
             
             # Add multimodal content as inlineData parts (Gemini native support!)
             if msg.multimodal_content:
-                from agent_system.utils.multimodal_tool_content import encode_multimodal_item
+                from agent_system.utils.multimodal_media import encode_multimodal_item
                 for item in msg.multimodal_content:
                     encoded = encode_multimodal_item(item)
                     if encoded:

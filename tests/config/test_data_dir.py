@@ -242,7 +242,7 @@ class TestStoredPaths:
     def test_a_stored_media_path_is_found_in_the_data_directory(self, monkeypatch, tmp_path):
         from PIL import Image
 
-        from agent_system.utils.multimodal_tool_content import encode_multimodal_item
+        from agent_system.utils.multimodal_media import encode_multimodal_item
 
         configure(monkeypatch, tmp_path / "agentdata")
         image = tmp_path / "agentdata" / "media" / "x.png"

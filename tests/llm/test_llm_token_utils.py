@@ -469,7 +469,7 @@ class TestMultimodalTokenEstimation:
         """Two readers of the same wire shapes, one decoding, one not: a shape only
         one of them knows is media the estimate or the store cannot see."""
         from agent_system.llm.token_utils import inline_payload
-        from agent_system.utils.multimodal_tool_content import extract_inline_media
+        from agent_system.utils.multimodal_media import extract_inline_media
 
         raw, mime, _ = extract_inline_media(item)
         found = inline_payload(item)

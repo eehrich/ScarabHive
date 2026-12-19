@@ -239,19 +239,19 @@ class TestFrozenMediaCountsTowardTheByteLimit:
         bytes. Counted from disk the moved image was 0 bytes: the gate stayed shut,
         the request went out over the provider's cap, and Layer B skipped the image
         as too small to matter."""
-        from agent_system.utils import multimodal_tool_content as mtc
+        from agent_system.utils import multimodal_media
 
         messages = _run(tmp_path, 3, size=300_000)
         keys = []
         for i in _with_media(messages):
             item = messages[i]["multimodal_content"][0]
-            item["sha256"] = mtc.content_sha256(item["path"], "image")
-            assert mtc.encode_multimodal_item(item) is not None
+            item["sha256"] = multimodal_media.content_sha256(item["path"], "image")
+            assert multimodal_media.encode_multimodal_item(item) is not None
             keys.append((str(Path(item["path"])), item["sha256"]))
         try:
             oldest = messages[_with_media(messages)[0]]["multimodal_content"][0]
             Path(oldest["path"]).rename(tmp_path / "moved.png")
-            assert mtc.encode_multimodal_item(oldest) is not None, "the request no longer sends it"
+            assert multimodal_media.encode_multimodal_item(oldest) is not None, "the request no longer sends it"
 
             strategy = _strategy(tmp_path, max_request_bytes=1_000_000,
                                  target_request_bytes=600_000)
@@ -265,7 +265,7 @@ class TestFrozenMediaCountsTowardTheByteLimit:
             assert strategy._estimate_request_bytes(result.modified_messages) <= 1_000_000
         finally:
             for key in keys:
-                mtc._FROZEN.pop(key, None)
+                multimodal_media._FROZEN.pop(key, None)
 
 
 class TestTheHook:

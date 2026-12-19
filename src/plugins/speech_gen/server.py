@@ -22,7 +22,7 @@ from agent_system.llm.tts import (
 )
 from agent_system.paths import data_path
 from agent_system.tools.schema_based import SchemaBasedToolServer
-from agent_system.utils.multimodal_tool_content import attach_problem
+from agent_system.utils.multimodal_media import attach_problem
 from agent_system.utils.path_sandbox import PathSandbox, PathSandboxDenied
 
 if TYPE_CHECKING:

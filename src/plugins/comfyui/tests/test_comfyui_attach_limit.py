@@ -1,18 +1,18 @@
 """An output over the attachment limit is not reported as in front of the model."""
 from pathlib import Path
 
-from agent_system.utils import multimodal_tool_content as mtc
+from agent_system.utils import multimodal_media
 
 
 def test_attach_problem_names_size_and_limit(tmp_path, monkeypatch):
-    monkeypatch.setattr(mtc, "DEFAULT_MAX_AUDIO_SIZE_MB", 0.001)
+    monkeypatch.setattr(multimodal_media, "DEFAULT_MAX_AUDIO_SIZE_MB", 0.001)
     big = tmp_path / "long.wav"
     big.write_bytes(b"x" * 4096)
     small = tmp_path / "short.wav"
     small.write_bytes(b"x" * 10)
-    assert "over the" in mtc.attach_problem(big, "audio")
-    assert mtc.attach_problem(small, "audio") is None
-    assert "cannot be read" in mtc.attach_problem(Path(tmp_path / "missing.png"), "image")
+    assert "over the" in multimodal_media.attach_problem(big, "audio")
+    assert multimodal_media.attach_problem(small, "audio") is None
+    assert "cannot be read" in multimodal_media.attach_problem(Path(tmp_path / "missing.png"), "image")
 
 
 def test_a_too_large_load_is_named_and_not_attached(tmp_path, monkeypatch):

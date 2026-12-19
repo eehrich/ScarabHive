@@ -159,7 +159,7 @@ def pop_multimodal_content(tool_result: Any, tool_name: str) -> Optional[List[An
         return None
     from pydantic import ValidationError
     from ....llm.models import MultimodalToolContent
-    from ....utils.multimodal_tool_content import content_sha256
+    from ....utils.multimodal_media import content_sha256
     # An invalid item is dropped on its own: raising here would replace the
     # whole tool result -- a job that already ran -- with an error, and the
     # model would run it again.

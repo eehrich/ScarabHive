@@ -77,7 +77,7 @@ def _field(message: Any, name: str) -> Any:
 
 def _extract_media_part(part: Any) -> tuple[str, bytes, str, str] | None:
     """Extract ``(kind, raw_bytes, mime_type, name)`` from an inline image/audio content part, or None."""
-    from agent_system.utils.multimodal_tool_content import extract_inline_media
+    from agent_system.utils.multimodal_media import extract_inline_media
 
     kind = str(_field(part, "type") or "").lower()
     if kind == "input_audio":
@@ -145,7 +145,7 @@ def _text_with_media(content: Any, media: list[dict[str, Any]], *,
 def render_with_media(messages: list[Any], *, allow_images: bool = False,
                       allow_audio: bool = False) -> tuple[str, list[dict[str, Any]]]:
     """Render messages as one task text plus a list of extracted media items for coding_cli's ``_media``."""
-    from agent_system.utils.multimodal_tool_content import EncodedMultimodalContent, encode_multimodal_item
+    from agent_system.utils.multimodal_media import EncodedMultimodalContent, encode_multimodal_item
 
     blocks: list[str] = []
     media: list[dict[str, Any]] = []
