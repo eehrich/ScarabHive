@@ -263,11 +263,11 @@ async def test_an_event_for_a_run_nobody_holds_is_refused_as_before(server):
 
 
 async def test_an_event_its_holder_does_not_take_is_withdrawn_and_refused(server, monkeypatch):
-    from plugins.stategraph import service_common as service_module
+    from plugins.stategraph import service_common
     from plugins.stategraph.service import ServiceError
     from plugins.stategraph.tests.stategraph_testkit import seed_run
 
-    monkeypatch.setattr(service_module, "CONTROL_WAIT", 0.3)
+    monkeypatch.setattr(service_common, "CONTROL_WAIT", 0.3)
     seed_run(server.run_store, "held", {"m.yaml": APPROVAL.replace("id: approval", "id: m")},
              owner="elsewhere:1:x", lease=60, status="waiting")
 
@@ -280,10 +280,10 @@ async def test_an_event_its_holder_does_not_take_is_withdrawn_and_refused(server
 
 async def test_an_answer_its_holder_writes_just_before_the_withdraw_is_still_read(server, monkeypatch):
     """The holder's loop ran late: it took the event and answered between the asker's last look and its withdraw."""
-    from plugins.stategraph import service_common as service_module
+    from plugins.stategraph import service_common
     from plugins.stategraph.tests.stategraph_testkit import seed_run
 
-    monkeypatch.setattr(service_module, "CONTROL_WAIT", 0.3)
+    monkeypatch.setattr(service_common, "CONTROL_WAIT", 0.3)
     seed_run(server.run_store, "held", {"m.yaml": APPROVAL.replace("id: approval", "id: m")},
              owner="elsewhere:1:x", lease=60, status="waiting")
     store, withdraw = server.run_store, server.run_store.withdraw_control
@@ -302,11 +302,11 @@ async def test_an_event_its_holder_took_without_answering_is_not_called_refused(
     """Taken, and no answer came: it most likely landed -- not refused, and a callback URL is not freed to fire twice."""
     import time
 
-    from plugins.stategraph import service_common as service_module
+    from plugins.stategraph import service_common
     from plugins.stategraph.service_common import EventOutcomeUnknown, _digest
     from plugins.stategraph.tests.stategraph_testkit import seed_run
 
-    monkeypatch.setattr(service_module, "CONTROL_WAIT", 0.3)
+    monkeypatch.setattr(service_common, "CONTROL_WAIT", 0.3)
     seed_run(server.run_store, "held", {"m.yaml": APPROVAL.replace("id: approval", "id: m")},
              owner="elsewhere:1:x", lease=60, status="waiting")
     store, withdraw = server.run_store, server.run_store.withdraw_control
@@ -332,11 +332,11 @@ async def test_an_event_dropped_before_its_holder_took_it_is_refused_and_its_url
     the event did not land -- refused, and a callback URL stays usable."""
     import time
 
-    from plugins.stategraph import service_common as service_module
+    from plugins.stategraph import service_common
     from plugins.stategraph.service_common import EventOutcomeUnknown, ServiceError, _digest
     from plugins.stategraph.tests.stategraph_testkit import seed_run
 
-    monkeypatch.setattr(service_module, "CONTROL_WAIT", 0.3)
+    monkeypatch.setattr(service_common, "CONTROL_WAIT", 0.3)
     seed_run(server.run_store, "held", {"m.yaml": APPROVAL.replace("id: approval", "id: m")},
              owner="elsewhere:1:x", lease=60, status="waiting")
     store, withdraw = server.run_store, server.run_store.withdraw_control
@@ -363,10 +363,10 @@ async def test_an_event_taken_and_answered_later_is_its_answer_not_the_mark(serv
     """The mark that the holder took it comes before its answer: the asker waits on for the answer."""
     import asyncio
 
-    from plugins.stategraph import service_common as service_module
+    from plugins.stategraph import service_common
     from plugins.stategraph.tests.stategraph_testkit import seed_run
 
-    monkeypatch.setattr(service_module, "CONTROL_WAIT", 3.0)
+    monkeypatch.setattr(service_common, "CONTROL_WAIT", 3.0)
     seed_run(server.run_store, "held", {"m.yaml": APPROVAL.replace("id: approval", "id: m")},
              owner="elsewhere:1:x", lease=60, status="waiting")
     store = server.run_store
@@ -391,11 +391,11 @@ async def test_a_callback_stopped_after_another_process_took_its_event_stays_use
     import asyncio
     import time
 
-    from plugins.stategraph import service_common as service_module
+    from plugins.stategraph import service_common
     from plugins.stategraph.service_common import _digest
     from plugins.stategraph.tests.stategraph_testkit import seed_run, until
 
-    monkeypatch.setattr(service_module, "CONTROL_WAIT", 3.0)
+    monkeypatch.setattr(service_common, "CONTROL_WAIT", 3.0)
     seed_run(server.run_store, "held", {"m.yaml": APPROVAL.replace("id: approval", "id: m")},
              owner="elsewhere:1:x", lease=60, status="waiting")
     store = server.run_store
@@ -609,11 +609,11 @@ async def test_send_event_waits_until_another_processs_run_took_the_event(server
 
 
 async def test_a_control_request_its_holder_does_not_take_is_withdrawn_and_refused(server, monkeypatch):
-    from plugins.stategraph import service_common as service_module
+    from plugins.stategraph import service_common
     from plugins.stategraph.service import ServiceError
     from plugins.stategraph.tests.stategraph_testkit import seed_run
 
-    monkeypatch.setattr(service_module, "CONTROL_WAIT", 0.3)
+    monkeypatch.setattr(service_common, "CONTROL_WAIT", 0.3)
     seed_run(server.run_store, "held", {"m.yaml": APPROVAL.replace("id: approval", "id: m")},
              owner="elsewhere:1:x", lease=60, status="waiting")
 
@@ -627,11 +627,11 @@ async def test_a_control_request_its_holder_does_not_take_is_withdrawn_and_refus
 async def test_one_control_request_at_a_time_and_a_stopped_asker_takes_its_own_back(server, monkeypatch):
     import asyncio
 
-    from plugins.stategraph import service_common as service_module
+    from plugins.stategraph import service_common
     from plugins.stategraph.service import ServiceError
     from plugins.stategraph.tests.stategraph_testkit import seed_run
 
-    monkeypatch.setattr(service_module, "CONTROL_WAIT", 1.0)
+    monkeypatch.setattr(service_common, "CONTROL_WAIT", 1.0)
     seed_run(server.run_store, "held", {"m.yaml": APPROVAL.replace("id: approval", "id: m")},
              owner="elsewhere:1:x", lease=60, status="waiting")  # nobody polls: requests stay open
     first = asyncio.ensure_future(server.service.control_run("held", "terminate"))

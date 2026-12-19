@@ -447,14 +447,14 @@ async def test_the_output_in_full_on_request_and_a_bounded_answer(server):
     started, _ = await run_tool(server, "stategraph_run_machine", {"machine_id": "hello", "params": {"name": "x" * 30000},
                                                                     "full_output": True})
     assert len(started["output"]["greeting"]) == 30008, "full_output cut the output"
-    from plugins.stategraph import server as server_module
+    from plugins.stategraph import tool_answers
 
     frames = [{"prefix": "", "ctx": {f"k{i}": "y" * 1999 for i in range(150)}}]
     journal = [{"seq": i, "data": {"out": "z" * 1999}} for i in range(100)]
-    answer = server_module._bounded({"run_id": "r", "frames": frames, "journal": journal})
-    assert len(json.dumps(answer)) <= server_module.ANSWER_CHARS, len(json.dumps(answer))
+    answer = tool_answers._bounded({"run_id": "r", "frames": frames, "journal": journal})
+    assert len(json.dumps(answer)) <= tool_answers.ANSWER_CHARS, len(json.dumps(answer))
     # one budget (API-1): the largest ctx values go first, the journal keeps its newest rows in what is left
     assert answer["journal"] and "journal_cut" in answer and "cut" in answer, sorted(answer)
     assert {"$too_large": 2001} in answer["frames"][0]["ctx"].values()
-    small = server_module._bounded({"run_id": "r", "frames": [], "journal": journal[:3]})
+    small = tool_answers._bounded({"run_id": "r", "frames": [], "journal": journal[:3]})
     assert (len(small["journal"]), "journal_cut" in small) == (3, False)

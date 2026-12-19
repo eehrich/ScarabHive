@@ -125,7 +125,8 @@ async def test_a_machine_agent_that_asks_waits_out_a_timer_that_takes_no_event(t
 
 async def test_the_run_tool_waits_out_a_timer_that_takes_no_event_and_says_so_meanwhile(tmp_path):
     from agent_system.config.models import AgentSystemConfig
-    from plugins.stategraph.server import NEXT_TIMER, StateGraphServer
+    from plugins.stategraph.server import StateGraphServer
+    from plugins.stategraph.tool_answers import NEXT_TIMER
     from plugins.stategraph.tests.stategraph_testkit import tool_config
 
     (tmp_path / "machines").mkdir(exist_ok=True)
@@ -1077,7 +1078,7 @@ async def test_a_body_nested_deeper_than_the_parser_goes_is_refused_and_the_url_
 async def test_an_expired_or_unknown_url_is_not_found_and_a_big_body_refused(hive, monkeypatch):
     import time as clock
 
-    from plugins.stategraph import service_control as service_module
+    from plugins.stategraph import service_control
 
     server, client = hive
     run_id, url = await waiting_url(server)
@@ -1085,7 +1086,7 @@ async def test_an_expired_or_unknown_url_is_not_found_and_a_big_body_refused(hiv
 
     big = await client.post(path, content=b'{"data": "' + b"x" * 70_000 + b'"}', headers={"content-type": "application/json"})
     unknown = await client.post(path[:-4] + "abcd", json={})
-    monkeypatch.setattr(service_module.time, "time", lambda: clock.monotonic() * 0 + 4e12)  # far past its expiry
+    monkeypatch.setattr(service_control.time, "time", lambda: clock.monotonic() * 0 + 4e12)  # far past its expiry
     expired = await client.post(path, json={"data": {"by": "late"}})
 
     assert (big.status_code, unknown.status_code, expired.status_code) == (413, 404, 404)

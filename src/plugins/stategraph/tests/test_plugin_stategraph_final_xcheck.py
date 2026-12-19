@@ -133,7 +133,7 @@ def _failed_internally(server, run_id: str) -> None:
 
 
 async def test_an_internally_failed_run_is_called_resumable_in_its_answer_and_its_hint(servers):
-    from plugins.stategraph.server import NEXT_INTERNAL
+    from plugins.stategraph.tool_answers import NEXT_INTERNAL
 
     first, second = servers(), servers()
     run_id = await _interrupted(first, "hold", wait_for="s0")

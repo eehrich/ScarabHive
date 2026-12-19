@@ -154,9 +154,9 @@ def test_a_head_libyaml_refuses_is_read_by_the_pure_parser(tmp_path, monkeypatch
     """libyaml refuses some inputs the pure parser reads: such a file still lists its title."""
     import yaml
 
-    from plugins.stategraph import machine_head as service_module
+    from plugins.stategraph import machine_head
 
-    real = service_module._head_loader
+    real = machine_head._head_loader
 
     class Refusing(yaml.SafeLoader):
         def get_single_node(self):
@@ -165,7 +165,7 @@ def test_a_head_libyaml_refuses_is_read_by_the_pure_parser(tmp_path, monkeypatch
     def head_loader(version, *, fast):
         return Refusing if fast else real(version, fast=False)
 
-    monkeypatch.setattr(service_module, "_head_loader", head_loader)
+    monkeypatch.setattr(machine_head, "_head_loader", head_loader)
     service, _, _ = service_over(tmp_path, ("own", "m.yaml", MACHINE.format(id="m") + "title: Kept\ngroup: G\n"))
 
     listed = service.list_machines()[0]

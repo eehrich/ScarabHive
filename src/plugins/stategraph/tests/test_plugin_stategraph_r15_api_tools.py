@@ -13,7 +13,7 @@ import json
 import pytest
 
 from agent_system.config.models import AgentSystemConfig
-from plugins.stategraph import server as server_module
+from plugins.stategraph import tool_answers
 from plugins.stategraph.server import StateGraphServer
 from plugins.stategraph.tests.stategraph_testkit import FASTAPI_PY314, tool_config
 from plugins.stategraph.tests.test_plugin_stategraph_server import (CALLBACK, HELLO, HELLO_PY, _enable_auth,
@@ -83,7 +83,7 @@ async def test_get_run_of_a_huge_ctx_keeps_its_journal_and_small_keys(server):
     # steps: an ended run read without it comes brief, its frames without ctx (test_an_ended_run_..._comes_brief)
     got, _ = await run_tool(server, "stategraph_get_run", {"run_id": started["run_id"], "steps": 30})
 
-    assert size(got) <= server_module.ANSWER_CHARS, size(got)
+    assert size(got) <= tool_answers.ANSWER_CHARS, size(got)
     ctx = got["frames"][0]["ctx"]
     assert ctx["small"] == "kept" and set(ctx["big"]) == {"$too_large"}, ctx
     assert any(row["kind"] == "activity" for row in got["journal"]), got.get("journal_cut")
@@ -94,12 +94,12 @@ def test_the_journal_fills_what_the_frames_leave_newest_first():
     frames = [{"prefix": "", "ctx": {f"k{i}": "y" * 1999 for i in range(150)}}]
     journal = [{"seq": i, "data": {"out": "z" * 1999}} for i in range(1, 101)]
 
-    answer = server_module._bounded({"run_id": "r", "frames": frames, "journal": journal})
+    answer = tool_answers._bounded({"run_id": "r", "frames": frames, "journal": journal})
 
-    assert size(answer) <= server_module.ANSWER_CHARS, size(answer)
+    assert size(answer) <= tool_answers.ANSWER_CHARS, size(answer)
     assert answer["journal"] and answer["journal"][-1]["seq"] == 100, "the newest rows go first"
     assert "after=0" in answer["journal_cut"], answer["journal_cut"]
-    forward = server_module._bounded({"run_id": "r", "frames": frames, "journal": journal}, forward=True)
+    forward = tool_answers._bounded({"run_id": "r", "frames": frames, "journal": journal}, forward=True)
     assert forward["journal"][0]["seq"] == 1 and f"after={forward['journal'][-1]['seq']}" in forward["journal_cut"]
 
 
@@ -109,7 +109,7 @@ async def test_run_machine_and_control_run_keep_the_bound(server):
         BIG.replace('output: {n: "{{ ctx.small }}"}', "output: {items: \"{{ ctx.big }}\"}"), encoding="utf-8")
     started, _ = await run_tool(server, "stategraph_run_machine", {"machine_id": "big"})
     assert started["status"] == "success", started
-    assert size(started) <= server_module.ANSWER_CHARS, size(started)
+    assert size(started) <= tool_answers.ANSWER_CHARS, size(started)
     assert "$too_large" in json.dumps(started["output"]) and "full_output" in json.dumps(started["cut"]), started["cut"]
 
     whole, _ = await run_tool(server, "stategraph_get_run", {"run_id": started["run_id"], "full_output": True})
@@ -121,13 +121,13 @@ async def test_a_paused_out_is_cut_and_said_once(server):
     started, _ = await run_tool(server, "stategraph_run_machine", {"machine_id": "big", "breakpoints": ["make@exit"]})
     assert started["run_status"] == "paused", started
     try:
-        assert size(started) <= server_module.ANSWER_CHARS, size(started)
+        assert size(started) <= tool_answers.ANSWER_CHARS, size(started)
         assert started["paused"]["out"] == {"$too_large": size(json.loads(json.dumps(
             ['x%05d-' % i + 'y' * 40 for i in range(5000)])))}, str(started["paused"])[:300]
         got, _ = await run_tool(server, "stategraph_get_run", {"run_id": started["run_id"]})
         assert "breakpoints" in got["debug"] and "paused" not in got["debug"], str(got["debug"])[:300]
         assert got["paused"]["state"] == "make", got["paused"]
-        assert size(got) <= server_module.ANSWER_CHARS
+        assert size(got) <= tool_answers.ANSWER_CHARS
     finally:
         await run_tool(server, "stategraph_control_run", {"run_id": started["run_id"], "action": "terminate"})
 

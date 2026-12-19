@@ -292,7 +292,7 @@ async def test_a_quorum_that_cannot_be_reached_for_a_resumable_failure_stops_on_
 
 def test_a_run_stopped_so_says_how_it_goes_on():
     """get_run's next: a failed run whose error is resumable is resumed; any other failed run has no next."""
-    from plugins.stategraph.server import _summary
+    from plugins.stategraph.tool_answers import _summary
     row = {"status": "failed", "error": {"type": "call_failed", "message": "budget", "resumable": True}}
     assert "action='resume'" in _summary(row)["next"], _summary(row)
     assert "next" not in _summary({"status": "failed", "error": {"type": "call_failed", "message": "x"}})

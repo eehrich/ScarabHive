@@ -334,7 +334,7 @@ document.getElementById('send').onclick = async (e) => {{ e.target.disabled = tr
             row["journal"] = sorted([*(row.get("journal") or []), *await asyncio.to_thread(read_again)],
                                     key=lambda entry: entry["seq"])
         if row_chars is not None:
-            from .server import _capped
+            from .tool_answers import _capped
 
             row["journal"] = [{**entry, "data": _capped(entry.get("data"), row_chars)}
                               for entry in row.get("journal") or []]

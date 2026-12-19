@@ -277,7 +277,7 @@ async def test_api10_a_resume_of_a_run_that_failed_for_good_is_refused(servers):
 
 
 async def test_feat8_a_terminate_closes_a_run_that_failed_resumably(servers):
-    from plugins.stategraph.server import _summary
+    from plugins.stategraph.tool_answers import _summary
 
     server = servers()
     run_id = (await server.service.start_run("fails", live={"resumable": True}))["run_id"]

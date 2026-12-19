@@ -14,7 +14,7 @@ import threading
 
 import pytest
 
-from plugins.stategraph import server as server_module
+from plugins.stategraph import tool_answers
 from plugins.stategraph.tests.stategraph_testkit import FASTAPI_PY314
 from plugins.stategraph.tests.test_plugin_stategraph_r15_api_tools import server  # noqa: F401  -- the fixture
 from plugins.stategraph.tests.test_plugin_stategraph_server import _enable_auth, run_tool
@@ -107,7 +107,7 @@ async def test_list_runs_keeps_the_answer_bound(server):  # noqa: F811
     got, _ = await run_tool(server, "stategraph_list_runs", {"limit": 200})
 
     assert got["status"] == "success", str(got)[:300]
-    assert size(got) <= server_module.ANSWER_CHARS, size(got)
+    assert size(got) <= tool_answers.ANSWER_CHARS, size(got)
     kept = len(got["runs"])
     assert 0 < kept < 60 and got["runs_cut"].startswith(f"{60 - kept} older run(s)"), (kept, got.get("runs_cut"))
     newest = server.service.list_runs(None, 1)[0]["id"]
@@ -123,7 +123,7 @@ async def test_control_run_keeps_the_bound(server, monkeypatch):  # noqa: F811
         value, _ = await run_tool(server, "stategraph_control_run", {"run_id": run_id, "action": "evaluate",
                                                                      "expr": "out"})
         assert value["status"] == "success", str(value)[:300]
-        assert size(value) <= server_module.ANSWER_CHARS and "cut" in value, (size(value), str(value)[:300])
+        assert size(value) <= tool_answers.ANSWER_CHARS and "cut" in value, (size(value), str(value)[:300])
 
         get_run = server.service.get_run
 
@@ -136,7 +136,7 @@ async def test_control_run_keeps_the_bound(server, monkeypatch):  # noqa: F811
         row, _ = await run_tool(server, "stategraph_control_run", {"run_id": run_id, "action": "set_breakpoints",
                                                                    "breakpoints": [], "steps": 200})
         assert row["status"] == "success" and row["run_id"] == run_id, str(row)[:300]
-        assert size(row) <= server_module.ANSWER_CHARS and "journal_cut" in row, (size(row), str(row)[:300])
+        assert size(row) <= tool_answers.ANSWER_CHARS and "journal_cut" in row, (size(row), str(row)[:300])
         assert row["journal"][-1]["seq"] == 200, "the newest rows stay"
     finally:
         await run_tool(server, "stategraph_control_run", {"run_id": run_id, "action": "terminate"})
