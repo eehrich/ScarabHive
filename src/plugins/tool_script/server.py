@@ -44,7 +44,7 @@ from typing import Any, Callable, Dict, List, Optional, TYPE_CHECKING
 from agent_system.tools.schema_based import SchemaBasedToolServer
 from plugins.script_interpreter.config import ScriptInterpreterConfig
 from plugins.script_interpreter.executor import ScriptExecutor
-from plugins.script_interpreter.safe_executor import OutputLimitExceeded, estimate_text_size, parse_script
+from plugins.script_interpreter.limits import OutputLimitExceeded, estimate_text_size, parse_script
 
 if TYPE_CHECKING:
     from agent_system.config import AgentSystemConfig, ToolServerConfig

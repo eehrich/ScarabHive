@@ -226,8 +226,8 @@ say; plain floats and small numbers never reach it.
 big container into text (@{tt}str@{utt}, @{tt}print@{utt}, f-strings,
 @{tt}format@{utt}, @{tt}%@{utt}, an error message) -- the size is estimated
 before the text is built.
-@{bullet}A function can call itself a few hundred levels deep (roughly 200
-to 300, depending on the function); deeper ends in a RecursionError.
+@{bullet}A function or lambda can call itself 300 levels deep; deeper ends
+in an error that says so ("more than 300 calls deep").
 @{bullet}A memory fuse: when the server process grows by more than 1 GB
 while the script runs, the script ends ("Memory grew by more than 1024 MB
 during the script; aborted. It is the server process's memory: scripts

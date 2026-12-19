@@ -128,3 +128,40 @@ class TestPerSessionSerialization:
         rb = await _run(server, "print(secret)", session_id="b")
         assert "Output: 111" in ra["result"]
         assert "Output: 222" in rb["result"]
+
+
+class TestCallDepth:
+    """The depth a script's own calls may reach is the sandbox's cap, not whatever Python's frame limit leaves
+    after the interpreter's own frames: a dispatch through a table costs a frame per node, and that cut a
+    `return n + f(n - 1)` from about 250 levels to 140."""
+
+    RECURSE = "def f(n):\n    if n == 0:\n        return 0\n    return n + f(n - 1)\nr = f({n})"
+    LAMBDA = "f = lambda n: 0 if n == 0 else 1 + f(n - 1)\nr = f({n})"
+
+    @pytest.mark.parametrize("script", [RECURSE, LAMBDA])
+    def test_a_script_recurses_to_the_cap_and_no_further(self, script):
+        from plugins.script_interpreter.limits import MAX_CALL_DEPTH
+        executor = ScriptExecutor()
+        deepest = executor.execute(script.format(n=MAX_CALL_DEPTH - 1))  # n + 1 calls
+        assert deepest["success"], deepest.get("error")
+        too_deep = executor.execute(script.format(n=MAX_CALL_DEPTH))
+        assert not too_deep["success"]
+        assert f"more than {MAX_CALL_DEPTH} calls deep" in too_deep["error"]["message"], too_deep["error"]
+
+    def test_the_count_starts_again_after_a_refused_run_and_in_another_thread(self):
+        from plugins.script_interpreter.limits import MAX_CALL_DEPTH
+        executor = ScriptExecutor()
+        assert not executor.execute(self.RECURSE.format(n=10 * MAX_CALL_DEPTH))["success"]
+        results = []
+        worker = threading.Thread(target=lambda: results.append(
+            executor.execute(self.RECURSE.format(n=MAX_CALL_DEPTH - 1))))
+        worker.start()
+        worker.join()
+        assert results[0]["success"], results[0].get("error")
+
+    def test_calls_one_after_another_do_not_add_up(self):
+        from plugins.script_interpreter.limits import MAX_CALL_DEPTH
+        script = (f"def g(x):\n    return x\nh = lambda x: x\ntotal = 0\nfor i in range({2 * MAX_CALL_DEPTH}):\n"
+                  "    total = total + g(i) + h(i)\n")
+        result = ScriptExecutor().execute(script)
+        assert result["success"], result.get("error")

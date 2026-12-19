@@ -4,7 +4,8 @@ from unittest.mock import AsyncMock, Mock
 
 from agent_system.config.models import AgentSystemConfig, ToolServerConfig
 from src.plugins.script_interpreter.config import ScriptInterpreterConfig
-from src.plugins.script_interpreter.safe_executor import MemoryLimitExceeded, OutputLimitExceeded, SafeExecutor
+from src.plugins.script_interpreter.limits import MemoryLimitExceeded, OutputLimitExceeded
+from src.plugins.script_interpreter.safe_executor import SafeExecutor
 from src.plugins.script_interpreter.server import ScriptInterpreterServer
 
 

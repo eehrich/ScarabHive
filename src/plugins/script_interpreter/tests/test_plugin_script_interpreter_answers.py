@@ -12,6 +12,7 @@ read by the server but dropped by the config before they got there.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
@@ -35,7 +36,9 @@ async def execute(server, code: str) -> dict:
 async def test_an_error_answer_carries_no_interpreter_traceback():
     answer = await execute(make_server(), "x = 1\nq = x / 0")
     text = json.dumps(answer, default=str)
-    assert "Traceback" not in text and "safe_executor.py" not in text, text[:500]
+    sandbox_files = [path.name for path in Path(execute.__code__.co_filename).parents[1].glob("*.py")]
+    assert "safe_executor.py" in sandbox_files, "fixture: the sandbox's modules were not found"
+    assert "Traceback" not in text and not [f for f in sandbox_files if f in text], text[:500]
     assert "error_details" not in answer
     assert "code" not in answer["error"]
     # What the model does need is still there.

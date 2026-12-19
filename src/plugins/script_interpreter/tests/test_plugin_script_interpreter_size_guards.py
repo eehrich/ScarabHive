@@ -303,22 +303,22 @@ def test_an_aggregate_in_a_loop_stays_near_its_own_cost(values, body):
 def test_flat_sequences_are_measured_without_the_walk(monkeypatch):
     # The item-by-item walk is what made aggregates in a loop slow; a flat
     # sequence of one kind must be measured at C speed.
-    import plugins.script_interpreter.safe_executor as se
+    from plugins.script_interpreter import limits
 
     def no_walk(*args):
         raise AssertionError("walked item by item")
 
-    monkeypatch.setattr(se, "estimate_text_size", no_walk)
-    assert se.estimate_content_size(["ab", "cde"], 100) == 9
-    assert se.estimate_content_size((0.5, None, True), 100) == 6
-    assert se.estimate_content_size({1, 2 ** 40}, 100) == 4
-    assert se.estimate_content_size([1, 2 ** 70], 100) == 2 * (int(71 * 0.30103) + 2)
+    monkeypatch.setattr(limits, "estimate_text_size", no_walk)
+    assert limits.estimate_content_size(["ab", "cde"], 100) == 9
+    assert limits.estimate_content_size((0.5, None, True), 100) == 6
+    assert limits.estimate_content_size({1, 2 ** 40}, 100) == 4
+    assert limits.estimate_content_size([1, 2 ** 70], 100) == 2 * (int(71 * 0.30103) + 2)
 
 
 def test_the_estimate_of_floats_follows_their_text():
     # Counted as 24 characters each, 900 rounded prices (6,138 chars of JSON)
     # were "over 20000".
-    from plugins.script_interpreter.safe_executor import estimate_text_size
+    from plugins.script_interpreter.limits import estimate_text_size
     value = [round(i * 0.37, 2) for i in range(900)]
     assert abs(estimate_text_size(value, 10**9) - len(str(value))) < 0.05 * len(str(value))
 

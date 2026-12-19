@@ -309,7 +309,8 @@ say; plain floats and small numbers never reach it.
 (@{tt}f"{x:>200000000}"@{utt}, @{tt}"%*d" % (n, 1)@{utt}), or turning a
 big container into text (@{tt}str@{utt}, @{tt}print@{utt}, f-strings,
 @{tt}format@{utt}, @{tt}%@{utt}, an error message) -- the size is estimated
-before the text is built. Unbounded recursion ends in a RecursionError.
+before the text is built. Recursion stops at 300 calls deep, with an error
+that says so ("more than 300 calls deep").
 @{bullet}A memory fuse: when the server process grows by more than 1 GB
 while the script runs, the script ends ("Memory grew by more than 1024 MB
 during the script; aborted. It is the server process's memory: scripts

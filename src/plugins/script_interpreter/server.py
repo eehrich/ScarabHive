@@ -9,7 +9,7 @@ from typing import Any, TYPE_CHECKING
 from agent_system.tools.schema_based import SchemaBasedToolServer
 from .executor import ScriptExecutor
 
-from .safe_executor import SEEDED_TYPE_NAMES, estimate_text_size
+from .limits import SEEDED_TYPE_NAMES, estimate_text_size
 from .config import ScriptInterpreterConfig
 
 #: Characters of one variable's value in the tool's answer.
@@ -23,7 +23,7 @@ def _variable_text(value: Any) -> str:
     4300-digit error."""
     if callable(value) and not isinstance(value, type):
         # A lambda's str() is the interpreter's own class path and a memory
-        # address ("<plugins.script_interpreter.safe_executor...LambdaFunction
+        # address ("<plugins.script_interpreter.expressions...LambdaFunction
         # object at 0x...>") -- nothing the model can use.
         return "<function>"
     # The estimate only rules out what is far too long; the text's own
