@@ -387,7 +387,7 @@ async def test_load_judges_the_path_it_opens(tmp_path, monkeypatch, touched):
 
 
 async def test_a_long_text_is_cut_in_the_answer_and_whole_in_the_file(server):
-    from plugins.comfyui.server import TEXT_CONTENT_MAX_CHARS
+    from plugins.comfyui.base import TEXT_CONTENT_MAX_CHARS
     long = "ä" * (TEXT_CONTENT_MAX_CHARS + 1)
     client = history_client({"9": {"text": [long, "short"]}})
     with patch.object(server, "_client_for_job", AsyncMock(return_value=client)):
