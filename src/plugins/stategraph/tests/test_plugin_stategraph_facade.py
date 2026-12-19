@@ -800,7 +800,7 @@ async def test_a_machines_turn_kept_early_in_another_process_keeps_what_is_store
 
 async def test_a_machines_turn_nobody_is_told_of_is_left_to_its_caller(env, tmp_path):
     """A program's machine runs write as they did: the caller's save after the outcome, nothing before."""
-    from agent_system.services.session_manager import SessionNotFoundError
+    from agent_system.services.session_store import SessionNotFoundError
 
     on_disk = _opened(env, tmp_path)
 

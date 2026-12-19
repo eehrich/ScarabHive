@@ -530,7 +530,7 @@ class TestPluginCommands:
     def test_a_session_that_is_not_the_callers_to_read_is_refused(self, stats_on_disk, monkeypatch):
         """With auth off nobody owns anything, and a session read for the anonymous viewer that lies under
         another user's name raised out of the route: a 500."""
-        from agent_system.services.session_manager import SessionPermissionError
+        from agent_system.services.session_store import SessionPermissionError
 
         s = stats_on_disk
         sid = s.store(self.TURN)

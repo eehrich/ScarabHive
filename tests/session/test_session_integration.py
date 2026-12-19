@@ -3,11 +3,8 @@ import pytest
 import asyncio
 from pathlib import Path
 
-from agent_system.services.session_manager import (
-    SessionManager,
-    SessionNotFoundError,
-    SessionPermissionError
-)
+from agent_system.services.session_manager import SessionManager
+from agent_system.services.session_store import SessionNotFoundError, SessionPermissionError
 
 
 @pytest.fixture

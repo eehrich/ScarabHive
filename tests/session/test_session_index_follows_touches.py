@@ -12,7 +12,7 @@ import json
 
 import pytest
 
-from agent_system.services import session_manager as session_manager_mod
+from agent_system.services import session_edits
 from agent_system.services.session_archive import SessionArchive
 from agent_system.services.session_manager import SessionManager
 from tests.session.test_session_archive import USER, _age, _make_tree, _user_dir
@@ -92,6 +92,6 @@ async def test_touches_in_a_row_rewrite_the_index_once_per_window(tmp_path, monk
         await sm.update_session_metadata(USER, "root_y", {"sub_agents": {f"k{n}": {"status": "running"}}})
     assert writes == ["root_y"]
 
-    monkeypatch.setattr(session_manager_mod, "INDEX_TOUCH_SECONDS", 0.0)
+    monkeypatch.setattr(session_edits, "INDEX_TOUCH_SECONDS", 0.0)
     await sm.update_session_metadata(USER, "root_y", {"sub_agents": {"k9": {"status": "running"}}})
     assert writes == ["root_y", "root_y"]

@@ -223,7 +223,8 @@ class TestEstimateMessageTokens:
 import asyncio
 from unittest.mock import MagicMock, patch
 from agent_system.services.session_service import SessionService
-from agent_system.services.session_manager import SessionDeletedError, SessionManager, SessionNotFoundError
+from agent_system.services.session_manager import SessionManager
+from agent_system.services.session_store import SessionDeletedError, SessionNotFoundError
 
 
 def _make_mock_agent(messages_dicts, runtime_template_vars=None):

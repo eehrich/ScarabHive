@@ -405,7 +405,7 @@ class TestARefusedRunExits1:
     agent-run left with 0 on a session it could not open."""
 
     def test_another_users_session(self, run_env, monkeypatch, capsys):
-        from agent_system.services.session_manager import SessionPermissionError
+        from agent_system.services.session_store import SessionPermissionError
 
         async def refused(agent, user_id, session_id):
             raise SessionPermissionError("owned by u2")

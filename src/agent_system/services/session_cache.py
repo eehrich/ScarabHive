@@ -20,7 +20,7 @@ import logging
 import time
 from typing import Any, Dict, Optional
 
-#: A session file's id, mtime and size (session_manager._disk_mark); None where it could not be read.
+#: A session file's id, mtime and size (session_store._disk_mark); None where it could not be read.
 Mark = Optional[tuple[int, int, int]]
 
 logger = logging.getLogger(__name__)

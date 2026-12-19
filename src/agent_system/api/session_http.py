@@ -25,7 +25,7 @@ def session_errors_as_http(session_id: str, *, failed_to: Optional[str] = None,
     ``failed_to`` ("load", "delete", ...) also answers anything else as a 500,
     logged with its traceback; without it, anything else passes through.
     """
-    from agent_system.services.session_manager import SessionNotFoundError, SessionPermissionError
+    from agent_system.services.session_store import SessionNotFoundError, SessionPermissionError
 
     try:
         yield

@@ -24,7 +24,7 @@ from ...core.session_presence import SessionBusy, presence_for
 from ...llm.batch.initialization import init_batch_system, shutdown_batch_system
 from ...llm.models import ChatMessage
 from ...servers.agent.entry import NotAnAgent, entry_agent
-from ...services.session_manager import SessionPermissionError
+from ...services.session_store import SessionPermissionError
 from ...tools.integration import initialize_tools, shutdown_tools
 from ...utils.logging import ColorizedFormatter, setup_role_logging
 from ..agent_runner import exit_unless_forced, wake_message

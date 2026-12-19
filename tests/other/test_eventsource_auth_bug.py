@@ -50,7 +50,7 @@ async def test_session_saved_under_correct_user(session_manager):
     assert loaded["user_id"] == user_id
     
     # Verify session CANNOT be loaded by anonymous user (permission check)
-    from agent_system.services.session_manager import SessionPermissionError
+    from agent_system.services.session_store import SessionPermissionError
     with pytest.raises(SessionPermissionError):
         await session_manager.load_session("anonymous", session["session_id"])
     

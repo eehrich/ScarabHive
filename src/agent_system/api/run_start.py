@@ -28,7 +28,7 @@ from agent_system import app_state
 from agent_system.api.app_context import AppContext, NotAnAgent, lookup_agent
 from agent_system.core.session_presence import forget_stop
 from agent_system.services.background_job_manager import get_background_job_manager
-from agent_system.services.session_manager import SessionPermissionError
+from agent_system.services.session_store import SessionPermissionError
 from agent_system.servers.agent.components.status_forwarding import in_line_with_a_live_run
 
 logger = logging.getLogger(__name__)

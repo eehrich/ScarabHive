@@ -25,7 +25,7 @@ import pytest
 from filelock import FileLock
 
 from agent_system.core.session_presence import SessionPresence
-from agent_system.services import session_cache, session_paths
+from agent_system.services import session_cache, session_edits, session_paths, session_store, session_tree
 from agent_system.services import session_index as index_module
 from agent_system.services import session_manager as sm_module
 from agent_system.utils import io as io_module
@@ -143,6 +143,7 @@ def test_an_index_lock_is_not_taken_for_a_running_session(tmp_path):
 def test_the_retrying_reader_is_what_every_index_read_uses():
     """One raw open() left beside it would bring the crash back for that path."""
     source = "".join(Path(module.__file__).read_text(encoding="utf-8")
-                     for module in (sm_module, index_module, session_cache, session_paths))
+                     for module in (sm_module, session_store, session_edits, session_tree,
+                                    index_module, session_cache, session_paths))
     assert "json.load(" not in source, "an index or session file is read without the retry"
     assert "read_json_retrying(" in source

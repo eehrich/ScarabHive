@@ -460,7 +460,7 @@ class OpenAIApiPlugin(SchemaBasedPluginWebInterface):
         """A turn, opened: one at a time per conversation, the session held and opened. A refusal comes as the
         OpenAI error a client reads, before anything ran. The conversation stays busy until the turn is settled --
         after its run has stopped, not when the client left."""
-        from agent_system.services.session_manager import SessionPermissionError
+        from agent_system.services.session_store import SessionPermissionError
 
         turn = AgentTurn(agent, service, user=user, session_id=session_id, request_id=f"oai_{new_id('r')[2:14]}",
                          persist=persist, continues=continues, title=title, response_format=response_format)

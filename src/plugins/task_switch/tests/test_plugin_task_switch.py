@@ -824,7 +824,7 @@ class TestContextPersistence:
     @pytest.mark.asyncio
     async def test_persist_creates_session_if_not_exists(self, server):
         """Persisting should create session if it doesn't exist yet (new chat)."""
-        from agent_system.services.session_manager import SessionNotFoundError
+        from agent_system.services.session_store import SessionNotFoundError
         
         agent = MagicMock()
         agent.name = "test_agent"

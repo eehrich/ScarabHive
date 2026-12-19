@@ -6,7 +6,7 @@ import asyncio
 import logging
 import random
 import weakref
-from agent_system.services.session_manager import SessionNotFoundError
+from agent_system.services.session_store import SessionNotFoundError
 from agent_system.services.session_service import PLACEHOLDER_TITLE, is_ephemeral_session
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Optional

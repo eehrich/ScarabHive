@@ -473,7 +473,7 @@ async def test_a_session_that_cannot_be_read_is_not_left_held(api, monkeypatch):
     # Everything between taking the hold and handing it back has to let go
     # again: in this long-lived process a hold nobody releases refuses every
     # later run of that session, and no wake can reach it either.
-    from agent_system.services.session_manager import SessionPermissionError
+    from agent_system.services.session_store import SessionPermissionError
     from agent_system.services.session_service import SessionService
 
     await _stored(api, messages=[{"role": "user", "content": "first question"}])

@@ -12,7 +12,7 @@ from uuid import uuid4
 from typing import List, Dict, Any, Optional
 
 from agent_system.core.session_ids import EPHEMERAL_SESSION_PREFIX, is_ephemeral_session  # noqa: F401  (re-exported)
-from agent_system.services.session_manager import SessionDeletedError, SessionPermissionError, SessionNotFoundError
+from agent_system.services.session_store import SessionDeletedError, SessionNotFoundError, SessionPermissionError
 
 logger = logging.getLogger(__name__)
 

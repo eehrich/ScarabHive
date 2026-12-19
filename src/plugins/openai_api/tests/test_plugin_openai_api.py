@@ -2275,7 +2275,7 @@ async def _drain(events: Any) -> None:
 
 async def test_a_session_of_another_user_is_refused(tmp_path, monkeypatch):
     """SessionService refuses to open it (SessionPermissionError): a 403 the SDK reads, not a plain 500."""
-    from agent_system.services.session_manager import SessionPermissionError
+    from agent_system.services.session_store import SessionPermissionError
 
     agent = ScriptedAgent("chat_agent")
     app, plugin = build(tmp_path, agent)

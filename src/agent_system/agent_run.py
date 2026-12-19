@@ -26,7 +26,7 @@ from .config.settings import load_settings
 from .paths import enter_project
 from .tools.status import status_bus
 from .servers.agent.server import Agent
-from .services.session_manager import SessionPermissionError
+from .services.session_store import SessionPermissionError
 from .cli_utils.session_defaults import (
     choose_agent_name,
     choose_llm_profile,

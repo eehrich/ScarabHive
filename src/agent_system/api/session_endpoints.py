@@ -455,7 +455,7 @@ async def update_session(
     # Determine user_id: use username if authenticated, otherwise "anonymous"
     user_id = viewer(current_user)
 
-    from agent_system.services.session_manager import SessionNotFoundError
+    from agent_system.services.session_store import SessionNotFoundError
 
     with session_errors_as_http(session_id, failed_to="update"):
         # Update title if provided

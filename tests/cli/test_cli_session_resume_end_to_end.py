@@ -26,7 +26,8 @@ from agent_system.config.models import (
     ToolServerConfig,
     PluginsConfig,
 )
-from agent_system.services.session_manager import SessionManager, SessionPermissionError
+from agent_system.services.session_manager import SessionManager
+from agent_system.services.session_store import SessionPermissionError
 from agent_system.services.session_service import SessionService
 from agent_stand_in import stand_in_for_agent
 

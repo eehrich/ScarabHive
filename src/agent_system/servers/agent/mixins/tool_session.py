@@ -169,7 +169,7 @@ class ToolSessionMixin:
                                   caller_agent: Optional[str], title: str) -> Optional[dict[str, str]]:
         """_open_tool_session, one opening of the session at a time."""
         from ....core.request_context import get_request_user
-        from ....services.session_manager import SessionPermissionError
+        from ....services.session_store import SessionPermissionError
 
         tracker = self._session_tracker
         service = getattr(self, "_session_service", None)
@@ -253,7 +253,7 @@ class ToolSessionMixin:
         parent) has no budget, and a manager below counted from its own maximum. So when the caller's
         budget cannot be read, or the record cannot be written with it, this raises
         (_ToolSessionUnavailable), and the call does not run (TOOL_SESSION_UNAVAILABLE)."""
-        from ....services.session_manager import SessionNotFoundError, SessionPermissionError
+        from ....services.session_store import SessionNotFoundError, SessionPermissionError
 
         try:
             caller = await sessions.load_session(owner, caller_session_id)
@@ -296,7 +296,7 @@ class ToolSessionMixin:
         session's saves (SessionService.save_lock): a whole record written back took with it what a save wrote
         since it was read. When it cannot be read or written, the call does not run (_ToolSessionUnavailable), as
         when the filing failed. Another user's record refuses it (SessionPermissionError)."""
-        from ....services.session_manager import SessionPermissionError
+        from ....services.session_store import SessionPermissionError
 
         if "depth_budget" not in place:
             return

@@ -13,7 +13,8 @@ from agent_system.config.models import (
 )
 from agent_system.llm.models import ChatMessage
 from agent_system.servers.agent.entry import entry_agent
-from agent_system.services.session_manager import SessionManager, SessionPermissionError
+from agent_system.services.session_manager import SessionManager
+from agent_system.services.session_store import SessionPermissionError
 from agent_system.services.session_service import SessionService
 from agent_system.tools.base import ToolServerRegistry
 

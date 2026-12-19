@@ -4,12 +4,8 @@ import json
 import pytest
 from pathlib import Path
 
-from agent_system.services.session_manager import (
-    SessionDeletedError,
-    SessionManager,
-    SessionNotFoundError,
-    SessionPermissionError
-)
+from agent_system.services.session_manager import SessionManager
+from agent_system.services.session_store import SessionDeletedError, SessionNotFoundError, SessionPermissionError
 
 
 @pytest.fixture

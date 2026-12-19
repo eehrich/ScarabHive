@@ -85,7 +85,7 @@ Each fix comes with a regression test (see the commit messages for the files).
 | `role_rank`, `meets_role` | `auth/enforcement.py` | five role rankings |
 | `USERNAME_RE` | `auth/models.py` | two drifted username checks |
 | credential helpers | `auth/credentials.py` | header/bearer/cookie parsing in two middlewares |
-| `SessionManager._mutate` | `services/session_manager.py` | five read-modify-write copies |
+| `SessionManager._mutate` | `services/session_edits.py` | five read-modify-write copies |
 | `register_all_plugin_hooks` | `hooks/plugin_registration.py` | the hook-registration loop in `discovery.py` and `integration.py` |
 | `parse_entrypoint` | `plugins/plugin_manifest.py` | two copies |
 | `tool_defs_from_openai`, `strip_server_prefix` | `tools/base.py` | two copies each |
@@ -102,6 +102,7 @@ Each fix comes with a regression test (see the commit messages for the files).
 | `auth/middleware.py` (919) | package `auth/middleware/`: `endpoint_security`, `audit`, `rate_limit`, `headers`, `setup` |
 | `hooks/registry.py` (791) | `registry.py` (647) + `ordering.py` |
 | hook registration inside `plugins/discovery.py` | `hooks/plugin_registration.py` |
+| `services/session_manager.py` (1266) | `session_manager.py` (life cycle) + `session_store.py` + `session_edits.py` + `session_tree.py`, mixins of one `SessionManager`; callers import a name from the module that defines it |
 
 The old import paths still work (re-exports). What moved as module state is not re-exported as a copy: `plugins.discovery._BOOTSTRAPPED_HOOKS_REGISTERED`.
 

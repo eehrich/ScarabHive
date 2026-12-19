@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from agent_system.servers.agent.components.data_notice import outside_content_in
-from agent_system.services.session_manager import SessionNotFoundError
+from agent_system.services.session_store import SessionNotFoundError
 
 from . import constants, transcript
 from . import manager as sam_manager

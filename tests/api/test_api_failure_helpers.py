@@ -7,7 +7,7 @@ from fastapi import HTTPException
 from agent_system.api.app_context import errors_as_200
 from agent_system.api.session_http import session_errors_as_http
 from agent_system.llm.models import ChatMessage, task_text
-from agent_system.services.session_manager import SessionNotFoundError, SessionPermissionError
+from agent_system.services.session_store import SessionNotFoundError, SessionPermissionError
 
 
 async def test_errors_as_200_answers_the_failure_with_its_text():

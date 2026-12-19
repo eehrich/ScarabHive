@@ -670,7 +670,7 @@ class AgentTurn:
     async def _delete_record(self, session_id: Optional[str] = None) -> None:
         """The session's record (or *session_id*'s), if a run wrote one -- asked with one stat first: a delete
         takes the session manager's global lock and reads every user's directory."""
-        from agent_system.services.session_manager import SessionNotFoundError
+        from agent_system.services.session_store import SessionNotFoundError
 
         session_id = session_id or self.session_id
         manager = self.service.session_manager

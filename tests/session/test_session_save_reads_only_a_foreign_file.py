@@ -6,8 +6,9 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from agent_system.services import session_manager as session_manager_module
-from agent_system.services.session_manager import SessionManager, _file_key
+from agent_system.services import session_store
+from agent_system.services.session_manager import SessionManager
+from agent_system.services.session_store import _file_key
 from agent_system.utils.io import atomic_write_json
 
 
@@ -82,7 +83,7 @@ async def test_without_file_ids_every_save_reads_the_file(tmp_path, monkeypatch)
     def written_without_id(path, data, **kwargs):
         stat = atomic_write_json(path, data, **kwargs)
         return SimpleNamespace(st_ino=0, st_mtime_ns=stat.st_mtime_ns, st_size=stat.st_size)
-    monkeypatch.setattr(session_manager_module, "atomic_write_json", written_without_id)
+    monkeypatch.setattr(session_store, "atomic_write_json", written_without_id)
     manager, sid, reads = await _manager(tmp_path)
     copy = await manager.load_session("ada", sid, bypass_cache=True)
     await manager.save_session(copy)
@@ -92,7 +93,7 @@ async def test_without_file_ids_every_save_reads_the_file(tmp_path, monkeypatch)
 
 
 async def test_the_record_of_writes_is_bounded_oldest_first(tmp_path, monkeypatch):
-    monkeypatch.setattr(session_manager_module, "_WRITTEN_KEPT", 2)
+    monkeypatch.setattr(session_store, "_WRITTEN_KEPT", 2)
     manager, first, reads = await _manager(tmp_path)
     copy = await manager.load_session("ada", first, bypass_cache=True)
     others = [(await manager.create_session("ada", title=f"t{n}", agent_name="coordinator"))["session_id"]

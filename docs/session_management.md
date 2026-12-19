@@ -35,6 +35,8 @@ owns two components:
 | `services/session_cache.py` | `SessionCache`: recent copies (evicted by insertion age, with TTL -- not LRU) and, per session, when this process last had its file as it is (`changed_on_disk`) |
 | `services/session_paths.py` | How a user id and a session id become a path; shared by the manager, its index and the session archive |
 
+The class is put together from parts that share its state: `services/session_store.py` (`SessionStore`: ids, paths, owners, tombstones, reading and writing one file, the exceptions), `services/session_edits.py` (`SessionEdits`: read-change-write under the session's lock -- metadata, place, context variables, title) and `services/session_tree.py` (`SessionTree`: the index queries and `resolve_session_ref`). `session_manager.py` keeps the life cycle: create, load, save, delete, reinstate.
+
 ### Session Schema
 
 Each session is a JSON file containing:
