@@ -113,7 +113,7 @@ def woken(monkeypatch):
         rang.set()
         return "woke_session"
 
-    monkeypatch.setattr("plugins.ssh_control.tool_server.wake_session", fake_wake)
+    monkeypatch.setattr("plugins.ssh_control.tools_background.wake_session", fake_wake)
     return SimpleNamespace(calls=calls, rang=rang)
 
 
@@ -520,7 +520,7 @@ async def test_closing_lets_go_of_a_wake_that_is_still_ringing(monkeypatch):
         ringing.set()
         await asyncio.sleep(3600)
 
-    monkeypatch.setattr("plugins.ssh_control.tool_server.wake_session", endless_wake)
+    monkeypatch.setattr("plugins.ssh_control.tools_background.wake_session", endless_wake)
     server = build(monkeypatch, lambda cmd: Process(stdout=["x" + chr(10)]))
     started = await server.execute(_call(wake=True))
     assert started["status"] == "success", started

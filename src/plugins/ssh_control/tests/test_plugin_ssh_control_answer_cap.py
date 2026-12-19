@@ -9,7 +9,7 @@ from agent_system.config.models import AgentSystemConfig, ToolServerConfig
 
 def test_a_foreground_answer_is_bounded_and_keeps_the_end():
     """`cat big.log` returned megabytes into the model's context; the error stands last."""
-    from plugins.ssh_control import tool_server
+    from plugins.ssh_control import base as tool_server
 
     big = "x" * (tool_server._ANSWER_STREAM_CAP * 3) + "ERROR: the reason"
     cut = tool_server._capped(big)
@@ -31,7 +31,7 @@ def _plugin():
 
 
 async def test_the_answer_carries_the_cut_streams_and_says_so():
-    from plugins.ssh_control import tool_server
+    from plugins.ssh_control import base as tool_server
 
     plugin, manager = _plugin()
     big = "x" * (tool_server._ANSWER_STREAM_CAP * 3)

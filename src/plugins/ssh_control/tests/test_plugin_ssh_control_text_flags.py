@@ -57,7 +57,7 @@ async def test_a_flag_that_is_no_yes_or_no_is_refused():
 @pytest.mark.parametrize("blank", [None, "", "  "])
 async def test_a_blank_flag_keeps_its_default(blank):
     """check_exit_code defaults to yes; blank text must not turn it into a no."""
-    from plugins.ssh_control.tool_server import _flags
+    from plugins.ssh_control.base import _flags
 
     params = {"check_exit_code": blank}
     assert await _flags(params, {"check_exit_code": True}) is None

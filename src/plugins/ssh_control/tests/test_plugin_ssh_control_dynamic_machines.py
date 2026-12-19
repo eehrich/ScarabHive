@@ -542,7 +542,7 @@ def test_the_old_never_read_file_is_reported_not_migrated(
         ]}}}
     }), encoding='utf-8')
 
-    with caplog.at_level(logging.WARNING, logger='plugins.ssh_control.tool_server'):
+    with caplog.at_level(logging.WARNING, logger='plugins.ssh_control.base'):
         plugin = PLUGIN_FACTORY('ssh_control_test', mock_system_config, empty_server_config)
 
     assert '2 machine(s)' in caplog.text, caplog.text

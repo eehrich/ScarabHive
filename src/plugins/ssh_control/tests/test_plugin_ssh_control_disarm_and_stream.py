@@ -92,7 +92,7 @@ def woken(monkeypatch):
         calls.append({"what": what, "still_needed": still_needed})
         return "woke_session"
 
-    monkeypatch.setattr("plugins.ssh_control.tool_server.wake_session", fake_wake)
+    monkeypatch.setattr("plugins.ssh_control.tools_background.wake_session", fake_wake)
     return calls
 
 
