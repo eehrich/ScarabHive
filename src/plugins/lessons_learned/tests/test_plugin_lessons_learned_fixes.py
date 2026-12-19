@@ -10,7 +10,8 @@ import pytest
 from agent_system.llm.models import ChatMessage
 from plugins.lessons_learned.extraction import _parse_extraction_response, extract_lessons_from_conversation
 from plugins.lessons_learned.prompt_builder import build_lesson_prompt
-from plugins.lessons_learned.server import LessonsLearnedServer, _limit
+from plugins.lessons_learned.base import _limit
+from plugins.lessons_learned.server import LessonsLearnedServer
 
 
 def make_server(tmp_path, **settings) -> LessonsLearnedServer:
@@ -525,7 +526,7 @@ async def test_no_reading_starts_that_would_pass_the_budget(server, extraction_l
     """Checked only before a reading started, one begun at 19.9 s ran to the hook's timeout."""
     import asyncio
 
-    from plugins.lessons_learned import server as server_module
+    from plugins.lessons_learned import hooks as server_module  # _extract_readings reads it there
 
     async def slow(**kwargs):
         await asyncio.sleep(0.4)
