@@ -232,7 +232,7 @@ async def test_a_refusal_raises_what_the_fallback_reads_and_is_reported_once(str
     ("", None), ("soon", None), ("6m0x", None),
 ])
 def test_a_rate_limit_header_is_read_in_every_unit_openai_sends(value, seconds):
-    from plugins.llm_openai.openai_client import _seconds
+    from plugins.llm_openai.openai_api import _seconds
 
     assert _seconds(value) == seconds
 
