@@ -1509,7 +1509,7 @@ class TestPersistence:
         # Windows: os.replace onto a file another process reads, and a read
         # during a replace, raise PermissionError for a moment.
         import pathlib
-        from plugins.json_store import server as mod
+        from plugins.json_store import files as mod  # the sharing retry reads its globals there
         monkeypatch.setattr(mod, "_SHARING_PAUSE_S", 0)
         monkeypatch.setattr(mod, "_RETRY_SHARING", True)   # the Windows behaviour, on any OS
 
@@ -1535,7 +1535,7 @@ class TestPersistence:
     async def test_a_failed_file_delete_does_not_bring_the_doc_back(
             self, mock_system_config, tmp_path, monkeypatch):
         import pathlib
-        from plugins.json_store import server as mod
+        from plugins.json_store import files as mod  # the sharing retry reads its globals there
         monkeypatch.setattr(mod, "_SHARING_PAUSE_S", 0)
         monkeypatch.setattr(mod, "_RETRY_SHARING", True)
         a = _restartable(mock_system_config, tmp_path)
@@ -1564,7 +1564,7 @@ class TestPersistence:
     @pytest.mark.asyncio
     async def test_permission_error_off_windows_is_not_retried(
             self, mock_system_config, tmp_path, monkeypatch):
-        from plugins.json_store import server as mod
+        from plugins.json_store import files as mod  # the sharing retry reads its globals there
         monkeypatch.setattr(mod, "_RETRY_SHARING", False)
         calls = []
 
@@ -1584,7 +1584,7 @@ class TestPersistence:
         # we do next, with the same size and even the same mtime: only the
         # file's identity tells it apart.
         import os
-        from plugins.json_store import server as mod
+        from plugins.json_store import files as mod  # the sharing retry reads its globals there
         real_replace = mod.os.replace
         other = {"on": False}
 
@@ -1663,7 +1663,7 @@ class TestPersistence:
             hard_links):
         # A process still running old code keeps writing the old name.
         if not hard_links:
-            from plugins.json_store import server as mod
+            from plugins.json_store import files as mod  # the sharing retry reads its globals there
 
             def no_link(*args):
                 raise OSError(1, "hard links not supported")
@@ -1711,7 +1711,7 @@ class TestPersistence:
     @pytest.mark.asyncio
     async def test_migration_without_hard_links_still_moves(
             self, mock_system_config, tmp_path, monkeypatch):
-        from plugins.json_store import server as mod
+        from plugins.json_store import files as mod  # the sharing retry reads its globals there
 
         def no_link(*args):
             raise OSError(1, "hard links not supported")
