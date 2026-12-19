@@ -199,6 +199,7 @@ small enough to review on its own. Order: shared mechanism first, then its users
 | `file_ops/server.py` | Done: `base.py` (paths, roots, shared argument readers), pure `ownership.py` (own-change records), `notices.py` (the change notice), on it `tools_write.py`; `tools_read.py`, `tools_search.py` |
 | `agent_editor/store.py` | Done: `errors.py`, `config_view.py` (the loaded configuration as the editor shows it, `Snapshot`), `yaml_text.py` (render, splice), `files.py` (stamps, reads, atomic writes); `store.py` keeps `Store` |
 | `context_engineer/archival_memory.py` | Done: pure `archival_records.py` (records, ids, lock decorator, rank fusion), `archival_base.py` (database, vector store, summary, close), on it `archival_writes.py`, `archival_search.py`, `archival_reads.py`; `archival_memory.py` composes `ArchivalMemory` |
+| `message_debugger/database.py` | Done: pure `db_records.py` (owners, payload packing, SQL reader functions), `db_base.py` (connections, schema and its move, write queue), on it `db_retention.py`, on that `db_turns.py` and `db_requests.py`; `database.py` composes `MessageDebuggerDB` and re-exports the reader names |
 | `image_compose/compositor.py` | analysis / svg / text / spec |
 
 ### P3 -- Contracts instead of internals

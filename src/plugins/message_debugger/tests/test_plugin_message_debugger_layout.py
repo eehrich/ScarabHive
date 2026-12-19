@@ -97,10 +97,10 @@ def test_a_move_that_failed_costs_no_cost_row(old_file, monkeypatch):
     """A move that fails (a full disk) leaves the old payloads in their cost rows. The retention strips them
     there, as before, and takes no cost row while any content is left; a request opened meanwhile still
     shows its payload."""
-    import plugins.message_debugger.database as database
+    import plugins.message_debugger.db_base as db_base
 
     with monkeypatch.context() as broken:
-        broken.setattr(database, "_LLM_REQUEST_COLUMNS", "broken INTEGER")  # the copy fails inside the move
+        broken.setattr(db_base, "_LLM_REQUEST_COLUMNS", "broken INTEGER")  # the copy fails inside the move
         db = MessageDebuggerDB(old_file, wal_mode=True, max_size_mb=1)
         assert db.flush(timeout=30)
     try:
@@ -134,9 +134,9 @@ def test_a_start_waits_for_another_process_moving_the_file_over(old_file, monkey
     debugger."""
     import threading
 
-    import plugins.message_debugger.database as database
+    import plugins.message_debugger.db_base as db_base
 
-    monkeypatch.setattr(database, "BUSY_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(db_base, "BUSY_TIMEOUT_S", 0.2)
     holder = sqlite3.connect(old_file, isolation_level=None, check_same_thread=False)
     holder.execute("BEGIN IMMEDIATE")  # the other process, moving it over
     release = threading.Timer(1.5, lambda: holder.execute("COMMIT"))
@@ -152,15 +152,15 @@ def test_a_start_waits_for_another_process_moving_the_file_over(old_file, monkey
 def test_a_process_whose_move_failed_sees_another_one_succeed(old_file):
     """Its own move failed (or gave up waiting); another process's went through after it. Thinking the file
     still old, it would ask for payloads in a column that is gone -- every retention of it failing."""
-    import plugins.message_debugger.database as database
+    import plugins.message_debugger.db_base as db_base
 
-    real = database._LLM_REQUEST_COLUMNS
-    database._LLM_REQUEST_COLUMNS = "broken INTEGER"  # the copy fails inside its move
+    real = db_base._LLM_REQUEST_COLUMNS
+    db_base._LLM_REQUEST_COLUMNS = "broken INTEGER"  # the copy fails inside its move
     try:
         first = MessageDebuggerDB(old_file, wal_mode=True, max_size_mb=1)
         assert first.flush(timeout=30)
     finally:
-        database._LLM_REQUEST_COLUMNS = real
+        db_base._LLM_REQUEST_COLUMNS = real
     try:
         assert first._needs_migration, "fixture: the first move went"
         second = MessageDebuggerDB(old_file, wal_mode=True, max_size_mb=0)

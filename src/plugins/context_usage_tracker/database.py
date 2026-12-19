@@ -20,7 +20,7 @@ Two tables, written in ONE transaction per call:
                      to be a per-process set and therefore invisible to the very
                      process that renders it.
 
-WAL mode and thread-local connections follow message_debugger/database.py.
+WAL mode and thread-local connections follow message_debugger/db_base.py.
 """
 
 from __future__ import annotations

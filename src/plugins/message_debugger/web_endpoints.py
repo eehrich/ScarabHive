@@ -5,7 +5,7 @@ and raw LLM API request/response logs from the SQLite database.
 
 A user reads the captures of their own calls, an admin everyone's (and may
 name one user). Each row carries the user whose call it was; the database
-refuses a read that does not say whose rows it wants (database.py), so the
+refuses a read that does not say whose rows it wants (db_base.py), so the
 rule sits in one place: _owner. A row nobody owns -- a call no run named a
 user for, everything captured before rows had owners -- is an admin's.
 Clearing and pruning act on everyone's rows and stay an admin's.

@@ -152,10 +152,10 @@ class TestTurns:
 
 class TestBudget:
     def test_call_is_time_bounded_and_stays_armed(self, db, monkeypatch):
-        """The budget is read off the database module's clock: spent after the first slice, whatever
+        """The budget is read off the retention module's clock: spent after the first slice, whatever
         the machine's speed -- a fast one finished all 300 rows within a real 0.05 s, and the call
         this test is about never stopped early."""
-        import plugins.message_debugger.database as database
+        import plugins.message_debugger.db_retention as db_retention
 
         class _OneSlice:
             """time, but the monotonic clock jumps past any budget once the first slice began."""
@@ -170,7 +170,7 @@ class TestBudget:
             def __getattr__(self, name):
                 return getattr(time, name)
 
-        monkeypatch.setattr(database, "time", _OneSlice())
+        monkeypatch.setattr(db_retention, "time", _OneSlice())
         db._retention_batch = 5
         _insert_requests(db, 300)
         stats = db.enforce_retention(budget=0.05)
