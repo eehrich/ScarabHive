@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import builtins
 import contextvars
+import json
 import logging
 import math
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -30,6 +32,76 @@ logger = logging.getLogger(__name__)
 #: "[\d.]+" skipped those, and the index pairing of starts and ends shifted
 #: every later segment.
 SILENCE_NUMBER = r"(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)"
+
+
+def _silence_fields(stderr: str, field: str) -> list[str]:
+    return re.findall(rf"silence_{field}: {SILENCE_NUMBER}", stderr)
+
+
+def open_silence(stderr: str) -> bool:
+    """Whether the last silence silencedetect printed runs to the end of the file."""
+    return len(_silence_fields(stderr, "start")) > len(_silence_fields(stderr, "end"))
+
+
+def parse_silences(stderr: str, file_end: float | None) -> list[tuple[float, float, float]]:
+    """(start, end, duration) of each silence silencedetect printed. A start
+    below 0 (encoder priming, "-0.0013") counts from 0; a silence still open at
+    the end of the file ends at *file_end*, and is left out without one."""
+    starts, ends = _silence_fields(stderr, "start"), _silence_fields(stderr, "end")
+    durations = _silence_fields(stderr, "duration")
+    silences = []
+    for i, raw in enumerate(starts):
+        start = max(0.0, float(raw))
+        if i < len(ends):
+            end = float(ends[i])
+            duration = float(durations[i]) if i < len(durations) else end - start
+        elif file_end is None:
+            continue
+        else:
+            end, duration = file_end, file_end - start
+        silences.append((start, end, duration))
+    return silences
+
+
+def needs_duration(stderr: str, max_silence: float) -> bool:
+    """Whether compressing needs the file's duration: a silence runs to the end,
+    or one is longer than *max_silence* (else the file is only copied)."""
+    return open_silence(stderr) or any(end - start > max_silence
+                                       for start, end, _ in parse_silences(stderr, None))
+
+
+def keep_segments(silences: list[tuple[float, float, float]], max_silence: float,
+                  total: float) -> list[tuple[float, float]]:
+    """The (start, end) stretches to keep when each of *silences* (the ones
+    longer than *max_silence*) shrinks to *max_silence*: half stays on either side."""
+    keep, segments, pos = max_silence / 2.0, [], 0.0
+    for start, end, _ in silences:
+        if start + keep > pos:
+            segments.append((pos, start + keep))
+        pos = end - keep
+    if pos < total:
+        segments.append((pos, total))
+    return segments
+
+
+def concat_filter(segments: list[tuple[float, float]]) -> str | None:
+    """The filtergraph that cuts *segments* out of input 0 and joins them as
+    [out]; None when no segment has a length."""
+    parts = [f"[0:a]atrim=start={start:.3f}:end={end:.3f},asetpts=PTS-STARTPTS[s{i}]"
+             for i, (start, end) in enumerate((s, e) for s, e in segments if e > s)]
+    if not parts:
+        return None
+    labels = "".join(f"[s{i}]" for i in range(len(parts)))
+    return ";".join(parts) + f";{labels}concat=n={len(parts)}:v=0:a=1[out]"
+
+
+def probe_duration(path: Path, run) -> float | None:
+    """The file's duration from ffprobe, None when it cannot say."""
+    result = run(["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", str(path)])
+    if result.returncode != 0:
+        return None
+    duration = json.loads(result.stdout).get("format", {}).get("duration")
+    return float(duration) if duration is not None else None
 
 # Supported audio formats
 SUPPORTED_FORMATS = {".flac", ".mp3", ".wav"}
@@ -2113,8 +2185,6 @@ class AudioOpsServer(SchemaBasedToolServer):
         Returns:
             Dict with status and list of silence segments
         """
-        import re
-        import json
         
         status = params.get("_status")
         source_file = params.get("source_file")
@@ -2170,37 +2240,10 @@ class AudioOpsServer(SchemaBasedToolServer):
                     details={"returncode": result.returncode, "source_file": source_file}
                 )
 
-            # Parse silence_start and silence_end from stderr
-            silence_starts = re.findall(rf'silence_start: {SILENCE_NUMBER}', result.stderr)
-            silence_ends = re.findall(rf'silence_end: {SILENCE_NUMBER}', result.stderr)
-            silence_durations = re.findall(rf'silence_duration: {SILENCE_NUMBER}', result.stderr)
-            
-            # Build silence list
-            silences = []
-            for i, start in enumerate(silence_starts):
-                start_sec = max(0.0, float(start))  # encoder priming: ffmpeg may print -0.0013
-                if i < len(silence_ends):
-                    end_sec = float(silence_ends[i])
-                    duration = float(silence_durations[i]) if i < len(silence_durations) else (end_sec - start_sec)
-                else:
-                    # Silence extends to end of file
-                    probe_cmd = [
-                        "ffprobe", "-v", "quiet", "-print_format", "json",
-                        "-show_format", str(source_path)
-                    ]
-                    probe_result = await asyncio.to_thread(self._run, probe_cmd)
-                    if probe_result.returncode == 0:
-                        probe_data = json.loads(probe_result.stdout)
-                        end_sec = float(probe_data.get("format", {}).get("duration", start_sec))
-                        duration = end_sec - start_sec
-                    else:
-                        continue
-                
-                silences.append({
-                    "start": start_sec,
-                    "end": end_sec,
-                    "duration": duration
-                })
+            file_end = (await asyncio.to_thread(probe_duration, source_path, self._run)
+                        if open_silence(result.stderr) else None)
+            silences = [{"start": start, "end": end, "duration": duration}
+                        for start, end, duration in parse_silences(result.stderr, file_end)]
             
             if status:
                 await status.end(
@@ -2246,8 +2289,6 @@ class AudioOpsServer(SchemaBasedToolServer):
         Returns:
             Dict with status and compression statistics
         """
-        import re
-        import json
         
         status = params.get("_status")
         source_file = params.get("source_file")
@@ -2315,11 +2356,12 @@ class AudioOpsServer(SchemaBasedToolServer):
                     details={"returncode": result.returncode, "source_file": source_file}
                 )
 
-            # Parse silence segments
-            silence_starts = re.findall(rf'silence_start: {SILENCE_NUMBER}', result.stderr)
-            silence_ends = re.findall(rf'silence_end: {SILENCE_NUMBER}', result.stderr)
-            
-            if not silence_starts:
+            # The duration only when it is needed: a silence to the end or one to compress.
+            total_duration = (await asyncio.to_thread(probe_duration, source_path, self._run)
+                              if needs_duration(result.stderr, max_silence) else None)
+            silences = parse_silences(result.stderr, total_duration)
+
+            if not silences:
                 # No silences found, just copy file
                 if status:
                     await status.progress("No silences detected, copying file...")
@@ -2341,28 +2383,7 @@ class AudioOpsServer(SchemaBasedToolServer):
                     "dest_file": dest_file
                 }
             
-            # Build list of silence segments exceeding max_silence
-            silences_to_compress = []
-            for i, start in enumerate(silence_starts):
-                start_sec = max(0.0, float(start))  # encoder priming: ffmpeg may print -0.0013
-                if i < len(silence_ends):
-                    end_sec = float(silence_ends[i])
-                else:
-                    # Silence extends to end - get file duration
-                    probe_cmd = [
-                        "ffprobe", "-v", "quiet", "-print_format", "json",
-                        "-show_format", str(source_path)
-                    ]
-                    probe_result = await asyncio.to_thread(self._run, probe_cmd)
-                    if probe_result.returncode == 0:
-                        probe_data = json.loads(probe_result.stdout)
-                        end_sec = float(probe_data.get("format", {}).get("duration", start_sec))
-                    else:
-                        continue
-                
-                duration = end_sec - start_sec
-                if duration > max_silence:
-                    silences_to_compress.append((start_sec, end_sec, duration))
+            silences_to_compress = [s for s in silences if s[1] - s[0] > max_silence]
             
             if not silences_to_compress:
                 # No silences exceed threshold, copy file
@@ -2389,53 +2410,17 @@ class AudioOpsServer(SchemaBasedToolServer):
             if status:
                 await status.progress(f"Compressing {len(silences_to_compress)} silence segments...")
             
-            # Step 2: Build segments to keep
-            keep_duration = max_silence / 2.0
-            
-            # Get total duration
-            probe_cmd = [
-                "ffprobe", "-v", "quiet", "-print_format", "json",
-                "-show_format", str(source_path)
-            ]
-            probe_result = await asyncio.to_thread(self._run, probe_cmd)
-            total_duration = 0.0
-            if probe_result.returncode == 0:
-                probe_data = json.loads(probe_result.stdout)
-                total_duration = float(probe_data.get("format", {}).get("duration", 0))
-            
-            # Build segments to extract
-            segments = []
-            current_pos = 0.0
-            
-            for start, end, _ in silences_to_compress:
-                seg_end = start + keep_duration
-                if seg_end > current_pos:
-                    segments.append((current_pos, seg_end))
-                current_pos = end - keep_duration
-            
-            # Add final segment
-            if current_pos < total_duration:
-                segments.append((current_pos, total_duration))
-            
-            # Step 3: Build ffmpeg filter
-            filter_parts = []
-            for i, (seg_start, seg_end) in enumerate(segments):
-                if seg_end <= seg_start:
-                    continue
-                filter_parts.append(
-                    f"[0:a]atrim=start={seg_start:.3f}:end={seg_end:.3f},asetpts=PTS-STARTPTS[s{i}]"
-                )
-            
-            if not filter_parts:
+            if total_duration is None:
+                # Without it the audio after the last long silence would be cut off.
+                raise AudioOpsError("ffprobe could not read the duration", error_type="ProcessingError")
+            segments = keep_segments(silences_to_compress, max_silence, total_duration)
+            filter_complex = concat_filter(segments)
+            if filter_complex is None:
                 raise AudioOpsError(
                     "No valid segments to extract",
                     error_type="ProcessingError"
                 )
             self._check_length(sum(end - start for start, end in segments if end > start))
-            
-            # Concat all segments
-            segment_labels = "".join(f"[s{i}]" for i in range(len(filter_parts)))
-            filter_complex = ";".join(filter_parts) + f";{segment_labels}concat=n={len(filter_parts)}:v=0:a=1[out]"
             
             # Run ffmpeg
             ffmpeg_cmd = [
@@ -2453,16 +2438,7 @@ class AudioOpsServer(SchemaBasedToolServer):
                     error_type="ProcessingError"
                 )
             
-            # Get new duration
-            probe_result = await asyncio.to_thread(self._run, [
-                "ffprobe", "-v", "quiet", "-print_format", "json",
-                "-show_format", str(dest_path)
-            ])
-            
-            new_duration = 0.0
-            if probe_result.returncode == 0:
-                probe_data = json.loads(probe_result.stdout)
-                new_duration = float(probe_data.get("format", {}).get("duration", 0))
+            new_duration = await asyncio.to_thread(probe_duration, dest_path, self._run) or 0.0
             
             time_saved = total_duration - new_duration
             

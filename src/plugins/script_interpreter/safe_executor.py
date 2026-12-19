@@ -1187,6 +1187,35 @@ class SafeExecutor:
             # Answered as an unsupported_feature error
             raise UnsupportedFeatureError(f"Unsupported AST node type: {type(node).__name__}")
     
+    def _comprehend(self, generators, emit):
+        """Run a comprehension's generators, the first outermost, and call *emit* for each element they let through.
+        Each generator's targets get back what they named before, also when the loop raises."""
+        if not generators:
+            emit()
+            return
+        gen, remaining = generators[0], generators[1:]
+        iterable = self.eval_expression(gen.iter)
+        if isinstance(gen.target, ast.Name):
+            target_names = [gen.target.id]
+        elif isinstance(gen.target, (ast.Tuple, ast.List)):
+            target_names = []
+            for elt in gen.target.elts:
+                if not isinstance(elt, ast.Name):
+                    raise RuntimeError("Complex unpacking targets not supported in comprehensions")
+                target_names.append(elt.id)
+        else:
+            raise RuntimeError("Unsupported comprehension target")
+        saved_vars = {name: self.variables[name] for name in target_names if name in self.variables}
+        mark = self._global_seq
+        try:
+            for item in iterable:
+                self.check_timeout()
+                self.assign_target(gen.target, item)
+                if all(self.eval_expression(condition) for condition in gen.ifs):
+                    self._comprehend(remaining, emit)
+        finally:
+            self._restore_loop_vars(target_names, saved_vars, mark)
+
     def eval_expression(self, node):
         """Evaluate an expression node safely."""
         self.check_timeout()
@@ -1410,123 +1439,19 @@ class SafeExecutor:
         elif isinstance(node, ast.ListComp):
             # List comprehension: [expr for target in iter if condition]
             result = []
-            
-            # Handle nested generators
-            def eval_comprehension(generators, current_result):
-                if not generators:
-                    # Base case - evaluate the element expression
-                    element_value = self.eval_expression(node.elt)
-                    current_result.append(element_value)
-                    return
-                
-                # Process current generator
-                gen = generators[0]
-                remaining_gens = generators[1:]
-                
-                # Get the iterable
-                iterable = self.eval_expression(gen.iter)
-                
-                # Save current target variable state(s)
-                saved_vars = {}
-                if isinstance(gen.target, ast.Name):
-                    target_names = [gen.target.id]
-                elif isinstance(gen.target, (ast.Tuple, ast.List)):
-                    target_names = []
-                    for elt in gen.target.elts:
-                        if isinstance(elt, ast.Name):
-                            target_names.append(elt.id)
-                        else:
-                            raise RuntimeError("Complex unpacking targets not supported in comprehensions")
-                else:
-                    raise RuntimeError("Unsupported comprehension target")
-                
-                for name in target_names:
-                    if name in self.variables:
-                        saved_vars[name] = self.variables[name]
-                mark = self._global_seq
-                
-                try:
-                    for item in iterable:
-                        self.check_timeout()
-                        
-                        # Set loop variable(s) - supports unpacking
-                        self.assign_target(gen.target, item)
-                        
-                        # Check all conditions for this generator
-                        all_conditions_met = True
-                        for condition in gen.ifs:
-                            if not self.eval_expression(condition):
-                                all_conditions_met = False
-                                break
-                        
-                        if all_conditions_met:
-                            eval_comprehension(remaining_gens, current_result)
-                
-                finally:
-                    # Restore target variables
-                    self._restore_loop_vars(target_names, saved_vars, mark)
-            
-            eval_comprehension(node.generators, result)
+            self._comprehend(node.generators, lambda: result.append(self.eval_expression(node.elt)))
             return result
-            
+
         elif isinstance(node, ast.DictComp):
             # Dict comprehension: {key_expr: value_expr for target in iter if condition}
             result = {}
-            
-            def eval_dict_comprehension(generators, current_result):
-                if not generators:
-                    # Base case - evaluate key and value expressions
-                    key_value = self.eval_expression(node.key)
-                    value_value = self.eval_expression(node.value)
-                    current_result[key_value] = value_value
-                    return
-                
-                gen = generators[0]
-                remaining_gens = generators[1:]
-                
-                iterable = self.eval_expression(gen.iter)
-                
-                # Save current target variable state(s)  
-                saved_vars = {}
-                if isinstance(gen.target, ast.Name):
-                    target_names = [gen.target.id]
-                elif isinstance(gen.target, (ast.Tuple, ast.List)):
-                    target_names = []
-                    for elt in gen.target.elts:
-                        if isinstance(elt, ast.Name):
-                            target_names.append(elt.id)
-                        else:
-                            raise RuntimeError("Complex unpacking targets not supported in comprehensions")
-                else:
-                    raise RuntimeError("Unsupported comprehension target")
-                
-                for name in target_names:
-                    if name in self.variables:
-                        saved_vars[name] = self.variables[name]
-                mark = self._global_seq
-                
-                try:
-                    for item in iterable:
-                        self.check_timeout()
-                        self.assign_target(gen.target, item)
-                        
-                        # Check conditions
-                        all_conditions_met = True
-                        for condition in gen.ifs:
-                            if not self.eval_expression(condition):
-                                all_conditions_met = False
-                                break
-                        
-                        if all_conditions_met:
-                            eval_dict_comprehension(remaining_gens, current_result)
-                
-                finally:
-                    # Restore target variables  
-                    self._restore_loop_vars(target_names, saved_vars, mark)
-            
-            eval_dict_comprehension(node.generators, result)
+
+            def add_pair():
+                key = self.eval_expression(node.key)
+                result[key] = self.eval_expression(node.value)
+            self._comprehend(node.generators, add_pair)
             return result
-            
+
         elif isinstance(node, ast.Set):
             # Set literal: {1, 2, 3}
             elements = [self.eval_expression(elem) for elem in node.elts]
@@ -1535,118 +1460,15 @@ class SafeExecutor:
         elif isinstance(node, ast.SetComp):
             # Set comprehension: {expr for target in iter if condition}
             result = set()
-            
-            def eval_set_comprehension(generators, current_result):
-                if not generators:
-                    # Base case - evaluate expression and add to set
-                    element = self.eval_expression(node.elt)
-                    result.add(element)
-                    return
-                
-                gen = generators[0]
-                remaining_gens = generators[1:]
-                
-                iterable = self.eval_expression(gen.iter)
-                
-                # Save current target variable state(s)  
-                saved_vars = {}
-                if isinstance(gen.target, ast.Name):
-                    target_names = [gen.target.id]
-                elif isinstance(gen.target, (ast.Tuple, ast.List)):
-                    target_names = []
-                    for elt in gen.target.elts:
-                        if isinstance(elt, ast.Name):
-                            target_names.append(elt.id)
-                        else:
-                            raise RuntimeError("Complex unpacking targets not supported in comprehensions")
-                else:
-                    raise RuntimeError("Unsupported comprehension target")
-                
-                for name in target_names:
-                    if name in self.variables:
-                        saved_vars[name] = self.variables[name]
-                mark = self._global_seq
-                
-                try:
-                    for item in iterable:
-                        self.check_timeout()
-                        self.assign_target(gen.target, item)
-                        
-                        # Check conditions
-                        all_conditions_met = True
-                        for condition in gen.ifs:
-                            if not self.eval_expression(condition):
-                                all_conditions_met = False
-                                break
-                        
-                        if all_conditions_met:
-                            eval_set_comprehension(remaining_gens, current_result)
-                
-                finally:
-                    # Restore target variables  
-                    self._restore_loop_vars(target_names, saved_vars, mark)
-            
-            eval_set_comprehension(node.generators, result)
+            self._comprehend(node.generators, lambda: result.add(self.eval_expression(node.elt)))
             return result
-            
+
         elif isinstance(node, ast.GeneratorExp):
-            # Generator expression: (expr for target in iter if condition)
-            # We'll convert it to a list for simplicity (no lazy evaluation)
+            # Generator expression: (expr for target in iter if condition), evaluated at once into a list
             result = []
-            
-            def eval_generator_expression(generators, current_result):
-                if not generators:
-                    # Base case - evaluate expression and add to result
-                    element = self.eval_expression(node.elt)
-                    result.append(element)
-                    return
-                
-                gen = generators[0]
-                remaining_gens = generators[1:]
-                
-                iterable = self.eval_expression(gen.iter)
-                
-                # Save current target variable state(s)  
-                saved_vars = {}
-                if isinstance(gen.target, ast.Name):
-                    target_names = [gen.target.id]
-                elif isinstance(gen.target, (ast.Tuple, ast.List)):
-                    target_names = []
-                    for elt in gen.target.elts:
-                        if isinstance(elt, ast.Name):
-                            target_names.append(elt.id)
-                        else:
-                            raise RuntimeError("Complex unpacking targets not supported in comprehensions")
-                else:
-                    raise RuntimeError("Unsupported comprehension target")
-                
-                for name in target_names:
-                    if name in self.variables:
-                        saved_vars[name] = self.variables[name]
-                mark = self._global_seq
-                
-                try:
-                    for item in iterable:
-                        self.check_timeout()
-                        self.assign_target(gen.target, item)
-                        
-                        # Check conditions
-                        all_conditions_met = True
-                        for condition in gen.ifs:
-                            if not self.eval_expression(condition):
-                                all_conditions_met = False
-                                break
-                        
-                        if all_conditions_met:
-                            eval_generator_expression(remaining_gens, current_result)
-                
-                finally:
-                    # Restore target variables  
-                    self._restore_loop_vars(target_names, saved_vars, mark)
-            
-            eval_generator_expression(node.generators, result)
+            self._comprehend(node.generators, lambda: result.append(self.eval_expression(node.elt)))
             return result
-            
+
         elif isinstance(node, ast.Lambda):
             # Lambda function: lambda x, y: x + y
             param_names = [arg.arg for arg in node.args.args]

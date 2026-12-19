@@ -23,7 +23,8 @@ from pathlib import Path
 
 from agent_system.paths import data_path, resolve_data_path
 
-from .server import SILENCE_NUMBER, encode_into, export_audio
+from .server import (concat_filter, encode_into, export_audio, keep_segments, needs_duration,
+                     open_silence, parse_silences, probe_duration)
 
 # Global workdir override (set by CLI --workdir)
 _workdir_override: Path | None = None
@@ -674,7 +675,6 @@ async def cmd_create(args: argparse.Namespace) -> int:
 async def cmd_detect_silence(args: argparse.Namespace) -> int:
     """Detect silent segments in audio file."""
     import subprocess
-    import re
     import json
     
     storage = get_storage_path()
@@ -706,53 +706,24 @@ async def cmd_detect_silence(args: argparse.Namespace) -> int:
         print(f"Error: ffmpeg silencedetect failed: {result.stderr[-500:]}", file=sys.stderr)
         return 1
     
-    silence_starts = re.findall(rf'silence_start: {SILENCE_NUMBER}', result.stderr)
-    silence_ends = re.findall(rf'silence_end: {SILENCE_NUMBER}', result.stderr)
-    silence_durations = re.findall(rf'silence_duration: {SILENCE_NUMBER}', result.stderr)
-    
-    if not silence_starts:
+    file_end = probe_duration(filepath, _run) if open_silence(result.stderr) else None
+    silences = parse_silences(result.stderr, file_end)
+
+    if not silences:
         print("\nNo silence segments found.")
         return 0
     
-    print(f"\nFound {len(silence_starts)} silence segments:\n")
+    print(f"\nFound {len(silences)} silence segments:\n")
     print(f"{'#':<4} {'Start':>10} {'End':>10} {'Duration':>10}")
     print("-" * 38)
-    
-    total_silence = 0.0
-    for i, start in enumerate(silence_starts):
-        start_sec = float(start)
-        if i < len(silence_ends):
-            end_sec = float(silence_ends[i])
-            duration = float(silence_durations[i]) if i < len(silence_durations) else (end_sec - start_sec)
-        else:
-            probe_cmd = [
-                "ffprobe", "-v", "quiet", "-print_format", "json",
-                "-show_format", str(filepath)
-            ]
-            probe_result = subprocess.run(probe_cmd, capture_output=True, text=True)
-            if probe_result.returncode == 0:
-                probe_data = json.loads(probe_result.stdout)
-                end_sec = float(probe_data.get("format", {}).get("duration", start_sec))
-                duration = end_sec - start_sec
-            else:
-                continue
-        
-        total_silence += duration
+    for i, (start_sec, end_sec, duration) in enumerate(silences):
         print(f"{i+1:<4} {start_sec:>10.2f} {end_sec:>10.2f} {duration:>10.2f}")
-    
     print("-" * 38)
-    print(f"Total silence: {total_silence:.2f}s")
+    print(f"Total silence: {sum(duration for _, _, duration in silences):.2f}s")
     
     if args.json:
-        silences = []
-        for i, start in enumerate(silence_starts):
-            start_sec = float(start)
-            if i < len(silence_ends):
-                end_sec = float(silence_ends[i])
-                duration = float(silence_durations[i]) if i < len(silence_durations) else (end_sec - start_sec)
-                silences.append({"start": start_sec, "end": end_sec, "duration": duration})
         print("\nJSON:")
-        print(json.dumps(silences, indent=2))
+        print(json.dumps([{"start": s, "end": e, "duration": d} for s, e, d in silences], indent=2))
     
     return 0
 
@@ -760,8 +731,6 @@ async def cmd_detect_silence(args: argparse.Namespace) -> int:
 async def cmd_compress_silence(args: argparse.Namespace) -> int:
     """Compress long silences in audio file."""
     import subprocess
-    import re
-    import json
     
     storage = get_storage_path()
     try:
@@ -796,10 +765,10 @@ async def cmd_compress_silence(args: argparse.Namespace) -> int:
         print(f"Error: ffmpeg silencedetect failed: {result.stderr[-500:]}", file=sys.stderr)
         return 1
     
-    silence_starts = re.findall(rf'silence_start: {SILENCE_NUMBER}', result.stderr)
-    silence_ends = re.findall(rf'silence_end: {SILENCE_NUMBER}', result.stderr)
-    
-    if not silence_starts:
+    total_duration = probe_duration(source_path, _run) if needs_duration(result.stderr, max_silence) else None
+    silences = parse_silences(result.stderr, total_duration)
+
+    if not silences:
         print("\nNo silences found, copying file as-is...")
         copy_cmd = ["ffmpeg", "-y", "-i", str(source_path)]
         # Only use -c copy when containers match; otherwise transcode and
@@ -817,29 +786,7 @@ async def cmd_compress_silence(args: argparse.Namespace) -> int:
         print(f"Copied to: {dest_path.name}")
         return 0
     
-    # Get total duration
-    probe_cmd = [
-        "ffprobe", "-v", "quiet", "-print_format", "json",
-        "-show_format", str(source_path)
-    ]
-    probe_result = subprocess.run(probe_cmd, capture_output=True, text=True)
-    total_duration = 0.0
-    if probe_result.returncode == 0:
-        probe_data = json.loads(probe_result.stdout)
-        total_duration = float(probe_data.get("format", {}).get("duration", 0))
-    
-    # Filter silences exceeding max_silence
-    silences_to_compress = []
-    for i, start in enumerate(silence_starts):
-        start_sec = float(start)
-        if i < len(silence_ends):
-            end_sec = float(silence_ends[i])
-        else:
-            end_sec = total_duration
-        
-        duration = end_sec - start_sec
-        if duration > max_silence:
-            silences_to_compress.append((start_sec, end_sec, duration))
+    silences_to_compress = [s for s in silences if s[1] - s[0] > max_silence]
     
     if not silences_to_compress:
         print(f"\nNo silences exceed {max_silence}s, copying file as-is...")
@@ -861,35 +808,13 @@ async def cmd_compress_silence(args: argparse.Namespace) -> int:
     
     print(f"\nCompressing {len(silences_to_compress)} silence segments...")
     
-    # Build segments to keep
-    keep_duration = max_silence / 2.0
-    segments = []
-    current_pos = 0.0
-    
-    for start, end, _ in silences_to_compress:
-        seg_end = start + keep_duration
-        if seg_end > current_pos:
-            segments.append((current_pos, seg_end))
-        current_pos = end - keep_duration
-    
-    if current_pos < total_duration:
-        segments.append((current_pos, total_duration))
-    
-    # Build ffmpeg filter
-    filter_parts = []
-    for i, (seg_start, seg_end) in enumerate(segments):
-        if seg_end <= seg_start:
-            continue
-        filter_parts.append(
-            f"[0:a]atrim=start={seg_start:.3f}:end={seg_end:.3f},asetpts=PTS-STARTPTS[s{i}]"
-        )
-    
-    if not filter_parts:
+    if total_duration is None:  # else the audio after the last long silence is cut off
+        print("Error: ffprobe could not read the duration", file=sys.stderr)
+        return 1
+    filter_complex = concat_filter(keep_segments(silences_to_compress, max_silence, total_duration))
+    if filter_complex is None:
         print("Error: No valid segments to extract", file=sys.stderr)
         return 1
-    
-    segment_labels = "".join(f"[s{i}]" for i in range(len(filter_parts)))
-    filter_complex = ";".join(filter_parts) + f";{segment_labels}concat=n={len(filter_parts)}:v=0:a=1[out]"
     
     ffmpeg_cmd = [
         "ffmpeg", "-y", "-i", str(source_path),
@@ -909,16 +834,7 @@ async def cmd_compress_silence(args: argparse.Namespace) -> int:
         print(f"Error: ffmpeg failed: {result.stderr[:500]}", file=sys.stderr)
         return 1
     
-    # Get new duration
-    probe_result = subprocess.run([
-        "ffprobe", "-v", "quiet", "-print_format", "json",
-        "-show_format", str(dest_path)
-    ], capture_output=True, text=True)
-    
-    new_duration = 0.0
-    if probe_result.returncode == 0:
-        probe_data = json.loads(probe_result.stdout)
-        new_duration = float(probe_data.get("format", {}).get("duration", 0))
+    new_duration = probe_duration(dest_path, _run) or 0.0
     
     time_saved = total_duration - new_duration
     

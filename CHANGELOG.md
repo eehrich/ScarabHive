@@ -164,6 +164,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A run whose heartbeat cannot be written waits for the next one (5 s). Before, it tried again at once, for as long as
   the disk refused, and filled the log with `event run.heartbeat not kept`.
+- todo: one `update_todo` that adds and removes dependencies does both (the removal was skipped), and a dependency
+  set twice is kept once, in the order given.
+- Gemini SDK without streaming: a `MALFORMED_FUNCTION_CALL` is asked again with function calling forced, as streaming
+  and the REST client already did; a 400 against the forced mode sends the next attempt without it.
+- audio_ops CLI: `detect-silence` counts a silence that starts before 0 from 0 and lists the one running to the end
+  of the file in `--json` too. `compress_silence` (tool and CLI) reports an error when ffprobe cannot read the
+  duration; before, it dropped all audio after the last long silence.
 - The shell opens a session with thousands of tool calls faster: what a call was asked and answered is drawn when its
   line is first opened. Measured with 5700 calls: 0.7 s instead of 2.3 s.
 - Scripts of `script_interpreter` and `tool_script` may use `break`, `continue`, the `else` of a loop (it was

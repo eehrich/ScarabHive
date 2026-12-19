@@ -2679,6 +2679,16 @@ class TestGuideFindings:
         assert result["error_type"] == "FormatError"
 
     @pytest.mark.asyncio
+    async def test_compress_silence_without_a_duration_does_not_cut_the_tail(self, server, sample_wav, monkeypatch):
+        def no_probe(cmd, *args, **kwargs):
+            if cmd[0] == "ffprobe":
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="silence_start: 1.0\nsilence_end: 4.0\n")
+        monkeypatch.setattr(subprocess, "run", no_probe)
+        result = await server.compress_silence({"source_file": sample_wav.name, "dest_file": "out.wav"})
+        assert result["status"] == "error" and "duration" in result["error"]
+
+    @pytest.mark.asyncio
     async def test_cli_compress_silence_writes_pcm_to_wav(self, sample_wav, temp_storage, monkeypatch):
         import argparse
         import plugins.audio_ops.__main__ as cli

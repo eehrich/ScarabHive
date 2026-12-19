@@ -1297,6 +1297,8 @@ class GeminiSDKClient(LLMClient):
             "has_system": system_instruction is not None,
         })
 
+        # As the REST client: an answer cut off as MALFORMED_FUNCTION_CALL is asked again with mode=ANY
+        got_malformed_function_call = False
         last_exception = None
         _effective_max = max(self.max_retries, self.rate_limit_max_retries)
         rate_limit_waits = 0  # the 429 waits this call slept itself: LLMRateLimitError.retried
@@ -1319,7 +1321,7 @@ class GeminiSDKClient(LLMClient):
                 )
             
             generation_config = self._build_generation_config(
-                system_instruction, sdk_tools,
+                system_instruction, sdk_tools, force_any_mode=attempt > 0 and got_malformed_function_call,
                 retry_thinking_budget=retry_thinking_budget,
                 retry_thinking_level=retry_thinking_level,
                 response_format=response_format,
@@ -1339,6 +1341,19 @@ class GeminiSDKClient(LLMClient):
                 )
                 
                 usage = self._extract_usage(getattr(response, 'usage_metadata', None))
+                first = response.candidates[0] if response.candidates else None
+                if "MALFORMED" in str(getattr(first, "finish_reason", None) or ""):
+                    got_malformed_function_call = True
+                    if attempt < self.max_retries:
+                        wait_time = 1.0 + attempt  # 1s, 2s, 3s
+                        logger.warning(f"[GeminiSDK] Non-streaming MALFORMED_FUNCTION_CALL. Retrying with mode=ANY "
+                                       f"in {wait_time}s (attempt {attempt + 1}/{self.max_retries + 1})")
+                        await self._notify_retry("gemini_sdk", self.model, "", False, "MALFORMED_FUNCTION_CALL",
+                                                 attempt, self.max_retries + 1)
+                        await self._cancellable_sleep(wait_time, cancellation_token)
+                        continue
+                    logger.error("[GeminiSDK] MALFORMED_FUNCTION_CALL persisted after all retries. "
+                                 "This may indicate invalid tool schema or complex function call arguments.")
                 # An answer without content (a blocked prompt, an empty
                 # candidate) is reported too, or the debugger shows a request
                 # without one.
@@ -1464,7 +1479,16 @@ class GeminiSDKClient(LLMClient):
                     await self._cancellable_sleep(wait_time, cancellation_token)
                     continue
                 
-                if is_refusal(e):
+                # As the REST client: mode=ANY can be refused with a 400 (the conversation
+                # ends with a tool response) - that is retried without it, not a refusal.
+                healed = (got_malformed_function_call and attempt > 0
+                          and (getattr(e, "code", None) == 400 or "INVALID_ARGUMENT" in error_str))
+                if healed:
+                    logger.warning("[GeminiSDK] Non-streaming 400 after mode=ANY retry. "
+                                   "Removing forced function calling for next attempt.")
+                    got_malformed_function_call = False
+
+                if not healed and is_refusal(e):
                     # A refusal a retry does not change: at once to the fallback.
                     await report_status(f"Refused: {self.model}")
                     raise_after_retries(e, "gemini_sdk", self.model, f"Gemini SDK request failed: {e}")

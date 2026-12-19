@@ -348,20 +348,10 @@ class OpenAIAsyncClient(LLMClient):
             return await self._chat_tools_chat_completions(messages, tools, cancellation_token, status_scope,
                                                            response_format=response_format)
 
-    async def _chat_tools_chat_completions(self, messages: list[ChatMessage], tools: list[dict], cancellation_token=None, status_scope=None,
-                                           response_format: Optional[ResponseFormat] = None) -> dict:
-        """Original Chat Completions API implementation."""
+    async def _request_opts(self, messages: list[ChatMessage], tools: list[dict],
+                            response_format: Optional[ResponseFormat], **head: Any) -> dict:
+        """The Chat Completions request body, streaming or not (*head* follows the messages)."""
         logger = logging.getLogger(__name__)
-        
-        # Status reporting helper
-        async def report_status(message: str) -> None:
-            if status_scope is None:
-                return
-            try:
-                await status_scope.progress(message)
-            except Exception as e:
-                logger.debug(f"Failed to report LLM status: {e}")
-        
         # NOTE: model_dump() is CPU-intensive for large messages, run in thread pool
         def _serialize_messages() -> list[dict]:
             result = []
@@ -415,17 +405,33 @@ class OpenAIAsyncClient(LLMClient):
             normalized_tools.append(tool_obj)
         if len(normalized_tools) != len(tools):
             logger.debug("Normalized tool schemas: input=%d, output=%d", len(tools), len(normalized_tools))
-        tools = normalized_tools
-        opts = {"model": self.model, "messages": msgs}
+        opts = {"model": self.model, "messages": msgs, **head}
         # Only include tools if we have at least one tool (some providers reject empty arrays)
-        if tools:
-            opts["tools"] = tools
+        if normalized_tools:
+            opts["tools"] = normalized_tools
             opts["tool_choice"] = "auto"
         opts.update(self._default_extra)
         if response_format is not None:
             opts["response_format"] = chat_completions_response_format(response_format)
         if self.max_tokens:
             opts["max_tokens"] = self.max_tokens
+        return opts
+
+    async def _chat_tools_chat_completions(self, messages: list[ChatMessage], tools: list[dict], cancellation_token=None, status_scope=None,
+                                           response_format: Optional[ResponseFormat] = None) -> dict:
+        """Original Chat Completions API implementation."""
+        logger = logging.getLogger(__name__)
+        
+        # Status reporting helper
+        async def report_status(message: str) -> None:
+            if status_scope is None:
+                return
+            try:
+                await status_scope.progress(message)
+            except Exception as e:
+                logger.debug(f"Failed to report LLM status: {e}")
+        
+        opts = await self._request_opts(messages, tools, response_format)
 
         max_attempts = self._retry_max_attempts
         _request_start = _time.time()
@@ -624,66 +630,8 @@ class OpenAIAsyncClient(LLMClient):
             except Exception as e:
                 logger.debug(f"Failed to report LLM status: {e}")
         
-        # NOTE: model_dump() is CPU-intensive for large messages, run in thread pool
-        def _serialize_messages() -> list[dict]:
-            result = []
-            injections = openai_utils.ToolRunInjections()
-            for m in messages:
-                d = m.model_dump(exclude_none=True, mode='json')
-                # processed separately; the private fields go in _apply_developer_rung
-                d.pop('multimodal_content', None)
-                # Kept for us, not for the API -- see the non-streaming path.
-                d.pop('reasoning_content', None)
-
-                # Normalize content for OpenAI API
-                if isinstance(d.get('content'), list):
-                    d['content'] = openai_utils.normalize_content_list(d['content'])
-                    if not d['content']:
-                        d['content'] = ""
-                
-                injections.add(result, d)
-
-                # The content follows the run of tool messages as a user message
-                if m.role == "tool" and m.multimodal_content:
-                    injection = self._create_multimodal_injection(m)
-                    if injection:
-                        injections.hold(injection)
-            injections.flush(result)
-            return self._apply_developer_rung(result)
-        
-        msgs = await asyncio.to_thread(_serialize_messages)
-
-        # Normalize tools (same as non-streaming)
-        normalized_tools: list[dict] = []
-        for idx, t in enumerate(tools):
-            if not isinstance(t, dict):
-                logger.warning("Skipping non-dict tool schema at index %d: %r", idx, t)
-                continue
-            tool_obj = dict(t)
-            if "type" not in tool_obj:
-                tool_obj["type"] = "function"
-            if tool_obj.get("type") == "function" and "function" not in tool_obj:
-                fn_fields = {k: tool_obj.get(k) for k in ("name", "description", "parameters") if k in tool_obj}
-                if fn_fields:
-                    for k in list(fn_fields.keys()):
-                        tool_obj.pop(k, None)
-                    tool_obj["function"] = fn_fields
-            fn = tool_obj.get("function") if tool_obj.get("type") == "function" else None
-            if tool_obj.get("type") == "function" and (not isinstance(fn, dict) or not fn.get("name")):
-                logger.warning("Tool schema at index %d missing function.name; skipping: %r", idx, tool_obj)
-                continue
-            normalized_tools.append(tool_obj)
-
-        tools = normalized_tools
-        opts = {"model": self.model, "messages": msgs, "stream": True, "stream_options": {"include_usage": True}}
-        if tools:
-            opts["tools"] = tools
-            opts["tool_choice"] = "auto"
-        opts.update(self._default_extra)
-        if response_format is not None:
-            opts["response_format"] = chat_completions_response_format(response_format)
-        if self.max_tokens:
-            opts["max_tokens"] = self.max_tokens
+        opts = await self._request_opts(messages, tools, response_format,
+                                        stream=True, stream_options={"include_usage": True})
         chunk_timeout = self._timeout if isinstance(self._timeout, (int, float)) else (self._timeout.read if hasattr(self._timeout, 'read') else 60.0)
 
         max_attempts = self._retry_max_attempts

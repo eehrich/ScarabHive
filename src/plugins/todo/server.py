@@ -588,7 +588,7 @@ class TodoServer(SchemaBasedHookToolServer):
         if priority and priority.lower() not in {p.value for p in TaskPriority}:
             return f"Invalid priority '{priority}'. Must be: low, medium, high, critical"
         if set_depends_on is not None:
-            asked, new_deps = set_depends_on, list(set_depends_on)
+            asked, new_deps = set_depends_on, list(dict.fromkeys(set_depends_on))
         else:
             asked = add_depends_on or []
             new_deps = task.depends_on + [d for d in asked if d not in task.depends_on]
@@ -1352,7 +1352,7 @@ class TodoServer(SchemaBasedHookToolServer):
                         collection.tasks[dep_id].blocks.remove(task_id)
 
                 # Set new dependencies
-                task.depends_on = list(set_depends_on)  # Remove duplicates
+                task.depends_on = list(dict.fromkeys(set_depends_on))
 
                 # Add reverse dependencies (blocks)
                 for dep_id in task.depends_on:
@@ -1387,8 +1387,9 @@ class TodoServer(SchemaBasedHookToolServer):
                     # Update blocked status
                     self._update_blocked_status(task_id, collection)
 
-            # Manage dependencies - REMOVE (incremental) - only if set_depends_on was not used
-            elif remove_depends_on:
+            # Manage dependencies - REMOVE (incremental), after an ADD in the same call - only if set_depends_on
+            # was not used
+            if set_depends_on is None and remove_depends_on:
                 removed = []
                 for dep_id in remove_depends_on:
                     if dep_id in task.depends_on:

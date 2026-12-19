@@ -1408,5 +1408,34 @@ async def test_a_refused_update_changes_nothing(server: TodoServer):
     assert (base["task"]["status"], base["task"]["started_at"], base["task"]["depends_on"]) == ("not-started", None, [])
     assert dependent["task"]["status"] == "blocked"
 
+
+@pytest.mark.asyncio
+async def test_one_update_adds_and_removes_dependencies(server: TodoServer):
+    """The tool hands both lists on together; the removal used to be dropped without a word."""
+    s = {"session_id": "s-deps"}
+    for title in ("Old base", "New base", "The work"):
+        await server.execute({"operation": "create", "title": title, **s})
+    await server.execute({"operation": "update", "task_id": "task_003", "add_depends_on": ["task_001"], **s})
+
+    result = await server.execute({"operation": "update", "task_id": "task_003", "add_depends_on": ["task_002"],
+                                   "remove_depends_on": ["task_001"], **s})
+    old = await server.execute({"operation": "get", "task_id": "task_001", **s})
+
+    assert result["task"]["depends_on"] == ["task_002"]
+    assert old["task"]["blocks"] == []
+
+
+@pytest.mark.asyncio
+async def test_dependencies_set_twice_are_kept_once(server: TodoServer):
+    s = {"session_id": "s-twice"}
+    for title in ("Base", "The work"):
+        await server.execute({"operation": "create", "title": title, **s})
+
+    result = await server.execute({"operation": "update", "task_id": "task_002",
+                                   "depends_on": ["task_001", "task_001"], **s})
+    base = await server.execute({"operation": "get", "task_id": "task_001", **s})
+
+    assert (result["task"]["depends_on"], base["task"]["blocks"]) == (["task_001"], ["task_002"])
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "--cov=plugins.todo.server", "--cov-report=html"])
