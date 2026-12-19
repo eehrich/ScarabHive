@@ -14,7 +14,7 @@ import pytest
 from PIL import Image
 
 from agent_system.config.models import AgentSystemConfig, ToolServerConfig
-from plugins.image_compose import compositor
+from plugins.image_compose import layout
 from plugins.image_compose.server import MAX_WARNINGS, PLUGIN_FACTORY
 
 HOSTS = ["\\\\host\\share\\x.png", "//host/share/x.png"]
@@ -83,13 +83,13 @@ async def test_analyze_and_find_region_refuse_a_host(server, no_host_access, hos
 
 @pytest.fixture
 def tiny_cap(monkeypatch):
-    monkeypatch.setattr(compositor, "MAX_PIXELS", 32 * 32)
+    monkeypatch.setattr(layout, "MAX_PIXELS", 32 * 32)
 
 
 def test_the_cap_is_the_canvas_cap():
-    with pytest.raises(compositor.CompositionError):
-        compositor._parse_size([8193, 8192])
-    assert compositor.MAX_PIXELS == 8192 * 8192
+    with pytest.raises(layout.CompositionError):
+        layout._parse_size([8193, 8192])
+    assert layout.MAX_PIXELS == 8192 * 8192
 
 
 def too_large(result):

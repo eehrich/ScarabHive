@@ -11,14 +11,10 @@ from agent_system.paths import data_path, resolve_data_path
 from agent_system.tools.schema_based import SchemaBasedToolServer
 
 from .canvas import DEFAULT_TIMEOUT, CanvasError, find_browser
-from .compositor import (
-    CompositionError,
-    analyze_image,
-    check_local,
-    compose,
-    find_text_region,
-    svg_backend_problem,
-)
+from .analysis import analyze_image, find_text_region
+from .compositor import compose
+from .layout import CompositionError, check_local
+from .svg_layer import svg_backend_problem
 
 if TYPE_CHECKING:
     from agent_system.config import AgentSystemConfig, ToolServerConfig

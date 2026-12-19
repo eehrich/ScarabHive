@@ -2,7 +2,7 @@
 
 The fonts here ship with the plugin, so a render looks the same on every
 machine — a server often carries a single family (DejaVu). Each has a
-built-in name (`BUNDLED_FONTS` in `compositor.py`) that text layers
+built-in name (`BUNDLED_FONTS` in `typefaces.py`) that text layers
 (`"font": "serif_display"`) and canvas layers (`"fonts": ["serif_display"]`,
 then `ctx.font = '80px "serif_display"'`) both accept; no configuration is
 needed. A `font_aliases` entry of the same name in the server config wins.

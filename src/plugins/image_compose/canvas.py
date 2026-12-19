@@ -217,7 +217,7 @@ window.addEventListener("load", async () => {
 def _page(script: str, size: tuple[int, int], images: dict[str, str], fonts: dict[str, str],
           seed: int) -> tuple[str, int]:
     """The page and the line of it the script's first line is on."""
-    # A family name carries no quote and no backslash (compositor), so one
+    # A family name carries no quote and no backslash (canvas_layer), so one
     # spelling is the same string in CSS and in the script.
     faces = "".join(f'@font-face {{ font-family: "{name}"; src: url({uri}); }}' for name, uri in fonts.items())
     imgs = "".join(f'<img data-name="{html.escape(name, quote=True)}" src="{html.escape(uri, quote=True)}">'

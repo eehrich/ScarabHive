@@ -24,6 +24,7 @@ import pytest
 
 from agent_system.config.models import AgentSystemConfig, ToolServerConfig
 from agent_system.tools.status import StatusPhase, get_status_bus
+from plugins.image_compose import layout, svg_layer
 from plugins.image_compose import compositor
 from plugins.image_compose.server import PLUGIN_FACTORY
 
@@ -118,14 +119,14 @@ async def test_the_size_checks_answer_before_the_backend_is_asked(tmp_path, no_c
     """Parsing and the pixel cap need no backend: on a host without it, an
     oversized SVG is still refused for its size, not for the missing backend."""
     svg = '<svg xmlns="http://www.w3.org/2000/svg" width="100000" height="100000"><rect width="10" height="10"/></svg>'
-    with pytest.raises(compositor.CompositionError) as raised:
+    with pytest.raises(layout.CompositionError) as raised:
         compositor.compose({"size": [8, 8], "layers": [{"type": "svg", "svg": svg}]},
                            tmp_path / "o.png", tmp_path, {}, tmp_path)
     assert "cairo" not in str(raised.value), raised.value
 
 
 def test_the_server_warns_at_start_when_svg_layers_cannot_be_drawn(tmp_path, no_cairo_backend, caplog):
-    problem = compositor.svg_backend_problem()
+    problem = svg_layer.svg_backend_problem()
     assert problem, "fixture: the backend is still importable"
     with caplog.at_level(logging.WARNING, logger="plugins.image_compose.server"):
         make_server(tmp_path)
@@ -149,7 +150,7 @@ def test_a_host_with_the_backend_hears_nothing_and_draws(tmp_path, caplog):
 async def test_without_python_h_the_hint_names_this_pythons_headers(tmp_path, no_cairo_backend, monkeypatch):
     """A Python without Python.h needs pythonX.Y-dev, as install.sh asks for it;
     one with its headers must not get a package name apt may not know."""
-    monkeypatch.setattr(compositor.sysconfig, "get_paths", lambda: {"include": str(tmp_path)})
+    monkeypatch.setattr(svg_layer.sysconfig, "get_paths", lambda: {"include": str(tmp_path)})
     result, _ = await render_svg(tmp_path)
     assert f'{install_sh_commands(headers=False)["apt-get"]};' in result["error"], result["error"]
     assert "python%d.%d-dev" % sys.version_info[:2] in result["error"]
@@ -176,4 +177,4 @@ def test_reportlab_4_draws_through_its_old_backend_and_5_does_not(monkeypatch, n
     import reportlab
     monkeypatch.setattr(reportlab, "Version", version)
     monkeypatch.setitem(sys.modules, "_rl_renderPM", type(sys)("_rl_renderPM"))
-    assert (compositor.svg_backend_problem() is None) is drawable
+    assert (svg_layer.svg_backend_problem() is None) is drawable

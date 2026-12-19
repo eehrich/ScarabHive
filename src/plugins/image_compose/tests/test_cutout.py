@@ -1,9 +1,9 @@
 """`cutout` and `alpha_threshold` on image layers.
 
-rembg sits behind `compositor._remove_background`; these tests replace that
+rembg sits behind `image_layer._remove_background`; these tests replace that
 seam with a fake that hands back a vertical alpha gradient, so no model is
 ever loaded here. What rembg actually produces was measured live (see the
-comment above the seam in compositor.py).
+comment above the seam in image_layer.py).
 """
 from __future__ import annotations
 
@@ -14,8 +14,9 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from plugins.image_compose import compositor
-from plugins.image_compose.compositor import CompositionError, compose
+from plugins.image_compose import image_layer
+from plugins.image_compose.compositor import compose
+from plugins.image_compose.layout import CompositionError
 
 
 def _source(tmp_path, size=(8, 8)):
@@ -45,10 +46,10 @@ def _spec(src, **layer):
 
 def test_cutout_true_runs_the_default_model_at_source_size_and_keeps_soft_alpha(tmp_path, monkeypatch):
     calls: list = []
-    monkeypatch.setattr(compositor, "_remove_background", _fake_remove(calls))
+    monkeypatch.setattr(image_layer, "_remove_background", _fake_remove(calls))
     out = tmp_path / "out.png"
     compose(_spec(_source(tmp_path, (16, 16)), cutout=True, size=[8, 8]), out, tmp_path, {}, tmp_path)
-    assert calls == [((16, 16), compositor.CUTOUT_DEFAULT_MODEL)]  # before the fit to 8x8
+    assert calls == [((16, 16), image_layer.CUTOUT_DEFAULT_MODEL)]  # before the fit to 8x8
     a = _alpha(out)
     assert a[0].max() < 40 and a[-1].min() > 200
     assert len(np.unique(a)) > 2  # the gradient survived: soft alpha is kept
@@ -56,13 +57,13 @@ def test_cutout_true_runs_the_default_model_at_source_size_and_keeps_soft_alpha(
 
 def test_a_string_cutout_names_the_model(tmp_path, monkeypatch):
     calls: list = []
-    monkeypatch.setattr(compositor, "_remove_background", _fake_remove(calls))
+    monkeypatch.setattr(image_layer, "_remove_background", _fake_remove(calls))
     compose(_spec(_source(tmp_path), cutout="u2net"), tmp_path / "out.png", tmp_path, {}, tmp_path)
     assert calls[0][1] == "u2net"
 
 
 def test_alpha_threshold_leaves_only_opaque_or_clear_pixels_after_the_fit(tmp_path, monkeypatch):
-    monkeypatch.setattr(compositor, "_remove_background", _fake_remove([]))
+    monkeypatch.setattr(image_layer, "_remove_background", _fake_remove([]))
     out = tmp_path / "out.png"
     # 20x20 source fitted to 8x8: a threshold applied before the resample
     # would come out soft again — the resize must happen first.
@@ -75,7 +76,7 @@ def test_alpha_threshold_leaves_only_opaque_or_clear_pixels_after_the_fit(tmp_pa
 
 def test_without_cutout_the_seam_is_never_touched(tmp_path, monkeypatch):
     calls: list = []
-    monkeypatch.setattr(compositor, "_remove_background", _fake_remove(calls))
+    monkeypatch.setattr(image_layer, "_remove_background", _fake_remove(calls))
     out = tmp_path / "out.png"
     compose(_spec(_source(tmp_path)), out, tmp_path, {}, tmp_path)
     assert calls == []
@@ -86,7 +87,7 @@ def test_without_cutout_the_seam_is_never_touched(tmp_path, monkeypatch):
 def test_an_unusable_alpha_threshold_is_refused(tmp_path, monkeypatch, bad):
     """0 and booleans included: int(False) == 0 would make the whole layer
     opaque and silently undo the cutout the threshold is meant to sharpen."""
-    monkeypatch.setattr(compositor, "_remove_background", _fake_remove([]))
+    monkeypatch.setattr(image_layer, "_remove_background", _fake_remove([]))
     with pytest.raises(CompositionError, match="alpha_threshold"):
         compose(_spec(_source(tmp_path), cutout=True, alpha_threshold=bad),
                 tmp_path / "out.png", tmp_path, {}, tmp_path)
@@ -106,9 +107,9 @@ def test_a_stringified_boolean_is_a_flag_not_a_model_name(tmp_path, monkeypatch)
     is a model name here, so without normalisation "true" would be looked up
     as a model and "false" would switch the cutout ON."""
     calls: list = []
-    monkeypatch.setattr(compositor, "_remove_background", _fake_remove(calls))
+    monkeypatch.setattr(image_layer, "_remove_background", _fake_remove(calls))
     compose(_spec(_source(tmp_path), cutout="true"), tmp_path / "on.png", tmp_path, {}, tmp_path)
-    assert calls == [((8, 8), compositor.CUTOUT_DEFAULT_MODEL)]
+    assert calls == [((8, 8), image_layer.CUTOUT_DEFAULT_MODEL)]
     compose(_spec(_source(tmp_path), cutout="false"), tmp_path / "off.png", tmp_path, {}, tmp_path)
     assert len(calls) == 1
     assert _alpha(tmp_path / "off.png").min() == 255
@@ -141,7 +142,7 @@ def test_the_named_models_still_exist_in_the_installed_rembg(tmp_path):
     is downloaded here — the session classes are declared, not loaded."""
     sessions = pytest.importorskip("rembg.sessions")
     names = {c.name() for c in sessions.sessions_class}
-    assert compositor.CUTOUT_DEFAULT_MODEL in names
+    assert image_layer.CUTOUT_DEFAULT_MODEL in names
     schema = (Path(__file__).parents[1] / "schema.yaml").read_text(encoding="utf-8")
     for advertised in ("u2net", "isnet-anime", "birefnet-general"):
         if advertised in schema:
@@ -168,6 +169,6 @@ def test_trim_on_an_empty_image_is_an_error(tmp_path):
 
 def test_missing_rembg_is_a_named_error_not_a_silent_opaque_layer(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "rembg", None)  # makes `from rembg import ...` raise ImportError
-    monkeypatch.setattr(compositor, "_cutout_sessions", {})
+    monkeypatch.setattr(image_layer, "_cutout_sessions", {})
     with pytest.raises(CompositionError, match="rembg"):
         compose(_spec(_source(tmp_path), cutout=True), tmp_path / "out.png", tmp_path, {}, tmp_path)
