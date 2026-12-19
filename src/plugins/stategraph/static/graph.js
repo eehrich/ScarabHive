@@ -890,7 +890,7 @@ export function foldTrace(frames, row) {
 const PROPERTIES_ONLY = /^(?:[&!]\S*\s*)+(?:#.*)?$/;
 
 /**
- * A key line and the lines below it (the rule yamledit's replace_body uses): `rest` is what follows the colon (''
+ * A key line and the lines below it (the rule yamledit_text's replace_body uses): `rest` is what follows the colon (''
  * for nothing or a comment), `body` the deeper lines, dedented, and `continued` whether any of them is more than a
  * comment, i.e. a value on the key line goes on below it.
  */

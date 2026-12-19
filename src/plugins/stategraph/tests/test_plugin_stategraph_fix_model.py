@@ -21,7 +21,7 @@ Mutation checks run (each in a copy of src, the named tests red; the unmutated c
 - validate._check_template: checks the field as one value                      -> test_a_template_problem_*
 - code.compile_expression/scan_template/scan_module: no ``_TOO_DEEP`` branch   -> test_code_nested_too_deeply_*
 - spec.check_name: ``match`` instead of ``fullmatch``                          -> test_a_name_with_a_trailing_*
-- yamledit._transition / _set_state: no ``untied`` check                       -> test_an_edit_of_yaml_shared_*
+- yamledit_text._transition / yamledit._set_state: no ``untied`` check         -> test_an_edit_of_yaml_shared_*
 - store.FileSources.read: catches only FileNotFoundError, IsADirectoryError    -> test_a_directory_as_companion_*
 - graph._walk: the old ``wait`` expression                                     -> test_the_graph_s_wait_flag_*
 - loader._load: ``version != FORMAT_VERSION`` alone                            -> test_a_format_version_*
@@ -31,7 +31,7 @@ Mutation checks run (each in a copy of src, the named tests red; the unmutated c
 - code._stored: recursive                                                      -> test_a_long_expression_*
 - code._OPERATORS / _is_data: arithmetic no data, any operator data, recursive -> test_arithmetic_is_data_*,
                                                                                   test_unpacking_*, test_a_long_*
-- loader._load / yamledit._Edit: no ``RecursionError`` branch                  -> test_yaml_nested_too_deeply_*
+- loader._load / yamledit_text._Edit: no ``RecursionError`` branch             -> test_yaml_nested_too_deeply_*
 - code._bind/_assigned: unpacking judged as a whole, unknown unpacking data    -> test_unpacking_*
 - loader.yaml_bounds: not called / no memo (hangs); yamledit: file, fragment   -> test_yaml_that_aliases_expand_*
 - yamledit: merging body tied, ``_reached`` stops at a shared node, heirs       -> test_a_merging_state_s_own_*

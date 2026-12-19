@@ -169,7 +169,7 @@ small enough to review on its own. Order: shared mechanism first, then its users
 | 1.14 | `utils/proctree`: `run_bounded`, `kill_tree`, `process_start` | forge, coding_cli ×2, terminal | **done** for forge and coding_cli (remaining: terminal's asyncio kill, one `run_git`) |
 | 1.15 | `tools/background.BackgroundRegistry` + recorded results | terminal ≈ ssh_control (7 near-identical pieces) | open (brings terminal's output cap to ssh) |
 | 1.16 | `utils/media_types` (one ext → kind/MIME table) and `multimodal_media.attach_problem` | media_ops, audio_ops, comfyui (tables disagree) | `attach_problem` **done** (comfyui; remaining: media_ops, audio_ops, the MIME table) |
-| 1.17 | `utils/yaml_roundtrip` | agent_editor/yaml_text, stategraph/model/yamledit (already diverged) | open; removes stategraph → agent_editor import |
+| 1.17 | `utils/yaml_roundtrip` | agent_editor/yaml_text, stategraph/model/yamledit_text (already diverged) | open; removes stategraph → agent_editor import |
 
 ### P2 -- Split the god files (module boundaries from the review)
 
@@ -213,6 +213,7 @@ small enough to review on its own. Order: shared mechanism first, then its users
 | `stategraph/server.py` | Done: `tool_args.py` (a call's arguments, the slash command's line), `tool_answers.py` (the answer limits, cutting rows, frames and files, a run's summary with its `next`); `server.py` keeps the tool server |
 | `stategraph/engine/journal.py` | Done: `journal_schema.py` (tables, what a migration adds, row formats, shared SQL), `journal_spend.py` (the cost queries, a mixin of `RunStore`); the rest of `RunStore` stays one class -- every write stamps `journal.utc_now`, which a caller patches |
 | `stategraph/kinds/builtin.py` | Done: one module per group of kinds -- `agent.py` (agent, tool), `decide.py`, `calls.py` (call, emit, callback), `semaphores.py`, `fanout.py` (machine, parallel, map, the joins); `support.py` what they share (param refs, companion functions, the call pool, an activity's request id); `builtin.py` only imports them |
+| `stategraph/model/yamledit.py` | Done: `yamledit_text.py` (finding states and transitions in the document, `_Edit`: moving, cutting and replacing lines, the renderings and the read-back); `yamledit.py` keeps `apply_op` and the operations |
 | `image_compose/compositor.py` | Done: `layout.py` (error, pixel cap, sizes, colours, positions), `typefaces.py`, `analysis.py`, `image_layer.py` (with the cutout), `text_layer.py`, `shape_layers.py`, `svg_layer.py`, `canvas_layer.py`; `compositor.py` keeps `compose()`, the dispatch and the overlap warnings |
 
 ### P3 -- Contracts instead of internals

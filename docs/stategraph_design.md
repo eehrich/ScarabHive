@@ -716,7 +716,7 @@ line when it is known.
 
 ```
 model/     spec.py (pydantic format)  code.py (Python, templates, scopes)  loader.py  validate.py
-           yamledit.py (comment-preserving edits)  graph.py (editor view)
+           yamledit.py (comment-preserving edits; yamledit_text.py writes them into the text)  graph.py (editor view)
 kinds/     base.py (registry, KindSpec, ActivityError)  builtin.py (registers the built-in kinds:
            agent.py, decide.py, calls.py, semaphores.py, fanout.py; support.py what they share)
 engine/    machine.py (compiled tree, LCA)  interpreter.py (frame, RTC)  activity.py (mocks,
