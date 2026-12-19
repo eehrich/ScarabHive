@@ -512,6 +512,11 @@ def never_wake_a_session_for_real():
         # error, or a test that never runs its shutdown -- leaves it: the next test's notify() would hand its
         # session to an app that is gone.
         presence.set_local_waker(None)
+        # The runs a user stopped are noted for the life of the process (note_stop: a Ctrl-C in the chat, the
+        # web chat's Stop). Left from one test, the next one that holds a session for a run of the same id
+        # finds it stopped, and notify() drops its ring.
+        with presence._stops_lock:
+            presence._stops.clear()
 
 
 @pytest.fixture(autouse=True)
