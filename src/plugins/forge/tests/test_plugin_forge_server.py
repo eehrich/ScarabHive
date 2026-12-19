@@ -9,9 +9,10 @@ import pytest
 
 from agent_system.config.models import AgentSystemConfig, ToolServerConfig
 from plugins.forge import gitops
-from plugins.forge import server as server_module
+from plugins.forge import base as server_module  # the module-level names and the log of the config checks
 from plugins.forge.events import Store
-from plugins.forge.server import ForgeServer, clean_log
+from plugins.forge.base import clean_log
+from plugins.forge.server import ForgeServer
 
 HEAD = "a" * 40
 

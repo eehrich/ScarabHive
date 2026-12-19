@@ -25,7 +25,9 @@ GitHub must work as well, as an optional second connection.
 ```
 src/plugins/forge/
   plugin.toml, plugin.py
-  server.py      Tools: check arguments, resolve repo, policy, caps, status
+  server.py      ForgeServer: composes the layers below
+  base.py        check arguments, resolve repo, policy, caps, status, git locks
+  operations.py  the four tools and their dispatch; tools_git/issues/pulls/ci.py the operations
   http.py        shared httpx client, error classes, paging
   gitlab.py      REST v4 → uniform shape
   github.py      REST + GraphQL (review threads) → uniform shape
@@ -38,8 +40,8 @@ src/plugins/forge/
   tests/live/gitlab/compose.yaml   test instance GitLab CE + runner
 ```
 
-**Uniform shape.** Backends return normalized dicts; `server.py`
-knows no platform. CI states are mapped to `pending | running | success |
+**Uniform shape.** Backends return normalized dicts; the tool
+layers know no platform. CI states are mapped to `pending | running | success |
 failed | canceled | skipped | manual`, merge/pull requests are called
 `pr` in the tool names.
 
@@ -85,7 +87,7 @@ only the name of the variable.
 ## 4. Tools
 
 Four tools, `forge_repo`, `forge_issue`, `forge_pr`, `forge_ci`; the
-`operation` parameter picks the work (`server.py` `OPERATIONS`).
+`operation` parameter picks the work (`base.py` `OPERATIONS`).
 
 | Tool, operation | Does | Policy |
 |---|---|---|

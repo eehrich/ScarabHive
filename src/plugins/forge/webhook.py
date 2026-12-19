@@ -22,7 +22,8 @@ from fastapi.responses import JSONResponse
 from .events import Event, describe, gitlab_events
 
 if TYPE_CHECKING:
-    from .server import ForgeServer, Repo
+    from .base import Repo
+    from .server import ForgeServer
 
 logger = logging.getLogger(__name__)
 

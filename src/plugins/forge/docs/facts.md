@@ -24,7 +24,7 @@ Measured on 2026-09-28 against GitLab CE 19.4.1 with runner 19.4.1 (test instanc
 | F-GL14 | Webhooks into the LAN require the admin setting *Allow requests to the local network from webhooks and integrations*. The first webhook ~35 s after enabling it failed with `internal error` without text; the same event via `/hooks/<id>/events/<id>/resend` went through. Probably Sidekiq still read the setting from the cache — not proven: GitLab also reports `internal error` when the connection is refused (seen while the test API was off). | README: wait a minute after enabling; the hook log shows what arrived. |
 | F-GL15 | A webhook from GitLab 19.4 carries `X-Gitlab-Token` (the secret in plain text, no signature), `X-Gitlab-Event`, `X-Gitlab-Event-UUID`, `X-Gitlab-Webhook-UUID`, `Idempotency-Key`, `webhook-id`, `webhook-timestamp`. The resent issue event (hook log no. 2) carried the same `Idempotency-Key` as the failed original (no. 1), but a new `X-Gitlab-Event-UUID`. The `user` of a pipeline hook is whoever pushed. | Authenticity via `X-Gitlab-Token`; duplicates via `Idempotency-Key`; pipelines are not filtered by the bot. |
 | F-GL16 | `PUT /projects/:id/hooks/:id` without `token` deletes the hook's secret: afterwards every webhook arrived without `X-Gitlab-Token` and got a 404 from forge. | When changing a hook via the API, always send the token along. |
-| F-LOG1 | Job log (`/jobs/:id/trace`) in 19.x: every line `2026-09-27T23:41:19.623723Z 01O <text>`; `+` directly after the stream marker continues the previous line; `section_start:<ts>:<name>\r\e[0K` without text of its own; ANSI colors. | server.clean_log; fixture `tests/fixtures/gitlab19_trace.txt`. |
+| F-LOG1 | Job log (`/jobs/:id/trace`) in 19.x: every line `2026-09-27T23:41:19.623723Z 01O <text>`; `+` directly after the stream marker continues the previous line; `section_start:<ts>:<name>\r\e[0K` without text of its own; ANSI colors. | base.clean_log; fixture `tests/fixtures/gitlab19_trace.txt`. |
 | F-CI1 | Right after the push there is **no** pipeline for the branch yet; `ci status` saw `none` and stopped waiting (live test red). | `NONE_GRACE_S`: `none` is waited out with `wait_s` up to 45 s. |
 | F-CI2 | A retry creates a new job with a new id (9 instead of 7). | `ci_retry` says so in `note`. |
 
@@ -57,7 +57,7 @@ token` (OAuth, scopes repo and workflow). Live test:
 | F-GH8 | Draft on and off (GraphQL `convertPullRequestToDraft`/`markPullRequestReadyForReview`) works in this account's private repo. | none. |
 | F-GH9 | Merge with `sha`: merged; "Closes #n" closes the issue (after the merge, as in F-GL2); the branch of the own repo is deleted. | as GitLab. |
 | F-GH10 | A retry (`/actions/jobs/<id>/rerun`) starts a new attempt; `ci status` right afterwards: `pending`/`running`. The `html_url` of the old job keeps pointing at the old attempt. | `retry` returns `id` and `url` as `None`, with a note. |
-| F-LOG2 | Actions log: BOM at the start, every line `2026-09-26T06:46:43.9043639Z <text>`, folds `##[group]…`/`##[endgroup]`. | server.clean_log. |
+| F-LOG2 | Actions log: BOM at the start, every line `2026-09-26T06:46:43.9043639Z <text>`, folds `##[group]…`/`##[endgroup]`. | base.clean_log. |
 
 **Not measured:** a change request (`CHANGES_REQUESTED`) — GitHub does not let
 an account request changes on its own PR, that would need a second account;
