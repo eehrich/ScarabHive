@@ -17,7 +17,7 @@ before any lexical judgement.
 
 **Known gap — read_only lives in two places.** ``PathSandbox`` carries a
 ``read_only`` mode, but this plugin does NOT pass it: the server keeps
-enforcing its own flag per operation (``server.py``). That is deliberate for
+enforcing its own flag per operation (``tools_write.py``). That is deliberate for
 now. The server's check also covers operations that never resolve a path
 through here, and routing it into the sandbox would mean deciding read-vs-write
 at each of the eleven ``validate_path`` call sites — a bigger change than

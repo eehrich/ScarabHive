@@ -13,7 +13,7 @@ from unittest.mock import Mock
 import pytest
 
 from agent_system.config import AgentSystemConfig, ToolServerConfig
-from plugins.file_ops import server as server_module
+from plugins.file_ops import base as server_module  # _similar_paths reads is_secret there
 from plugins.file_ops.server import FileOpsServer
 
 PAGE_KB = 4

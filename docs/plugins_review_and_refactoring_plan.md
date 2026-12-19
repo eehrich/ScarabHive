@@ -196,6 +196,7 @@ small enough to review on its own. Order: shared mechanism first, then its users
 | `okf/server.py` | Done: `base.py` (config, resolving, loading, ranking), pure `storage.py` (atomic writes, bundle locks), `tools_read.py`, `tools_write.py`, `hooks.py` |
 | `sequential_thinking/server.py` | Done: `models.py`, `base.py` (config, sessions), `thoughts.py`, on it `tools.py` (`execute` cut into read, refuse, place, estimate, answer), `prompt.py` (hook) |
 | `file_checkpoints/hooks.py` | Done: one chain `base.py` (config, store, locks, retention) → `runs.py` → `recording.py` (the hooks) → `listing.py` → `rewinding.py`; `rewind_plan.py` for the plan and its texts |
+| `file_ops/server.py` | Done: `base.py` (paths, roots, shared argument readers), pure `ownership.py` (own-change records), `notices.py` (the change notice), on it `tools_write.py`; `tools_read.py`, `tools_search.py` |
 | `image_compose/compositor.py` | analysis / svg / text / spec |
 
 ### P3 -- Contracts instead of internals

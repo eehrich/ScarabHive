@@ -24,7 +24,8 @@ import pytest
 from agent_system.config import AgentSystemConfig, ToolServerConfig
 from agent_system.llm.models import ChatMessage
 from plugins.file_ops import search, textsearch
-from plugins.file_ops import server as server_module
+from plugins.file_ops import notices as notices_module
+from plugins.file_ops import ownership as ownership_module
 from plugins.file_ops.server import FileOpsServer
 
 pytestmark = pytest.mark.slow
@@ -952,9 +953,8 @@ class TestTheReviewOfTheFixes:
         await engine.stop()
 
     async def test_notice_state_and_journal_stay_bounded(self, tmp_path, tree, monkeypatch):
-        from plugins.file_ops import server as server_mod
 
-        monkeypatch.setattr(server_mod, "_NOTICE_SESSIONS", 2)
+        monkeypatch.setattr(notices_module, "_NOTICE_SESSIONS", 2)
         server = await built(tmp_path, tree)
         for session in ("a", "b", "c"):
             await server.on_pre_llm_call(_context(_turns(tree), session=session))
@@ -1049,7 +1049,7 @@ class TestTheReviewOfTheContentModel:
         for name in ("a.py", "b.py"):
             (tree / "pkg" / name).write_text(KETTLE.replace("boil", name[0]))
         age(tree)
-        monkeypatch.setattr(server_module, "_OWN_LIMIT", 1)
+        monkeypatch.setattr(notices_module, "_OWN_LIMIT", 1)
         server = await built(tmp_path, tree)
         await _starts(server)
         moved = await server.manage({"operation": "move", "path": str(tree / "pkg"),
@@ -1088,7 +1088,7 @@ class TestTheReviewOfTheContentModel:
     async def test_a_user_edit_found_before_the_agents_own_is_news(self, tmp_path, tree, monkeypatch):
         """The agent's partial edit came after the user's elsewhere in the
         file: the file holds what the agent left, the user's edit included."""
-        monkeypatch.setattr(server_module, "_OWN_CLOCK_SLACK", 0.0)
+        monkeypatch.setattr(ownership_module, "_OWN_CLOCK_SLACK", 0.0)
         server = await built(tmp_path, tree)
         engine = server.search_engine
         await _starts(server)

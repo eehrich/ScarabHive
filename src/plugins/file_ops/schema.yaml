@@ -258,7 +258,7 @@ bound_only:
 
 config:
   # DOCUMENTATION, not defaults: a tool server does not read this block. The
-  # values are what server.py falls back to when the server entry in
+  # values are what base.py falls back to when the server entry in
   # plugins.yaml leaves a key out -- except allowed_directories, see there.
 
   # Read-only mode: the write tools (manage, replace_string_in_file) are not
