@@ -22,6 +22,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parents[3]))
 
+from plugins.file_ops import file_walk, search_globs, search_hits, walk_rules
 from plugins.file_ops import textsearch
 
 
@@ -51,12 +52,12 @@ class TestGlobUnderstandsPaths:
     ])
     def test_pattern_matching(self, rel, pattern, expected):
         name = rel.rsplit("/", 1)[-1]
-        assert textsearch.path_matches(rel, name, pattern) is expected
+        assert search_globs.path_matches(rel, name, pattern) is expected
 
     def test_dot_is_literal(self):
         """A dot in the pattern must not act as the regex wildcard."""
-        assert not textsearch.path_matches("axpy", "axpy", "a.py")
-        assert textsearch.path_matches("a.py", "a.py", "a.py")
+        assert not search_globs.path_matches("axpy", "axpy", "a.py")
+        assert search_globs.path_matches("a.py", "a.py", "a.py")
 
 
 class TestRootHandling:
@@ -82,8 +83,8 @@ class TestRootHandling:
         """A model writes the root's own path into the pattern."""
         root = tmp_path / "data" / "workspace"
         root.mkdir(parents=True)
-        assert textsearch.relativize_pattern("data/workspace/*.txt", root) == "*.txt"
-        assert textsearch.relativize_pattern("*.txt", root) == "*.txt"
+        assert search_globs.relativize_pattern("data/workspace/*.txt", root) == "*.txt"
+        assert search_globs.relativize_pattern("*.txt", root) == "*.txt"
 
     def test_the_stripped_remainder_keeps_forward_slashes(self, tmp_path):
         """More than one part must survive as a GLOB, not as a Windows path.
@@ -95,9 +96,9 @@ class TestRootHandling:
         """
         root = tmp_path / "data" / "workspace"
         root.mkdir(parents=True)
-        assert textsearch.relativize_pattern(
+        assert search_globs.relativize_pattern(
             "data/workspace/godot/*.gd", root) == "godot/*.gd"
-        assert "\\" not in textsearch.relativize_pattern(
+        assert "\\" not in search_globs.relativize_pattern(
             "data/workspace/a/b/*.gd", root)
 
     def test_root_order_is_deterministic(self, tmp_path):
@@ -132,14 +133,14 @@ class TestWalkPrunes:
         (tmp_path / "keep.py").write_text("x")
 
         visited: list[str] = []
-        real_scandir = textsearch.os.scandir
+        real_scandir = file_walk.os.scandir
 
         def recording_scandir(path):
             visited.append(str(path))
             return real_scandir(path)
 
-        monkeypatch.setattr(textsearch.os, "scandir", recording_scandir)
-        found = [p.name for p in textsearch.walk_files(
+        monkeypatch.setattr(file_walk.os, "scandir", recording_scandir)
+        found = [p.name for p in file_walk.walk_files(
             tmp_path, ["**/node_modules/**"])]
 
         assert "keep.py" in found
@@ -159,21 +160,21 @@ class TestWalkPrunes:
         (workspace / "dodge.html").write_text("<html>")
         (tmp_path / ".gitignore").write_text("data/workspace/\n")
 
-        spec = textsearch.gitignore_spec(tmp_path)
+        spec = walk_rules.gitignore_spec(tmp_path)
         assert spec is not None, "pathspec missing — this test measures nothing"
 
-        without = [p.name for p in textsearch.walk_files(
+        without = [p.name for p in file_walk.walk_files(
             tmp_path, [], respect_ignore=True)]
         assert "dodge.html" not in without      # the rule works...
 
-        with_protection = [p.name for p in textsearch.walk_files(
+        with_protection = [p.name for p in file_walk.walk_files(
             tmp_path, [], respect_ignore=True, protected=[workspace])]
         assert "dodge.html" in with_protection  # ...but not over a real root
 
     def test_hidden_files_are_skipped_by_default(self, tmp_path):
         (tmp_path / ".secret").write_text("x")
         (tmp_path / "plain.txt").write_text("x")
-        names = [p.name for p in textsearch.walk_files(tmp_path, [])]
+        names = [p.name for p in file_walk.walk_files(tmp_path, [])]
         assert names == ["plain.txt"]
 
 
@@ -410,7 +411,7 @@ class TestReviewRoundThree:
             os.symlink(secrets / "local.env", root / "notes.md")
         except OSError:
             pytest.skip("symlinks not permitted here — this test measures nothing")
-        monkeypatch.setattr(textsearch, "is_secret",
+        monkeypatch.setattr(walk_rules, "is_secret",
                             lambda path: Path(path).resolve().parent == secrets.resolve())
         names = {Path(f).name for f in
                  textsearch.find_files([root, secrets], "*.md")["files"]}
@@ -541,7 +542,7 @@ class TestBothEnginesAnswerAlike:
 
         line = textsearch.grep([tmp_path], "needle")["matches"][0]["line_content"]
 
-        assert len(line) <= textsearch.MAX_LINE_CHARS + 20
+        assert len(line) <= search_hits.MAX_LINE_CHARS + 20
         assert line.endswith("[line cut]")
 
     def test_a_line_that_is_not_utf8_reads_as_read_file_shows_it(self, tmp_path, search_engine):
@@ -578,7 +579,7 @@ class TestBothEnginesAnswerAlike:
         secret = tmp_path / "local.env"
         secret.write_text("needle=1")
         (tmp_path / "code.py").write_text("needle")
-        monkeypatch.setattr(textsearch, "is_secret", lambda path: Path(path).name == "local.env")
+        monkeypatch.setattr(walk_rules, "is_secret", lambda path: Path(path).name == "local.env")
 
         hits = {Path(m["file_path"]).name for m in textsearch.grep([tmp_path], "needle")["matches"]}
 
@@ -651,11 +652,11 @@ class TestReviewRoundOfTheEngines:
         (data / "sessions" / "s.json").write_text("needle")
         (data / "app" / "Sessions").mkdir(parents=True)
         (data / "app" / "Sessions" / "handler.py").write_text("needle")
-        monkeypatch.setattr(textsearch, "private_places",
+        monkeypatch.setattr(walk_rules, "private_places",
                             lambda: (tmp_path / "config", tmp_path / "users.db",
                                      (data / "sessions",)))
         private = data / "sessions"
-        monkeypatch.setattr(textsearch, "is_secret",
+        monkeypatch.setattr(walk_rules, "is_secret",
                             lambda path: Path(path) == private or private in Path(path).parents)
 
         hits = {Path(m["file_path"]).name for m in textsearch.grep([data], "needle")["matches"]}

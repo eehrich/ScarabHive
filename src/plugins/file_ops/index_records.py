@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import textsearch
+from . import text_sniff
 
 logger = logging.getLogger(__name__)
 
@@ -109,7 +109,7 @@ def _changes_since(stamps: _Stamps, state_path: Optional[Path]) -> int:
             changed += 1
     if _state_stamp(state_path) != stamps.state:
         changed += 1
-    changed += sum(1 for path in stamps.unreadable if textsearch.text_verdict(path) is not None)
+    changed += sum(1 for path in stamps.unreadable if text_sniff.text_verdict(path) is not None)
     return changed
 
 

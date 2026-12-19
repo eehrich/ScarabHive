@@ -138,7 +138,8 @@ def test_the_search_excludes_keep_file_ops_defaults(config, instance):
     """A configured exclude list REPLACES file_ops' default one. Written
     without the minified-file entries, grep and the index walked
     static/vendor/*.min.js -- single lines of hundreds of kilobytes."""
-    from plugins.file_ops.textsearch import DEFAULT_EXCLUDES, _is_excluded
+    from plugins.file_ops.search_globs import _is_excluded
+    from plugins.file_ops.textsearch import DEFAULT_EXCLUDES
 
     patterns = get_tool_server_config(instance, config).search["exclude_patterns"]
     assert not set(DEFAULT_EXCLUDES) - set(patterns)

@@ -22,7 +22,7 @@ import regex as _regex
 
 from agent_system.utils.path_sandbox import holds_secrets, is_link, is_secret
 
-from . import textsearch
+from . import text_sniff, textsearch
 
 
 logger = logging.getLogger(__name__)
@@ -264,12 +264,12 @@ class FileOperations:
             # An unreadable file is no binary: the read below says what it is.
             try:
                 with open(path, "rb") as handle:
-                    head = handle.read(textsearch.SNIFF_BYTES)
+                    head = handle.read(text_sniff.SNIFF_BYTES)
             except OSError:
                 head = b""
             if head.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
                 encoding = "utf-16"
-            elif head and not textsearch.looks_like_text(head):
+            elif head and not text_sniff.looks_like_text(head):
                 return {
                     "status": "error",
                     "error": f"Not a text file: {path.name} ({file_size} bytes of binary content).",
@@ -277,7 +277,7 @@ class FileOperations:
                     "file_path": str(path)
                 }
             elif encoding == "utf-8":
-                single_byte: Optional[str] = await asyncio.to_thread(textsearch.single_byte_codec, path)
+                single_byte: Optional[str] = await asyncio.to_thread(text_sniff.single_byte_codec, path)
                 encoding = single_byte or encoding
 
             # If no pagination (offset=0 and no limit), read entire file preserving original line endings
@@ -484,7 +484,7 @@ class FileOperations:
             # A UTF-16 file is edited in its own byte order, its BOM kept as the first character: read_file
             # shows it as text, and a strict UTF-8 read refused the edit -- the next try was an overwrite
             # that turned the file into UTF-8. The same for latin-1 and cp1252, in which old sources are written.
-            encoding = (_utf16_codec(path) or await asyncio.to_thread(textsearch.single_byte_codec, path) or encoding)
+            encoding = (_utf16_codec(path) or await asyncio.to_thread(text_sniff.single_byte_codec, path) or encoding)
             # newline='' keeps the file's own line endings. The default
             # translation turned every CRLF file into LF on its first edit —
             # the whole file rewritten, whatever the edit was.

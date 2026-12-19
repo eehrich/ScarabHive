@@ -167,7 +167,7 @@ def test_the_real_installation_refuses_its_own_env_files():
 
 
 def test_the_text_search_walk_skips_a_secret(install):
-    from plugins.file_ops.textsearch import walk_files
+    from plugins.file_ops.file_walk import walk_files
 
     found = {p.name for p in walk_files(install.parents[1], [], include_hidden=True)}
     assert "plugins.yaml" in found

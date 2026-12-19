@@ -17,7 +17,7 @@ from agent_system.utils.vector_store import (
     VectorStore,
 )
 
-from . import ripgrep, textsearch
+from . import ripgrep, text_sniff, textsearch
 from .index_records import _PassProgress, _Stamps
 
 if TYPE_CHECKING:
@@ -186,13 +186,13 @@ class SearchEngineBase:
     def _is_text_file(self, path: Path) -> bool:
         """Whether the file should be indexed for text search.
 
-        ONE implementation, shared with the index-free search in
-        ``textsearch``: two readings of "is this text" drift apart, and the
+        ONE implementation, shared with the index-free search
+        (``text_sniff``, used by ``textsearch``): two readings of "is this text" drift apart, and the
         drift shows up as a file that one tool finds and the other does not.
         The rule, and why it is decided by content rather than by extension,
         lives there.
         """
-        return textsearch.is_text_file(path)
+        return text_sniff.is_text_file(path)
 
     async def _read_content(self, file_path: Path) -> Optional[str]:
         """File content for the vector store, or None when unreadable."""

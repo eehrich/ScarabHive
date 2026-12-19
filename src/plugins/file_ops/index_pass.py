@@ -18,7 +18,7 @@ from agent_system.utils.vector_store import (
     compute_embeddings,
 )
 
-from . import index_records, symbols, textsearch
+from . import file_walk, index_records, search_hits, symbols, text_sniff, textsearch
 from .index_records import (
     _PassProgress,
     _PendingFile,
@@ -506,11 +506,11 @@ class IndexPass(SearchEngineBase):
         for base_dir in bases:
             if not base_dir.exists():
                 continue
-            for path in textsearch.walk_files(
+            for path in file_walk.walk_files(
                     base_dir, options["excludes"],
                     include_hidden=options["include_hidden"],
                     respect_ignore=True,
-                    protected=textsearch.sub_roots(base_dir, configured),
+                    protected=search_hits.sub_roots(base_dir, configured),
                     on_directory=stamp, on_ignore_file=stamp):
                 found.append((path, base_dir))
         found.sort(key=lambda item: (len(item[0].parts), str(item[0])))
@@ -568,7 +568,7 @@ class IndexPass(SearchEngineBase):
                     and self.file_hashes.get(path)):
                 out.append(("same", stat.st_mtime, "", None))
                 continue
-            verdict = textsearch.text_verdict(path)
+            verdict = text_sniff.text_verdict(path)
             if verdict is None:
                 # Locked, say. "binary" would have left it out until it changes.
                 out.append(("unreadable", stat.st_mtime, "", None))

@@ -23,7 +23,7 @@ import pytest
 
 from agent_system.config import AgentSystemConfig, ToolServerConfig
 from agent_system.llm.models import ChatMessage
-from plugins.file_ops import index_pass, index_records, textsearch
+from plugins.file_ops import index_pass, index_records, text_sniff
 from plugins.file_ops import notices as notices_module
 from plugins.file_ops import ownership as ownership_module
 from plugins.file_ops.server import FileOpsServer
@@ -242,14 +242,14 @@ class TestWhatAPassReads:
     async def test_an_unreadable_file_is_tried_again(self, tmp_path, tree, monkeypatch):
         """A locked file read as "binary" was left out until it changed."""
         locked = tree / "pkg" / "tea.py"
-        verdict = textsearch.text_verdict
-        monkeypatch.setattr(textsearch, "text_verdict",
+        verdict = text_sniff.text_verdict
+        monkeypatch.setattr(text_sniff, "text_verdict",
                             lambda path: None if Path(path) == locked else verdict(path))
         server = await built(tmp_path, tree)
         engine = server.search_engine
         assert locked not in engine.file_mtimes and locked not in engine.file_skipped
 
-        monkeypatch.setattr(textsearch, "text_verdict", verdict)
+        monkeypatch.setattr(text_sniff, "text_verdict", verdict)
         await engine.rebuild_index(incremental=True)
 
         assert locked in engine.file_mtimes
@@ -764,14 +764,14 @@ class TestTheReviewOfTheBuild:
 
     async def test_an_unreadable_file_that_opens_now_counts(self, tmp_path, tree, monkeypatch):
         locked = tree / "pkg" / "tea.py"
-        verdict = textsearch.text_verdict
-        monkeypatch.setattr(textsearch, "text_verdict",
+        verdict = text_sniff.text_verdict
+        monkeypatch.setattr(text_sniff, "text_verdict",
                             lambda path: None if Path(path) == locked else verdict(path))
         server = await built(tmp_path, tree)
         engine = server.search_engine
         assert changes(engine) == 0
 
-        monkeypatch.setattr(textsearch, "text_verdict", verdict)
+        monkeypatch.setattr(text_sniff, "text_verdict", verdict)
 
         assert changes(engine) == 1
         await engine.stop()
