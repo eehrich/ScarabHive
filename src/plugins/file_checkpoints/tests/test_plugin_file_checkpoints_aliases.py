@@ -432,7 +432,7 @@ class TestFourthRound:
         """The delete endpoint cancels the session's runs, but a pre hook's thread
         already waiting for the record's lock is not interruptible."""
         from file_rewind_rig import USER as user
-        from plugins.file_checkpoints.hooks import RunRef
+        from plugins.file_checkpoints.base import RunRef
         from plugins.file_checkpoints.targets import Plan, Target
         from plugins.file_checkpoints.turns import TurnRef
 
@@ -463,7 +463,7 @@ class TestFourthRound:
     async def test_a_delete_before_the_first_record_still_stops_the_call_under_way(self, rig):
         import time
 
-        from plugins.file_checkpoints.hooks import RunRef
+        from plugins.file_checkpoints.base import RunRef
         from plugins.file_checkpoints.targets import Plan, Target
         from plugins.file_checkpoints.turns import TurnRef
 

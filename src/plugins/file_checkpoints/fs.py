@@ -8,7 +8,7 @@ states read afterwards (``fingerprint``) are compared, never restored.
 Nothing here follows the last component of a path: a link is recorded,
 compared and restored as a link, a file is replaced by renaming over the
 directory entry, a delete unlinks. That is what lets the plugin check a path
-against the allowed directories by its parent alone (``hooks.inside_roots``).
+against the allowed directories by its parent alone (``base.inside_roots``).
 """
 from __future__ import annotations
 

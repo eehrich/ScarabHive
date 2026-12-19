@@ -3,7 +3,7 @@
 file_ops and media_ops name every path before they write it; a shell command does
 not. Around such a call the directories of the agent's file tools are looked at
 twice, and every file that differs becomes a recorded change like any other
-(``hooks.FileCheckpointsPlugin._record_snapshot``).
+(``recording.Recording._record_snapshot``).
 
 The state a file had before is taken only from what is KNOWN of it -- a rewind
 writes it back, so a guess would destroy work:

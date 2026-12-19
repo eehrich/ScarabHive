@@ -22,7 +22,7 @@ conversation as it is NOW:
 
 Two dropped turns behind the same ancestor are ordered by the tree they grew
 in: a turn after every turn it grew from, sibling branches by their oldest
-record (hooks._order). "Everything since checkpoint C" is then every turn that
+record (base._order). "Everything since checkpoint C" is then every turn that
 does not stand before C.
 """
 from __future__ import annotations

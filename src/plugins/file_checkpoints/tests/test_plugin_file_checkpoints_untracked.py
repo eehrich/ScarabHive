@@ -853,7 +853,7 @@ class TestCallsThatDoNotReportBack:
     def test_only_a_calls_own_endings_lead_back_to_its_run(self, monkeypatch):
         """A script's call leads back to its run; a sub-agent's run does not lead to every other one."""
         from agent_system.core.request_context import in_request_tree
-        from plugins.file_checkpoints import hooks
+        from plugins.file_checkpoints import base as hooks
         live = ["run1", "sub_other", "job_002", "chat"]
         monkeypatch.setattr(hooks, "run_is_live", lambda rid: any(in_request_tree(f, rid) for f in live))
 

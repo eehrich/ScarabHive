@@ -326,7 +326,7 @@ class TestMemory:
         from types import SimpleNamespace
 
         from agent_system.llm.models import ChatMessage
-        from plugins.file_checkpoints.hooks import MAX_CACHED_SESSIONS
+        from plugins.file_checkpoints.base import MAX_CACHED_SESSIONS
 
         conversations = {f"s{i}": [ChatMessage(role="user", content=f"q{i}")]
                          for i in range(MAX_CACHED_SESSIONS + 50)}
@@ -675,7 +675,7 @@ class TestReach:
     async def test_one_hook_without_the_other_records_nothing(self, rig, caplog):
         agent = rig.agent("half", hooks={BEFORE: {"enabled": True}})
 
-        with caplog.at_level(logging.ERROR, logger="plugins.file_checkpoints.hooks"):
+        with caplog.at_level(logging.ERROR, logger="plugins.file_checkpoints.recording"):
             await rig.turn("create", [create(rig.work / "a.txt", "A")], agent=agent)
 
         assert not rig.store.exists() or not any(rig.store.rglob("journal.db"))
