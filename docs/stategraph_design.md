@@ -719,7 +719,8 @@ model/     spec.py (pydantic format)  code.py (Python, templates, scopes)  loade
            yamledit.py (comment-preserving edits)  graph.py (editor view)
 kinds/     base.py (registry, KindSpec, ActivityError)  builtin.py (the nine kinds)
 engine/    machine.py (compiled tree, LCA)  interpreter.py (frame, RTC)  activity.py (mocks,
-           replay, retries, journal)  runner.py (RunManager), run_context.py (RunContext)  journal.py (SQLite)
+           replay, retries, journal)  runner.py (RunManager), run_context.py (RunContext)  journal.py (SQLite;
+           journal_schema.py, journal_spend.py)
            debugger.py  backend.py (ScarabHive + config checks)
 store.py   machine roots, versions   server.py  web_endpoints.py
 service.py StateGraphService: service_machines.py, service_starts.py, service_control.py over

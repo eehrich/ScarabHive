@@ -243,7 +243,7 @@ class RunControl(ServiceBase):
                 frames: bool = False, bookkeeping: bool = True) -> dict[str, Any]:
         """A run and its journal rows: the last ``steps`` -- or, with ``after``, the first ``steps`` after that seq;
         only rows of ``kinds`` and of ``state`` when given; ``bookkeeping=False``: without the engine's own trace
-        rows (journal.BOOKKEEPING). ``frames``: with the submachine frames it started (``frames_started``: prefix,
+        rows (journal_schema.BOOKKEEPING). ``frames``: with the submachine frames it started (``frames_started``: prefix,
         machine, path)."""
         self._run(run_id, user_id)
         _check_steps(steps)

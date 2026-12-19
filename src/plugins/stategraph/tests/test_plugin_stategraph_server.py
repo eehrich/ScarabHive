@@ -574,7 +574,7 @@ async def test_the_kept_param_defaults_stay_bounded_and_a_store_error_is_not_kep
 
 async def test_the_answer_to_an_event_is_kept_under_its_request_with_the_last_few(server):
     """The next request's answer does not replace one its asker has not read yet; old ones go."""
-    from plugins.stategraph.engine.journal import ANSWERS_KEPT
+    from plugins.stategraph.engine.journal_schema import ANSWERS_KEPT
     from plugins.stategraph.tests.stategraph_testkit import seed_run
 
     seed_run(server.run_store, "held", {"m.yaml": APPROVAL.replace("id: approval", "id: m")},

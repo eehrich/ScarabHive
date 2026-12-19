@@ -536,7 +536,8 @@ def test_a_key_counts_its_runs_and_their_resumes_after_a_failure_also_once_compa
 # ------------------------------------------------------------------ PROD-5: run lists read no blobs
 
 def test_prod5_the_run_lists_read_a_covering_index(tmp_path):
-    from plugins.stategraph.engine.journal import _LISTED, RunStore
+    from plugins.stategraph.engine.journal import RunStore
+    from plugins.stategraph.engine.journal_schema import _LISTED
 
     store = RunStore(tmp_path / "runs.db")
     store.create_run("r", "m", {"files": {"m.yaml": "x" * 10000}}, owner="o")

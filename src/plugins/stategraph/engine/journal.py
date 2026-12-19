@@ -10,186 +10,41 @@ display. Kinds (docs/stategraph_design.md §4.3):
   it, then the step key where it was consumed.
 * ``edit`` -- a debugger edit of a frame's context, keyed by step and hook.
 * ``trace`` -- enter/exit/transition records for history and the canvas.
+
+The tables, what the migrations in ``RunStore._db`` add and the row formats are in ``journal_schema``; the cost
+queries are the ``journal_spend.RunSpend`` mixin. The rest stays one class: every write stamps ``utc_now`` of
+this module.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-import re
 import sqlite3
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
+from .journal_schema import (
+    _ADDED_COLUMNS,
+    _JSON_COLUMNS,
+    _LISTED,
+    _RESUMABLE_FAILURE,
+    _SCHEMA,
+    ANSWERS_KEPT,
+    BOOKKEEPING,
+    _dumps,
+    _frames_from_journal,
+    _loads,
+    tag_text,
+)
+from .journal_spend import RunSpend
+
 logger = logging.getLogger(__name__)
 
 ACTIVE_STATUSES = ("running", "paused", "waiting")
 TERMINAL_STATUSES = ("succeeded", "failed", "cancelled")
-
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS workflow_results (
-    run_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, parked_at TEXT NOT NULL, delivered_at TEXT
-);
-CREATE INDEX IF NOT EXISTS workflow_results_waiting ON workflow_results(session_id) WHERE delivered_at IS NULL;
-CREATE TABLE IF NOT EXISTS runs (
-    id TEXT PRIMARY KEY,
-    machine_id TEXT NOT NULL,
-    status TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    finished_at TEXT,
-    params TEXT,
-    mocks TEXT,
-    output TEXT,
-    error TEXT,
-    final_state TEXT,
-    definition TEXT NOT NULL,
-    view TEXT,
-    debug TEXT,
-    user_id TEXT,
-    session_id TEXT,
-    parent_run TEXT,
-    fork_step INTEGER,
-    run_key TEXT,
-    owner TEXT,
-    lease_until TEXT,
-    journal_format INTEGER,
-    nesting TEXT,
-    control TEXT,
-    control_answer TEXT,
-    runner TEXT,
-    caller_run TEXT,
-    caller_request TEXT,
-    caller_session TEXT
-);
-CREATE INDEX IF NOT EXISTS runs_key ON runs(run_key);
-CREATE INDEX IF NOT EXISTS runs_machine ON runs(machine_id, created_at);
-CREATE TABLE IF NOT EXISTS journal (
-    run_id TEXT NOT NULL,
-    seq INTEGER NOT NULL,
-    ts TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    key TEXT NOT NULL,
-    state TEXT,
-    status TEXT,
-    data TEXT,
-    PRIMARY KEY (run_id, seq)
-);
-CREATE UNIQUE INDEX IF NOT EXISTS journal_key ON journal(run_id, kind, key);
--- the agent facade: which run a caller's session belongs to (a continue in any process finds it)
-CREATE TABLE IF NOT EXISTS callers (
-    caller TEXT PRIMARY KEY,
-    run_id TEXT NOT NULL
-);
--- callback URLs (the callback kind): a token's hash, the run and event it sends, until when, and whether it was used
-CREATE TABLE IF NOT EXISTS callbacks (
-    hash TEXT PRIMARY KEY,
-    run_id TEXT NOT NULL,
-    event TEXT NOT NULL,
-    frame TEXT,
-    expires_at REAL NOT NULL,
-    used_at TEXT
-);
--- the submachine frames each run started (prefix: its journal keys' start, path: the activity it runs under) -- a
--- machine's runs list the runs it ran in as a submachine too
-CREATE TABLE IF NOT EXISTS frames (
-    run_id TEXT NOT NULL,
-    prefix TEXT NOT NULL,
-    machine_id TEXT NOT NULL,
-    path TEXT,
-    PRIMARY KEY (run_id, prefix)
-);
-CREATE INDEX IF NOT EXISTS frames_machine ON frames(machine_id, run_id);
--- the acquire kind (FEAT-2): who holds which slot of a semaphore shared by every run of the runs.db -- the
--- acquiring activity's key, the frame that holds it (its end releases it), and since when; sem_key: the acquire's
--- own key (one run per ticket): the capacity counts per (name, sem_key)
-CREATE TABLE IF NOT EXISTS semaphore_holders (
-    name TEXT NOT NULL,
-    sem_key TEXT NOT NULL DEFAULT '',
-    slot INTEGER NOT NULL,
-    run_id TEXT NOT NULL,
-    key TEXT NOT NULL,
-    frame TEXT NOT NULL,
-    since TEXT NOT NULL,
-    PRIMARY KEY (run_id, key)
-);
-CREATE INDEX IF NOT EXISTS semaphore_holders_name ON semaphore_holders(name, slot);
--- schedules.py: per stategraph instance, the one process that starts the slots of its schedules
-CREATE TABLE IF NOT EXISTS scheduler_leases (
-    instance TEXT PRIMARY KEY,
-    owner TEXT NOT NULL,
-    lease_until TEXT NOT NULL
-);
--- a run's tags (FEAT-7): flat name -> value given at its start, value as text for the filter, raw its JSON
-CREATE TABLE IF NOT EXISTS run_tags (
-    run_id TEXT NOT NULL,
-    name TEXT NOT NULL,
-    value TEXT NOT NULL,
-    raw TEXT NOT NULL,
-    PRIMARY KEY (run_id, name)
-);
-CREATE INDEX IF NOT EXISTS run_tags_value ON run_tags(name, value);
-"""
-#: Trace rows that only keep the engine's books (step hashes, request counters, joins): a reader's default leaves
-#: them out (DBG-7).
-BOOKKEEPING = ("step", "request_seq", "vars_from", "machine_def", "wait", "joined")
-
-
-def tag_text(value: Any) -> str:
-    """A tag value as the filter compares it: text as it is, a number as JSON writes it (95, 2.5)."""
-    return value if isinstance(value, str) else json.dumps(value)
-
-#: The key of the activity that started a submachine frame: its prefix without "/m/" (and a retry's "/a<n>").
-_STARTED_BY = re.compile(r"(/a\d+)?/m/$")
-
-
-def _frames_from_journal(conn: sqlite3.Connection) -> None:
-    """A runs.db from before ``frames``: the submachine frames its runs ended, from their journal's end rows, each
-    with the path of the activity that started it and in the order they started (that activity's seq)."""
-    found = []
-    for row in conn.execute("SELECT run_id, seq, data FROM journal WHERE kind = 'trace' AND status = 'end'"):
-        try:
-            end = json.loads(row["data"] or "{}")
-        except ValueError:  # a row it cannot read names no frame
-            continue
-        prefix, machine = (end.get("frame"), end.get("machine")) if isinstance(end, dict) else (None, None)
-        if not isinstance(prefix, str) or not prefix or not isinstance(machine, str):  # the root's own end, or none
-            continue
-        started = conn.execute("SELECT seq, data FROM journal WHERE run_id = ? AND kind = 'activity' AND key = ?",
-                               (row["run_id"], _STARTED_BY.sub("", prefix))).fetchone()
-        try:
-            data = json.loads(started["data"] or "{}") if started else None
-        except ValueError:
-            data = None
-        path = data.get("path") if isinstance(data, dict) and isinstance(data.get("path"), str) else None
-        found.append((row["run_id"], started["seq"] if started else row["seq"], prefix, machine, path))
-    found.sort(key=lambda frame: (frame[0], frame[1]))
-    conn.execute("BEGIN")  # one write, not one per frame
-    try:
-        conn.executemany("INSERT OR IGNORE INTO frames (run_id, prefix, machine_id, path) VALUES (?, ?, ?, ?)",
-                         [(run_id, prefix, machine, path) for run_id, _, prefix, machine, path in found])
-        conn.execute("COMMIT")
-    except sqlite3.Error:
-        conn.execute("ROLLBACK")
-        raise
-
-
-_JSON_COLUMNS = ("params", "mocks", "output", "error", "definition", "view", "debug", "nesting", "control",
-                 "control_answer", "workflow")
-#: Columns a runs.db from before them lacks: added when it is opened.
-_ADDED_COLUMNS = {"nesting": "TEXT", "control": "TEXT", "runner": "TEXT", "control_answer": "TEXT",
-                  "caller_run": "TEXT", "caller_request": "TEXT", "workflow": "TEXT", "caller_session": "TEXT"}
-#: What a run list shows of each run (list_runs): small columns only -- the covering indexes below hold them, so a
-#: list never reads a run's definition or view (they precede these columns in the row: SQLite walks their pages).
-_LISTED = ("id, machine_id, status, created_at, updated_at, finished_at, final_state, error, user_id, parent_run,"
-           " fork_step, run_key, caller_run")
-#: The key prefix of a row a resume set aside (run_history.REWOUND + its rewind number).
-_REWOUND_KEY = re.compile(r"^rewound\.\d+/")
-#: Answers to event requests kept per run: one request at a time, each taken within a second, and its asker reads
-#: for a few seconds at most -- the last 16 hold every answer still read.
-ANSWERS_KEPT = 16
 
 
 def resumable_failure(error: Any) -> bool:
@@ -200,24 +55,11 @@ def resumable_failure(error: Any) -> bool:
     return bool(error.get("resumable")) or error.get("type") == "internal"
 
 
-#: resumable_failure as SQL over a runs row.
-_RESUMABLE_FAILURE = ("(status = 'failed' AND (COALESCE(json_extract(error, '$.resumable'), 0)"
-                      " OR json_extract(error, '$.type') = 'internal'))")
-
-
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
-def _dumps(value: Any) -> Optional[str]:
-    return None if value is None else json.dumps(value, ensure_ascii=False, default=str)
-
-
-def _loads(value: Optional[str]) -> Any:
-    return None if value is None else json.loads(value)
-
-
-class RunStore:
+class RunStore(RunSpend):
     """Thread-safe access to ``runs.db``; opened lazily so tests can point it at tmp_path."""
 
     def __init__(self, path: str | Path):
@@ -1161,127 +1003,3 @@ class RunStore:
                 data = {**data, "meta": {**meta, "copied_from": meta.get("copied_from") or source_run}}
             self.record(target_run, row["kind"], row["key"], state=row.get("state"), status=row.get("status"),
                         data=data)
-
-    def run_cost(self, run_id: str) -> Optional[float]:
-        """What the run's own activities cost, as its limits.max_cost counts it (RunContext.spent): ``meta.cost`` over
-        every activity row -- outcomes, a fork's copied ones, an attempt a stop cut (its ``started`` row), the rows
-        a resume set aside. One row per activity: an outcome takes over what its ``started`` row carried. Never the
-        runs it started. None without activity rows (none ran, or retention dropped them): ``spend`` answers then."""
-        with self._lock:
-            count, cost = self._db().execute(
-                "SELECT COUNT(*), TOTAL(json_extract(data, '$.meta.cost'))"
-                " FROM journal WHERE run_id = ? AND kind = 'activity'", (run_id,)).fetchone()
-        return cost if count else None
-
-    def run_output_tokens(self, run_id: str) -> Optional[int]:
-        """The same for its LLM output (``meta.tokens.completion``), as limits.max_output_tokens counts it. None
-        without activity rows."""
-        with self._lock:
-            count, tokens = self._db().execute(
-                "SELECT COUNT(*), TOTAL(json_extract(data, '$.meta.tokens.completion'))"
-                " FROM journal WHERE run_id = ? AND kind = 'activity'", (run_id,)).fetchone()
-        return int(tokens) if count else None
-
-    def spend(self, run_id: str, *, children: bool = False, _seen: Optional[set[str]] = None
-              ) -> Optional[dict[str, Any]]:
-        """What the run's agent and decide activities cost, its submachines' included: the sum of their
-        ``meta`` (backend._Spend), read from the journal itself -- so a resume, which replays rows instead of
-        running them, counts nothing twice, and nothing has to be kept beside it. Rows a fork copied from its
-        source are the source's spend. ``children=True``: with what the runs it started from its call activities spent
-        (service.start_run; their spend stays their own too) -- under the state of the calling activity; off by
-        default, so a sum over a run and its children (a caller's report, a caller's cap) counts each once. A compacted run (retention) answers what it had spent. None while nothing
-        reported any (mock-only, tools only)."""
-        seen = (_seen or set()) | {run_id}
-        sql = ("SELECT COUNT(json_extract(data, '$.meta.cost')), TOTAL(json_extract(data, '$.meta.cost')),"
-               " TOTAL(json_extract(data, '$.meta.tokens.prompt')), TOTAL(json_extract(data, '$.meta.tokens.completion')),"
-               " TOTAL(json_extract(data, '$.meta.tokens.cached')), MAX(json_extract(data, '$.meta.cost_is_estimate')),"
-               " TOTAL(json_extract(data, '$.meta.cost_unpriced_calls'))"
-               " FROM journal WHERE run_id = ? AND kind = 'activity'"
-               " AND json_extract(data, '$.meta.copied_from') IS NULL")
-        with self._lock:
-            db = self._db()
-            priced, cost, prompt, completion, cached, estimated, unpriced = db.execute(sql, (run_id,)).fetchone()
-            kept = db.execute("SELECT json_extract(data, '$.spend') FROM journal WHERE run_id = ? AND kind ="
-                              " 'lifecycle' AND status = 'compacted' ORDER BY seq DESC LIMIT 1", (run_id,)).fetchone()
-            calls = (db.execute("SELECT id, caller_request FROM runs WHERE caller_run = ?", (run_id,)).fetchall()
-                     if children else [])
-        compacted = _loads(kept[0]) if kept and kept[0] else None
-        own_by_state: Optional[list[dict[str, Any]]] = None
-        if not priced and not unpriced and isinstance(compacted, dict):  # its journal is gone: what it kept
-            tokens = compacted.get("tokens") or {}
-            priced, cost, unpriced = compacted.get("activities", 0), compacted.get("cost", 0.0), \
-                compacted.get("cost_unpriced_calls", 0)
-            prompt, completion, cached = tokens.get("prompt", 0), tokens.get("completion", 0), tokens.get("cached", 0)
-            estimated = compacted.get("cost_is_estimate")
-            own_by_state = list(compacted.get("by_state") or [])
-        extra = []  # each child's spend, under the activity that started it
-        for child_id, request in calls:
-            if child_id in seen:
-                continue
-            spent = self.spend(child_id, children=True, _seen=seen)
-            if not spent:
-                continue
-            priced += spent["activities"]
-            cost += spent["cost"]
-            prompt += spent["tokens"]["prompt"]
-            completion += spent["tokens"]["completion"]
-            cached += spent["tokens"].get("cached", 0)
-            unpriced += spent.get("cost_unpriced_calls", 0)
-            estimated = estimated or spent.get("cost_is_estimate")
-            extra.append((request, spent))
-        if not priced and not unpriced:
-            return None
-        by_state = own_by_state if own_by_state is not None else self._spend_by_state(run_id, extra)
-        return {"cost": round(cost, 6), "activities": priced,
-                "tokens": {"prompt": int(prompt), "completion": int(completion), "cached": int(cached)},
-                "cost_is_estimate": bool(estimated), "cost_unpriced_calls": int(unpriced),
-                **({"by_state": by_state} if len(by_state) > 1 else {})}  # one state: the total says it all
-
-    def _spend_by_state(self, run_id: str, extra: Iterable[tuple[Optional[str], dict[str, Any]]] = ()
-                        ) -> list[dict[str, Any]]:
-        """The spend per state, by its path through the submachines (``phase/deeper/wait``): an activity counts to
-        the state it ran in -- a parallel's or a sequence's children to theirs -- and a state that runs a submachine
-        holds what that machine's states cost: the cost of a phase. ``extra``: a child run's spend, counted to the
-        state of the activity whose request id started it (none while that call runs: its row names the id only
-        once it ended). Ordered as the paths sort, a state above its children."""
-        sql = ("SELECT key, json_extract(data, '$.state'), json_extract(data, '$.meta.cost'),"
-               " json_extract(data, '$.meta.tokens.prompt'), json_extract(data, '$.meta.tokens.completion'),"
-               " json_extract(data, '$.meta.cost_unpriced_calls'), json_extract(data, '$.meta.cost_is_estimate')"
-               " FROM journal WHERE run_id = ? AND kind = 'activity'"
-               " AND json_extract(data, '$.meta.copied_from') IS NULL"
-               " AND (json_extract(data, '$.meta.cost') IS NOT NULL"
-               " OR json_extract(data, '$.meta.cost_unpriced_calls') IS NOT NULL)")
-        with self._lock:
-            db = self._db()
-            rows = [(*row, 1) for row in db.execute(sql, (run_id,)).fetchall()]
-            frames = dict(db.execute("SELECT prefix, path FROM frames WHERE run_id = ?", (run_id,)).fetchall())
-            for request, spent in extra:
-                caller = db.execute(
-                    "SELECT journal.key, json_extract(journal.data, '$.state') FROM journal,"
-                    " json_each(journal.data, '$.meta.request_ids') AS ids WHERE journal.run_id = ?"
-                    " AND journal.kind = 'activity' AND ids.value = ? LIMIT 1", (run_id, request)).fetchone() \
-                    if request else None
-                rows.append((caller[0] if caller else "", caller[1] if caller else None, spent["cost"],
-                             spent["tokens"]["prompt"], spent["tokens"]["completion"],
-                             spent.get("cost_unpriced_calls"), spent.get("cost_is_estimate"), spent["activities"]))
-        totals: dict[str, dict[str, Any]] = {}
-        for key, state, cost, prompt, completion, unpriced, estimated, count in rows:
-            key = _REWOUND_KEY.sub("", key, count=1)  # a row a resume set aside costs where it ran (run_history.REWOUND)
-            prefix = key[:key.rfind("/m/") + 3] if "/m/" in key else ""  # the frame the activity ran in
-            where = frames.get(prefix) or ""
-            parts = [part for part in f"{where}/{state or '?'}".split("/") if part]
-            for depth in range(1, len(parts) + 1):  # the state and every state above it
-                entry = totals.setdefault("/".join(parts[:depth]), {"cost": 0.0, "prompt": 0, "completion": 0,
-                                                                   "activities": 0, "unpriced": 0,
-                                                                   "estimated": False})
-                entry["cost"] += cost or 0.0
-                entry["prompt"] += int(prompt or 0)
-                entry["completion"] += int(completion or 0)
-                entry["activities"] += count
-                entry["unpriced"] += int(unpriced or 0)
-                entry["estimated"] = entry["estimated"] or bool(estimated)
-        return [{"path": path, "cost": round(e["cost"], 6), "activities": e["activities"],
-                 "tokens": {"prompt": e["prompt"], "completion": e["completion"]},
-                 **({"cost_is_estimate": True} if e["estimated"] else {}),
-                 **({"cost_unpriced_calls": e["unpriced"]} if e["unpriced"] else {})}
-                for path, e in sorted(totals.items())]
