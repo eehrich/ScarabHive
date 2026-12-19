@@ -1,9 +1,10 @@
-// The panel in JavaScriptCore, without a browser: static/panel.js runs against fake_kit.js (the kit's names, no
+// The panel in JavaScriptCore, without a browser: static/panel.js and its modules run against fake_kit.js (the kit's names, no
 // shell), fake_dom.js (elements, classes, listeners, forms) and the real graph.js and ELK. Every main path runs
 // once -- open a machine, select, add, connect, drag, rename, remove, inspect, debug a run, the YAML tab, start a
 // run -- and each step prints ok or FAIL. test_plugin_stategraph_js.py prepares the directory it runs in: this
-// file, the fakes, fixtures.js (a real graph_view and describe_kinds), paths.js and panel_copy.js (panel.js with
-// its two imports pointed at the fake kit and the real graph.js).
+// file, the fakes, fixtures.js (a real graph_view and describe_kinds), paths.js, the panel's modules (each with its
+// kit import pointed at the fake kit and its graph.js import at the real one) and panel_copy.js, which imports
+// panel.js.
 import { ELK_PATH } from './paths.js';
 import { MACHINE, RUN, RUNS, KINDS } from './fixtures.js';
 import { ApiError } from './fake_kit.js';

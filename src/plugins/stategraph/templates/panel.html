@@ -86,7 +86,8 @@
       </section>
 
       <section id="tab-runs" class="sg-tab sg-tab--runs" role="tabpanel" hidden>
-        {#- folded once the machine has runs (panel.js loadRuns): the list and the result are what the tab is for then #}
+        {#- folded once the machine has runs (run_list.js loadRuns): the list and the result are what
+            the tab is for then #}
         <details class="pk-details" id="startBox" open><summary>New run</summary>
         <form id="startForm" class="pk-stack" novalidate>
           <div id="paramFields" class="sg-params"></div>
@@ -130,7 +131,7 @@
       <button type="button" class="pk-tab" role="tab" aria-selected="false" aria-controls="side-debug" data-tab="debug">Debug</button>
     </div>
     <div id="side-inspect" class="sg-side-body" role="tabpanel"></div>
-    {#- one bar for every inspector form: which have text not applied, and Apply/Discard for all of them (panel.js
+    {#- one bar for every inspector form: which have text not applied, and Apply/Discard for all of them (apply_bar.js
         drawSavebar); Enter in a field, Ctrl+Enter anywhere, applies too #}
     <div id="inspectorSave" class="pk-savebar" role="region" aria-label="Changes not applied" hidden>
       <span class="pk-savebar-text" id="inspectorSaveText"></span>

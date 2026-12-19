@@ -47,7 +47,7 @@ def module_ref(path: Path) -> str:
     return json.dumps(str(path) if JSC else path.as_uri())
 
 
-@pytest.mark.parametrize("script", ["static/panel.js", "static/graph.js"])
+@pytest.mark.parametrize("script", sorted(f"static/{path.name}" for path in (PLUGIN / "static").glob("*.js")))
 def test_the_panel_scripts_are_valid_modules(script):
     source = json.dumps(str(PLUGIN / script))
     command = [JSC, "-e", f"checkModuleSyntax(readFile({source}))"] if JSC else [NODE, "--check", str(PLUGIN / script)]
@@ -310,16 +310,23 @@ def machine_answer(machine_id: str, text: str) -> dict:
 
 
 def prepare_panel(directory: Path, kit: str, scripts: tuple[str, ...]) -> None:
-    """The directory a panel script runs in: the fakes, panel_copy.js (panel.js importing ``kit`` and the real
-    graph.js), fixtures.js and paths.js."""
+    """The directory a panel script runs in: the fakes, the panel's modules (each importing ``kit`` and the real
+    graph.js), panel_copy.js (importing panel.js, the entry), fixtures.js and paths.js."""
     js = PLUGIN / "tests" / "js"
     for name in ("fake_dom.js", "fake_kit.js", *scripts):
         shutil.copy(js / name, directory / name)
-    panel = (PLUGIN / "static" / "panel.js").read_text(encoding="utf-8")
-    panel, kits = re.subn(r"'/static/kit/panel-kit\.js'", f"'./{kit}'", panel)
-    panel, graph = re.subn(r"'\./graph\.js'", module_ref(PLUGIN / "static" / "graph.js"), panel)
-    assert (kits, graph) == (1, 1), "panel.js imports changed: point the copy at the fakes again"
-    (directory / "panel_copy.js").write_text(panel, encoding="utf-8")
+    graph = PLUGIN / "static" / "graph.js"
+    for module in sorted((PLUGIN / "static").glob("*.js")):
+        if module == graph:
+            continue
+        assert not (directory / module.name).exists(), f"{module.name} would replace a test script of that name"
+        text = module.read_text(encoding="utf-8")
+        text = re.sub(r"'/static/kit/panel-kit\.js'", f"'./{kit}'", text)
+        text = re.sub(r"'\./graph\.js'", module_ref(graph), text)
+        assert "panel-kit" not in text and "'./graph.js'" not in text, \
+            f"{module.name} imports changed: point the copy at the fakes again"
+        (directory / module.name).write_text(text, encoding="utf-8")
+    (directory / "panel_copy.js").write_text("import './panel.js';\n", encoding="utf-8")
     (directory / "fixtures.js").write_text(smoke_fixtures(), encoding="utf-8")
     elk = json.dumps(str(PLUGIN / "static" / "vendor" / "elkjs" / "elk.bundled.js"))
     (directory / "paths.js").write_text(f"export const ELK_PATH = {elk};\n", encoding="utf-8")

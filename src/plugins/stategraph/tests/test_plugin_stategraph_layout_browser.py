@@ -339,5 +339,5 @@ def test_a_redraw_keeps_what_the_viewer_chose():
 
     assert seen["bare"] == "approve", "fixture: a redraw of the options resets a select in this browser"
     # the debug bar's run-to select keeps the choice and the focus; its frame picker has no id and shows the frame
-    # the canvas shows, not one chosen before (panel.js drawDebugBar)
+    # the canvas shows, not one chosen before (debug_bar.js drawDebugBar)
     assert (seen["event"], seen["runTo"], seen["frame"], seen["focused"]) == ("reject", "b", "x", "runToState"), seen
