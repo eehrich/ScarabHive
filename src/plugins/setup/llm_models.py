@@ -6,7 +6,7 @@ merged over the files field by field: a field left out keeps what the files say,
 machine.
 
 A write keeps the file's comments and layout outside the edited entry (the agent editor's round-trip,
-plugins.agent_editor.store), and nothing is written unless the configuration loads with the change in it.
+plugins.agent_editor.yaml_text), and nothing is written unless the configuration loads with the change in it.
 A key is never written here: `api_key` may only name a variable (`${NAME}`), its value goes into
 config/local.env through the Setup panel's keys.
 """
@@ -31,8 +31,10 @@ from agent_system.config.layers import LOCAL_CONFIG, config_files, pending, read
 from agent_system.config.settings import get_tool_server_config, load_settings
 from agent_system.llm.pricing import load_pricing
 from agent_system.utils import yaml_io
-from plugins.agent_editor.store import StoreError, atomic_write, dump, quiet_loader, render, to_node, unified_diff, \
-    update_node
+from plugins.agent_editor.config_view import quiet_loader
+from plugins.agent_editor.errors import StoreError
+from plugins.agent_editor.files import atomic_write
+from plugins.agent_editor.yaml_text import dump, render, to_node, unified_diff, update_node
 
 SECTIONS = ("models", "profiles")
 TARGETS = ("config", "local")

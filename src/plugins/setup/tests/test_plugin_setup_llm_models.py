@@ -12,7 +12,7 @@ from agent_system.config.models import ToolServerConfig
 from agent_system.config.settings import get_tool_server_config, load_settings
 from agent_system.plugins.web_adapter import PluginWebRegistry
 from agent_system.runtime import ServerView
-from plugins.agent_editor.store import StoreError
+from plugins.agent_editor.errors import StoreError
 from plugins.setup import llm_models
 from plugins.setup import server as module
 from plugins.setup.server import SetupServer

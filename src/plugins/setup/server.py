@@ -29,7 +29,8 @@ from agent_system.tools.schema_based import SchemaBasedToolServer
 from agent_system.ui.resources import ui_templates
 
 from agent_system.utils import yaml_io
-from plugins.agent_editor.store import StoreError, dump, to_node
+from plugins.agent_editor.errors import StoreError
+from plugins.agent_editor.yaml_text import dump, to_node
 
 from . import config_edit, llm_models
 from .probe import default_chat_profile, probe_chat, runs_as_a_batch

@@ -28,8 +28,8 @@ from agent_system.tools.base import ToolDef
 from agent_system.runtime import Runtime, ServerDecl
 from agent_system.servers.agent.server import Agent
 from plugins.agent_editor import sources
+from plugins.agent_editor.config_view import version_of
 from plugins.agent_editor.plugin import PLUGIN_FACTORY
-from plugins.agent_editor.store import version_of
 from plugins.agent_editor.tests.test_plugin_agent_editor_store import build_tree, plugins_file, team
 
 BASE = "/plugins/agent_editor"

@@ -8,7 +8,7 @@ written, in order of preference:
   comment lines right above it at its own column; replacing a state's body puts the text the author typed there,
   indented to its place. Everything else stays byte-exact.
 - **Splice.** Other edits render the document with ruamel and take from that rendering only the lines the edit
-  changed (``agent_editor.store.splice``, the same three-way merge its editor writes config files with).
+  changed (``agent_editor.yaml_text.splice``, the same three-way merge its editor writes config files with).
 - **ruamel's rendering** of the whole document, when neither of the above reads back right (an unusual layout,
   a flow-style list). Comments survive it, the file's spacing may not.
 
@@ -34,7 +34,7 @@ from ruamel.yaml.error import CommentMark, ReusedAnchorWarning, YAMLError
 from ruamel.yaml.tokens import CommentToken
 from ruamel.yaml.scalarstring import FoldedScalarString, LiteralScalarString, ScalarString
 
-from plugins.agent_editor.store import splice
+from plugins.agent_editor.yaml_text import splice
 
 from .code import CodeError, scan_template, state_literals
 from .loader import to_plain, yaml_bounds

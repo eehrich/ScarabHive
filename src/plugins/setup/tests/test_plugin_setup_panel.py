@@ -18,7 +18,7 @@ from agent_system.config.settings import load_settings
 from agent_system.plugins.web_adapter import PluginWebRegistry
 from agent_system.runtime import ServerView
 from agent_system.ui.resources import STATIC_DIR
-from plugins.agent_editor.store import StoreError
+from plugins.agent_editor.errors import StoreError
 from tests.ui.browser import find_browser, run_app_test_page
 
 BROWSER = find_browser()

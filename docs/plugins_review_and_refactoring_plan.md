@@ -169,7 +169,7 @@ small enough to review on its own. Order: shared mechanism first, then its users
 | 1.14 | `utils/proctree`: `run_bounded`, `kill_tree`, `process_start` | forge, coding_cli ×2, terminal | **done** for forge and coding_cli (remaining: terminal's asyncio kill, one `run_git`) |
 | 1.15 | `tools/background.BackgroundRegistry` + recorded results | terminal ≈ ssh_control (7 near-identical pieces) | open (brings terminal's output cap to ssh) |
 | 1.16 | `utils/media_types` (one ext → kind/MIME table) and `multimodal_tool_content.attach_problem` | media_ops, audio_ops, comfyui (tables disagree) | `attach_problem` **done** (comfyui; remaining: media_ops, audio_ops, the MIME table) |
-| 1.17 | `utils/yaml_roundtrip` | agent_editor/store, stategraph/model/yamledit (already diverged) | open; removes stategraph → agent_editor import |
+| 1.17 | `utils/yaml_roundtrip` | agent_editor/yaml_text, stategraph/model/yamledit (already diverged) | open; removes stategraph → agent_editor import |
 
 ### P2 -- Split the god files (module boundaries from the review)
 
@@ -197,6 +197,7 @@ small enough to review on its own. Order: shared mechanism first, then its users
 | `sequential_thinking/server.py` | Done: `models.py`, `base.py` (config, sessions), `thoughts.py`, on it `tools.py` (`execute` cut into read, refuse, place, estimate, answer), `prompt.py` (hook) |
 | `file_checkpoints/hooks.py` | Done: one chain `base.py` (config, store, locks, retention) → `runs.py` → `recording.py` (the hooks) → `listing.py` → `rewinding.py`; `rewind_plan.py` for the plan and its texts |
 | `file_ops/server.py` | Done: `base.py` (paths, roots, shared argument readers), pure `ownership.py` (own-change records), `notices.py` (the change notice), on it `tools_write.py`; `tools_read.py`, `tools_search.py` |
+| `agent_editor/store.py` | Done: `errors.py`, `config_view.py` (the loaded configuration as the editor shows it, `Snapshot`), `yaml_text.py` (render, splice), `files.py` (stamps, reads, atomic writes); `store.py` keeps `Store` |
 | `image_compose/compositor.py` | analysis / svg / text / spec |
 
 ### P3 -- Contracts instead of internals

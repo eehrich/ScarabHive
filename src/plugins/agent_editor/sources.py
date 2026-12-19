@@ -16,7 +16,8 @@ from agent_system.servers.agent.tool_schema_builder import (ToolSchemaBuilder, e
                                                              tool_matches_patterns)
 from agent_system.skills.registry import SkillRegistry, default_skill_dirs
 
-from .store import MANAGER_TYPE, PROMPT_SUFFIXES, Snapshot, Store, catalog_for, resolve_with
+from .config_view import MANAGER_TYPE, Snapshot, catalog_for, resolve_with
+from .store import PROMPT_SUFFIXES, Store
 
 #: agent_config keys whose changes are reported one level down (`tools.allowed`).
 NESTED_KEYS = ("tools", "hooks", "skills")

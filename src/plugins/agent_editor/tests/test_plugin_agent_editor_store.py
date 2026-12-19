@@ -12,8 +12,12 @@ from pathlib import Path
 import pytest
 
 from agent_system.config.settings import config_files, get_tool_server_config, load_settings
-from plugins.agent_editor import store as store_module
-from plugins.agent_editor.store import CREATED_HEADER, Store, StoreError, atomic_write, splice, version_of
+from plugins.agent_editor import yaml_text as yaml_module
+from plugins.agent_editor.config_view import version_of
+from plugins.agent_editor.errors import StoreError
+from plugins.agent_editor.files import atomic_write
+from plugins.agent_editor.store import Store
+from plugins.agent_editor.yaml_text import CREATED_HEADER, splice
 
 REPO = Path(__file__).resolve().parents[4]
 
@@ -211,7 +215,7 @@ def test_the_fixture_needs_the_merge_and_loads(store, tmp_path):
     assert {"writer", "critic", "helper", "twin", "demo_agent", "team_sam"} <= set(snap.config.plugins.servers)
     assert get_tool_server_config("critic", snap.config).agent_config.tools.allowed == ["files/*", "notes", "search/*"]
     # the file is not reproduced by a plain round-trip, so a save has to splice
-    from plugins.agent_editor.store import dump, load
+    from plugins.agent_editor.yaml_text import dump, load
     src = team(tmp_path).read_bytes().decode().replace("\r\n", "\n")
     assert all(dump(load(src), indent) != src for indent in [(2, 4, 2), (2, 2, 0)])
 
@@ -954,7 +958,7 @@ def test_a_template_no_relative_path_leads_to_is_named_in_full(tmp_path, monkeyp
     monkeypatch.setattr("plugins.agent_editor.store.os.path.relpath", other_drive)
     entry = {"agent_config": {"system_template": "./prompts/twin.md"}}
 
-    store_module._rebase_templates(entry, tmp_path / "one", tmp_path / "two")
+    yaml_module._rebase_templates(entry, tmp_path / "one", tmp_path / "two")
 
     assert entry["agent_config"]["system_template"] == (tmp_path / "one/prompts/twin.md").resolve().as_posix()
 
@@ -1032,7 +1036,7 @@ def test_the_real_config_every_agent_reads_and_dry_runs_touch_only_the_edit():
 def test_masking_puts_placeholders_back_without_rewriting_other_words():
     from types import SimpleNamespace
 
-    from plugins.agent_editor.store import Snapshot
+    from plugins.agent_editor.config_view import Snapshot
 
     snap = SimpleNamespace(secrets={"sekrit-value-123": "${KEY}", "eu": "${REGION}"})
     snap.mask = lambda value: Snapshot.mask(snap, value)
@@ -1205,7 +1209,7 @@ def test_the_editors_own_loads_do_not_repeat_the_loader_report(tree, tmp_path, c
 
 
 def test_the_quiet_loader_drops_only_the_records_of_its_own_thread(caplog):
-    from plugins.agent_editor.store import quiet_loader
+    from plugins.agent_editor.config_view import quiet_loader
     settings_logger = logging.getLogger(load_settings.__module__)
     caplog.set_level(logging.INFO, logger=settings_logger.name)
     with quiet_loader():
@@ -1219,8 +1223,8 @@ def test_the_quiet_loader_drops_only_the_records_of_its_own_thread(caplog):
 
 @pytest.mark.parametrize("src", ["", "# kept\n", "---\n"], ids=["empty", "comments_only", "document_marker"])
 def test_a_file_without_entries_gets_the_value_and_keeps_its_comments(src):
-    text = store_module.render(src, lambda doc: doc.__setitem__("a", 1), {"a": 1})
-    assert store_module.yaml_io.safe_load(text) == {"a": 1}, text
+    text = yaml_module.render(src, lambda doc: doc.__setitem__("a", 1), {"a": 1})
+    assert yaml_module.yaml_io.safe_load(text) == {"a": 1}, text
     if src.startswith("#"):
         assert text.startswith(src), "the comments went"
 
@@ -1229,4 +1233,4 @@ def test_a_file_without_entries_gets_the_value_and_keeps_its_comments(src):
 def test_a_value_that_does_not_read_back_is_refused_in_a_file_without_entries_too(src):
     """As in a file with entries: written, it would come back changed (a NEL inside a plain scalar)."""
     with pytest.raises(StoreError, match="reads back the same"):
-        store_module.render(src, lambda doc: doc.__setitem__("a", "x\x85y"), {"a": "x\x85y"})
+        yaml_module.render(src, lambda doc: doc.__setitem__("a", "x\x85y"), {"a": "x\x85y"})

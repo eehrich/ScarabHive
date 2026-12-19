@@ -9,6 +9,7 @@ import yaml
 from fastapi import APIRouter, HTTPException, Query, Request
 from starlette.concurrency import run_in_threadpool
 
+from agent_system.auth.agent_access import agent_allowed
 from agent_system.auth.database import get_db
 from agent_system.auth.dependencies import bearer_scheme, get_token_user
 from agent_system.auth.models import UserRole
@@ -16,11 +17,11 @@ from agent_system.plugins.schema_router import create_schema_router
 from agent_system.ui.resources import ui_templates
 
 from . import sources
-from agent_system.auth.agent_access import agent_allowed
-
-from .store import (MANAGER_TYPE, PROMPT_SUFFIXES, Snapshot, Store, StoreError, base_of, catalog_for, dump, error_text,
-                    hide_environment, jsonable, manager_lists, parent_of, placeholders, quiet_loader, resolve_with,
-                    to_node, unplain)
+from .config_view import (MANAGER_TYPE, Snapshot, base_of, catalog_for, hide_environment, jsonable, manager_lists,
+                          parent_of, placeholders, quiet_loader, resolve_with, unplain)
+from .errors import StoreError, error_text
+from .store import PROMPT_SUFFIXES, Store
+from .yaml_text import dump, to_node
 
 logger = logging.getLogger(__name__)
 
