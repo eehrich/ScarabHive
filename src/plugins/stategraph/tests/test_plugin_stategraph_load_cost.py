@@ -13,6 +13,7 @@ import threading
 import pytest
 
 from plugins.stategraph.model import code as code_module
+from plugins.stategraph.model import code_modules
 from plugins.stategraph.model.code import CodeError, Namespace, Scope, load_module, scan_module
 from plugins.stategraph.model.loader import load_snapshot
 
@@ -279,12 +280,12 @@ def test_a_source_that_does_not_compile_says_so_every_time(load):
 def test_one_source_is_scanned_once_and_gives_the_same_names(monkeypatch):
     source = "def f():\n    pass\nVALUE = 1\n# one scan\n"
     scans = []
-    real = code_module.module_names
+    real = code_modules.module_names
 
     def counted(text):
         scans.append(1)
         return real(text)
-    monkeypatch.setattr(code_module, "module_names", counted)
+    monkeypatch.setattr(code_modules, "module_names", counted)
 
     first, second = scan_module(source, "s.py"), scan_module(source, "s.py")
     assert len(scans) == 1

@@ -8,15 +8,15 @@ Mutation checks run (each in a copy of src, the named tests red; the unmutated c
 - loader.load_snapshot: no ``portable_snapshot`` on read                        -> test_a_snapshot_stored_with_*
 - code.load_module: no ``sys.modules[name] = module``                           -> test_a_companion_module_*_real_module
 - code.load_module: no ``weakref.finalize``                                    -> test_a_companion_module_leaves_*
-- code._bind: no recursion into nested statements                              -> test_the_scan_finds_*
-- code._bind: an imported name is no function                                  -> test_the_scan_finds_*
-- code._bind: an assigned callable is no function                              -> test_the_scan_finds_*
-- code._bind: a data literal counts as a function                              -> test_the_scan_finds_*
+- code_modules._bind: no recursion into nested statements                      -> test_the_scan_finds_*
+- code_modules._bind: an imported name is no function                          -> test_the_scan_finds_*
+- code_modules._bind: an assigned callable is no function                      -> test_the_scan_finds_*
+- code_modules._bind: a data literal counts as a function                      -> test_the_scan_finds_*
 - store._lf: returns the text unchanged                                        -> test_a_save_with_crlf_*
 - store._put_back: restores nothing                                            -> test_a_save_that_fails_*
 - validate._check_schema: never called                                         -> test_an_invalid_json_schema_*
 - spec.TransitionSpec._guard: keeps a blank guard                              -> test_a_blank_guard_*
-- code.analyse: no read-only misuse                                            -> test_assigning_a_read_only_*
+- code_analysis.analyse: no read-only misuse                                   -> test_assigning_a_read_only_*
 - loader.yaml_path: the whole location                                         -> test_a_union_field_*
 - validate._check_template: checks the field as one value                      -> test_a_template_problem_*
 - code.compile_expression/scan_template/scan_module: no ``_TOO_DEEP`` branch   -> test_code_nested_too_deeply_*
@@ -28,11 +28,12 @@ Mutation checks run (each in a copy of src, the named tests red; the unmutated c
 - loader._reference: keeps ``\\`` / accepts absolute paths                     -> test_references_with_backslashes_*
 - yamledit._set_state: refuses any tie / renders a tie                         -> test_set_state_beside_an_anchor_*,
                                                                                   test_an_edit_of_yaml_shared_*
-- code._stored: recursive                                                      -> test_a_long_expression_*
-- code._OPERATORS / _is_data: arithmetic no data, any operator data, recursive -> test_arithmetic_is_data_*,
+- code_modules._stored: recursive                                              -> test_a_long_expression_*
+- code_analysis._OPERATORS / _is_data: arithmetic no data, any operator data, recursive -> test_arithmetic_is_data_*,
                                                                                   test_unpacking_*, test_a_long_*
 - loader._load / yamledit_text._Edit: no ``RecursionError`` branch             -> test_yaml_nested_too_deeply_*
-- code._bind/_assigned: unpacking judged as a whole, unknown unpacking data    -> test_unpacking_*
+- code_modules._bind, code_analysis._assigned: unpacking judged as a whole,
+  unknown unpacking data                                                       -> test_unpacking_*
 - loader.yaml_bounds: not called / no memo (hangs); yamledit: file, fragment   -> test_yaml_that_aliases_expand_*
 - yamledit: merging body tied, ``_reached`` stops at a shared node, heirs       -> test_a_merging_state_s_own_*
 """

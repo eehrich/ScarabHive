@@ -715,7 +715,8 @@ line when it is known.
 ### 5.1 Engine structure
 
 ```
-model/     spec.py (pydantic format)  code.py (Python, templates, scopes)  loader.py  validate.py
+model/     spec.py (pydantic format)  code.py (Python, templates, scopes; code_analysis.py what a code
+           field reads and calls, code_modules.py companion modules)  loader.py  validate.py
            yamledit.py (comment-preserving edits; yamledit_text.py writes them into the text)  graph.py (editor view)
 kinds/     base.py (registry, KindSpec, ActivityError)  builtin.py (registers the built-in kinds:
            agent.py, decide.py, calls.py, semaphores.py, fanout.py; support.py what they share)

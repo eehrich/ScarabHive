@@ -27,8 +27,8 @@ Mutation checks run (each turned the named tests red, then was restored from a c
 - validate._check_graph: SG101/SG102/SG103 blocks removed one at a time        -> the matching test_sg10x
 - validate._check_transitions: SG104 branch removed                            -> test_sg104_transition_after_an_unguarded_one
 - validate._validate_file: SG105 loop removed                                  -> test_sg105_undeclared_context_read
-- code._IMPURE_NAMES emptied                                                    -> test_sg106_impure_code[set/hash/open]
-- code._IMPURE_CALLS without random/time/uuid                                   -> test_sg106_impure_code[random/time/uuid]
+- code_analysis._IMPURE_NAMES emptied                                           -> test_sg106_impure_code[set/hash/open]
+- code_analysis._IMPURE_CALLS without random/time/uuid                          -> test_sg106_impure_code[random/time/uuid]
 - validate._lint_bare_references removed                                       -> test_sg107_bare_reference
 - validate._validate_file: SG108 block removed                                 -> test_sg108_submachine_with_run_timeout
 """

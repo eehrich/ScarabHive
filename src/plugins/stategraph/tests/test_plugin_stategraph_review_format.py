@@ -20,9 +20,9 @@ Mutation checks run (each turned the named tests red, then was restored byte-exa
 - validate._pseudostate_bindings: the initial pseudostates' "state" way dropped   -> test_out_in_an_initial_choice_is_sg004
 - frame_base.ERROR_DEFAULTS: branch/index removed                                 -> test_a_guard_on_error_branch_falls_through_for_a_branchless_error
 - activity.execute: mock meta without attempts/duration_s                         -> test_mocked_activity_meta_reads_like_a_live_one
-- code._misuse: the set-of-a-set rule removed                                     -> test_braces_inside_a_code_field_are_sg004[effect, guard]
-- code._misuse: the out rule / dict-method rule / nested-attribute rule removed   -> test_plain_data_attribute_slips_are_sg004[its case]
-- code._misuse: the nested-attribute rule without ``id(node) not in called``      -> test_plain_data_attribute_slips_are_sg004[method_on_a_value]
+- code_analysis._misuse: the set-of-a-set rule removed                            -> test_braces_inside_a_code_field_are_sg004[effect, guard]
+- code_analysis._misuse: the out rule / dict-method rule / nested-attribute rule removed -> test_plain_data_attribute_slips_are_sg004[its case]
+- code_analysis._misuse: the nested-attribute rule without ``id(node) not in called`` -> test_plain_data_attribute_slips_are_sg004[method_on_a_value]
 - agent.ToolSpec.error_if: description back to "type tool_error"                  -> test_error_if_description_names_the_type_the_run_raises
 - agent.ToolKind.run: error_if raising another type than the description names    -> test_error_if_description_names_the_type_the_run_raises
 - decide.QuestionSpec: based on KindSpec again                                   -> test_per_question_retry_or_timeout_is_sg005[timeout, retry]

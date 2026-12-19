@@ -13,7 +13,7 @@ Mutation checks run (each turned the named tests red, then was restored from a c
 - loader._load: ``(load_module if execute else scan_module)`` -> ``load_module``
                                                                     -> test_companion_module_is_not_executed_*
 - loader.line_of: ``+ 1`` removed                                  -> test_problems_carry_the_line_*
-- code.module_names: the ``startswith("_")`` filter removed        -> test_private_companion_names_are_not_in_scope
+- code_modules.module_names: the ``startswith("_")`` filter removed -> test_private_companion_names_are_not_in_scope
 """
 
 from __future__ import annotations
