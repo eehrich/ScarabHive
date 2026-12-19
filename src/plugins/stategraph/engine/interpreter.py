@@ -29,7 +29,7 @@ from .activity import ActivityRun, ReplayDivergence, RunAbort
 from .machine import Machine, Node, lca
 
 if TYPE_CHECKING:
-    from .runner import RunContext
+    from .run_context import RunContext
 
 #: Fields ``activity`` and ``error`` always have in code, so a mocked activity reads the same (§2.6).
 logger = logging.getLogger(__name__)
@@ -117,7 +117,7 @@ def bind_params(declared: dict[str, ParamSpec], given: Optional[dict[str, Any]],
                 null_is_value: bool = False) -> dict[str, Any]:
     """Parameters with defaults applied and types checked; values are deep copies (§3.6).
     ``null_is_value``: an explicit null stays the value, unchecked -- how a run of journal format 1 was bound, so its
-    replay renders what it recorded (runner.JOURNAL_FORMAT)."""
+    replay renders what it recorded (run_constants.JOURNAL_FORMAT)."""
     given = jsonable(given or {})
     unknown = sorted(set(given) - set(declared))
     if unknown:

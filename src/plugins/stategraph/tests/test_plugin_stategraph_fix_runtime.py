@@ -7,7 +7,7 @@ behind the engine is faked (FakeBackend, or AgentHost's FakeAgents with real ses
 
 Mutation checks run, each in a copy of src/plugins + src/agent_system (every one turned the named tests red; the
 copy and a control after the last mutant green):
-- runner.failed_transiently: never / always transient
+- run_constants.failed_transiently: never / always transient
     -> test_only_a_transient_failure_*, test_a_transient_cause_*
 - service.start_run: an ended run of the key not answered (old)
     -> test_a_request_waiting_on_*, test_only_a_transient_*, test_the_same_request_after_a_failure_*, review_engine
@@ -36,7 +36,7 @@ copy and a control after the last mutant green):
     -> test_a_fork_after_an_internal_transition_*
 - debugger.stored_points: a point no longer valid raises again; a stored non-list taken apart
     -> test_stored_points_*, test_a_run_with_a_stored_point_*
-- runner.TRANSIENT_ERRORS without internal / diverged
+- run_constants.TRANSIENT_ERRORS without internal / diverged
     -> test_a_transient_cause_*, test_a_run_the_engine_failed_*
 - runner.fork: the source's nesting again
     -> test_a_fork_takes_nothing_of_the_source_s_caller
@@ -44,7 +44,7 @@ copy and a control after the last mutant green):
     -> test_the_run_session_tells_the_end_only_once_it_is_stored
 - runner.renew_leases: finished runs renewed
     -> test_the_heartbeat_does_not_take_a_finished_run_s_lease_*
-- runner.persist_end: every retry while stopping
+- run_state.RunState.persist_end: every retry while stopping
     -> test_a_stopping_process_tries_each_end_write_once
 - service.control_run: steps checked after the action
     -> test_a_control_with_bad_steps_does_nothing
@@ -78,7 +78,7 @@ import pytest
 
 from plugins.stategraph.engine.journal import TERMINAL_STATUSES
 from plugins.stategraph.engine.machine import CompileError
-from plugins.stategraph.engine.runner import failed_transiently
+from plugins.stategraph.engine.run_constants import failed_transiently
 from plugins.stategraph.server import StateGraphServer
 from plugins.stategraph.service import ServiceError
 from plugins.stategraph.tests.stategraph_testkit import (FASTAPI_PY314, AgentHost, FakeAgent, FakeBackend, Harness,
@@ -791,7 +791,7 @@ async def test_a_fork_takes_nothing_of_the_source_s_caller(tmp_path):
 
 @pytest.mark.parametrize("how", ["taken_over", "not_stored"])
 async def test_the_run_session_tells_the_end_only_once_it_is_stored(harness, tmp_path, monkeypatch, how):
-    import plugins.stategraph.engine.runner as runner_module
+    from plugins.stategraph.engine import run_constants
 
     host = AgentHost(tmp_path / "sessions", FakeAgent("writer"))
     store = harness.store
@@ -806,7 +806,7 @@ async def test_the_run_session_tells_the_end_only_once_it_is_stored(harness, tmp
         return real(run_id, **fields)
 
     monkeypatch.setattr(store, "update_run", at_the_end)
-    monkeypatch.setattr(runner_module, "END_WRITE_DELAYS", ())
+    monkeypatch.setattr(run_constants, "END_WRITE_DELAYS", ())
     manager = harness.manager()
     run_id = await manager.start(runnable(write_machine()), params={"topic": "x"}, backend_factory=ann_backend(host))
     await until(lambda: run_id not in manager.live, what="the run's task ends")  # a lost run's task is cancelled

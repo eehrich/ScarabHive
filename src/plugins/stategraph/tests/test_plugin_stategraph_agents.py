@@ -951,7 +951,7 @@ async def test_a_decision_model_s_output_tokens_count_against_the_run_s_cap(monk
 
     import agent_system.llm.decisions as decisions
     from plugins.llm_decisions.system_one import Answer, DecisionsResult
-    from plugins.stategraph.engine.runner import RunContext
+    from plugins.stategraph.engine.run_context import RunContext
 
     class Client:
         async def decide(self, input, questions, **kwargs):

@@ -13,7 +13,7 @@ import threading
 
 import pytest
 
-import plugins.stategraph.engine.runner as runner_module
+from plugins.stategraph.model import loader
 from plugins.stategraph.tests.stategraph_testkit import FASTAPI_PY314, Harness, seed_run, until, utc_at
 from plugins.stategraph.tests.test_plugin_stategraph_r15_p5_followups import (  # noqa: F401 (fixtures)
     _parent_with_child, gates, server)
@@ -55,8 +55,8 @@ async def harness(tmp_path):
 def _counting_loads(monkeypatch) -> list[int]:
     """The thread of each load_snapshot the runner makes."""
     threads: list[int] = []
-    real = runner_module.load_snapshot
-    monkeypatch.setattr(runner_module, "load_snapshot",
+    real = loader.load_snapshot
+    monkeypatch.setattr(loader, "load_snapshot",
                         lambda *a, **k: threads.append(threading.get_ident()) or real(*a, **k))
     return threads
 

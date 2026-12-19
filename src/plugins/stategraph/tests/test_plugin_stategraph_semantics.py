@@ -18,9 +18,9 @@ Mutation checks run (each turned the named tests red, then was restored from a c
 - interpreter._enter_node: ``return False`` removed on loop_limit (entry runs)   -> test_max_visits_refuses_the_entry_without_running_it
 - interpreter._enter_node: descendant visit reset removed                        -> test_entering_a_composite_resets_nested_visits
 - interpreter._fire: internal transition made external (self target)            -> test_internal_event_transition_neither_exits_nor_enters
-- runner.send_event: routes to the first accepting frame instead of refusing    -> test_ambiguous_event_is_refused_until_a_frame_is_named
-- runner.wait_event: an event for another trigger is taken anyway               -> test_an_event_the_frame_does_not_accept_stays_queued
-- runner.wait_event: the deadline never fires                                    -> test_wait_timeout_raises_in_the_waiting_state
+- run_events.RunEvents.send_event: routes to the first accepting frame instead of refusing    -> test_ambiguous_event_is_refused_until_a_frame_is_named
+- run_events.RunEvents.wait_event: an event for another trigger is taken anyway               -> test_an_event_the_frame_does_not_accept_stays_queued
+- run_events.RunEvents.wait_event: the deadline never fires                                    -> test_wait_timeout_raises_in_the_waiting_state
 - builtin.join: siblings not cancelled on a fast failure                         -> test_parallel_fail_fast_cancels_the_other_branches
 - builtin.join: collect raises like fast                                          -> test_parallel_fail_collect_runs_every_branch
 - builtin.join: Semaphore(concurrency) -> Semaphore(len(children))               -> test_map_with_concurrency_one_runs_strictly_in_order
@@ -30,7 +30,7 @@ Mutation checks run (each turned the named tests red, then was restored from a c
 - spec.NOT_RETRIED without "timeout"                                              -> test_timeout_is_not_retried_by_default
 - interpreter._dispatch: step limit check removed                                 -> test_step_limit_ends_the_run_uncatchably
 - interpreter._dispatch: ``raise RunAbort`` -> ``raise MachineFailed`` (catchable) -> test_step_limit_of_a_submachine_ends_the_run
-- runner.set_status: waiting time counted as running                             -> test_run_timeout_counts_running_time_only
+- run_state.RunState.set_status: waiting time counted as running                             -> test_run_timeout_counts_running_time_only
 - interpreter.ACTIVITY_DEFAULTS emptied                                          -> test_activity_meta_names_are_bound[live]
 """
 

@@ -25,6 +25,7 @@ import pytest
 
 from agent_system.config.models import AgentSystemConfig
 from agent_system.tools.status import StatusPhase, get_status_bus
+from plugins.stategraph.model import loader
 from plugins.stategraph.server import StateGraphServer
 from plugins.stategraph.tests.stategraph_testkit import FASTAPI_PY314, tool_config
 
@@ -525,7 +526,6 @@ async def test_a_fork_names_the_defaults_its_origin_was_started_under(server, mo
     for it."""
     import builtins
 
-    import plugins.stategraph.engine.runner as runner_module
     from plugins.stategraph.tests.stategraph_testkit import runnable, utc_at
 
     def snapshot(default: str) -> dict:
@@ -539,8 +539,8 @@ async def test_a_fork_names_the_defaults_its_origin_was_started_under(server, mo
                                     session_id=f"sg_{run_id}", parent_run=parent)
     monkeypatch.setattr(builtins, "SG_COMPANION_RAN", False, raising=False)
     reads = []
-    real = runner_module.load_snapshot
-    monkeypatch.setattr(runner_module, "load_snapshot", lambda *a, **k: reads.append(1) or real(*a, **k))
+    real = loader.load_snapshot
+    monkeypatch.setattr(loader, "load_snapshot", lambda *a, **k: reads.append(1) or real(*a, **k))
 
     assert server.run_manager.describe("fork2")["param_defaults"] == {"engine": "agent"}
     first = len(reads)  # the origin's definition for the defaults, its own for budget's limit
@@ -552,14 +552,14 @@ async def test_a_fork_names_the_defaults_its_origin_was_started_under(server, mo
 
 async def test_the_kept_param_defaults_stay_bounded_and_a_store_error_is_not_kept(server, monkeypatch):
     """A process reads many runs: the oldest defaults read go. A store that fails a moment is asked again."""
-    import plugins.stategraph.engine.runner as runner_module
     from plugins.stategraph.tests.stategraph_testkit import seed_run
 
     params = "params:\n  engine: {type: string, default: agent}\n"
     for run_id in ("a", "b", "c"):
         seed_run(server.run_store, run_id, {"m.yaml": APPROVAL.replace("id: approval\n", "id: m\n" + params)},
                  owner="elsewhere:1:x", lease=60, status="waiting")
-    monkeypatch.setattr(runner_module, "DEFAULTS_KEPT", 2)
+    from plugins.stategraph.engine import run_constants
+    monkeypatch.setattr(run_constants, "DEFAULTS_KEPT", 2)
     manager = server.run_manager
     assert [manager.describe(r)["param_defaults"] for r in ("a", "b", "c")] == [{"engine": "agent"}] * 3
     assert sorted(manager._facts) == ["b", "c"], manager._facts
@@ -690,7 +690,7 @@ def test_an_old_runs_db_gets_the_control_column_and_its_index(tmp_path):
 
 
 def test_a_row_names_an_event_due_only_for_a_frame_that_waits_for_it():
-    from plugins.stategraph.engine.runner import row_event_due
+    from plugins.stategraph.engine.run_history import row_event_due
 
     def row(status="waiting", accepts=("approve",), inbox=({"name": "approve", "frame": None},)):
         return {"status": status, "view": {"frames": [{"prefix": "", "accepts": list(accepts)}], "inbox": list(inbox)}}

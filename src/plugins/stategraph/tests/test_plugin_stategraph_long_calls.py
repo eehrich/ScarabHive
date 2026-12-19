@@ -9,8 +9,8 @@ from __future__ import annotations
 import threading
 import time
 
-from plugins.stategraph.engine import runner as runner_module
-from plugins.stategraph.engine.runner import _utc
+from plugins.stategraph.engine import run_constants
+from plugins.stategraph.engine.run_history import _utc
 from plugins.stategraph.tests.stategraph_testkit import Harness, runnable, settle
 
 BLOCKS = """\
@@ -33,8 +33,8 @@ async def work(sg):  # async: it runs on the event loop (a plain def runs in a w
 
 
 async def test_a_call_that_holds_the_loop_past_the_lease_keeps_its_run(tmp_path, monkeypatch):
-    monkeypatch.setattr(runner_module, "LEASE_SECONDS", 1)
-    monkeypatch.setattr(runner_module, "HEARTBEAT_SECONDS", 0.2)
+    monkeypatch.setattr(run_constants, "LEASE_SECONDS", 1)
+    monkeypatch.setattr(run_constants, "HEARTBEAT_SECONDS", 0.2)
     harness = Harness(tmp_path)
     seen = {}
 

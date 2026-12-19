@@ -220,7 +220,7 @@ async def test_feat2_a_pause_takes_effect_while_a_run_waits_for_a_slot(harness):
     assert row["status"] == "succeeded" and row["output"] == 0, row["error"]
 
 
-SLOT_POLL = 1.2  # a little over runner.SLOT_POLL_SECONDS: one more try of a waiting acquire
+SLOT_POLL = 1.2  # a little over run_constants.SLOT_POLL_SECONDS: one more try of a waiting acquire
 
 
 async def test_feat2_an_interrupted_holder_keeps_its_slot_for_the_hold_then_waits_to_take_it_back(harness):

@@ -30,8 +30,8 @@ Mutation checks run (each turned the named tests red, then was restored byte-exa
 - validate._check_activity: the SG110 block removed                               -> test_retry_errors_with_an_unknown_type_is_sg110
 - spec.RetrySpec: an ``on`` field accepted again                                  -> test_retry_on_is_refused_errors_is_the_key
 - spec.ParamSpec: ``_default_fits`` returns at once                               -> test_param_default_must_fit_type_and_enum[the three refusals]
-- runner.mock_for: the use count restarts at 1 (the frame-local visit)            -> test_mock_visits_advance_across_calls_of_a_submachine
-- runner._load_journal: mocked rows not counted back into mock_uses              -> test_mock_visits_survive_a_resume
+- run_state.RunState.mock_for: the use count restarts at 1 (the frame-local visit)            -> test_mock_visits_advance_across_calls_of_a_submachine
+- run_replay.RunReplay._load_journal: mocked rows not counted back into mock_uses              -> test_mock_visits_survive_a_resume
 - interpreter._enter_pseudo: no exit before leaving the composite                 -> test_initial_choice_routing_out_exits_the_composite_first
 - validate._check_transitions: ``and not through_junction`` removed               -> test_no_sg104_for_a_fallback_after_a_junction_without_else
 - builtin.MapSpec._as: the scope-name/index refusal removed                       -> test_map_as_may_not_shadow_a_scope_name[all three]

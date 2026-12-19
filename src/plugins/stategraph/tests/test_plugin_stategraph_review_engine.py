@@ -8,15 +8,15 @@ boundary behind the engine is FakeBackend. A "crash" is a real
 Mutation checks run (each turned the named tests red, then was restored byte-exactly):
 - activity.child_key: the attempt left out of the key (``f"{self.key}/{label}"``) -> test_retry_runs_the_failed_child_again[*]
 - activity.execute: a crash counts as a failed attempt (``first`` + 1)             -> test_resume_mid_attempt_replays_the_finished_branches
-- runner.wait_event: deadline keyed ``<state>#<visits>`` again                      -> test_wait_in_a_reentered_composite_*, test_fork_*_fresh_deadline
+- run_events.RunEvents.wait_event: deadline keyed ``<state>#<visits>`` again                      -> test_wait_in_a_reentered_composite_*, test_fork_*_fresh_deadline
 - activity._attempt: ``deadline.expired()`` -> ``True``                            -> test_timeout_error_of_the_kind_itself[own_timeout_error_with_do_timeout]
 - activity._attempt: TimeoutError without do.timeout reported as the attempt's      -> test_timeout_error_of_the_kind_itself[no_do_timeout]
 - journal.renew: the ``owner = ?`` fence dropped                                    -> test_a_process_that_lost_its_run_stops_without_writing[heartbeat]
-- runner.RunContext.persist: ``fence=self.owner`` -> ``fence=None``                 -> test_a_process_that_lost_its_run_stops_without_writing[persist]
+- run_state.RunState.persist: ``fence=self.owner`` -> ``fence=None``                 -> test_a_process_that_lost_its_run_stops_without_writing[persist]
 - journal.renew: the status restore (CASE ... 'interrupted') dropped                -> test_the_heartbeat_undoes_a_sweep_of_its_own_live_run
 - journal.take_lease: ``OR status NOT IN (active)`` escape added back              -> test_take_lease_refuses_a_live_foreign_lease_even_when_interrupted
 - activity.ActivityRun.scope: the live ctx instead of a deep copy                   -> test_a_call_that_mutates_sg_ctx_leaves_the_run_ctx_alone
-- runner._load_journal: trace step rows do not advance the replay frontier         -> test_replay_is_silent_at_a_do_less_state_between_activities
+- run_replay.RunReplay._load_journal: trace step rows do not advance the replay frontier         -> test_replay_is_silent_at_a_do_less_state_between_activities
 - debugger.pause: lock and ``paused is record`` guard both removed (the original)  -> test_a_pause_taken_during_a_continue_stays_visible
 - debugger.pause: the ``_pausing`` lock removed                                     -> test_a_second_frame_waits_while_the_first_is_paused
   (the race test alone stays green without the lock -- the ``paused is record`` guard also fixes that ordering;

@@ -719,7 +719,7 @@ model/     spec.py (pydantic format)  code.py (Python, templates, scopes)  loade
            yamledit.py (comment-preserving edits)  graph.py (editor view)
 kinds/     base.py (registry, KindSpec, ActivityError)  builtin.py (the nine kinds)
 engine/    machine.py (compiled tree, LCA)  interpreter.py (frame, RTC)  activity.py (mocks,
-           replay, retries, journal)  runner.py (RunContext, RunManager)  journal.py (SQLite)
+           replay, retries, journal)  runner.py (RunManager), run_context.py (RunContext)  journal.py (SQLite)
            debugger.py  backend.py (ScarabHive + config checks)
 store.py   machine roots, versions   server.py  web_endpoints.py
 ```
@@ -804,7 +804,7 @@ A resume re-runs the interpreter from the start against the run's own definition
   quorum raises it instead of `join_failed`. The run ends `failed` with it -- its frames' `finally`
   and `close` activities run -- and `error.resumable` says it may be resumed (the panel offers
   Resume, `get_run` says so in `next`). The resume of such a run sets aside the rows the failure
-  decided before it replays (`runner.rewound_rows`): the innermost activity whose resumable error
+  decided before it replays (`run_history.rewound_rows`): the innermost activity whose resumable error
   ended the run -- every composite enclosing it ended on it too; a refused branch a quorum outvoted,
   or a `finally`'s failure (swallowed), ended nothing and stays -- and every row below it, the
   composites it was in, and in every frame on its path the later steps and the frame's end with its
@@ -952,7 +952,7 @@ A run executes as an asyncio task in the process that started it (usually the AP
   - `interrupted`: resumed (`resumed: true`);
   - ended: `{run_id, ended: <status>}` -- the same answer, the same failure, the same cancel.
     Only a failed run whose error, or one of its unhandled causes, is transient
-    (`runner.TRANSIENT_ERRORS`: `timeout`, `agent_failed`, `decision_failed`,
+    (`run_constants.TRANSIENT_ERRORS`: `timeout`, `agent_failed`, `decision_failed`,
     `internal` -- e.g. a journal write refused by a locked database --, and `diverged`, which only
     a resume can cause) goes on: the same run is resumed, rewound as in §5.3 -- the activity that
     failed runs again (of a map, that item), everything before it replays, its agent instances and

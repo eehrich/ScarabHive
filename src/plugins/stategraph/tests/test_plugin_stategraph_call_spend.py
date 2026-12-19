@@ -173,9 +173,9 @@ def test_a_read_only_store_reads_the_spend_and_writes_nothing(tmp_path):
 
 
 def test_a_row_a_resume_set_aside_costs_in_the_state_it_ran_in(tmp_path):
-    # a resumable failure's rows move to rewound.<n>/<key> (runner.REWOUND): their cost still counts, in their state
+    # a resumable failure's rows move to rewound.<n>/<key> (run_history.REWOUND): their cost still counts, in their state
     from plugins.stategraph.engine.journal import RunStore
-    from plugins.stategraph.engine.runner import REWOUND
+    from plugins.stategraph.engine.run_history import REWOUND
 
     store = RunStore(tmp_path / "runs.db")
     try:

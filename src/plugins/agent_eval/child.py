@@ -172,7 +172,7 @@ async def _stopped(server: Any, run_id: str) -> tuple:
     one here. A wait that takes no event goes on by itself (a timer state, a semaphore slot) and is waited out, as
     the stategraph server's own run_machine does; one that takes an event stops the fork, with a timeout too (an
     approval that expires in a day would else run into the task's timeout, its work never checked)."""
-    from plugins.stategraph.engine.runner import row_event_due
+    from plugins.stategraph.engine.run_history import row_event_due
 
     while True:
         row = await server.run_manager.wait(run_id)

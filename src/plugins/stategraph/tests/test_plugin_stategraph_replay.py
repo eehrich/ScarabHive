@@ -12,7 +12,7 @@ Mutation checks run (each turned the named tests red, then was restored from a c
 - activity.execute: attempt offset from the started row ignored                -> test_resume_continues_the_attempt_count_*
 - activity.execute: non-idempotent started rows run again                      -> test_in_flight_tool_is_not_started_again
 - activity._check: ``path`` not compared                                        -> test_changed_guard_after_a_crash_diverges
-- runner.after_step: recorded ctx hash not compared                             -> test_changed_effect_after_a_crash_diverges_on_the_context_hash
+- run_replay.RunReplay.after_step: recorded ctx hash not compared                             -> test_changed_effect_after_a_crash_diverges_on_the_context_hash
 - runner.fork: rows at or after at_step kept                                    -> test_fork_replays_the_prefix_and_runs_the_rest_live
 - runner.fork: ``tree`` ignored (always the snapshot)                          -> test_fork_onto_the_current_definition
 - journal.take_lease: ``lease_until < ?`` clause -> always true                 -> test_take_lease_refuses_a_live_foreign_lease

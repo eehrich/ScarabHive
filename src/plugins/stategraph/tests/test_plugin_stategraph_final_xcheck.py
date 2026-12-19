@@ -103,7 +103,7 @@ async def test_a_slot_a_branch_claims_after_another_branch_went_live_waits_for_i
 async def test_every_branch_waits_while_one_holds_a_late_claimed_slot_again():
     """Whichever branch's went_live takes up a late claim, the others wait at theirs until the slots are back --
     the claiming branch may be one of them. Only went_live's own fields are set: its live path reads no other."""
-    from plugins.stategraph.engine.runner import RunContext
+    from plugins.stategraph.engine.run_context import RunContext
 
     run = object.__new__(RunContext)
     run.live, run._slots_back, run._late_claim = True, None, False

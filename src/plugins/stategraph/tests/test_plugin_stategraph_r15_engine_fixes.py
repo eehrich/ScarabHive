@@ -14,7 +14,8 @@ import types
 
 import pytest
 
-from plugins.stategraph.engine.runner import ended_without_outcome, failed_transiently
+from plugins.stategraph.engine.run_constants import failed_transiently
+from plugins.stategraph.engine.run_history import ended_without_outcome
 from plugins.stategraph.tests.stategraph_testkit import (FASTAPI_PY314, FakeBackend, Harness, activity_rows, held,
                                                          resume, runnable, sequence, settle, until)
 
@@ -116,7 +117,7 @@ async def test_prod1_a_changed_guard_text_is_a_divergence_that_names_the_guard(h
 
 
 def test_prod1_a_legacy_choice_row_drops_its_repeated_guard():
-    from plugins.stategraph.engine.runner import _deduplicated
+    from plugins.stategraph.engine.run_history import _deduplicated
 
     legacy = [{"at": "r.transitions", "guard": "ctx.x > 0", "result": True},
               {"at": "r.transitions", "guard": "ctx.x > 0", "result": True},

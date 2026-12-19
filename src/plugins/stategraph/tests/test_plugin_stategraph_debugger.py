@@ -13,8 +13,8 @@ Mutation checks run (each turned the named tests red, then was restored from a c
 - debugger.at_hook: run_to never matches                                      -> test_run_to_*
 - debugger.after_step: the watchpoint condition ignored                       -> test_watchpoint_pauses_on_a_change_that_meets_its_condition
 - code.Namespace.evaluate: the read-only hash check removed                     -> test_evaluate_refuses_a_mutating_expression
-- runner.RunContext.hook: journaled edits not re-applied                        -> test_set_journals_an_edit_that_replay_reapplies
-- runner.RunContext.is_replay_point: always False                              -> test_breakpoints_are_silent_during_replay
+- run_replay.RunReplay.hook: journaled edits not re-applied                        -> test_set_journals_an_edit_that_replay_reapplies
+- run_replay.RunReplay.is_replay_point: always False                              -> test_breakpoints_are_silent_during_replay
 """
 
 from __future__ import annotations

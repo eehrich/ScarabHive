@@ -20,7 +20,7 @@ from plugins.stategraph.model.code import CodeError, jsonable, plain
 if TYPE_CHECKING:
     from .interpreter import Event, Frame
     from .machine import Machine, Node
-    from .runner import RunContext
+    from .run_state import RunState  # what the debugger touches of a run: its state, status and trace
 
 logger = logging.getLogger(__name__)
 
@@ -228,7 +228,7 @@ class Debugger:
             self.watch = {k: v for k, v in self.watch.items() if k in live}
 
     # ------------------------------------------------------------ hooks
-    async def at_hook(self, run: "RunContext", frame: "Frame", node: Optional["Node"], point: str,
+    async def at_hook(self, run: "RunState", frame: "Frame", node: Optional["Node"], point: str,
                       event: Optional["Event"]) -> None:
         reason = None
         if self.mode == "pause" or any(_related(frame.prefix, mine) for mine in self.steps):
@@ -259,7 +259,7 @@ class Debugger:
         if reason:
             await self.pause(run, frame, node, point, reason, event)
 
-    async def after_step(self, run: "RunContext", frame: "Frame", *, silent: bool) -> None:
+    async def after_step(self, run: "RunState", frame: "Frame", *, silent: bool) -> None:
         """Update the watchpoints' values; pause on a change unless ``silent`` (replay, or the run is ending)."""
         for point in self.watchpoints:
             if not point.enabled or point.machine not in (None, frame.machine.id):
@@ -286,7 +286,7 @@ class Debugger:
             await self.pause(run, frame, frame.leaf, "watch",
                              f"watchpoint {point.id}: {point.expr} changed {_short(old)} -> {_short(value)}", None)
 
-    async def pause(self, run: "RunContext", frame: "Frame", node: Optional["Node"], point: str, reason: str,
+    async def pause(self, run: "RunState", frame: "Frame", node: Optional["Node"], point: str, reason: str,
                     event: Optional["Event"]) -> None:
         self._take(frame)  # a watchpoint's halt too: a pending pause is answered, not held again elsewhere
         async with self._pausing:
@@ -357,7 +357,7 @@ class Debugger:
         frame = self._paused()
         return _data(frame.machine.namespace.evaluate(expr, frame.scope(event=self.paused_event), "evaluate"))
 
-    def assign(self, run: "RunContext", path: str, expr: str) -> Any:
+    def assign(self, run: "RunState", path: str, expr: str) -> Any:
         """``ctx.<path> = <expr>`` in the paused frame -- or ``out = <expr>`` at an activity's exit or error hook:
         the activity then completes with that out (a failure too); journaled so replay applies it again."""
         frame = self._paused()

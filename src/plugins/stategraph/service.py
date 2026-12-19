@@ -21,8 +21,9 @@ from .engine.backend import NoBackend, ScarabHiveBackend, make_config_check
 from .engine.debugger import Breakpoint, UnknownState, Watchpoint, parse_points
 from .engine.journal import ACTIVE_STATUSES, TERMINAL_STATUSES, RunStore, resumable_failure, utc_now
 from .engine.machine import CompileError
-from .engine.runner import (LEASE_SECONDS, REMOTE_CONTROLS, RunManager, ended_without_outcome,
-                            NotRewindable, failed_transiently, key_steps, rewound_rows)
+from .engine.run_constants import LEASE_SECONDS, REMOTE_CONTROLS, failed_transiently
+from .engine.run_history import NotRewindable, ended_without_outcome, key_steps, rewound_rows
+from .engine.runner import RunManager
 from .kinds import describe_kinds
 from .model.loader import MachineTree, load_snapshot
 from .model.spec import agent_entry, check_name
@@ -776,7 +777,7 @@ class StateGraphService:
                         tags: Optional[dict[str, Any]] = None, detached: bool = False) -> dict[str, Any]:
         """Start a run of ``machine_id``. With ``run_key`` the same request gets the run of that key, if there is
         one: attached to while it runs, resumed when interrupted, and once it ended its outcome again (``ended``:
-        its status) -- only a transient failure (runner.TRANSIENT_ERRORS) goes on: resumed where it failed (_replayable,
+        its status) -- only a transient failure (run_constants.TRANSIENT_ERRORS) goes on: resumed where it failed (_replayable,
         rewound_rows), else a new run.
 
         ``run_id`` (the agent facade: ``<request id>_sg<n>``) keeps cancel, status and cost attribution under
@@ -1404,7 +1405,7 @@ class StateGraphService:
         return row
 
     def _marked(self, run_id: str, status: Optional[str], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """The ``started`` activity rows that will never get an outcome (runner.ended_without_outcome) marked
+        """The ``started`` activity rows that will never get an outcome (run_history.ended_without_outcome) marked
         ``ended_without_outcome``: a reader shows them as ended, not in flight (PROD-6)."""
         started = [r for r in rows if r["kind"] == "activity" and r.get("status") == "started"]
         if not started:

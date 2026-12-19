@@ -185,7 +185,7 @@ _ADDED_COLUMNS = {"nesting": "TEXT", "control": "TEXT", "runner": "TEXT", "contr
 #: list never reads a run's definition or view (they precede these columns in the row: SQLite walks their pages).
 _LISTED = ("id, machine_id, status, created_at, updated_at, finished_at, final_state, error, user_id, parent_run,"
            " fork_step, run_key, caller_run")
-#: The key prefix of a row a resume set aside (runner.REWOUND + its rewind number).
+#: The key prefix of a row a resume set aside (run_history.REWOUND + its rewind number).
 _REWOUND_KEY = re.compile(r"^rewound\.\d+/")
 #: Answers to event requests kept per run: one request at a time, each taken within a second, and its asker reads
 #: for a few seconds at most -- the last 16 hold every answer still read.
@@ -1266,7 +1266,7 @@ class RunStore:
                              spent.get("cost_unpriced_calls"), spent.get("cost_is_estimate"), spent["activities"]))
         totals: dict[str, dict[str, Any]] = {}
         for key, state, cost, prompt, completion, unpriced, estimated, count in rows:
-            key = _REWOUND_KEY.sub("", key, count=1)  # a row a resume set aside costs where it ran (runner.REWOUND)
+            key = _REWOUND_KEY.sub("", key, count=1)  # a row a resume set aside costs where it ran (run_history.REWOUND)
             prefix = key[:key.rfind("/m/") + 3] if "/m/" in key else ""  # the frame the activity ran in
             where = frames.get(prefix) or ""
             parts = [part for part in f"{where}/{state or '?'}".split("/") if part]

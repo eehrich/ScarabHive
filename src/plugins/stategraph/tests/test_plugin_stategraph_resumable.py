@@ -13,7 +13,7 @@ import asyncio
 
 import pytest
 
-from plugins.stategraph.engine.runner import NotRewindable, rewound_rows
+from plugins.stategraph.engine.run_history import NotRewindable, rewound_rows
 from plugins.stategraph.tests.stategraph_testkit import FASTAPI_PY314, FakeBackend, Harness, runnable, settle
 
 pytestmark = pytest.mark.filterwarnings(FASTAPI_PY314)
