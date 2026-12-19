@@ -176,8 +176,8 @@ async def test_chromadb_batch_size_handling(workspace_config, tmp_path, monkeypa
     server_config.allowed_directories = ["src/plugins/file_ops"]
     server_config.search["chroma_db_path"] = str(tmp_path / "batch_limit")
     
-    from plugins.file_ops import search as search_module
-    monkeypatch.setattr(search_module, "EMBED_BATCH_SIZE", 50)
+    from plugins.file_ops import index_pass
+    monkeypatch.setattr(index_pass, "EMBED_BATCH_SIZE", 50)
 
     server = FileOpsServer("test", system_config, server_config)
     await server.search_engine.rebuild_index(incremental=False)

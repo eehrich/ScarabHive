@@ -299,7 +299,8 @@ config:
   search:
     # DOCUMENTATION, not defaults: nothing reads this block for a tool
     # server (only hook plugins read `config:`), so an instance that leaves
-    # a key out gets the fallback in search.py -- which is what the values
+    # a key out gets the fallback in the search engine (search_base.py,
+    # index_pass.py, index_driver.py, search_queries.py) -- which is what the values
     # below repeat. These govern the SEMANTIC index only. It is built in the BACKGROUND,
     # started by the first semantic_search call; that call itself never waits
     # for it, and the build keeps what it stored when its process ends.

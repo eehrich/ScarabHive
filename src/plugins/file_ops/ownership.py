@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from agent_system.llm.message_roles import ASSISTANT, opens_a_turn, role_of
 from agent_system.utils.fields import field_of
 
-from .search import content_digest
+from .index_records import content_digest
 
 logger = logging.getLogger(__name__)
 

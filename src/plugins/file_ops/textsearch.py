@@ -19,7 +19,7 @@ Two properties of the old design made it worse than its size suggests:
   tree was indexed several times per instance.
 
 Both are fixed here: roots are deduplicated, and the walker prunes directories
-on the way down. The index itself stays in ``search.py``, used by semantic
+on the way down. The index itself stays in ``index_pass.py``, used by semantic
 search alone — that one genuinely needs a corpus.
 
 RIPGREP, AND THE WALKER BEHIND IT

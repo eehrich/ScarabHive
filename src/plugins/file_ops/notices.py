@@ -26,7 +26,7 @@ from .ownership import (
     _own_divergence,
     _own_record,
 )
-from .search import latest_per_path
+from .index_records import latest_per_path
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +48,7 @@ class ChangeNotices(FileOpsBase):
         Without it an agent works on from what it read earlier: a file the
         user copied in is unknown to it, one the user edited is quoted from
         memory. The changes come from the semantic index's passes (its journal,
-        see search.py), so the hook needs an instance that builds one.
+        see index_pass.py), so the hook needs an instance that builds one.
 
         What counts is when a pass FOUND a change, on the clock that also
         stamps the messages. File times would not do: copying over a file can

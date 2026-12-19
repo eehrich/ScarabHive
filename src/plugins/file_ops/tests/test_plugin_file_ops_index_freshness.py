@@ -23,7 +23,7 @@ import pytest
 
 from agent_system.config import AgentSystemConfig, ToolServerConfig
 from agent_system.llm.models import ChatMessage
-from plugins.file_ops import search, textsearch
+from plugins.file_ops import index_pass, index_records, textsearch
 from plugins.file_ops import notices as notices_module
 from plugins.file_ops import ownership as ownership_module
 from plugins.file_ops.server import FileOpsServer
@@ -98,7 +98,7 @@ async def built(tmp_path, tree, *more_roots, **search_config) -> FileOpsServer:
 
 
 def changes(engine) -> int:
-    return search._changes_since(engine._stamps, engine._state_path)
+    return index_records._changes_since(engine._stamps, engine._state_path)
 
 
 # --------------------------------------------------------------------------
@@ -188,7 +188,7 @@ class TestTheQuickCheck:
         path = tree / "auth.py"
         racy = engine._stamps.taken_at - 1
         os.utime(path, (racy, racy))
-        engine._stamps = search._Stamps(
+        engine._stamps = index_records._Stamps(
             taken_at=engine._stamps.taken_at, entries=engine._stamps.entries,
             files={**engine._stamps.files, path: os.stat(path).st_mtime},
             state=engine._stamps.state)
@@ -547,8 +547,8 @@ class TestTheReviewOfTheBuild:
 
     async def test_a_build_carried_on_is_not_news(self, tmp_path, tree, monkeypatch):
         """Every file the first build had not reached came out "added"."""
-        monkeypatch.setattr(search, "EMBED_BATCH_SIZE", 1)
-        monkeypatch.setattr(search, "_STATE_SAVE_SECONDS", 0.0)
+        monkeypatch.setattr(index_pass, "EMBED_BATCH_SIZE", 1)
+        monkeypatch.setattr(index_pass, "_STATE_SAVE_SECONDS", 0.0)
         server = build_server(tmp_path, [tree])
         engine = server.search_engine
         original = engine._add_embedded
@@ -779,7 +779,7 @@ class TestTheReviewOfTheBuild:
     async def test_a_journal_that_forgot_says_the_list_may_be_incomplete(self, tmp_path, tree):
         server = await built(tmp_path, tree)
         engine = server.search_engine
-        old = time.time() - 2 * search._JOURNAL_SECONDS
+        old = time.time() - 2 * index_pass._JOURNAL_SECONDS
         engine._journal.append((old, "added", str(tree / "ancient.py")))
         engine._trim_journal()
         assert engine._journal_trimmed_until == old and not engine._journal
@@ -961,14 +961,14 @@ class TestTheReviewOfTheFixes:
         assert list(server._notice_state) == ["b", "c"]
         await server.search_engine.stop()
 
-        monkeypatch.setattr(search, "_JOURNAL_LIMIT", 2)
+        monkeypatch.setattr(index_pass, "_JOURNAL_LIMIT", 2)
         storeless = build_server(tmp_path / "other", [tree], enable_semantic_search=False)
         engine = storeless.search_engine
         await engine.rebuild_index(incremental=False)
         for i in range(8):
             (tree / f"new{i}.py").write_text(KETTLE)
         await engine.rebuild_index(incremental=True)
-        assert len(engine._journal) <= 2 * search._JOURNAL_LIMIT, "nothing saves, nothing trimmed"
+        assert len(engine._journal) <= 2 * index_pass._JOURNAL_LIMIT, "nothing saves, nothing trimmed"
         await engine.stop()
 
     async def test_a_finding_of_a_pass_that_died_is_not_found_twice(self, tmp_path, tree):

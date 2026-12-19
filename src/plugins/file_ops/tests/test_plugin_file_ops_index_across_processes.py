@@ -16,7 +16,7 @@ from unittest.mock import Mock
 import pytest
 
 from agent_system.config import AgentSystemConfig, ToolServerConfig
-from plugins.file_ops import search as search_module
+from plugins.file_ops import search_base
 from plugins.file_ops.server import FileOpsServer
 
 _HOLDER = "\n".join([
@@ -45,7 +45,7 @@ def _server(tmp_path: Path) -> FileOpsServer:
 
 
 def _pass_lock_path(tmp_path: Path) -> Path:
-    return tmp_path / "store" / search_module._PASS_LOCK_NAME
+    return tmp_path / "store" / search_base._PASS_LOCK_NAME
 
 
 def _hold(path: Path) -> subprocess.Popen:

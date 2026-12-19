@@ -19,7 +19,7 @@ from unittest.mock import Mock
 import pytest
 
 from agent_system.config import AgentSystemConfig, ToolServerConfig
-from plugins.file_ops import search
+from plugins.file_ops import index_driver, index_pass, search_base
 from plugins.file_ops.server import FileOpsServer
 
 pytestmark = pytest.mark.slow
@@ -92,8 +92,8 @@ def tree(tmp_path):
 
 
 async def test_a_build_that_dies_is_finished_by_the_next_process(tmp_path, tree, monkeypatch):
-    monkeypatch.setattr(search, "EMBED_BATCH_SIZE", 2)
-    monkeypatch.setattr(search, "_STATE_SAVE_SECONDS", 0.0)
+    monkeypatch.setattr(index_pass, "EMBED_BATCH_SIZE", 2)
+    monkeypatch.setattr(index_pass, "_STATE_SAVE_SECONDS", 0.0)
     first = build_server(tmp_path, tree).search_engine
     original = first._add_embedded
     calls = []
@@ -217,9 +217,9 @@ async def test_a_touched_file_keeps_its_documents(tmp_path, tree):
 async def test_a_failed_pass_is_retried_where_it_stopped(tmp_path, tree, monkeypatch):
     """The background indexer asked for a FULL pass until one succeeded: a
     build that died half way was cleared by its own retry a minute later."""
-    monkeypatch.setattr(search, "EMBED_BATCH_SIZE", 2)
-    monkeypatch.setattr(search, "_STATE_SAVE_SECONDS", 0.0)
-    monkeypatch.setattr(search, "_RETRY_SECONDS", 0.0)
+    monkeypatch.setattr(index_pass, "EMBED_BATCH_SIZE", 2)
+    monkeypatch.setattr(index_pass, "_STATE_SAVE_SECONDS", 0.0)
+    monkeypatch.setattr(index_driver, "_RETRY_SECONDS", 0.0)
     engine = build_server(tmp_path, tree).search_engine
     original = engine._add_embedded
     calls, clears = [], []
@@ -256,8 +256,8 @@ async def test_a_failed_pass_is_retried_where_it_stopped(tmp_path, tree, monkeyp
 
 async def test_a_reader_learns_that_the_build_has_finished(tmp_path, tree, monkeypatch):
     """A reader runs no pass: it read "unfinished" once and said so for good."""
-    monkeypatch.setattr(search, "EMBED_BATCH_SIZE", 2)
-    monkeypatch.setattr(search, "_STATE_SAVE_SECONDS", 0.0)
+    monkeypatch.setattr(index_pass, "EMBED_BATCH_SIZE", 2)
+    monkeypatch.setattr(index_pass, "_STATE_SAVE_SECONDS", 0.0)
     owner = build_server(tmp_path, tree).search_engine
     original = owner._add_embedded
     calls = []
@@ -273,7 +273,7 @@ async def test_a_reader_learns_that_the_build_has_finished(tmp_path, tree, monke
         await owner.rebuild_index(incremental=False)
     owner._add_embedded = original
     # Another PROCESS: in this one the reader would ask its builder directly.
-    monkeypatch.setattr(search, "_BUILDERS", weakref.WeakValueDictionary())
+    monkeypatch.setattr(search_base, "_BUILDERS", weakref.WeakValueDictionary())
 
     reader_config = ToolServerConfig(type="file_ops", enabled=True)
     reader_config.allowed_directories = [str(tree)]
@@ -314,8 +314,8 @@ async def test_an_unfinished_index_whose_pass_failed_says_why(tmp_path, tree):
 
 async def test_a_stop_in_the_middle_of_a_batch_books_nothing_it_did_not_store(
         tmp_path, tree, monkeypatch):
-    monkeypatch.setattr(search, "EMBED_BATCH_SIZE", 2)
-    monkeypatch.setattr(search, "_STATE_SAVE_SECONDS", 0.0)
+    monkeypatch.setattr(index_pass, "EMBED_BATCH_SIZE", 2)
+    monkeypatch.setattr(index_pass, "_STATE_SAVE_SECONDS", 0.0)
     engine = build_server(tmp_path, tree).search_engine
     original = engine._add_embedded
     calls = []

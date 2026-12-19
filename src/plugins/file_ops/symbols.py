@@ -53,7 +53,7 @@ MAX_SYMBOLS_PER_FILE = 2000
 MAX_WINDOWS_PER_FILE = 150
 
 #: What the documents look like. A store built from another format is rebuilt,
-#: not mixed with new documents (search.py, the index state).
+#: not mixed with new documents (index_pass.py, the index state).
 #: 2: the path in a document is relative to the indexed directory.
 DOCUMENT_FORMAT = 2
 

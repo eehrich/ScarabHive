@@ -100,13 +100,58 @@ async def test_a_hit_is_a_symbol_with_its_line(tmp_path, tree):
     await server.search_engine.stop()
 
 
+async def test_a_stale_collection_handle_is_reopened_once(tmp_path, tree, monkeypatch):
+    """The owner of a shared index drops and recreates its collection on a full rebuild; a reader's
+    cached handle then points at nothing. The query is retried once after the collection is
+    fetched again -- before that, the answer would have been the error."""
+    server = build_server(tmp_path, tree)
+    engine = server.search_engine
+    await engine.rebuild_index(incremental=False)
+    store = engine._vector_store
+    real_query, reopened = store.query, []
+
+    def stale_once(**kwargs):
+        if not reopened:
+            raise RuntimeError("collection does not exist")
+        return real_query(**kwargs)
+
+    monkeypatch.setattr(store, "query", stale_once)
+    monkeypatch.setattr(store, "refresh_collection", lambda name: reopened.append(name))
+
+    result = await server.semantic_search({"query": "end a login session", "max_results": 5})
+
+    assert reopened == [engine._collection_name]
+    assert result["status"] == "success" and result["results"][0]["filename"] == "auth.py", result
+    await engine.stop()
+
+
+async def test_a_search_whose_engine_stops_while_it_waits_says_so(tmp_path, tree, monkeypatch):
+    """stop() drops the store; a search waiting for the index meanwhile must not query it."""
+    server = build_server(tmp_path, tree)
+    engine = server.search_engine
+    await engine.rebuild_index(incremental=False)
+    real_freshen = engine.freshen
+
+    async def stopped_meanwhile():
+        stale = await real_freshen()
+        await engine.stop()
+        return stale
+
+    monkeypatch.setattr(engine, "freshen", stopped_meanwhile)
+    result = await server.semantic_search({"query": "end a login session"})
+
+    assert engine._vector_store is None, "fixture: the engine did not stop"
+    assert result["status"] == "error" and result["error_type"] == "VectorStoreNotInitialized", result
+    assert "stopped" in result["error"]
+
+
 async def test_a_document_names_its_file_relative_to_the_indexed_directory(
         tmp_path, tree, monkeypatch):
     """The absolute path put the same prefix in front of every document --
     home directory, checkout, temp dir -- and the ranking came to depend on
     where the tree lies: under the macOS temp path the test above ranked the
     class first."""
-    from plugins.file_ops import search, symbols
+    from plugins.file_ops import symbols
 
     named = []
     real_documents = symbols.documents
@@ -115,7 +160,7 @@ async def test_a_document_names_its_file_relative_to_the_indexed_directory(
         named.append(path)
         return real_documents(path, text)
 
-    monkeypatch.setattr(search.symbols, "documents", recording)
+    monkeypatch.setattr(symbols, "documents", recording)
     server = build_server(tmp_path, tree)
     await server.search_engine.rebuild_index(incremental=False)
     await server.search_engine.stop()
@@ -262,12 +307,12 @@ async def test_a_build_that_keeps_failing_names_its_cause(tmp_path, tree, monkey
     """Without an embedding model every pass of the background indexer fails.
     The answer used to stay "being built, try again in a minute" for good --
     a promise nothing kept, and the cause stood only in the log."""
-    from plugins.file_ops import search
+    from plugins.file_ops import index_pass
 
     def no_model(texts):
         raise RuntimeError("embedding model not available")
 
-    monkeypatch.setattr(search, "compute_embeddings", no_model)
+    monkeypatch.setattr(index_pass, "compute_embeddings", no_model)
     server = build_server(tmp_path, tree, index_on_startup=True)
     engine = server.search_engine
 
