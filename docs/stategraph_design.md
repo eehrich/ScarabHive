@@ -1056,7 +1056,8 @@ src/plugins/stategraph/
   agents/          stategraph.yaml (tool instance, runner, JSON store), stategraph_author.yaml, prompts/
   skills/stategraph-authoring/   SKILL.md + references/ (format, patterns, debugging)
   docs/            format.md (authors' reference), extending.md (new kinds)
-  static/          panel.js (the entry) and one module per part, graph.js, panel.css, vendor/elkjs/
+  static/          panel.js (the entry) and one module per part, graph.js (the canvas; its pure functions in
+                   graph_model.js, graph_routes.js, graph_overlay.js), panel.css, vendor/elkjs/
   templates/       panel.html
   schemas/         machine.schema.json (generated from model/spec.py)
   tests/

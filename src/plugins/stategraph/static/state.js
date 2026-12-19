@@ -24,7 +24,7 @@ export const S = {
   machines: [],
   machine: null,        // get_machine: id, file, writable, root_file, files, versions, problems, graph, layout
   kinds: [],
-  selection: null,      // {kind: 'state' | 'transition' | 'note', id} or {kind: 'many', states, transitions} (graph.js selectionOf)
+  selection: null,      // {kind: 'state' | 'transition' | 'note', id} or {kind: 'many', states, transitions} (graph_model.js selectionOf)
   problems: { states: {}, transitions: {}, machine: [] },
   drafts: {},           // path -> unsaved text: the YAML tab's, and the graph edits' without auto-save
   autosave: recall('autosave', false),  // graph edits and the layout written at once, not by Save

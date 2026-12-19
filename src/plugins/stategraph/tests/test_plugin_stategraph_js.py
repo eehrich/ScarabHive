@@ -88,8 +88,9 @@ ODD_LAYOUTS = {
 
 
 def test_every_state_applied_as_the_inspector_shows_it_leaves_the_file_byte_exact(tmp_path):
-    """The panel's stateFragment (graph.js, in jsc) for every state of every shipped machine, sent back unchanged
-    through set_state: the file must not change. Where the inspector locks a state, set_state must refuse it."""
+    """The panel's stateFragment (graph_overlay.js, in jsc) for every state of every shipped machine, sent back
+    unchanged through set_state: the file must not change. Where the inspector locks a state, set_state must refuse
+    it."""
     from plugins.stategraph.model.yamledit import EditError, apply_op
 
     files = {path.name: path.read_text(encoding="utf-8") for path in sorted((PLUGIN / "machines").glob("*.yaml"))}
@@ -311,13 +312,14 @@ def machine_answer(machine_id: str, text: str) -> dict:
 
 def prepare_panel(directory: Path, kit: str, scripts: tuple[str, ...]) -> None:
     """The directory a panel script runs in: the fakes, the panel's modules (each importing ``kit`` and the real
-    graph.js), panel_copy.js (importing panel.js, the entry), fixtures.js and paths.js."""
+    graph.js, which imports its graph_*.js modules next to it), panel_copy.js (importing panel.js, the entry),
+    fixtures.js and paths.js."""
     js = PLUGIN / "tests" / "js"
     for name in ("fake_dom.js", "fake_kit.js", *scripts):
         shutil.copy(js / name, directory / name)
     graph = PLUGIN / "static" / "graph.js"
     for module in sorted((PLUGIN / "static").glob("*.js")):
-        if module == graph:
+        if module == graph or module.name.startswith("graph_"):
             continue
         assert not (directory / module.name).exists(), f"{module.name} would replace a test script of that name"
         text = module.read_text(encoding="utf-8")
