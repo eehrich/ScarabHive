@@ -722,6 +722,8 @@ engine/    machine.py (compiled tree, LCA)  interpreter.py (frame, RTC)  activit
            replay, retries, journal)  runner.py (RunManager), run_context.py (RunContext)  journal.py (SQLite)
            debugger.py  backend.py (ScarabHive + config checks)
 store.py   machine roots, versions   server.py  web_endpoints.py
+service.py StateGraphService: service_machines.py, service_starts.py, service_control.py over
+           service_base.py; service_common.py (errors, waits, argument checks)  machine_head.py
 ```
 
 ### 5.2 The journal

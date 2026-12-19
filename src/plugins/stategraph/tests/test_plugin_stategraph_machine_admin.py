@@ -154,7 +154,7 @@ def test_a_head_libyaml_refuses_is_read_by_the_pure_parser(tmp_path, monkeypatch
     """libyaml refuses some inputs the pure parser reads: such a file still lists its title."""
     import yaml
 
-    from plugins.stategraph import service as service_module
+    from plugins.stategraph import machine_head as service_module
 
     real = service_module._head_loader
 

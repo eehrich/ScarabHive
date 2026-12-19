@@ -16,7 +16,7 @@ copy and a control after the last mutant green):
     -> test_a_resume_someone_else_triggers_runs_as_the_run_s_user
 - debugger._fields: types unchecked; parse_points: no list check
     -> test_malformed_points_*, test_control_arguments_*
-- service._check_control_args: skipped; a bool as at_step; any definition
+- service_common._check_control_args: skipped; a bool as at_step; any definition
     -> test_control_arguments_of_the_wrong_type_are_refused
 - debugger.evaluate / after_step: ``plain`` instead of ``_data``
     -> test_evaluate_answers_*, test_a_watchpoint_on_a_module_*

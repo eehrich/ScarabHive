@@ -786,7 +786,7 @@ class StateGraphServer(SchemaBasedToolServer):
         except Exception:
             logger.warning("stategraph: lease sweep failed", exc_info=True)
         self._sweeper = asyncio.ensure_future(self._sweep_loop())
-        from .service import usable_inject
+        from .service_common import usable_inject
 
         usable_inject(self.inject_params, f"instance {self.name}")  # an empty value said at the start (API-11)
         for problem in [*self.schedule_problems, *filter(None, [self.semaphore_problem])]:

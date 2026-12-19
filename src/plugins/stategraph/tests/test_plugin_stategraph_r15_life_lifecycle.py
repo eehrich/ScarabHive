@@ -18,7 +18,7 @@ import pytest
 from agent_system.config.models import AgentSystemConfig
 from plugins.stategraph.engine.runner import host_identity
 from plugins.stategraph.server import StateGraphServer
-from plugins.stategraph.service import ServiceError, owner_gone
+from plugins.stategraph.service_common import ServiceError, owner_gone
 from plugins.stategraph.tests.stategraph_testkit import FASTAPI_PY314, settle, tool_config, until, utc_at
 
 pytestmark = pytest.mark.filterwarnings(FASTAPI_PY314)

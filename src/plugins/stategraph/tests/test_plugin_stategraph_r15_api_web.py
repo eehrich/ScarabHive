@@ -15,7 +15,7 @@ from agent_system.config.models import AgentSystemConfig
 from plugins.stategraph.engine.backend import _redact
 from plugins.stategraph.engine.journal import RunStore
 from plugins.stategraph.server import StateGraphServer
-from plugins.stategraph.service import usable_inject
+from plugins.stategraph.service_common import usable_inject
 from plugins.stategraph.tests.stategraph_testkit import FASTAPI_PY314, tool_config
 from plugins.stategraph.tests.test_plugin_stategraph_server import HELLO, HELLO_PY
 from plugins.stategraph.tests.test_plugin_stategraph_web import SCHEMA, client

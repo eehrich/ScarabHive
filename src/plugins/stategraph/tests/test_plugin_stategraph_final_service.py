@@ -194,7 +194,7 @@ def test_svc5_an_owner_in_another_pid_namespace_of_this_host_is_never_judged_gon
     import sys
 
     from plugins.stategraph.engine import runner
-    from plugins.stategraph.service import owner_gone
+    from plugins.stategraph.service_common import owner_gone
 
     dead = subprocess.Popen([sys.executable, "-c", "pass"])
     dead.wait()
@@ -214,7 +214,7 @@ def test_owner_gone_judges_without_the_slow_status_on_windows(monkeypatch):
     import sys
 
     from plugins.stategraph.engine import runner
-    from plugins.stategraph.service import owner_gone
+    from plugins.stategraph.service_common import owner_gone
 
     monkeypatch.setattr(runner, "host_identity", lambda: "box")
 

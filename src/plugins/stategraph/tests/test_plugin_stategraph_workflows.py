@@ -486,7 +486,7 @@ def test_the_terms_keep_a_resume_the_workflow_sets_itself():
 
 async def test_a_run_without_the_workflow_column_gets_no_end_hook(server, monkeypatch):
     """A pipeline's machines, the facade's runs: their backend is built as before."""
-    import plugins.stategraph.service as service_module
+    import plugins.stategraph.service_base as service_module
 
     built = []
     monkeypatch.setattr(service_module, "ScarabHiveBackend", lambda **kw: built.append(kw) or object())

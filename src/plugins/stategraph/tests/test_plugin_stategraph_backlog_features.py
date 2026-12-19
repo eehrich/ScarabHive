@@ -1077,7 +1077,7 @@ async def test_a_body_nested_deeper_than_the_parser_goes_is_refused_and_the_url_
 async def test_an_expired_or_unknown_url_is_not_found_and_a_big_body_refused(hive, monkeypatch):
     import time as clock
 
-    from plugins.stategraph import service as service_module
+    from plugins.stategraph import service_control as service_module
 
     server, client = hive
     run_id, url = await waiting_url(server)
