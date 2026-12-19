@@ -10,8 +10,6 @@ from PIL import Image
 from agent_system.utils.path_sandbox import remote_outside
 
 DEFAULT_SIZE = (1024, 1536)  # 2:3 portrait book cover
-
-
 # Largest picture any step may hold: the canvas cap, applied to every
 # decoded source and every layer the spec sizes. Pillow's own bomb guard
 # only warns up to twice its 89 Mpx default, and a layer's size is not

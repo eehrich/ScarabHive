@@ -24,11 +24,7 @@ _SEEDED_TYPES = {
     'tuple': tuple,
     'set': set,
 }
-
-
 SEEDED_TYPE_NAMES = frozenset(_SEEDED_TYPES)
-
-
 #: The seeded types by identity: `f = set; f(big)` must meet the same guard
 #: as `set(big)` -- keyed on the called NAME, the alias walked past it.
 _SEEDED_BY_TYPE = {t: n for n, t in _SEEDED_TYPES.items()}
@@ -49,47 +45,29 @@ _BINOPS = {
     ast.BitOr: operator.or_, ast.BitAnd: operator.and_, ast.BitXor: operator.xor,
     ast.LShift: operator.lshift, ast.RShift: operator.rshift,
 }
-
-
 #: `s |= t` and the like change a set or dict in place, as in Python (another name for it sees the change). Not
 #: lists: `l += x` extends with any iterable, past the size guard, which checks only what `+` would take.
 _INPLACE_ON_CONTAINERS = {
     ast.BitOr: operator.ior, ast.BitAnd: operator.iand, ast.BitXor: operator.ixor, ast.Sub: operator.isub,
 }
-
-
 #: Three-argument pow(): the exponent's and the modulus's bit lengths. 1024/1024
 #: took ~2 ms, 8192/8192 over 700 ms.
 _MAX_POWMOD_BITS = 2048
-
-
 #: Items one sort may order.
 _MAX_SORT_LEN = 1_000_000
-
-
 #: Text methods whose result can be much longer than their inputs.
 _GROWING_STR_METHODS = frozenset({"ljust", "rjust", "center", "zfill", "replace", "join"})
-
-
 #: List methods guarded the same way.
 _GUARDED_LIST_METHODS = frozenset({"extend", "sort"})
-
-
 #: round(int, -n) computes 10**n in C.
 _MAX_ROUND_DIGITS = 60_000
-
-
 #: Estimated text size of what one aggregate C call (sum, min, max, set,
 #: sorted, the statistics) walks: summing or hashing 6.5 million copies of a
 #: 200,000-bit int is one call of many seconds.
 _MAX_CONTENT_CHARS = 30_000_000
-
-
 #: Growth of the process's resident memory during one script, and how often
 #: it is read. A loop that keeps what it builds grew by ~6.4 GB/s.
 _MEMORY_FUSE_MB = 1024
-
-
 _MEMORY_CHECK_SECONDS = 0.05
 
 #: Calls of the script's own functions and lambdas open at once. Counted by the sandbox itself: left to
@@ -160,11 +138,7 @@ def estimate_text_size(value, limit):
 
 
 _SCALAR_TYPES = frozenset({float, bool, type(None)})
-
-
 _NUMBER_TYPES = frozenset({int, float, bool})
-
-
 _FLAT_SEQUENCES = (list, tuple, set, frozenset,
                    type({}.keys()), type({}.values()))
 

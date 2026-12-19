@@ -15,16 +15,10 @@ from agent_system.utils import path_sandbox
 # --restricted the list still held Artifact, SendMessage, PushNotification and
 # more (M-CC-6), and naming exactly these left exactly these (M-CC-9).
 PLAN_TOOLS = ("Read", "Glob", "Grep")
-
-
 EDIT_TOOLS = ("Read", "Edit", "Write", "Glob", "Grep")
-
-
 # A workdir with web: Claude Code's own search and page reader. Headless, each needs approval like
 # an MCP server's tools; measured on 2.1.285 under --restricted: searched and read, nothing refused.
 WEB_TOOLS = ("WebSearch", "WebFetch")
-
-
 # The shell tool may not run these itself, whatever allowed_commands says. A
 # program an allowed command starts is no tool call and is not checked.
 DENIED_COMMANDS = ("git push", "git remote", "git config", "git worktree")
@@ -130,8 +124,6 @@ GATEWAY_SERVER = "gateway"
 
 # Image MIME types accepted natively by Claude Code's stream-json Anthropic image blocks.
 CLAUDE_IMAGE_MIMES = frozenset({"image/jpeg", "image/png", "image/gif", "image/webp"})
-
-
 # The largest image the Anthropic API takes: a larger one would fail the whole run, so it is named instead.
 CLAUDE_IMAGE_MAX_BYTES = 5 * 1024 * 1024
 

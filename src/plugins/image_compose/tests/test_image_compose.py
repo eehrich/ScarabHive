@@ -14,7 +14,14 @@ from PIL import Image
 from plugins.image_compose.analysis import analyze_image, find_text_region
 from plugins.image_compose.compositor import compose
 from plugins.image_compose.image_layer import _fit_image
-from plugins.image_compose.layout import ANCHORS, CompositionError, _parse_color, _parse_size, _resolve_position, _resolve_size_field
+from plugins.image_compose.layout import (
+    ANCHORS,
+    CompositionError,
+    _parse_color,
+    _parse_size,
+    _resolve_position,
+    _resolve_size_field,
+)
 from plugins.image_compose.shape_layers import _direction_to_angle, _interpolate_gradient
 from plugins.image_compose.text_layer import _wrap_text
 

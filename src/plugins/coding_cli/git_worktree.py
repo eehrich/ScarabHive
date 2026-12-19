@@ -18,8 +18,6 @@ from agent_system.utils import yaml_io
 
 # Secret values an excluded file holds: a .env line's value, a YAML key named like one.
 _SECRET_KEY = re.compile(r"(?i)secret|password|passwd|token|api[_-]?key|private[_-]?key")
-
-
 MIN_SECRET_CHARS = 8
 
 

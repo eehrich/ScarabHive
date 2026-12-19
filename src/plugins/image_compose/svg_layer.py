@@ -114,11 +114,7 @@ def _check_svg_rasters(root: Any) -> None:
 
 #: Path data tokens as the SVG grammar defines them (SVG 2, 9.3.9).
 _PATH_CMD_RE = re.compile(r"\s*([MmZzLlHhVvCcSsQqTtAa])")
-
-
 _PATH_NUM = r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?"
-
-
 _PATH_ARITY = {"m": 2, "z": 0, "l": 2, "h": 1, "v": 1, "c": 6, "s": 4, "q": 4, "t": 2, "a": 7}
 
 

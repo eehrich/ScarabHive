@@ -13,8 +13,6 @@ from .layout import check_local
 # machine. A server often has a single family (DejaVu), which made every
 # title look alike. A configured alias of the same name wins.
 BUNDLED_FONTS_DIR = Path(__file__).parent / "fonts"
-
-
 BUNDLED_FONTS = {
     "sans": "Inter_18pt-Regular.ttf", "sans_bold": "Inter_18pt-Bold.ttf",
     "sans_black": "ArchivoBlack-Regular.ttf", "geometric": "Montserrat-Bold.ttf",

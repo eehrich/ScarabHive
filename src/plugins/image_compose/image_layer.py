@@ -61,19 +61,13 @@ def _render_image_layer(layer: dict, canvas_size: tuple[int, int],
 # keeps the whiskers isnet loses, at 14.4 s against 2.6 s and a 224 MB
 # model. The model file is fetched once per host into ~/.rembg on first use.
 CUTOUT_DEFAULT_MODEL = "isnet-general-use"
-
-
 _cutout_sessions: dict[str, Any] = {}
-
-
 # compose() runs in a thread per request (server.py hands it to asyncio.to_thread),
 # so two cold renders would otherwise each build — and download — the same model.
 _cutout_lock = threading.Lock()
 
 
 _TRUE_WORDS = {"true", "yes", "on", "1"}
-
-
 _FALSE_WORDS = {"false", "no", "off", "0", "none", "null", ""}
 
 
