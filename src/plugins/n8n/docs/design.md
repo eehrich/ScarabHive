@@ -50,7 +50,7 @@ The plugin rebuilds **none** of this. It passes a curated selection of these too
 - **untrusted wrapper**, caps and status lines (§3).
 
 ```
-n8n_agent ──> plugin tools (server.py: bolt, policy, caps, wrapper)
+n8n_agent ──> plugin tools (N8nServer: bolt, policy, caps, wrapper)
                  │  writes + tests + node knowledge
                  ├──────────────> instance MCP  /mcp-server/http   (Bearer N8N_MCP_KEY)
                  │  reads (bolt, execution data, watcher, panel list)
@@ -73,11 +73,17 @@ n8n_agent ──> plugin tools (server.py: bolt, policy, caps, wrapper)
 src/plugins/n8n/
   plugin.toml            requires agent_system; dependencies = []            [F-OUR6]
   plugin.py              PLUGIN_FACTORY -> N8nServer
-  server.py              N8nServer(SchemaBasedToolServer): tool handlers, _require_managed(), caps, status, stop_plugin()
+  server.py              N8nServer: composes the layers below
+  base.py                N8nBase(SchemaBasedToolServer): config, client, _require_managed(), caps, stop_plugin()
+  checks.py              workflow checks before and after a save (callees, credentials, tests, URLs)
+  tools_nodes.py         catalogue and validation tools
+  tools_workflows.py     create, update, read, test, publish, unpublish, archive
+  tools_executions.py    trigger, read and list executions
+  watching.py            the watch on an execution: PluginCache record, read marks, wake
   client.py              N8nClient: ONE httpx.AsyncClient; mcp_call() (handshake, SSE, 429, error normalization per tool)
                          + api_get() (public API, GET only)
   validate.py            policy + gap checks + pin plan (§3.3, §5.3), pure functions on workflow JSON
-  watch.py               waits for the end of an execution; server.py puts it in the PluginCache and wakes
+  watch.py               waits for the end of an execution; watching.py puts it in the PluginCache and wakes
   schema.yaml            {% if not configured %} [] {% else %} …   (tavily_search pattern)  [F-OUR8]
   agents/n8n.yaml        tool instance n8n (enabled: true, no tools without keys) + n8n_agent
                          + n8n_okf: the builder's memory about users and projects (OKF bundle data/okf/n8n)
@@ -96,7 +102,7 @@ src/plugins/n8n/
 | `client.py` | see list below | domain decisions |
 | `validate.py` | node-type policy, gap checks (§5.3), code pre-check, pin plan (§3.3) | everything n8n itself checks reliably |
 | `watch.py` | detecting the end of an execution via the public API | copying result data |
-| `server.py` | tool surface, `_require_managed()`, caps, wrapper, status lines; the same methods for tools and panel | – |
+| `server.py` and its layers (`base.py`, `checks.py`, `watching.py`, `tools_*.py`) | tool surface, `_require_managed()`, caps, wrapper, status lines; the same methods for tools and panel | – |
 
 **Tasks of `client.py`:**
 - **One** MCP handshake per process, lazy and under a lock. One handshake per call costs three times as much [M-MCP-24]. 2.39.9 issues no session ID [M-MCP-54]; "initialized" is therefore a flag of its own, and a session ID is sent along only if the server issued one. A 429 during the handshake is also handled per §9.
@@ -124,7 +130,7 @@ src/plugins/n8n/
 - Per call there is exactly one status line `end` or `error` with at most 140 characters.
 - Every tool caps its output itself; truncation is marked `truncated: true`.
 - Everything that originates from n8n content is marked `{"untrusted": true, "content": …}` (§8.5). This means node descriptions, execution data, workflow and node names, notes and n8n message texts. The prompt names the marker, not a key.
-- **Every tool that takes a `workflow_id` and acts** runs through **one** bolt `_require_managed(workflow_id)` in `server.py`. The bolt reads `GET /workflows/{id}` via the public API and thus costs no MCP budget [F-AUTH6][F-AUTH7]. It requires:
+- **Every tool that takes a `workflow_id` and acts** runs through **one** bolt `_require_managed(workflow_id)` in `base.py`. The bolt reads `GET /workflows/{id}` via the public API and thus costs no MCP budget [F-AUTH6][F-AUTH7]. It requires:
   - the tag `managed_tag`,
   - `isArchived: false`,
   - `settings.availableInMCP: true`.
@@ -502,7 +508,7 @@ mcp_servers.yaml snippet, if built as an MCP tool (§6.1)
   - before publishing, the panel shows the findings from §5.3 on the current state. With `errors` the button is locked; whoever wants to anyway publishes in the n8n editor. Inline sub-workflows lock the button via `EXECUTE_WORKFLOW_SOURCE`, because no check sees their content [M-MCP-40].
   - a link into the editor.
 - **Endpoints under `/plugins/n8n/`.** The backend proxies the calls, because `/api/v1` and `/mcp-server/http` send no CORS headers [F-EMB2].
-- **Panel endpoints and tools call the same methods in `server.py`**, including `_require_managed()`.
+- **Panel endpoints and tools call the same methods of `N8nServer`**, including `_require_managed()`.
 
 ---
 
@@ -572,7 +578,7 @@ mcp_servers.yaml snippet, if built as an MCP tool (§6.1)
 
 ### 8.6 Write scope
 Two independent lines:
-1. **`managed_tag`** (our bolt, `server.py`): change, test, publish, unpublish, archive and trigger work only with the tag. The tag is set only by `n8n_create_workflow`; `n8n_update_workflow` does not let it be removed (§3.2).
+1. **`managed_tag`** (our bolt, `base.py`): change, test, publish, unpublish, archive and trigger work only with the tag. The tag is set only by `n8n_create_workflow`; `n8n_update_workflow` does not let it be removed (§3.2).
 2. **The per-workflow MCP release** (n8n's bolt): on workflows that are not released, n8n refuses every action [M-MCP-20].
    - Workflows created by humans are not released as long as `autoExposeNewWorkflows` is off. That is the default [M-MCP-18], and no env variable changes it [M-MCP-23].
    - The plugin **cannot** toggle the release: the public key has no `workflow:update` [M-MCP-21], and `availableInMCP` cannot be set via MCP [M-MCP-13].
@@ -651,7 +657,7 @@ A foreign workflow is within reach only if a human releases it **and** gives it 
   - AI Agent: pinned as soon as the root itself or a node below it (recursively) fails the live check; an `ai_*` edge from a deactivated tool makes no node live.
   - Items are in `{"json":…}`.
 - **Test summary:** `pinned`, `live` and `not_reached` from a real runData fixture (execution 105/106); 404 on the execution → never `TESTED`.
-- **`server.py`:**
+- **`N8nServer` (`base.py` and the tool layers):**
   - `_require_managed()` applies to update, test, publish, unpublish, archive and trigger.
   - `removeTags(managed_tag)` and `addNode(blocked)` (also as a `*Tool` variant) are rejected.
   - `setWorkflowSettings` with `saveManualExecutions: false` is rejected, `true` and `saveData*Execution` go through.

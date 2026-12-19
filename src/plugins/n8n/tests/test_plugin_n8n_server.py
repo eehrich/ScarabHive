@@ -14,7 +14,9 @@ import pytest
 
 from agent_system.config.models import AgentSystemConfig, ToolServerConfig
 from agent_system.core.session_presence import PRESENCE_OFF
-from plugins.n8n import server as server_module
+from plugins.n8n import base as base_module
+from plugins.n8n import tools_executions as executions_module
+from plugins.n8n import watching as watching_module
 from plugins.n8n.client import McpResult, N8nError, N8nNoAnswer, N8nNotFound, N8nUnavailable
 from plugins.n8n.server import N8nServer
 
@@ -123,7 +125,7 @@ class FakeClient:
 @pytest.fixture(autouse=True)
 def cache_root(tmp_path, monkeypatch):
     """Watch records and read marks never reach data/cache, PluginCache's default."""
-    monkeypatch.setattr(server_module, "CACHE_ROOT", tmp_path)
+    monkeypatch.setattr(watching_module, "CACHE_ROOT", tmp_path)
     return tmp_path
 
 
@@ -528,7 +530,7 @@ def running(eid, wid="w1"):
 
 @pytest.fixture
 def no_pause(monkeypatch):
-    monkeypatch.setattr(server_module, "LOOKUP_PAUSE_S", 0)
+    monkeypatch.setattr(executions_module, "LOOKUP_PAUSE_S", 0)
 
 
 @pytest.mark.parametrize("switch", [{}, {"allow_publish": "yes"}, {"allow_publish": 1}])
@@ -669,8 +671,8 @@ def test_the_samples_of_a_big_test_stay_bounded():
     execution = {"data": {"resultData": {"runData": {
         name: [{"executionStatus": "success", "data": {"main": [[{"json": {"t": "x" * 5000}}]]}}]
         for name in runs}}}}
-    nodes, cut = server_module._summarize_execution(execution, runs)
-    assert sum(len(n.get("sample", "")) for n in nodes) <= server_module.CAP_EXECUTION
+    nodes, cut = base_module._summarize_execution(execution, runs)
+    assert sum(len(n.get("sample", "")) for n in nodes) <= base_module.CAP_EXECUTION
     assert nodes[0]["sample"] and all(n["items_out"] == 1 for n in nodes)
     assert cut is True
 
@@ -703,7 +705,7 @@ async def test_a_sub_workflow_cycle_ends():
 async def test_too_many_sub_workflows_are_refused_not_half_checked():
     server = make_server(allow_publish=True)
     add_run(server._client, "1")
-    for i in range(server_module.MAX_CALLEES):
+    for i in range(base_module.MAX_CALLEES):
         server._client.workflows["w1"]["nodes"].append(calling(f"c{i}"))
         server._client.workflows[f"c{i}"] = workflow(f"c{i}", nodes=[])
     result = await call(server, "publish_workflow", workflow_id="w1")
@@ -846,7 +848,7 @@ async def test_a_running_execution_is_found_and_watched(monkeypatch):
                                     {**running("9"), "mode": "trigger"}]
     server._client.executions["7"] = running("7")
     watched, asked = [], []
-    monkeypatch.setattr(server_module, "wake_blocked", lambda *args: asked.append(args) or "")
+    monkeypatch.setattr(executions_module, "wake_blocked", lambda *args: asked.append(args) or "")
     monkeypatch.setattr(server, "_watch", lambda *args: watched.append(args))
     result = await call(server, "trigger_workflow", workflow_id="w1", _session_id="s1", _user_id="u1")
     assert (result["execution_id"], result["correlation"], result["execution_status"]) == ("7", "heuristic", "running")
@@ -866,9 +868,9 @@ async def test_a_turn_the_api_woke_arms_a_wake(monkeypatch):
     server._client.after_webhook = [running("7")]
     server._client.executions["7"] = running("7")
     watched = []
-    monkeypatch.setattr(server_module, "wake_blocked", lambda *args: "")
+    monkeypatch.setattr(executions_module, "wake_blocked", lambda *args: "")
     monkeypatch.setattr(server, "_watch", lambda *args: watched.append(args) or "")
-    monkeypatch.setattr(server_module, "presence_for", lambda cfg: None)   # no sub-agent's session
+    monkeypatch.setattr(executions_module, "presence_for", lambda cfg: None)   # no sub-agent's session
     woken_at(1)
     try:
         result = await call(server, "trigger_workflow", workflow_id="w1", _session_id="s1", _user_id="u1")
@@ -883,8 +885,8 @@ async def test_a_woken_run_arms_no_wake_its_own_end_would_take_down(monkeypatch)
     server._client.after_webhook = [running("7")]
     server._client.executions["7"] = running("7")
     watched = []
-    monkeypatch.setattr(server_module, "woken_process", lambda: 1)
-    monkeypatch.setattr(server_module, "wake_blocked", lambda *args: "")
+    monkeypatch.setattr(executions_module, "woken_process", lambda: 1)
+    monkeypatch.setattr(executions_module, "wake_blocked", lambda *args: "")
     monkeypatch.setattr(server, "_watch", lambda *args: watched.append(args))
     result = await call(server, "trigger_workflow", workflow_id="w1")
     assert result["wake"] is False and "itself woken" in result["wake_note"] and not watched
@@ -923,7 +925,7 @@ async def test_the_webhook_answer_is_capped_and_wrapped(no_pause):
     server._client.workflows["w1"] = published()
     server._client.webhook_answer = httpx.Response(200, text="x" * 20_000)
     result = await call(server, "trigger_workflow", workflow_id="w1", wait="none")
-    assert result["response"]["untrusted"] and len(result["response"]["content"]) == server_module.CAP_WEBHOOK_ANSWER
+    assert result["response"]["untrusted"] and len(result["response"]["content"]) == base_module.CAP_WEBHOOK_ANSWER
 
 
 async def test_webhook_node_picks_one_of_several_triggers():
@@ -945,7 +947,7 @@ async def test_a_wake_that_cannot_happen_is_said_and_not_armed(monkeypatch):
     server._client.after_webhook = [running("7")]
     server._client.executions["7"] = running("7")
     watched = []
-    monkeypatch.setattr(server_module, "wake_blocked", lambda *args: "no session to wake")
+    monkeypatch.setattr(executions_module, "wake_blocked", lambda *args: "no session to wake")
     monkeypatch.setattr(server, "_watch", lambda *args: watched.append(args))
     result = await call(server, "trigger_workflow", workflow_id="w1")
     assert result["wake"] is False and not watched
@@ -1114,7 +1116,7 @@ async def test_a_watch_rings_once_and_stops_when_the_run_is_read(monkeypatch, ca
         await read(server)
         rings.append(still_needed())
 
-    monkeypatch.setattr(server_module, "wake_session", wake_session)
+    monkeypatch.setattr(watching_module, "wake_session", wake_session)
     server._watch("w1", "7", "s1", "u1")
     assert list((cache_root / "n8n" / "watch").iterdir())
     await asyncio.gather(*server._watches)
@@ -1131,7 +1133,7 @@ async def test_a_run_read_after_its_end_is_not_rung_for(monkeypatch):
     async def wake_session(*args, **kwargs):
         rings.append(args)
 
-    monkeypatch.setattr(server_module, "wake_session", wake_session)
+    monkeypatch.setattr(watching_module, "wake_session", wake_session)
     key = key_of(server)
     entry = server._watched[key] = {"status": None, "read": False}
     await read(server)                                   # looked after the end
@@ -1169,7 +1171,7 @@ async def test_a_read_elsewhere_silences_no_watch(other):
     ended(reader_server)
     key = key_of(watching)
     entry = watching._watched[key] = {"status": None, "read": False}
-    server_module._touch(watching._mark_path("watch", key))     # as a real watch leaves it
+    base_module._touch(watching._mark_path("watch", key))     # as a real watch leaves it
     await read(reader_server, session_id=other.get("session_id", "s1"))
     assert not watching._was_read(key, entry)
 
@@ -1187,12 +1189,12 @@ async def test_old_marks_are_swept_fresh_ones_stay(monkeypatch, cache_root):
     async def wake_session(*args, **kwargs):
         pass
 
-    monkeypatch.setattr(server_module, "wake_session", wake_session)
+    monkeypatch.setattr(watching_module, "wake_session", wake_session)
     marks = cache_root / "n8n" / "read"
     marks.mkdir(parents=True)
     (marks / "old").touch()
     (marks / "fresh").touch()
-    old = time.time() - server_module.WATCH_RECORD_TTL_S - 60
+    old = time.time() - base_module.WATCH_RECORD_TTL_S - 60
     os.utime(marks / "old", (old, old))
     server._client.executions["7"] = {"id": "7", "workflowId": "w1", "status": "success"}
     server._watch("w1", "7", "s1", "u1")
@@ -1207,7 +1209,7 @@ async def test_old_watch_records_are_removed_when_a_watch_ends(monkeypatch):
     async def wake_session(*args, **kwargs):
         pass
 
-    monkeypatch.setattr(server_module, "wake_session", wake_session)
+    monkeypatch.setattr(watching_module, "wake_session", wake_session)
     store = server._store()
     await store.set("exec:old", {"status": "success"}, ttl=-60)
     await store.set("exec:fresh", {"status": "success"}, ttl=3600)
@@ -1221,8 +1223,8 @@ async def test_old_watch_records_are_removed_when_a_watch_ends(monkeypatch):
 def test_missing_keys_warn_only_when_an_agent_wants_the_tools(monkeypatch, caplog, wanting, level):
     for var in ("N8N_BASE_URL", "N8N_API_KEY", "N8N_MCP_KEY"):
         monkeypatch.delenv(var, raising=False)
-    monkeypatch.setattr(server_module, "_agents_wanting", lambda config, name: wanting)
-    caplog.set_level("INFO", logger="plugins.n8n.server")
+    monkeypatch.setattr(base_module, "_agents_wanting", lambda config, name: wanting)
+    caplog.set_level("INFO", logger="plugins.n8n.base")
     N8nServer("n8n", AgentSystemConfig(), ToolServerConfig())
     said = [r for r in caplog.records if "not configured" in r.getMessage()]
     assert [r.levelname for r in said] == [level]
@@ -1237,8 +1239,8 @@ async def test_the_woken_run_learns_that_the_watch_gave_up(monkeypatch):
     async def wake_session(*args, **kwargs):
         pass
 
-    monkeypatch.setattr(server_module, "wait_for_end", gave_up)
-    monkeypatch.setattr(server_module, "wake_session", wake_session)
+    monkeypatch.setattr(watching_module, "wait_for_end", gave_up)
+    monkeypatch.setattr(watching_module, "wake_session", wake_session)
     server._watch("w1", "7", "s1", "u1")
     await asyncio.gather(*server._watches)
     result = await call(make_server(), "get_execution", workflow_id="w1", execution_id="7", _session_id="s1")
@@ -1260,7 +1262,7 @@ async def test_ids_from_the_model_never_become_a_path(workflow_id, execution_id,
 async def test_a_cache_that_cannot_be_written_does_not_stop_a_read(monkeypatch, tmp_path):
     blocker = tmp_path / "not-a-dir"
     blocker.write_text("x")
-    monkeypatch.setattr(server_module, "CACHE_ROOT", blocker)
+    monkeypatch.setattr(watching_module, "CACHE_ROOT", blocker)
     server = make_server()
     ended(server)
     result = await call(server, "get_execution", workflow_id="w1", execution_id="7", _session_id="s1")
@@ -1280,7 +1282,7 @@ async def test_reading_a_run_before_it_ends_does_not_silence_its_wake():
 async def test_without_a_cache_a_read_in_this_process_still_stops_the_ringing(monkeypatch, tmp_path):
     blocker = tmp_path / "not-a-dir"
     blocker.write_text("x")
-    monkeypatch.setattr(server_module, "CACHE_ROOT", blocker)
+    monkeypatch.setattr(watching_module, "CACHE_ROOT", blocker)
     server = make_server()
     ended(server)
     key = key_of(server)
@@ -1312,8 +1314,8 @@ async def test_a_sub_agent_session_is_told_it_is_never_woken(monkeypatch, no_pau
         def get(self, session_id, user_id):
             return {"status": "idle", "agent": "n8n_agent", "sub_agent": session_id == "sub1"}
 
-    monkeypatch.setattr(server_module, "wake_blocked", lambda *args: "")
-    monkeypatch.setattr(server_module, "presence_for", lambda config: Presence())
+    monkeypatch.setattr(executions_module, "wake_blocked", lambda *args: "")
+    monkeypatch.setattr(executions_module, "presence_for", lambda config: Presence())
     monkeypatch.setattr(server, "_watch", lambda *args: None)
     sub = await call(server, "trigger_workflow", workflow_id="w1", _session_id="sub1", _user_id="u1")
     assert sub["wake"] is False and sub["wake_note"].startswith("a sub-agent's session is never woken")
@@ -1328,7 +1330,7 @@ async def test_a_session_id_that_cannot_name_a_file_arms_no_watch(monkeypatch):
     server._client.workflows["w1"] = published()
     server._client.after_webhook = [running("7")]
     server._client.executions["7"] = running("7")
-    monkeypatch.setattr(server_module, "wake_blocked", lambda *args: "")
+    monkeypatch.setattr(executions_module, "wake_blocked", lambda *args: "")
     result = await call(server, "trigger_workflow", workflow_id="w1", _session_id="s 1/..", _user_id="u1")
     assert result["wake"] is False and "cannot be watched" in result["wake_note"] and not server._watches
 

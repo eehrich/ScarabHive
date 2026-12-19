@@ -18,7 +18,7 @@ from agent_system.config.settings import get_tool_server_config, load_settings
 from agent_system.servers.agent.tool_schema_builder import tool_matches_patterns
 from agent_system.skills.registry import SkillRegistry
 from agent_system.utils.prompt_renderer import render_prompts
-from plugins.n8n import server as server_module
+from plugins.n8n import base as base_module
 
 PLUGIN = Path(__file__).resolve().parent.parent
 BUILDER_TOOLS = {"search_nodes", "get_node_types", "explore_node_resources", "get_best_practices",
@@ -78,8 +78,8 @@ def test_publishing_is_on_as_the_operator_decided(config):
 
 
 def test_missing_keys_are_warned_about_because_the_builder_wants_the_tools(config):
-    assert "n8n_agent" in server_module._agents_wanting(config, "n8n")
-    assert server_module._agents_wanting(config, "no_such_instance") == []
+    assert "n8n_agent" in base_module._agents_wanting(config, "n8n")
+    assert base_module._agents_wanting(config, "no_such_instance") == []
 
 
 def test_every_builder_tool_exists_in_the_schema():
