@@ -369,7 +369,7 @@ class ContextSummarizerServer(SchemaBasedHookToolServer):
 
             # Try to get actual tokens from context_usage_tracker (more accurate)
             try:
-                from .hooks import _client_model, _provider_count, _usage_tracker
+                from .usage import _client_model, _provider_count, _usage_tracker
                 tracker = _usage_tracker()
                 if tracker is not None:
                     latest = tracker.get_latest(session_id=session_id)

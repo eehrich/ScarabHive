@@ -179,7 +179,7 @@ small enough to review on its own. Order: shared mechanism first, then its users
 | `llm_gemini/gemini_utils.py` | conversion / stream detectors / thinking config / errors (errors → `llm_common`); batch uses the shared converters |
 | `context_engineer/compaction.py` | `compaction_config.py`, `message_model.py`, `media.py` (`MediaCompactor`), `layers.py`, `archiving.py` |
 | `context_engineer/hooks.py` | `session_registry.py`, `token_reading.py`, pure `gate.py` (`decide_gate(...)`), `restoration.py`, `tool_handlers.py` |
-| `context_summarizer/hooks.py` | pure chunking/categorising functions; one `_record_outcome` |
+| `context_summarizer/hooks.py` | Done: `base.py` (config, history, summarizer LLM), `tokens.py`, `messages.py`, on it `summarizing.py`, `summarize.py` (the hook, cut into trigger, running-turn heads, stamp, apply; one `_record_unapplied` for the three runs that change nothing); `usage.py` |
 | `sub_agent_manager/server.py` | `policy.py`, `slots.py` (`RunSlots`), `runs.py` (→ P1.11), `jobs.py` (`JobRegistry`), `ops_lifecycle.py`, `ops_query.py`, `ops_jobs.py`; one `_run_blocking()` for create/continue |
 | `stategraph/service.py`, `engine/runner.py` | machines / runs / remote / queries / debug / fork_events / checks; replay / context / leases / manager; `READ_ONLY_TOOLS` down into the engine; public names for the kinds↔engine helpers |
 | `audio_ops/server.py` | Done: `base.py` (sandbox, limits, runs), `tools_edit/library/mix/silence.py`, `ffmpeg.py`, `silence.py`, `envelope.py`, `errors.py`; open: `__main__` drives the server instead of its own copies |

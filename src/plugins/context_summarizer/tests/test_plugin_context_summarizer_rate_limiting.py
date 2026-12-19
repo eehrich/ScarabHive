@@ -265,7 +265,7 @@ async def test_manual_trigger_bypasses_rate_limiting(summarizer_plugin, mock_age
 @pytest.mark.asyncio
 async def test_unapplied_run_starts_the_pause(summarizer_plugin, mock_agent, mock_llm, monkeypatch, chat_behaviour):
     """A run that spent LLM calls without being applied pauses like an applied one."""
-    import plugins.context_summarizer.hooks as hooks_module
+    import plugins.context_summarizer.summarize as hooks_module
 
     clock = Mock(monotonic=Mock(return_value=1000.0))
     monkeypatch.setattr(hooks_module, "time", clock)
@@ -314,11 +314,52 @@ async def test_run_without_llm_call_does_not_start_the_pause(
     assert 'session-skip' not in summarizer_plugin._last_summarization_time
 
 
+@pytest.mark.parametrize("message_count, min_reduction, bloated, status, reason", [
+    (5, None, False, 'skipped', 'insufficient_old_messages'),
+    (100, 0.99, False, 'skipped', 'insufficient_potential_reduction'),
+    (300, None, True, 'rejected', 'insufficient_reduction'),
+], ids=["too_few_old_messages", "too_little_to_gain", "summary_saves_too_little"])
+@pytest.mark.asyncio
+async def test_a_run_that_changes_nothing_is_in_the_history_with_its_reason(
+        summarizer_plugin, mock_agent, mock_llm, message_count, min_reduction, bloated, status, reason):
+    """The panel lists every run; one that left the messages as they were says why, and saved nothing."""
+    summarizer_plugin.trigger_percentage = 0.01
+    if min_reduction is not None:
+        summarizer_plugin.min_reduction = min_reduction
+    if bloated:
+        summarizer_plugin._summarizer_llm.chat = AsyncMock(return_value='padding words ' * 4000)
+    messages = create_test_messages(message_count)
+    context = HookContext(
+        hook_type=HookType.PRE_LLM_CALL, request_id='r-hist', session_id='session-hist',
+        agent=mock_agent, messages=messages, llm=mock_llm)
+
+    result = await summarizer_plugin.summarize_context(context)
+
+    assert result.metadata['reason'] == reason
+    event = summarizer_plugin.summarization_history[-1]
+    assert (event['status'], event['reason']) == (status, reason), event
+    assert event['original_message_count'] == event['summarized_message_count'] == len(messages)
+    assert event['tokens_saved'] == 0 and event['original_tokens'] == event['new_tokens'], event
+    meta = result.metadata
+    if reason == 'insufficient_old_messages':
+        assert (event['original_tokens'], event['messages_summarized'], event['reduction_ratio']) == (0, 0, 0), event
+        assert event['summary_stats'] == {'summary_count': 0}, event
+    elif reason == 'insufficient_potential_reduction':
+        assert event['original_tokens'] == meta['total_tokens'] > 0, event
+        assert event['messages_summarized'] == 0, event
+        assert event['summary_stats'] == {'summary_count': 0, 'old_tokens': meta['old_tokens'],
+                                          'max_possible_reduction': meta['max_possible_reduction']}, event
+    else:
+        assert event['original_tokens'] > 0 and event['messages_summarized'] > 0, event
+        assert event['reduction_ratio'] == meta['reduction_ratio'] < 0, event
+        assert event['summary_stats'] == {'summary_count': 0}, event
+
+
 @pytest.mark.parametrize("earlier_stamp", [None, 900.0], ids=["no_earlier_pause", "earlier_pause_kept"])
 @pytest.mark.asyncio
 async def test_run_cancelled_before_any_llm_call_leaves_the_pause_as_it_was(
         summarizer_plugin, mock_agent, mock_llm, monkeypatch, earlier_stamp):
-    import plugins.context_summarizer.hooks as hooks_module
+    import plugins.context_summarizer.summarize as hooks_module
 
     monkeypatch.setattr(hooks_module, "time", Mock(monotonic=Mock(return_value=1000.0)))
     summarizer_plugin.trigger_percentage = 0.01
@@ -339,7 +380,7 @@ async def test_run_cancelled_before_any_llm_call_leaves_the_pause_as_it_was(
 @pytest.mark.asyncio
 async def test_run_without_llm_call_keeps_the_stamp_of_a_run_that_came_in_meanwhile(
         summarizer_plugin, mock_agent, mock_llm, monkeypatch):
-    import plugins.context_summarizer.hooks as hooks_module
+    import plugins.context_summarizer.summarize as hooks_module
 
     monkeypatch.setattr(hooks_module, "time", Mock(monotonic=Mock(return_value=1000.0)))
     summarizer_plugin.trigger_percentage = 0.01
