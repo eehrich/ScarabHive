@@ -31,7 +31,7 @@ def convert_audio_to_input_audio(item: Dict[str, Any]) -> Dict[str, Any]:
         b) {"type": "audio", "source": {"type": "base64", "data": "...", "media_type": "audio/flac"}, ...}
 
     The Responses API uses the SAME item shape (openai SDK
-    ResponseInputAudioParam), so ``openai_responses_client`` reuses this
+    ResponseInputAudioParam), so the Responses client (``responses_input``) reuses this
     converter instead of introducing a second audio dialect.
 
     Args:
