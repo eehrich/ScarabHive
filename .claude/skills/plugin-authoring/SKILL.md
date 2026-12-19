@@ -86,6 +86,20 @@ PLUGIN_FACTORY = MyServer   # called as (name, system_config, server_config)
   (`test_every_import_of_another_plugin_is_declared_in_plugins`); the runtime
   reports a named plugin that is not installed as a start-up problem.
 
+### When the server grows
+
+A file past ~1000 lines means one class carries several jobs. Split before it gets there
+(example: `src/plugins/audio_ops/`):
+
+- `base.py` — `<Name>Base(SchemaBasedToolServer)`: `__init__`, sandbox/path checks, limits,
+  process runs; everything the tools share.
+- `tools_<family>.py` — `class <Family>Tools(<Name>Base)` with the handlers of one tool family.
+  `server.py` only composes them: `class <Name>Server(EditTools, MixTools, ...)` and `PLUGIN_FACTORY`.
+  `schema.yaml` stays next to `server.py`; the validator finds handlers in every module of the plugin.
+- The work without server state (parsers, ffmpeg/HTTP calls, math) in plain modules of functions.
+- A test that monkeypatches a module global patches the module that **reads** it, not the server
+  (`from .x import name` binds a copy: patching `x.name` then misses the caller).
+
 ## Activation chain — when does an agent see the tool?
 
 Every link must hold; almost every one fails **silently**:

@@ -10,7 +10,7 @@ import subprocess
 
 import pytest
 
-from plugins.audio_ops.server import SILENCE_NUMBER
+from plugins.audio_ops.silence import SILENCE_NUMBER
 
 STDERR = ("[silencedetect @ 0x1] silence_start: -0.0013\n"
           "[silencedetect @ 0x1] silence_end: 1.5 | silence_duration: 1e-05\n"

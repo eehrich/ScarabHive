@@ -2613,8 +2613,8 @@ class TestGuideFindings:
 
     @pytest.mark.asyncio
     async def test_load_refuses_audio_the_request_would_drop(self, server, sample_wav, temp_storage, monkeypatch):
-        import plugins.audio_ops.server as server_module
-        monkeypatch.setattr(server_module, "DEFAULT_MAX_AUDIO_SIZE_MB", 0.1)
+        import plugins.audio_ops.tools_library as library  # load() reads the limit there
+        monkeypatch.setattr(library, "DEFAULT_MAX_AUDIO_SIZE_MB", 0.1)
         result = await server.load({"file": sample_wav.name})
         assert result["error_type"] == "FileTooLarge"
         result = await server.load({"file": sample_wav.name, "start_time": 0, "end_time": 4})
@@ -2871,7 +2871,7 @@ class TestLimits:
     @pytest.mark.asyncio
     async def test_pydub_ffmpeg_gets_the_timeout(self, temp_storage, sample_mp3, monkeypatch):
         # pydub's own ffmpeg/ffprobe calls: communicate() must receive the limit.
-        from plugins.audio_ops.server import _PYDUB_TIMEOUT
+        from plugins.audio_ops.ffmpeg import _PYDUB_TIMEOUT
         received, kills = [], []
 
         class FakeProcess:
@@ -2930,7 +2930,7 @@ class TestWriteAndListRobustness:
     @pytest.mark.skipif(os.name != "nt", reason="the retry is Windows-only")
     @pytest.mark.asyncio
     async def test_replace_is_retried_while_the_destination_is_held(self, server, temp_storage, monkeypatch):
-        import plugins.audio_ops.server as server_module
+        import plugins.audio_ops.ffmpeg as server_module  # _replace lives there
         real_replace, attempts = os.replace, []
 
         def held(src, dst):
