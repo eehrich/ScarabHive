@@ -70,6 +70,15 @@ async def test_a_refused_call_creates_no_session():
 
 
 @pytest.mark.asyncio
+async def test_the_arguments_are_checked_before_the_session_is_looked_up():
+    """A bad thought number is named as such, even when the session id could not be
+    looked up at all: the plain checks come before the session."""
+    server = make_server()
+    result = await server.execute({"thought": "x", "thought_number": 0, "session_id": ["not", "hashable"]})
+    assert result == {"status": "error", "error": "thought_number must be >= 1"}, result
+
+
+@pytest.mark.asyncio
 async def test_clearing_forgets_the_mapping_and_the_idempotency_keys():
     server = make_server()
     first = await server.execute({**BASE, "thought": "a", "_session_id": "conv",

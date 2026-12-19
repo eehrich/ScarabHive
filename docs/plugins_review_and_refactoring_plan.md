@@ -30,7 +30,7 @@
 | Problem | Where | Effect |
 |---|---|---|
 | **Core helpers exist but are not used** | No plugin imported `utils.io` before this review; `bool_param` had 11 divergent re-implementations; 8 plugins hand-roll path containment next to `PathSandbox` | Each copy drifts; the bugs in §2 are mostly copies that missed an edge case the core handles |
-| **God files** | `context_engineer/compaction.py` 3.4k, `sub_agent_manager/server.py` 3.3k, `llm_openai_compat/httpx_client.py` 3.2k, `lessons_learned/server.py` 2.2k, `context_engineer/hooks.py` 2.1k, `todo/server.py` 2.0k, `comfyui/server.py` 2.0k, `stategraph/engine/runner.py` 2.0k | Untestable units (`engineer_context` is one 570-line method; `httpx_client` has a 575- and a 940-line method with their own copies of payload building and retry); reviews miss interactions |
+| **God files** | `context_engineer/compaction.py` 3.4k, `sub_agent_manager/server.py` 3.3k, `llm_openai_compat/httpx_client.py` 3.2k, `context_engineer/hooks.py` 2.1k, `stategraph/engine/runner.py` 2.0k | Untestable units (`engineer_context` is one 570-line method; `httpx_client` has a 575- and a 940-line method with their own copies of payload building and retry); reviews miss interactions |
 | **Plugins importing plugins' internals** | `coding_cli` → `mcp_client.connection._SSE_ALIASES`, `mcp_gateway.grants._check_path`; `tool_script` monkey-patches `script_interpreter`'s executor; `agent_eval` → `stategraph.engine.*`; `stategraph/engine/backend.py` → `stategraph/server.READ_ONLY_TOOLS` (engine above server); `llm_openrouter` → `llm_openai_compat.provider._timeout_config` | A private rename breaks another plugin; heavy import chains |
 | **Implicit coupling by instance name and markers** | context_engineer/context_summarizer call `registry.get_server('context_usage_tracker')` by literal name; several plugins depend on `injected_by`, `prefixed_by`, `summary_mark`, `is_stale` written by others | A renamed instance silently degrades to estimates; nothing lists the contract |
 | **Private core internals used by plugins** | `agent._session_tracker`, `agent._session_service`, `_current_tools_schema`, `_resolve_flat_tool_name`, `sessions._validate_session_id` | The core cannot change these without breaking plugins; a public run-handle API is missing |
@@ -183,9 +183,20 @@ small enough to review on its own. Order: shared mechanism first, then its users
 | `sub_agent_manager/server.py` | `policy.py`, `slots.py` (`RunSlots`), `runs.py` (→ P1.11), `jobs.py` (`JobRegistry`), `ops_lifecycle.py`, `ops_query.py`, `ops_jobs.py`; one `_run_blocking()` for create/continue |
 | `stategraph/service.py`, `engine/runner.py` | machines / runs / remote / queries / debug / fork_events / checks; replay / context / leases / manager; `READ_ONLY_TOOLS` down into the engine; public names for the kinds↔engine helpers |
 | `audio_ops/server.py` | Done: `base.py` (sandbox, limits, runs), `tools_edit/library/mix/silence.py`, `ffmpeg.py`, `silence.py`, `envelope.py`, `errors.py`; open: `__main__` drives the server instead of its own copies |
-| `comfyui/server.py` | `balancer.py`, `outputs.py`, `uploads.py`, `maintenance.py`; one `aiohttp` session per client; delete the unused `restart_service` |
-| `coding_cli/server.py`, `todo/server.py`, `json_store/server.py`, `memory/server.py` | `RunStore`/`mcp_select`/`lifecycle`/`wake`; a shared `SessionJsonStore[T]` for todo and memory |
-| `lessons_learned/server.py`, `image_compose/compositor.py`, `godot/server.py` | repository / ops / hooks; analysis / svg / text / spec; stderr / runner / bridge |
+| `comfyui/server.py` | Done: `base.py` (config, server pool and balancing, output dirs), `maintenance.py`, `runs.py`, `outputs.py`, `uploads.py`; open: one `aiohttp` session per client. `restart_service` stays: a caller outside the plugin uses it |
+| `todo/server.py` | Done: `models.py`, `base.py` (sessions, cache, files), `dependencies.py`, on it `writes.py` and `reads.py`, `prompt.py` (hook); `server.py` keeps the tool entry |
+| `json_store/server.py` | Done: `files.py`, `base.py` (configuration, namespaces, files), `values.py`, on it `documents.py`, `ops.py` (the tool) |
+| `memory/server.py` | Done: `models.py`, `base.py` (collections, cache, vector store), `ops.py` (the tool), on it `hooks.py` |
+| `coding_cli/server.py` | `RunStore`/`mcp_select`/`lifecycle`/`wake`; a shared `SessionJsonStore[T]` for todo's `base.py` and memory |
+| `lessons_learned/server.py` | Done: `base.py` (store, schema, vector index), `repository.py`, and on it `consolidation.py`, `ops.py`, `hooks.py` |
+| `ssh_control/tool_server.py` | Done: `base.py` (connections, processes, local files), `tools_background.py`, on it `tools_remote.py`; `tools_machines.py` |
+| `godot/server.py` | Done: `base.py` (config, paths, clipping, failures), `runner.py`, `bridge.py`, on them `tools_project.py`, `tools_live.py`; pure `stderr.py`, `process.py` |
+| `n8n/server.py` | Done: `base.py` (config, client, caps, answer readers), `checks.py`, `watching.py`, on them `tools_nodes.py`, `tools_workflows.py`, `tools_executions.py` |
+| `forge/server.py` | Done: `base.py` (repos, backends, webhook binding, refusals, git locks, caps), on it `operations.py` (the four tools), `tools_git.py`, `tools_issues.py`, `tools_pulls.py`, `tools_ci.py` |
+| `okf/server.py` | Done: `base.py` (config, resolving, loading, ranking), pure `storage.py` (atomic writes, bundle locks), `tools_read.py`, `tools_write.py`, `hooks.py` |
+| `sequential_thinking/server.py` | Done: `models.py`, `base.py` (config, sessions), `thoughts.py`, on it `tools.py` (`execute` cut into read, refuse, place, estimate, answer), `prompt.py` (hook) |
+| `file_checkpoints/hooks.py` | Done: one chain `base.py` (config, store, locks, retention) → `runs.py` → `recording.py` (the hooks) → `listing.py` → `rewinding.py`; `rewind_plan.py` for the plan and its texts |
+| `image_compose/compositor.py` | analysis / svg / text / spec |
 
 ### P3 -- Contracts instead of internals
 
