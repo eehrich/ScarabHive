@@ -605,7 +605,18 @@ def test_arithmetic_is_data_and_an_alternative_of_callables_a_function():
     assert [p.path for p in errors(tree)] == ["states.a.do.call", "states.b.do.call", "states.c.do.call"]
 
 
-def test_yaml_nested_too_deeply_is_a_problem_not_a_crash():
+@pytest.fixture
+def default_recursion_limit():
+    """CPython's own limit, as in a process no sandbox script has run in yet. script_interpreter raises the
+    process's limit before a run (limits.py) and never lowers it: after one of its tests these YAML texts parse
+    without a RecursionError and reach the depth bound instead -- still a problem, but not the path tested here."""
+    before = sys.getrecursionlimit()
+    sys.setrecursionlimit(1000)
+    yield
+    sys.setrecursionlimit(before)
+
+
+def test_yaml_nested_too_deeply_is_a_problem_not_a_crash(default_recursion_limit):
     text = ("stategraph: 1\nid: m\ncontext:\n  x: " + "[" * 400 + "]" * 400
             + "\ninitial: a\nstates:\n  a: {type: final}\n")
 
@@ -630,7 +641,7 @@ def test_unpacking_pairs_targets_with_values_and_operators_over_names_may_be_fun
     assert [p.path for p in errors(tree)] == ["states.c.do.call", "states.d.do.call", "states.g.do.call"]
 
 
-def test_yaml_that_aliases_expand_past_the_bounds_is_a_problem_not_a_crash_or_a_hang():
+def test_yaml_that_aliases_expand_past_the_bounds_is_a_problem_not_a_crash_or_a_hang(default_recursion_limit):
     chain = "  l0: &l0 [1]\n" + "".join(f"  l{i}: &l{i} [*l{i - 1}]\n" for i in range(1, 1500))
     laughs = "  v0: &v0 [1, 1]\n" + "".join(f"  v{i}: &v{i} [*v{i - 1}, *v{i - 1}]\n" for i in range(1, 40))
     for context, message in ((chain, "YAML: nested 1502 levels deep (at most 100)"),
