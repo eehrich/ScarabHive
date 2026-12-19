@@ -3310,7 +3310,7 @@ See these example implementations:
 You can combine tools and hooks in a single plugin. The server's `schema.yaml`
 carries both `tools:` and `hooks:`; the hook handlers are found either on a
 `hooks_plugin` attribute (a `SchemaBasedPluginHook` instance) or on the server
-itself as `on_<hook type>` methods (duck typing, see `src/plugins/okf/server.py`):
+itself as `on_<hook type>` methods (duck typing, see `src/plugins/okf/hooks.py`):
 
 ```python
 from pathlib import Path

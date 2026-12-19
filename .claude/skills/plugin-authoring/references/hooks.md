@@ -106,7 +106,7 @@ Registered only if `schema.yaml` has a `hooks:` key **and** the instance is
 `enabled: true` in `plugins.yaml`.
 
 **Hybrid (tool + hook):** a `hooks_plugin` attribute on the server, or duck typing —
-the server defines `on_pre_llm_call` itself (`okf/server.py`). Careful: with two hooks
+the server defines `on_pre_llm_call` itself (`okf/hooks.py`, a layer of `OkfServer`). Careful: with two hooks
 of the same type, `on_*` runs once per registered name.
 
 ## Names, ordering, configuration

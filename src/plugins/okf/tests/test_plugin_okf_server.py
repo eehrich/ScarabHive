@@ -716,7 +716,7 @@ class TestContextHook:
         assert injected.count("outside content (web_page)") == 1, injected
         customers = injected.split("— /tables/customers.md", 1)[1]
         assert customers.lstrip("\n").startswith("[written by a run that had read outside content"), injected
-        from plugins.okf.server import _held
+        from plugins.okf.base import _held
         assert {path for path, _ in _held(injected, {"/tables/customers.md", "/tables/orders.md"})} >= {
             "/tables/customers.md", "/tables/orders.md"}
 
@@ -1119,7 +1119,7 @@ class TestConcurrentWrites:
         processes, where no in-process test can observe it.
         """
         import threading
-        from plugins.okf import server as srv
+        from plugins.okf import storage as srv
 
         target = tmp_path / "c.md"
         names = []
@@ -1748,7 +1748,7 @@ class TestReadTextsAreEnglish:
 class TestListIsBounded:
     @pytest.mark.asyncio
     async def test_a_large_bundle_is_cut_and_says_so(self, server, tmp_path):
-        from plugins.okf import server as okf_server
+        from plugins.okf import base as okf_server
         root = tmp_path / "large"
         root.mkdir()
         for i in range(okf_server.LIST_LIMIT + 5):
