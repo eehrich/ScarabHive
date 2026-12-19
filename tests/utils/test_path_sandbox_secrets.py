@@ -75,7 +75,7 @@ def test_the_named_secrets_file_is_refused_and_its_folder_holds_it(sandbox, name
 
 
 def test_coding_cli_denies_the_named_secrets_file_too(named):
-    from plugins.coding_cli.run import secret_rules
+    from plugins.coding_cli.cli_claude import secret_rules
 
     text = named.resolve().as_posix()
     spelled = f"/{text[0].lower()}{text[2:]}" if text[1:3] == ":/" else text
@@ -224,7 +224,7 @@ def test_file_ops_will_not_delete_move_or_rename_a_secret(install, call):
 
 
 def test_coding_cli_denies_the_secrets_to_claude_code(install):
-    from plugins.coding_cli.run import build_command
+    from plugins.coding_cli.cli_claude import build_command
 
     cmd = build_command(["claude"], mode="edit", mcp_config=Path("mcp.json"))
     denied = cmd[cmd.index("--disallowedTools") + 1:cmd.index("--tools")]

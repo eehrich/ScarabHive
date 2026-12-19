@@ -12,7 +12,7 @@ from typing import Optional
 from agent_system.core.background_runs import BackgroundRun, keeps_sessions
 from agent_system.core.session_presence import presence_for, wake_blocked, wake_session, woken_process
 
-from . import run as cli
+from . import cli_agy, cli_claude, cli_quota, cli_stream, git_worktree
 from . import task_parts
 from .live import LiveRun, agent_name
 from . import files
@@ -201,19 +201,19 @@ class RunEnding:
         if record.get("cli") == "antigravity" and record.get("gateway") and record.get("worktree"):
             # Its token is not committed, and a resume would not start on it (agy_unsafe).
             with contextlib.suppress(OSError):
-                cli.agy_gateway(Path(record["worktree"]), "", None)
+                cli_agy.agy_gateway(Path(record["worktree"]), "", None)
         media_dir = str(record.get("media_dir") or "")
         if record.get("cli") == "antigravity" and media_dir and record.get("worktree"):
             with contextlib.suppress(OSError):
-                cli.agy_remove_media(Path(record["worktree"]), media_dir)
+                cli_agy.agy_remove_media(Path(record["worktree"]), media_dir)
         leftover = (record.get("cli") == "antigravity" and record.get("gateway") and record.get("worktree")
-                    and (Path(record["worktree"]) / cli.AGY_ROOTS[0] / "mcp_config.json").exists())
+                    and (Path(record["worktree"]) / cli_agy.AGY_ROOTS[0] / "mcp_config.json").exists())
         # Any run's, not only this one's: a folder an earlier run of the worktree could not remove would go on the
         # branch with a resume's commit (git add -A).
         media_leftover = bool(record.get("cli") == "antigravity" and record.get("worktree")
-                              and (Path(record["worktree"]) / cli.AGY_MEDIA_DIR).exists())
+                              and (Path(record["worktree"]) / cli_agy.AGY_MEDIA_DIR).exists())
         try:
-            found = cli.outcome(cli.events(self._file(run_id, "jsonl")))
+            found = cli_stream.outcome(cli_stream.events(self._file(run_id, "jsonl")))
             result = found["result"] if isinstance(found["result"], dict) else None
             # notes are this plugin's words; details quote git and Claude Code,
             # whose output can carry what the run wrote.
@@ -239,7 +239,7 @@ class RunEnding:
                 record["usage"] = found["streamed_usage"]
                 notes.append("tokens counted from the stream, its output count is a lower bound")
             self._parts_read(record, run_id, notes)
-            record.update(ended_at=time.time(), abo=cli.windows(found["rate_limit"]), note="; ".join(notes),
+            record.update(ended_at=time.time(), abo=cli_quota.windows(found["rate_limit"]), note="; ".join(notes),
                           details=details)
         except Exception as exc:  # noqa: BLE001 - a run must end in a state, whatever broke
             logger.exception("coding_cli: finalizing run %s failed", run_id)
@@ -262,14 +262,14 @@ class RunEnding:
             notes.append("not committed: temporary media files could not be removed from the worktree")
         elif record.get("mode") == "edit" and worktree and worktree.is_dir():
             try:
-                record["commit"] = cli.commit_all(worktree, git_dir, f"coding_cli {run_id}: {_first_line(record)}")
-            except cli.GitError as exc:
+                record["commit"] = git_worktree.commit_all(worktree, git_dir, f"coding_cli {run_id}: {_first_line(record)}")
+            except git_worktree.GitError as exc:
                 notes.append("not committed, the changes are in the worktree")
                 details.append(str(exc))
         if worktree and worktree.is_dir() and base:
             try:
-                record["changes"] = cli.changes(worktree, git_dir, base)
-            except cli.GitError as exc:
+                record["changes"] = git_worktree.changes(worktree, git_dir, base)
+            except git_worktree.GitError as exc:
                 notes.append("changes not read")
                 details.append(str(exc))
 
@@ -287,14 +287,14 @@ class RunEnding:
         else:
             record["state"] = "failed"
             # The subscription stopped it: said as a field (limit), as a refusal before the start is
-            limit = cli.usage_limit(result, found["rate_limit"])
+            limit = cli_quota.usage_limit(result, found["rate_limit"])
             if result and result.get("is_error") and result.get("api_error"):
                 # Claude Code's word for why (connection_failed: the API was not reached) -- the profile
                 # chain tells a network outage from a failed run by it (llm_coding_cli)
                 record["api_error"] = str(result["api_error"])
             if limit:
                 record["limit"] = limit
-                notes.append(f"stopped by the subscription: {cli.limit_text(limit)}")
+                notes.append(f"stopped by the subscription: {cli_quota.limit_text(limit)}")
             if not result:
                 try:
                     err = self._file(run_id, "err").read_text(encoding="utf-8", errors="replace").strip()
@@ -326,8 +326,8 @@ class RunEnding:
                 notes.append(f"the structured output ({size} characters as JSON) is over "
                              f"{self.max_output_chars} and "
                              f"was dropped")
-            elif cli.nesting(output) > cli.MAX_NESTING:
-                notes.append(f"the structured output nests deeper than {cli.MAX_NESTING} and was dropped")
+            elif cli_stream.nesting(output) > cli_stream.MAX_NESTING:
+                notes.append(f"the structured output nests deeper than {cli_stream.MAX_NESTING} and was dropped")
             else:
                 record["output"] = output
 
@@ -341,7 +341,7 @@ class RunEnding:
                 task_parts.discard_parts(parts_obj)
             else:
                 record["unread_parts"] = unread
-                record["task_tool"] = f"mcp_{cli.GATEWAY_SERVER}_{parts_obj.tool_name}"
+                record["task_tool"] = f"mcp_{cli_claude.GATEWAY_SERVER}_{parts_obj.tool_name}"
                 if record.get("state") == "done":
                     # A run that ended empty on a refused step did not answer yet: keep state="done" so a
                     # caller's refusal-resume handles it, while retaining TaskParts for that resume.
@@ -468,7 +468,7 @@ class RunEnding:
 
     def _running_report(self, record: dict) -> dict:
         root = Path(record.get("worktree") or ".")
-        lines = [line for event in cli.events(self._file(record["run_id"], "jsonl")) for line in cli.actions(event, root)]
+        lines = [line for event in cli_stream.events(self._file(record["run_id"], "jsonl")) for line in cli_stream.actions(event, root)]
         return {"status": "success", "run_id": record["run_id"], "state": "running", "branch": record.get("branch"),
                 "running_s": round(time.time() - float(record.get("started_at") or time.time())),
                 "last_actions": _untrusted(lines[-LAST_ACTIONS:])}

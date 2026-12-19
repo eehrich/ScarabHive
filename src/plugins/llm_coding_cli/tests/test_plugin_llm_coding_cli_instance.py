@@ -24,6 +24,7 @@ from agent_system.tools.base import ToolServer, ToolServerRegistry
 from agent_system.tools.status import current_request_id
 from plugins.coding_cli import server as server_module
 from plugins.coding_cli import constants as constants_module
+from plugins.coding_cli import git_worktree
 from plugins.coding_cli.server import CodingCliServer
 from plugins.llm_coding_cli import client as client_module
 from plugins.llm_coding_cli.client import CodingCliClient, render
@@ -117,8 +118,7 @@ async def test_a_resume_the_instance_refuses_starts_a_fresh_run(instance, log):
     server = instance()
     await client().chat_tools(MESSAGES, [])
     record, = server._records()
-    cli_run = server_module.cli
-    cli_run.remove_worktree(Path(record["repo"]), Path(record["worktree"]), record["branch"])
+    git_worktree.remove_worktree(Path(record["repo"]), Path(record["worktree"]), record["branch"])
     assert not Path(record["worktree"]).exists(), "fixture: the worktree is still there"
     answer = await client().chat_tools(MORE, [])
     assert answer["assistant"]["content"] == "did: # Instructions"

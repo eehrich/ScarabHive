@@ -5,7 +5,7 @@ operator-listed repository:
 
 * locked down: --restricted, no MCP servers but those the operator names per
   workdir, an explicit tool list, file tools confined to the worktree, a shell
-  only for the operator's commands (run.py),
+  only for the operator's commands (cli_claude.py),
 * on the operator's subscription: only listed users may start runs, and none
   starts while a subscription window is past the limit,
 * its result is a branch: what the run changed is committed there, nothing is
@@ -37,6 +37,7 @@ from agent_system.core.session_presence import alive
 from agent_system.paths import PROJECT_ROOT, data_path
 from agent_system.tools.schema_based import SchemaBasedToolServer
 
+from . import cli_agy, cli_claude, cli_quota
 from . import run as cli
 from .live import LiveRun
 from . import constants
@@ -183,7 +184,7 @@ class CodingCliServer(RunRequest, RunSweep, RunRecords, RunLifecycle, RunEnding,
             logger.warning("coding_cli: %s: env takes {NAME: value} with plain names and values -- the others are "
                            "left out", name)
         if not self.agy:
-            unwritable = cli.claude_login_unwritable({**cli.child_env(self.pass_env), **self.env})
+            unwritable = cli_claude.claude_login_unwritable({**cli.child_env(self.pass_env), **self.env})
             if unwritable:
                 logger.warning("coding_cli: %s: Claude Code cannot write its login files in this process (%s) -- "
                                "without its folder it cannot renew its token, and every run fails once it expires "
@@ -199,7 +200,7 @@ class CodingCliServer(RunRequest, RunSweep, RunRecords, RunLifecycle, RunEnding,
                            name, self.effort, ", ".join(EFFORTS), self.label)
             self.effort = ""
         if self.agy and self.effort and self.model.endswith(tuple(f"-{level}" for level in EFFORTS)):
-            # agy refuses every run whose model id names a level and an --effort beside it (run.py).
+            # agy refuses every run whose model id names a level and an --effort beside it (cli_agy.py).
             logger.warning("coding_cli: %s: effort %r dropped -- model %r names its level already; an effort goes "
                            "with a model id without one", name, self.effort, self.model)
             self.effort = ""
@@ -262,9 +263,9 @@ class CodingCliServer(RunRequest, RunSweep, RunRecords, RunLifecycle, RunEnding,
         # `mcp_servers: remote_mcp` is one server, not ten letters.
         names = [str(n) for n in ([names] if isinstance(names, str) else names)]
         gateway, problem = _gateway(entry.get("gateway"))
-        if problem or cli.GATEWAY_SERVER in names:
+        if problem or cli_claude.GATEWAY_SERVER in names:
             logger.warning("coding_cli: workdir %r skipped -- %s", wname,
-                           problem or f"mcp_servers names {cli.GATEWAY_SERVER!r}, the gateway's server")
+                           problem or f"mcp_servers names {cli_claude.GATEWAY_SERVER!r}, the gateway's server")
             return None
         if gateway and entry.get("web") is True and not (gateway["read_only"] or gateway["confined"]
                                                          or gateway["with_web"]):
@@ -277,7 +278,7 @@ class CodingCliServer(RunRequest, RunSweep, RunRecords, RunLifecycle, RunEnding,
                            " nor with_web" if gateway["caller"] else "")
             return None
         if self.agy and (names or entry.get("web") is not True):
-            # run.py, build_agy_command: it searches the web in every run, and loads no server of ours.
+            # cli_agy.py, build_agy_command: it searches the web in every run, and loads no server of ours.
             logger.warning("coding_cli: workdir %r skipped -- an Antigravity run searches the web whatever it "
                            "is told and takes no mcp_servers: its workdirs say web: true and name none", wname)
             return None
@@ -302,7 +303,7 @@ class CodingCliServer(RunRequest, RunSweep, RunRecords, RunLifecycle, RunEnding,
 
     def _find(self, command: str) -> Optional[list[str]]:
         """The CLI's executable, looked up at each call: one installed after the start is found by the next run."""
-        return (cli.find_agy if self.agy else cli.find_claude)(command)
+        return (cli_agy.find_agy if self.agy else cli_claude.find_claude)(command)
 
     def get_template_vars(self) -> dict[str, Any]:
         template_vars = super().get_template_vars()
@@ -542,8 +543,8 @@ class CodingCliServer(RunRequest, RunSweep, RunRecords, RunLifecycle, RunEnding,
         threshold = min(utilization or 1.0, self.max_utilization)
         state = await self._quota_now(threshold, str(params.get("_user_id") or ""), ask_when_old=True)
         now = time.time()
-        limit = cli.quota_limit(self._counted(state, self.model), threshold, now)
-        answer = {"status": "success", "known": isinstance(state, dict), "windows": cli.windows(state, now),
+        limit = cli_quota.quota_limit(self._counted(state, self.model), threshold, now)
+        answer = {"status": "success", "known": isinstance(state, dict), "windows": cli_quota.windows(state, now),
                   "threshold": threshold, "limit": limit}
         if answer["known"]:
             reported = state.get("reported_at")
@@ -554,8 +555,8 @@ class CodingCliServer(RunRequest, RunSweep, RunRecords, RunLifecycle, RunEnding,
                     reported = None
             if reported is not None:
                 with contextlib.suppress(OverflowError, OSError, ValueError):   # a stamp no clock has
-                    answer["as_of"] = cli._when(reported)
-        await status.end(cli.limit_text(limit) if limit else f"below {threshold:.0%}")
+                    answer["as_of"] = cli_quota._when(reported)
+        await status.end(cli_quota.limit_text(limit) if limit else f"below {threshold:.0%}")
         return answer
 
     async def cancel_run(self, params: dict[str, Any]) -> dict[str, Any]:

@@ -19,7 +19,7 @@ from typing import Any, Iterator, Optional
 
 from plugins.mcp_gateway.grants import LocalTool
 
-from .run import GATEWAY_SERVER
+from .cli_claude import GATEWAY_SERVER
 
 #: The tool's name on the run's grant (Claude Code calls it mcp__gateway__coding_cli_transcript).
 TOOL_NAME = "coding_cli_transcript"

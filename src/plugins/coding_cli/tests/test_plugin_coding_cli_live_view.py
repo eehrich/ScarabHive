@@ -20,7 +20,7 @@ from agent_system.llm.models import ChatMessage
 from agent_system.servers.agent.components import status_forwarding
 from agent_system.servers.agent.components.status_forwarding import StatusEventForwarder
 from plugins.coding_cli import live as live_module
-from plugins.coding_cli import run as cli
+from plugins.coding_cli import cli_stream
 from plugins.coding_cli.live import CAP_PAYLOAD, LiveRun
 
 from test_plugin_coding_cli_server import call, ended, make_server  # noqa: F401 - fixtures below
@@ -337,8 +337,8 @@ async def test_an_event_whose_message_is_text_costs_nothing(parent, tmp_path, ca
     assert [e["action"] for e in events if e["type"] == "tool_call"] == ["Bash"]
     assert [e["result"] for e in events if e["type"] == "tool_result"] == [{"content": "ok"}]
     assert "relaying a run's stream failed" not in caplog.text
-    assert cli.actions({"type": "assistant", "message": "API Error"}, tmp_path) == []
-    assert cli.actions({"type": "assistant", "message": {"content": 5}}, tmp_path) == [], "the run's watch reads it too"
+    assert cli_stream.actions({"type": "assistant", "message": "API Error"}, tmp_path) == []
+    assert cli_stream.actions({"type": "assistant", "message": {"content": 5}}, tmp_path) == [], "the run's watch reads it too"
 
 
 async def test_an_event_that_breaks_the_view_costs_only_itself(parent, tmp_path, caplog, monkeypatch):
@@ -741,7 +741,7 @@ async def test_agy_parallel_tool_calls_group_under_their_model_turn(parent, tmp_
         {"event": "step_update", "step_update": {"conversation_id": "c1", "step_index": 6, "state": "DONE",
                                                  "step_type": "agent_response"}},
     ]
-    translated = [ev for r in raw if (ev := cli._from_agy(r)) is not None]
+    translated = [ev for r in raw if (ev := cli_stream._from_agy(r)) is not None]
     view = await LiveRun.open("run1_018", "fix scroller", tmp_path, label="Antigravity")
     # Split across two incremental feeds mid-turn to verify _turn persists across polls.
     await view.feed(translated[:3])

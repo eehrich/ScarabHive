@@ -9,7 +9,7 @@ import logging
 from typing import Any, Optional
 
 
-from . import run as cli
+from . import cli_agy, cli_claude
 
 logger = logging.getLogger(__name__)
 
@@ -62,8 +62,8 @@ def _prepare_media(task: str, raw_media: Any, *, agy: bool,
             replacements.append((placeholder, f"[{kind} exceeds size limit]"))
             continue
         if agy:
-            filename = cli.agy_media_filename(len(agy_files) + 1, mime_type, name)
-            rel_path = f"{cli.AGY_MEDIA_DIR}/{media_id}/{filename}"
+            filename = cli_agy.agy_media_filename(len(agy_files) + 1, mime_type, name)
+            rel_path = f"{cli_agy.AGY_MEDIA_DIR}/{media_id}/{filename}"
             agy_files.append((filename, raw))
             verb = "view it" if kind == "image" else "listen to it"
             replacements.append((placeholder, f"[Attached {kind}: {rel_path} -- {verb} with read_file]"))
@@ -73,14 +73,14 @@ def _prepare_media(task: str, raw_media: Any, *, agy: bool,
                 continue
             if mime_type == "image/jpg":
                 mime_type = "image/jpeg"
-            if mime_type not in cli.CLAUDE_IMAGE_MIMES:
+            if mime_type not in cli_claude.CLAUDE_IMAGE_MIMES:
                 converted = _convert_image_to_png(raw)
                 if converted is None:
                     replacements.append((placeholder, "[image format not supported]"))
                     continue
                 raw = converted
                 mime_type = "image/png"
-            if len(raw) > cli.CLAUDE_IMAGE_MAX_BYTES:
+            if len(raw) > cli_claude.CLAUDE_IMAGE_MAX_BYTES:
                 replacements.append((placeholder, "[image exceeds size limit]"))
                 continue
             claude_images.append({"media_type": mime_type, "data": base64.b64encode(raw).decode("ascii")})

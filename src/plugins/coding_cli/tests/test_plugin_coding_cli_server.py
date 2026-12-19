@@ -22,6 +22,7 @@ from agent_system.config.models import (AgentSystemConfig, MCPAuthConfig, MCPSer
                                          ToolConfig, ToolServerConfig)
 from agent_system.core.session_presence import alive
 from agent_system.core.session_presence import wake as wake_module
+from plugins.coding_cli import cli_claude, cli_quota, cli_stream, git_worktree
 from plugins.coding_cli import run as cli
 from plugins.coding_cli import server as server_module
 from plugins.coding_cli import constants as constants_module
@@ -155,7 +156,7 @@ def test_no_home_to_be_found_keeps_the_instance_starting(tmp_path, monkeypatch):
     monkeypatch.delenv("HOME", raising=False)
     monkeypatch.delenv("USERPROFILE", raising=False)
     monkeypatch.setattr(Path, "home", classmethod(nowhere))
-    assert cli.claude_login_unwritable({}) == []
+    assert cli_claude.claude_login_unwritable({}) == []
     make_server(tmp_path)  # builds, the warning is left out
 
 
@@ -328,7 +329,7 @@ def test_every_file_holding_an_excluded_secret_is_hidden_too(tmp_path, encoding)
     git(repo, "add", ".")
     git(repo, "commit", "-q", "-m", "leaks")
     worktree = tmp_path / "wt"
-    made = cli.make_worktree(repo, worktree, "b1", ["config/secrets.env", "config/config.yaml"])
+    made = git_worktree.make_worktree(repo, worktree, "b1", ["config/secrets.env", "config/config.yaml"])
     assert made.hidden == ["check.py", "config/config.yaml", "config/secrets.env", "docs/review.md"]
     assert not any((worktree / rel).exists() for rel in made.hidden) and (worktree / "plain.md").exists()
     assert git(worktree, "status", "--porcelain") == ""
@@ -346,7 +347,7 @@ def test_a_key_rotated_by_a_second_line_is_hidden_too(tmp_path):
     git(repo, "add", ".")
     git(repo, "commit", "-q", "-m", "rotated")
 
-    made = cli.make_worktree(repo, tmp_path / "wt", "b1", ["config/secrets.env"])
+    made = git_worktree.make_worktree(repo, tmp_path / "wt", "b1", ["config/secrets.env"])
 
     assert made.hidden == ["config/secrets.env", "notes.md", "quoted.md"]
 
@@ -363,7 +364,7 @@ def test_a_folder_or_a_pattern_hides_every_file_under_it(tmp_path):
     git(repo, "commit", "-q", "-m", "tree")
     worktree = tmp_path / "wt"
 
-    made = cli.make_worktree(repo, worktree, "b1", ["src/vendor_*", "notes/drafts"])
+    made = git_worktree.make_worktree(repo, worktree, "b1", ["src/vendor_*", "notes/drafts"])
 
     assert made.hidden == ["notes/drafts/c.md", "src/vendor_x/a.py", "src/vendor_x/deep/b.py"]
     assert not any(worktree.joinpath(rel).exists() for rel in made.hidden)
@@ -396,7 +397,7 @@ def test_a_worktree_git_refuses_goes_also_when_its_folder_is_named_through_a_lin
     gitdir = (repo / ".git" / "worktrees" / "run1" / "gitdir").read_text(encoding="utf-8")
     assert "linked" not in gitdir, f"fixture: git kept the link in the gitdir ({gitdir!r}) -- nothing to resolve"
 
-    cli.remove_worktree(repo, worktree, "coding_cli/run1")
+    git_worktree.remove_worktree(repo, worktree, "coding_cli/run1")
 
     assert git(repo, "branch", "--list", "coding_cli/*").strip() == ""
     assert git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
@@ -430,16 +431,16 @@ async def test_a_seeded_folder_is_in_the_runs_worktree_and_stays_out_of_its_comm
 
 def test_a_seed_outside_the_repository_is_refused(tmp_path):
     with pytest.raises(ValueError, match="inside the repository"):
-        cli.seed_worktree(tmp_path / "repo", tmp_path / "wt", ["../elsewhere"])
+        git_worktree.seed_worktree(tmp_path / "repo", tmp_path / "wt", ["../elsewhere"])
     with pytest.raises(ValueError, match="inside the repository"):
-        cli.seed_worktree(tmp_path / "repo", tmp_path / "wt", [str(tmp_path / "elsewhere")])
+        git_worktree.seed_worktree(tmp_path / "repo", tmp_path / "wt", [str(tmp_path / "elsewhere")])
 
 
 def test_a_seed_folder_the_repository_does_not_have_is_skipped(tmp_path):
     """A caller with no files to hand over may name the folder all the same."""
     (tmp_path / "repo").mkdir()
     (tmp_path / "wt").mkdir()
-    cli.seed_worktree(tmp_path / "repo", tmp_path / "wt", [".seed"])
+    git_worktree.seed_worktree(tmp_path / "repo", tmp_path / "wt", [".seed"])
     assert not (tmp_path / "wt" / ".seed").exists()
 
 
@@ -505,7 +506,7 @@ async def test_a_web_workdir_searches_and_reads_the_web_and_no_other_does(repo, 
     # never the shell: a page can steer the model, and a file it wrote and an allowed command would run it
     assert argv[argv.index("--tools") + 1].split(",")[-2:] == ["WebSearch", "WebFetch"], argv
     assert argv[argv.index("--allowedTools") + 1:argv.index("--disallowedTools")] == ["WebSearch", "WebFetch"], argv
-    assert argv[argv.index("--disallowedTools") + 1:argv.index("--tools")] == cli.secret_rules(), argv
+    assert argv[argv.index("--disallowedTools") + 1:argv.index("--tools")] == cli_claude.secret_rules(), argv
     await call(server, "run_task", task="look", workdir="repo", mode=mode)
     argv = log()["argv"]
     assert "Web" not in argv[argv.index("--tools") + 1] and "WebSearch" not in argv, argv
@@ -521,10 +522,10 @@ async def test_a_web_workdir_keeps_the_shell_only_where_the_operator_says_so(rep
     await call(server, "run_task", task="look", workdir="web", mode="edit")
     argv = log()["argv"]
     tools = argv[argv.index("--tools") + 1].split(",")
-    assert ("WebSearch" in tools, (cli.shell_tool() in tools)) == (True, shell), argv
-    assert (f"{cli.shell_tool()}(pytest:*)" in argv) is shell, argv
+    assert ("WebSearch" in tools, (cli_claude.shell_tool() in tools)) == (True, shell), argv
+    assert (f"{cli_claude.shell_tool()}(pytest:*)" in argv) is shell, argv
     await call(server, "run_task", task="look", workdir="web", mode="plan")
-    assert cli.shell_tool() not in log()["argv"][log()["argv"].index("--tools") + 1].split(","), "plan: never"
+    assert cli_claude.shell_tool() not in log()["argv"][log()["argv"].index("--tools") + 1].split(","), "plan: never"
 
 
 async def test_a_missing_workdir_in_the_data_directory_is_created_and_runs(tmp_path, monkeypatch, log):
@@ -683,7 +684,7 @@ async def test_allowed_commands_bring_the_shell_and_git_push_stays_refused(repo,
     server = make_server(repo, allowed_commands=["pytest:*"])
     await call(server, "run_task", task="test it")
     argv = log()["argv"]
-    shell = cli.shell_tool()
+    shell = cli_claude.shell_tool()
     assert argv[argv.index("--tools") + 1].endswith(f",{shell}")
     assert argv[argv.index("--allowedTools") + 1] == f"{shell}(pytest:*)"
     denied = argv[argv.index("--disallowedTools") + 1:argv.index("--tools")]
@@ -749,7 +750,7 @@ async def test_a_missing_claude_code_is_named_not_a_type_error(repo, data_root):
 async def test_claude_code_installed_after_the_start_is_found_by_the_next_run(repo, monkeypatch):
     server = make_server(repo)
     server.command, server._command_name = None, "my-claude"
-    monkeypatch.setattr(cli, "find_claude", lambda command: [sys.executable, str(FAKE)] if command == "my-claude" else None)
+    monkeypatch.setattr(cli_claude, "find_claude", lambda command: [sys.executable, str(FAKE)] if command == "my-claude" else None)
     result, _ = await call(server, "run_task", task="WRITE b.txt hello")
     assert result["state"] == "done", result
     assert server.command == [sys.executable, str(FAKE)]
@@ -792,7 +793,7 @@ async def test_a_refusal_for_the_budget_says_so_as_a_field(repo, data_root, name
     limit = result["limit"]
     assert result["status"] == "error" and result["error"].startswith(f"not started: the subscription's {name}")
     assert (limit["window"], limit["utilization"], limit["threshold"]) == (name, 0.85, 0.8), limit
-    assert limit["resets_at"] == resets and limit["resets"] == cli._when(resets), limit
+    assert limit["resets_at"] == resets and limit["resets"] == cli_quota._when(resets), limit
 
 
 async def test_waiting_for_a_free_run_is_no_budget_limit(repo, monkeypatch):
@@ -847,14 +848,14 @@ async def test_a_run_ending_does_not_undo_a_newer_report(repo):
     server = make_server(repo, wait_s=0.2)
     started, _ = await call(server, "run_task", task="RATE 0.3\nSLEEP 3")
     for _ in range(100):
-        if cli.windows(server._quota()).get("five_hour") == 0.3:
+        if cli_quota.windows(server._quota()).get("five_hour") == 0.3:
             break
         await asyncio.sleep(0.1)
     assert server._load(started["run_id"])["state"] == "running", "fixture: the report has to come while it runs"
     server._store_quota({"status": "allowed", "unifiedWindows": {"five_hour": {"utilization": 0.9}}})
     await ended(server, started["run_id"])
     assert server._load(started["run_id"])["state"] == "done"
-    assert cli.windows(server._quota())["five_hour"] == 0.9
+    assert cli_quota.windows(server._quota())["five_hour"] == 0.9
 
 
 async def has_reported(server, run_id):
@@ -875,7 +876,7 @@ async def test_an_adopting_monitor_does_not_store_the_runs_old_report(repo):
     try:
         assert record["run_id"] in api._monitors, "fixture: the run was not taken over"
         await asyncio.sleep(constants_module.POLL_S * 3)
-        assert cli.windows(api._quota())["five_hour"] == 0.1
+        assert cli_quota.windows(api._quota())["five_hour"] == 0.1
     finally:
         await call(api, "cancel_run", run_id=record["run_id"])
         await gone(record["pid"])
@@ -890,10 +891,10 @@ async def test_an_adopting_monitor_stores_what_the_run_reports_from_then_on(repo
     try:
         assert record["run_id"] in api._monitors, "fixture: the run was not taken over"
         for _ in range(100):
-            if cli.windows(api._quota())["five_hour"] == 0.7:
+            if cli_quota.windows(api._quota())["five_hour"] == 0.7:
                 break
             await asyncio.sleep(0.1)
-        assert cli.windows(api._quota())["five_hour"] == 0.7
+        assert cli_quota.windows(api._quota())["five_hour"] == 0.7
         assert api._load(record["run_id"])["state"] == "running", "the report has to come while it is watched"
     finally:
         await call(api, "cancel_run", run_id=record["run_id"])
@@ -906,13 +907,13 @@ async def test_an_adopting_monitor_whose_first_read_failed_still_leaves_the_old_
     api = make_server(repo)
     await has_reported(api, record["run_id"])
     api._store_quota({"status": "allowed", "unifiedWindows": {"five_hour": {"utilization": 0.1}}})
-    events_from, reads = cli.events_from, []
+    events_from, reads = cli_stream.events_from, []
 
     def failing_first(path, offset):
         reads.append(offset)
         return ([], 0) if len(reads) == 1 else events_from(path, offset)
 
-    monkeypatch.setattr(cli, "events_from", failing_first)
+    monkeypatch.setattr(cli_stream, "events_from", failing_first)
     await api.start_plugin()
     try:
         assert record["run_id"] in api._monitors, "fixture: the run was not taken over"
@@ -921,7 +922,7 @@ async def test_an_adopting_monitor_whose_first_read_failed_still_leaves_the_old_
                 break
             await asyncio.sleep(0.1)
         assert len(reads) > 2, "fixture: it has to read again"
-        assert cli.windows(api._quota())["five_hour"] == 0.1
+        assert cli_quota.windows(api._quota())["five_hour"] == 0.1
     finally:
         await call(api, "cancel_run", run_id=record["run_id"])
         await gone(record["pid"])
@@ -943,7 +944,7 @@ async def test_the_end_of_a_run_taken_over_does_not_bring_its_old_report_back(re
             await api.start_plugin()
             await ended(api, record["run_id"])
         assert api._load(record["run_id"])["state"] == "done"
-        assert cli.windows(api._quota())["five_hour"] == 0.1
+        assert cli_quota.windows(api._quota())["five_hour"] == 0.1
     finally:
         await api.stop_plugin()
 
@@ -952,7 +953,7 @@ async def test_a_report_in_the_last_words_of_a_watched_run_is_stored(repo, data_
     """Between the watch's last read and the exit: its read comes up empty, the process ends meanwhile."""
     server = make_server(repo)
     full_window(data_root, used=0.1)
-    events_from, reads = cli.events_from, []
+    events_from, reads = cli_stream.events_from, []
 
     def nothing_until_it_has_ended(path, offset):
         reads.append(offset)
@@ -965,10 +966,10 @@ async def test_a_report_in_the_last_words_of_a_watched_run_is_stored(repo, data_
             time.sleep(0.05)
         return [], offset
 
-    monkeypatch.setattr(cli, "events_from", nothing_until_it_has_ended)
+    monkeypatch.setattr(cli_stream, "events_from", nothing_until_it_has_ended)
     result, _ = await call(server, "run_task", task="RATE 0.7")
     assert result["state"] == "done", result
-    assert cli.windows(server._quota())["five_hour"] == 0.7
+    assert cli_quota.windows(server._quota())["five_hour"] == 0.7
 
 
 def test_reading_the_state_waits_out_a_sharing_violation(repo, data_root, monkeypatch):
@@ -984,7 +985,7 @@ def test_reading_the_state_waits_out_a_sharing_violation(repo, data_root, monkey
         return read_text(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "read_text", refusing)
-    assert cli.windows(server._quota())["five_hour"] == 0.9 and len(refused) == 3
+    assert cli_quota.windows(server._quota())["five_hour"] == 0.9 and len(refused) == 3
 
 
 async def test_a_resume_keeps_the_threshold_its_run_asked_for(repo, data_root):
@@ -1030,14 +1031,14 @@ def test_a_failed_run_is_told_apart_by_its_measured_fields():
                "api_error": "usage_limit_reached", "terminal_reason": "api_error",
                "result": "You've hit your session limit · resets 1:10am (Europe/Berlin)"}
     warned = {**rejected, "status": "allowed_warning", "utilization": 0.99}
-    limit = cli.usage_limit(stopped, rejected)
+    limit = cli_quota.usage_limit(stopped, rejected)
     assert (limit["window"], limit["resets_at"], limit["api_error"]) == ("five_hour", 1791587400, "usage_limit_reached")
-    assert cli.usage_limit(stopped, None)["window"] == "subscription", "the result alone says it"
-    alone = cli.usage_limit({"is_error": True, "subtype": "success", "result": "?"}, rejected)
+    assert cli_quota.usage_limit(stopped, None)["window"] == "subscription", "the result alone says it"
+    alone = cli_quota.usage_limit({"is_error": True, "subtype": "success", "result": "?"}, rejected)
     assert (alone["window"], alone["resets_at"], alone["api_error"]) == ("five_hour", 1791587400, None), \
         "the stream's rejection alone says it too"
-    assert cli.usage_limit({"is_error": True, "subtype": "error_during_execution"}, warned) is None
-    assert cli.usage_limit(None, warned) is None and cli.usage_limit(None, None) is None
+    assert cli_quota.usage_limit({"is_error": True, "subtype": "error_during_execution"}, warned) is None
+    assert cli_quota.usage_limit(None, warned) is None and cli_quota.usage_limit(None, None) is None
 
 
 async def test_the_quota_tool_reads_what_run_task_would_refuse(repo, data_root):
@@ -1076,7 +1077,7 @@ async def test_an_old_state_that_refuses_is_asked_anew(repo, data_root, age, ref
     aged(data_root, age)
     server = make_server(repo)
     asked, _ = await call(server, "quota")
-    windows = cli.windows(json.loads((data_root / "quota.json").read_text()))
+    windows = cli_quota.windows(json.loads((data_root / "quota.json").read_text()))
     assert windows["seven_day"] == (0.91 if refused else 0.51) and (asked["limit"] is not None) is refused, asked
     result, _ = await call(server, "run_task", task="x")
     assert ("seven_day window is at 91%" in result.get("error", "")) is refused, result
@@ -1089,7 +1090,7 @@ async def test_without_an_answer_the_state_on_file_stands_and_is_not_asked_again
     aged(data_root, constants_module.QUOTA_FRESH_S + 60)
     server = make_server(repo)
     probes = []
-    monkeypatch.setattr(cli, "probe_quota", lambda *a: probes.append(a))
+    monkeypatch.setattr(cli_quota, "probe_quota", lambda *a: probes.append(a))
     first, _ = await call(server, "run_task", task="x")
     second, _ = await call(server, "quota")
     assert "seven_day window is at 91%" in first["error"] and second["limit"]["utilization"] == 0.91
@@ -1105,7 +1106,7 @@ async def test_the_quota_tool_asks_an_old_state_anew_for_who_may_run(repo, data_
         full_window(data_root, used=used, name="seven_day")
         aged(data_root, constants_module.QUOTA_FRESH_S + 60)
     probes = []
-    monkeypatch.setattr(cli, "probe_quota", lambda *a: probes.append(a))
+    monkeypatch.setattr(cli_quota, "probe_quota", lambda *a: probes.append(a))
     answer, _ = await call(make_server(repo), "quota", user=user)
     assert answer["status"] == "success" and len(probes) == asked, answer
 
@@ -1115,7 +1116,7 @@ async def test_run_task_asks_anew_only_when_the_state_would_refuse(repo, data_ro
     full_window(data_root, used=0.5, name="seven_day")
     aged(data_root, constants_module.QUOTA_FRESH_S + 60)
     probes = []
-    monkeypatch.setattr(cli, "probe_quota", lambda *a: probes.append(a))
+    monkeypatch.setattr(cli_quota, "probe_quota", lambda *a: probes.append(a))
     result, _ = await call(make_server(repo), "run_task", task="x")
     assert result["state"] == "done" and not probes, result
 
@@ -1123,7 +1124,7 @@ async def test_run_task_asks_anew_only_when_the_state_would_refuse(repo, data_ro
 async def test_the_quota_tool_shows_a_window_past_its_reset_as_emptied_and_says_when(repo, data_root, monkeypatch):
     full_window(data_root, used=0.54, resets_in=-60, name="seven_day")
     aged(data_root, 7200)   # from before reported_at: the file's own time
-    monkeypatch.setattr(cli, "probe_quota", lambda *a: None)
+    monkeypatch.setattr(cli_quota, "probe_quota", lambda *a: None)
     written = time.strftime("%Y-%m-%d %H:%M", time.localtime((data_root / "quota.json").stat().st_mtime))
     answer, _ = await call(make_server(repo), "quota")
     assert answer["windows"] == {"seven_day": 0.0} and answer["as_of"] == written, answer
@@ -1144,11 +1145,11 @@ async def test_an_answer_that_could_not_be_stored_is_dated_by_its_question(repo,
     def refused(*a, **k):
         raise PermissionError("held by a reader")
 
-    monkeypatch.setattr(cli, "probe_quota", answers)
+    monkeypatch.setattr(cli_quota, "probe_quota", answers)
     monkeypatch.setattr(files_module, "_replace", refused)
-    before = cli._when(time.time())
+    before = cli_quota._when(time.time())
     answer, _ = await call(make_server(repo), "quota")
-    assert answer["windows"] == {"seven_day": 0.07} and answer["as_of"] in {before, cli._when(time.time())}, answer
+    assert answer["windows"] == {"seven_day": 0.07} and answer["as_of"] in {before, cli_quota._when(time.time())}, answer
     again, _ = await call(make_server(repo), "quota")   # another process: the answer reached no file
     assert len(probes) == 2, "an answer nobody else can read must not keep the others from asking"
 
@@ -1156,12 +1157,12 @@ async def test_an_answer_that_could_not_be_stored_is_dated_by_its_question(repo,
 async def test_a_stored_state_is_dated_by_its_report_not_by_the_file(repo, data_root):
     data_root.mkdir(parents=True)   # made by the run that reports
     server = make_server(repo)
-    before = cli._when(time.time())
+    before = cli_quota._when(time.time())
     server._store_quota({"status": "allowed", "unifiedWindows": {"seven_day": {"utilization": 0.2,
                                                                                "resetsAt": time.time() + 86400}}})
     aged(data_root, 7200)   # the file looks old; the report is not
     answer, _ = await call(server, "quota", user="someone")
-    assert answer["as_of"] in {before, cli._when(time.time())}, answer
+    assert answer["as_of"] in {before, cli_quota._when(time.time())}, answer
 
 
 async def test_a_question_that_cannot_be_asked_leaves_the_state_on_file(repo, data_root, monkeypatch):
@@ -1182,7 +1183,7 @@ async def test_a_question_without_an_answer_is_not_repeated_by_the_next_process(
     aged(data_root, constants_module.QUOTA_FRESH_S + 60)
     probes = []
     # a question still running marks nothing: the others must not take the old state for fresh meanwhile
-    monkeypatch.setattr(cli, "probe_quota", lambda *a: probes.append((data_root / "quota.asked").exists()))
+    monkeypatch.setattr(cli_quota, "probe_quota", lambda *a: probes.append((data_root / "quota.asked").exists()))
     for server in (make_server(repo), make_server(repo), make_server(repo, name="other_cli")):
         answer, _ = await call(server, "quota")
         assert answer["windows"] == {"seven_day": 0.5}, answer
@@ -1196,7 +1197,7 @@ async def test_a_mark_from_a_clock_set_back_does_not_stop_the_questions(repo, da
     future = time.time() + 86400
     os.utime(data_root / "quota.asked", (future, future))
     probes = []
-    monkeypatch.setattr(cli, "probe_quota", lambda *a: probes.append(a))
+    monkeypatch.setattr(cli_quota, "probe_quota", lambda *a: probes.append(a))
     await call(make_server(repo), "quota")
     assert len(probes) == 1
 
@@ -1235,7 +1236,7 @@ def room_server(repo, **config):
 
 async def test_runs_without_files_share_one_room_and_keep_claude_codes_prefix_alike(repo, log, data_root):
     """The working directory and the git status stand in Claude Code's system prompt, ahead of the task: runs in a
-    worktree each share no cached prefix (cli.claude_input)."""
+    worktree each share no cached prefix (cli_claude.claude_input)."""
     server = room_server(repo)
     branches = git(repo, "branch", "--list")
     first, _ = await call(server, "run_task", task="x")
@@ -1474,7 +1475,7 @@ def test_a_tool_line_names_the_file_relative_to_the_worktree(tmp_path):
         {"type": "tool_use", "name": "Edit", "input": {"file_path": str(tmp_path / "src" / "x.py")}},
         {"type": "tool_use", "name": "PowerShell", "input": {"command": "pytest  -q\n tests"}},
         {"type": "text", "text": "\n  Done now.\nmore"}]}}
-    assert cli.actions(event, tmp_path) == ["Edit src/x.py", "PowerShell pytest -q tests", "Done now."]
+    assert cli_stream.actions(event, tmp_path) == ["Edit src/x.py", "PowerShell pytest -q tests", "Done now."]
 
 
 async def test_a_run_that_dies_fails_with_its_stderr(repo):
@@ -1553,8 +1554,8 @@ async def test_a_run_stopped_before_its_result_reports_what_it_spent_from_its_st
 def test_claude_codes_own_words_are_no_answer_of_its_model():
     synthetic = {"type": "assistant", "message": {"model": "<synthetic>", "content": [
         {"type": "text", "text": "You've hit your session limit"}]}}
-    assert cli.outcome([synthetic])["answered"] is False
-    assert cli.outcome([synthetic, {"type": "assistant", "message": {"content": []}}])["answered"] is True
+    assert cli_stream.outcome([synthetic])["answered"] is False
+    assert cli_stream.outcome([synthetic, {"type": "assistant", "message": {"content": []}}])["answered"] is True
 
 
 async def test_a_cli_that_goes_on_after_its_result_is_ended_and_the_result_stands(repo, monkeypatch):
@@ -1763,13 +1764,13 @@ async def test_a_stop_while_the_worktree_is_made_stops_the_run(repo, monkeypatch
     """The worktree takes seconds (git-lfs); a turn stopped in that time must
     not leave a run behind that nobody watches -- nor when it is cancelled
     again while it waits for the start (a second Ctrl+C, a loop's teardown)."""
-    made = cli.make_worktree
+    made = git_worktree.make_worktree
 
     def slow(*args):
         time.sleep(1.0)
         return made(*args)
 
-    monkeypatch.setattr(cli, "make_worktree", slow)
+    monkeypatch.setattr(git_worktree, "make_worktree", slow)
     server = make_server(repo)
     call_task = asyncio.create_task(call(server, "run_task", task="SLEEP 30"))
     await asyncio.sleep(0.3)
@@ -2364,8 +2365,11 @@ async def test_a_run_that_did_not_start_leaves_no_worktree_or_branch(tmp_path, m
         raise AssertionError("git refused a worktree it removes itself")
 
     if breaks == "an add killed holding its lock":
-        monkeypatch.setattr(cli, "_drop_worktree_entry", no_hand_path)
-    monkeypatch.setattr(cli, "launch" if breaks == "starting claude code" else "secret_values", broken)
+        monkeypatch.setattr(git_worktree, "_drop_worktree_entry", no_hand_path)
+    if breaks == "starting claude code":
+        monkeypatch.setattr(cli, "launch", broken)
+    else:
+        monkeypatch.setattr(git_worktree, "secret_values", broken)
     result, _ = await call(server, "run_task", task="WRITE b.txt hello")
     assert "not started" in result["error"] and "broken on purpose" in result["error"]
     assert git(repo, "branch", "--list", "coding_cli/*").strip() == ""
@@ -2385,8 +2389,8 @@ def test_a_git_timeout_ends_what_git_started_too(tmp_path):
                      encoding="utf-8")
     alias = f'alias.slow=!"{Path(sys.executable).as_posix()}" "{child.as_posix()}"'
     started = time.monotonic()
-    with pytest.raises(cli.GitError, match="timed out"):
-        cli.git(repo, "slow", timeout=1.5, pinned=["-c", alias])
+    with pytest.raises(git_worktree.GitError, match="timed out"):
+        git_worktree.git(repo, "slow", timeout=1.5, pinned=["-c", alias])
     assert time.monotonic() - started < 10
     assert not alive(int(pidfile.read_text()))
 
@@ -2442,7 +2446,7 @@ async def test_a_workdirs_mcp_servers_load_and_their_auth_is_only_in_the_childs_
                     "headers": {"Authorization": "${CODING_CLI_MCP_0}"}},
         "events": {"type": "sse", "url": "http://events.example/sse", "headers": {}}}}
     # One list, ended by the next flag: the shell's commands and the servers' tools.
-    shell = cli.shell_tool()
+    shell = cli_claude.shell_tool()
     assert argv.count("--allowedTools") == 1 and "--strict-mcp-config" in argv and "--restricted" in argv
     assert argv[argv.index("--allowedTools") + 1:argv.index("--disallowedTools")] == [
         f"{shell}(pytest:*)", "mcp__remote_mcp", "mcp__events"]
@@ -2517,7 +2521,7 @@ async def test_a_resume_keeps_the_schema_unless_it_gives_one(repo, log):
 
 def test_nan_never_reaches_the_command_line():
     with pytest.raises(ValueError):
-        cli.build_command(["claude"], mode="edit", mcp_config=Path("m.json"), json_schema={"maximum": float("inf")})
+        cli_claude.build_command(["claude"], mode="edit", mcp_config=Path("m.json"), json_schema={"maximum": float("inf")})
 
 
 # Under 20,000 as JSON, but its escaped quotes take 36,000 on a Windows command line.
@@ -2689,7 +2693,7 @@ async def test_a_tool_the_servers_entry_blocks_stays_refused(repo, log):
     argv = log()["argv"]
     assert argv[argv.index("--allowedTools") + 1:argv.index("--disallowedTools")] == ["mcp__remote_mcp"]
     assert argv[argv.index("--disallowedTools") + 1:argv.index("--tools")] == [
-        "mcp__remote_mcp__delete_project", "mcp__remote_mcp__odd_name_x", *cli.secret_rules()]
+        "mcp__remote_mcp__delete_project", "mcp__remote_mcp__odd_name_x", *cli_claude.secret_rules()]
 
 
 class BrokenStatus(Status):
@@ -2973,13 +2977,13 @@ async def test_a_plugin_stopped_once_the_process_ended_answers_the_runs_own_end(
     # was stopped at all.
     server = make_server(repo, wait_s=90)
     if how == "finalizing":
-        commit_all = cli.commit_all
+        commit_all = git_worktree.commit_all
 
         def slow_commit(*args):
             time.sleep(4)
             return commit_all(*args)
 
-        monkeypatch.setattr(cli, "commit_all", slow_commit)
+        monkeypatch.setattr(git_worktree, "commit_all", slow_commit)
         task = "WRITE b.txt x"
     else:
         async def no_watch(record, proc):       # a watch that never gets to the end
@@ -3072,7 +3076,7 @@ async def test_the_quota_probe_runs_under_the_instances_env(repo, data_root, mon
     full_window(data_root, used=0.91, name="seven_day")
     aged(data_root, constants_module.QUOTA_FRESH_S + 60)
     probes = []
-    monkeypatch.setattr(cli, "probe_quota", lambda *a: probes.append(a))
+    monkeypatch.setattr(cli_quota, "probe_quota", lambda *a: probes.append(a))
     await call(make_server(repo, env={"HTTPS_PROXY": "http://proxy.example:3128"}), "run_task", task="x")
     assert probes and probes[0][3]["HTTPS_PROXY"] == "http://proxy.example:3128"
 
@@ -3103,5 +3107,5 @@ def test_git_runs_the_worktrees_filters_without_the_file_secrets(tmp_path, monke
     from secret_probe import CLEAN, a_secret_from_the_file, snooping_repo
     repo, seen = snooping_repo(tmp_path)
     a_secret_from_the_file(monkeypatch)
-    assert cli.git(repo, "status", "--porcelain", "--untracked-files=no").strip() == "M a.txt"
+    assert git_worktree.git(repo, "status", "--porcelain", "--untracked-files=no").strip() == "M a.txt"
     assert seen.read_text() == CLEAN

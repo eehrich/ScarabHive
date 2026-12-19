@@ -29,7 +29,7 @@ from agent_system.servers.agent.components.status_forwarding import (StatusEvent
 from agent_system.tools.status import StatusPhase, publish_status
 from agent_system.utils.id import short_id
 
-from . import run as cli
+from . import cli_stream
 
 logger = logging.getLogger(__name__)
 
@@ -177,9 +177,9 @@ class LiveRun:
                 if kind == "turn":
                     self._turn = str(event.get("id") or "") or None
                 elif kind == "assistant":
-                    await self._assistant(cli.message(event), cli.content(event))
+                    await self._assistant(cli_stream.message(event), cli_stream.content(event))
                 elif kind == "user":
-                    await self._results(cli.content(event))
+                    await self._results(cli_stream.content(event))
             except Exception:  # noqa: BLE001 - see the module docstring
                 logger.exception("coding_cli: relaying a run's stream failed")
 
@@ -209,13 +209,13 @@ class LiveRun:
         self._calls += 1
         request_id = f"{self.request_id}_{self._calls:03d}"
         name = str(block.get("name") or "tool")
-        line = cli.tool_line(name, block.get("input"), self._root)[:CAP_LINE]
+        line = cli_stream.tool_line(name, block.get("input"), self._root)[:CAP_LINE]
         self._open[str(block.get("id"))] = (request_id, name, line)
         await publish_status(self.agent, line, request_id=request_id, phase=StatusPhase.START)
         args = block.get("input")
         # _capped recurses: arguments nested past what it takes would cost the rest of the batch.
-        params = (_capped(args) if cli.nesting(args) <= cli.MAX_NESTING
-                  else f"(arguments nested deeper than {cli.MAX_NESTING}, not shown)")
+        params = (_capped(args) if cli_stream.nesting(args) <= cli_stream.MAX_NESTING
+                  else f"(arguments nested deeper than {cli_stream.MAX_NESTING}, not shown)")
         await self._say({"type": "tool_call", "request_id": request_id, "action": name, "step": self._step,
                          "params": params}, line)
         self._names.append(name)

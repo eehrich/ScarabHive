@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from agent_system.config.models import AgentSystemConfig, ToolServerConfig
-from plugins.coding_cli import run as cli
+from plugins.coding_cli import cli_agy, cli_claude, cli_quota, cli_stream
 from plugins.coding_cli.server import CodingCliServer
 
 from test_plugin_coding_cli_server import (TEST_SESSION_MARKER, call, data_root, fresh_repo, git, log,  # noqa: F401
@@ -41,7 +41,7 @@ async def test_an_agy_run_is_read_like_a_claude_code_run(repo, log):
     assert result["state"] == "done", result
     assert git(repo, "show", f"{result['branch']}:b.txt") == "hello" and result["commit"]
     # the fake answers with the task's first line: the note every agy run reads before its task
-    assert result["result"] == {"untrusted": True, "content": "did: " + cli.agy_note().splitlines()[0]}
+    assert result["result"] == {"untrusted": True, "content": "did: " + cli_agy.agy_note().splitlines()[0]}
     assert result["denials"] == {"untrusted": True, "content": ["RunCommand"]}
     # The run's sum over its model calls, as agy names it: what a caller counts its tokens and cache by.
     assert result["usage"] == {"input_tokens": 6865, "output_tokens": 63, "thinking_tokens": 0,
@@ -50,7 +50,7 @@ async def test_an_agy_run_is_read_like_a_claude_code_run(repo, log):
     assert record["model"] == "gemini-3.8-flash" and record["claude_session"] and record["cli"] == "antigravity"
     sent = log()
     # The task went in on stdin as agy's one stream message, whole, behind the note; --print= is the last word.
-    assert sent["task"] == cli.agy_note() + "WRITE b.txt hello\nDENY"
+    assert sent["task"] == cli_agy.agy_note() + "WRITE b.txt hello\nDENY"
     argv = sent["argv"]
     assert argv[-1] == "--print=" and argv[argv.index("--mode") + 1] == "accept-edits"
     assert argv[argv.index("--effort") + 1] == "high" and "--disable-slash-commands" in argv
@@ -82,7 +82,7 @@ async def test_an_agy_run_has_a_home_of_its_own_and_no_claude_login(repo, log, d
     assert result["state"] == "done" and Path(sent["home"]) == home
     assert sys.platform != "win32" or Path(sent["userprofile"]) == home
     assert json.loads((home / ".gemini" / "antigravity-cli" / "settings.json").read_text(encoding="utf-8")) \
-        == cli.AGY_SETTINGS
+        == cli_agy.AGY_SETTINGS
     assert "CLAUDE_CODE_OAUTH_TOKEN" not in sent["env"] and "HOMEDRIVE" not in sent["env"]
     assert "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT" not in sent["env"] and "MCP_TOOL_TIMEOUT" not in sent["env"]
 
@@ -103,13 +103,13 @@ USAGE = ("Gemini Models|Weekly Limit Remaining|63%|2026-12-19T21:54:59Z\n"
 
 
 def test_agys_usage_report_reads_as_windows_of_what_is_used():
-    state = cli.parse_agy_usage(USAGE.replace("|", "\t") + "Fetching usage...\nno|tabs|here\n")
+    state = cli_agy.parse_agy_usage(USAGE.replace("|", "\t") + "Fetching usage...\nno|tabs|here\n")
     windows = state["unifiedWindows"]
     assert {name: round(w["utilization"], 2) for name, w in windows.items()} == {
         "gemini_models:weekly": 0.37, "gemini_models:five_hour": 0.23,
         "claude_and_gpt_models:weekly": 0.5, "claude_and_gpt_models:five_hour": 1.0}
     assert windows["gemini_models:five_hour"]["resetsAt"] == 4_100_976_441   # 2099-12-15T00:07:21Z
-    assert cli.parse_agy_usage("Error: authentication required\n") is None
+    assert cli_agy.parse_agy_usage("Error: authentication required\n") is None
 
 
 async def test_the_agy_quota_tool_asks_agy_under_the_runs_home(repo, data_root, tmp_path):  # noqa: F811
@@ -130,7 +130,7 @@ async def test_the_agy_quota_tool_asks_agy_under_the_runs_home(repo, data_root, 
 def _store_agy_state(data_root, age_s=0.0):
     data_root.mkdir(parents=True, exist_ok=True)
     path = data_root / "quota-agy.json"
-    state = cli.parse_agy_usage(USAGE.replace("|", "\t"))
+    state = cli_agy.parse_agy_usage(USAGE.replace("|", "\t"))
     state["reported_at"] = time.time() - age_s
     path.write_text(json.dumps(state), encoding="utf-8")
     os.utime(path, (time.time() - age_s, time.time() - age_s))
@@ -156,8 +156,8 @@ async def test_an_agy_run_asks_agy_when_nothing_is_known_yet(repo, data_root):  
 
 
 def test_agys_shares_are_exact_at_the_threshold():
-    state = cli.parse_agy_usage("Gemini Models\tFive Hour Limit Remaining\t55%\t2099-12-15T00:07:21Z\n")
-    assert cli.quota_limit(state, 0.45, time.time()), "45 % used is at a threshold of 0.45"
+    state = cli_agy.parse_agy_usage("Gemini Models\tFive Hour Limit Remaining\t55%\t2099-12-15T00:07:21Z\n")
+    assert cli_quota.quota_limit(state, 0.45, time.time()), "45 % used is at a threshold of 0.45"
 
 
 async def test_an_agy_instance_runs_its_windows_to_the_end_by_default(repo, data_root):  # noqa: F811
@@ -190,11 +190,11 @@ async def test_run_task_on_an_unknown_cli_says_so(repo):
 
 def test_a_cmd_wrapper_is_no_agy(monkeypatch):
     """cmd.exe would parse the model's json_schema by its own rules."""
-    monkeypatch.setattr(cli.shutil, "which", lambda command: rf"C:\tools\{command}.cmd")
-    monkeypatch.setattr(cli.os, "name", "nt")
-    assert cli.find_agy("agy") is None
-    monkeypatch.setattr(cli.shutil, "which", lambda command: rf"C:\tools\{command}.exe")
-    assert cli.find_agy("agy") == [r"C:\tools\agy.exe"]
+    monkeypatch.setattr(cli_agy.shutil, "which", lambda command: rf"C:\tools\{command}.cmd")
+    monkeypatch.setattr(cli_agy.os, "name", "nt")
+    assert cli_agy.find_agy("agy") is None
+    monkeypatch.setattr(cli_agy.shutil, "which", lambda command: rf"C:\tools\{command}.exe")
+    assert cli_agy.find_agy("agy") == [r"C:\tools\agy.exe"]
 
 
 async def test_plan_mode_asks_agy_to_only_read(repo, log):
@@ -412,10 +412,10 @@ def test_the_measured_agy_stream_reads_as_claude_codes(tmp_path):
     ]
     stream = tmp_path / "s.jsonl"
     stream.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
-    events = cli.events(stream)
+    events = cli_stream.events(stream)
     assert [e["type"] for e in events] == ["system", "assistant", "user", "user", "result"]
-    assert [a for e in events for a in cli.actions(e, tmp_path)] == ["read_file notes.md"]
-    found = cli.outcome(events)
+    assert [a for e in events for a in cli_stream.actions(e, tmp_path)] == ["read_file notes.md"]
+    found = cli_stream.outcome(events)
     assert found["session"] == "c1" and found["model"] == "gemini-3.8-flash-medium"
     assert found["result"]["result"] == "Der kalte Wind.\n" and found["result"]["subtype"] == "success"
     assert events[2]["message"]["content"][0]["tool_use_id"] == events[1]["message"]["content"][0]["id"]
@@ -463,20 +463,20 @@ async def test_an_agy_run_on_windows_starts_no_updater_to_flash_a_window(repo, l
     import time
 
     await call(make_agy(repo), "run_task", task="x")
-    assert (cli.AGY_NO_UPDATER in log()["env"]) == (os.name == "nt")
+    assert (cli_agy.AGY_NO_UPDATER in log()["env"]) == (os.name == "nt")
     # what keeps agy from starting it: a last check that is not old (the variable alone no longer does)
-    stamp = Path(log()["home"]) / ".gemini" / "antigravity-cli" / cli.AGY_LAST_CHECK
+    stamp = Path(log()["home"]) / ".gemini" / "antigravity-cli" / cli_agy.AGY_LAST_CHECK
     if os.name == "nt":
         old = time.time() - 3 * 86400
         os.utime(stamp, (old, old))
-        cli.agy_home(Path(log()["home"]), {})
+        cli_agy.agy_home(Path(log()["home"]), {})
         assert time.time() - stamp.stat().st_mtime < 60, "a run left agy's last update check old"
     else:
         assert not stamp.exists()
-    env = {cli.AGY_NO_UPDATER: "0"}
-    cli.agy_home(repo.parent / "home", env)
-    assert env[cli.AGY_NO_UPDATER] == "0", "the instance's own value was overwritten"
-    assert not (repo.parent / "home" / ".gemini" / "antigravity-cli" / cli.AGY_LAST_CHECK).exists(),         "an instance that wants updates had its updater held off"
+    env = {cli_agy.AGY_NO_UPDATER: "0"}
+    cli_agy.agy_home(repo.parent / "home", env)
+    assert env[cli_agy.AGY_NO_UPDATER] == "0", "the instance's own value was overwritten"
+    assert not (repo.parent / "home" / ".gemini" / "antigravity-cli" / cli_agy.AGY_LAST_CHECK).exists(),         "an instance that wants updates had its updater held off"
 
 
 def test_an_agy_home_reached_over_a_symlink_is_handed_on_resolved(tmp_path):
@@ -488,7 +488,7 @@ def test_an_agy_home_reached_over_a_symlink_is_handed_on_resolved(tmp_path):
     except OSError:
         pytest.skip("this system makes no symlinks for this user")
     env = {}
-    cli.agy_home(link / "admin", env)
+    cli_agy.agy_home(link / "admin", env)
     assert env["HOME"] == str(real.resolve() / "admin")
     assert (real / "admin" / ".gemini" / "antigravity-cli" / "settings.json").is_file()
 
@@ -497,19 +497,19 @@ def test_the_pinned_settings_win_over_others_and_leave_agys_own_alone(tmp_path):
     settings = tmp_path / ".gemini" / "antigravity-cli" / "settings.json"
     settings.parent.mkdir(parents=True)
     settings.write_text('{"toolPermission": "always-proceed"}', encoding="utf-8")
-    cli.agy_home(tmp_path, {})
-    assert json.loads(settings.read_text(encoding="utf-8")) == cli.AGY_SETTINGS
-    agys_own = json.dumps(cli.AGY_SETTINGS, indent=2)   # agy writes the settings back in its own layout
+    cli_agy.agy_home(tmp_path, {})
+    assert json.loads(settings.read_text(encoding="utf-8")) == cli_agy.AGY_SETTINGS
+    agys_own = json.dumps(cli_agy.AGY_SETTINGS, indent=2)   # agy writes the settings back in its own layout
     settings.write_text(agys_own, encoding="utf-8")
-    cli.agy_home(tmp_path, {})
+    cli_agy.agy_home(tmp_path, {})
     assert settings.read_text(encoding="utf-8") == agys_own
 
 
-@pytest.mark.parametrize("root", cli.AGY_ROOTS)
+@pytest.mark.parametrize("root", cli_agy.AGY_ROOTS)
 def test_an_agy_run_may_not_write_a_folder_agy_would_run_from(root):
     """measured: agy ran a command hook from hooks.json in each of its four roots without asking; the deny rule
     kept a run from writing any of them, in any case."""
-    assert f"write_file({root}/)" in cli.AGY_SETTINGS["permissions"]["deny"]
+    assert f"write_file({root}/)" in cli_agy.AGY_SETTINGS["permissions"]["deny"]
 
 
 @pytest.mark.parametrize("planted", [".agents/hooks.json", "_agents/plugins/x/plugin.json", ".agent/mcp_config.json",
@@ -547,7 +547,7 @@ def test_a_failed_step_whose_error_is_no_object_still_reads(tmp_path):
     stream.write_text(json.dumps({"event": "step_update", "step_update": {
         "conversation_id": "c", "step_index": 1, "state": "ERROR", "step_type": "tool", "tool_name": "x",
         "tool_info": {"name": "x", "error": "plain words"}}}) + "\n", encoding="utf-8")
-    assert cli.events(stream)[0]["message"]["content"][0]["content"] == "plain words"
+    assert cli_stream.events(stream)[0]["message"]["content"][0]["content"] == "plain words"
 
 
 async def test_an_instances_env_reaches_an_agy_run_but_no_claude_login(repo, log):
@@ -575,11 +575,11 @@ async def test_an_agy_task_it_would_cut_is_not_started(repo, log, data_root):  #
     bound runs."""
     server = make_agy(repo, max_task_chars=1_000_000, max_task_tokens=2_000)
     branches = git(repo, "branch", "--list", "coding_cli/*")     # the module's repository: other tests' runs
-    refused, status = await call(server, "run_task", task=_sized(cli.agy_note(), 2_001))
+    refused, status = await call(server, "run_task", task=_sized(cli_agy.agy_note(), 2_001))
     assert refused["error"].startswith("task: about 2001 tokens, agy takes at most 2000 whole"), refused
     assert status.closing[0][0] == "error" and not (data_root / "worktrees").exists()
     assert git(repo, "branch", "--list", "coding_cli/*") == branches
-    ran, _ = await call(server, "run_task", task=_sized(cli.agy_note(), 2_000))
+    ran, _ = await call(server, "run_task", task=_sized(cli_agy.agy_note(), 2_000))
     assert ran["state"] == "done", ran
 
 
@@ -589,9 +589,9 @@ async def test_the_bound_counts_the_note_of_the_runs_gateway(repo, log):  # noqa
 
     server = make_agy(repo, max_task_chars=1_000_000, max_task_tokens=2_000,
                       workdirs={"repo": {**with_gateway(repo, read_only=True)["repo"], "web": True}})
-    task = _sized(cli.agy_note(), 2_000)        # fits behind the short note only
+    task = _sized(cli_agy.agy_note(), 2_000)        # fits behind the short note only
     refused, _ = await call(server, "run_task", task=task, pin=PIN)
-    long_note = cli.agy_note(GATEWAY["tools"])
+    long_note = cli_agy.agy_note(GATEWAY["tools"])
     from agent_system.llm.token_utils import estimate_content_tokens
     assert refused["error"].startswith(f"task: about {estimate_content_tokens(long_note + task)} tokens"), refused
     planned, _ = await call(server, "run_task", task=task, mode="plan", pin=PIN)
@@ -690,7 +690,7 @@ async def test_an_image_over_the_api_limit_is_named_not_sent_to_claude_code(repo
     import base64
     from test_plugin_coding_cli_server import make_server
 
-    big = base64.b64encode(b"\0" * (cli.CLAUDE_IMAGE_MAX_BYTES + 1)).decode("ascii")
+    big = base64.b64encode(b"\0" * (cli_claude.CLAUDE_IMAGE_MAX_BYTES + 1)).decode("ascii")
     result, _ = await call(make_server(repo), "run_task", task="WRITE out.txt ok\n<<MEDIA:1>>",
                            _media=[{"id": "1", "kind": "image", "mime_type": "image/png", "data": big}])
     assert result["state"] == "done", result

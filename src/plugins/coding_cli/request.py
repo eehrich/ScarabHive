@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 
-from . import run as cli
+from . import cli_agy, cli_claude, cli_quota, cli_stream, git_worktree
 from . import task_parts, tool_schemas, transcript
 from .common import _NotResumable, _Refused, _no_claude, _utilization_ok
 from .constants import (
@@ -249,7 +249,7 @@ class RunRequest:
         describe_tool_name = ""
         if gateway and mode != "plan":
             # The grant's tools by name, as its tools/list will give them under this run's bindings: agy registers
-            # them up front (cli.agy_gateway), Claude Code is told the names to call them by (cli.claude_note). None
+            # them up front (cli_agy.agy_gateway), Claude Code is told the names to call them by (cli_claude.claude_note). None
             # found leaves agy's lazy and Claude Code untold, as before.
             from plugins.mcp_gateway import grants
             if self.agy:
@@ -299,7 +299,7 @@ class RunRequest:
         media_id = secrets.token_hex(6) if (self.agy and params.get("_media")) else ""
         task, agy_files, claude_images = _prepare_media(ask.task, params.get("_media"), agy=self.agy,
                                                         media_id=media_id)
-        media_dir = f"{cli.AGY_MEDIA_DIR}/{media_id}" if agy_files else ""
+        media_dir = f"{cli_agy.AGY_MEDIA_DIR}/{media_id}" if agy_files else ""
         inline_task = task
         run_parts: Optional[task_parts.TaskParts] = None
         task_tool_name = ""
@@ -314,7 +314,7 @@ class RunRequest:
             # As agy reads it: the notes before the task included (_start).
             told = transcript.agy_note() if self.transcript_tool and active_gateway else ""
             lazy_kw = {"lazy_schemas": ask.lazy_schemas or None, "describe_tool": ask.describe_tool_name}
-            tokens = estimate_content_tokens(cli.agy_note(runner_tools, eager, **lazy_kw) + told + task)
+            tokens = estimate_content_tokens(cli_agy.agy_note(runner_tools, eager, **lazy_kw) + told + task)
             inherited = self._pending_task_parts(prior)
             if tokens > max_task_tokens:
                 if self.outsource_long_task:
@@ -326,13 +326,13 @@ class RunRequest:
                                        *([ask.describe_tool_name] if ask.describe_tool_name else ())]
                         candidate_tool = (inherited.tool_name if inherited is not None
                                           else _pick_task_tool_name(taken_tools))
-                        final_note = cli.agy_note(runner_tools, eager, task_tool=candidate_tool, **lazy_kw) + told
+                        final_note = cli_agy.agy_note(runner_tools, eager, task_tool=candidate_tool, **lazy_kw) + told
                         outsourced = task_parts.outsource(
                             task,
                             max_tokens=max_task_tokens,
                             note=final_note,
                             tool_name=candidate_tool,
-                            mcp_tool_name=f"mcp_{cli.GATEWAY_SERVER}_{candidate_tool}",
+                            mcp_tool_name=f"mcp_{cli_claude.GATEWAY_SERVER}_{candidate_tool}",
                             carried=inherited.unread_chunks() if inherited is not None else (),
                         )
                         if outsourced is not None:
@@ -347,7 +347,7 @@ class RunRequest:
             elif inherited is not None:
                 gw_instance, gw_url = await self._task_gateway(active_gateway, configured_gateway)
                 if gw_instance and gw_url:
-                    note_with_task = cli.agy_note(runner_tools, eager, task_tool=inherited.tool_name, **lazy_kw) + told
+                    note_with_task = cli_agy.agy_note(runner_tools, eager, task_tool=inherited.tool_name, **lazy_kw) + told
                     if estimate_content_tokens(note_with_task + task) <= max_task_tokens:
                         run_parts = inherited
                         task_tool_name = inherited.tool_name
@@ -359,7 +359,7 @@ class RunRequest:
                             max_tokens=max_task_tokens,
                             note=note_with_task,
                             tool_name=inherited.tool_name,
-                            mcp_tool_name=f"mcp_{cli.GATEWAY_SERVER}_{inherited.tool_name}",
+                            mcp_tool_name=f"mcp_{cli_claude.GATEWAY_SERVER}_{inherited.tool_name}",
                             carried=inherited.unread_chunks(),
                         )
                         if outsourced is not None:
@@ -380,7 +380,7 @@ class RunRequest:
         if ask.schema is not None and not _schema_ok(ask.schema):
             raise _Refused(f"json_schema: a JSON schema as an object, at most {MAX_SCHEMA_CHARS} "
                            f"characters as JSON on the command line, its quotes escaped, "
-                           f"nested at most {cli.MAX_NESTING} deep")
+                           f"nested at most {cli_stream.MAX_NESTING} deep")
         # The call's threshold, lower only; else the instance's. A budget limit is said as a field too (limit), so a
         # caller tells it from every other refusal -- "N run(s) still going" is a wait, not the budget.
         threshold = min(ask.utilization or 1.0, self.max_utilization)
@@ -388,9 +388,9 @@ class RunRequest:
         # reports it (Claude Code's stream keeps quota.json current), so a state that would not refuse never would.
         model = ask.model or self.model
         state = await self._quota_now(threshold, ask.user_id, ask_when_old=self.agy, model=model)
-        blocked = cli.quota_limit(self._counted(state, model), threshold, time.time())
+        blocked = cli_quota.quota_limit(self._counted(state, model), threshold, time.time())
         if blocked:
-            raise _Refused(f"not started: {cli.limit_text(blocked)}", limit=blocked, code=CODE_LIMIT)
+            raise _Refused(f"not started: {cli_quota.limit_text(blocked)}", limit=blocked, code=CODE_LIMIT)
         gateway = ask.gateway
         if gateway and ask.mode != "plan" and not ask.gateway_url:
             from plugins.mcp_gateway import grants
@@ -463,7 +463,7 @@ class RunRequest:
                         self._watch(record, record.pop("_proc"))
                         await self._stop_run(record, "stopped with the turn that started it")
                     raise
-                except (cli.GitError, OSError) as exc:
+                except (git_worktree.GitError, OSError) as exc:
                     # What keeps this run's own worktree or conversation from going on: a fresh run may start.
                     refused = {"code": CODE_RESUME} if prior and isinstance(exc, _NotResumable) else {}
                     raise _Refused(f"not started: {exc}", **refused) from None

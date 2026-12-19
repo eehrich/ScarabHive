@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from plugins.coding_cli import run as cli
+from plugins.coding_cli import cli_agy
 from plugins.coding_cli import transcript
 from plugins.mcp_gateway import grants
 
@@ -267,7 +267,7 @@ async def test_agy_s_bound_counts_the_note_on_the_tool(repo, data_root, log, gat
     from test_plugin_coding_cli_gateway import GATEWAY
 
     workdirs = {"repo": {**with_gateway(repo, read_only=True)["repo"], "web": True}}
-    task = _sized(cli.agy_note(GATEWAY["tools"]), 2_000)
+    task = _sized(cli_agy.agy_note(GATEWAY["tools"]), 2_000)
     common = {"max_task_chars": 1_000_000, "max_task_tokens": 2_000, "outsource_long_task": False, "workdirs": workdirs}
     fits, _ = await call(make_agy(repo, **common), "run_task", task=task, pin=PIN)
     assert fits.get("state") == "done", fits

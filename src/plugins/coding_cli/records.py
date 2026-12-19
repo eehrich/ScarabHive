@@ -11,6 +11,7 @@ from typing import Any, Optional
 
 from agent_system.core.session_presence import alive
 
+from . import cli_agy, cli_quota
 from . import run as cli
 from . import files
 from .constants import FINAL_STATES, PROBE_TIMEOUT_S, QUOTA_FRESH_S, SAVE_ATTEMPTS, _RUN_ID, _SESSION_KEY
@@ -132,8 +133,8 @@ class RunRecords:
         return mcp
 
     def _counted(self, state: Any, model: str) -> Any:
-        """The windows a run on `model` is held back by: for agy only its model group's (cli.agy_model_windows)."""
-        return cli.agy_model_windows(state, model or self.model) if self.agy else state
+        """The windows a run on `model` is held back by: for agy only its model group's (cli_agy.agy_model_windows)."""
+        return cli_agy.agy_model_windows(state, model or self.model) if self.agy else state
 
     async def _quota_now(self, threshold: float, user_id: str, ask_when_old: bool = False, model: str = "") -> Any:
         """The last known state (_quota) -- asked anew when it would refuse a run on `model` at `threshold` (or,
@@ -142,7 +143,7 @@ class RunRecords:
         on file stands. Claude Code is asked with a smallest run, agy with its /usage report."""
         state = self._quota()
         if (self.command is None or user_id not in self.allowed_users
-                or not (ask_when_old or cli.quota_limit(self._counted(state, model), threshold, time.time()))):
+                or not (ask_when_old or cli_quota.quota_limit(self._counted(state, model), threshold, time.time()))):
             return state
         async with self._probe_lock:
             def mtime(path: Path) -> float:
@@ -177,11 +178,11 @@ class RunRecords:
             # Under the home and environment the user's runs get: their login is the one asked.
             env = {**cli.child_env(self.pass_env), **self.env}
             try:
-                cli.agy_home(self._agy_home(user_id), env)
+                cli_agy.agy_home(self._agy_home(user_id), env)
             except OSError as exc:
                 logger.warning("coding_cli: %s: cannot ask the subscription's state: %s", self.name, exc)
                 return None
-            found = cli.probe_agy_usage(self.command, self._root(), env, PROBE_TIMEOUT_S)
+            found = cli_agy.probe_agy_usage(self.command, self._root(), env, PROBE_TIMEOUT_S)
             if isinstance(found, dict):
                 found["reported_at"] = time.time()
                 self._store_quota(found)
@@ -192,7 +193,7 @@ class RunRecords:
             logger.warning("coding_cli: %s: cannot ask the subscription's state: %s", self.name, exc)
             return None
         # Under the environment the runs get: a login or proxy set in env is theirs.
-        found = cli.probe_quota(self.command, no_mcp, self._root(), {**cli.child_env(self.pass_env), **self.env},
+        found = cli_quota.probe_quota(self.command, no_mcp, self._root(), {**cli.child_env(self.pass_env), **self.env},
                                 PROBE_TIMEOUT_S)
         if isinstance(found, dict):
             found["reported_at"] = time.time()   # dated also when the store fails

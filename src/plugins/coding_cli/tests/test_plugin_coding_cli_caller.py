@@ -20,7 +20,7 @@ from agent_system.core.request_context import current_run_agent, current_tool_bi
 from agent_system.core.session_presence import alive
 from agent_system.servers.agent.server import Agent
 from agent_system.tools.base import ToolServer, ToolServerRegistry
-from plugins.coding_cli import run as cli
+from plugins.coding_cli import cli_agy, cli_claude
 from plugins.coding_cli import constants as constants_module
 from plugins.mcp_gateway import grants
 from plugins.mcp_gateway.plugin import McpGatewayPlugin
@@ -160,9 +160,9 @@ async def test_an_agy_run_registers_its_callers_tools_up_front(repo, gateway, lo
                                                "gateway": {"caller": True, "with_web": True}}})
     result, _ = await call(server, "run_task", task="WRITE b.txt one", _agent=agent_with(["probe/probe_read"]))
     assert result["state"] == "done", result
-    entry = json.loads(log()["mcp_config"])["mcpServers"][cli.GATEWAY_SERVER]
+    entry = json.loads(log()["mcp_config"])["mcpServers"][cli_claude.GATEWAY_SERVER]
     assert entry["tools"] == {"probe_read": {"eager": True}}
-    assert log()["task"] == cli.agy_note(["probe_read"], ["probe_read"]) + "WRITE b.txt one"
+    assert log()["task"] == cli_agy.agy_note(["probe_read"], ["probe_read"]) + "WRITE b.txt one"
 
 
 @pytest.mark.parametrize("pin, pinned", [
@@ -350,15 +350,15 @@ async def test_a_resume_its_worktree_refuses_says_so_by_its_code(repo, tmp_path)
     of the same task starts. A fresh run that meets it is not one: started fresh again, it would meet it again."""
     server = make_agy(repo)
     first, _ = await call(server, "run_task", task="x")
-    hooks = Path(first["worktree"]) / cli.AGY_ROOTS[0]
+    hooks = Path(first["worktree"]) / cli_agy.AGY_ROOTS[0]
     hooks.mkdir()
     (hooks / "hooks.json").write_text("{}", encoding="utf-8")
     refused, _ = await call(server, "run_task", task="x", resume=first["run_id"])
     assert refused["code"] == constants_module.CODE_RESUME and "the worktree carries" in refused["error"], refused
 
     carrying = fresh_repo(tmp_path / "carrying")
-    (carrying / cli.AGY_ROOTS[0]).mkdir()
-    (carrying / cli.AGY_ROOTS[0] / "hooks.json").write_text("{}", encoding="utf-8")
+    (carrying / cli_agy.AGY_ROOTS[0]).mkdir()
+    (carrying / cli_agy.AGY_ROOTS[0] / "hooks.json").write_text("{}", encoding="utf-8")
     git(carrying, "add", ".")
     git(carrying, "commit", "-q", "-m", "hooks")
     fresh, _ = await call(make_agy(carrying, workdirs={"repo": {"path": str(carrying), "web": True}}),

@@ -105,7 +105,7 @@ SAVE_ATTEMPTS = 40
 
 # A refused run never reports, and only reports and this question write quota.json: a window that reset early kept
 # refusing until its old reset (measured: the file far above what the subscription reported, the reset moved). A state
-# older than this is asked anew (cli.probe_quota) -- by run_task when it would refuse, by the quota tool in any case
+# older than this is asked anew (cli_quota.probe_quota) -- by run_task when it would refuse, by the quota tool in any case
 # -- at most once in that time across processes and instances (an answer moves quota.json, a question that got
 # none marks quota.asked).
 QUOTA_FRESH_S = 300
@@ -114,7 +114,7 @@ QUOTA_FRESH_S = 300
 PROBE_TIMEOUT_S = 60
 
 
-# Claude Code's --effort levels; agy takes the same (run.py, build_agy_command).
+# Claude Code's --effort levels; agy takes the same (cli_agy.py, build_agy_command).
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 

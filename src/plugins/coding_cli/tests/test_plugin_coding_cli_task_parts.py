@@ -14,7 +14,7 @@ import pytest
 
 from agent_system.config.models import AgentSystemConfig, ToolServerConfig
 from agent_system.llm.token_utils import estimate_content_tokens
-from plugins.coding_cli import run as cli
+from plugins.coding_cli import cli_agy, cli_claude
 from plugins.coding_cli import constants as constants_module
 from plugins.coding_cli import task_parts
 from plugins.mcp_gateway import grants
@@ -90,7 +90,7 @@ def test_outsource_preserves_instructions_and_tail_of_a_long_conversation():
     big_tool_b = "## tool\n\n" + ("beta line abcdefghij\n" * 700) + "\n"
     latest = "## user\n\nNow fix the bug in module B."
     full_task = instructions + turn1 + big_tool_a + mid_reply + big_tool_b + latest
-    note = cli.agy_note(["probe_read"], ["probe_read"], task_tool="read_task_part")
+    note = cli_agy.agy_note(["probe_read"], ["probe_read"], task_tool="read_task_part")
 
     out = task_parts.outsource(full_task, max_tokens=2_000, note=note)
     assert out is not None
@@ -108,7 +108,7 @@ def test_outsource_preserves_instructions_and_tail_of_a_long_conversation():
 
 @pytest.mark.parametrize("kind", ["multiline_no_headings", "single_line_no_newlines", "huge_head", "many_tiny_sections"])
 def test_outsource_handles_unstructured_and_degenerate_tasks_losslessly(kind):
-    note = cli.agy_note(task_tool="read_task_part")
+    note = cli_agy.agy_note(task_tool="read_task_part")
     if kind == "multiline_no_headings":
         task = "".join(f"line-{i:04d}: " + "z" * 40 + "\n" for i in range(600))
     elif kind == "single_line_no_newlines":
@@ -139,7 +139,7 @@ def test_outsource_handles_unstructured_and_degenerate_tasks_losslessly(kind):
 
 
 def test_outsource_returns_none_when_budget_cannot_even_fit_notice():
-    note = cli.agy_note(task_tool="read_task_part")
+    note = cli_agy.agy_note(task_tool="read_task_part")
     assert task_parts.outsource("x" * 20_000, max_tokens=10, note=note) is None
     assert task_parts.outsource("", max_tokens=2_000, note=note) is None
     assert task_parts._cut_head("0123456789\nrest", 10) <= 10
@@ -189,7 +189,7 @@ async def test_oversized_agy_task_is_outsourced_and_read_over_real_gateway(repo,
     sent = log()
     assert estimate_content_tokens(sent["task"]) <= 2_000
     assert "mcp_gateway_read_task_part" in sent["task"]
-    mcp_entry = json.loads(sent["mcp_config"])["mcpServers"][cli.GATEWAY_SERVER]
+    mcp_entry = json.loads(sent["mcp_config"])["mcpServers"][cli_claude.GATEWAY_SERVER]
     assert mcp_entry["tools"] == {"read_task_part": {"eager": True}}
     # Task-only grant: tools/list exposed ONLY read_task_part.
     assert sent["gateway_reads"]["listed_tools"] == ["read_task_part"]
@@ -302,7 +302,7 @@ async def test_task_tool_name_avoids_colliding_with_existing_gateway_tool(repo, 
         assert result["state"] == "done", result
         sent = log()
         assert "mcp_gateway_coding_cli_read_task_part" in sent["task"]
-        entry = json.loads(sent["mcp_config"])["mcpServers"][cli.GATEWAY_SERVER]
+        entry = json.loads(sent["mcp_config"])["mcpServers"][cli_claude.GATEWAY_SERVER]
         assert "coding_cli_read_task_part" in entry["tools"]
     finally:
         grants.schemas_by("mcp_gateway", None, schemas)
@@ -337,7 +337,7 @@ def test_headings_inside_a_message_do_not_split_a_rendered_conversation():
     latest = "## user\n\nPlease fix it.\n\n## Details\n\n" + "detail line\n" * 300 + "\n## Final question\n\nWhat broke?"
     big_tool = "## tool\n\n" + ("tool output line 0123456789\n" * 900) + "\n"
     task = rules + "## user\n\nLook.\n\n" + big_tool + "## assistant\n\nChecking.\n\n" + latest
-    note = cli.agy_note(task_tool="read_task_part")
+    note = cli_agy.agy_note(task_tool="read_task_part")
 
     inline, parts = task_parts.outsource(task, max_tokens=6_000, note=note)
 
@@ -353,7 +353,7 @@ def test_parts_an_earlier_run_left_unread_come_first_and_stay_readable():
     earlier = task_parts.TaskParts([("old a", "OLD-A"), ("old b", "OLD-B"), ("old c", "OLD-C")])
     earlier.read(2)
     task = "# Instructions\n\nGo on.\n\n" + "## tool\n\n" + "new line 0123456789\n" * 900 + "\n## user\n\nNext."
-    note = cli.agy_note(task_tool="read_task_part")
+    note = cli_agy.agy_note(task_tool="read_task_part")
 
     inline, parts = task_parts.outsource(task, max_tokens=2_000, note=note, carried=earlier.unread_chunks())
 

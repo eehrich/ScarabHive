@@ -56,10 +56,18 @@ def _bound(module: Path) -> set[str]:
     return names
 
 
+def _read(module: Path) -> set[str]:
+    """The names a module reads somewhere in its code. A name it only binds -- a re-export for a caller
+    outside the package -- is never read past a replacement here."""
+    return {node.id for node in ast.walk(ast.parse(module.read_text(encoding="utf-8")))
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)}
+
+
 def test_every_name_a_test_replaces_is_bound_in_its_module_alone():
     replaced = _replaced()
     assert ("constants", "POLL_S") in replaced, "fixture: the scan finds the tests' replacements"
     modules = {path.stem: _bound(path) for path in PACKAGE.glob("*.py")}
+    readers = {path.stem: _read(path) for path in PACKAGE.glob("*.py")}
     wrong = []
     for module, name in sorted(replaced):
         if name in ("os", "shutil", "time", "asyncio"):
@@ -67,5 +75,6 @@ def test_every_name_a_test_replaces_is_bound_in_its_module_alone():
         if name not in modules.get(module, set()):
             wrong.append(f"{module}.{name}: not bound there")
         wrong += [f"{module}.{name}: also bound in {other}.py, which reads its own"
-                  for other, names in modules.items() if other != module and name in names]
+                  for other, names in modules.items()
+                  if other != module and name in names and name in readers[other]]
     assert not wrong, "\n".join(wrong)

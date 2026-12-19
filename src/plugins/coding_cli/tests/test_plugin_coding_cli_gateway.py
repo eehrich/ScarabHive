@@ -11,7 +11,7 @@ import psutil
 import pytest
 
 from agent_system.config.models import AgentSystemConfig, MCPServersConfig, RemoteMCPConfig
-from plugins.coding_cli import run as cli
+from plugins.coding_cli import cli_agy, cli_claude
 from test_plugin_coding_cli_config import PLUGIN, load_schema_from_dir
 from plugins.mcp_gateway import grants
 
@@ -49,14 +49,14 @@ async def test_a_claude_code_run_reaches_its_grant_and_only_while_it_runs(repo, 
         grant = grants.lookup("mcp_gateway", token)
     finally:
         await call(server, "cancel_run", run_id=started["run_id"])
-    assert config == {"mcpServers": {cli.GATEWAY_SERVER: {
+    assert config == {"mcpServers": {cli_claude.GATEWAY_SERVER: {
         "type": "http", "url": ADDRESS,
         "headers": {"Authorization": "${CODING_CLI_MCP_0}"}}}}
     assert (grant.user_id, grant.session_id, grant.pinned) == ("admin", "s1", pin)
     # Under the caller's id, a prefix of its own per run.
     assert grant.request_id == f"req42_{started['run_id']}"
     assert grant.tools == ("probe_*",) and grant.allowed == GATEWAY["allowed"]
-    assert argv[argv.index("--allowedTools") + 1] == f"mcp__{cli.GATEWAY_SERVER}"
+    assert argv[argv.index("--allowedTools") + 1] == f"mcp__{cli_claude.GATEWAY_SERVER}"
     # Revoked at the run's end; never on disk.
     assert grants.lookup("mcp_gateway", token) is None
     for path in (data_root / "runs").iterdir():
@@ -145,7 +145,7 @@ async def test_a_run_asks_this_processs_gateway_where_it_is(repo, log, monkeypat
         grants.offer("mcp_gateway", None, listen)
         grants.serve("mcp_gateway", False)
     assert asked == [True]
-    assert config["mcpServers"][cli.GATEWAY_SERVER]["url"] == "http://127.0.0.7:9/plugins/mcp_gateway/mcp"
+    assert config["mcpServers"][cli_claude.GATEWAY_SERVER]["url"] == "http://127.0.0.7:9/plugins/mcp_gateway/mcp"
 
 
 async def test_a_gateway_that_does_not_serve_starts_no_run(tmp_path, log):
@@ -161,7 +161,7 @@ async def test_plan_mode_gets_no_grant(repo, log, gateway, monkeypatch):
     result, _ = await call(make_server(repo, workdirs=with_gateway(repo)), "run_task", task="look", mode="plan",
                            pin=PIN)
     assert result["state"] == "done" and issued == []
-    assert f"mcp__{cli.GATEWAY_SERVER}" not in log()["argv"]
+    assert f"mcp__{cli_claude.GATEWAY_SERVER}" not in log()["argv"]
 
 
 @pytest.mark.parametrize("entry, kept", [
@@ -172,14 +172,14 @@ async def test_plan_mode_gets_no_grant(repo, log, gateway, monkeypatch):
     ({"gateway": {**GATEWAY, "pin": ["scope_id"]}}, False),
     ({"gateway": {**GATEWAY, "tools": []}}, False),
     ({"gateway": {**GATEWAY, "pin": {"probe_*": ["a b"]}}}, False),
-    ({"gateway": GATEWAY, "mcp_servers": [cli.GATEWAY_SERVER]}, False),
+    ({"gateway": GATEWAY, "mcp_servers": [cli_claude.GATEWAY_SERVER]}, False),
     ({"gateway": {**GATEWAY, "alowed": {"probe_edit": {"op": ["get"]}}}}, False),
     ({"gateway": {**GATEWAY, "pin": {"probe_*": ["request_id"]}}}, False),
     ({"gateway": {**GATEWAY, "allowed": {"probe_edit": {"op": "get"}}}}, False),
     ({"gateway": {**GATEWAY, "allowed": {"probe_edit": {"a..b": ["get"]}}}}, False)])
 def test_a_workdirs_gateway_is_checked_at_the_start(repo, entry, kept):
     # An operator's server of the gateway's name would be usable but for the name.
-    usable = {cli.GATEWAY_SERVER: RemoteMCPConfig(url="http://h/mcp", enabled=True)}
+    usable = {cli_claude.GATEWAY_SERVER: RemoteMCPConfig(url="http://h/mcp", enabled=True)}
     system = AgentSystemConfig(external_servers=MCPServersConfig(remote_servers=usable))
     server = make_server(repo, system, workdirs={"w": {"path": str(repo), **entry}})
     assert ("w" in server.workdirs) is kept
@@ -193,18 +193,18 @@ async def test_an_agy_run_finds_its_grant_in_the_workspace_and_commits_none(repo
     server = agy_with_gateway(repo)
     first, _ = await call(server, "run_task", task="WRITE b.txt one", pin=PIN)
     config = json.loads(log()["mcp_config"])
-    token = config["mcpServers"][cli.GATEWAY_SERVER]["headers"]["Authorization"].removeprefix("Bearer ")
-    assert config["mcpServers"][cli.GATEWAY_SERVER]["serverUrl"] == ADDRESS
+    token = config["mcpServers"][cli_claude.GATEWAY_SERVER]["headers"]["Authorization"].removeprefix("Bearer ")
+    assert config["mcpServers"][cli_claude.GATEWAY_SERVER]["serverUrl"] == ADDRESS
     # agy offers the gateway's tools only through call_mcp_tool: the run is told so before its task.
-    assert log()["task"] == cli.agy_note(GATEWAY["tools"]) + "WRITE b.txt one"
-    assert f"mcp({cli.GATEWAY_SERVER}/*)" in cli.AGY_SETTINGS["permissions"]["allow"]
+    assert log()["task"] == cli_agy.agy_note(GATEWAY["tools"]) + "WRITE b.txt one"
+    assert f"mcp({cli_claude.GATEWAY_SERVER}/*)" in cli_agy.AGY_SETTINGS["permissions"]["allow"]
     assert first["state"] == "done" and grants.lookup("mcp_gateway", token) is None
     worktree = Path(server._load(first["run_id"])["worktree"])
     assert not (worktree / ".agents").exists()
     assert ".agents" not in git(repo, "ls-tree", "-r", "--name-only", first["branch"])
     # The file is gone, so the resume starts -- with a grant of its own, on the same values.
     second, _ = await call(server, "run_task", task="WRITE c.txt two", resume=first["run_id"])
-    again = json.loads(log()["mcp_config"])["mcpServers"][cli.GATEWAY_SERVER]["headers"]["Authorization"]
+    again = json.loads(log()["mcp_config"])["mcpServers"][cli_claude.GATEWAY_SERVER]["headers"]["Authorization"]
     assert second["state"] == "done" and again != f"Bearer {token}"
     assert server._load(second["run_id"])["pin"] == PIN
     refused, _ = await call(server, "run_task", task="x", resume=second["run_id"], pin={"probe_*": {"scope_id": 8}})
@@ -230,17 +230,17 @@ async def test_an_agy_run_gets_its_grants_tools_up_front_by_name(repo, log, name
     the names the grant lists under the run's bindings, they come with their parameters."""
     server = agy_with_gateway(repo)
     first, _ = await call(server, "run_task", task="WRITE b.txt one", pin=PIN)
-    entry = json.loads(log()["mcp_config"])["mcpServers"][cli.GATEWAY_SERVER]
+    entry = json.loads(log()["mcp_config"])["mcpServers"][cli_claude.GATEWAY_SERVER]
     assert entry["tools"] == {"probe_edit": {"eager": True}, "probe_read": {"eager": True}}
     assert named == [(tuple(GATEWAY["tools"]), PIN)]
-    note = cli.agy_note(GATEWAY["tools"], ["probe_edit", "probe_read"])
+    note = cli_agy.agy_note(GATEWAY["tools"], ["probe_edit", "probe_read"])
     assert log()["task"] == note + "WRITE b.txt one"
     assert "mcp_gateway_probe_edit, mcp_gateway_probe_read" in note and "call_mcp_tool" not in note
     assert first["state"] == "done"
     assert not (Path(server._load(first["run_id"])["worktree"]) / ".agents").exists()
     # A resume registers them again, under the bindings it inherits.
     await call(server, "run_task", task="WRITE c.txt two", resume=first["run_id"])
-    assert json.loads(log()["mcp_config"])["mcpServers"][cli.GATEWAY_SERVER]["tools"] == entry["tools"]
+    assert json.loads(log()["mcp_config"])["mcpServers"][cli_claude.GATEWAY_SERVER]["tools"] == entry["tools"]
     assert named[-1] == (tuple(GATEWAY["tools"]), PIN)
 
 
@@ -274,11 +274,11 @@ async def test_an_agy_run_over_the_eager_budget_gets_the_largest_tools_eager_and
 
     first, _ = await call(agy_with_gateway(repo), "run_task", task="WRITE b.txt one", pin=PIN)
     assert first["state"] == "done", first
-    registered = json.loads(log()["mcp_config"])["mcpServers"][cli.GATEWAY_SERVER]["tools"]
+    registered = json.loads(log()["mcp_config"])["mcpServers"][cli_claude.GATEWAY_SERVER]["tools"]
     assert set(registered) == {*eager, tool_schemas.TOOL_NAME}, registered
     assert tool_schemas.TOOL_NAME in (issued[-1].get("local_tools") or {}), "the grant does not serve it"
     task = log()["task"]
-    assert f"mcp_{cli.GATEWAY_SERVER}_{tool_schemas.TOOL_NAME}" in task
+    assert f"mcp_{cli_claude.GATEWAY_SERVER}_{tool_schemas.TOOL_NAME}" in task
     assert all(f"{name}(op*[a|b])" in task for name in lazy), task
 
 
@@ -292,7 +292,7 @@ async def test_the_bound_counts_the_note_with_the_tools_by_name(repo, log, named
     workdirs = {"repo": {**with_gateway(repo, read_only=True)["repo"], "web": True}}
     refusing = make_agy(repo, max_task_chars=1_000_000, max_task_tokens=2_000, outsource_long_task=False,
                         workdirs=workdirs)
-    lazy, eager = cli.agy_note(GATEWAY["tools"]), cli.agy_note(GATEWAY["tools"], ["probe_edit", "probe_read"])
+    lazy, eager = cli_agy.agy_note(GATEWAY["tools"]), cli_agy.agy_note(GATEWAY["tools"], ["probe_edit", "probe_read"])
     assert len(eager) > len(lazy), "fixture: the note with names is not the longer one"
     task = _sized(lazy, 2_000)          # fits behind the note of patterns only
     refused, _ = await call(refusing, "run_task", task=task, pin=PIN)
@@ -307,7 +307,7 @@ async def test_an_agy_run_whose_gateway_names_nothing_keeps_the_lazy_tools(repo,
     tools through call_mcp_tool."""
     first, _ = await call(agy_with_gateway(repo), "run_task", task="WRITE b.txt one", pin=PIN)
     assert first["state"] == "done", first
-    assert "tools" not in json.loads(log()["mcp_config"])["mcpServers"][cli.GATEWAY_SERVER]
+    assert "tools" not in json.loads(log()["mcp_config"])["mcpServers"][cli_claude.GATEWAY_SERVER]
     assert "call_mcp_tool" in log()["task"]
 
 
@@ -349,8 +349,8 @@ async def test_an_agy_resume_failing_after_its_grant_leaves_no_file(repo, log, g
 
 async def test_an_agy_file_that_stays_is_not_committed(repo, log, gateway, monkeypatch):
     server = agy_with_gateway(repo)
-    write = cli.agy_gateway
-    monkeypatch.setattr(cli, "agy_gateway", lambda w, u, t, *eager: write(w, u, t, *eager) if t else None)  # removal fails
+    write = cli_agy.agy_gateway
+    monkeypatch.setattr(cli_agy, "agy_gateway", lambda w, u, t, *eager: write(w, u, t, *eager) if t else None)  # removal fails
     result, _ = await call(server, "run_task", task="WRITE b.txt one", pin=PIN)
     assert not result.get("commit") and "could not be removed" in json.dumps(result)
     assert git(repo, "rev-parse", result["branch"]) == git(repo, "rev-parse", "HEAD")
@@ -379,7 +379,7 @@ async def test_a_claude_code_run_is_told_its_gateway_tools_by_their_full_names(r
     own, the same for every run with the same tools."""
     server = make_server(repo, workdirs=with_gateway(repo))
     done, _ = await call(server, "run_task", task="WRITE b.txt one", pin=PIN)
-    note = cli.claude_note(["probe_edit", "probe_read"])
+    note = cli_claude.claude_note(["probe_edit", "probe_read"])
     assert "mcp__gateway__probe_edit, mcp__gateway__probe_read" in note
     assert log()["task"] == note + "WRITE b.txt one"
     assert done["state"] == "done", done

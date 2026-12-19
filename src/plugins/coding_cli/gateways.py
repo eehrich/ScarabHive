@@ -16,7 +16,7 @@ from agent_system.servers.agent.components.tool_call_contract import FRAMEWORK_R
 # among them.
 from plugins.mcp_client.connection import _SSE_ALIASES, _STREAMABLE_HTTP_ALIASES
 
-from . import run as cli
+from . import cli_stream
 from . import task_parts
 from .constants import MAX_SCHEMA_CHARS
 
@@ -136,7 +136,7 @@ def _usable_mcp(name: str, cfg: Any) -> bool:
 
 def _schema_ok(schema: Any) -> bool:
     try:
-        return (isinstance(schema, dict) and cli.nesting(schema) <= cli.MAX_NESTING
+        return (isinstance(schema, dict) and cli_stream.nesting(schema) <= cli_stream.MAX_NESTING
                 and len(subprocess.list2cmdline([json.dumps(schema, allow_nan=False)])) <= MAX_SCHEMA_CHARS)
     except (TypeError, ValueError):
         return False

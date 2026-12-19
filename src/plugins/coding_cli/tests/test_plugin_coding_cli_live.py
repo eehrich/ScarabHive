@@ -12,7 +12,7 @@ import subprocess
 import pytest
 
 from agent_system.config.models import AgentSystemConfig, ToolServerConfig
-from plugins.coding_cli import run as cli
+from plugins.coding_cli import cli_claude, cli_stream
 from plugins.coding_cli import constants as constants_module
 from plugins.coding_cli.server import CodingCliServer
 
@@ -52,8 +52,8 @@ async def test_a_real_run_on_the_subscription(tmp_path, monkeypatch):
     assert git(repo, "show", f"{first['branch']}:gruss.txt").startswith("Grüße")
     assert "PELICAN" in git(repo, "show", f"{first['branch']}:gruss.txt")
     assert "hunter2" not in first["result"]["content"]
-    init = next(e for e in cli.events(server._file(first["run_id"], "jsonl")) if e.get("subtype") == "init")
-    assert init["apiKeySource"] == "none" and sorted(init["tools"]) == sorted(cli.EDIT_TOOLS)
+    init = next(e for e in cli_stream.events(server._file(first["run_id"], "jsonl")) if e.get("subtype") == "init")
+    assert init["apiKeySource"] == "none" and sorted(init["tools"]) == sorted(cli_claude.EDIT_TOOLS)
     assert init["mcp_servers"] == []
 
     second = await server.run_task({**context, "resume": first["run_id"],

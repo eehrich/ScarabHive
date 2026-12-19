@@ -201,6 +201,7 @@ small enough to review on its own. Order: shared mechanism first, then its users
 | `context_engineer/archival_memory.py` | Done: pure `archival_records.py` (records, ids, lock decorator, rank fusion), `archival_base.py` (database, vector store, summary, close), on it `archival_writes.py`, `archival_search.py`, `archival_reads.py`; `archival_memory.py` composes `ArchivalMemory` |
 | `message_debugger/database.py` | Done: pure `db_records.py` (owners, payload packing, SQL reader functions), `db_base.py` (connections, schema and its move, write queue), on it `db_retention.py`, on that `db_turns.py` and `db_requests.py`; `database.py` composes `MessageDebuggerDB` and re-exports the reader names |
 | `file_ops/search.py` | Done: pure `index_records.py` (stamps, digests, progress), `search_base.py` (config, owner, pass lock, sandbox, stop), on it `index_pass.py` (`_run_index_pass` cut into begin, open store, changed files, one file, vanished, heirs, finish; a `_IndexRun` holds the pass's state), `index_driver.py`, `search_queries.py` (`semantic_search` cut into precheck, query, hits, empty answer) |
+| `coding_cli/run.py` | Done: `cli_claude.py`, `cli_agy.py` (command lines, homes, gateway grants), `cli_stream.py`, `cli_quota.py`, `git_worktree.py`; `run.py` keeps the environment and the start; callers name the module they take from |
 | `image_compose/compositor.py` | analysis / svg / text / spec |
 
 ### P3 -- Contracts instead of internals

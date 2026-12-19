@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from plugins.coding_cli import run as cli
+from plugins.coding_cli import cli_agy
 from plugins.coding_cli import tool_schemas
 from plugins.mcp_gateway import grants
 from plugins.mcp_gateway.gateway import Gateway
@@ -151,7 +151,7 @@ def test_agy_note_separates_eager_and_lazy_tools():
     lazy_schemas = {
         "okf_list": ("List concepts", {"type": "object", "properties": {"bundle": {"type": "string"}}, "required": ["bundle"]}),
     }
-    note = cli.agy_note(
+    note = cli_agy.agy_note(
         ["big_session", "okf_list"],
         eager=["big_session"],
         lazy_schemas=lazy_schemas,
@@ -164,7 +164,7 @@ def test_agy_note_separates_eager_and_lazy_tools():
     assert "- okf_list(bundle*)" in note
 
     # Zero-eager with lazy_schemas does not duplicate tool names
-    zero_eager = cli.agy_note(
+    zero_eager = cli_agy.agy_note(
         ["okf_list"],
         eager=[],
         lazy_schemas=lazy_schemas,
@@ -174,7 +174,7 @@ def test_agy_note_separates_eager_and_lazy_tools():
     assert "mcp_gateway_describe_tool" in zero_eager
 
     # Without lazy_schemas, agy_note stays identical to before.
-    plain = cli.agy_note(["big_session"], eager=["big_session"])
+    plain = cli_agy.agy_note(["big_session"], eager=["big_session"])
     assert "Additional MCP tools" not in plain
 
 

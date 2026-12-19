@@ -20,6 +20,7 @@ from plugins.mcp_client.auth import build_auth_headers
 # among them.
 from plugins.mcp_client.connection import _SSE_ALIASES
 
+from . import cli_agy, cli_claude, cli_stream, git_worktree
 from . import run as cli
 from . import task_parts, tool_schemas, transcript
 from .live import LiveRun
@@ -141,7 +142,7 @@ class RunLifecycle:
         if prior:
             worktree, branch = Path(prior["worktree"]), prior["branch"]
         elif room:
-            # Its one room, the same folder for every run (cli.claude_input): no worktree, nothing to commit.
+            # Its one room, the same folder for every run (cli_claude.claude_input): no worktree, nothing to commit.
             worktree, branch = self._root() / "rooms" / workdir, ""
             _make_room(worktree)
         else:
@@ -153,11 +154,11 @@ class RunLifecycle:
             # It would show the git status of a repository around it (the project's), in every run's prefix.
             raise OSError(f"the room {worktree} is no repository of its own -- remove the folder")
         try:
-            made = (cli.Worktree(prior["base"], prior.get("git_dir") or "", prior.get("hidden") or []) if prior
-                    else cli.Worktree("", "", []) if room
-                    else cli.make_worktree(spec["path"], worktree, branch, spec["exclude"]))
+            made = (git_worktree.Worktree(prior["base"], prior.get("git_dir") or "", prior.get("hidden") or []) if prior
+                    else git_worktree.Worktree("", "", []) if room
+                    else git_worktree.make_worktree(spec["path"], worktree, branch, spec["exclude"]))
             if not prior and not room:
-                cli.seed_worktree(spec["path"], worktree, spec.get("seed") or ())
+                git_worktree.seed_worktree(spec["path"], worktree, spec.get("seed") or ())
             return self._start(run_id, task, mode, workdir, prior, user_id, session_id, worktree, branch, made, schema,
                                asked_run_s, asked_utilization, pin, request_id or run_id, gateway_url, session_vars,
                                eager, spec, model=model, effort=effort, with_caller=with_caller,
@@ -171,20 +172,20 @@ class RunLifecycle:
             task_parts.discard_run(run_id)
             if self.agy and issued:     # only the file written here: one the branch carries is the user's
                 with contextlib.suppress(OSError):
-                    cli.agy_gateway(worktree, "", None)
+                    cli_agy.agy_gateway(worktree, "", None)
             if self.agy and media_dir:
                 with contextlib.suppress(OSError):
-                    cli.agy_remove_media(worktree, media_dir)
+                    cli_agy.agy_remove_media(worktree, media_dir)
             # Answered "not started": no MCP file is left (a url may hold a key in its path), and for a fresh
             # run no worktree or branch that no answer names.
             with contextlib.suppress(OSError):
                 self._file(run_id, "mcp.json").unlink(missing_ok=True)
             if not prior and not room:     # the room stays: other runs work in it
-                cli.remove_worktree(spec["path"], worktree, branch)
+                git_worktree.remove_worktree(spec["path"], worktree, branch)
             raise
 
     def _start(self, run_id: str, task: str, mode: str, workdir: str, prior: Optional[dict], user_id: str,
-               session_id: str, worktree: Path, branch: str, made: cli.Worktree, schema: Optional[dict] = None,
+               session_id: str, worktree: Path, branch: str, made: git_worktree.Worktree, schema: Optional[dict] = None,
                asked_run_s: Optional[float] = None, asked_utilization: Optional[float] = None,
                pin: Optional[dict] = None, request_id: str = "", gateway_url: str = "",
                session_vars: Optional[dict] = None, eager: Sequence[str] = (),
@@ -205,9 +206,9 @@ class RunLifecycle:
             effort = ""     # agy refuses a model id that names its level with an effort beside it (__init__)
         # Where the run started, not what the workdir says now: a resume goes on in the room, file tools or not.
         room = _in_room(spec, prior)
-        unsafe = cli.agy_unsafe(worktree) if self.agy else []
+        unsafe = cli_agy.agy_unsafe(worktree) if self.agy else []
         if unsafe:
-            # agy would run them, hooks without asking (run.py, AGY_SETTINGS).
+            # agy would run them, hooks without asking (cli_agy.py, AGY_SETTINGS).
             raise _NotResumable(f"the worktree carries {', '.join(unsafe)} -- agy would load and run it; take it "
                                 f"out of the repository (or the branch) first")
         # The call's own limit, shorter only; else the instance's. The asked one is kept as asked: a resume
@@ -227,7 +228,7 @@ class RunLifecycle:
                            transcript.TOOL_NAME: transcript.local_tool(self._root() / "runs", run_id, conversations)}
         if self.agy and gateway and describe_tool_name and all_schemas:
             local_tools = {**(local_tools or {}),
-                           describe_tool_name: tool_schemas.local_tool(all_schemas, server=cli.GATEWAY_SERVER)}
+                           describe_tool_name: tool_schemas.local_tool(all_schemas, server=cli_claude.GATEWAY_SERVER)}
         gw_instance = gateway["instance"] if gateway else (task_gateway if local_tools else None)
         token, url = self._grant(run_id, user_id, session_id, request_id, gateway, pin, session_vars,
                                  max_run_s, gw_instance, local_tools, run_parts, gateway_url)
@@ -255,7 +256,7 @@ class RunLifecycle:
                   "max_result_chars": self.max_result_chars,
                   "owner": self._me}
         if not self.agy:
-            # The gateway's names the conversation was told (cli.claude_note), up to this run: a resume tells only
+            # The gateway's names the conversation was told (cli_claude.claude_note), up to this run: a resume tells only
             # those it did not hear yet -- a plan run's resume that gets the gateway, a tool a later model call
             # names, a first run whose names were not found.
             heard = [str(n) for n in (prior or {}).get("told_tools") or ()]
@@ -303,23 +304,23 @@ class RunLifecycle:
                 for name in (task_tool_name, transcript.TOOL_NAME, describe_tool_name):
                     if name and name in (local_tools or {}) and name not in agy_eager:
                         agy_eager.append(name)
-                cli.agy_gateway(worktree, url, token, agy_eager)
+                cli_agy.agy_gateway(worktree, url, token, agy_eager)
             if media_dir and agy_files:
-                cli.agy_write_media(worktree, media_dir, agy_files)
-            cmd = cli.build_agy_command(self.command, mode=mode, model=model, effort=effort,
+                cli_agy.agy_write_media(worktree, media_dir, agy_files)
+            cmd = cli_agy.build_agy_command(self.command, mode=mode, model=model, effort=effort,
                                         resume=resume, json_schema=schema)
         else:
             if transcript.TOOL_NAME in (local_tools or {}):
                 # The system prompt survives a compaction, a summary may not name the tool: told there, and once --
                 # Claude Code records the first run's system prompt and sends that on every resume.
                 own = rules.read_text(encoding="utf-8", errors="replace") if rules.is_file() else ""
-                told = transcript.note(f"mcp__{cli.GATEWAY_SERVER}__{transcript.TOOL_NAME}")
+                told = transcript.note(f"mcp__{cli_claude.GATEWAY_SERVER}__{transcript.TOOL_NAME}")
                 rules = self._file(run_id, "system.md")
                 rules.write_text(f"{own}\n\n{told}" if own else told, encoding="utf-8")
-            cmd = cli.build_command(self.command, mode=mode, mcp_config=mcp, allowed_commands=self.allowed_commands,
+            cmd = cli_claude.build_command(self.command, mode=mode, mcp_config=mcp, allowed_commands=self.allowed_commands,
                                     mcp_servers={**{n: (getattr(c, "tools", None) and c.tools.blocked) or []
                                                     for n, c in servers.items()},
-                                                 **({cli.GATEWAY_SERVER: []} if token else {})},
+                                                 **({cli_claude.GATEWAY_SERVER: []} if token else {})},
                                     model=model, effort=effort,
                                     resume=resume, rules=rules if rules.is_file() else None, json_schema=schema,
                                     web=spec["web"], web_with_shell=self.web_with_shell,
@@ -368,7 +369,7 @@ class RunLifecycle:
         token -- their secrets in the environment only, the file names the variables."""
         env, values = {**cli.child_env(self.pass_env), **self.env}, {}
         if self.agy:
-            cli.agy_home(self._agy_home(user_id), env)
+            cli_agy.agy_home(self._agy_home(user_id), env)
         else:
             # Claude Code gives up on an MCP tool that says nothing for 5 min (its default): a tool that works
             # longer without a word was given up on and called again. The run's own limit bounds a call.
@@ -392,7 +393,7 @@ class RunLifecycle:
             if token:
                 var = f"CODING_CLI_MCP_{len(values)}"
                 values[var] = f"Bearer {token}"
-                config[cli.GATEWAY_SERVER] = {"type": "http", "url": url, "headers": {"Authorization": f"${{{var}}}"}}
+                config[cli_claude.GATEWAY_SERVER] = {"type": "http", "url": url, "headers": {"Authorization": f"${{{var}}}"}}
             mcp.write_text(json.dumps({"mcpServers": config}, indent=1), encoding="utf-8")
             env.update(values)
         else:
@@ -411,22 +412,22 @@ class RunLifecycle:
             # one. A pin that leaves a tool out (eager names the grant's tools under the run's bindings) changes it,
             # as it changes the tool declarations ahead of it -- and so does an outsourced task's part tool: such a
             # run shares its prefix only with others that have one (task_parts puts its notice after the head).
-            note = cli.agy_note(gateway["tools"] if gateway and token else None,
+            note = cli_agy.agy_note(gateway["tools"] if gateway and token else None,
                                 eager if gateway and token else (),
                                 task_tool=task_tool_name if local_tools and token else "",
                                 lazy_schemas=lazy_schemas if gateway and token else None,
                                 describe_tool=describe_tool_name if local_tools and token else "")
             if transcript.TOOL_NAME in (local_tools or {}) and token:
                 note += transcript.agy_note()     # counted against the task's bound as well (request.py)
-            stdin = cli.agy_input(note + (inline_task if inline_task is not None else task))
+            stdin = cli_agy.agy_input(note + (inline_task if inline_task is not None else task))
         else:
             # Before the task as well, its own block in a room: the same for every run with the same tools. *told*:
             # the names the conversation has not heard yet -- a resume's holds the earlier ones already
             # (llm_coding_cli resumes at every model call).
-            note = cli.claude_note(told)
+            note = cli_claude.claude_note(told)
             if room or claude_images:
                 blocks = self._task_blocks(workdir, task, prior is None) if room else [task]
-                stdin = cli.claude_input([note, *blocks] if note else blocks, images=claude_images)
+                stdin = cli_claude.claude_input([note, *blocks] if note else blocks, images=claude_images)
             else:
                 stdin = note + task
         return stdin
@@ -439,7 +440,7 @@ class RunLifecycle:
         return monitor
 
     async def _store_report(self, events: list[dict]) -> None:
-        rate_limit = cli.outcome(events)["rate_limit"]
+        rate_limit = cli_stream.outcome(events)["rate_limit"]
         if rate_limit:
             await asyncio.to_thread(self._store_quota, rate_limit)
 
@@ -472,7 +473,7 @@ class RunLifecycle:
                     limit = self._limit_s(record) / 60
                     await self._stop_run(record, f"stopped after the time limit of {limit:.0f} min")
                     deadline, stopped = float("inf"), True
-                found, offset = cli.events_from(self._file(run_id, "jsonl"), offset)
+                found, offset = cli_stream.events_from(self._file(run_id, "jsonl"), offset)
                 # At once, not at the run's end: a run reports from near its start on, as its usage changes, and the
                 # runs started before it ends would go by what was true minutes ago. Stored only as it comes, by
                 # this watch: an old report, stored later, would undo newer ones and look new itself (a refusal it
@@ -500,7 +501,7 @@ class RunLifecycle:
                     continue
                 # At most one line per poll: the rest is counted, not lost from the record.
                 # A live view shows each tool call as a line of its own, with its result.
-                lines = [line for event in found for line in cli.actions(event, root, tools=live is None)]
+                lines = [line for event in found for line in cli_stream.actions(event, root, tools=live is None)]
                 if lines:
                     await listener.progress(lines[-1] if len(lines) == 1 else f"{lines[-1]} (+{len(lines) - 1})")
             if self._turn_stopped(run_id):
@@ -508,7 +509,7 @@ class RunLifecycle:
                 # looked no more when its turn was stopped: no wake for that turn either.
                 self._drop_wake(run_id)
             # What the process wrote between the last poll and its exit.
-            found = cli.events_from(self._file(run_id, "jsonl"), offset)[0]
+            found = cli_stream.events_from(self._file(run_id, "jsonl"), offset)[0]
             if not adopted:
                 await self._store_report(found)
             live = self._live.get(run_id)
