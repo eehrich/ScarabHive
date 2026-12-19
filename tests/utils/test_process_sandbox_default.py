@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from agent_system.config.settings import load_settings
+from agent_system.utils import sandbox_bwrap, sandbox_core
 from agent_system.utils import process_sandbox as ps
 from agent_system.utils.process_sandbox import ProcessSandbox, configured_default, default_mode
 
@@ -22,13 +23,13 @@ def linux_with(monkeypatch):
     def install(backend, problem=""):
         monkeypatch.setattr(ps, "_host", lambda: "linux")
         monkeypatch.setattr(ps, "_select_backend", lambda: backend)
-        monkeypatch.setattr(ps, "_backend_problem", problem)
+        monkeypatch.setattr(sandbox_core, "_backend_problem", problem)
     return install
 
 
 class TestDefaultMode:
     def test_auto_confines_where_a_full_backend_holds(self, linux_with):
-        linux_with(ps._Bubblewrap("/usr/bin/bwrap"))
+        linux_with(sandbox_bwrap._Bubblewrap("/usr/bin/bwrap"))
         assert default_mode("auto") == ("workspace-write", "")
 
     def test_auto_without_a_backend_runs_unconfined_and_names_what_is_missing(self, linux_with):
@@ -54,7 +55,7 @@ class TestDefaultMode:
         ps.reset_backend_cache()
 
     def test_off_is_unconfined_without_a_word(self, linux_with):
-        linux_with(ps._Bubblewrap("/usr/bin/bwrap"))
+        linux_with(sandbox_bwrap._Bubblewrap("/usr/bin/bwrap"))
         assert default_mode("off") == ("danger-full-access", "")
 
     def test_an_unknown_setting_does_not_load(self):
@@ -64,7 +65,7 @@ class TestDefaultMode:
 
 class TestFromConfig:
     def test_a_block_without_a_mode_takes_the_default(self, linux_with, tmp_path):
-        linux_with(ps._Bubblewrap("/usr/bin/bwrap"))
+        linux_with(sandbox_bwrap._Bubblewrap("/usr/bin/bwrap"))
         sandbox = ProcessSandbox.from_config({"workspace_root": str(tmp_path)}, base=tmp_path, default="auto")
         assert (sandbox.mode, sandbox.unconfined_because) == ("workspace-write", "")
 
@@ -88,13 +89,13 @@ class TestFromConfig:
         linux_with(None, "bwrap is not installed")
         sandbox = ProcessSandbox.from_config({"mode": "workspace-write"}, base=tmp_path, default="off")
         assert (sandbox.mode, sandbox.unconfined_because) == ("workspace-write", "")
-        with pytest.raises(ps.SandboxUnavailable):
+        with pytest.raises(sandbox_core.SandboxUnavailable):
             sandbox.confine(["true"])
 
     @pytest.mark.parametrize("setting, mode", [("off", "danger-full-access"), ("auto", "workspace-write")])
     def test_without_a_default_the_installation_config_decides(self, linux_with, monkeypatch, tmp_path,
                                                                 setting, mode):
-        linux_with(ps._Bubblewrap("/usr/bin/bwrap"))
+        linux_with(sandbox_bwrap._Bubblewrap("/usr/bin/bwrap"))
         monkeypatch.setattr(ps, "configured_default", lambda: setting)
         assert ProcessSandbox.from_config(None, base=tmp_path).mode == mode
 
@@ -162,36 +163,36 @@ class TestWslInterop:
             (binfmt / "register").write_text("", encoding="utf-8")
             for name, text in handlers.items():
                 (binfmt / name).write_text(text, encoding="utf-8")
-        monkeypatch.setattr(ps, "_OSRELEASE", tmp_path / "osrelease")
-        monkeypatch.setattr(ps, "_BINFMT_MISC", binfmt)
+        monkeypatch.setattr(sandbox_bwrap, "_OSRELEASE", tmp_path / "osrelease")
+        monkeypatch.setattr(sandbox_bwrap, "_BINFMT_MISC", binfmt)
 
     INTEROP = "enabled\ninterpreter /init\nflags: PF\noffset 0\nmagic 4d5a\n"
 
     def test_interop_on_is_named_with_the_way_out(self, tmp_path, monkeypatch):
         self.kernel(tmp_path, monkeypatch, "6.18.58.1-microsoft-standard-WSL2", {"WSLInterop": self.INTEROP})
-        assert "[interop] enabled=false" in ps._wsl_interop()
+        assert "[interop] enabled=false" in sandbox_bwrap._wsl_interop()
 
     def test_a_disabled_handler_is_not_interop(self, tmp_path, monkeypatch):
         self.kernel(tmp_path, monkeypatch, "6.18.58.1-microsoft-standard-WSL2",
                     {"WSLInterop": self.INTEROP.replace("enabled", "disabled", 1)})
-        assert ps._wsl_interop() == ""
+        assert sandbox_bwrap._wsl_interop() == ""
 
     def test_wsl_without_the_handler_is_not_interop(self, tmp_path, monkeypatch):
         self.kernel(tmp_path, monkeypatch, "6.18.58.1-microsoft-standard-WSL2", {})
-        assert ps._wsl_interop() == ""
+        assert sandbox_bwrap._wsl_interop() == ""
 
     def test_wsl_whose_handlers_cannot_be_seen_counts_as_interop(self, tmp_path, monkeypatch):
         self.kernel(tmp_path, monkeypatch, "6.18.58.1-microsoft-standard-WSL2", None)
-        assert ps._wsl_interop()
+        assert sandbox_bwrap._wsl_interop()
 
     def test_an_ordinary_kernel_is_not_wsl(self, tmp_path, monkeypatch):
         self.kernel(tmp_path, monkeypatch, "6.8.0-49-generic", None)
-        assert ps._wsl_interop() == ""
+        assert sandbox_bwrap._wsl_interop() == ""
 
     def test_interop_on_leaves_no_backend(self, monkeypatch):
         """Before bwrap is even looked for: the probe would pass, and the cage would not hold."""
-        monkeypatch.setattr(ps, "_backend_problem", "")  # restored afterwards; the probe sets it
-        monkeypatch.setattr(ps, "_wsl_interop", lambda: "this is WSL with Windows interop on")
-        monkeypatch.setattr(ps, "_BWRAP_PLACES", ())  # past the check, the probe would name a missing bwrap
-        assert ps._probe_bubblewrap() is None
-        assert ps._backend_problem == "this is WSL with Windows interop on"
+        monkeypatch.setattr(sandbox_core, "_backend_problem", "")  # restored afterwards; the probe sets it
+        monkeypatch.setattr(sandbox_bwrap, "_wsl_interop", lambda: "this is WSL with Windows interop on")
+        monkeypatch.setattr(sandbox_bwrap, "_BWRAP_PLACES", ())  # past the check, the probe would name a missing bwrap
+        assert sandbox_bwrap._probe_bubblewrap() is None
+        assert sandbox_core._backend_problem == "this is WSL with Windows interop on"

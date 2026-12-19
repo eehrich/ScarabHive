@@ -380,7 +380,7 @@ def add_entries(path: Path | str, entries: Sequence[str]) -> None:
 def _git_locks(state: State, project: Project, folder: Path) -> dict[Path, list[str]]:
     """The whole git directory for a command without git_writable, its hooks and config for every command. Nor may
     one move the directory away, or a folder it lies in, and put another there."""
-    from agent_system.utils.process_sandbox import _git_directory, _git_protected
+    from agent_system.utils.sandbox_git import _git_directory, _git_protected
     git, dot_git = _git_directory(folder), folder / ".git"
     always = (state.project_sid(project), project.account_sid)
     locks: dict[Path, list[str]] = {}
@@ -451,7 +451,7 @@ class WindowsAccounts:
 
     def wrap(self, sandbox: "ProcessSandbox", argv: tuple[str, ...], cwd: Path | str | None = None) -> Any:
         from agent_system import process_limits
-        from agent_system.utils.process_sandbox import ConfinedCommand, SandboxUnavailable
+        from agent_system.utils.sandbox_core import ConfinedCommand, SandboxUnavailable
 
         unsupported = unsupported_settings(sandbox)
         if unsupported:
@@ -763,7 +763,7 @@ def _new_project(state: State, root: str, say: Callable[[str], None]) -> Project
 def _apply(state: State, say: Callable[[str], None]) -> None:
     """Groups and folders as the state's projects want them, and the released ones without. The state is saved before
     a change that names something new or is still to be done: what broke off, the next run then still knows."""
-    from agent_system.utils.process_sandbox import SandboxUnavailable
+    from agent_system.utils.sandbox_core import SandboxUnavailable
     for folder in dict.fromkeys(f for project in state.projects for f in project.folders):
         if folder not in state.shut_out:
             number = 1 + max((int(name.rsplit("-", 1)[1]) for name, _ in state.shut_out.values()), default=0)
@@ -831,7 +831,8 @@ def _locked_below(folder: str) -> list[Path]:
 def _locked_in(folder: str) -> list[Path]:
     """Where lock_git put entries in *folder*."""
     from agent_system.utils import path_sandbox
-    from agent_system.utils.process_sandbox import SandboxUnavailable, _git_directory, _git_protected
+    from agent_system.utils.sandbox_core import SandboxUnavailable
+    from agent_system.utils.sandbox_git import _git_directory, _git_protected
     dot_git = Path(folder) / ".git"
     try:
         git = _git_directory(Path(folder))

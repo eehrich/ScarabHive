@@ -15,7 +15,7 @@ import pytest
 
 from agent_system import paths
 from agent_system.config import AgentSystemConfig, ToolServerConfig
-from agent_system.utils.process_sandbox import ConfinedCommand
+from agent_system.utils.sandbox_core import ConfinedCommand
 from plugins.terminal.server import TerminalServer
 
 

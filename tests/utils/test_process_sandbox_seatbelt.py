@@ -22,8 +22,10 @@ from pathlib import Path
 
 import pytest
 
+from agent_system.utils import sandbox_bwrap, sandbox_core, sandbox_seatbelt
 from agent_system.utils import process_sandbox as ps
-from agent_system.utils.process_sandbox import ProcessSandbox, SandboxUnavailable
+from agent_system.utils.process_sandbox import ProcessSandbox
+from agent_system.utils.sandbox_core import SandboxUnavailable
 from seatbelt_rig import Area, on_macos, probe_scratch_in, probed_seatbelt, seatbelt_area
 
 try:
@@ -550,13 +552,13 @@ class TestFailClosed:
         return str(fake)
 
     def test_a_missing_sandbox_exec_raises(self, area, monkeypatch):
-        monkeypatch.setattr(ps, "_SANDBOX_EXEC", str(area.root / "absent"))
+        monkeypatch.setattr(sandbox_seatbelt, "_SANDBOX_EXEC", str(area.root / "absent"))
         with pytest.raises(SandboxUnavailable, match="does not exist"):
             ProcessSandbox(mode="read-only", workspace_root=area.ws).confine(["/usr/bin/true"])
 
     def test_a_sandbox_exec_that_cannot_apply_a_profile_raises(self, area, monkeypatch):
         """What a nested sandbox looks like: ``sandbox_apply`` fails, exit 71."""
-        monkeypatch.setattr(ps, "_SANDBOX_EXEC", self._fake(
+        monkeypatch.setattr(sandbox_seatbelt, "_SANDBOX_EXEC", self._fake(
             area, "echo 'sandbox-exec: sandbox_apply: Operation not permitted' >&2; exit 71\n"))
         with pytest.raises(SandboxUnavailable, match="failed its probe"):
             ProcessSandbox(mode="read-only", workspace_root=area.ws).confine(["/usr/bin/true"])
@@ -564,7 +566,7 @@ class TestFailClosed:
     def test_a_sandbox_exec_that_runs_without_enforcing_raises(self, area, monkeypatch):
         """The deprecated tool turned into a pass-through: it starts the
         command and applies nothing. Presence and exit code look fine."""
-        monkeypatch.setattr(ps, "_SANDBOX_EXEC", self._fake(
+        monkeypatch.setattr(sandbox_seatbelt, "_SANDBOX_EXEC", self._fake(
             area, 'while [ "$1" != "--" ]; do shift; done; shift; exec "$@"\n'))
         with pytest.raises(SandboxUnavailable, match="does not enforce"):
             ProcessSandbox(mode="read-only", workspace_root=area.ws).confine(["/usr/bin/true"])
@@ -572,7 +574,7 @@ class TestFailClosed:
     def test_a_real_profile_that_lets_a_write_through_is_refused(self, area, monkeypatch):
         """The probe tries a forbidden write with the profile commands get,
         not with one of its own: a broken rule is caught before first use."""
-        monkeypatch.setattr(ps, "_SEATBELT_TAIL", ps._SEATBELT_TAIL + "(allow file-write*)\n")
+        monkeypatch.setattr(sandbox_seatbelt, "_SEATBELT_TAIL", sandbox_seatbelt._SEATBELT_TAIL + "(allow file-write*)\n")
         with pytest.raises(SandboxUnavailable, match="does not enforce"):
             ProcessSandbox(mode="read-only", workspace_root=area.ws).confine(["/usr/bin/true"])
         assert not list(area.root.glob("scarabhive-sandbox-probe-*")), "the probe left its scratch"
@@ -581,7 +583,7 @@ class TestFailClosed:
         real = os.pathconf
 
         def pathconf(path, name):
-            if name == ps._PC_CASE_SENSITIVE and str(path) == "/private/var/folders":
+            if name == sandbox_seatbelt._PC_CASE_SENSITIVE and str(path) == "/private/var/folders":
                 return 1
             return real(path, name)
 
@@ -594,7 +596,7 @@ class TestFailClosed:
         program of the user. Checked on a stand-in: never on the real one."""
         stand_in = area.root / "temp"
         stand_in.mkdir()
-        backend = ps._Seatbelt(ps._SANDBOX_EXEC, str(stand_in))
+        backend = sandbox_seatbelt._Seatbelt(sandbox_seatbelt._SANDBOX_EXEC, str(stand_in))
         confined = backend.wrap(ProcessSandbox(mode="read-only"),
                                 ("/bin/sh", "-c", f"rmdir '{stand_in}'"), None)
         result = subprocess.run(confined.argv, capture_output=True, text=True, timeout=60)
@@ -608,7 +610,7 @@ class TestFailClosed:
         real = os.pathconf
 
         def pathconf(path, name):
-            if name == ps._PC_CASE_SENSITIVE and str(path) == str(area.root):
+            if name == sandbox_seatbelt._PC_CASE_SENSITIVE and str(path) == str(area.root):
                 return 1
             return real(path, name)
 
@@ -620,7 +622,7 @@ class TestFailClosed:
         real = os.pathconf
 
         def pathconf(path, name):
-            if name == ps._PC_CASE_SENSITIVE and str(path) == str(area.root):
+            if name == sandbox_seatbelt._PC_CASE_SENSITIVE and str(path) == str(area.root):
                 raise OSError(22, "Invalid argument")
             return real(path, name)
 
@@ -640,7 +642,7 @@ class TestTheFirstConfineIsLogged:
             self.enforcement = enforcement
 
         def wrap(self, sandbox, argv, cwd):
-            return ps.ConfinedCommand(argv=("stub", *argv), enforcement=self.enforcement,
+            return sandbox_core.ConfinedCommand(argv=("stub", *argv), enforcement=self.enforcement,
                                       backend=self.name)
 
     @pytest.fixture(autouse=True)
@@ -675,8 +677,8 @@ class TestSelectionFollowsThePlatform:
         monkeypatch.setenv("ProgramData", str(tmp_path))  # not this machine's Windows setup
         ps.reset_backend_cache()
         calls = []
-        monkeypatch.setattr(ps, "_probe_seatbelt", lambda: calls.append("seatbelt") or "SB")
-        monkeypatch.setattr(ps, "_probe_bubblewrap", lambda: calls.append("bwrap") or "BW")
+        monkeypatch.setattr(sandbox_seatbelt, "_probe_seatbelt", lambda: calls.append("seatbelt") or "SB")
+        monkeypatch.setattr(sandbox_bwrap, "_probe_bubblewrap", lambda: calls.append("bwrap") or "BW")
         yield calls
         ps.reset_backend_cache()
 

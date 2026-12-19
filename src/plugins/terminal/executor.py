@@ -9,7 +9,8 @@ import time
 import weakref
 from typing import Dict, Optional
 
-from agent_system.utils.process_sandbox import ProcessSandbox, SandboxUnavailable
+from agent_system.utils.process_sandbox import ProcessSandbox
+from agent_system.utils.sandbox_core import SandboxUnavailable
 from .security import CommandSecurityValidator
 
 logger = logging.getLogger(__name__)

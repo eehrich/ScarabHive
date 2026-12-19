@@ -206,6 +206,7 @@ small enough to review on its own. Order: shared mechanism first, then its users
 | `file_ops/textsearch.py` | Done: `search_globs.py`, `text_sniff.py`, `walk_rules.py` (ignore files, hidden entries, the secret seam read as `walk_rules.is_secret`), `file_walk.py`, `search_hits.py`, `textsearch_rg.py` (the ripgrep path); `textsearch.py` keeps `find_files`, `grep`, `list_directory` |
 | `agent_system/utils/multimodal_tool_content.py` | Done: `multimodal_media.py` (limits, image checks, frozen copies, audio conversion, `encode_multimodal_item`); `multimodal_tool_content.py` keeps the provider-specific injection builders |
 | `file_ops/operations.py` | Done: `safe_write.py` (temp-file write, one writer per path, secrets refusal), `edit_text.py` (line endings, encodings, matching, the regex edit and the diagnosis of a miss); `edit_file_safe` 316 → ~110 lines |
+| `agent_system/utils/process_sandbox.py` | Done: `sandbox_core.py` (shared types, private places, the backend problem), `sandbox_git.py` (`.git` rules), `sandbox_bwrap.py` (bubblewrap, its probe, the seccomp filter), `sandbox_seatbelt.py` (Seatbelt, its probe); `process_sandbox.py` keeps `ProcessSandbox`, the defaults and the backend choice |
 | `image_compose/compositor.py` | Done: `layout.py` (error, pixel cap, sizes, colours, positions), `typefaces.py`, `analysis.py`, `image_layer.py` (with the cutout), `text_layer.py`, `shape_layers.py`, `svg_layer.py`, `canvas_layer.py`; `compositor.py` keeps `compose()`, the dispatch and the overlap warnings |
 
 ### P3 -- Contracts instead of internals

@@ -21,6 +21,7 @@ from typing import Iterator
 
 import pytest
 
+from agent_system.utils import sandbox_core, sandbox_seatbelt
 from agent_system.utils import process_sandbox as ps
 
 on_macos = pytest.mark.skipif(
@@ -43,8 +44,8 @@ def seatbelt_area() -> Iterator[Area]:
     base = os.environ.get("SCARABHIVE_SANDBOX_TEST_DIR") or "/private/tmp"
     made = Path(tempfile.mkdtemp(prefix="seatbelt-", dir=base))
     try:
-        root = Path(ps._kernel_path(made))
-        user_temp = ps._kernel_path(os.confstr(ps._CS_DARWIN_USER_TEMP_DIR))
+        root = Path(sandbox_seatbelt._kernel_path(made))
+        user_temp = sandbox_seatbelt._kernel_path(os.confstr(sandbox_seatbelt._CS_DARWIN_USER_TEMP_DIR))
         assert not (str(root) + "/").startswith(user_temp + "/"), \
             f"{root} lies inside the user temp directory {user_temp}"
         # The two-spelling tests need the /tmp firmlink above the area.
@@ -64,16 +65,16 @@ def probe_scratch_in(directory: Path) -> Iterator[None]:
     In production that is the user's cache directory; tests keep every write,
     even an intended-to-fail one, inside their own area.
     """
-    original = ps._probe_scratch_parent
-    ps._probe_scratch_parent = lambda: str(directory)
+    original = sandbox_seatbelt._probe_scratch_parent
+    sandbox_seatbelt._probe_scratch_parent = lambda: str(directory)
     try:
         yield
     finally:
-        ps._probe_scratch_parent = original
+        sandbox_seatbelt._probe_scratch_parent = original
 
 
 @contextmanager
-def probed_seatbelt() -> Iterator["ps._Seatbelt"]:
+def probed_seatbelt() -> Iterator["sandbox_seatbelt._Seatbelt"]:
     """A freshly probed backend. A failing probe fails the test -- a skip
     would turn a broken profile into a green run. The probe's scratch goes
     into a fresh area of its own."""
@@ -81,8 +82,8 @@ def probed_seatbelt() -> Iterator["ps._Seatbelt"]:
     try:
         with seatbelt_area() as scratch, probe_scratch_in(scratch.root):
             backend = ps._select_backend()
-            assert isinstance(backend, ps._Seatbelt), \
-                f"sandbox-exec is not usable here: {ps._backend_problem}"
+            assert isinstance(backend, sandbox_seatbelt._Seatbelt), \
+                f"sandbox-exec is not usable here: {sandbox_core._backend_problem}"
         yield backend
     finally:
         ps.reset_backend_cache()

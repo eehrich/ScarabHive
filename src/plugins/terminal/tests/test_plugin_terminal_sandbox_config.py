@@ -13,6 +13,7 @@ import logging
 import pytest
 
 from agent_system.config.models import AgentSystemConfig, ToolServerConfig
+from agent_system.utils import sandbox_bwrap, sandbox_core
 from agent_system.utils import process_sandbox as ps
 from plugins.terminal import server as server_module
 from plugins.terminal.server import TerminalServer
@@ -44,8 +45,8 @@ def setting(monkeypatch):
     def install(value, backend=True):
         monkeypatch.setattr(server_module, "configured_default", lambda path=None: value)
         monkeypatch.setattr(ps, "_host", lambda: "linux")
-        monkeypatch.setattr(ps, "_select_backend", lambda: ps._Bubblewrap("/usr/bin/bwrap") if backend else None)
-        monkeypatch.setattr(ps, "_backend_problem", "" if backend else "bwrap is not installed")
+        monkeypatch.setattr(ps, "_select_backend", lambda: sandbox_bwrap._Bubblewrap("/usr/bin/bwrap") if backend else None)
+        monkeypatch.setattr(sandbox_core, "_backend_problem", "" if backend else "bwrap is not installed")
         monkeypatch.setattr(ps, "_warned", set())
     return install
 

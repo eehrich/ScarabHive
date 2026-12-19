@@ -543,12 +543,13 @@ def test_one_relative_path_names_one_file_in_the_shell_and_the_file_tools(config
 def test_the_coders_shell_can_commit_where_it_is_confined(config, monkeypatch):
     """Confined, a shell does not write the workspace's .git unless its config says so -- and the coder commits
     when the user asks, and gives a second writer a worktree."""
+    from agent_system.utils import sandbox_bwrap
     from agent_system.utils import process_sandbox
     from plugins.terminal.plugin import PLUGIN_FACTORY as TERMINAL
     from plugins.terminal import server
 
     monkeypatch.setattr(server, "configured_default", lambda path=None: "auto")
-    monkeypatch.setattr(process_sandbox, "_select_backend", lambda: process_sandbox._Bubblewrap("/usr/bin/bwrap"))
+    monkeypatch.setattr(process_sandbox, "_select_backend", lambda: sandbox_bwrap._Bubblewrap("/usr/bin/bwrap"))
     monkeypatch.setattr(process_sandbox, "_host", lambda: "linux")
     shell = TERMINAL(name="coder_shell", system_config=config,
                      server_config=get_tool_server_config("coder_shell", config))

@@ -15,7 +15,8 @@ import pytest
 from agent_system.utils import process_sandbox as ps
 from agent_system.utils import windows_sandbox as ws
 from agent_system.utils import windows_sandbox_starter as starter
-from agent_system.utils.process_sandbox import ProcessSandbox, SandboxUnavailable
+from agent_system.utils.process_sandbox import ProcessSandbox
+from agent_system.utils.sandbox_core import SandboxUnavailable
 
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="paths and security descriptors of Windows")
 

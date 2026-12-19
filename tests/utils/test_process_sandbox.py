@@ -21,23 +21,22 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parents[2] / "src"))
 
+from agent_system.utils import sandbox_bwrap, sandbox_core, sandbox_git, sandbox_seatbelt
 from agent_system.utils import process_sandbox as ps
-from agent_system.utils.process_sandbox import (
-    ProcessSandbox,
-    SandboxUnavailable,
-)
+from agent_system.utils.process_sandbox import ProcessSandbox
+from agent_system.utils.sandbox_core import SandboxUnavailable
 
 CMD = ("/bin/bash", "-c", "echo hi")
-_PRIVATE_PLACES = ps._private_places  # the real one, before no_private_places stands in for it
+_PRIVATE_PLACES = sandbox_core._private_places  # the real one, before no_private_places stands in for it
 
 
 @pytest.fixture(autouse=True)
 def no_private_places(tmp_path, monkeypatch):
     """Private places that do not exist: the argv of a test stays its own, not this installation's."""
     gone = tmp_path / "no-installation"
-    monkeypatch.setattr(ps, "_private_places", lambda: (gone / "config", (gone / "users.db",), (gone / "sessions",)))
-    monkeypatch.setattr(ps, "_first_files", {})  # what this process hid so far: no other test's folders
-    monkeypatch.setattr(ps, "_first_folders", {})
+    monkeypatch.setattr(sandbox_core, "_private_places", lambda: (gone / "config", (gone / "users.db",), (gone / "sessions",)))
+    monkeypatch.setattr(sandbox_core, "_first_files", {})  # what this process hid so far: no other test's folders
+    monkeypatch.setattr(sandbox_core, "_first_folders", {})
 
 
 @pytest.fixture
@@ -49,7 +48,7 @@ def no_backend(monkeypatch):
 @pytest.fixture
 def bubblewrap(monkeypatch):
     """A host with a working bwrap, without needing one installed."""
-    monkeypatch.setattr(ps, "_select_backend", lambda: ps._Bubblewrap("/usr/bin/bwrap"))
+    monkeypatch.setattr(ps, "_select_backend", lambda: sandbox_bwrap._Bubblewrap("/usr/bin/bwrap"))
 
 
 
@@ -126,7 +125,7 @@ class TestFailClosed:
 class TestBubblewrapArgv:
     @staticmethod
     def _wrap(mode, root="/ws", cwd=None):
-        return ps._Bubblewrap("/usr/bin/bwrap").wrap(
+        return sandbox_bwrap._Bubblewrap("/usr/bin/bwrap").wrap(
             ProcessSandbox(mode=mode, workspace_root=Path(root)), CMD, cwd)
 
     def test_the_command_is_last_and_separated(self):
@@ -189,11 +188,11 @@ class TestBubblewrapArgv:
         workspace = types.SimpleNamespace(stat=lambda: types.SimpleNamespace(st_uid=uid, st_gid=gid, st_mode=mode))
         if refused:
             with pytest.raises(SandboxUnavailable, match="belongs to another user"):
-                ps._refuse_a_foreign_workspace(workspace)
+                sandbox_git._refuse_a_foreign_workspace(workspace)
         else:
-            ps._refuse_a_foreign_workspace(workspace)
+            sandbox_git._refuse_a_foreign_workspace(workspace)
         asked = []
-        monkeypatch.setattr(ps, "_refuse_a_foreign_workspace", asked.append)
+        monkeypatch.setattr(sandbox_git, "_refuse_a_foreign_workspace", asked.append)
         monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
         self._wrap("workspace-write", root=str(tmp_path))
         assert asked == [tmp_path]
@@ -207,10 +206,10 @@ class TestBubblewrapArgv:
             raise SandboxUnavailable("belongs to another user")
 
         monkeypatch.setattr(ps, "default_mode", lambda setting: ("workspace-write", ""))
-        monkeypatch.setattr(ps, "_refuse_a_foreign_workspace", refuse)
-        monkeypatch.setattr(ps, "_is_root", lambda: False)
+        monkeypatch.setattr(sandbox_git, "_refuse_a_foreign_workspace", refuse)
+        monkeypatch.setattr(sandbox_git, "_is_root", lambda: False)
         assert ProcessSandbox.from_config(config, base=tmp_path, default="auto").confines
-        monkeypatch.setattr(ps, "_is_root", lambda: True)
+        monkeypatch.setattr(sandbox_git, "_is_root", lambda: True)
         sandbox = ProcessSandbox.from_config(config, base=tmp_path, default="auto")
         assert sandbox.confines is confined
         assert ("belongs to another user" in sandbox.unconfined_because) is not confined
@@ -283,7 +282,7 @@ class TestBubblewrapGitMetadata:
 
     def test_hooks_and_configs_are_bound_read_only_after_the_workspace(self, tmp_path):
         git = self._repo(tmp_path)
-        argv = ps._Bubblewrap("/usr/bin/bwrap").wrap(
+        argv = sandbox_bwrap._Bubblewrap("/usr/bin/bwrap").wrap(
             ProcessSandbox(mode="workspace-write", workspace_root=tmp_path, git_writable=True), CMD, None).argv
         expected = {str(p) for p in (git / "hooks", git / "config",
                                      git / "modules/libs/sub/hooks", git / "modules/libs/sub/config",
@@ -297,7 +296,7 @@ class TestBubblewrapGitMetadata:
         """A mount point cannot be renamed or removed: no prepared directory
         can take the place of .git."""
         git = self._repo(tmp_path)
-        argv = ps._Bubblewrap("/usr/bin/bwrap").wrap(
+        argv = sandbox_bwrap._Bubblewrap("/usr/bin/bwrap").wrap(
             ProcessSandbox(mode="workspace-write", workspace_root=tmp_path, git_writable=True), CMD, None).argv
         assert str(git) in self._pairs(argv, "--bind")
 
@@ -305,7 +304,7 @@ class TestBubblewrapGitMetadata:
         """A writable bind follows a link in its source, and a command may make one there: .git/worktrees as a
         link gave the next command the folder above the workspace (measured)."""
         git = self._repo(tmp_path)
-        argv = ps._Bubblewrap("/usr/bin/bwrap").wrap(
+        argv = sandbox_bwrap._Bubblewrap("/usr/bin/bwrap").wrap(
             ProcessSandbox(mode="workspace-write", workspace_root=tmp_path, git_writable=True), CMD, None).argv
         assert self._pairs(argv, "--bind") == {str(tmp_path), str(git)}
 
@@ -313,7 +312,7 @@ class TestBubblewrapGitMetadata:
         """The walk stops at each git directory: a branch named config is a
         ref, and commits must go on."""
         git = self._repo(tmp_path)
-        argv = ps._Bubblewrap("/usr/bin/bwrap").wrap(
+        argv = sandbox_bwrap._Bubblewrap("/usr/bin/bwrap").wrap(
             ProcessSandbox(mode="workspace-write", workspace_root=tmp_path, git_writable=True), CMD, None).argv
         bound = self._pairs(argv, "--ro-bind")
         assert str(git / "refs/heads/config") not in bound
@@ -323,7 +322,7 @@ class TestBubblewrapGitMetadata:
         """Binding only hooks and config left .git/commondir, which sends the next git to a directory of the
         command's own, and a submodule's HEAD, without which its config was no longer recognised (measured)."""
         git = self._repo(tmp_path)
-        argv = ps._Bubblewrap("/usr/bin/bwrap").wrap(ProcessSandbox.from_config(
+        argv = sandbox_bwrap._Bubblewrap("/usr/bin/bwrap").wrap(ProcessSandbox.from_config(
             {"mode": "workspace-write"}, base=tmp_path), CMD, None).argv
         assert self._pairs(argv, "--bind") == {str(tmp_path)}
         assert str(git) in self._pairs(argv, "--ro-bind")
@@ -342,18 +341,18 @@ class TestBubblewrapGitMetadata:
     @pytest.mark.parametrize("writable", [False, True])
     def test_a_gitfile_is_bound_read_only(self, tmp_path, writable):
         (tmp_path / ".git").write_text("gitdir: /elsewhere/.git/worktrees/x\n")
-        argv = ps._Bubblewrap("/usr/bin/bwrap").wrap(
+        argv = sandbox_bwrap._Bubblewrap("/usr/bin/bwrap").wrap(
             ProcessSandbox(mode="workspace-write", workspace_root=tmp_path, git_writable=writable), CMD, None).argv
         assert str(tmp_path / ".git") in self._pairs(argv, "--ro-bind")
 
     def test_no_repository_no_extra_binds(self, tmp_path):
-        argv = ps._Bubblewrap("/usr/bin/bwrap").wrap(
+        argv = sandbox_bwrap._Bubblewrap("/usr/bin/bwrap").wrap(
             ProcessSandbox(mode="workspace-write", workspace_root=tmp_path), CMD, None).argv
         assert argv.count("--bind") == 1
 
     def test_read_only_mode_needs_none(self, tmp_path):
         self._repo(tmp_path)
-        argv = ps._Bubblewrap("/usr/bin/bwrap").wrap(
+        argv = sandbox_bwrap._Bubblewrap("/usr/bin/bwrap").wrap(
             ProcessSandbox(mode="read-only", workspace_root=tmp_path), CMD, None).argv
         assert "--bind" not in argv
         assert argv.count("--ro-bind") == 2
@@ -365,7 +364,7 @@ class TestWhereTheGitDirectoryLies:
     @staticmethod
     def _argv(root, **fields):
         sandbox = ProcessSandbox(mode="workspace-write", workspace_root=root, **fields)
-        return list(ps._Bubblewrap("/usr/bin/bwrap").wrap(sandbox, CMD, None).argv)
+        return list(sandbox_bwrap._Bubblewrap("/usr/bin/bwrap").wrap(sandbox, CMD, None).argv)
 
     def test_a_git_directory_a_gitfile_names_in_the_workspace_is_locked_and_held_in_place(self, tmp_path):
         bare = tmp_path / "repos" / ".bare"
@@ -457,7 +456,7 @@ class TestWhereTheGitDirectoryLies:
             def fail(path, error=error):
                 raise error
             with monkeypatch.context() as patched:
-                patched.setattr(ps, "_git_directory", fail)
+                patched.setattr(sandbox_git, "_git_directory", fail)
                 with pytest.raises(SandboxUnavailable, match="cannot be read"):
                     self._argv(tmp_path)
 
@@ -592,39 +591,39 @@ class TestBubblewrapIsFoundOnlyWhereRootPutIt:
     @staticmethod
     def stand_in(monkeypatch, *, escapes: bool):
         """A trusted bwrap at a fixed place that writes inside, and outside when ``escapes``."""
-        monkeypatch.setattr(ps, "_BWRAP_PLACES", (sys.executable,))
-        monkeypatch.setattr(ps, "_not_ours_to_trust", lambda executable: "")
+        monkeypatch.setattr(sandbox_bwrap, "_BWRAP_PLACES", (sys.executable,))
+        monkeypatch.setattr(sandbox_bwrap, "_not_ours_to_trust", lambda executable: "")
         script = ("import pathlib, sys; pathlib.Path(sys.argv[1]).touch()"
                   + ("; pathlib.Path(sys.argv[2]).touch()" if escapes else ""))
 
         def wrap(self, sandbox, argv, cwd):
             # argv is ("/bin/sh", "-c", <script>, inside, outside): the probe's own command
-            return ps.ConfinedCommand(argv=(sys.executable, "-c", script, *argv[3:]),
+            return sandbox_core.ConfinedCommand(argv=(sys.executable, "-c", script, *argv[3:]),
                                       enforcement="full", backend="bubblewrap")
-        monkeypatch.setattr(ps._Bubblewrap, "wrap", wrap)
+        monkeypatch.setattr(sandbox_bwrap._Bubblewrap, "wrap", wrap)
 
     def test_bwrap_is_never_looked_up_on_path(self, monkeypatch):
-        monkeypatch.setattr(ps, "_BWRAP_PLACES", ())
-        monkeypatch.setattr(ps.shutil, "which", lambda name, *a, **k: sys.executable)
-        assert ps._probe_bubblewrap() is None
-        assert "not installed" in ps._backend_problem
+        monkeypatch.setattr(sandbox_bwrap, "_BWRAP_PLACES", ())
+        monkeypatch.setattr(sandbox_bwrap.shutil, "which", lambda name, *a, **k: sys.executable)
+        assert sandbox_bwrap._probe_bubblewrap() is None
+        assert "not installed" in sandbox_core._backend_problem
 
     def test_a_bwrap_that_does_not_confine_fails_the_bait(self, monkeypatch):
         self.stand_in(monkeypatch, escapes=True)
-        assert ps._probe_bubblewrap() is None
-        assert "does not enforce" in ps._backend_problem
+        assert sandbox_bwrap._probe_bubblewrap() is None
+        assert "does not enforce" in sandbox_core._backend_problem
 
     def test_a_bwrap_that_confines_is_taken(self, monkeypatch):
         self.stand_in(monkeypatch, escapes=False)
-        backend = ps._probe_bubblewrap()
+        backend = sandbox_bwrap._probe_bubblewrap()
         # The probe takes the resolved path: a venv's python is a symlink.
-        assert backend is not None and backend.executable == os.path.realpath(sys.executable), ps._backend_problem
+        assert backend is not None and backend.executable == os.path.realpath(sys.executable), sandbox_core._backend_problem
 
     def test_a_bwrap_others_could_have_planted_is_refused(self, monkeypatch):
         self.stand_in(monkeypatch, escapes=False)
-        monkeypatch.setattr(ps, "_not_ours_to_trust", lambda executable: "/x is writable by others than root")
-        assert ps._probe_bubblewrap() is None
-        assert "not trusted" in ps._backend_problem
+        monkeypatch.setattr(sandbox_bwrap, "_not_ours_to_trust", lambda executable: "/x is writable by others than root")
+        assert sandbox_bwrap._probe_bubblewrap() is None
+        assert "not trusted" in sandbox_core._backend_problem
 
     @pytest.mark.skipif(os.name == "nt", reason="Windows reports every file as root's (st_uid 0)")
     def test_a_file_of_an_ordinary_user_is_not_trusted(self, tmp_path):
@@ -632,7 +631,7 @@ class TestBubblewrapIsFoundOnlyWhereRootPutIt:
             pytest.skip("as root the file belongs to root")
         planted = tmp_path / "bwrap"
         planted.write_text("#!/bin/sh\n")
-        assert "does not belong to root" in ps._not_ours_to_trust(str(planted))
+        assert "does not belong to root" in sandbox_bwrap._not_ours_to_trust(str(planted))
 
 
 class TestPrivatePlacesAreHidden:
@@ -653,20 +652,20 @@ class TestPrivatePlacesAreHidden:
         (data / "users.db").write_text("")
         (data / "users.db-wal").write_text("")
         stores = tuple(data / f"users.db{suffix}" for suffix in ("", "-wal", "-shm", "-journal"))
-        monkeypatch.setattr(ps, "_private_places", lambda: (secrets, stores, (data / "sessions",)))
+        monkeypatch.setattr(sandbox_core, "_private_places", lambda: (secrets, stores, (data / "sessions",)))
         real = lambda p: os.path.realpath(p)  # noqa: E731
         return {"install": install, "secrets": real(secrets), "data": data, "real": real,
                 "sessions": real(data / "sessions")}
 
     @staticmethod
     def _bwrap(mode, root):
-        return list(ps._Bubblewrap("/usr/bin/bwrap").wrap(
+        return list(sandbox_bwrap._Bubblewrap("/usr/bin/bwrap").wrap(
             ProcessSandbox(mode=mode, workspace_root=Path(root)), CMD, None).argv)
 
     @staticmethod
     def _held(tmp_path, *roots):
         sandbox = ProcessSandbox(mode="read-only", workspace_root=tmp_path / "ws", readable_roots=tuple(roots))
-        return list(ps._Bubblewrap("/usr/bin/bwrap").wrap(sandbox, CMD, None).argv)
+        return list(sandbox_bwrap._Bubblewrap("/usr/bin/bwrap").wrap(sandbox, CMD, None).argv)
 
     def test_under_readable_roots_a_place_nobody_sees_is_not_masked(self, places, tmp_path):
         """A mask in the empty root makes the place's path appear (measured: config/'s other files read)."""
@@ -748,9 +747,9 @@ class TestPrivatePlacesAreHidden:
             sandbox.confine(CMD)
 
     def test_seatbelt_denies_them_by_path_after_the_workspace(self, places, tmp_path, monkeypatch):
-        monkeypatch.setattr(ps, "_kernel_path", lambda p: str(p))
-        monkeypatch.setattr(ps, "_case_sensitive_ancestor", lambda p: None)
-        argv = list(ps._Seatbelt("/usr/bin/sandbox-exec", str(tmp_path / "t")).wrap(
+        monkeypatch.setattr(sandbox_seatbelt, "_kernel_path", lambda p: str(p))
+        monkeypatch.setattr(sandbox_seatbelt, "_case_sensitive_ancestor", lambda p: None)
+        argv = list(sandbox_seatbelt._Seatbelt("/usr/bin/sandbox-exec", str(tmp_path / "t")).wrap(
             ProcessSandbox(mode="workspace-write", workspace_root=tmp_path / "ws"), CMD, None).argv)
         profile = argv[argv.index("-p") + 1]
         deny = profile.index("(deny file-read* file-write*")
@@ -786,12 +785,12 @@ class TestAMaskCannotBeSlippedOff:
         monkeypatch.setattr(path_sandbox, "private_places", lambda: (
             now["config"], now["data"] / "users.db", (now["data"] / "sessions",)))
         monkeypatch.setattr(path_sandbox, "private_files", lambda: ())
-        monkeypatch.setattr(ps, "_private_places", _PRIVATE_PLACES)
+        monkeypatch.setattr(sandbox_core, "_private_places", _PRIVATE_PLACES)
         return root, now
 
     @staticmethod
     def _argv(root, mode="workspace-write"):
-        argv = list(ps._Bubblewrap("/usr/bin/bwrap").wrap(
+        argv = list(sandbox_bwrap._Bubblewrap("/usr/bin/bwrap").wrap(
             ProcessSandbox(mode=mode, workspace_root=root), CMD, None).argv)
         return argv[:argv.index("--")]
 
@@ -907,7 +906,7 @@ class TestTheNamedSecretsFileIsHidden:
 
         gone = tmp_path / "no-installation"
         monkeypatch.setattr(path_sandbox, "private_places", lambda: (gone / "config", gone / "users.db", ()))
-        monkeypatch.setattr(ps, "_private_places", _PRIVATE_PLACES)
+        monkeypatch.setattr(sandbox_core, "_private_places", _PRIVATE_PLACES)
         file = tmp_path / "etc" / "env"
         file.parent.mkdir()
         file.write_text("KEY=x\n")
@@ -915,15 +914,15 @@ class TestTheNamedSecretsFileIsHidden:
         return file
 
     def test_bubblewrap_binds_dev_null_over_it(self, named, tmp_path):
-        argv = list(ps._Bubblewrap("/usr/bin/bwrap").wrap(
+        argv = list(sandbox_bwrap._Bubblewrap("/usr/bin/bwrap").wrap(
             ProcessSandbox(mode="read-only", workspace_root=tmp_path / "ws"), CMD, None).argv)
         at = argv.index(os.path.realpath(named))
         assert argv[at - 2:at] == ["--ro-bind", "/dev/null"]
 
     def test_seatbelt_denies_it_and_its_folder_may_not_be_renamed(self, named, tmp_path, monkeypatch):
-        monkeypatch.setattr(ps, "_kernel_path", lambda p: str(p))
-        monkeypatch.setattr(ps, "_case_sensitive_ancestor", lambda p: None)
-        argv = list(ps._Seatbelt("/usr/bin/sandbox-exec", str(tmp_path / "t")).wrap(
+        monkeypatch.setattr(sandbox_seatbelt, "_kernel_path", lambda p: str(p))
+        monkeypatch.setattr(sandbox_seatbelt, "_case_sensitive_ancestor", lambda p: None)
+        argv = list(sandbox_seatbelt._Seatbelt("/usr/bin/sandbox-exec", str(tmp_path / "t")).wrap(
             ProcessSandbox(mode="read-only", workspace_root=tmp_path / "ws"), CMD, None).argv)
         profile = argv[argv.index("-p") + 1]
         params = {argv[i + 1].split("=", 1)[0]: argv[i + 1].split("=", 1)[1]
@@ -945,16 +944,16 @@ class TestReadableRoots:
         sandbox = ProcessSandbox.from_config(
             {"mode": mode, "workspace_root": str(tmp_path / "ws"),
              "readable_roots": [str(tmp_path / "listed")] if roots is None else list(roots)}, base=tmp_path)
-        return list(ps._Bubblewrap("/usr/bin/bwrap").wrap(sandbox, CMD, None).argv), sandbox
+        return list(sandbox_bwrap._Bubblewrap("/usr/bin/bwrap").wrap(sandbox, CMD, None).argv), sandbox
 
     def test_the_root_is_empty_and_the_readable_places_are_bound_into_it(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(ps.os.path, "islink", lambda p: False)  # a merged /usr links /bin: its own test below
+        monkeypatch.setattr(sandbox_core.os.path, "islink", lambda p: False)  # a merged /usr links /bin: its own test below
         argv, sandbox = self._argv(tmp_path)
         assert ["--ro-bind", "/", "/"] not in [argv[i:i + 3] for i in range(len(argv))]
         start = argv.index("--tmpfs")
         assert argv[start:start + 2] == ["--tmpfs", "/"]
         listed = str(tmp_path / "listed")
-        for root in (*ps._PLATFORM_READ_ROOTS, listed):
+        for root in (*sandbox_bwrap._PLATFORM_READ_ROOTS, listed):
             at = argv.index(root)
             assert argv[at - 1:at + 2] == ["--ro-bind-try", root, root] and at > start, root
         workspace = argv.index(str(sandbox.workspace_root))
@@ -963,7 +962,7 @@ class TestReadableRoots:
     @staticmethod
     def _plain(*roots):
         sandbox = ProcessSandbox(mode="read-only", workspace_root=Path("/srv/ws"), readable_roots=tuple(map(Path, roots)))
-        return list(ps._Bubblewrap("/usr/bin/bwrap").wrap(sandbox, CMD, None).argv)
+        return list(sandbox_bwrap._Bubblewrap("/usr/bin/bwrap").wrap(sandbox, CMD, None).argv)
 
     def test_the_roots_lie_under_the_sandboxs_own_mounts_but_one_below_tmp_over_its_tmpfs(self):
         """A root of / bound after /dev, /proc and /tmp showed the host's /proc (other processes' environment);
@@ -991,9 +990,9 @@ class TestReadableRoots:
     def test_a_system_directory_linking_into_another_is_recreated_as_the_link(self, monkeypatch):
         """/lib -> usr/lib bound showed /usr/lib's files a second time, beyond the masks (measured)."""
         real_islink, real_realpath = os.path.islink, os.path.realpath
-        monkeypatch.setattr(ps.os.path, "islink", lambda p: p == "/lib" or real_islink(p))
-        monkeypatch.setattr(ps.os.path, "realpath", lambda p, **kw: "/usr/lib" if p == "/lib" else real_realpath(p))
-        monkeypatch.setattr(ps.os, "readlink", lambda p: "usr/lib")
+        monkeypatch.setattr(sandbox_core.os.path, "islink", lambda p: p == "/lib" or real_islink(p))
+        monkeypatch.setattr(sandbox_core.os.path, "realpath", lambda p, **kw: "/usr/lib" if p == "/lib" else real_realpath(p))
+        monkeypatch.setattr(sandbox_core.os, "readlink", lambda p: "usr/lib")
         argv = self._plain("/srv/docs")
         at = argv.index("/lib")
         assert argv[at - 2:at + 1] == ["--symlink", "usr/lib", "/lib"]
@@ -1002,8 +1001,8 @@ class TestReadableRoots:
         """/etc/resolv.conf links into /run or /mnt/wsl; without its target no host name resolved (measured)."""
         target = "/run/systemd/resolve/stub-resolv.conf"
         real = os.path.realpath
-        monkeypatch.setattr(ps.os.path, "islink", lambda p: p == "/etc/resolv.conf")
-        monkeypatch.setattr(ps.os.path, "realpath", lambda p, **kw: target if p == "/etc/resolv.conf" else real(p))
+        monkeypatch.setattr(sandbox_core.os.path, "islink", lambda p: p == "/etc/resolv.conf")
+        monkeypatch.setattr(sandbox_core.os.path, "realpath", lambda p, **kw: target if p == "/etc/resolv.conf" else real(p))
         argv, _ = self._argv(tmp_path)
         at = argv.index(target)
         assert argv[at - 1:at + 2] == ["--ro-bind-try", target, target]
@@ -1013,7 +1012,7 @@ class TestReadableRoots:
         assert argv[argv.index("--") - 2:argv.index("--")] == ["--remount-ro", "/"]
 
     def test_without_them_everything_reads_as_before(self, tmp_path):
-        argv = list(ps._Bubblewrap("/usr/bin/bwrap").wrap(
+        argv = list(sandbox_bwrap._Bubblewrap("/usr/bin/bwrap").wrap(
             ProcessSandbox(mode="read-only", workspace_root=tmp_path), CMD, None).argv)
         at = argv.index("--ro-bind")
         assert argv[at:at + 3] == ["--ro-bind", "/", "/"]
@@ -1044,7 +1043,7 @@ class TestReadableRoots:
     def test_seatbelt_refuses_them_rather_than_reading_everywhere(self, tmp_path):
         _, sandbox = self._argv(tmp_path)
         with pytest.raises(SandboxUnavailable, match="readable_roots"):
-            ps._Seatbelt("/usr/bin/sandbox-exec", str(tmp_path / "t")).wrap(sandbox, CMD, None)
+            sandbox_seatbelt._Seatbelt("/usr/bin/sandbox-exec", str(tmp_path / "t")).wrap(sandbox, CMD, None)
 
     def test_the_model_is_told_where_it_reads(self, tmp_path, monkeypatch):
         monkeypatch.setattr(ps, "_host", lambda: "linux")
@@ -1067,7 +1066,7 @@ class TestNetworkAccess:
 
     @staticmethod
     def _argv(sandbox):
-        return list(ps._Bubblewrap("/usr/bin/bwrap").wrap(sandbox, CMD, None).argv)
+        return list(sandbox_bwrap._Bubblewrap("/usr/bin/bwrap").wrap(sandbox, CMD, None).argv)
 
     def test_off_unshares_the_network(self, tmp_path):
         sandbox = ProcessSandbox.from_config({"mode": "workspace-write", "network_access": False}, base=tmp_path)
@@ -1091,7 +1090,7 @@ class TestNetworkAccess:
         argv = self._argv(ProcessSandbox(mode="workspace-write", workspace_root=tmp_path, network_access=False))
         launcher = argv[:argv.index("/usr/bin/bwrap")]
         assert launcher[:2] == ["/bin/sh", "-c"] and "9<" in launcher[2]
-        assert Path(launcher[-1]).read_bytes() == ps._no_network_filter()
+        assert Path(launcher[-1]).read_bytes() == sandbox_bwrap._no_network_filter()
         assert argv[argv.index("--seccomp") + 1] == "9"
 
     def test_open_needs_no_launcher(self, tmp_path):
@@ -1099,7 +1098,7 @@ class TestNetworkAccess:
         assert argv[0] == "/usr/bin/bwrap" and "--seccomp" not in argv
 
     def test_a_host_that_cannot_cut_it_refuses_the_command(self, tmp_path, monkeypatch):
-        backend = ps._Bubblewrap("/usr/bin/bwrap")
+        backend = sandbox_bwrap._Bubblewrap("/usr/bin/bwrap")
         backend._network_problem = "bwrap: loopback: Failed RTM_NEWADDR"
         monkeypatch.setattr(ps, "_select_backend", lambda: backend)
         sandbox = ProcessSandbox(mode="workspace-write", workspace_root=tmp_path, network_access=False)
@@ -1122,16 +1121,16 @@ class TestNetworkAccess:
         assert ["--tmpfs", "/run"] not in [argv[i:i + 2] for i in range(len(argv))]
 
     def test_a_filter_file_that_is_not_ours_any_more_is_written_anew(self):
-        first = ps._no_network_filter_path()
+        first = sandbox_bwrap._no_network_filter_path()
         Path(first).write_bytes(b"\x06\x00\x00\x00\x00\x00\xff\x7f")  # return ALLOW: an allow-all
-        second = ps._no_network_filter_path()
-        assert second != first and Path(second).read_bytes() == ps._no_network_filter()
+        second = sandbox_bwrap._no_network_filter_path()
+        assert second != first and Path(second).read_bytes() == sandbox_bwrap._no_network_filter()
 
     def test_a_check_that_could_not_run_is_asked_again(self, monkeypatch):
-        backend = ps._Bubblewrap("/usr/bin/bwrap")
+        backend = sandbox_bwrap._Bubblewrap("/usr/bin/bwrap")
         def timeout(*args, **kwargs):
-            raise ps.subprocess.TimeoutExpired("bwrap", 10)
-        monkeypatch.setattr(ps.subprocess, "run", timeout)
+            raise sandbox_bwrap.subprocess.TimeoutExpired("bwrap", 10)
+        monkeypatch.setattr(sandbox_bwrap.subprocess, "run", timeout)
         assert "did not run" in backend.network_problem()
         assert backend._network_problem is None
 
@@ -1140,7 +1139,7 @@ class TestNetworkAccess:
         fake = tmp_path / "bwrap"
         fake.write_text("#!/bin/sh\necho 'bwrap: loopback: Failed RTM_NEWADDR' >&2\nexit 1\n")
         fake.chmod(0o755)
-        problem = ps._Bubblewrap(str(fake)).network_problem()
+        problem = sandbox_bwrap._Bubblewrap(str(fake)).network_problem()
         assert "exit 1" in problem and "RTM_NEWADDR" in problem
 
     @pytest.mark.skipif(os.name == "nt", reason="runs the launcher")
@@ -1148,10 +1147,10 @@ class TestNetworkAccess:
         out, fake = tmp_path / "fd9", tmp_path / "bwrap"
         fake.write_text(f"#!/bin/sh\ncat <&9 > '{out}'\n")
         fake.chmod(0o755)
-        argv = ps._Bubblewrap(str(fake)).wrap(
+        argv = sandbox_bwrap._Bubblewrap(str(fake)).wrap(
             ProcessSandbox(mode="read-only", workspace_root=tmp_path, network_access=False), CMD, None).argv
-        ps.subprocess.run(argv, check=True, timeout=10)
-        assert out.read_bytes() == ps._no_network_filter()
+        sandbox_bwrap.subprocess.run(argv, check=True, timeout=10)
+        assert out.read_bytes() == sandbox_bwrap._no_network_filter()
 
 
 def _run_bpf(program: bytes, nr: int, arch: int, arg0: int = 0) -> int:
@@ -1188,25 +1187,25 @@ class TestTheNoNetworkFilter:
                                                 (40, False), (17, False), (31, False), (0, False)],
                              ids=["unix", "inet", "inet6", "netlink", "vsock", "packet", "bluetooth", "unspec"])
     def test_socket_opens_only_the_families_the_namespace_holds(self, machine, arch, socket_nr, family, allowed):
-        verdict = _run_bpf(ps._no_network_filter(machine), socket_nr, arch, family)
+        verdict = _run_bpf(sandbox_bwrap._no_network_filter(machine), socket_nr, arch, family)
         assert verdict == (self.ALLOW if allowed else self.EAFNOSUPPORT)
 
     def test_only_the_low_half_counts_as_the_kernel_reads_an_int(self):
-        assert _run_bpf(ps._no_network_filter("x86_64"), 41, self.X86, (1 << 32) | 40) == self.EAFNOSUPPORT
+        assert _run_bpf(sandbox_bwrap._no_network_filter("x86_64"), 41, self.X86, (1 << 32) | 40) == self.EAFNOSUPPORT
 
     @pytest.mark.parametrize("machine,arch", [("x86_64", X86), ("aarch64", ARM)])
     def test_other_syscalls_pass(self, machine, arch):
-        assert _run_bpf(ps._no_network_filter(machine), 0, arch, 40) == self.ALLOW
+        assert _run_bpf(sandbox_bwrap._no_network_filter(machine), 0, arch, 40) == self.ALLOW
 
     @pytest.mark.parametrize("nr,arch", [(425, X86), (425, ARM), (0x40000000 | 41, X86), (102, I386)],
                              ids=["io_uring_x86", "io_uring_arm", "x32", "foreign_arch"])
     def test_the_ways_around_the_family_check_are_closed(self, nr, arch):
         machine = "aarch64" if arch == self.ARM else "x86_64"
-        assert _run_bpf(ps._no_network_filter(machine), nr, arch, 2) == self.ENOSYS
+        assert _run_bpf(sandbox_bwrap._no_network_filter(machine), nr, arch, 2) == self.ENOSYS
 
     def test_an_architecture_without_a_filter_refuses(self):
         with pytest.raises(SandboxUnavailable, match="architecture"):
-            ps._no_network_filter("riscv64")
+            sandbox_bwrap._no_network_filter("riscv64")
 
     @pytest.mark.parametrize("config", [
         {"mode": "danger-full-access", "network_access": False},
@@ -1220,7 +1219,7 @@ class TestTheNoNetworkFilter:
     def test_seatbelt_refuses_it_rather_than_leaving_the_network_open(self, tmp_path):
         sandbox = ProcessSandbox(mode="workspace-write", workspace_root=tmp_path, network_access=False)
         with pytest.raises(SandboxUnavailable, match="network_access"):
-            ps._Seatbelt("/usr/bin/sandbox-exec", str(tmp_path / "t")).wrap(sandbox, CMD, None)
+            sandbox_seatbelt._Seatbelt("/usr/bin/sandbox-exec", str(tmp_path / "t")).wrap(sandbox, CMD, None)
 
     def test_the_model_is_told(self, tmp_path, monkeypatch):
         monkeypatch.setattr(ps, "_host", lambda: "linux")
@@ -1240,17 +1239,17 @@ class TestTheProbeAsksTheRightQuestions:
 
     def test_its_scratch_lies_outside_tmp(self, monkeypatch):
         """Under /tmp the sandbox's private tmpfs takes the write outside, and the bait proves nothing."""
-        monkeypatch.setattr(ps, "_BWRAP_PLACES", (sys.executable,))
-        monkeypatch.setattr(ps, "_not_ours_to_trust", lambda executable: "")
+        monkeypatch.setattr(sandbox_bwrap, "_BWRAP_PLACES", (sys.executable,))
+        monkeypatch.setattr(sandbox_bwrap, "_not_ours_to_trust", lambda executable: "")
         real_isdir = os.path.isdir
-        monkeypatch.setattr(ps.os.path, "isdir", lambda p: p == "/var/tmp" or real_isdir(p))
+        monkeypatch.setattr(sandbox_core.os.path, "isdir", lambda p: p == "/var/tmp" or real_isdir(p))
         asked = {}
 
         def mkdtemp(**kwargs):
             asked.update(kwargs)
             raise OSError("stop here")
-        monkeypatch.setattr(ps.tempfile, "mkdtemp", mkdtemp)
-        assert ps._probe_bubblewrap() is None
+        monkeypatch.setattr(sandbox_bwrap.tempfile, "mkdtemp", mkdtemp)
+        assert sandbox_bwrap._probe_bubblewrap() is None
         assert asked["dir"] == "/var/tmp"
 
     def test_the_file_checked_is_the_file_run(self, monkeypatch, tmp_path):
@@ -1260,13 +1259,13 @@ class TestTheProbeAsksTheRightQuestions:
         except OSError:
             pytest.skip("this host may not create symlinks")
         checked = []
-        monkeypatch.setattr(ps, "_BWRAP_PLACES", (str(link),))
-        monkeypatch.setattr(ps, "_not_ours_to_trust", lambda executable: checked.append(executable) or "")
+        monkeypatch.setattr(sandbox_bwrap, "_BWRAP_PLACES", (str(link),))
+        monkeypatch.setattr(sandbox_bwrap, "_not_ours_to_trust", lambda executable: checked.append(executable) or "")
         script = "import pathlib, sys; pathlib.Path(sys.argv[1]).touch()"
-        monkeypatch.setattr(ps._Bubblewrap, "wrap", lambda self, sandbox, argv, cwd: ps.ConfinedCommand(
+        monkeypatch.setattr(sandbox_bwrap._Bubblewrap, "wrap", lambda self, sandbox, argv, cwd: sandbox_core.ConfinedCommand(
             argv=(sys.executable, "-c", script, *argv[3:]), enforcement="full", backend="bubblewrap"))
-        backend = ps._probe_bubblewrap()
-        assert backend is not None, ps._backend_problem
+        backend = sandbox_bwrap._probe_bubblewrap()
+        assert backend is not None, sandbox_core._backend_problem
         assert backend.executable == checked[0] == os.path.realpath(sys.executable)
 
 
@@ -1286,7 +1285,7 @@ class TestGrantedFolders:
         monkeypatch.setattr(paths, "PROJECT_ROOT", top / "inst")
         monkeypatch.setattr(path_sandbox, "PROJECT_ROOT", top / "inst")
         monkeypatch.delenv(paths.DATA_DIR_ENV, raising=False)
-        monkeypatch.setattr(ps, "_select_backend", lambda: ps._Bubblewrap("/usr/bin/bwrap"))
+        monkeypatch.setattr(ps, "_select_backend", lambda: sandbox_bwrap._Bubblewrap("/usr/bin/bwrap"))
         return top
 
     @staticmethod
@@ -1356,11 +1355,11 @@ class TestGrantedFolders:
             assert str(folder) in bound, f"{folder} can be renamed"
 
     def test_on_macos_the_folders_between_two_roots_cannot_be_renamed(self, install, monkeypatch):
-        monkeypatch.setattr(ps, "_kernel_path", lambda path: os.path.realpath(path))
-        monkeypatch.setattr(ps, "_case_sensitive_ancestor", lambda path: None)
+        monkeypatch.setattr(sandbox_seatbelt, "_kernel_path", lambda path: os.path.realpath(path))
+        monkeypatch.setattr(sandbox_seatbelt, "_case_sensitive_ancestor", lambda path: None)
         projects, work = install / "projects", install / "projects" / "group" / "work"
         work.mkdir(parents=True)
-        argv = ps._Seatbelt("/usr/bin/sandbox-exec", str(install / "t")).wrap(
+        argv = sandbox_seatbelt._Seatbelt("/usr/bin/sandbox-exec", str(install / "t")).wrap(
             self._sandbox(work, writable_roots=[str(projects)]), CMD, None).argv
         profile = argv[argv.index("-p") + 1]
         assert [a for a in argv if a.startswith("BETWEEN_")] == [f"BETWEEN_0={work.parent}", f"BETWEEN_1={work}"]
@@ -1385,7 +1384,7 @@ class TestGrantedFolders:
         if name == ".git":  # its name tells it also after a restart
             again = self._sandbox(install / "projects" / "beta", writable_roots=[str(git)])
             assert locked in self._triples(again.confine(CMD).argv)
-            assert ps._is_git_directory(git / "modules" / "sub"), "whatever lies in one, HEAD or not"
+            assert sandbox_git._is_git_directory(git / "modules" / "sub"), "whatever lies in one, HEAD or not"
 
     def test_a_checkout_called_like_a_git_directory_is_none(self, install):
         (install / "projects" / "x.git" / ".git").mkdir(parents=True)
@@ -1464,7 +1463,7 @@ class TestGrantedFolders:
         data = install / "disk" / "data"
         (data / "sessions").mkdir()
         (data / "users.db").write_text("")
-        monkeypatch.setattr(ps, "_private_places", lambda: (
+        monkeypatch.setattr(sandbox_core, "_private_places", lambda: (
             install / "inst" / "config", (data / "users.db",), (data / "sessions",)))
         argv = self._sandbox(install / "projects", writable_roots=[str(install / "disk")]).confine(CMD).argv
         triples = self._triples(argv)
@@ -1506,7 +1505,7 @@ class TestGrantedFolders:
     def test_a_written_path_in_a_folder_the_sandbox_empties_is_made_anew(self, config, made):
         sandbox = ProcessSandbox(mode="workspace-write", workspace_root=Path("/srv/w"), linked=tuple(
             (written, "/srv/w") for written in ("/tmp/a/w", "/run/a/w", "/home/a/w")), **config)
-        args = ps._Bubblewrap._as_written(sandbox)
+        args = sandbox_bwrap._Bubblewrap._as_written(sandbox)
         assert args == [arg for written in made for arg in ("--symlink", "/srv/w", written)]
 
     def test_of_two_written_paths_the_shorter_carries_the_longer(self, install):
@@ -1549,11 +1548,11 @@ class TestGrantedFolders:
         hop = Path("/tmp/l/ln")
         monkeypatch.setattr(path_sandbox, "links_on", lambda path: [Path("/x/hop"), hop])
         sandbox = ProcessSandbox(mode="workspace-write", workspace_root=Path("/real"), linked=(("/x/hop", "/real"),))
-        assert ps._Bubblewrap._as_written(sandbox) == ["--symlink", os.path.realpath(hop), str(hop)]
+        assert sandbox_bwrap._Bubblewrap._as_written(sandbox) == ["--symlink", os.path.realpath(hop), str(hop)]
         # One made below that link already: it is a folder there, and bwrap fails on a link over it.
         both = ProcessSandbox(mode="workspace-write", workspace_root=Path("/real"), readable_roots=(),
                               linked=((str(hop / "w"), "/real"), (str(hop / "w" / "deep"), "/real/deep")))
-        assert ps._Bubblewrap._as_written(both) == ["--symlink", "/real", str(hop / "w")]
+        assert sandbox_bwrap._Bubblewrap._as_written(both) == ["--symlink", "/real", str(hop / "w")]
 
     def test_a_data_directory_that_is_only_readable_exempts_no_link(self, install):
         """The link turned to another folder of the data directory, the next start opened that for writing."""
