@@ -119,8 +119,8 @@ async def test_a_pattern_with_a_real_crlf_matches_a_crlf_file(ops):
 async def test_a_pattern_that_backtracks_badly_is_stopped_without_freezing_the_loop(ops, monkeypatch):
     import asyncio
 
-    from plugins.file_ops import operations
-    monkeypatch.setattr(operations, "_REGEX_SECONDS", 0.3)
+    from plugins.file_ops import edit_text
+    monkeypatch.setattr(edit_text, "_REGEX_SECONDS", 0.3)
     server, root = ops
     f = root / "a.txt"
     put(f, "a" * 40 + "!")

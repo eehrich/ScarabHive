@@ -238,9 +238,9 @@ async def test_a_file_named_like_a_temp_file_survives_the_writes_beside_it(file_
 async def test_a_temp_name_taken_after_all_is_refused_and_left_alone(file_ops_server, tmp_allowed_dir, monkeypatch):
     """Twelve random hex digits make it unlikely, not impossible: the write
     fails then -- and must not delete the file that has that name."""
-    from plugins.file_ops import operations
+    from plugins.file_ops import safe_write
 
-    monkeypatch.setattr(operations.secrets, "token_hex", lambda n: "0" * (2 * n))
+    monkeypatch.setattr(safe_write.secrets, "token_hex", lambda n: "0" * (2 * n))
     notes = tmp_allowed_dir / "notes.md"
     notes.write_text("old")
     taken = tmp_allowed_dir / ".notes.md.000000000000.tmp"
