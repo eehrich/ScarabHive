@@ -5,19 +5,19 @@ run by ``RunManager`` on a ``RunStore`` under tmp_path. Agents and tools answer
 from ``FakeBackend``; ``call`` activities run real companion functions.
 
 Mutation checks run (each turned the named tests red, then was restored from a copy):
-- interpreter._dispatch: completion candidates from the whole leaf chain         -> test_completion_is_local
-- interpreter._dispatch: error candidates outer-first (no ``reversed``)          -> test_errors_are_offered_inner_first[inner]
-- interpreter._resolve: choices resolved like junctions (static)                -> test_choice_sees_the_effect_junction_does_not[choice]
-- interpreter._resolve: junctions not resolved statically                       -> test_choice_sees_the_effect_junction_does_not[junction]
+- frame_moves.FrameMoves._dispatch: completion candidates from the whole leaf chain -> test_completion_is_local
+- frame_moves.FrameMoves._dispatch: error candidates outer-first (no ``reversed``) -> test_errors_are_offered_inner_first[inner]
+- frame_moves.FrameMoves._resolve: choices resolved like junctions (static)     -> test_choice_sees_the_effect_junction_does_not[choice]
+- frame_moves.FrameMoves._resolve: junctions not resolved statically            -> test_choice_sees_the_effect_junction_does_not[junction]
 - machine.lca: proper-ancestor rule dropped (a self-transition stays inside)    -> test_self_transition_exits_and_reenters
 - interpreter._next_event: nested final's output not passed as out              -> test_composite_completion_binds_the_nested_final_output
-- interpreter._dispatch: no pending no_transition on an unhandled completion     -> test_unhandled_completion_raises_no_transition
-- interpreter._abort: ctx not restored                                           -> test_failing_effect_rolls_back_the_transition
-- interpreter._abort: visits not restored                                        -> test_failing_entry_rolls_back_configuration_and_visits
-- interpreter._abort: error while handling an error becomes a pending error      -> test_error_inside_error_handling_ends_the_frame
-- interpreter._enter_node: ``return False`` removed on loop_limit (entry runs)   -> test_max_visits_refuses_the_entry_without_running_it
-- interpreter._enter_node: descendant visit reset removed                        -> test_entering_a_composite_resets_nested_visits
-- interpreter._fire: internal transition made external (self target)            -> test_internal_event_transition_neither_exits_nor_enters
+- frame_moves.FrameMoves._dispatch: no pending no_transition on an unhandled completion -> test_unhandled_completion_raises_no_transition
+- frame_moves.FrameMoves._abort: ctx not restored                               -> test_failing_effect_rolls_back_the_transition
+- frame_moves.FrameMoves._abort: visits not restored                            -> test_failing_entry_rolls_back_configuration_and_visits
+- frame_moves.FrameMoves._abort: error while handling an error becomes a pending error -> test_error_inside_error_handling_ends_the_frame
+- frame_moves.FrameMoves._enter_node: ``return False`` removed on loop_limit (entry runs) -> test_max_visits_refuses_the_entry_without_running_it
+- frame_moves.FrameMoves._enter_node: descendant visit reset removed            -> test_entering_a_composite_resets_nested_visits
+- frame_moves.FrameMoves._fire: internal transition made external (self target) -> test_internal_event_transition_neither_exits_nor_enters
 - run_events.RunEvents.send_event: routes to the first accepting frame instead of refusing    -> test_ambiguous_event_is_refused_until_a_frame_is_named
 - run_events.RunEvents.wait_event: an event for another trigger is taken anyway -> test_an_event_the_frame_does_not_accept_stays_queued
 - run_events.RunEvents.wait_event: the deadline never fires                     -> test_wait_timeout_raises_in_the_waiting_state
@@ -28,10 +28,10 @@ Mutation checks run (each turned the named tests red, then was restored from a c
 - activity.execute: the backoff sleep removed                                     -> test_retry_waits_the_backoff_between_attempts
 - spec.RetrySpec.retries: ``on`` ignored                                          -> test_retry_on_limits_the_retried_types
 - spec.NOT_RETRIED without "timeout"                                              -> test_timeout_is_not_retried_by_default
-- interpreter._dispatch: step limit check removed                                 -> test_step_limit_ends_the_run_uncatchably
-- interpreter._dispatch: ``raise RunAbort`` -> ``raise MachineFailed`` (catchable) -> test_step_limit_of_a_submachine_ends_the_run
+- frame_moves.FrameMoves._dispatch: step limit check removed                      -> test_step_limit_ends_the_run_uncatchably
+- frame_moves.FrameMoves._dispatch: ``raise RunAbort`` -> ``raise MachineFailed`` (catchable) -> test_step_limit_of_a_submachine_ends_the_run
 - run_state.RunState.set_status: waiting time counted as running                   -> test_run_timeout_counts_running_time_only
-- interpreter.ACTIVITY_DEFAULTS emptied                                          -> test_activity_meta_names_are_bound[live]
+- frame_base.ACTIVITY_DEFAULTS emptied                                            -> test_activity_meta_names_are_bound[live]
 """
 
 from __future__ import annotations

@@ -8,7 +8,7 @@ shutdown/resume on the same RunStore.
 Mutation checks run (each turned the named tests red, then was restored from a copy):
 - debugger.at_hook: the ``point_.at != point`` filter removed                  -> test_breakpoint_on_enter_pauses_*
 - debugger.at_hook: the breakpoint condition ignored                          -> test_breakpoint_on_exit_sees_out_*
-- interpreter._dispatch: the exit/error hook not called                       -> test_breakpoint_on_error_*
+- frame_moves.FrameMoves._dispatch: the exit/error hook not called            -> test_breakpoint_on_error_*
 - debugger.command: ``step`` behaves like ``continue``                         -> test_step_walks_hook_by_hook
 - debugger.at_hook: run_to never matches                                      -> test_run_to_*
 - debugger.after_step: the watchpoint condition ignored                       -> test_watchpoint_pauses_on_a_change_that_meets_its_condition

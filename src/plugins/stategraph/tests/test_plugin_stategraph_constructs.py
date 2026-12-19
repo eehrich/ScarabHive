@@ -928,9 +928,9 @@ async def test_a_terminate_during_the_end_of_a_finished_run_keeps_its_outcome_an
 
 
 async def test_a_finally_that_starts_after_the_terminate_is_bounded(harness, monkeypatch):
-    from plugins.stategraph.engine import interpreter
+    from plugins.stategraph.engine import frame_ending
 
-    monkeypatch.setattr(interpreter, "FINALLY_CANCEL_TIMEOUT", 0.2)
+    monkeypatch.setattr(frame_ending, "FINALLY_CANCEL_TIMEOUT", 0.2)
     backend = FakeBackend({"a": held(asyncio.Event()), "comp/finally": "ok", "m.finally": held(asyncio.Event())})
     manager = harness.manager()
     run_id = await manager.start(runnable({"m.yaml": FINALLY_MACHINE}), backend=backend)
@@ -945,9 +945,9 @@ async def test_a_finally_that_starts_after_the_terminate_is_bounded(harness, mon
 
 async def test_a_pending_finally_gets_the_cancel_bound(harness, monkeypatch):
     """A6: a transition's finally still running when the terminate comes is bounded like the others."""
-    from plugins.stategraph.engine import interpreter
+    from plugins.stategraph.engine import frame_ending
 
-    monkeypatch.setattr(interpreter, "FINALLY_CANCEL_TIMEOUT", 0.2)
+    monkeypatch.setattr(frame_ending, "FINALLY_CANCEL_TIMEOUT", 0.2)
     backend = FakeBackend({"a": "A", "after": held(asyncio.Event()), "comp/finally": held(asyncio.Event()),
                            "m.finally": "ok"})
     manager = harness.manager()
@@ -1393,9 +1393,9 @@ async def test_a_terminate_does_not_cut_the_finally_of_a_branch_a_fail_fast_join
 async def test_a_stop_does_not_wait_for_the_finally_activities_and_the_resume_completes_them(harness, monkeypatch):
     """C6: a stop is not a terminate: the finished run's finally stops at once, the run is interrupted, and the
     resume runs the finally and the close."""
-    from plugins.stategraph.engine import interpreter
+    from plugins.stategraph.engine import frame_ending
 
-    monkeypatch.setattr(interpreter, "FINALLY_CANCEL_TIMEOUT", 1.0)  # were the stop waited for: a bounded wait
+    monkeypatch.setattr(frame_ending, "FINALLY_CANCEL_TIMEOUT", 1.0)  # were the stop waited for: a bounded wait
     first = FakeBackend({"resources/store/open": "ns_000001", "a": "A", "a/finally": "ok",
                          "m.finally": held(asyncio.Event())})
     manager = harness.manager()
@@ -1877,9 +1877,9 @@ async def test_a_frame_that_had_finished_passes_on_a_terminate_a_sibling_carried
 async def test_a_resumed_terminate_bounds_a_finally_in_another_branch_from_then_on(harness, monkeypatch):
     """y's finally runs again after the crash; b carries the pending terminate out, then ends slowly. y's finally
     gets the bound from that moment on, as if the terminate had reached it -- not only once b is done."""
-    from plugins.stategraph.engine import interpreter
+    from plugins.stategraph.engine import frame_ending
 
-    monkeypatch.setattr(interpreter, "FINALLY_CANCEL_TIMEOUT", 0.3)
+    monkeypatch.setattr(frame_ending, "FINALLY_CANCEL_TIMEOUT", 0.3)
     files = {**FINISHED_BELOW, "mb.yaml": FINISHED_BELOW["mb.yaml"].replace(
         "finally: {tool: mb_fin, idempotent: true}", "finally: {tool: mb_fin, idempotent: true, timeout: 5s}")}
     first = FakeBackend({"p/a/s1/w": "Q", "p/a/s1/y.finally": held(asyncio.Event()), "p/b/w": held(asyncio.Event()),
@@ -2092,9 +2092,9 @@ states:
 async def test_a_pause_waiting_its_turn_does_not_hold_a_terminate(harness, monkeypatch):
     """x holds the one pause; y's finally reaches a breakpoint and waits its turn. The terminate lets go of x's
     pause -- and y's, still in line, must not pause the ending run once its turn comes."""
-    from plugins.stategraph.engine import interpreter
+    from plugins.stategraph.engine import frame_ending
 
-    monkeypatch.setattr(interpreter, "FINALLY_CANCEL_TIMEOUT", 1.5)
+    monkeypatch.setattr(frame_ending, "FINALLY_CANCEL_TIMEOUT", 1.5)
     gate = asyncio.Event()
     backend = FakeBackend({"p/x/w": "W", "p/y/q": held(gate, "Q"), "p/y/suby.finally/tidy": "tidied"})
     manager = harness.manager()
@@ -2328,9 +2328,9 @@ def endless():
 async def test_a_terminate_of_an_interrupted_run_bounds_the_finally_it_runs_again(harness, monkeypatch):
     """The terminate is journaled before the resume and carried out only where the journal ends; the finally that
     was in flight at the crash runs again before that -- within the bound, not unbounded."""
-    from plugins.stategraph.engine import interpreter
+    from plugins.stategraph.engine import frame_ending
 
-    monkeypatch.setattr(interpreter, "FINALLY_CANCEL_TIMEOUT", 0.3)
+    monkeypatch.setattr(frame_ending, "FINALLY_CANCEL_TIMEOUT", 0.3)
     files = {"m.yaml": """\
 stategraph: 1
 id: m
@@ -2357,9 +2357,9 @@ states:
 async def test_a_branch_replayed_into_an_end_of_its_own_gets_the_bound_for_its_ending(harness, monkeypatch):
     """y had finished and was closing its group when the join's cancel reached it; after the crash the close runs
     again -- within the bound the live run gave it, not unbounded."""
-    from plugins.stategraph.engine import interpreter
+    from plugins.stategraph.engine import frame_ending
 
-    monkeypatch.setattr(interpreter, "FINALLY_CANCEL_TIMEOUT", 0.3)
+    monkeypatch.setattr(frame_ending, "FINALLY_CANCEL_TIMEOUT", 0.3)
     files = {**ENDING_BRANCHES, "sub.yaml": ENDING_BRANCHES["sub.yaml"].replace(
         "close: {tool: group_close}", "close: {tool: group_close, idempotent: true}")}
     gate = asyncio.Event()
@@ -2450,9 +2450,9 @@ async def test_a_frame_a_non_idempotent_composite_ends_completes_an_end_of_its_o
     """The submachine had finished and was in its (slow) finally at the crash. The composite is not started
     again, so its frame replays into that end -- nothing had cancelled it, so its finally is not cut by the
     cancel bound, as it was not in the live run."""
-    from plugins.stategraph.engine import interpreter
+    from plugins.stategraph.engine import frame_ending
 
-    monkeypatch.setattr(interpreter, "FINALLY_CANCEL_TIMEOUT", 0.3)
+    monkeypatch.setattr(frame_ending, "FINALLY_CANCEL_TIMEOUT", 0.3)
     files = {"m.yaml": NOT_AGAIN["m.yaml"], "sub.yaml": """\
 stategraph: 1
 id: sub
@@ -2518,9 +2518,9 @@ async def test_a_cancel_that_reaches_a_replay_bounds_the_endings_below_it(harnes
     """After the crash x fails at once, and the join's cancel reaches y while y replays a's finally. y replays on
     into z, which had finished and was in its finally: that finally gets the bound, as in the live run, where
     the cancel reached it there."""
-    from plugins.stategraph.engine import interpreter
+    from plugins.stategraph.engine import frame_ending
 
-    monkeypatch.setattr(interpreter, "FINALLY_CANCEL_TIMEOUT", 0.3)
+    monkeypatch.setattr(frame_ending, "FINALLY_CANCEL_TIMEOUT", 0.3)
     first = FakeBackend({"p/x": held(asyncio.Event()), "p/y/a": "Q", "p/y/a/finally": "ok", "p/y/b/w": "W",
                          "p/y/b/subz.finally": held(asyncio.Event())})
     manager = harness.manager()
@@ -2603,9 +2603,9 @@ async def test_a_step_limit_in_a_branch_keeps_its_outcome_when_a_terminate_comes
 async def test_a_finally_the_cancel_bound_cut_is_not_run_again_after_a_crash(harness, monkeypatch):
     """The bound's cut is that finally's outcome (a timeout) and journaled as such: the resume does not spend
     another bound on it."""
-    from plugins.stategraph.engine import interpreter
+    from plugins.stategraph.engine import frame_ending
 
-    monkeypatch.setattr(interpreter, "FINALLY_CANCEL_TIMEOUT", 0.3)
+    monkeypatch.setattr(frame_ending, "FINALLY_CANCEL_TIMEOUT", 0.3)
     files = {"m.yaml": """\
 stategraph: 1
 id: m
@@ -2665,9 +2665,9 @@ states:
 async def test_a_step_limit_keeps_its_outcome_when_a_terminate_comes_during_its_finally(harness, monkeypatch):
     """The abort came first: a terminate that reaches its finally bounds the ending -- also the root's finally,
     which no cancel reaches -- but does not turn the run's outcome (step_limit, uncatchable) into cancelled."""
-    from plugins.stategraph.engine import interpreter
+    from plugins.stategraph.engine import frame_ending
 
-    monkeypatch.setattr(interpreter, "FINALLY_CANCEL_TIMEOUT", 0.3)
+    monkeypatch.setattr(frame_ending, "FINALLY_CANCEL_TIMEOUT", 0.3)
     gate = asyncio.Event()
     backend = FakeBackend({"s/a": "T", "s/sub.finally": held(gate, "ok"), "m.finally": held(asyncio.Event())})
     manager = harness.manager()

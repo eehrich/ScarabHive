@@ -1583,7 +1583,7 @@ async def test_a_fork_that_fails_again_where_its_source_did_runs_no_finally_of_i
 
 
 def test_a_source_s_resource_object_is_swapped_for_the_fork_s_as_a_whole_and_inside():
-    from plugins.stategraph.engine.interpreter import _swap_pairs, _swapped
+    from plugins.stategraph.engine.frame_ending import _swap_pairs, _swapped
 
     old = {"ns": "ns_source", "id": 7, "tags": ["group_source"], "ids": [1], "flags": {"ro": False}, "short": "abc"}
     new = {"ns": "ns_forked", "id": 7, "tags": ["group_forked"], "ids": [2], "flags": {"ro": True}, "short": "xyz"}

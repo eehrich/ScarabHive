@@ -251,9 +251,9 @@ async def test_a_branch_cut_in_its_retrys_backoff_counts_live(harness):
 
 async def test_a_finally_cut_by_the_cancel_bound_is_counted_once(harness, monkeypatch):
     """Cut, its spend set aside -- then its outcome written after all: the outcome takes it back over."""
-    from plugins.stategraph.engine import interpreter
+    from plugins.stategraph.engine import frame_ending
 
-    monkeypatch.setattr(interpreter, "FINALLY_CANCEL_TIMEOUT", 0.3)
+    monkeypatch.setattr(frame_ending, "FINALLY_CANCEL_TIMEOUT", 0.3)
 
     class CleansUp(FakeBackend):
         async def agent_create(self, act, **kwargs):

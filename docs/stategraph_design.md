@@ -719,9 +719,9 @@ model/     spec.py (pydantic format)  code.py (Python, templates, scopes)  loade
            yamledit.py (comment-preserving edits; yamledit_text.py writes them into the text)  graph.py (editor view)
 kinds/     base.py (registry, KindSpec, ActivityError)  builtin.py (registers the built-in kinds:
            agent.py, decide.py, calls.py, semaphores.py, fanout.py; support.py what they share)
-engine/    machine.py (compiled tree, LCA)  interpreter.py (frame, RTC)  activity.py (mocks,
-           replay, retries, journal)  runner.py (RunManager), run_context.py (RunContext)  journal.py (SQLite;
-           journal_schema.py, journal_spend.py)
+engine/    machine.py (compiled tree, LCA)  interpreter.py (frame, RTC; frame_ending.py, frame_moves.py over
+           frame_base.py)  activity.py (mocks, replay, retries, journal)  runner.py (RunManager),
+           run_context.py (RunContext)  journal.py (SQLite; journal_schema.py, journal_spend.py)
            debugger.py  backend.py (ScarabHive + config checks)
 store.py   machine roots, versions   server.py  web_endpoints.py
 service.py StateGraphService: service_machines.py, service_starts.py, service_control.py over

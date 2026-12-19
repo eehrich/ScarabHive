@@ -15,10 +15,10 @@ Mutation checks run (each turned the named tests red, then was restored byte-exa
 - backend.call_tool: the run-time tool_check removed                             -> test_call_tool_refuses_a_stategraph_tool_at_run_time[stategraph_tool]
 - loader._load: the id == file name check removed                                 -> test_the_id_must_match_the_file_name
 - validate._validate_file: the vars_from config check removed                    -> test_vars_from_an_unconfigured_agent_is_sg007
-- interpreter._init_vars: the ActivityError -> MachineFailed(config) wrap removed  -> test_vars_from_an_unconfigured_agent_fails_as_config_at_run_time
+- frame_base.FrameBase._init_vars: the ActivityError -> MachineFailed(config) wrap removed -> test_vars_from_an_unconfigured_agent_fails_as_config_at_run_time
 - validate._check_transitions: pseudostate code bound with BINDINGS["any"] again  -> test_out_in_an_initial_choice_is_sg004
 - validate._pseudostate_bindings: the initial pseudostates' "state" way dropped   -> test_out_in_an_initial_choice_is_sg004
-- interpreter.ERROR_DEFAULTS: branch/index removed                               -> test_a_guard_on_error_branch_falls_through_for_a_branchless_error
+- frame_base.ERROR_DEFAULTS: branch/index removed                                 -> test_a_guard_on_error_branch_falls_through_for_a_branchless_error
 - activity.execute: mock meta without attempts/duration_s                         -> test_mocked_activity_meta_reads_like_a_live_one
 - code._misuse: the set-of-a-set rule removed                                     -> test_braces_inside_a_code_field_are_sg004[effect, guard]
 - code._misuse: the out rule / dict-method rule / nested-attribute rule removed   -> test_plain_data_attribute_slips_are_sg004[its case]
@@ -32,7 +32,7 @@ Mutation checks run (each turned the named tests red, then was restored byte-exa
 - spec.ParamSpec: ``_default_fits`` returns at once                               -> test_param_default_must_fit_type_and_enum[the three refusals]
 - run_state.RunState.mock_for: the use count restarts at 1 (the frame-local visit)            -> test_mock_visits_advance_across_calls_of_a_submachine
 - run_replay.RunReplay._load_journal: mocked rows not counted back into mock_uses -> test_mock_visits_survive_a_resume
-- interpreter._enter_pseudo: no exit before leaving the composite                 -> test_initial_choice_routing_out_exits_the_composite_first
+- frame_moves.FrameMoves._enter_pseudo: no exit before leaving the composite      -> test_initial_choice_routing_out_exits_the_composite_first
 - validate._check_transitions: ``and not through_junction`` removed               -> test_no_sg104_for_a_fallback_after_a_junction_without_else
 - fanout.MapSpec._as: the scope-name/index refusal removed                        -> test_map_as_may_not_shadow_a_scope_name[all three]
 - server.run_machine: ``attached is False`` no longer skips the wait              -> test_run_machine_on_a_run_another_process_owns_returns_at_once
