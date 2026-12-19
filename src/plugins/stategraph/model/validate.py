@@ -19,7 +19,7 @@ import networkx as nx
 from pydantic import ValidationError
 
 from plugins.stategraph.kinds import KindLookupError, parse_activity
-from plugins.stategraph.kinds.builtin import param_ref
+from plugins.stategraph.kinds.support import param_ref
 from plugins.stategraph.kinds.base import ActivityKind, KindSpec
 from .code import (BINDINGS, SCOPE_NAMES, CodeError, DecoratedSignature, analyse, braced, call_problems,
                    compile_expression, compile_statements, jsonable, module_function_signature, scan_template, signature_in,

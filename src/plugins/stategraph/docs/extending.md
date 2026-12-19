@@ -7,7 +7,8 @@ done by the engine around your kind, so a kind only has to describe its fields a
 its work once.
 
 Code: `kinds/base.py` (registry, `KindSpec`, `ActivityKind`, `ActivityError`),
-`kinds/builtin.py` (the nine built-in kinds -- the best examples),
+`kinds/agent.py`, `decide.py`, `calls.py`, `semaphores.py`, `fanout.py` (the built-in kinds -- the best
+examples; `kinds/builtin.py` registers them),
 `engine/activity.py` (`ActivityRun`, what `run` receives).
 
 ## A complete kind
@@ -132,7 +133,7 @@ returns the activity's result -- `out` for the machine -- or raises `ActivityErr
 | `act.cancellation_token` | The run's cancellation token -- `None` in a `finally` or `close` activity, which runs on after a terminate. |
 
 Nested activities show how composites are built: `parallel` and `map` call
-`act.child` per branch or item and join the results (`kinds/builtin.py::join`).
+`act.child` per branch or item and join the results (`kinds/fanout.py::join`).
 
 ## Checklist
 

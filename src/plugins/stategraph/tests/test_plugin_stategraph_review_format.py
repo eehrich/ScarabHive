@@ -23,18 +23,18 @@ Mutation checks run (each turned the named tests red, then was restored byte-exa
 - code._misuse: the set-of-a-set rule removed                                     -> test_braces_inside_a_code_field_are_sg004[effect, guard]
 - code._misuse: the out rule / dict-method rule / nested-attribute rule removed   -> test_plain_data_attribute_slips_are_sg004[its case]
 - code._misuse: the nested-attribute rule without ``id(node) not in called``      -> test_plain_data_attribute_slips_are_sg004[method_on_a_value]
-- builtin.ToolSpec.error_if: description back to "type tool_error"                -> test_error_if_description_names_the_type_the_run_raises
-- builtin.ToolKind.run: error_if raising another type than the description names -> test_error_if_description_names_the_type_the_run_raises
-- builtin.QuestionSpec: based on KindSpec again                                   -> test_per_question_retry_or_timeout_is_sg005[timeout, retry]
+- agent.ToolSpec.error_if: description back to "type tool_error"                  -> test_error_if_description_names_the_type_the_run_raises
+- agent.ToolKind.run: error_if raising another type than the description names    -> test_error_if_description_names_the_type_the_run_raises
+- decide.QuestionSpec: based on KindSpec again                                   -> test_per_question_retry_or_timeout_is_sg005[timeout, retry]
 - validate._check_template: bare references linted only without any template     -> test_sg107_bare_reference_next_to_a_templated_sibling
 - validate._check_activity: the SG110 block removed                               -> test_retry_errors_with_an_unknown_type_is_sg110
 - spec.RetrySpec: an ``on`` field accepted again                                  -> test_retry_on_is_refused_errors_is_the_key
 - spec.ParamSpec: ``_default_fits`` returns at once                               -> test_param_default_must_fit_type_and_enum[the three refusals]
 - run_state.RunState.mock_for: the use count restarts at 1 (the frame-local visit)            -> test_mock_visits_advance_across_calls_of_a_submachine
-- run_replay.RunReplay._load_journal: mocked rows not counted back into mock_uses              -> test_mock_visits_survive_a_resume
+- run_replay.RunReplay._load_journal: mocked rows not counted back into mock_uses -> test_mock_visits_survive_a_resume
 - interpreter._enter_pseudo: no exit before leaving the composite                 -> test_initial_choice_routing_out_exits_the_composite_first
 - validate._check_transitions: ``and not through_junction`` removed               -> test_no_sg104_for_a_fallback_after_a_junction_without_else
-- builtin.MapSpec._as: the scope-name/index refusal removed                       -> test_map_as_may_not_shadow_a_scope_name[all three]
+- fanout.MapSpec._as: the scope-name/index refusal removed                        -> test_map_as_may_not_shadow_a_scope_name[all three]
 - server.run_machine: ``attached is False`` no longer skips the wait              -> test_run_machine_on_a_run_another_process_owns_returns_at_once
 - runner.RunManager.wait: the 0.5 s pause for a foreign run -> 0                   -> test_wait_on_a_foreign_run_does_not_spin_on_the_store
 - backend.call_tool: the redaction right after dispatch removed                  -> test_an_echoed_secret_reaches_no_journal_row

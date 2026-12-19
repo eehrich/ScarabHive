@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterator, Optional
 
 from plugins.stategraph.kinds import ActivityKind, KindSpec, parse_activity
-from plugins.stategraph.kinds.builtin import _MODULE_REF
+from plugins.stategraph.kinds.support import _MODULE_REF
 from plugins.stategraph.model.code import Namespace
 from plugins.stategraph.model.loader import MachineTree
 from plugins.stategraph.model.spec import MachineSpec, StateSpec, TransitionSpec
