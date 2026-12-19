@@ -6,7 +6,7 @@ import anthropic
 import httpx
 import pytest
 
-from plugins.llm_anthropic.anthropic_client import _error_kind, _worth_retrying
+from plugins.llm_anthropic.anthropic_api import _error_kind, _worth_retrying
 
 
 def _sdk_wrapped_certificate_failure() -> anthropic.APIConnectionError:

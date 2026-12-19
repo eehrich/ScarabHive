@@ -10,7 +10,7 @@ author = "AgentSystem"
 type = ["llm-provider"]
 provides = ["anthropic"]
 provides_batch = ["anthropic"]
-# Where a model entry without base_url goes (the SDK's default, anthropic_client._DEFAULT_URL).
+# Where a model entry without base_url goes (the SDK's default, anthropic_api._DEFAULT_URL).
 default_base_url = { anthropic = "https://api.anthropic.com" }
 requires = { agent_system = ">=0.6.0" }
 plugins = ["llm_common"]
