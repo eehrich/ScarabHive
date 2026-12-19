@@ -15,7 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from plugins.context_engineer.archival_memory import ArchivalMemory, _fused
+from plugins.context_engineer.archival_memory import ArchivalMemory
+from plugins.context_engineer.archival_records import _fused
 
 
 class PartialIndex:

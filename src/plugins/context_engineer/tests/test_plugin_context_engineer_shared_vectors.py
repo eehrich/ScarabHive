@@ -24,10 +24,8 @@ import pytest
 from agent_system.utils.vector_store import VectorStore
 from plugins.context_engineer import hooks as hooks_mod
 from plugins.context_engineer import hooks_session_sweep
-from plugins.context_engineer.archival_memory import (
-    ARCHIVAL_COLLECTION,
-    ArchivalMemory,
-)
+from plugins.context_engineer.archival_memory import ArchivalMemory
+from plugins.context_engineer.archival_records import ARCHIVAL_COLLECTION
 from plugins.context_engineer.hooks import ContextEngineerPlugin
 
 PLUGIN_DIR = Path(__file__).parent.parent

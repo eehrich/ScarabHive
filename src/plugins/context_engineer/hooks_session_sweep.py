@@ -13,7 +13,7 @@ import threading
 import time
 from typing import TYPE_CHECKING
 
-from .archival_memory import ARCHIVAL_COLLECTION
+from .archival_records import ARCHIVAL_COLLECTION
 from .hooks_shared_vectors import _shared_vector_store
 
 if TYPE_CHECKING:

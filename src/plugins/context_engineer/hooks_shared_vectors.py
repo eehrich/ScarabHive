@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .archival_memory import ARCHIVAL_COLLECTION
+from .archival_records import ARCHIVAL_COLLECTION
 
 logger = logging.getLogger(__name__)
 

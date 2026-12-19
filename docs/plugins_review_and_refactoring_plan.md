@@ -198,6 +198,7 @@ small enough to review on its own. Order: shared mechanism first, then its users
 | `file_checkpoints/hooks.py` | Done: one chain `base.py` (config, store, locks, retention) → `runs.py` → `recording.py` (the hooks) → `listing.py` → `rewinding.py`; `rewind_plan.py` for the plan and its texts |
 | `file_ops/server.py` | Done: `base.py` (paths, roots, shared argument readers), pure `ownership.py` (own-change records), `notices.py` (the change notice), on it `tools_write.py`; `tools_read.py`, `tools_search.py` |
 | `agent_editor/store.py` | Done: `errors.py`, `config_view.py` (the loaded configuration as the editor shows it, `Snapshot`), `yaml_text.py` (render, splice), `files.py` (stamps, reads, atomic writes); `store.py` keeps `Store` |
+| `context_engineer/archival_memory.py` | Done: pure `archival_records.py` (records, ids, lock decorator, rank fusion), `archival_base.py` (database, vector store, summary, close), on it `archival_writes.py`, `archival_search.py`, `archival_reads.py`; `archival_memory.py` composes `ArchivalMemory` |
 | `image_compose/compositor.py` | analysis / svg / text / spec |
 
 ### P3 -- Contracts instead of internals

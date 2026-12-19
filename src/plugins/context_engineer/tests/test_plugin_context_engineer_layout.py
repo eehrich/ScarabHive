@@ -17,6 +17,8 @@
    attribute (``apply_config`` sets one per CompactionConfig field) or with the base class.
 5. No ``hooks_*`` module imports ``hooks`` at runtime (``if TYPE_CHECKING:`` only): the facade
    imports them, so a runtime import back would be a cycle.
+6. The layers composed into ``ArchivalMemory`` define disjoint members, and the composed class
+   adds none of its own: a method defined twice would be resolved by the MRO without a word.
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ from plugins.context_engineer import (
     hooks_session_sweep,
     hooks_shared_vectors,
 )
+from plugins.context_engineer.archival_memory import ArchivalMemory
 from plugins.context_engineer.compaction import CompactionConfig, LayeredCompactionStrategy
 from plugins.context_engineer.compaction_media import MediaCompaction
 from plugins.context_engineer.hooks import ContextEngineerPlugin
@@ -366,6 +369,23 @@ def test_no_hooks_module_imports_the_facade_at_runtime() -> None:
         offenders.extend(f"{path.name}:{node.lineno}" for node in ast.walk(tree)
                          if id(node) not in guarded and _imports_the_facade(node))
     assert not offenders, f"runtime import of the hooks facade: {offenders}"
+
+
+def test_archival_layers_are_disjoint_and_the_composed_class_adds_nothing() -> None:
+    layers = [cls for cls in ArchivalMemory.__mro__[1:] if cls is not object]
+    assert len(layers) == 4, f"expected 4 archival layers, got {[cls.__name__ for cls in layers]}"
+    own = {name for name in ArchivalMemory.__dict__ if name not in _CLASS_METADATA_DUNDERS}
+    assert not own, f"ArchivalMemory defines {sorted(own)} itself"
+    seen: dict[str, str] = {}
+    collisions = []
+    for layer in layers:
+        for name in layer.__dict__:
+            if name in _CLASS_METADATA_DUNDERS:
+                continue
+            if name in seen:
+                collisions.append(f"{name}: defined in both {seen[name]} and {layer.__name__}")
+            seen[name] = layer.__name__
+    assert not collisions, "\n".join(collisions)
 
 
 def test_compaction_mixins_are_disjoint_and_preserve_unbound_contracts() -> None:
