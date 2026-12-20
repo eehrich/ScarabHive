@@ -148,7 +148,7 @@ follows is what the code does with them.
 @{table}
 Parameter | Meaning
 task | required; the task as text. Missing or empty: an error
-llm_profile | offered only when the agent has more than one profile in its two chains together, and then only those. Runs on that profile with the agent's own llm_params; the agent's default chain is the fallback. Wins over use_advanced_model
+llm_profile | offered only when the agent has more than one profile in its chains (default, advanced, worker) together, and then only those -- while the session has the advanced models off, not those of the advanced chain alone. Runs on that profile with the agent's own llm_params; the agent's default chain is the fallback. Wins over use_advanced_model
 use_advanced_model | true runs on the first profile of @{tt}llm_profile_advanced@{utt}, with the advanced chain and then the default chain as fallback. No effect when that chain is empty, starts with the default profile, or llm_profile is given; default false
 @{body}
 

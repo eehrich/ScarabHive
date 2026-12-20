@@ -143,8 +143,9 @@ class RunControl(ServiceBase):
             return
         options = row.get("mocks") or {}
         try:
-            await self.runs.resume(run_id, cancel=True, backend_factory=None if options.get("mock_only")
-                                   else self.backend_factory(), cancel_reason=reason)
+            async with self._callers_tiers(row):
+                await self.runs.resume(run_id, cancel=True, backend_factory=None if options.get("mock_only")
+                                       else self.backend_factory(), cancel_reason=reason)
         except CompileError as exc:
             self.runs.terminate_elsewhere(run_id, "terminated while interrupted; its finally activities did not "
                                                   f"run: its definition does not load ({exc})")
@@ -348,6 +349,8 @@ class RunControl(ServiceBase):
                 await self._await_end(run_id, service_common.TERMINATE_WAIT)  # its finally activities run first
             elif action in ("pause", "continue", "step", "run_to"):
                 state = _required(kwargs, "state") if action == "run_to" else kwargs.get("state")
+                if action != "pause":
+                    self.take_tiers(run_id)
                 if run_id in self.runs.live or not await self._control_elsewhere(run_id, action):
                     self.runs.control(run_id, action, state=state, machine=kwargs.get("machine"))
                 if action in ("pause", "continue") and run_id in self.runs.live:
@@ -525,14 +528,16 @@ class RunControl(ServiceBase):
                                     "it; start the machine again")
         options = row.get("mocks") or {}
         try:
-            new_id = await self.runs.fork(run_id, at_step=kwargs.get("at_step"), tree=tree,
-                                          backend_factory=None if options.get("mock_only")
-                                          else self.backend_factory(), user_id=user_id or row.get("user_id"),
-                                          pause_at_start=bool(kwargs.get("pause")), mocks=kwargs.get("mocks"),
-                                          breakpoints=kwargs.get("breakpoints"),
-                                          watchpoints=kwargs.get("watchpoints"), fork_id=fork_id,
-                                          # the snapshot keeps the source's runner; the current file its folder's
-                                          runner=self._runner_of(checked) if tree else None)
+            owner = user_id or row.get("user_id")
+            async with self._callers_tiers({**row, "user_id": owner}):  # read as the forking user
+                new_id = await self.runs.fork(run_id, at_step=kwargs.get("at_step"), tree=tree,
+                                              backend_factory=None if options.get("mock_only")
+                                              else self.backend_factory(), user_id=owner,
+                                              pause_at_start=bool(kwargs.get("pause")), mocks=kwargs.get("mocks"),
+                                              breakpoints=kwargs.get("breakpoints"),
+                                              watchpoints=kwargs.get("watchpoints"), fork_id=fork_id,
+                                              # the snapshot keeps the source's runner; the current file its folder's
+                                              runner=self._runner_of(checked) if tree else None)
         except (ValueError, CompileError) as exc:
             raise ServiceError(422, str(exc)) from None
         logger.info("stategraph: run %s of %s forked from %s at step %s by %s in %s", new_id, row["machine_id"], run_id,
@@ -643,6 +648,7 @@ class RunControl(ServiceBase):
     def send_event(self, run_id: str, name: str, data: Any = None, frame: Optional[str] = None, *,
                    user_id: Optional[str] = None) -> dict[str, Any]:
         self._run(run_id, user_id)
+        self.take_tiers(run_id)
         try:
             return self.runs.send_event(run_id, name, data, frame)
         except KeyError:

@@ -26,6 +26,7 @@ from agent_system.config.models import (
     ToolServerConfig,
     PluginsConfig,
 )
+from agent_system.servers.agent.server import Agent
 from agent_system.services.session_manager import SessionManager
 from agent_system.services.session_store import SessionPermissionError
 from agent_system.services.session_service import SessionService
@@ -184,11 +185,63 @@ class TestTheSessionsOwnLlmParams:
         _run(monkeypatch, ["agent-cli", "--raw", "run", "weiter", "--session", "s1",
                            "--llm-params", "thinking_level=low"])
         assert cli_env.saved.get("llm_choice") == {"profile": STORED_PROFILE,
-                                                   "params": {"thinking_level": "low"}}
+                                                   "params": {"thinking_level": "low"}, "tiers": {}}
 
     def test_another_agent_does_not_take_them(self, cli_env, monkeypatch):
         self._store(cli_env, {"thinking_level": "high"})
         assert not self._chat(monkeypatch, "--agent", "config_default_agent")["llm_params"]
+
+
+class TestTheModelsOfTheSubAgents:
+    """--worker-llm and --advanced-llm, and what the session kept of them (llm/model_tiers.py)."""
+
+    _store = TestTheSessionsOwnLlmParams._store
+    _chat = TestTheSessionsOwnLlmParams._chat
+
+    def _stored(self, cli_env, tiers):
+        self._store(cli_env, {})
+        loop = asyncio.new_event_loop()
+        try:
+            record = loop.run_until_complete(cli_env.manager.load_session("cli_user", "s1"))
+            record["llm_tiers"] = tiers
+            loop.run_until_complete(cli_env.manager.save_session(record))
+        finally:
+            loop.close()
+        cli_env.manager.clear_cache()
+
+    def test_a_one_shot_hands_them_to_the_run_and_the_record(self, cli_env, monkeypatch):
+        seen = []
+        real = Agent.run_events  # the stand-in's, put in by cli_env
+
+        def run_events(self, task, **kwargs):
+            seen.append(kwargs.get("llm_tiers"))
+            return real(self, task, **kwargs)
+
+        monkeypatch.setattr(Agent, "run_events", run_events)
+        typed = ["--worker-llm", STORED_PROFILE + ":low", "--advanced-llm", "off"]
+        tiers = {"worker": {"profile": STORED_PROFILE, "thinking_level": "low"}, "advanced": "off"}
+        for raw in (["--raw"], []):  # two ways to run one task
+            _run(monkeypatch, ["agent-cli", *raw, "run", "weiter", "--session", "s1", *typed])
+            assert cli_env.saved["llm_choice"]["tiers"] == tiers
+        normal = {"normal": {"profile": STORED_PROFILE}}
+        assert seen == [{**tiers, **normal}] * 2
+
+    def test_the_sessions_own_come_back_and_a_typed_one_wins_tier_by_tier(self, cli_env, monkeypatch):
+        stored = {"worker": {"profile": STORED_PROFILE}, "advanced": "off"}
+        self._stored(cli_env, stored)
+        assert self._chat(monkeypatch)["llm_tiers"] == stored
+        assert self._chat(monkeypatch, "--worker-llm", AGENT_DEFAULT_PROFILE)["llm_tiers"] == {
+            "worker": {"profile": AGENT_DEFAULT_PROFILE}, "advanced": "off"}
+        assert self._chat(monkeypatch, "--advanced-llm", "default")["llm_tiers"] == {"worker": stored["worker"]}
+        assert self._chat(monkeypatch, "--agent", "config_default_agent")["llm_tiers"] == {}
+
+    @pytest.mark.parametrize("typed", [["--worker-llm", "nope"], ["--worker-llm", "off"],
+                                       ["--advanced-llm", STORED_PROFILE + ":ultra"]])
+    def test_one_that_cannot_hold_ends_the_command_before_it_starts(self, cli_env, monkeypatch, capsys, typed):
+        with pytest.raises(SystemExit) as ended:
+            _run(monkeypatch, ["agent-cli", "run", "weiter", *typed])
+        assert ended.value.code == 1 and "llm_tiers" in capsys.readouterr().err
+        assert not cli_env.saved
 
 
 class TestBareResume:

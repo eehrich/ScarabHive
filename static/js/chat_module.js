@@ -308,6 +308,10 @@
         if (Object.keys(llmParams).length) {
           formData.append('llm_params', JSON.stringify(llmParams));
         }
+        const llmTiers = window.selectorModule ? window.selectorModule.getLLMTiers() : {};
+        if (Object.keys(llmTiers).length) {
+          formData.append('llm_tiers', JSON.stringify(llmTiers));
+        }
         // A person reads this run and can answer what it asks (syncQuestionActions).
         formData.append('attended', 'true');
 
@@ -399,6 +403,8 @@
       if (selectedAgent) postBody.agent_name = selectedAgent;
       if (selectedLLMProfile) postBody.llm_profile = selectedLLMProfile;
       if (Object.keys(llmParams).length) postBody.llm_params = llmParams;
+      const llmTiers = window.selectorModule ? window.selectorModule.getLLMTiers() : {};
+      if (Object.keys(llmTiers).length) postBody.llm_tiers = llmTiers;
       // A person reads this run and can answer what it asks (syncQuestionActions).
       postBody.attended = true;
 

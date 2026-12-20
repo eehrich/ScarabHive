@@ -26,6 +26,7 @@ import jsonschema
 
 from agent_system.core import turn_runs
 from agent_system.core.cancellation import SHUTDOWN
+from agent_system.llm.model_tiers import ADVANCED, current_llm_tiers, own_tier, settled_tier, tier_profiles
 from plugins.stategraph.kinds import ActivityError
 
 from .backend_calls import _protect, _redact, _Spend, _unprotect
@@ -225,16 +226,21 @@ class ScarabHiveBackend(RunTranscript):
 
     def _llm_for(self, agent: Any, advanced: bool, profile: Optional[str],
                  params: Optional[dict[str, Any]]) -> tuple[Any, Optional[str]]:
-        """``(client, label)`` for a call with llm_profile or llm_params: that profile -- else the one the agent
-        runs on, its advanced one with ``advanced`` -- with the params over the agent's own for it
-        (override_for_profile, as --llm builds it). ``(None, None)`` without: the agent's own client. Its
-        fallbacks run as configured."""
+        """``(client, label)`` for a call with llm_profile or llm_params: that profile -- else the one the call's
+        tier runs on, what the session chose for it included (model_tiers.tier_profiles) -- with the params over
+        the agent's own for it (override_for_profile, as --llm builds it). ``(None, None)`` without: the run
+        finds its client itself. Its fallbacks run as configured."""
         if not profile and not params:
             return None, None
         from agent_system.llm.factory import UnknownLLMProfile, override_for_profile
 
         config = agent.agent_config
-        profile = profile or (advanced and config.advanced_llm_profile) or config.default_llm_profile
+        if not profile:
+            tiers = current_llm_tiers.get()
+            tier = settled_tier(ADVANCED if advanced else None, own_tier(config), tiers)
+            wanted = tier_profiles(config, tier, tiers) or [(config.default_llm_profile, {}, "")]
+            profile, picked, _ = wanted[0]
+            params = {**picked, **(params or {})}
         try:
             return override_for_profile(self.system_config, config, profile, params)
         except UnknownLLMProfile:
@@ -276,6 +282,9 @@ class ScarabHiveBackend(RunTranscript):
         act.meta["request_id"] = request_id
         user = self.user_id or "anonymous"
         profile = getattr(agent.agent_config, "default_llm_profile", None) or "normal"
+        own = own_tier(agent.agent_config)
+        if own and not advanced:  # named, not left to the run: a machine no run started has none around its agents
+            grants = {**(grants or {}), "model_tier": own}
         _protect(act, request_id)
         self._busy.add(instance_id)
         register_request_user(request_id, user)

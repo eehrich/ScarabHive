@@ -99,7 +99,7 @@ BUILTIN_COMMANDS: tuple[ChatCommand, ...] = (
     # agent one: a command that disagreed with the button next to it would be
     # worse than no command.
     ChatCommand("model", ("/model", "/models", "/llm"),
-                "LLM of this session: bare lists, a name switches",
+                "LLM of this session: bare lists, a name switches; 'worker'/'advanced' first: its sub-agents' model",
                 usage="/model [profile]"),
     # In the browser through the Thinking button next to the model one, for the
     # same reason as /model. It applies to whichever profile the chat runs on.

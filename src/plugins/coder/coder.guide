@@ -160,6 +160,12 @@ the reviewer escalate to @{tt}code_adv@{utt}, @{tt}code_adv_fallback@{utt},
 the tester to @{tt}code@{utt}, @{tt}code_fallback@{utt}; the explorer has
 no escalation chain.
 
+They are the models without a choice of yours. A model picked for the
+worker tier of a session replaces the explorer's and the tester's, the
+chat's own model is the reviewer's too, and one picked for the advanced
+tier takes the hard reviews: see
+@{" Model tiers " link sub_agent_manager/tiers}.
+
 @{h2}Why separate agents
 
 @{bullet}@{b}Context@{ub}: sweeping thirty files to answer one question

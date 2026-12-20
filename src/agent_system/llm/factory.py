@@ -134,6 +134,23 @@ class UnknownLLMProfile(ValueError):
         super().__init__(message)
 
 
+def params_within_window(config: AgentSystemConfig, agent_config: Any, profile: str,
+                         params: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """agent_params_for_profile, its context_window no larger than *profile*'s model has.
+
+    A context_window the agent set is for the models of its own chains. On another one it may keep the
+    window small, never claim more than there is: the compaction sizes the history by it. One typed for
+    the run (*params*) stands.
+    """
+    merged = agent_params_for_profile(agent_config, profile, params)
+    claimed, system = (merged or {}).get("context_window"), config.llm_system
+    if not merged or not claimed or not system or "context_window" in (params or {}) \
+            or profile in getattr(agent_config, "available_llm_profiles", ()):
+        return merged
+    has = system.models[system.profiles[profile].model_ref].context_window
+    return {**merged, "context_window": has} if has and has < claimed else merged
+
+
 def override_for_profile(
     config: AgentSystemConfig,
     agent_config: Any,
@@ -158,7 +175,7 @@ def override_for_profile(
         raise UnknownLLMProfile(profile, profiles)
     client = create_llm_from_profile(
         config=config, llm_profile=profile,
-        llm_params=agent_params_for_profile(agent_config, profile, params))
+        llm_params=params_within_window(config, agent_config, profile, params))
     spec = resolve_llm_config_for_agent(config, AgentConfig(llm_profile=profile)).spec
     label = f"{profile}:{spec.provider}/{spec.model}"
     if params:

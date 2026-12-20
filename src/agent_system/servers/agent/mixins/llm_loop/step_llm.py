@@ -82,7 +82,8 @@ class StepLLMMixin:
         # normal chain as the last safety net).
         profiles = (
             self.agent_config.fallback_chain(
-                run.use_advanced_model, exclude=active_profile_override)
+                run.use_advanced_model, exclude=active_profile_override, worker=run.on_worker,
+                advanced_off=run.advanced_off)
             if self.agent_config else []
         )
         if run.base_profile is not None and run.llm_override is not None and run.llm_profile_info_override:

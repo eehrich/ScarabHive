@@ -55,6 +55,11 @@ function tokens(agent) {
   return `${number(agent.context_tokens)} tokens${agent.context_stale ? ' (compacted since)' : share}`;
 }
 
+/** The models that answered in its last run -- a fallback's too -- and the tier it was on, said where it is not the
+ * normal one. Empty before the first answer, and for a run from before this was kept. */
+const model = (agent) => ((agent.ran_on || []).length
+  ? `${agent.ran_on.join(' → ')}${agent.model_tier && agent.model_tier !== 'normal' ? ` (${agent.model_tier})` : ''}` : '');
+
 function ago(stamp) {
   if (!stamp) return 'never';
   const seconds = Math.max(0, Math.floor((Date.now() - new Date(stamp)) / 1000));
@@ -150,6 +155,7 @@ function card(agent) {
       ${badge('', agent.agent_type)}
     </div>
     <div class="pk-row pk-muted sa-meta">
+      ${model(agent) && html`<span data-part="model">${model(agent)}</span>`}
       ${messages(agent) && html`<span data-part="messages">${messages(agent)}</span>`}
       ${tokens(agent) && html`<span data-part="tokens">${tokens(agent)}</span>`}
       <span title="${time(agent.last_used)}">used ${ago(agent.last_used)}</span>
@@ -204,7 +210,7 @@ const mapNode = (agent) => {
     data-session="${agent.parent_session_id}" data-state="${name}">
     <span class="pk-dot${kind ? ` pk-dot--${kind}` : ''}"></span>
     ${nodeBody(agent.task_summary || agent.agent_type || agent.instance_id,
-      [agent.agent_type, agent.instance_id, messages(agent), tokens(agent), span(agent.created_at, agent.last_used), label],
+      [agent.agent_type, agent.instance_id, model(agent), messages(agent), tokens(agent), span(agent.created_at, agent.last_used), label],
       name === 'running' ? agent.current_activity : '')}
   </button>`;
 };
@@ -272,6 +278,7 @@ function drawTranscript() {
       <dt>Session</dt><dd class="pk-mono">${opened.session}</dd>
       <dt>Agent</dt><dd>${data.agent_type}</dd>
       <dt>Status</dt><dd>${described(data.status).label}</dd>
+      <dt>Model</dt><dd>${model(data) || '–'}</dd>
       <dt>Created</dt><dd>${time(data.created_at)}</dd>
       <dt>Last used</dt><dd>${time(data.last_used)}</dd>
       <dt>Task</dt><dd>${data.task_summary || '–'}</dd>

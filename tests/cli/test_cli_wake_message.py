@@ -105,7 +105,7 @@ def test_a_woken_agent_cli_run_tells_its_turn_what_rang(monkeypatch):
     monkeypatch.setattr(run_command, "profile_for_record", lambda *a: None)
     args = SimpleNamespace(session_id="s1", session_user="alice", subcommand="run", woken=True, verbose=False)
     agent = SimpleNamespace(agent_config=SimpleNamespace(default_llm_profile=None))
-    llm = SimpleNamespace(profile=None, client=None, info=None, params=None)
+    llm = run_command.LLMChoice(profile=None)
     boot = SimpleNamespace(session_service=None, session_manager=None, init_service=None)
 
     run_command.run_in_session(args, None, boot, agent, "coder", llm, wake_message(), {}, lambda *a, **k: None)

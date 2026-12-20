@@ -4,10 +4,14 @@ a run's caller, its notes and its resume."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Optional
+
+from agent_system.core.request_context import current_run_session
+from agent_system.llm.model_tiers import current_llm_tiers
 
 from .engine.backend import NoBackend, ScarabHiveBackend
 from .engine.backend_config import make_config_check
@@ -268,6 +272,31 @@ class ServiceBase:
         return {"depth": depth if _is_int(depth) else 1, "depth_budget": budget if _is_int(budget) else None,
                 "session": caller_session}
 
+    @contextlib.asynccontextmanager
+    async def _callers_tiers(self, row: dict[str, Any]) -> AsyncIterator[None]:
+        """While a run is launched again: the models its caller's session chose for its sub-agents
+        (llm/model_tiers.py). A turn that resumes it holds them; outside one -- after a restart, from the panel --
+        they come from the record of that session, or the run would go on without them."""
+        from agent_system.cli_utils.session_defaults import load_top_session_tiers
+
+        before = current_llm_tiers.get()
+        if current_run_session.get() is None and row.get("caller_session"):
+            sessions = getattr(getattr(self.server.resolve_runner(), "_session_service", None), "session_manager", None)
+            current_llm_tiers.set(await load_top_session_tiers(
+                sessions, row.get("user_id") or "anonymous", row["caller_session"], self.server.system_config) or None)
+        try:
+            yield
+        finally:
+            current_llm_tiers.set(before)
+
+    def take_tiers(self, run_id: str) -> None:
+        """A turn reached a live run (its message, an event, a continue): the run goes on with the models that turn
+        holds, not the ones it was launched with. Outside a turn -- the panel, a callback URL -- it keeps its own: the
+        session's record is written as a turn ends, so it may be older than what the run holds."""
+        live = self.runs.live.get(run_id)
+        if live is not None and current_run_session.get() is not None:
+            live.ctx.llm_tiers = current_llm_tiers.get()
+
     async def _resume(self, run_id: str, live: Optional[dict[str, Any]] = None, *, who: Optional[str] = None,
                       why: str = "resume", transient: bool = False) -> None:
         """``transient``: a run that failed transiently goes on too, rewound (runner.resume) -- the same request
@@ -293,8 +322,9 @@ class ServiceBase:
                                     "steps again; fork the source again")
         options = row.get("mocks") or {}
         try:
-            await self.runs.resume(run_id, live=live, backend_factory=None if options.get("mock_only")
-                                   else self.backend_factory(), transient=transient)
+            async with self._callers_tiers(row):
+                await self.runs.resume(run_id, live=live, backend_factory=None if options.get("mock_only")
+                                       else self.backend_factory(), transient=transient)
         except (ValueError, CompileError) as exc:
             raise ServiceError(409, str(exc)) from None
         self._note(run_id, "resumed", who=who, why=why, machine=row.get("machine_id"), was=row.get("status"),

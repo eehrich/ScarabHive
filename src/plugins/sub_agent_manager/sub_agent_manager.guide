@@ -27,6 +27,7 @@ For users
 
 For agents and developers
   @{"  The manage_sub_agent tool  " link tool}
+  @{"  Model tiers  " link tiers}
   @{"  Instances, limits and waking  " link rules}
   @{"  The sub-agent list hook  " link hook}
   @{"  What the model sees  " link model}
@@ -63,8 +64,8 @@ plugin panels.
 The panel opens on the @{b}Map@{ub}: the session at the top and every
 sub-agent below it, nested -- a sub-agent that started sub-agents of its
 own carries them under it. Each node shows the task (or the agent type),
-the agent type, the instance id, the messages of its transcript, the
-tokens of its last model call, how long it was at it (from its creation to
+the agent type, the instance id, the model its last run ran on with its
+tier, the messages of its transcript, the tokens of its last model call, how long it was at it (from its creation to
 its last use) and its state. A running node also shows what it is doing
 right now. Click a node to open its transcript. On a very large tree the
 map stops at 300 nodes, 60 session reads or 20 levels and says that not
@@ -82,7 +83,7 @@ a line names the phase and the agents it lets the SAM start.
 The filter in the toolbar (on the List only) shows the open ones
 (running, idle, interrupted), only the running ones, or all, archived
 included. Each card has the state, the instance id, the agent type, the
-messages and tokens, when it was last used, the task, and the activity it
+tier and model of its last run, the messages and tokens, when it was last used, the task, and the activity it
 last reported while one is stored: what a running one is doing, or for an
 interrupted one where its run was cut off.
 
@@ -159,7 +160,8 @@ task | create | the first message; continue takes it when message is missing
 instance_label | create | goes into the instance id: sub_<label>_<number>, characters other than letters, digits, _ and - become _; without it sub_<agent_type>_<number>
 blocking | create, continue | true (default): the answer comes when the run is over; false: the run goes on in the background, answer status running
 wake_when_done | create, continue | with blocking false: the session is woken when the run ends (see @{" Instances, limits and waking " link rules}); default false
-use_advanced_model | create, continue | runs the agent on its advanced model chain; default false; ignored when the SAM sets allow_advanced_model false, on continue for the agent types in advanced_create_only_agents, and on create for those in advanced_continue_only_agents
+model_tier | create, continue | worker, normal or advanced: which model the run gets (see @{" Model tiers " link tiers}); without it the agent's own tier (@{tt}agent_config.model_tier@{utt}, else normal). An instance created with worker stays on it in a continue that names none; normal and advanced count for the one run
+use_advanced_model | create, continue | the same as model_tier advanced; default false. Advanced -- asked for either way, or the agent's own tier -- becomes a normal run when the SAM sets allow_advanced_model false, on continue for the agent types in advanced_create_only_agents, and on create for those in advanced_continue_only_agents
 instance_id | continue, poll, wait, cancel, info, delete | the id an answer returned
 instance_ids | wait_all, delete | a list; duplicates count once. delete also takes a single id given as a string, and instance_id and instance_ids together
 message | continue | the follow-up
@@ -171,6 +173,9 @@ _tool_bindings | create, continue | framework code only (a model's or a script's
 @{body}
 
 @{h2}Answers
+
+A run's answer names the models that answered in it: @{tt}ran_on@{utt}, a
+list of model names, a fallback's too.
 
 @{bullet}@{b}create@{ub} (waiting) and @{b}continue@{ub}: @{tt}instance_id@{utt},
 @{tt}status: completed@{utt} (the run is over), @{tt}outcome@{utt}
@@ -240,6 +245,36 @@ the run before it started). A limit answers @{tt}status: limit_reached@{utt}.
 
 Instance ids are made by the SAM; an agent uses the id an answer returned,
 never one it puts together from a label.
+@endnode
+
+@node tiers "Model tiers"
+@{h1}Model tiers
+
+A run has one of three tiers: @{b}worker@{ub} (cheap, for small jobs),
+@{b}normal@{ub} and @{b}advanced@{ub}. Each stands for a model chain of the
+sub-agent, and for a model the user can pick for this session: the tabs of
+the model dialog in the browser, @{tt}/model worker PROFILE@{utt} and
+@{tt}/model advanced PROFILE@{utt} in the chat, @{tt}--worker-llm@{utt} and
+@{tt}--advanced-llm@{utt} on the command line. The normal tier is the model
+of the chat itself.
+
+@{table}
+Tier | Without a pick
+worker | @{tt}llm_profile_worker@{utt}, else @{tt}llm_profile@{utt}
+normal | @{tt}llm_profile@{utt}
+advanced | @{tt}llm_profile_advanced@{utt}, else @{tt}llm_profile@{utt}
+@{body}
+
+@{bullet}An agent names its usual tier with
+@{tt}agent_config.model_tier@{utt}; the caller deviates for one job with the
+parameter @{tt}model_tier@{utt}.
+@{bullet}Only an agent that names a tier runs on what the user picked. One
+without keeps its own models -- it may be tuned to them;
+@{tt}model_tier: own@{utt} takes an inherited tier off again.
+@{bullet}@{tt}/model advanced off@{utt}: nothing this session starts runs on
+an advanced model; such a run takes the normal tier.
+@{bullet}What really ran is in the answer (@{tt}ran_on@{utt}) and on the
+cards and the map of the panel.
 @endnode
 
 @node rules "Instances, limits and waking"
@@ -561,7 +596,7 @@ max_sub_agents_per_session | 10 | running or idle sub-agents per session
 max_sub_agents_per_type | 3 | the same, per agent type
 auto_archive_on_limit | false | true: archive the oldest instead of answering limit_reached
 default_wait_timeout | 3600 | seconds wait and wait_all wait
-allow_advanced_model | true | false: use_advanced_model is ignored (logged)
+allow_advanced_model | true | false: an advanced run becomes a normal one (logged)
 advanced_create_only_agents | [] | agent types whose use_advanced_model counts on create only
 advanced_continue_only_agents | [] | agent types whose use_advanced_model counts on continue only
 info_default_limit | 20 | messages per info page without limit

@@ -116,6 +116,8 @@ class BackgroundJob:
     llm_profile: Optional[str] = None
     # What the chat set for the model (CHAT_LLM_PARAMS): a reconnecting page restores it with the profile
     llm_params: Optional[dict] = None
+    # The models it chose for the sub-agents' tiers (llm/model_tiers.py), for the same page
+    llm_tiers: Optional[dict] = None
     # The run has sent its answer (ANSWER_EVENTS) and only finishes now: saves, session-end hooks
     answered: bool = False
 
@@ -302,6 +304,7 @@ class BackgroundJobManager:
         llm_profile: Optional[str] = None,
         mirror: bool = False,
         llm_params: Optional[dict] = None,
+        llm_tiers: Optional[dict] = None,
     ) -> BackgroundJob:
         """Create and start a new background job.
         
@@ -421,6 +424,7 @@ class BackgroundJobManager:
                 events=deque(maxlen=self.MAX_EVENT_BUFFER),
                 llm_profile=llm_profile,
                 llm_params=llm_params or None,
+                llm_tiers=llm_tiers or None,
                 mirror=mirror,
             )
             own_job = job

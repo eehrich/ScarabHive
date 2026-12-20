@@ -17,6 +17,7 @@ import sys
 from typing import TYPE_CHECKING, Any, Optional
 
 from ...core.session_presence import note_stop
+from ...llm.model_tiers import run_tiers
 from ...llm.pricing import normalize_usage
 from ..common import show_answer
 from . import context, interruptible, token_usage, typeahead
@@ -43,6 +44,7 @@ async def run_chat_turn(
     llm_override: Any = None,
     llm_profile_info: Optional[str] = None,
     state: Optional[dict] = None,
+    llm_tiers: Optional[dict] = None,
 ) -> dict:
     """Run one task through the agent, feeding all output into the renderer.
 
@@ -87,6 +89,7 @@ async def run_chat_turn(
             session_id=session_id,
             llm_override=llm_override,
             llm_profile_info_override=llm_profile_info,
+            llm_tiers=llm_tiers or {},
         ):
             t = ev.get("type")
             if t == "start":
@@ -237,6 +240,7 @@ def _execute_turn(loop: asyncio.AbstractEventLoop, ctx: _ChatContext,
         llm_override=ctx.llm_override,
         llm_profile_info=ctx.llm_profile_info,
         state=state,
+        llm_tiers=run_tiers(context._llm_choice(ctx)),
     ))
     poller = (loop.create_task(typeahead._poll_typed_input(reader, renderer, ctx, state))
               if reader.enabled else None)

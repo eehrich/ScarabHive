@@ -261,7 +261,7 @@ class SubAgentManagerWebFactory:
             instance_id = metadata["instance_id"]
             instances.append({key: metadata.get(key) for key in (
                 "instance_id", "agent_type", "status", "created_at", "last_used", "task_summary", "current_activity",
-                "activity_updated_at")} | {"message_count": counts.get(instance_id), **context.get(instance_id, {}),
+                "activity_updated_at", "model_tier", "ran_on")} | {"message_count": counts.get(instance_id), **context.get(instance_id, {}),
                                            "state": await self._spawned_by(metadata)._shown_status(
                                                metadata, lambda: user_id, ask_runs=instance_id in mine)})
         return {"instances": instances, "phase": await self._phase(session_service, user_id, session_id)}
@@ -338,7 +338,8 @@ class SubAgentManagerWebFactory:
                     break
                 remaining -= 1
                 node = {key: metadata.get(key) for key in (
-                    "agent_type", "status", "created_at", "last_used", "task_summary", "current_activity")} | {
+                    "agent_type", "status", "created_at", "last_used", "task_summary", "current_activity",
+                    "model_tier", "ran_on")} | {
                     "instance_id": instance_id, "parent_session_id": parent_id,
                     "message_count": counts.get(instance_id),
                     "state": await self._spawned_by(metadata)._shown_status(

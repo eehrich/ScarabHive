@@ -11,6 +11,7 @@ from agent_system.servers.agent.schema_based import SchemaBasedAgent
 from agent_system.config.models import AgentSystemConfig, ToolServerConfig
 from agent_system.tools.base import ToolServerRegistry
 from agent_system.llm.factory import override_for_profile
+from agent_system.llm.model_tiers import ADVANCED, OFF, current_llm_tiers
 
 logger = logging.getLogger(__name__)
 
@@ -63,10 +64,15 @@ class BasicAgent(SchemaBasedAgent):
         if llm_profile_name:
             # Validate profile exists in agent's available profiles
             available_profiles = self.agent_config.available_llm_profiles if self.agent_config else []
+            off = ""
+            if self.agent_config and (current_llm_tiers.get() or {}).get(ADVANCED) == OFF:
+                # the session switched the advanced tier off: naming its model is no way around that
+                available_profiles = self.agent_config.fallback_chain(worker=True, advanced_off=True)
+                off = " (the advanced models are switched off in this session)"
             if available_profiles and llm_profile_name not in available_profiles:
                 return {
                     "status": "error",
-                    "error": f"LLM profile '{llm_profile_name}' not available for this agent. Available profiles: {available_profiles}"
+                    "error": f"LLM profile '{llm_profile_name}' not available for this agent{off}. Available profiles: {available_profiles}"
                 }
 
             # Validate profile exists in system config

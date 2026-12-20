@@ -61,7 +61,10 @@ def api(tmp_path, monkeypatch):
 
     monkeypatch.setattr(llm_factory, "create_llm_from_profile", recording)
 
+    runs = []
+
     async def run_events(self, task, request_id=None, session_id=None, **kwargs):
+        runs.append(kwargs.get("llm_tiers"))
         # a turn to save: the record is written from the tracker's messages
         text = task if isinstance(task, str) else "go"  # the files path hands over a multimodal message
         self._session_tracker.set_session_messages(session_id, [
@@ -71,7 +74,7 @@ def api(tmp_path, monkeypatch):
         yield {"type": "end"}
 
     monkeypatch.setattr(Agent, "run_events", run_events)
-    return SimpleNamespace(app=app, manager=manager, service=service, built=built,
+    return SimpleNamespace(app=app, manager=manager, service=service, built=built, runs=runs,
                            own=app.state.agent.agent_config.default_llm_profile)
 
 
@@ -129,16 +132,20 @@ async def test_a_form_field_that_is_no_json_is_refused(api):
     assert response.status_code == 400, response.text
 
 
-async def _turn(app, how, sid, params=None):
+async def _turn(app, how, sid, params=None, llm_tiers=None):
     """One run into *sid*: /run with JSON, /run with a file (a form), or POST /events."""
     if how == "files":
         data = {"task": "go", "session_id": sid}
         if params is not None:
             data["llm_params"] = json.dumps(params)
+        if llm_tiers is not None:
+            data["llm_tiers"] = json.dumps(llm_tiers)
         return await _post(app, "/run", data=data, files={"files": ("a.txt", b"hi", "text/plain")})
     body = {"task": "go", "session_id": sid}
     if params is not None:
         body["llm_params"] = params
+    if llm_tiers is not None:
+        body["llm_tiers"] = llm_tiers
     return await _post(app, "/run" if how == "json" else "/events", json=body)
 
 
@@ -154,6 +161,41 @@ async def test_the_record_keeps_the_runs_params_and_loses_them_with_a_run_that_s
     assert response.status_code == 200, response.text
     record = await api.manager.load_session("anonymous", sid)
     assert "llm_params" not in record, record.get("llm_params")
+
+
+def _tiers(api):
+    return {"worker": {"profile": api.own, "thinking_level": "low"}, "advanced": "off"}
+
+
+@pytest.mark.parametrize("how", ["json", "files", "events"])
+async def test_the_models_chosen_for_the_tiers_reach_the_run_and_the_record(api, how):
+    """llm_tiers: the run hands them to its sub-agents; the record keeps them until a run comes without."""
+    sid = "tiers-" + how
+    tiers = _tiers(api)
+    response = await _turn(api.app, how, sid, llm_tiers=tiers)
+    assert response.status_code == 200, response.text
+    assert api.runs == [tiers]
+    assert (await api.manager.load_session("anonymous", sid)).get("llm_tiers") == tiers
+
+    response = await _turn(api.app, how, sid)
+    assert response.status_code == 200, response.text
+    assert api.runs[1:] == [{}], "a person's run without a choice says so: None would take over an outer run's"
+    assert "llm_tiers" not in await api.manager.load_session("anonymous", sid)
+
+
+async def test_a_profile_picked_for_the_chat_is_the_normal_tier_of_its_sub_agents(api):
+    other = next(name for name in api.app.state.config.llm_system.profiles if name != api.own)
+    response = await _post(api.app, "/run", json={"task": "go", "llm_profile": other, "llm_params": THINK_HIGH})
+    assert response.status_code == 200, response.text
+    assert api.runs == [{"normal": {"profile": other, "thinking_level": "high"}}]
+
+
+@pytest.mark.parametrize("path", ["/run", "/events"])
+@pytest.mark.parametrize("tiers", [{"worker": {"profile": "no_such_profile"}}, {"worker": "off"}, ["worker"], "{worker"])
+async def test_a_tier_choice_that_cannot_hold_is_refused_before_the_run(api, tiers, path):
+    response = await _post(api.app, path, json={"task": "go", "llm_tiers": tiers})
+    assert response.status_code == 400 and "llm_tiers" in response.text, response.text
+    assert api.runs == []
 
 
 async def test_the_record_says_whether_the_profile_was_chosen(api):
@@ -238,7 +280,8 @@ async def test_a_reconnecting_page_gets_the_runs_params_back(api, path):
     from agent_system.services.background_job_manager import get_background_job_manager
 
     rid = "rq" + path[1:] + "params"
-    response = await _post(api.app, path, json={"task": "go", "request_id": rid, "llm_params": THINK_HIGH})
+    response = await _post(api.app, path, json={"task": "go", "request_id": rid, "llm_params": THINK_HIGH,
+                                                "llm_tiers": _tiers(api)})
     assert response.status_code == 200, response.text
     job = await get_background_job_manager().get_job(rid)
     assert job is not None, "fixture: the run left no job"
@@ -249,3 +292,4 @@ async def test_a_reconnecting_page_gets_the_runs_params_back(api, path):
     events = [json.loads(line[len("data: "):]) for line in reconnect.text.splitlines() if line.startswith("data: ")]
     first = next(e for e in events if e.get("type") == "reconnect")
     assert first["llm_params"] == THINK_HIGH
+    assert first["llm_tiers"] == _tiers(api)

@@ -1,7 +1,7 @@
 """The run of a request: its entry (run_events) and the three phases it drives (_run_events).
 
 run_events is how every caller runs the agent: the role gate before anything is written, the
-session's metadata, the LLM the run goes out on (an override, the advanced model, the caller's), the
+session's metadata, the LLM the run goes out on (an override, its tier's model, the caller's), the
 status forwarder and the run's context variables. _run_events registers the request, takes the
 session's lock and drives Phase 1 and Phase 3 (run_phases.py) around Phase 2, the step loop
 (llm_loop/). With them: the session presence the request holds for as long as it runs, and the
@@ -18,6 +18,8 @@ from ....core import turn_runs
 from ....core.cancellation import get_cancellation_manager
 from ....core.session_presence import SessionBusy, presence_for
 from ....utils.id import short_id
+from ....llm.model_tiers import (
+    ADVANCED, MODEL_TIERS, WORKER, current_llm_tiers, own_tier, settled_tier, without_own_profile)
 from ....llm.models import ChatMessage, LLMClient, task_text as task_text_of
 from ....llm.structured_output import ResponseFormat
 from ....tools.status import (
@@ -55,6 +57,8 @@ class RunMixin:
         tool_scope: Optional[list] = None,
         skills: Optional[list] = None,
         pauses_for: Optional[str] = None,
+        model_tier: Optional[str] = None,
+        llm_tiers: Optional[dict] = None,
     ):
         """Run the agent and yield structured events for UI streaming.
 
@@ -64,7 +68,7 @@ class RunMixin:
             session_id: Optional session ID for conversation history
             llm_override: Optional LLM client to use instead of self.llm (for per-request profile overrides)
             llm_profile_info_override: Optional profile info string for status display (e.g., "turbo:openai_httpx/gpt-5-nano")
-            use_advanced_model: If True and llm_override not set, use best available LLM profile
+            use_advanced_model: The advanced tier, as ``model_tier="advanced"``
             response_format: Optional structured output for this run's FINAL answer (the step without
                 tool calls): sent as the provider's field on every step of the run where the step's
                 LLM takes it, described in the conversation where it does not and the format allows
@@ -82,6 +86,11 @@ class RunMixin:
                 pauses at its next step once the person wrote to that call's run, or to the run that one is waited
                 for by (and so on up, session_tree.written_above): it ends with an answer starting "Paused:", its
                 session kept, and the caller is free to read the message. None: never.
+            model_tier: the tier the run is on, "worker", "normal" or "advanced" (llm/model_tiers.py). None: the
+                agent's own (agent_config.model_tier) as a sub-agent, else normal.
+            llm_tiers: what the session chose for the tiers (model_tiers.run_tiers), for the sub-agents the run
+                starts. Passed by whoever starts a person's run, ``{}`` for no choice; None: a run inside another,
+                which hands on what that one holds.
         """
         if response_format is not None and not isinstance(response_format, ResponseFormat):
             # A dict would pass for "no field" at every client and then fail deep in the loop.
@@ -101,6 +110,8 @@ class RunMixin:
                 raise ValueError(problem)
         if skills is not None:
             skills = self._run_skills(skills)
+        if model_tier is not None and model_tier not in MODEL_TIERS:
+            raise ValueError(f"model_tier must be one of {', '.join(MODEL_TIERS)}, not {model_tier!r}")
 
         # Generate request ID if not provided
         if request_id is None:
@@ -158,30 +169,26 @@ class RunMixin:
         coordinator_request_id = await self.next_internal_tool_request_id(request_id) if request_id else None
         worker_request_id = await self.next_internal_tool_request_id(request_id) if request_id else None
 
-        # Handle use_advanced_model if no llm_override provided
-        if use_advanced_model and not llm_override:
-            from agent_system.llm.factory import override_for_profile
-
-            # Chain semantics: advanced model = llm_profile_advanced[0].
-            # No advanced chain configured or advanced == default
-            # (no real upgrade) → no-op (the normal chain runs).
-            advanced_profile = self.agent_config.advanced_llm_profile if self.agent_config else None
-            if advanced_profile and self.agent_config and \
-                    advanced_profile == self.agent_config.default_llm_profile:
-                advanced_profile = None
-            if advanced_profile:
-                try:
-                    llm_override, llm_profile_info_override = override_for_profile(
-                        self.system_config, self.agent_config, advanced_profile)
-                    logger.info(f"use_advanced_model=True mapped to profile: {llm_profile_info_override}")
-
-                except Exception as e:
-                    logger.error(f"Failed to create LLM override for use_advanced_model: {e}")
-                    # Continue with default LLM
+        # The tier the run is on, and its model where that is not the agent's own client: what the session
+        # chose for the tier, or the agent's own chain for it (llm/model_tiers.py). An override passed in is a
+        # choice made for this very run and stands.
+        from ....core.request_context import current_run_session
+        sub_run = llm_tiers is None and current_run_session.get() is not None  # still the caller's
+        tiers = (current_llm_tiers.get() or {}) if llm_tiers is None else \
+            without_own_profile(llm_tiers, self.agent_config)
+        tier = settled_tier(ADVANCED if use_advanced_model else model_tier,
+                            own_tier(self.agent_config) if sub_run else None, tiers)
+        use_advanced_model = tier == ADVANCED
+        on_worker = False
+        if llm_override is None:
+            of_tier = self._llm_for_tier(tier, tiers)
+            if of_tier is not None:
+                llm_override, llm_profile_info_override = of_tier
+                on_worker = tier == WORKER
 
         # The caller's LLM (agent_config.inherit_parent_llm): after the choices
         # made for this very run, which win over it -- an override passed in, or
-        # use_advanced_model where the agent has an advanced chain to go to.
+        # a tier with a model of its own.
         if llm_override is None:
             from_caller = self._llm_from_caller()
             if from_caller is not None:
@@ -206,7 +213,7 @@ class RunMixin:
         # last event: a consumer that stops there (app, agent_service) never closes
         # it, and the garbage collector closes it in another task.
         from ....core.request_context import (OutsideContent, current_outside_content, current_run_agent,
-                                              current_run_session, current_run_skills, current_run_pauses_for,
+                                              current_run_skills, current_run_pauses_for,
                                               current_run_user, current_tool_bindings, current_tool_scope)
         from ..components.session_tree import pauses_for_caller, stops_pausing
         from ..components.tool_scope import scope_of
@@ -214,7 +221,7 @@ class RunMixin:
         session_before, bindings_before = current_run_session.get(), current_tool_bindings.get()
         scope_before, skills_before = current_tool_scope.get(), current_run_skills.get()
         agent_before, pauses_before = current_run_agent.get(), current_run_pauses_for.get()
-        outside_before = current_outside_content.get()
+        outside_before, tiers_before = current_outside_content.get(), current_llm_tiers.get()
         # What can raise comes before the vars are set: set, only the finally below puts them back.
         scope = scope_of(tool_scope)
         # a sub-agent's run: what it says, for a viewer of its session
@@ -234,6 +241,7 @@ class RunMixin:
         current_tool_scope.set(scope)
         current_run_skills.set(tuple(skills) if skills else None)
         current_run_pauses_for.set(pauses_for or None)
+        current_llm_tiers.set(tiers or None)
         try:
             if pauses_for:
                 pauses_for_caller(request_id, pauses_for)
@@ -252,6 +260,7 @@ class RunMixin:
                     status_forwarder=status_forwarder,
                     use_advanced_model=use_advanced_model,
                     response_format=response_format,
+                    on_worker=on_worker,
                 )) as events:
                 async for event in events:
                     relay_run_event(status_forwarder, event, self.name)
@@ -267,6 +276,7 @@ class RunMixin:
                         current_tool_scope.set(scope_before)
                         current_run_skills.set(skills_before)
                         current_run_pauses_for.set(pauses_before)
+                        current_llm_tiers.set(tiers_before)
                         if pauses_for:
                             stops_pausing(request_id)
                     yield event
@@ -298,6 +308,7 @@ class RunMixin:
             current_tool_scope.set(scope_before)
             current_run_skills.set(skills_before)
             current_run_pauses_for.set(pauses_before)
+            current_llm_tiers.set(tiers_before)
             if pauses_for:
                 stops_pausing(request_id)
 
@@ -333,6 +344,7 @@ class RunMixin:
         status_forwarder: Optional[StatusEventForwarder] = None,
         use_advanced_model: bool = False,
         response_format: Optional[ResponseFormat] = None,
+        on_worker: bool = False,
     ):
         """
         Core agent execution loop - orchestrates LLM conversation with tool usage.
@@ -512,6 +524,7 @@ class RunMixin:
                     llm_profile_info_override=llm_profile_info_override,
                     use_advanced_model=use_advanced_model,
                     response_format=response_format,
+                    on_worker=on_worker,
                 )
 
                 async with contextlib.aclosing(loop_generator) as loop_generator_closed:

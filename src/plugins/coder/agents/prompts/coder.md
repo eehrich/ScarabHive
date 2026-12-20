@@ -118,7 +118,10 @@ none.
   `operation="wait_all"`.
 - **Continue, do not recreate.** Follow-ups go to the same `instance_id` with
   `operation="continue"` — that context is already paid for.
-- **A stronger model when it matters:** `use_advanced_model=true` runs
+- **The model fits the job:** each of the three starts on the tier its work
+  needs. `model_tier` changes that for one job: `"worker"` (cheap) for a
+  mechanical check of something small, `"normal"` for a search that has to
+  judge what it reads. `"advanced"` runs
   `{{ harness_reviewer }}` on a stronger model, paid per token — for a hard review{% if has_tool('coding_cli_run_task') and has_tool('agy_cli_run_task') %},
   and only when Claude Code or Antigravity (below) cannot take it: those run
   on the subscription / Google login{% elif has_tool('coding_cli_run_task') %},

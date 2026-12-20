@@ -117,7 +117,8 @@ The same `instance_id` cannot run concurrently. Pattern for parallel work: sever
 - `task`: Initial message/task for the sub-agent
 - `instance_label` (optional): Custom label for the instance
 - `blocking` (optional, default `true`): `false` starts the run in the background (`"status": "running"`)
-- `use_advanced_model` (optional, default `false`): use the agent's advanced LLM chain (ignored if the SAM has `allow_advanced_model: false`)
+- `model_tier` (optional): `worker`, `normal` or `advanced` -- which model the run gets; default: the sub-agent's own tier (see [Model tiers](config_based_agents.md#model-tiers-worker-normal-advanced))
+- `use_advanced_model` (optional, default `false`): the same as `model_tier: advanced` (a normal run if the SAM has `allow_advanced_model: false`)
 
 **Returns:**
 ```json

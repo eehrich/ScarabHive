@@ -844,7 +844,7 @@ class TestAsyncExecution:
                 params=params,
                 agent_name="test_agent",
                 task="Test task",
-                use_advanced_model=False
+                model_tier=None
             )
         )
         

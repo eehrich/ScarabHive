@@ -16,12 +16,13 @@ from __future__ import annotations
 
 import logging
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Union
 
 from ...config.models import AgentSystemConfig
 from ...core.session_presence import SessionBusy, presence_for
 from ...llm.batch.initialization import init_batch_system, shutdown_batch_system
+from ...llm.model_tiers import ADVANCED, WORKER, parse_tier_choice, run_tiers
 from ...llm.models import ChatMessage
 from ...servers.agent.entry import NotAnAgent, entry_agent
 from ...services.session_store import SessionPermissionError
@@ -36,6 +37,7 @@ from ..session_defaults import (
     choose_agent_name,
     choose_llm_profile,
     load_session_llm_params,
+    load_session_llm_tiers,
     load_session_settings,
     profile_for_record,
     session_defaults,
@@ -76,6 +78,20 @@ class LLMChoice:
     client: Any = None
     #: How the status line names it.
     info: Optional[str] = None
+    #: The models of its sub-agents' tiers (--worker-llm, --advanced-llm, or the session's own).
+    tiers: Dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def chosen(self) -> Dict[str, Any]:
+        """What was chosen, as the session records it (SessionService.save_session) and a run takes its tiers
+        from it (model_tiers.run_tiers)."""
+        return {"profile": self.profile, "params": self.params or {}, "tiers": self.tiers}
+
+
+def typed_tiers(args: Any) -> Dict[str, Any]:
+    """The tiers typed for this run (model_tiers.parse_tier_choice); None for one typed as ``default``."""
+    typed = {WORKER: getattr(args, "worker_llm", None), ADVANCED: getattr(args, "advanced_llm", None)}
+    return {tier: parse_tier_choice(text) for tier, text in typed.items() if text}
 
 
 def stored_session_settings(session_manager: Any, session_user: str,
@@ -300,8 +316,9 @@ def choose_llm(*, requested_profile: Optional[str], llm_params_override: Optiona
                config: AgentSystemConfig, agent: Agent, entry_name: str,
                stored_agent: Optional[str], stored_llm: Optional[str],
                session_manager: Any, session_user: str, session_id: Optional[str],
-               vprint: VPrint) -> LLMChoice:
-    """The LLM override (--llm and/or --llm-params), or the session's own.
+               vprint: VPrint, requested_tiers: Optional[Dict[str, Any]] = None) -> LLMChoice:
+    """The LLM override (--llm and/or --llm-params) and the models of the sub-agents' tiers
+    (*requested_tiers*), or the session's own.
 
     Built before the attachments: the capability check must see the model this
     run will actually use, and a bad profile stops the run before a session
@@ -324,6 +341,13 @@ def choose_llm(*, requested_profile: Optional[str], llm_params_override: Optiona
             session_manager, session_user, session_id)) or None
         if llm_params_override:
             vprint(f"[cli] continuing session with its own llm_params: {llm_params_override}")
+    # Its sub-agents' models likewise, tier by tier.
+    tiers: Dict[str, Any] = {}
+    if stored_agent and stored_agent == entry_name:
+        tiers = run_async(load_session_llm_tiers(session_manager, session_user, session_id, config)) or {}
+    tiers = {tier: choice for tier, choice in {**tiers, **(requested_tiers or {})}.items() if choice}
+    if tiers:
+        vprint(f"[cli] models of the sub-agents' tiers: {tiers}")
     # Exit 1 on the profile errors below, not 0: a caller checking the code
     # took a refused run for a finished one. Same for a session that cannot
     # be loaded further down.
@@ -349,7 +373,7 @@ def choose_llm(*, requested_profile: Optional[str], llm_params_override: Optiona
                 logger.error(f"Failed to create LLM override: {e}", exc_info=True)
                 print(f"ERROR: Failed to apply LLM profile '{effective_profile}': {str(e)}", file=sys.stderr)
                 sys.exit(1)
-    return LLMChoice(llm_profile_override, llm_params_override, llm_override, llm_profile_info)
+    return LLMChoice(llm_profile_override, llm_params_override, llm_override, llm_profile_info, tiers)
 
 
 def build_task_input(args: Any, agent: Agent, llm_override: Any,
@@ -520,7 +544,7 @@ async def save_session_after_run(session_service: Any, agent: Agent, *, entry_na
             was_new_session=was_new_session,
             title=title,
             # what this run was given for its model: the next bare --session starts on it
-            llm_choice={"profile": llm.profile, "params": llm.params or {}},
+            llm_choice=llm.chosen,
         )
 
         if success:
@@ -621,6 +645,7 @@ def run_in_session(args: Any, config: AgentSystemConfig, boot: Bootstrapped, age
                 initial_task=getattr(args, "task", None),
                 template_vars=parsed_cli_vars,
                 llm_params=llm.params,
+                llm_tiers=llm.tiers,
                 session_title=getattr(args, "session_title", None),
                 attachments=[path for group in sorted_attachments.values()
                              for path in group],
@@ -632,7 +657,7 @@ def run_in_session(args: Any, config: AgentSystemConfig, boot: Bootstrapped, age
             agent, task_input, control, actual_session_id,
             raw=getattr(args, "raw", False), verbose=args.verbose,
             show_tools=show_tools, show_status=show_status,
-            llm_override=llm.client, llm_profile_info=llm.info)
+            llm_override=llm.client, llm_profile_info=llm.info, llm_tiers=run_tiers(llm.chosen))
 
         # Check if request was cancelled
         if result.get("cancelled", False):
@@ -715,7 +740,7 @@ def run_agent_command(args: Any, config: AgentSystemConfig,
 
         llm = choose_llm(
             requested_profile=getattr(args, "llm_profile_override", None),
-            llm_params_override=llm_params_override, config=config, agent=agent,
+            llm_params_override=llm_params_override, requested_tiers=typed_tiers(args), config=config, agent=agent,
             entry_name=entry_name, stored_agent=stored_agent, stored_llm=stored_llm,
             session_manager=boot.session_manager,
             session_user=getattr(args, "session_user", "cli_user"),

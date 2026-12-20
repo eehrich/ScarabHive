@@ -126,6 +126,7 @@ function load(sessions, options) {
   let profile = 'profile' in settings ? settings.profile : 'fast';
   let override = null;
   let params = {};
+  let tiers = {};
   // What the tab keeps: two loads share it when a test reloads the page.
   const kept = settings.storage || {};
   const store = { getItem(key) { return key in kept ? kept[key] : null; },
@@ -244,13 +245,16 @@ function load(sessions, options) {
     selectorModule: {
       agents: () => settings.agents || ['coder', 'writer'],
       getCurrentAgent: () => settings.agent || 'coder',
+      hasAgent: () => true,
       setAgent: (name) => {
         acted.push('setAgent:' + name);
         if (settings.setAgentFails === true) return false;
         // a person's pick drops their model choice, and says so (selector_module.setAgent)
-        const dropped = override || params.thinking_level ? { profile: override, params: { ...params } } : null;
+        const dropped = override || params.thinking_level || Object.keys(tiers).length
+          ? { profile: override, params: { ...params }, tiers: { ...tiers } } : null;
         override = null;
         params = {};
+        tiers = {};
         window.dispatchEvent({ type: 'selector:change', detail: { kind: 'agent', dropped } });
         return true;
       },
@@ -259,6 +263,16 @@ function load(sessions, options) {
       getCurrentLLMProfile: () => override || profile,
       getProfileOverride: () => override,
       getLLMParams: () => ({ ...params }),
+      getLLMTiers: () => ({ ...tiers }),
+      tierLabel: (choice) => (!choice ? "each agent's own" : choice === 'off' ? 'off'
+        : choice.profile + (choice.thinking_level ? ', thinking ' + choice.thinking_level : '')),
+      setTier: (tier, choice) => {
+        if (choice === 'off' ? tier !== 'advanced' : choice && !['fast', 'deep'].includes(choice.profile)) return false;
+        acted.push('setTier:' + tier + ':' + JSON.stringify(choice));
+        tiers = { ...tiers, [tier]: choice };
+        if (!choice) delete tiers[tier];
+        return true;
+      },
       agentDefaultProfile: () => profile,
       thinkingLevels: () => ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
       setLLMProfile: (name) => { acted.push('setLLMProfile:' + name); override = name === profile ? null : name; return true; },
@@ -266,11 +280,13 @@ function load(sessions, options) {
       restore: (stored) => {
         override = stored.profile && stored.profile !== profile ? stored.profile : null;
         params = stored.params && stored.params.thinking_level ? { thinking_level: stored.params.thinking_level } : {};
+        tiers = { ...stored.tiers };
       },
-      choice: () => ({ override, params: { ...params } }),
+      choice: () => ({ override, params: { ...params }, tiers: { ...tiers } }),
       setChoice: (choice) => {
         override = choice.override;
         params = { ...choice.params };
+        tiers = { ...choice.tiers };
       },
     },
     slashCommands: { helpLines() { return ['  /help [topic]   this help']; }, catalogue: {}, attach() {}, close() {} },
@@ -1198,8 +1214,10 @@ test('/model lists the profiles by name and marks the running one', async () => 
   await chatModule.runCommand('model', '');
   const lines = notesOf(container).pop().split('\n');
   assert.strictEqual(lines[0], 'LLM: fast');
-  assert.ok(lines[1].startsWith('   deep'), lines.join('\n'));
-  assert.ok(lines[2].startsWith(' * fast') && lines[2].endsWith('Quick answers'), lines.join('\n'));
+  assert.deepStrictEqual(lines.slice(1, 3),
+    ["  sub-agents, worker tier: each agent's own", "  sub-agents, advanced tier: each agent's own"]);
+  assert.ok(lines[3].startsWith('   deep'), lines.join('\n'));
+  assert.ok(lines[4].startsWith(' * fast') && lines[4].endsWith('Quick answers'), lines.join('\n'));
 });
 
 test('/model switches the selector, and the next message runs on it', async () => {
@@ -1210,6 +1228,52 @@ test('/model switches the selector, and the next message runs on it', async () =
   assert.strictEqual(notesOf(container).pop(), 'LLM: deep   (from the next message on)');
   await send('hallo');
   assert.strictEqual(bodies[bodies.length - 1].llm_profile, 'deep');
+});
+
+test('/model worker|advanced sets the sub-agents\' models, and the next message carries them', async () => {
+  const { chatModule, container, acted, bodies, send } = load([], { session: 'sid7', answers: {
+    '/events': { sse: [{ type: 'start', request_id: 'r1', session_id: 'sid7' }] } } });
+  await send('hallo');
+  assert.ok(!('llm_tiers' in bodies[bodies.length - 1]), 'a chat that chose nothing sends none');
+  await chatModule.runCommand('model', 'worker deep High');
+  assert.strictEqual(notesOf(container).pop().split('   ')[0], 'Worker tier: deep, thinking high');
+  await chatModule.runCommand('model', 'ADVANCED off');
+  await send('und jetzt');
+  assert.deepStrictEqual(bodies[bodies.length - 1].llm_tiers,
+    { worker: { profile: 'deep', thinking_level: 'high' }, advanced: 'off' });
+  assert.ok(!('llm_profile' in bodies[bodies.length - 1]), 'the chat itself moved to the worker model');
+  await chatModule.runCommand('model', '');
+  const listed = notesOf(container).pop();
+  assert.ok(listed.includes('worker tier: deep, thinking high') && listed.includes('advanced tier: off'), listed);
+  await chatModule.runCommand('model', 'worker default');
+  assert.strictEqual(acted.pop(), 'setTier:worker:null');
+});
+
+test('/model worker with nothing, or with what no tier takes, changes nothing', async () => {
+  const { chatModule, container, acted } = load([], { session: 'sid7' });
+  await chatModule.runCommand('model', 'worker');
+  assert.ok(notesOf(container).pop().startsWith("Worker tier: each agent's own\n  /model worker <profile>"));
+  for (const typed of ['worker nope', 'worker off', 'worker deep ultra', 'worker deep high extra']) {
+    await chatModule.runCommand('model', typed);
+    assert.ok(notesOf(container).pop().startsWith('Not a model for the worker tier: '), typed);
+  }
+  assert.deepStrictEqual(acted, []);
+});
+
+test('the sub-agents\' models come back with a session, and with Keep after another agent', async () => {
+  const { chatModule, container, window, bodies, send } = load([], { session: 'sid7', answers: {
+    '/events': { sse: [{ type: 'start', request_id: 'r1', session_id: 'sid7' }] } } });
+  const tiers = { worker: { profile: 'deep' } };
+  window.dispatchEvent({ type: 'session:loaded', detail: { session: {
+    messages: [], session_id: 'sid7', agent_name: 'coder', llm_profile: 'fast', llm_tiers: tiers } } });
+  await send('hallo');
+  assert.deepStrictEqual(bodies[bodies.length - 1].llm_tiers, tiers);
+  await chatModule.runCommand('agent', 'writer');
+  assert.deepStrictEqual(window.selectorModule.getLLMTiers(), {});
+  const findKeep = (node) => (node.textContent || '').startsWith('Keep ') ? node
+    : (node.children || []).map(findKeep).find(Boolean);
+  findKeep(container).listeners.click();
+  assert.deepStrictEqual(window.selectorModule.getLLMTiers(), tiers);
 });
 
 test('/model refuses a profile the selector does not know, and names the near one', async () => {
@@ -1442,6 +1506,17 @@ test('/model says so when the profiles could not be read', async () => {
   await chatModule.runCommand('model', 'deep');
   assert.deepStrictEqual(acted, []);
   assert.ok(notesOf(container).pop().includes('could not be read'));
+});
+
+test('/model takes a sub-agent tier\'s model back although the profiles could not be read', async () => {
+  const { chatModule, container, acted } = load([], { session: 'sid7', profileState: 'failed' });
+  for (const typed of ['worker default', 'advanced off']) await chatModule.runCommand('model', typed);
+  assert.deepStrictEqual(acted, ['setTier:worker:null', 'setTier:advanced:"off"']);
+  await chatModule.runCommand('model', 'advanced');
+  assert.ok(notesOf(container).pop().startsWith('Advanced tier: off'));
+  await chatModule.runCommand('model', 'worker deep');
+  assert.ok(notesOf(container).pop().includes('could not be read'), 'a profile nobody could check');
+  assert.strictEqual(acted.length, 2);
 });
 
 test('/model names what difflib would: blocks on both sides, a tie to the larger, 0.6 itself', async () => {

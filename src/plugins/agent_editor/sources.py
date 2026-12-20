@@ -272,7 +272,8 @@ def problems(store: Store, snap: Snapshot, name: str, skill_names: set[str],
     # no profiles at all is no exception here, unlike the core's log check: every chain fails, as the model tab says
     profile_names = set(getattr(snap.config.llm_system, "profiles", None) or {})
     chain = [agent.llm_profile] if isinstance(agent.llm_profile, str) else list(agent.llm_profile)
-    found = [f"Unknown model profile: {profile}" for profile in dict.fromkeys(chain + (agent.llm_profile_advanced or []))
+    found = [f"Unknown model profile: {profile}" for profile in dict.fromkeys(
+        chain + (agent.llm_profile_advanced or []) + (agent.llm_profile_worker or []))
              if profile not in profile_names]
     if agent.system_template and not agent.system_prompt and not (store.root / agent.system_template).is_file():
         found.append(f"Prompt template not found: {store.rel(store.root / agent.system_template)}")

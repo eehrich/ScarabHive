@@ -31,6 +31,7 @@ from .cli_utils.session_defaults import (
     choose_agent_name,
     choose_llm_profile,
     load_session_llm_params,
+    load_session_llm_tiers,
     profile_for_record,
     session_defaults,
 )
@@ -44,6 +45,7 @@ from .cli_utils.common import (
     print_agent_response,
     format_error
 )
+from .llm.model_tiers import run_tiers
 from .llm.batch.initialization import init_batch_system, shutdown_batch_system
 from .tools.integration import shutdown_tools
 from .utils.json_utils import dumps_lenient
@@ -118,7 +120,7 @@ async def create_agent(config, registry, agent_name: str, session_service=None):
 
 async def run_agent_request(agent: Agent, request: str | "ChatMessage", session_id: str, llm_override=None,
                             llm_profile_info: str | None = None, request_id: str | None = None,
-                            tool_bindings: dict | None = None) -> dict:
+                            tool_bindings: dict | None = None, llm_tiers: dict | None = None) -> dict:
     """Execute a request with the agent and return the result.
 
     Args:
@@ -129,6 +131,7 @@ async def run_agent_request(agent: Agent, request: str | "ChatMessage", session_
         llm_profile_info: Optional profile info string for status display
         request_id: The run's request id (default: a new short id)
         tool_bindings: The run's tool bindings (Agent.run_events). None: none.
+        llm_tiers: The models of its sub-agents' tiers (Agent.run_events). None: no choice.
     """
     from .utils.id import short_id
 
@@ -148,6 +151,7 @@ async def run_agent_request(agent: Agent, request: str | "ChatMessage", session_
             llm_override=llm_override,
             llm_profile_info_override=llm_profile_info,
             tool_bindings=tool_bindings,
+            llm_tiers=llm_tiers or {},
         )
 
         return result
@@ -283,7 +287,11 @@ async def main_async(request: str, agent_name: str | None = None, llm_profile: s
         llm_params = (await load_session_llm_params(
             getattr(session_service, "session_manager", None), session_user, session_id)
             if stored_agent and stored_agent == agent_name else None) or {}
-        llm_choice = {"profile": llm_profile, "params": llm_params}
+        # and its sub-agents' models
+        llm_tiers = (await load_session_llm_tiers(
+            getattr(session_service, "session_manager", None), session_user, session_id, config)
+            if stored_agent and stored_agent == agent_name else None) or {}
+        llm_choice = {"profile": llm_profile, "params": llm_params, "tiers": llm_tiers}
 
         # Open the session the way the API and agent-cli do.
         if session_service is not None:
@@ -361,7 +369,7 @@ async def main_async(request: str, agent_name: str | None = None, llm_profile: s
         logger.info("Executing request...")
         try:
             result = await run_agent_request(agent, task_input, actual_session_id, llm_override, llm_profile_info,
-                                             request_id=request_id)
+                                             request_id=request_id, llm_tiers=run_tiers(llm_choice))
             # Check if agent was cancelled and print message
             if result.get("cancelled", False):
                 say_cancelled()
@@ -395,7 +403,7 @@ async def main_async(request: str, agent_name: str | None = None, llm_profile: s
                 session_service, agent, entry_name=agent_name, session_user=session_user,
                 typed_session_id=session_id, actual_session_id=actual_session_id,
                 was_new_session=was_new_session, title=session_title,
-                llm=LLMChoice(profile=llm_profile, params=llm_params), vprint=lambda line: None)
+                llm=LLMChoice(profile=llm_profile, params=llm_params, tiers=llm_tiers), vprint=lambda line: None)
 
         # Print the result with formatting based on --color setting (skip if cancelled)
         if not result.get("cancelled", False):

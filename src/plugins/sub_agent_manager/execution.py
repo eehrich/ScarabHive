@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Optional
 import anyio
 
 from agent_system.core.session_presence import presence_for
+from agent_system.llm.model_tiers import ADVANCED, current_llm_tiers, own_tier, settled_tier
 from plugins.sub_agent_manager.manager import CallerMistake
 
 if TYPE_CHECKING:
@@ -235,7 +236,7 @@ class RunExecution:
         instance_id: str,
         task: str,
         request_id: str,
-        use_advanced_model: bool = False,
+        model_tier: Optional[str] = None,
         run: Optional[dict[str, Any]] = None,
         tool_bindings: Optional[dict[str, Any]] = None,
         pauses_for: Optional[str] = None,
@@ -261,7 +262,28 @@ class RunExecution:
         `pauses_for` is the caller's call id when the caller waits for the run (create and continue, not a
         background job): the run pauses at its next step once the person wrote to the caller's conversation,
         and its text starts "Paused:" (Agent.run_events).
+
+        `model_tier` is the tier the caller asked for, None for the agent's own. The tier the run is on and the
+        models that answered -- a fallback's too -- go into the instance's metadata as they answer
+        (`model_tier`, `ran_on`) and into `run`: the stored `llm_profile` is the agent's configured one
+        whatever it ran on.
         """
+        own = own_tier(agent.agent_config)
+        tier = settled_tier(model_tier, own, current_llm_tiers.get())
+        ran_on: list[str] = []
+
+        async def note_model(model: Any) -> None:
+            if not model or model in ran_on:
+                return
+            ran_on.append(model)
+            if run is not None:
+                run["ran_on"] = ran_on
+            try:
+                await manager.update_sub_session_metadata(parent_session_id, instance_id, model_tier=tier,
+                                                          ran_on=list(ran_on))
+            except Exception as error:  # as with the activity: what is shown must not stop what runs
+                logger.debug(f"Could not note the model of {instance_id}: {error}")
+
         async def track(activity: Optional[str]) -> None:
             try:
                 await manager.update_sub_agent_activity(parent_session_id, instance_id, activity)
@@ -282,11 +304,13 @@ class RunExecution:
         bound: dict[str, Any] = {"tool_bindings": tool_bindings} if tool_bindings else {}
         if pauses_for:
             bound["pauses_for"] = pauses_for
+        if (model_tier or own) and tier != ADVANCED:
+            bound["model_tier"] = tier  # named, not left to the run: started outside any, it would take the normal one
         events = agent.run_events(
             task=task,
             request_id=request_id,
             session_id=instance_id,
-            use_advanced_model=use_advanced_model,
+            use_advanced_model=tier == ADVANCED,
             **bound,
             # Note: config_overrides would go here if Agent.run_events supported them
             # For now, sub-agent uses its default configuration
@@ -297,6 +321,8 @@ class RunExecution:
                     await agent.cancel_request(request_id)
                 event_type = event.get("type")
                 ending = event_type in ("final", "error", "cancelled")
+                if event_type == "thinking_complete":
+                    await note_model(event.get("model"))
 
                 # Track activity for the live status display
                 activity = None

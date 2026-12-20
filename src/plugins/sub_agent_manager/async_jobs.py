@@ -14,7 +14,7 @@ from agent_system.utils.id import short_id
 from agent_system.utils.params import as_bool
 
 from . import constants
-from .common import _outcome_status, _register_request_user
+from .common import _outcome_status, _ran_on, _register_request_user
 
 if TYPE_CHECKING:
     from plugins.sub_agent_manager.manager import SubAgentManager
@@ -220,7 +220,7 @@ class AsyncJobs:
         params: dict[str, Any],
         agent_name: str,
         task: str,
-        use_advanced_model: bool,
+        model_tier: Optional[str],
         tool_bindings: Optional[dict[str, Any]] = None,
     ) -> None:
         """Execute sub-agent in background and update job status.
@@ -230,7 +230,7 @@ class AsyncJobs:
             params: Full params dict with injected dependencies
             agent_name: Agent type name
             task: Task description
-            use_advanced_model: Whether to use advanced model
+            model_tier: The tier asked for, None for the agent's own
         """
         opening: Any = constants._NOT_PREPARED   # the session's last opening once the run is prepared
         try:
@@ -274,7 +274,7 @@ class AsyncJobs:
                 agent, manager,
                 parent_session_id=parent_session_id, instance_id=instance_id,
                 task=task, request_id=sub_request_id,
-                use_advanced_model=use_advanced_model, run=run, tool_bindings=tool_bindings,
+                model_tier=model_tier, run=run, tool_bindings=tool_bindings,
             )
             refused = self._refusal_of(run)  # refused before it started: nothing to save, the job says why
 
@@ -318,7 +318,7 @@ class AsyncJobs:
                         **failure,
                         # a refusal before the run says which there too: a later poll or wait reads it
                         **({"error_type": refused["error_type"]} if refused else {})},
-                outcome=outcome, result=result_text, **{**(refused or {}), **failure},
+                outcome=outcome, result=result_text, **_ran_on(run), **{**(refused or {}), **failure},
             )
 
         except asyncio.CancelledError:

@@ -34,6 +34,11 @@ def _blocking_ending(result_text: str) -> str:
     return constants._ABORTED_AS.get(_outcome_status(result_text)) or "active"
 
 
+def _ran_on(run: dict[str, Any]) -> dict[str, Any]:
+    """``ran_on`` for the caller's answer: the models that answered in *run* (_consume_run), a fallback's too."""
+    return {"ran_on": run["ran_on"]} if run.get("ran_on") else {}
+
+
 def _stamp(value: Any) -> Optional[datetime]:
     """A stored time. Every one written carries its zone (measured: 4326 of 4326)."""
     try:

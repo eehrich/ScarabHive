@@ -35,12 +35,14 @@ def test_an_id_a_sub_request_could_be_taken_for_is_refused(monkeypatch, bad):
 
 
 async def test_the_run_goes_under_the_given_id(monkeypatch):
-    seen = []
+    seen, tiers = [], []
 
-    async def collect(agent, request, request_id=None, **kw):
+    async def collect(agent, request, request_id=None, llm_tiers=None, **kw):
         seen.append(request_id)
+        tiers.append(llm_tiers)
         return {}
     monkeypatch.setattr("agent_system.servers.agent.result_utils.collect_final_result", collect)
-    await agent_run.run_agent_request(object(), "x", "s1", request_id="job-7-ab12")
+    await agent_run.run_agent_request(object(), "x", "s1", request_id="job-7-ab12", llm_tiers={"advanced": "off"})
     await agent_run.run_agent_request(object(), "x", "s1")
     assert seen[0] == "job-7-ab12" and seen[1] and seen[1] != seen[0]
+    assert tiers == [{"advanced": "off"}, {}], "the models of its sub-agents"

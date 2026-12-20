@@ -373,7 +373,7 @@ class _FakeAgent:
         self.cancelled_requests = []
 
     async def run_events(self, task, request_id=None, session_id=None, llm_override=None,
-                         llm_profile_info_override=None):
+                         llm_profile_info_override=None, llm_tiers=None):
         for ev in self._events:
             if ev.get("_publish_status"):
                 await status_bus.publish(_ev(message="tool ran",
@@ -592,7 +592,7 @@ class TestRunChatTurn:
 
 class _ExplodingAgent:
     async def run_events(self, task, request_id=None, session_id=None, llm_override=None,
-                         llm_profile_info_override=None):
+                         llm_profile_info_override=None, llm_tiers=None):
         raise RuntimeError("auth kaputt")
         yield  # pragma: no cover -- makes this an async generator
 
@@ -628,6 +628,29 @@ class TestTurnRobustness:
             loop.close()
         assert result["errors"] and "auth kaputt" in result["errors"][0]
         assert result["cancelled"] is False
+
+    def test_a_turn_takes_the_models_the_chat_holds(self):
+        """The chat's own pick as the normal tier, and its sub-agents' (model_tiers.run_tiers)."""
+        import asyncio
+        from agent_system.cli_utils.chat import _ChatContext, _execute_turn
+
+        seen = []
+
+        class _Agent(_FakeAgent):
+            async def run_events(self, task, llm_tiers=None, **kwargs):
+                seen.append(llm_tiers)
+                yield {"type": "end"}
+
+        ctx = _ChatContext(
+            agent=_Agent([]), entry_name="t", session_service=None, session_user="u", session_id="s",
+            was_new_session=True, llm_profile="p", llm_override=object(), llm_profile_info=None,
+            show_status=False, llm_params={"thinking_level": "high"}, llm_tiers={"advanced": "off"})
+        loop = asyncio.new_event_loop()
+        try:
+            _execute_turn(loop, ctx, "hi", _renderer()[0])
+        finally:
+            loop.close()
+        assert seen == [{"advanced": "off", "normal": {"profile": "p", "thinking_level": "high"}}]
 
 
 class TestVtReassertion:
@@ -1495,6 +1518,7 @@ class TestSwitchModel:
         self._patch_factory(monkeypatch)
         ctx, _ = self._ctx(llm_params={"max_tokens": 16384})
         ctx.agent.agent_config = SimpleNamespace(
+            available_llm_profiles=["profile_a", "profile_b"],
             llm_params={"*": {"context_window": 200000, "max_tokens": 8000}})
 
         _switch_model(ctx, "profile_b")
@@ -1667,7 +1691,7 @@ class TestThinkCommand:
         assert ctx.llm_params == {"thinking_level": "high"}
         assert ctx.llm_override.params == {"thinking_level": "high"}
         assert ctx.llm_profile == "profile_a"
-        assert tracker.metadata["s1"]["llm_choice"] == {"profile": None, "params": {"thinking_level": "high"}}, (
+        assert tracker.metadata["s1"]["llm_choice"] == {"profile": None, "params": {"thinking_level": "high"}, "tiers": {}}, (
             "params on the agent's own profile were recorded as a picked profile")
 
     def test_default_on_the_agents_own_profile_gives_the_agent_its_own_client_back(self, monkeypatch):
@@ -1682,7 +1706,7 @@ class TestThinkCommand:
 
         assert ctx.llm_params == {}
         assert ctx.llm_override is None, "an override without a reason stayed"
-        assert tracker.metadata["s1"]["llm_choice"] == {"profile": None, "params": {}}
+        assert tracker.metadata["s1"]["llm_choice"] == {"profile": None, "params": {}, "tiers": {}}
 
     def test_default_on_a_picked_profile_keeps_the_profile(self, monkeypatch):
         from agent_system.cli_utils.chat import _set_thinking
@@ -1721,6 +1745,56 @@ class TestThinkCommand:
         assert "Unknown thinking level: ultra" in capsys.readouterr().out
 
 
+class TestModelTiersCommand:
+    """/model worker|advanced: the model of this chat's sub-agents on that tier (llm/model_tiers.py)."""
+
+    _ctx = TestSwitchModel._ctx
+
+    def test_a_worker_model_goes_to_the_session_and_leaves_the_chats_own(self, capsys):
+        ctx, tracker = self._ctx()
+
+        assert _switch_model(ctx, "worker profile_b High") is True
+
+        chosen = {"worker": {"profile": "profile_b", "thinking_level": "high"}}
+        assert ctx.llm_tiers == chosen and ctx.llm_override is None and ctx.llm_profile == "profile_a"
+        assert tracker.metadata["s1"]["llm_choice"]["tiers"] == chosen
+        assert _switch_model(ctx, "advanced off") is True
+        assert _switch_model(ctx, "worker default") is True
+        assert ctx.llm_tiers == {"advanced": "off"}
+        capsys.readouterr()
+        assert _switch_model(ctx, "") is False
+        shown = capsys.readouterr().out
+        assert "worker tier: each agent's own" in shown and "advanced tier: off" in shown
+
+    @pytest.mark.parametrize("typed", ["worker nope", "worker off", "worker profile_b ultra", "worker",
+                                       "advanced default"])
+    def test_what_is_no_change_changes_nothing(self, typed):
+        ctx, tracker = self._ctx()
+        assert _switch_model(ctx, typed) is False
+        assert ctx.llm_tiers == {} and tracker.metadata == {}
+
+    def test_a_profile_of_that_name_is_still_the_chats_own_pick(self, monkeypatch):
+        TestSwitchModel._patch_factory(self, monkeypatch)
+        ctx, _ = self._ctx()
+        ctx.agent.system_config.llm_system.profiles["worker"] = SimpleNamespace(description="")
+        assert _switch_model(ctx, "worker") is True
+        assert ctx.llm_profile == "worker" and ctx.llm_tiers == {}
+
+    def test_they_go_with_every_turn(self, monkeypatch):
+        """The REPL hands them to the run itself, not to the turn's caller: driven to run_events."""
+        seen = []
+
+        async def run_events(task, **kwargs):
+            seen.append(kwargs.get("llm_tiers"))
+            yield {"type": "final", "summary": "done"}
+
+        from agent_system.cli_utils.chat import run_chat_turn
+        renderer, _ = _renderer()
+        asyncio.run(run_chat_turn(SimpleNamespace(run_events=run_events, llm=None), "go", "s1", renderer,
+                                  llm_tiers={"advanced": "off"}))
+        assert seen == [{"advanced": "off"}]
+
+
 class TestTheChatSavesItsParams:
     """The chat's own save writes its llm_params beside the profile: the record a resume reads back."""
 
@@ -1738,7 +1812,7 @@ class TestTheChatSavesItsParams:
                               llm_params={"thinking_level": "high"})
 
         assert await chat._save_session(ctx) is True
-        assert seen["llm_choice"] == {"profile": None, "params": {"thinking_level": "high"}}
+        assert seen["llm_choice"] == {"profile": None, "params": {"thinking_level": "high"}, "tiers": {}}
 
 
 class TestPromptEditorWiring:
@@ -3721,11 +3795,11 @@ class TestSessionTitle:
 
 
 class TestWhatTheCommandLineHandsTheRepl:
-    """--attach, --llm-params and --session-title end in the chat's context,
-    and nothing drove that constructor: every test for the three set the
+    """--attach, --llm-params, --session-title and the tiers' models end in the chat's context,
+    and nothing drove that constructor: every test for the first three set the
     attribute by hand afterwards, so dropping the assignment kept them green."""
 
-    def test_all_three_reach_the_first_turn(self, monkeypatch):
+    def test_they_reach_the_first_turn(self, monkeypatch):
         import agent_system.cli_utils.chat as chat
 
         seen = {}
@@ -3735,13 +3809,13 @@ class TestWhatTheCommandLineHandsTheRepl:
                 attachments=list(ctx.attachments)) or task)
         drive_chat_repl(
             monkeypatch, ["frage"], attachments=["bild.png"],
-            llm_params={"thinking_level": "max"}, session_title="Mein Titel",
+            llm_params={"thinking_level": "max"}, session_title="Mein Titel", llm_tiers={"advanced": "off"},
             turn_probe=lambda loop, ctx, task, renderer, editor=None: seen.update(
-                params=dict(ctx.llm_params), title=ctx.session_title) or {})
+                params=dict(ctx.llm_params), title=ctx.session_title, tiers=ctx.llm_tiers) or {})
 
         assert seen == {"attachments": ["bild.png"],
                         "params": {"thinking_level": "max"},
-                        "title": "Mein Titel"}
+                        "title": "Mein Titel", "tiers": {"advanced": "off"}}
 
 
 class TestResumeBringsTheSessionAlong:
@@ -3879,7 +3953,7 @@ class TestResumeBringsTheSessionAlong:
 
         assert ctx.llm_profile == "profile_a"
         assert ctx.llm_override is None, "the agent's own client must answer, not a pick"
-        assert _llm_choice(ctx) == {"profile": None, "params": {}}
+        assert _llm_choice(ctx) == {"profile": None, "params": {}, "tiers": {}}
         assert "the agent's own" in capsys.readouterr().out
 
     async def test_a_session_without_params_leaves_the_chat_its_own(self, monkeypatch):
@@ -3904,6 +3978,21 @@ class TestResumeBringsTheSessionAlong:
 
         assert ctx.llm_params == {"thinking_level": "low"}
         assert ctx.llm_override.params == {"thinking_level": "low"}
+
+    async def test_the_sub_agents_models_are_the_sessions(self, monkeypatch, capsys):
+        """Its own, and none where it has none: the next save would write this chat's into its record."""
+        from agent_system.cli_utils.chat import _resume_session
+
+        chosen = {"worker": {"profile": "profile_b"}}
+        ctx, _ = self._ctx(monkeypatch, "coder", "profile_a",
+                           record_extra={"llm_tiers": {**chosen, "advanced": {"profile": "retired"}}})
+        assert await _resume_session(ctx, "s2") is True
+        assert ctx.llm_tiers == chosen and "worker tier profile_b" in capsys.readouterr().out
+
+        ctx, _ = self._ctx(monkeypatch, "coder", "profile_a")
+        ctx.llm_tiers = chosen
+        assert await _resume_session(ctx, "s2") is True
+        assert ctx.llm_tiers == {}
 
     async def test_the_title_of_the_session_left_behind_does_not_follow(
             self, monkeypatch):
@@ -4631,7 +4720,11 @@ class TestCompletion:
         assert self._values(ctx, "wie komme ich") == []
 
     def test_model_offers_the_profiles(self, monkeypatch):
-        assert self._values(_completion_ctx(monkeypatch), "/model d") == ["deep", "fast"]
+        """And the two tiers of the sub-agents, whose word takes a profile in turn."""
+        ctx = _completion_ctx(monkeypatch)
+        assert self._values(ctx, "/model d") == ["deep", "fast", "worker", "advanced"]
+        assert set(self._values(ctx, "/model worker ")) == {"deep", "fast", "default"}
+        assert set(self._values(ctx, "/model advanced ")) == {"deep", "fast", "default", "off"}
 
     def test_agent_offers_only_real_agents(self, monkeypatch):
         """The RAW entry with an agent_config -- a tool server is not an agent."""
@@ -5138,10 +5231,11 @@ class TestSwitchAgent:
         ctx = _completion_ctx(monkeypatch)
         ctx.llm_override = SimpleNamespace(model="m")
         ctx.llm_params = {"thinking_level": "high"}
+        ctx.llm_tiers = {"advanced": "off"}  # and so did the models of its sub-agents
 
         assert chat._switch_agent(ctx, "writer") is True
 
-        assert ctx.llm_params == {}
+        assert ctx.llm_params == {} and ctx.llm_tiers == {}
 
     def test_a_command_line_llm_is_named_when_it_stops_applying(
             self, monkeypatch, capsys):

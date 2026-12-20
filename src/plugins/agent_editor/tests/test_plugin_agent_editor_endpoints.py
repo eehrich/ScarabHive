@@ -333,6 +333,7 @@ plugins:
       agent_config:
         llm_profile: [fast, nope, "${AGENT_EDITOR_TEST_KEY}"]
         llm_profile_advanced: [slow, gone]
+        llm_profile_worker: [fast, lost]
         system_template: config/prompts/missing.md
         skills: {always: [known, ghost], on_demand: [spook, ghost]}
         tools: {allowed: ["files/*", "web/nothing", "ext_on.*", "ext_off.*", "ext_on", "ext_o*", "ext_off*", "ext_on.ech?", "zzz*", "ext_on.", "[a]*"],
@@ -355,7 +356,7 @@ def test_problems_name_what_the_editor_warns_about(db, tree, tmp_path, monkeypat
     answer = make_client(tree, started_app_or_none(tree)).get(f"{BASE}/agents", headers=as_user("root"))
     listed = {row["name"]: row for row in answer.json()["agents"]}
     assert listed["shaky"]["problems"] == [
-        "Unknown model profile: nope", "Unknown model profile: ${AGENT_EDITOR_TEST_KEY}", "Unknown model profile: gone",
+        "Unknown model profile: nope", "Unknown model profile: ${AGENT_EDITOR_TEST_KEY}", "Unknown model profile: gone", "Unknown model profile: lost",
         "Prompt template not found: config/prompts/missing.md", "Unknown skill: ghost", "Unknown skill: spook",
         "Matches no tool: web/nothing", "Matches no tool: ext_on", "Matches no tool: ext_on.ech?", "Matches no tool: zzz*",
         "Matches no tool: ext_on.", "Matches no tool: [a]*", "Matches no tool: files/none",

@@ -850,6 +850,174 @@ async def test_what_a_machine_starts_knows_the_session_it_works_in(env, tmp_path
     assert current_run_session.get() is None
 
 
+async def test_the_agents_a_machine_runs_get_the_models_its_session_chose(env, tmp_path):
+    """llm_tiers and a sub-agent manager's model_tier arrive as at any agent: the machine has no model, its steps'
+    agents do. Called inside another run it names none and keeps that run's."""
+    from agent_system.llm.model_tiers import current_llm_tiers
+
+    (tmp_path / "machines" / "m.py").write_text(COMPANION.replace(
+        'return {"record_id": 812, "title": task.split("|")[0]}',
+        'from agent_system.llm.model_tiers import current_llm_tiers\n'
+        '    return {"record_id": 812, "title": current_llm_tiers.get()}'), encoding="utf-8")
+    chosen = {"advanced": "off"}
+
+    async def seen(request_id, **kwargs):
+        answer = final_of([event async for event in env.agent.run_events(
+            "Quarterly|a report", request_id=request_id, session_id=request_id, model_tier="worker", **kwargs)])
+        return json.loads(answer["summary"])["title"]
+
+    assert await seen("own", llm_tiers=chosen) == chosen and current_llm_tiers.get() is None
+    # its own profile named is no pick, as at any agent
+    assert await seen("named", llm_tiers={"normal": {"profile": "normal"}, **chosen}) == chosen
+    token = current_llm_tiers.set(chosen)
+    try:
+        assert await seen("inherited") == chosen
+        assert await seen("a_persons_run", llm_tiers={}) is None and current_llm_tiers.get() == chosen
+    finally:
+        current_llm_tiers.reset(token)
+
+
+TOLD_TWICE = """\
+stategraph: 1
+id: m
+python: m.py
+params: {task: {type: string}}
+context: {seen: []}
+initial: first
+states:
+  first:
+    do: {call: tiers, args: {}}
+    transitions: [{target: hold, effect: "ctx.seen = ctx.seen + [out]"}]
+  hold:
+    transitions: [{trigger: go, target: second}]
+  second:
+    do: {call: tiers, args: {}}
+    transitions: [{target: done, effect: "ctx.seen = ctx.seen + [out]"}]
+  done: {type: final, output: {seen: "{{ ctx.seen }}"}}
+events: {go: {}}
+"""
+TIERS_PY = """\
+from agent_system.llm.model_tiers import current_llm_tiers
+
+
+def tiers():
+    return current_llm_tiers.get()
+"""
+
+
+async def test_a_waiting_run_goes_on_with_what_the_turn_that_answers_it_chose(tmp_path):
+    env = Env(tmp_path, on_wait="ask")
+    (tmp_path / "machines" / "m.yaml").write_text(TOLD_TWICE, encoding="utf-8")
+    (tmp_path / "machines" / "m.py").write_text(TIERS_PY, encoding="utf-8")
+
+    async def turn(text, request_id, tiers):
+        return final_of([event async for event in env.agent.run_events(
+            text, request_id=request_id, session_id="s1", llm_tiers=tiers)])
+
+    try:
+        assert "waiting" in await turn("start", "r1", {})
+        answer = await turn("go", "r2", {"advanced": "off"})
+        assert json.loads(answer["summary"])["seen"] == [None, {"advanced": "off"}]
+    finally:
+        await env.close()
+
+
+@pytest.mark.parametrize("in_a_turn", [True, False])
+@pytest.mark.parametrize("by", ["send_event", "continue"])
+async def test_a_live_run_takes_the_choice_of_a_turn_that_reaches_it_another_way(tmp_path, by, in_a_turn):
+    """The agent sends the event or the continue itself. From the panel -- no turn -- the run keeps what it holds."""
+    from agent_system.core.request_context import current_run_session
+    from agent_system.llm.model_tiers import current_llm_tiers
+
+    env = Env(tmp_path, on_wait="ask")
+    (tmp_path / "machines" / "m.yaml").write_text(TOLD_TWICE, encoding="utf-8")
+    (tmp_path / "machines" / "m.py").write_text(TIERS_PY, encoding="utf-8")
+    launched, later = {"worker": {"profile": "cheap"}}, {"advanced": "off"}
+    service = env.server.service
+    try:
+        final_of([event async for event in env.agent.run_events(
+            "start", request_id="r1", session_id="s1", llm_tiers=launched)])
+        run_id = env.runs()[0]["id"]
+        if by == "continue":
+            await service.control_run(run_id, "pause")
+            service.send_event(run_id, "go")
+        session, tiers = current_run_session.set("s1" if in_a_turn else None), current_llm_tiers.set(
+            later if in_a_turn else None)
+        try:
+            if by == "continue":
+                await service.control_run(run_id, "continue")
+            else:
+                await service.deliver_event(run_id, "go")
+        finally:
+            current_run_session.reset(session)
+            current_llm_tiers.reset(tiers)
+        await until(lambda: env.server.run_store.get_run(run_id)["status"] == "succeeded", what="the end")
+        assert env.server.run_store.get_run(run_id)["output"]["seen"] == [launched, later if in_a_turn else launched]
+    finally:
+        await env.close()
+
+
+async def test_a_message_that_answers_no_question_hands_its_choice_on_too(tmp_path):
+    """One that finds the run at work, or waits along with it: nothing is sent to the run, its next steps follow."""
+    env = Env(tmp_path, on_wait="ask")
+    (tmp_path / "machines" / "m.yaml").write_text(TOLD_TWICE, encoding="utf-8")
+    (tmp_path / "machines" / "m.py").write_text(TIERS_PY, encoding="utf-8")
+    later = {"advanced": "off"}
+
+    async def turn(agent, request_id, tiers):
+        return final_of([event async for event in agent.run_events(
+            "go on", request_id=request_id, session_id="s1", llm_tiers=tiers)])
+
+    try:
+        await turn(env.agent, "r1", {})
+        run_id = env.runs()[0]["id"]
+        waits_along = asyncio.create_task(turn(env.fresh_agent(on_wait="block"), "r2", later))
+        await until(lambda: env.server.run_manager.live[run_id].ctx.llm_tiers == later, what="the turn's choice")
+        env.server.service.send_event(run_id, "go")
+        assert json.loads((await waits_along)["summary"])["seen"] == [None, later]
+    finally:
+        await env.close()
+
+
+async def test_a_run_resumed_outside_any_turn_reads_its_sessions_choice(tmp_path, monkeypatch):
+    """After a restart, from the panel: the models the session chose come from its record, through the session of
+    the machine up to the person's."""
+    from agent_system.llm.model_tiers import current_llm_tiers
+    from plugins.stategraph.tests.stategraph_testkit import AgentHost
+
+    env = Env(tmp_path, on_wait="ask")
+    (tmp_path / "machines" / "m.yaml").write_text(TOLD_TWICE, encoding="utf-8")
+    (tmp_path / "machines" / "m.py").write_text(TIERS_PY, encoding="utf-8")
+    host = AgentHost(tmp_path / "sessions")
+    monkeypatch.setattr(env.server, "resolve_runner", lambda name=None: host)
+    for session, above in (("chat", None), ("s1", "chat")):
+        await host.sessions.create_session(user_id="anonymous", session_id=session, title=session, agent_name="x",
+                                           llm_profile="normal", parent_session_id=above)
+    chat = await host.sessions.load_session("anonymous", "chat")
+    await host.sessions.save_session({**chat, "llm_tiers": {"advanced": "off"}})
+    try:
+        final_of(await env.ask("start", request_id="r1", session_id="s1"))
+        run_id = env.runs()[0]["id"]
+        await env.server.run_manager.shutdown()  # the process stops
+        env.server.run_manager._stopping = False
+        assert env.server.run_store.get_run(run_id)["status"] == "interrupted", "fixture: nothing to resume"
+
+        await env.server.service.control_run(run_id, "resume")
+        await until(lambda: env.server.run_manager.live[run_id].ctx.status == "waiting", what="the resumed wait")
+        env.server.service.send_event(run_id, "go")
+        await until(lambda: env.server.run_store.get_run(run_id)["status"] == "succeeded", what="the end")
+        assert env.server.run_store.get_run(run_id)["output"]["seen"] == [None, {"advanced": "off"}]
+
+        # a fork from the panel too -- read as the user who forks: another one's reads no session of theirs
+        for user, expected in ((None, {"advanced": "off"}), ("somebody", None)):
+            fork = (await env.server.service._fork(run_id, {"at_step": 0}, user))["run_id"]
+            await until(lambda: env.server.run_manager.live[fork].ctx.status == "waiting", what="the fork's wait")
+            assert env.server.run_manager.live[fork].ctx.llm_tiers == expected
+        assert current_llm_tiers.get() is None
+    finally:
+        await env.close()
+
+
 async def test_a_machine_another_turn_called_runs_below_it(env, told):
     from agent_system.core import turn_runs
     from agent_system.core.request_context import current_run_session

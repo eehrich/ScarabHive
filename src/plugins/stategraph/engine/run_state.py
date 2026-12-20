@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, NoReturn, Optional
 
 from agent_system.core.cancellation import SHUTDOWN
+from agent_system.llm.model_tiers import current_llm_tiers
 from plugins.stategraph.kinds import ActivityError
 from plugins.stategraph.model.loader import MachineTree
 
@@ -54,6 +55,9 @@ class RunState:
         #: journaled, so a run resumed by another process -- or without them -- sees an empty mapping, and a
         #: function that needs them says so
         self.live_objects = dict(live or {})
+        #: what the session above chose for its sub-agents' models (llm/model_tiers.py): as the run was launched,
+        #: then as of the last turn that reached it (service take_tiers); each activity attempt runs under it
+        self.llm_tiers = current_llm_tiers.get()
         self.origin = origin or run_id   # the first run of a fork chain: stable across forks (run.origin)
         self.null_params_kept = False    # journal format 1: an explicit null param is the value (bind_params)
         self.store = store

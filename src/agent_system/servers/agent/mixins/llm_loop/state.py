@@ -56,6 +56,10 @@ class LoopState:
     llm_override: Optional[LLMClient]
     llm_profile_info_override: Optional[str]
     use_advanced_model: bool
+    #: llm_override is the worker tier's model, and the session has the advanced tier off (llm/model_tiers.py):
+    #: what the fallback chain is made of.
+    on_worker: bool
+    advanced_off: bool
     #: The run's structured output, as the schema worker made it; None for a run without one.
     response_format: Optional[ResponseFormat]
     #: The format's description as the note that carries it says it (instruction_text).

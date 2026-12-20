@@ -126,6 +126,7 @@ async def run_woken_turn(app: Any, presence: SessionPresence, session_id: str, u
         choose_agent_name,
         choose_llm_profile,
         load_session_llm_params,
+        load_session_llm_tiers,
         load_session_settings,
         usable_session_defaults,
     )
@@ -135,6 +136,7 @@ async def run_woken_turn(app: Any, presence: SessionPresence, session_id: str, u
         release_run_attended,
         set_run_attended,
     )
+    from agent_system.llm.model_tiers import run_tiers
     from agent_system.servers.agent.result_utils import collect_final_result
     from agent_system.utils.id import short_id
 
@@ -161,7 +163,9 @@ async def run_woken_turn(app: Any, presence: SessionPresence, session_id: str, u
                 ctx, agent.name, llm_profile, requester=user_id, llm_params=llm_params)
         else:
             llm_override, llm_profile_info = None, None
-        llm_choice = {"profile": llm_profile, "params": llm_params}
+        llm_tiers = (await load_session_llm_tiers(manager, user_id, session_id, config)
+                     if stored_agent == agent.name else None) or {}
+        llm_choice = {"profile": llm_profile, "params": llm_params, "tiers": llm_tiers}
         await open_session_for_run(agent, user_id, session_id, llm_profile, llm_choice)
     except HTTPException as refused:
         # The agent is gone or the user may not run it: the turn would be refused anyway.
@@ -169,7 +173,7 @@ async def run_woken_turn(app: Any, presence: SessionPresence, session_id: str, u
 
     request_id = short_id()
     mirror = await _mirror_run_as_job(request_id, user_id, agent.name, session_id,
-                                      llm_profile or agent.agent_config.default_llm_profile, llm_params)
+                                      llm_profile or agent.agent_config.default_llm_profile, llm_choice)
     held = None
     try:
         register_request_user(request_id, user_id)
@@ -189,7 +193,8 @@ async def run_woken_turn(app: Any, presence: SessionPresence, session_id: str, u
         logger.info("Woke %s in this process: request %s on agent %s", session_id, request_id, agent.name)
         mirror.job.result = await collect_final_result(
             agent, wake_message(reasons), request_id=request_id, session_id=session_id,
-            llm_override=llm_override, llm_profile_info_override=llm_profile_info, on_event=on_event)
+            llm_override=llm_override, llm_profile_info_override=llm_profile_info,
+            llm_tiers=run_tiers(llm_choice), on_event=on_event)
         if not refused:
             await save_after_run(agent, user_id, session_id, llm_profile, False, llm_choice)
     finally:

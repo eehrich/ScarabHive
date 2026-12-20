@@ -73,6 +73,10 @@ agent-cli run "What's in this image?" --attach screenshot.png
 ```bash
 --agent TEXT                    Agent name to use (plugin or config-based)
 --llm TEXT                      LLM profile to use (overrides agent's default)
+--worker-llm PROFILE[:LEVEL]    Model of the sub-agents' worker tier (small jobs), with an
+                                optional thinking level; default: each agent's own
+--advanced-llm PROFILE[:LEVEL]  Model of the sub-agents' advanced tier (hard jobs);
+                                default: each agent's own, off: no advanced model
 --llm-params KEY=VALUE ...      Override LLM parameters for this run, e.g.
                                 thinking_level=max max_tokens=16384
 --attach PATH ...               File(s) to attach -- images, audio or text;
@@ -179,8 +183,8 @@ agent-cli chat -s a1b2
 agent-cli chat --list-sessions
 ```
 
-Takes the same options as `run`: `--agent`, `--llm`, `--llm-params`,
-`--attach`, `--max-steps`, `--session`, `--session-user`, `--session-title`,
+Takes the same options as `run`: `--agent`, `--llm`, `--worker-llm`,
+`--advanced-llm`, `--llm-params`, `--attach`, `--max-steps`, `--session`, `--session-user`, `--session-title`,
 `--force`, `--list-sessions`, `--list-archived`, `--restore-session`,
 `--archive-sessions`/`--dry-run` and `--vars`, plus the global `--color` and
 `--no-status`. In the chat this means:
@@ -215,6 +219,7 @@ Takes the same options as `run`: `--agent`, `--llm`, `--llm-params`,
 | `/agent [name]` | Agent of this chat — without an argument it lists the agents of the configuration, with an argument it switches. The switch **always starts a new session**: a session carries the agent it ran with, and under another one it would run with foreign tools and a foreign prompt. The new agent runs on its own LLM, a `/model` or `/think` before it does not apply to it |
 | `/vars [KEY=VALUE ...]` | Template variables of this session — bare lists them, `unset KEY` removes one, `clear` empties. The same variables `--vars` fills. A change reaches the agent on its next step and is written to the session file at once, so a removal survives `/resume` |
 | `/model [profile]`, `/models`, `/llm` | LLM of this session — without an argument it lists the profiles and marks the current one, with an argument it switches. Applies from the next message and is written to the session immediately, so a later `--session <id>` starts on it — even if the chat ends right afterwards. A session without a first message has no record yet; there the choice lands with the first save. `--llm-params` go along |
+| `/model worker\|advanced [profile [level]]` | Model of this session's sub-agents on that tier ([Model tiers](config_based_agents.md#model-tiers-worker-normal-advanced)) — without a profile it shows the current one, `default` returns to each agent's own, `/model advanced off` keeps the session off the advanced models. Stored with the session like `/model`; `/agent` drops it, `/new` keeps it |
 | `/think [level\|default]`, `/effort`, `/reasoning` | Thinking level of this session (`thinking_level`: none, minimal, low, medium, high, xhigh, max) — without an argument it shows the current one, `default` takes the model's own. Applies to whichever profile the chat runs on, from the next message, and is written to the session like `/model`. Models whose provider does not wire `thinking_level` (native Anthropic, the OpenAI SDK route) ignore it and log so |
 | `/tools [filter]` | Tools the agent really has, grouped by server (optionally filtered); deferred ones (`tools.deferred`) are listed too, a run sends their schema once loaded |
 | `/skills` | Skill bundles it loads, `always` vs `on_demand` |

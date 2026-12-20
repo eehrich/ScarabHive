@@ -437,6 +437,8 @@ class SubAgentInstances:
                 "last_used": metadata.get("last_used"),
                 "message_count": total,
                 "task_summary": metadata.get("task_summary"),
+                "model_tier": metadata.get("model_tier"),
+                "ran_on": metadata.get("ran_on"),
                 "messages": window_messages,
                 "window": window_meta,
             }

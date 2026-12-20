@@ -535,7 +535,8 @@ class Store:
             given = agent.model_fields_set if own_fields else set(type(agent).model_fields)
             chain = [*(([agent.llm_profile] if isinstance(agent.llm_profile, str) else agent.llm_profile)
                        if "llm_profile" in given else []),
-                     *((agent.llm_profile_advanced or []) if "llm_profile_advanced" in given else [])]
+                     *((agent.llm_profile_advanced or []) if "llm_profile_advanced" in given else []),
+                     *((agent.llm_profile_worker or []) if "llm_profile_worker" in given else [])]
             if profiles:
                 found |= {f"{name}: llm profile '{p}' does not exist" for p in chain if p not in profiles}
             template = agent.system_template if "system_template" in given else None

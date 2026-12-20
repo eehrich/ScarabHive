@@ -470,3 +470,28 @@ class TestTemplateVariableInjection:
         assert "llm_profiles" in template_vars
         assert template_vars["llm_profiles"] == ["normal"]
         assert template_vars["has_advanced"] is False
+
+    async def test_no_argument_names_an_advanced_model_while_the_session_has_them_off(
+            self, mock_system_config, mock_registry):
+        from agent_system.llm.model_tiers import current_llm_tiers
+
+        server_config = ToolServerConfig(type="basic_agent", enabled=True, agent_config=AgentConfig(
+            llm_profile=["normal"], llm_profile_advanced=["think"], llm_profile_worker=["fast"]))
+        agent = BasicAgent("test_agent", mock_system_config, server_config, mock_registry)
+        ran = []
+
+        async def run_events(*args, **kwargs):
+            ran.append(kwargs["llm_profile_info_override"])
+            yield {"type": "final", "summary": "done"}
+
+        agent.run_events = run_events
+        before = current_llm_tiers.set({"advanced": "off"})
+        try:
+            refused = await agent.execute_task({"task": "t", "llm_profile": "think"})
+            assert refused["status"] == "error" and "switched off" in refused["error"], refused
+            for allowed in ("normal", "fast"):
+                assert (await agent.execute_task({"task": "t", "llm_profile": allowed}))["status"] == "success"
+        finally:
+            current_llm_tiers.reset(before)
+        assert (await agent.execute_task({"task": "t", "llm_profile": "think"}))["status"] == "success"
+        assert [label.split(":")[0] for label in ran] == ["normal", "fast", "think"]

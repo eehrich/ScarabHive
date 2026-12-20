@@ -123,6 +123,11 @@
       <h2 id="pickerTitle" class="pk-dialog-title"></h2>
       <div id="pickerGroups" class="picker-groups" role="group" aria-label="Group by"></div>
     </div>
+    <div id="pickerTabs" class="picker-tabs" role="group" aria-label="Whose model" hidden></div>
+    <div id="pickerTier" class="picker-tier" hidden>
+      <p id="pickerTierNote" class="pk-muted"></p>
+      <label class="pk-row">Thinking <select id="pickerLevel" class="pk-select"></select></label>
+    </div>
     <div class="pk-search">{{ icon('search') }}<input id="pickerInput" class="pk-input" autocomplete="off" role="combobox" aria-controls="pickerList" aria-expanded="true" aria-label="Search"></div>
     <div id="pickerList" class="app-palette-list" role="listbox" aria-labelledby="pickerTitle"></div>
   </dialog>

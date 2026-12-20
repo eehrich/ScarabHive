@@ -50,6 +50,7 @@ async def collect_final_result(
     llm_profile_info_override: Optional[str] = None,
     on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
     tool_bindings: Optional[dict] = None,
+    llm_tiers: Optional[dict] = None,
 ) -> Dict[str, Any]:
     """
     Collect final result from agent.run_events() into a structured result dict.
@@ -72,6 +73,8 @@ async def collect_final_result(
             agent-cli's stream). What it returns is awaited when it is awaitable:
             agent-cli prints the answer through async output hooks as it arrives.
         tool_bindings: The run's tool bindings (Agent.run_events). None: none.
+        llm_tiers: What the session chose for its sub-agents' models (Agent.run_events). None: a call inside a
+            run, which keeps that run's.
 
     Returns:
         Dict containing task, calls, summary, and optionally errors
@@ -99,7 +102,8 @@ async def collect_final_result(
     
     try:
         async for event in agent.run_events(task, request_id=request_id, session_id=session_id, llm_override=llm_override, llm_profile_info_override=llm_profile_info_override,
-                                          **({"tool_bindings": tool_bindings} if tool_bindings else {})):
+                                          **({"tool_bindings": tool_bindings} if tool_bindings else {}),
+                                          **({} if llm_tiers is None else {"llm_tiers": llm_tiers})):
             if on_event is not None:
                 shown = on_event(event)
                 if inspect.isawaitable(shown):

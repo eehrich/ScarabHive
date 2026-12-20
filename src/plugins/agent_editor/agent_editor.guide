@@ -183,6 +183,14 @@ one).
 Without it @{tt}use_advanced_model@{utt} runs on the model chain and
 auto-escalation stays off. Emptied while the parent has one, it is
 written as an empty list, which switches the inherited one off.
+@{bullet}@{b}Worker chain@{ub} -- a cheap model for small jobs, used when
+the agent runs on the worker tier; without it such a run takes the model
+chain.
+@{bullet}@{b}Model tier@{ub} (@{tt}model_tier@{utt}) -- the tier the agent
+runs on as a sub-agent, and with it the model a session picked for that
+tier (see @{" Model tiers " link sub_agent_manager/tiers}). @{b}its own
+models@{ub} (@{tt}own@{utt}) is the default, and takes an inherited tier
+off again.
 @{bullet}@{b}Caller's model@{ub} (@{tt}inherit_parent_llm@{utt}) -- run
 on the model the calling run was switched to, when it was switched.
 @{bullet}@{b}Fallback recovery@{ub} -- seconds a failed profile rests.

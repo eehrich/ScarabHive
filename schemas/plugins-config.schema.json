@@ -130,6 +130,39 @@
           "default": null,
           "title": "Llm Profile Advanced"
         },
+        "llm_profile_worker": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Llm Profile Worker"
+        },
+        "model_tier": {
+          "anyOf": [
+            {
+              "enum": [
+                "own",
+                "worker",
+                "normal",
+                "advanced"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model Tier"
+        },
         "inherit_parent_llm": {
           "default": false,
           "title": "Inherit Parent Llm",

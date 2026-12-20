@@ -59,7 +59,7 @@ def main(job_path: str) -> None:
         return agent
 
     async def run_agent_request(agent, request, session_id, llm_override=None, llm_profile_info=None,
-                                request_id=None):
+                                request_id=None, llm_tiers=None):
         started = time.monotonic()
         result: Dict[str, Any] = {}
         failure: Optional[BaseException] = None
@@ -68,7 +68,7 @@ def main(job_path: str) -> None:
                 result = await run_fork(built["registry"], job["fork"], request_id, job["session_user"])
             else:
                 result = await run(agent, request, session_id, llm_override, llm_profile_info, request_id=request_id,
-                                   tool_bindings=job.get("tool_bindings"))
+                                   tool_bindings=job.get("tool_bindings"), llm_tiers=llm_tiers)
             return result
         except BaseException as e:
             failure = e

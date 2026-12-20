@@ -2101,6 +2101,7 @@ EXPECTED = [
     'a tab shows its close button in front only, a right-click detaches that tab, the bar detaches the one in front, a window docks with its own icon, and the toggles fill the side they show',
     'a window closed and opened again comes back at its size and place, also after a reload -- at a free step where a window stands on its place since',
     'the docked tabs sort by drag and drop and by Shift+arrow, keep their order after a reload, and a cancelled drag changes nothing',
+    "the model dialog has a tab for each sub-agent tier: a model with its thinking level, each agent's own, or no advanced model",
     'the agent and profile pickers open on the current choice, search, group by a remembered grouping and pick by click or keyboard',
     'the Thinking button sets a level for the chat from its menu, and Default takes it back',
     'a picker says when its list is on its way and shows it when it comes, says when it failed, and falls back only to what it lists',

@@ -50,8 +50,11 @@
     const level = dropped.params && dropped.params.thinking_level;
     // a profile the new agent runs on by itself is nothing to offer back
     const profile = dropped.profile === own ? null : dropped.profile;
-    if (!profile && !level) return;
-    const was = [profile, level ? 'thinking ' + level : null].filter(Boolean).join(', ');
+    const tiers = Object.entries(dropped.tiers || {}).map(function (entry) {
+      return entry[0] + ' tier ' + selector.tierLabel(entry[1]);
+    });
+    if (!profile && !level && !tiers.length) return;
+    const was = [profile, level ? 'thinking ' + level : null].concat(tiers).filter(Boolean).join(', ');
     const note = addNote(container, 'Model: ' + (own || "the agent's own") + ' -- ' + agent +
       "'s own. What you chose before (" + was + ') applied to the agent you left.');
     if (!note) return;
@@ -61,7 +64,7 @@
     keep.className = 'pk-btn pk-btn--sm';
     keep.textContent = 'Keep ' + was;
     keep.addEventListener('click', function () {
-      selector.setChoice({ override: dropped.profile, params: dropped.params });
+      selector.setChoice({ override: dropped.profile, params: dropped.params, tiers: dropped.tiers });
       keep.disabled = true;
       keep.textContent = 'Kept: ' + was;
     });

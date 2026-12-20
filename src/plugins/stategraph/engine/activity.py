@@ -34,6 +34,7 @@ import traceback
 import types
 from typing import TYPE_CHECKING, Any, Optional
 
+from agent_system.llm.model_tiers import current_llm_tiers
 from plugins.stategraph.kinds import REGISTRY, ActivityError, ActivityKind, KindSpec, parse_activity
 from plugins.stategraph.model.code import CodeError, Scope, fingerprint, jsonable, namespace_of, plain
 from plugins.stategraph.model.spec import NOT_RETRIED
@@ -469,6 +470,8 @@ class ActivityRun:
             out: Any = None
             task = asyncio.current_task()
             cancels = task.cancelling() if task is not None else 0
+            # now it holds its turn: a later turn may have chosen others than the run began with
+            current_llm_tiers.set(self.run.llm_tiers)
             try:
                 out = _normalised(self._mocked() if mocked else await self._attempt(kind, spec, timeout))
             except (ReplayDivergence, RunAbort):

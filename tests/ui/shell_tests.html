@@ -216,6 +216,50 @@
     return $('#chatWelcome') !== null;
   });
 
+  await check('the model dialog has a tab for each sub-agent tier: a model with its thinking level, each agent\'s own, or no advanced model', async () => {
+    const picker = $('#picker');
+    const tiers = () => JSON.stringify(win().selectorModule.getLLMTiers());
+    const tab = (kind) => $(`#pickerTabs [data-kind="${kind}"]`);
+    const nameOf = (one) => one.querySelector('.picker-name .pk-truncate').textContent;
+    const names = () => $$('#pickerList [data-index]').map(nameOf);
+    const row = (name) => $$('#pickerList [data-index]').find((one) => nameOf(one) === name);
+    const level = (value) => { $('#pickerLevel').value = value; $('#pickerLevel').dispatchEvent(new Event('change', { bubbles: true })); };
+    const checkedRow = () => nameOf($('#pickerList .picker-check .pk-icon').closest('[data-index]'));
+    const visible = (selector) => $(selector).getClientRects().length > 0;
+    const own = win().selectorModule.getCurrentLLMProfile();
+
+    $('#agentPicker').click();
+    const agentsHaveNone = !visible('#pickerTabs') && !visible('#pickerTier');
+    picker.close();
+    $('#modelPicker').click();
+    const chat = visible('#pickerTabs') && !visible('#pickerTier') && tab('profile').getAttribute('aria-pressed') === 'true';
+    tab('worker').focus();  // as a real click does: the search box takes it back
+    tab('worker').click();
+    const worker = visible('#pickerTier') && tab('worker').getAttribute('aria-pressed') === 'true' && doc().activeElement === $('#pickerInput')
+      && names().join() === "Each agent's own,default,deep,fast" && checkedRow() === "Each agent's own";
+    level('low');  // goes with the pick; alone it names no model
+    const levelAlone = tiers() === '{}';
+    row('fast').click();
+    const picked = !picker.open && tiers() === '{"worker":{"profile":"fast","thinking_level":"low"}}'
+      && $('#modelPicker').title.includes('worker tier: fast, thinking low') && win().selectorModule.getCurrentLLMProfile() === own;
+
+    $('#modelPicker').click();
+    tab('worker').click();
+    const shownAgain = checkedRow() === 'fast' && $('#pickerLevel').value === 'low';
+    level('high');
+    const relevelled = picker.open && JSON.parse(tiers()).worker.thinking_level === 'high';
+    tab('advanced').click();
+    const advanced = names().slice(0, 2).join() === "Each agent's own,Off" && $('#pickerLevel').value === '';
+    row('Off').click();
+    const off = JSON.parse(tiers()).advanced === 'off';
+    for (const kind of ['worker', 'advanced']) {
+      $('#modelPicker').click();
+      tab(kind).click();
+      row("Each agent's own").click();
+    }
+    return agentsHaveNone && chat && worker && levelAlone && picked && shownAgain && relevelled && advanced && off && tiers() === '{}';
+  });
+
   await check('the agent and profile pickers open on the current choice, search, group by a remembered grouping and pick by click or keyboard', async () => {
     const picker = $('#picker');
     const names = () => $$('#pickerList [data-index]').map((row) => row.querySelector('.picker-name .pk-truncate').textContent);
@@ -341,13 +385,24 @@
       const failed = listText().includes('could not be loaded') && failedPointsNowhere;
       $('#picker').close();
 
+      // a sub-agent tier's choice can be taken back although the profiles did not load
+      const { profiles, listState } = win().selectorModule;
+      Object.assign(win().selectorModule, { profiles: () => [], listState: () => 'failed' });
+      win().selectorModule.setTier('advanced', 'off');
+      $('#modelPicker').click();
+      $('#pickerTabs [data-kind="advanced"]').click();
+      const offShown = $$('#pickerList [data-index]').length === 2 && listText().includes('could not be loaded');
+      $$('#pickerList [data-index]')[0].click();
+      const takenBack = offShown && JSON.stringify(win().selectorModule.getLLMTiers()) === '{}';
+      Object.assign(win().selectorModule, { profiles, listState });
+
       cookie('stub_agents', 'nodefault');
       await loadShell();
       await until('the agents', () => win().selectorModule.agents().length === 2);
       const atLoad = $('#agentLabel').textContent === 'assistant';
       // unknown, and the server's default is not listed either: the first listed, never a name the picker cannot show
       const known = win().selectorModule.setAgent('nobody');
-      return waiting && arrived && pending && failed && atLoad && known === false && win().selectorModule.getCurrentAgent() === 'assistant';
+      return waiting && arrived && pending && failed && takenBack && atLoad && known === false && win().selectorModule.getCurrentAgent() === 'assistant';
     } finally {
       cookie('stub_agents', null);
       if ($('#picker')?.open) $('#picker').close();

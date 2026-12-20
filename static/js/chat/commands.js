@@ -228,23 +228,32 @@
       addNote(container, 'The profile selector is not available in this window.');
       return;
     }
+    const wanted = (payload || '').trim();
+    const tier = /^(worker|advanced)(?:\s+(.*))?$/i.exec(wanted);
     const state = selector.listState('profile');
-    if (state !== 'ready') {
+    // what names no profile needs no list: a choice can be seen and taken back without it
+    if (state !== 'ready' && !(tier && /^(default|off)?$/i.test((tier[2] || '').trim()))) {
       addNote(container, state === 'failed'
         ? 'The LLM profiles could not be read -- the selector has none.'
         : 'The LLM profiles are still loading -- try again in a moment.');
       return;
     }
-    const wanted = (payload || '').trim();
     const names = (selector.profiles() || []).map(function (p) { return p.name; });
     const current = selector.getCurrentLLMProfile();
+    if (tier && names.indexOf(wanted) === -1) {
+      tierModel(container, selector, tier[1].toLowerCase(), (tier[2] || '').trim());
+      return;
+    }
 
     if (!wanted) {
       // sorted by name, as the terminal lists them
       const profiles = (selector.profiles() || []).slice().sort(function (a, b) {
         return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
       });
-      addNote(container, 'LLM: ' + (current || '?') + '\n' + (profiles.length
+      const tiers = selector.getLLMTiers();
+      addNote(container, 'LLM: ' + (current || '?') + '\n' + ['worker', 'advanced'].map(function (name) {
+        return '  sub-agents, ' + name + ' tier: ' + selector.tierLabel(tiers[name]) + '\n';
+      }).join('') + (profiles.length
         ? profiles.map(function (p) {
             return (' ' + (p.name === current ? '*' : ' ') + ' ' + p.name.padEnd(32) + ' ' +
               oneLine(p.description || '', 60)).trimEnd();
@@ -265,6 +274,33 @@
     addNote(container, 'LLM: ' + wanted + (own ? " (the agent's own)" : '') + (chatModule.hasActiveRequest()
       ? '   (from the next run on -- the running one keeps its model)'
       : '   (from the next message on)'));
+  }
+
+  /**
+   * `/model worker|advanced [profile [level]|default|off]` -- the model of this chat's sub-agents on that tier,
+   * as the model dialog's tabs set it and agent-cli's /model does.
+   */
+  function tierModel(container, selector, tier, wanted) {
+    const title = tier.charAt(0).toUpperCase() + tier.slice(1) + ' tier: ';
+    if (!wanted) {
+      addNote(container, title + selector.tierLabel(selector.getLLMTiers()[tier]) + '\n  /model ' + tier +
+        ' <profile> [thinking level] sets it, /model ' + tier + " default takes each agent's own" +
+        (tier === 'advanced' ? ', /model advanced off uses none.' : '.'));
+      return;
+    }
+    const typed = /^([^\s:]+)(?:[\s:]+(\S+))?$/.exec(wanted);
+    const word = wanted.toLowerCase();
+    const choice = word === 'default' ? null : word === 'off' ? 'off'
+      : typed && Object.assign({ profile: typed[1] }, typed[2] ? { thinking_level: typed[2].toLowerCase() } : {});
+    const level = choice && choice.thinking_level;
+    if ((choice === null && word !== 'default') || (level && selector.thinkingLevels().indexOf(level) === -1)
+        || !selector.setTier(tier, choice)) {
+      addNote(container, 'Not a model for the ' + tier + ' tier: ' + wanted + '\n  /model lists the profiles; thinking level: ' +
+        selector.thinkingLevels().join(', ') + '.');
+      return;
+    }
+    addNote(container, title + selector.tierLabel(choice) + (chatModule.hasActiveRequest()
+      ? '   (for sub-agents, from the next run on)' : '   (for sub-agents, from the next message on)'));
   }
 
   /**

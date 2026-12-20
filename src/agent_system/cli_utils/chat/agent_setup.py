@@ -24,6 +24,13 @@ from agent_system.chat_actions import (
 )
 from agent_system.chat_commands import group_tools_by_server, runnable_skill_names
 from agent_system.plugin_commands import collect_plugin_commands
+from agent_system.llm.model_tiers import (
+    ADVANCED,
+    CHOSEN_TIERS,
+    llm_tiers_problem,
+    parse_tier_choice,
+    tier_label,
+)
 from . import context, interruptible
 
 if TYPE_CHECKING:
@@ -120,8 +127,36 @@ def _llm_profiles(ctx: "_ChatContext") -> dict:
     return dict(getattr(llm_system, "profiles", None) or {})
 
 
+def _set_tier(ctx: "_ChatContext", tier: str, wanted: str) -> bool:
+    """Show or change the model of this chat's sub-agents on *tier* (``/model worker ...``); True if it changed.
+
+    For the sub-agents that name a tier of their own (agent_config.model_tier); the others keep their models.
+    """
+    if not wanted:
+        print(f"{tier.capitalize()} tier: {tier_label(ctx.llm_tiers.get(tier))}")
+        print(f"  /model {tier} <profile> [thinking level] sets it, /model {tier} default takes each agent's own"
+              + (f", /model {tier} off uses none." if tier == ADVANCED else "."))
+        return False
+    choice = parse_tier_choice(wanted)
+    if choice is not None:
+        problem = llm_tiers_problem({tier: choice}, _llm_profiles(ctx))
+        if problem:
+            print(f"{problem}   (/model lists the profiles)")
+            return False
+    if choice == ctx.llm_tiers.get(tier):
+        print(f"{tier.capitalize()} tier: already {tier_label(choice)}.")
+        return False
+    ctx.llm_tiers = {**{name: kept for name, kept in ctx.llm_tiers.items() if name != tier},
+                     **({} if choice is None else {tier: choice})}
+    tracker = getattr(ctx.agent, "_session_tracker", None)
+    if tracker is not None:
+        tracker.set_session_metadata(ctx.session_id, context._session_metadata(ctx))
+    print(f"{tier.capitalize()} tier: {tier_label(choice)}   (for sub-agents, from the next message on)")
+    return True
+
+
 def _switch_model(ctx: "_ChatContext", payload: str) -> bool:
-    """Show or change the LLM profile this chat runs on; True if it changed.
+    """Show or change the LLM profile this chat runs on, or one of its sub-agents' tiers; True if it changed.
 
     The next turn reads ctx.llm_override, and the choice goes into the
     session metadata so continuing the session later starts on it again
@@ -130,9 +165,14 @@ def _switch_model(ctx: "_ChatContext", payload: str) -> bool:
     """
     profiles = _llm_profiles(ctx)
     wanted = payload.strip()
+    tier, _, rest = wanted.partition(" ")
+    if tier.lower() in CHOSEN_TIERS and wanted not in profiles:
+        return _set_tier(ctx, tier.lower(), rest.strip())
 
     if not wanted:
         print(f"LLM: {ctx.llm_label()}")
+        for tier in CHOSEN_TIERS:
+            print(f"  sub-agents, {tier} tier: {tier_label(ctx.llm_tiers.get(tier))}")
         if not profiles:
             print("  (no profiles configured)")
             return False
@@ -142,6 +182,7 @@ def _switch_model(ctx: "_ChatContext", payload: str) -> bool:
             description = getattr(profiles[name], "description", "") or ""
             print(f" {marker} {name:32} {_one_line(description, 60)}")
         print("  /model <profile> switches; it applies to the next message.")
+        print("  /model worker|advanced <profile> [thinking level] sets a sub-agents' model.")
         return False
 
     if wanted not in profiles:
@@ -241,8 +282,11 @@ def _switch_agent(ctx: "_ChatContext", payload: str) -> bool:
     if ctx.llm_override is not None:
         print(f"({ctx.llm_profile_info or ctx.llm_profile} no longer applies -- "
               f"{wanted} answers on its own profile; /model and /think switch it)")
+    if ctx.llm_tiers:
+        print("(the models chosen for the sub-agents no longer apply; /model worker, /model advanced set them)")
     ctx.llm_override = None
     ctx.llm_params = {}
+    ctx.llm_tiers = {}
     ctx.llm_profile_info = None
     ctx.llm_profile = (getattr(getattr(agent, "agent_config", None),
                                "default_llm_profile", None) or ctx.llm_profile)

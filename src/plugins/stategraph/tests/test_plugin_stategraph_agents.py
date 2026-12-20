@@ -705,6 +705,68 @@ async def test_a_calls_llm_params_run_it_on_its_own_model_with_them(harness, tmp
     assert [call["advanced"] for call in writer.calls] == [False, False, True, False, False]
 
 
+async def test_a_calls_llm_params_go_over_the_model_of_its_tier(harness, tmp_path, monkeypatch):
+    """Params alone choose no model: the step stays on what its agent would have run on -- the model the session
+    chose for the agent's tier, with the level chosen there -- and off the advanced one while that is off."""
+    from agent_system.llm import factory
+    from agent_system.llm.model_tiers import current_llm_tiers
+
+    built = []
+    monkeypatch.setattr(factory, "override_for_profile", lambda config, agent_config, profile, params: (
+        built.append((profile, params)) or (f"client-{profile}", profile)))
+    writer = FakeAgent("writer")
+    writer.agent_config.model_tier, writer.agent_config.advanced_llm_profile = "worker", "adv"
+    text = machine("""\
+        a:
+          do: {agent: writer, task: t, llm_params: {service_tier: flex}}
+          transitions: [{target: b}]
+        b:
+          do: {agent: writer, task: t, advanced: true, llm_params: {service_tier: flex}}
+          transitions: [{target: c}]
+        c:
+          do: {agent: writer, task: t}
+          transitions: [{target: done}]
+        done: {type: final}
+        """)
+    for tiers, expected in (
+            ({"worker": {"profile": "cheap", "thinking_level": "low"}, "advanced": "off"},
+             [("cheap", {"thinking_level": "low", "service_tier": "flex"}), ("normal", {"service_tier": "flex"})]),
+            (None, [("normal", {"service_tier": "flex"}), ("adv", {"service_tier": "flex"})])):
+        built.clear()
+        before = current_llm_tiers.set(tiers)
+        try:
+            _, row = await run(harness, AgentHost(tmp_path / str(len(expected)) / str(bool(tiers)), writer), text)
+        finally:
+            current_llm_tiers.reset(before)
+        assert row["status"] == "succeeded", row["error"]
+        assert built == expected
+    # the tier is named to the run: a machine no run started leaves its agents unable to tell they are sub-agents
+    assert [call["model_tier"] for call in writer.calls] == ["worker", None, "worker"] * 2
+
+
+async def test_an_activity_that_waited_for_its_turn_runs_on_what_the_session_chose_by_then(harness, tmp_path):
+    """limits.concurrency: the branches of a fan-out wait for the first one; a turn that reaches the run meanwhile
+    counts for them."""
+    manager, later = harness.manager(), {"advanced": "off"}
+
+    async def answer(call):
+        await asyncio.sleep(0.1)  # the other item stands in the queue by now
+        next(iter(manager.live.values())).ctx.llm_tiers = later
+        return "done"
+
+    writer = FakeAgent("writer", answer)
+    files = machine("""\
+        a:
+          do: {parallel: {x: {agent: writer, task: t}, y: {agent: writer, task: t}}}
+          transitions: [{target: done}]
+        done: {type: final}
+        """, head="limits: {concurrency: 1}\n")
+    run_id = await manager.start(runnable(files), backend_factory=backend_for(AgentHost(tmp_path / "s", writer)))
+    row = await settle(manager, run_id)
+    assert row["status"] == "succeeded", row["error"]
+    assert [call["tiers"] for call in writer.calls] == [None, later]
+
+
 async def test_a_calls_tool_bindings_hold_its_runs_with_the_values_rendered(harness, tmp_path):
     """tool_bindings of a step: the agent's run is held to them -- rendered from the run's values, in a continue and
     a feedback round too; a step without runs unbound, a value no binding can take fails it before the agent runs."""

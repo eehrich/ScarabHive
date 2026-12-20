@@ -44,7 +44,8 @@ class _ChatContext:
                  llm_params: Optional[dict] = None,
                  session_title: Optional[str] = None,
                  attachments: Sequence[str] = (),
-                 runtime: Any = None) -> None:
+                 runtime: Any = None,
+                 llm_tiers: Optional[dict] = None) -> None:
         self.agent = agent
         # The Runtime this process bootstrapped: which agents are meant for
         # chat (/sessions). Held here, not read from Runtime.last_started --
@@ -79,6 +80,8 @@ class _ChatContext:
         self.attachments: list[str] = list(attachments)
         # --llm-params: they go with every profile /model switches to.
         self.llm_params = dict(llm_params or {})
+        # The models of its sub-agents' tiers (--worker-llm, /model worker ...; llm/model_tiers.py)
+        self.llm_tiers = dict(llm_tiers or {})
         # --session-title names the session the chat started on, and only it:
         # dropped once written, and when /new or /resume leaves that session.
         self.session_title = session_title
@@ -160,10 +163,10 @@ def _history_seed(ctx: "_ChatContext") -> list[str]:
 
 def _llm_choice(ctx: "_ChatContext") -> dict:
     """What this chat chose for its model (SessionService.save_session): a profile other than the
-    agent's own, and the params. An override on the agent's own primary carries params only."""
+    agent's own, the params, and its sub-agents' models. An override on the agent's own primary carries params only."""
     own = getattr(getattr(ctx.agent, "agent_config", None), "default_llm_profile", None)
     picked = ctx.llm_profile if ctx.llm_override is not None and ctx.llm_profile != own else None
-    return {"profile": picked, "params": dict(ctx.llm_params)}
+    return {"profile": picked, "params": dict(ctx.llm_params), "tiers": dict(ctx.llm_tiers)}
 
 
 def _session_metadata(ctx: "_ChatContext") -> dict:

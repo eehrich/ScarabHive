@@ -14,7 +14,7 @@ from agent_system.utils.params import as_bool
 from plugins.sub_agent_manager.manager import CallerMistake, SubAgentLimitReached
 
 from . import constants
-from .common import _background_job, _blocking_ending, _log_failure, _outcome_status, _register_request_user
+from .common import _background_job, _blocking_ending, _log_failure, _outcome_status, _ran_on, _register_request_user
 
 if TYPE_CHECKING:
     from plugins.sub_agent_manager.manager import SubAgentManager
@@ -29,7 +29,7 @@ class _ValidatedCreate:
     agent_name: str
     task: str
     instance_label: Optional[str]
-    use_advanced_model: bool
+    model_tier: Optional[str]
     blocking: bool
     parent_session_id: str
     registry: Any
@@ -49,7 +49,7 @@ class _ValidatedContinue:
     sub_session_data: dict[str, Any]
     agent_type: str
     agent: Any
-    use_advanced_model: bool
+    model_tier: Optional[str]
     tool_bindings: Optional[dict[str, Any]]
     blocking: bool
 
@@ -109,7 +109,7 @@ class SubAgentLifecycle:
             return {"status": "error", "error": problem, "error_type": "invalid_tool_bindings"}
 
         instance_label = params.get("instance_label")
-        use_advanced_model = self._create_use_advanced(agent_name, self._effective_use_advanced(params))
+        model_tier = self._asked_tier(params)
         blocking = as_bool(params.get("blocking"), True)  # "false" as text is false
 
         parent_session_id = params.get("_session_id")
@@ -165,9 +165,15 @@ class SubAgentLifecycle:
                 await status.error(refusal)
             return {"status": "error", "error": refusal, "error_type": "agent_role_gate"}
 
+        try:
+            agent = registry.get(agent_name)
+        except KeyError:  # not there: the start below says so
+            agent = None
+        model_tier = self._granted_tier(model_tier, agent_name, agent, create=True)
+
         return _ValidatedCreate(
             agent_name=agent_name, task=task, instance_label=instance_label,
-            use_advanced_model=use_advanced_model, blocking=blocking,
+            model_tier=model_tier, blocking=blocking,
             parent_session_id=parent_session_id, registry=registry,
             session_service=session_service, manager=manager, tool_bindings=tool_bindings,
         )
@@ -182,7 +188,7 @@ class SubAgentLifecycle:
         params: dict[str, Any],
         manager: SubAgentManager,
         status: Any,
-        use_advanced_model: bool,
+        model_tier: Optional[str],
         tool_bindings: Optional[dict[str, Any]],
     ) -> dict[str, Any]:
         """Register and start a non-blocking sub-agent job and return its startup response."""
@@ -208,7 +214,7 @@ class SubAgentLifecycle:
             params=params,
             agent_name=agent_name,
             task=task,
-            use_advanced_model=use_advanced_model,
+            model_tier=model_tier,
             tool_bindings=tool_bindings,
         )
         task_handle, reads = _background_job(task_coro)
@@ -241,7 +247,7 @@ class SubAgentLifecycle:
         session_service: Any,
         manager: SubAgentManager,
         status: Any,
-        use_advanced_model: bool,
+        model_tier: Optional[str],
         tool_bindings: Optional[dict[str, Any]],
     ) -> dict[str, Any]:
         """Acquire slot, execute initial blocking run, persist session & metadata, and clean up."""
@@ -289,7 +295,7 @@ class SubAgentLifecycle:
                 agent, manager,
                 parent_session_id=parent_session_id, instance_id=sub_session_id,
                 task=task, request_id=sub_request_id,
-                use_advanced_model=use_advanced_model, run=run, tool_bindings=tool_bindings,
+                model_tier=model_tier, run=run, tool_bindings=tool_bindings,
                 pauses_for=parent_request_id,
             )
             refused = await self._answer_refused_run(run, manager, parent_session_id, sub_session_id, status,
@@ -342,7 +348,8 @@ class SubAgentLifecycle:
                 "outcome": outcome,  # verdict: how it ended
                 "result": result_text,
                 "message_count": 2,  # user + assistant
-                "agent_type": agent_name
+                "agent_type": agent_name,
+                **_ran_on(run),
             }
         except (Exception, asyncio.CancelledError) as error:
             if not settled:
@@ -390,7 +397,7 @@ class SubAgentLifecycle:
                 return await self._start_async_create(
                     sub_session_id=sub_session_id, agent_name=validated.agent_name, task=validated.task,
                     parent_session_id=validated.parent_session_id, params=params, manager=validated.manager,
-                    status=status, use_advanced_model=validated.use_advanced_model,
+                    status=status, model_tier=validated.model_tier,
                     tool_bindings=validated.tool_bindings,
                 )
 
@@ -398,7 +405,7 @@ class SubAgentLifecycle:
                 sub_session_id=sub_session_id, agent_name=validated.agent_name, task=validated.task,
                 parent_session_id=validated.parent_session_id, params=params, registry=validated.registry,
                 session_service=validated.session_service, manager=validated.manager, status=status,
-                use_advanced_model=validated.use_advanced_model, tool_bindings=validated.tool_bindings,
+                model_tier=validated.model_tier, tool_bindings=validated.tool_bindings,
             )
 
         except Exception as e:
@@ -428,7 +435,7 @@ class SubAgentLifecycle:
             if status:
                 await status.error("Continue: 'message' is required")
             return {"status": "error", "error": "Missing required parameter: 'message'"}
-        use_advanced_model = self._effective_use_advanced(params)
+        model_tier = self._asked_tier(params)
 
         parent_session_id = params.get("_session_id")
         if not parent_session_id:
@@ -474,7 +481,9 @@ class SubAgentLifecycle:
             if status:
                 await status.error(refusal)
             return {"status": "error", "error": refusal, "error_type": "agent_role_gate"}
-        use_advanced_model = self._continue_use_advanced(agent_type, use_advanced_model)
+        # An instance spawned as a worker goes on as one: staying cheap needs no second word, going up does.
+        model_tier = model_tier or (sub_session_data.get("metadata") or {}).get("model_tier")
+        model_tier = self._granted_tier(model_tier, agent_type, agent, create=False)
 
         # A run holds the lock beside the sub-session for as long as it lasts: one of another
         # process -- a coordinator woken into a process of its own continues an instance whose
@@ -496,7 +505,7 @@ class SubAgentLifecycle:
             instance_id=instance_id, message=message, parent_session_id=parent_session_id,
             session_service=session_service, manager=manager, user_id=user_id,
             sub_session_data=sub_session_data, agent_type=agent_type, agent=agent,
-            use_advanced_model=use_advanced_model, tool_bindings=tool_bindings,
+            model_tier=model_tier, tool_bindings=tool_bindings,
             blocking=as_bool(params.get("blocking"), True),
         )
 
@@ -514,7 +523,7 @@ class SubAgentLifecycle:
         agent_type: str,
         agent: Any,
         status: Any,
-        use_advanced_model: bool,
+        model_tier: Optional[str],
         tool_bindings: Optional[dict[str, Any]],
         background: bool = False,
     ) -> dict[str, Any]:
@@ -605,7 +614,7 @@ class SubAgentLifecycle:
                 agent, manager,
                 parent_session_id=parent_session_id, instance_id=instance_id,
                 task=message, request_id=sub_request_id,
-                use_advanced_model=use_advanced_model, run=run, tool_bindings=tool_bindings,
+                model_tier=model_tier, run=run, tool_bindings=tool_bindings,
                 pauses_for=None if background else parent_request_id,
             )
             refused = await self._answer_refused_run(run, manager, parent_session_id, instance_id, status)
@@ -662,7 +671,8 @@ class SubAgentLifecycle:
                 "outcome": outcome,  # verdict: how it ended
                 "result": result_text,
                 "message_count": len(messages) + 2,  # existing + user + assistant
-                "agent_type": agent_type
+                "agent_type": agent_type,
+                **_ran_on(run),
             }
         except (Exception, asyncio.CancelledError) as error:
             if not settled:
@@ -757,7 +767,7 @@ class SubAgentLifecycle:
                 session_service=validated.session_service, manager=validated.manager,
                 user_id=validated.user_id, sub_session_data=validated.sub_session_data,
                 agent_type=validated.agent_type, agent=validated.agent, status=None,
-                use_advanced_model=validated.use_advanced_model, tool_bindings=validated.tool_bindings,
+                model_tier=validated.model_tier, tool_bindings=validated.tool_bindings,
                 background=True,
             )
         except asyncio.CancelledError:
@@ -791,7 +801,7 @@ class SubAgentLifecycle:
                     instance_id, params, job_status, manager=validated.manager,
                     stored={"last_used": now(), "status": "active" if job_status == "completed" else job_status,
                             **failure},
-                    outcome=outcome, result=result_text, **failure,
+                    outcome=outcome, result=result_text, **_ran_on(answer), **failure,
                 )
         if bell is not None:
             await bell()
@@ -818,7 +828,7 @@ class SubAgentLifecycle:
                 session_service=validated.session_service, manager=validated.manager,
                 user_id=validated.user_id, sub_session_data=validated.sub_session_data,
                 agent_type=validated.agent_type, agent=validated.agent, status=status,
-                use_advanced_model=validated.use_advanced_model, tool_bindings=validated.tool_bindings,
+                model_tier=validated.model_tier, tool_bindings=validated.tool_bindings,
             )
 
         except SubAgentLimitReached as e:

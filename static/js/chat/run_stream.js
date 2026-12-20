@@ -395,7 +395,7 @@
         if (window.selectorModule) {
           window.selectorModule.restore({
             agent: data.agent_name || window.selectorModule.getCurrentAgent(),
-            profile: data.llm_profile, params: data.llm_params,
+            profile: data.llm_profile, params: data.llm_params, tiers: data.llm_tiers,
           });
         }
 

@@ -16,6 +16,8 @@ from __future__ import annotations
 import logging
 from typing import Any, Optional
 
+from ..llm.model_tiers import llm_profiles, run_tiers, usable_tiers
+
 logger = logging.getLogger(__name__)
 
 
@@ -45,11 +47,11 @@ async def load_session_settings(session_manager: Any, session_user: str,
     return (data.get("agent_name") or None), (stored or None)
 
 
-async def load_session_llm_params(session_manager: Any, session_user: str,
-                                  session_id: Optional[str]) -> Optional[dict]:
-    """The llm_params a session record carries (a chat's thinking level), or None when it has none.
+async def _stored_object(session_manager: Any, session_user: str, session_id: Optional[str],
+                         key: str) -> Optional[dict]:
+    """The object a session record holds under *key*, or None when it has none.
 
-    None, not {}: a session without params leaves a chat its own (agent-cli --llm-params) on /resume.
+    None, not {}: a session without one leaves a chat its own (agent-cli --llm-params) on /resume.
     Read like load_session_settings: a record that cannot be read is no error here.
     """
     if not session_id or session_manager is None:
@@ -57,10 +59,51 @@ async def load_session_llm_params(session_manager: Any, session_user: str,
     try:
         data = await session_manager.load_session(session_user, session_id)
     except Exception:
-        logger.debug("No stored llm_params for session %s", session_id, exc_info=True)
+        logger.debug("No stored %s for session %s", key, session_id, exc_info=True)
         return None
-    params = data.get("llm_params") if isinstance(data, dict) else None
-    return dict(params) if isinstance(params, dict) and params else None
+    stored = data.get(key) if isinstance(data, dict) else None
+    return dict(stored) if isinstance(stored, dict) and stored else None
+
+
+async def load_session_llm_params(session_manager: Any, session_user: str,
+                                  session_id: Optional[str]) -> Optional[dict]:
+    """The llm_params a session record carries (a chat's thinking level), or None when it has none."""
+    return await _stored_object(session_manager, session_user, session_id, "llm_params")
+
+
+async def load_session_llm_tiers(session_manager: Any, session_user: str, session_id: Optional[str],
+                                 config: Any) -> Optional[dict]:
+    """The models a session chose for its sub-agents' tiers (llm/model_tiers.py), or None when it chose none.
+    One whose profile *config* no longer has is dropped, as usable_session_defaults drops the chat's own."""
+    stored = await _stored_object(session_manager, session_user, session_id, "llm_tiers")
+    usable = usable_tiers(stored, llm_profiles(config))
+    for tier in sorted(set(stored or {}) - set(usable)):
+        logger.info("Session %s names %r for its %s tier, which no longer holds -- falling back to each agent's own",
+                    session_id, (stored or {})[tier], tier)
+    return usable or None
+
+
+async def load_top_session_tiers(session_manager: Any, session_user: str, session_id: Optional[str],
+                                 config: Any) -> dict:
+    """The tiers (model_tiers.run_tiers) of the person's session *session_id* hangs below -- itself, when it hangs
+    below none -- from its record: for a piece of its work that goes on outside any run, where nothing holds them."""
+    from ..config.settings import get_tool_server_config
+
+    seen: set[str] = set()
+    while session_id and session_id not in seen:
+        seen.add(session_id)
+        above = (await _stored_object(session_manager, session_user, session_id, "parent_session") or {}).get("session_id")
+        if not above:
+            break
+        session_id = above
+    stored_agent, stored_llm = await load_session_settings(session_manager, session_user, session_id)
+    agent, profile = usable_session_defaults(stored_agent, stored_llm, config)
+    if agent:  # the agent's own profile is no pick (choose_llm_profile)
+        agent_config = getattr(get_tool_server_config(agent, config), "agent_config", None)
+        profile = choose_llm_profile(None, profile, agent, agent, getattr(agent_config, "default_llm_profile", None))
+    return run_tiers({"profile": profile,
+                      "params": await load_session_llm_params(session_manager, session_user, session_id),
+                      "tiers": await load_session_llm_tiers(session_manager, session_user, session_id, config)})
 
 
 def config_defines_agent(config: Any, name: str) -> bool:

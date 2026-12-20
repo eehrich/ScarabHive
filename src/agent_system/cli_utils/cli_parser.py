@@ -193,6 +193,11 @@ def _add_agent_session_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--llm-params", dest="llm_params", nargs="+", metavar="KEY=VALUE",
                    help="Override LLM parameters for this run (e.g. --llm-params thinking_level=max max_tokens=16384). "
                         "Values are auto-typed (int/float/bool/none); applies to the --llm profile or the agent's default profile.")
+    p.add_argument("--worker-llm", dest="worker_llm", metavar="PROFILE[:LEVEL]",
+                   help="LLM profile for sub-agents on the worker tier, with an optional thinking level "
+                        "(default: each agent's own). Kept with the session; 'default' takes a kept one back.")
+    p.add_argument("--advanced-llm", dest="advanced_llm", metavar="PROFILE[:LEVEL]|off",
+                   help="The same for runs on the advanced tier; 'off' runs none of this session's on an advanced model.")
     p.add_argument("--max-steps", dest="max_steps", type=int, metavar="N",
                    help="Step budget for this run, overriding the agent's max_steps. "
                         "Only for this process -- nothing is written to the YAML.")

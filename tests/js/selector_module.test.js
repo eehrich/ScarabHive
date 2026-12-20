@@ -79,7 +79,49 @@ test('a person\'s agent pick drops their choice and names it; the new agent runs
   assert.strictEqual(selector.getCurrentLLMProfile(), 'deep');
   assert.strictEqual(selector.getProfileOverride(), null);
   assert.deepStrictEqual(plain(selector.getLLMParams()), {});
-  assert.deepStrictEqual(plain(events.pop().dropped), { profile: 'turbo', params: { thinking_level: 'high' } });
+  assert.deepStrictEqual(plain(events.pop().dropped), { profile: 'turbo', params: { thinking_level: 'high' }, tiers: {} });
+});
+
+const WORKER = { profile: 'turbo', thinking_level: 'low' };
+
+test('a model for the sub-agents goes out with the run, leaves with the agent and comes back with Keep', async () => {
+  const { selector, events } = load();
+  await selector.init();
+  assert.deepStrictEqual(plain(selector.getLLMTiers()), {});
+  assert.ok(selector.setTier('worker', WORKER));
+  assert.ok(selector.setTier('advanced', 'off'));
+  assert.deepStrictEqual(plain(selector.getLLMTiers()), { worker: WORKER, advanced: 'off' });
+  assert.strictEqual(selector.getProfileOverride(), null, 'the chat\'s own model moved');
+  selector.setAgent('writer');
+  assert.deepStrictEqual(plain(selector.getLLMTiers()), {});
+  const { dropped } = events.pop();
+  assert.deepStrictEqual(plain(dropped.tiers), { worker: WORKER, advanced: 'off' });
+  selector.setChoice({ override: dropped.profile, params: dropped.params, tiers: dropped.tiers });
+  assert.deepStrictEqual(plain(selector.choice().tiers), { worker: WORKER, advanced: 'off' });
+  assert.ok(selector.setTier('worker', null));
+  assert.deepStrictEqual(plain(selector.getLLMTiers()), { advanced: 'off' });
+});
+
+test('only a tier the server takes is taken: what a session stored and a typed one alike', async () => {
+  const { selector } = load();
+  await selector.init();
+  assert.strictEqual(selector.setTier('worker', { profile: 'nope' }), false);
+  assert.strictEqual(selector.setTier('worker', 'off'), false, 'only advanced can be off');
+  selector.restore({ agent: 'writer', tiers: { worker: { profile: 'retired' }, advanced: { profile: 'deep', max_tokens: 5 } } });
+  assert.deepStrictEqual(plain(selector.getLLMTiers()), { advanced: { profile: 'deep' } });
+  selector.restore({ agent: 'writer' });
+  assert.deepStrictEqual(plain(selector.getLLMTiers()), {}, 'the last session\'s models went on into this one');
+});
+
+test('a message sent while the lists load carries the session\'s tiers', async () => {
+  const { selector, releases } = load({ hold: { '/llm/profiles': true } });
+  const started = selector.init();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  selector.restore({ agent: 'writer', tiers: { worker: WORKER } });
+  assert.deepStrictEqual(plain(selector.getLLMTiers()), { worker: WORKER });
+  releases['/llm/profiles']();
+  await started;
+  assert.deepStrictEqual(plain(selector.getLLMTiers()), { worker: WORKER });
 });
 
 test('a pick of the same agent keeps the choice', async () => {
@@ -179,12 +221,14 @@ test('a person\'s profile and level set while a restore waits for the agents are
   selector.restore({ agent: 'writer', profile: 'deep', params: { thinking_level: 'low' } });
   assert.ok(selector.setLLMProfile('turbo'));
   assert.ok(selector.setThinking('high'));
+  assert.ok(selector.setTier('worker', WORKER));
   assert.strictEqual(selector.getProfileOverride(), 'turbo', 'the next message sends the session\'s choice');
   assert.deepStrictEqual(plain(selector.getLLMParams()), { thinking_level: 'high' });
   releases['/agents']();
   await started;
   assert.strictEqual(selector.getProfileOverride(), 'turbo', 'the restore put the session\'s choice over it');
   assert.deepStrictEqual(plain(selector.getLLMParams()), { thinking_level: 'high' });
+  assert.deepStrictEqual(plain(selector.getLLMTiers()), { worker: WORKER });
 });
 
 test('Keep puts back a pick the failed profile list could not confirm, as the restore took it', async () => {

@@ -77,6 +77,7 @@ def _a_session(app) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"session_id": session_id, "user_id": USER,
                                 "agent_name": app.state.context.agent.name, "title": "woken", "messages": [],
+                                "llm_profile": None, "llm_tiers": {"advanced": "off"},
                                 "created_at": "2026-11-17T00:00:00", "updated_at": "2026-11-17T00:00:00"}),
                     encoding="utf-8")
     return session_id
@@ -92,7 +93,8 @@ def _a_turn_that_waits(monkeypatch, presence):
         token = get_cancellation_manager().create_token(request_id)
         presence.hold(session_id, USER, self.name, run=request_id)
         try:
-            seen.append({"request_id": request_id, "depth": wake_depth(), "role": getattr(task, "role", None),
+            seen.append({"request_id": request_id, "depth": wake_depth(),
+                         "tiers": kwargs.get("llm_tiers"), "role": getattr(task, "role", None),
                          "content": getattr(task, "content", None), "attended": run_is_attended(request_id)})
             yield {"type": "start", "session_id": session_id, "request_id": request_id}
             waits = [asyncio.ensure_future(go.wait()), asyncio.ensure_future(token.wait_for_cancellation())]
@@ -152,6 +154,7 @@ async def test_a_woken_turn_is_a_job_the_chat_follows_and_stops(api, monkeypatch
         assert seen[0]["role"] == "developer", "the woken turn is not the run speaking (wake_message)"
         assert "your wait of 600 s (the build)" in seen[0]["content"], "the woken turn is not told what rang for it"
         assert seen[0]["depth"] == 1, "the woken turn does not carry its depth in the wake chain"
+        assert seen[0]["tiers"] == {"advanced": "off"}, "its sub-agents run on other models than the session chose"
         assert seen[0]["attended"], "a question of the woken turn would reach nobody who follows it"
         assert presence.held_here(session_id, USER)
         assert not presence.pending(session_id, USER), "the woken turn left its input marked as waiting"

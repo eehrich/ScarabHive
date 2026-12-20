@@ -26,6 +26,7 @@ from agent_system.api.run_start import (
     carry_title,
     get_agent_with_overrides,
     llm_params_from,
+    llm_tiers_from,
     open_session_for_run,
     refused_before_the_run,
     save_after_run,
@@ -41,6 +42,7 @@ from agent_system.core.request_context import (
     release_run_attended,
     set_run_attended,
 )
+from agent_system.llm.model_tiers import run_tiers
 from agent_system.servers.agent.components.status_forwarding import RunSaid, of_a_run_kept_nowhere, said_by
 from agent_system.services.background_job_manager import (
     BackgroundJob,
@@ -115,6 +117,7 @@ async def _handle_events(
     session_title: Optional[str] = None,
     attended: bool = False,
     llm_params: Optional[dict] = None,
+    llm_tiers: Optional[dict] = None,
     rerun_ended: bool = False,
 ):
     """Shared implementation for GET/POST /events endpoints.
@@ -253,6 +256,7 @@ async def _handle_events(
                 "agent_name": existing_job.agent_name,
                 "llm_profile": existing_job.llm_profile,
                 "llm_params": existing_job.llm_params,
+                "llm_tiers": existing_job.llm_tiers,
                 "status": existing_job.status.value,
                 "task": existing_job.task_description,
                 "created_at": existing_job.created_at,
@@ -287,7 +291,7 @@ async def _handle_events(
     # NORMAL PATH: For new requests, do full setup
     try:
         llm_params = llm_params or {}
-        llm_choice = {"profile": llm_profile, "params": llm_params}
+        llm_choice = {"profile": llm_profile, "params": llm_params, "tiers": llm_tiers or {}}
         selected_agent, llm_override, llm_profile_info = get_agent_with_overrides(
             ctx, agent_name, llm_profile, requester=current_user, llm_params=llm_params)
         session_exists = await open_session_for_run(selected_agent, user_id, session_id, llm_profile, llm_choice)
@@ -338,7 +342,8 @@ async def _handle_events(
             try:
                 async for ev in selected_agent.run_events(
                     task, request_id, actual_session_id,
-                    llm_override=llm_override, llm_profile_info_override=llm_profile_info
+                    llm_override=llm_override, llm_profile_info_override=llm_profile_info,
+                    llm_tiers=run_tiers(llm_choice),
                 ):
                     # Here, not where the stream is read: the run waits at this
                     # event until it is passed on, so no save of it comes first.
@@ -356,6 +361,7 @@ async def _handle_events(
                 agent_runner=agent_runner,
                 llm_profile=llm_profile,
                 llm_params=llm_params,
+                llm_tiers=llm_tiers,
             )
         except DuplicateRequestIdError:
             # A concurrent request won the race for this caller-supplied
@@ -513,6 +519,8 @@ async def events_post(request: Request, ctx: AppContext = Depends(app_context)):
     - agent_name: Optional agent to use
     - llm_profile: Optional LLM profile override
     - llm_params: Optional object, what the chat set for the model (CHAT_LLM_PARAMS)
+    - llm_tiers: Optional object, the models of the sub-agents' tiers (llm/model_tiers.py):
+      {"worker": {"profile", "thinking_level"?}, "advanced": the same or "off"}
     - session_title: Optional title for the session, written with its first save
     - request_id: Optional request ID — reconnects if it matches a
       running job, otherwise the new run is keyed under it (parity
@@ -540,4 +548,5 @@ async def events_post(request: Request, ctx: AppContext = Depends(app_context)):
         attended=body.get("attended") is True,
         rerun_ended=body.get("rerun_ended") is True,
         llm_params=llm_params_from(body.get("llm_params")),
+        llm_tiers=llm_tiers_from(body.get("llm_tiers"), ctx),
     )

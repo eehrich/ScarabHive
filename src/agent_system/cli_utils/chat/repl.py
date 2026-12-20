@@ -45,6 +45,7 @@ from agent_system.plugin_commands import (
     spellings as _plugin_spellings,
 )
 from ...core.session_presence import INPUT_WAITING, wake_text
+from ...llm.model_tiers import ADVANCED, CHOSEN_TIERS, OFF
 from ...paths import user_path
 from ..agent_runner import wake_message
 from ..common import restore_console_input_mode, snapshot_console_input_mode, supports_color
@@ -162,8 +163,17 @@ def _completions_for(ctx: "_ChatContext", skill_names: Sequence[str],
     word = prompt_input._completion_word(line)
     if command == "model":
         profiles = agent_setup._llm_profiles(ctx)
-        return [(name, _one_line(getattr(profiles[name], "description", "") or "", 60))
-                for name in sorted(profiles)]
+        named = [(name, _one_line(getattr(profiles[name], "description", "") or "", 60))
+                 for name in sorted(profiles)]
+        typed = line.split()[1:] + ([""] if line.endswith(" ") else [])
+        if len(typed) > 1 and typed[0] in CHOSEN_TIERS:
+            if len(typed) > 2:
+                from ...llm.factory import THINKING_LEVELS
+
+                return [(level, "thinking level") for level in THINKING_LEVELS]
+            return named + [("default", "each agent's own")] + (
+                [(OFF, "no advanced model")] if typed[0] == ADVANCED else [])
+        return named + [(tier, f"the sub-agents' {tier} model") for tier in CHOSEN_TIERS]
     if command == "agent":
         return [(name, "agent") for name in agent_setup._agent_names(ctx)]
     if command == "think":
@@ -357,6 +367,7 @@ def run_chat_loop(
     session_title: Optional[str] = None,
     attachments: Sequence[str] = (),
     runtime: Any = None,
+    llm_tiers: Optional[dict] = None,
 ) -> None:
     """The chat REPL. Drives one event loop for its whole lifetime.
 
@@ -380,7 +391,7 @@ def run_chat_loop(
         show_status=show_status, session_manager=session_manager,
         template_vars=template_vars, llm_params=llm_params,
         session_title=session_title, attachments=attachments,
-        runtime=runtime,
+        runtime=runtime, llm_tiers=llm_tiers,
     )
     ansi = supports_color()
     renderer = display.ChatRenderer(ansi=ansi)

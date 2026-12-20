@@ -314,6 +314,7 @@ def test_a_stale_version_is_a_conflict(store, tmp_path):
 
 @pytest.mark.parametrize("change, message", [
     (lambda e: e["agent_config"].update(llm_profile=["fast", "nope"]), "llm profile 'nope' does not exist"),
+    (lambda e: e["agent_config"].update(llm_profile_worker=["nope"]), "llm profile 'nope' does not exist"),
     (lambda e: e["agent_config"]["tools"].update(allowed=["+search/*", "files/*"]), "mixes list merge syntax"),
     (lambda e: e["agent_config"].update(system_template="./prompts/missing.md"), "does not exist"),
     (lambda e: e["agent_config"].update(max_step=3), "Extra inputs are not permitted"),

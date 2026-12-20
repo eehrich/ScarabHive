@@ -394,7 +394,11 @@ body:has(.app-body:not([data-sessions="closed"])) .app-runs[data-runs-quiet="0"]
 .palette-label { flex-shrink: 0; max-width: 70%; }
 .picker-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); padding: var(--space-1) var(--space-2) 0; }
 .picker-head .pk-dialog-title { font-size: var(--text-md); margin-right: auto; }
-.picker-groups { display: flex; gap: var(--space-1); }
+.picker-groups, .picker-tabs { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.picker-tabs, .picker-tier { padding: 0 var(--space-2); }
+.picker-tier { display: flex; align-items: center; gap: var(--space-3); font-size: var(--text-xs); }
+.picker-tier p { flex: 1; min-width: 0; margin: 0; }
+.picker-tier .pk-select { width: auto; }
 .picker-item { align-items: flex-start; }
 .picker-check { flex: none; width: 16px; padding-top: 2px; }
 .picker-check .pk-icon { color: var(--accent-text); }

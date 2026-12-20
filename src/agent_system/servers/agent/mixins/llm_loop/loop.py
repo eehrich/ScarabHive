@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Optional
 
 from .....core import turn_runs
 from .....core.request_context import current_run_pauses_for
+from .....llm.model_tiers import ADVANCED, OFF, current_llm_tiers
 from .....llm.models import LLMClient
 from .....llm.structured_output import (
     STRUCTURED_OUTPUT_INVALID, STRUCTURED_OUTPUT_UNAVAILABLE, STRUCTURED_OUTPUT_UNSUPPORTED,
@@ -59,6 +60,7 @@ class LLMLoopMixin(LLMCallMixin, StepLLMMixin, FallbackMixin, StepMixin, AnswerM
         llm_profile_info_override: Optional[str] = None,
         use_advanced_model: bool = False,
         response_format: Optional[ResponseFormat] = None,
+        on_worker: bool = False,
     ):
         """Execute the main LLM conversation loop with tool execution.
 
@@ -82,6 +84,7 @@ class LLMLoopMixin(LLMCallMixin, StepLLMMixin, FallbackMixin, StepMixin, AnswerM
             status_worker: Worker status scope
             llm_override: Optional LLM client override
             llm_profile_info_override: Optional profile info for status
+            on_worker: llm_override is the worker tier's: its chain is the first fallback
 
         Yields:
             Dict events: heartbeat, thinking, status, tool_*, final, error, cancelled
@@ -161,8 +164,9 @@ class LLMLoopMixin(LLMCallMixin, StepLLMMixin, FallbackMixin, StepMixin, AnswerM
         # tool errors). State is request-scoped (must not leak across requests on
         # this shared Agent singleton). Disabled unless configured and an advanced
         # profile exists and we're not already running advanced.
+        advanced_off = (current_llm_tiers.get() or {}).get(ADVANCED) == OFF
         escalator = self._create_stuck_escalator(
-            already_advanced=(use_advanced_model or self._switches_model(llm_override)))
+            already_advanced=(use_advanced_model or advanced_off or self._switches_model(llm_override)))
         escalate_error_streak = int(
             getattr(self.agent_config, "escalate_error_streak", 2)) if self.agent_config else 2
 
@@ -176,6 +180,8 @@ class LLMLoopMixin(LLMCallMixin, StepLLMMixin, FallbackMixin, StepMixin, AnswerM
             llm_override=llm_override,
             llm_profile_info_override=llm_profile_info_override,
             use_advanced_model=use_advanced_model,
+            on_worker=on_worker,
+            advanced_off=advanced_off,
             response_format=response_format,
             format_note_text=format_note_text,
             tools_schema=tools_schema,

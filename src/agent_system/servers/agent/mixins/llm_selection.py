@@ -1,11 +1,12 @@
 """The LLM clients a run switches to, and the per-request guards that decide a switch.
 
-The clients besides the agent's own -- the caller's profile (inherit_parent_llm), the advanced
-profile of stuck escalation, the fallback profiles -- built and kept here; the client answering a
-session's running step (llm_for_session); and the guards a run builds per request: the stuck
-escalator and what it counts, the tool-call loop detector. The step loop (llm_loop/) decides when
-to switch; this module answers with what. Kept apart from the loop: plugins ask llm_for_session, and
-tests patch these methods one by one.
+The clients besides the agent's own -- the model of the run's tier (worker, advanced, what the
+session chose), the caller's profile (inherit_parent_llm), the advanced profile of stuck escalation,
+the fallback profiles -- built and kept here; the client answering a session's running step
+(llm_for_session); and the guards a run builds per request: the stuck escalator and what it counts,
+the tool-call loop detector. The step loop (llm_loop/) decides when to switch; this module answers
+with what. Kept apart from the loop: plugins ask llm_for_session, and tests patch these methods one
+by one.
 """
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ import json
 import logging
 from typing import TYPE_CHECKING, Optional
 
+from ....llm.model_tiers import tier_profiles
 from ....llm.models import ChatMessage, LLMClient
 from ..components.tool_execution import tool_result_is_error
 from ..loop_detection import ToolCallLoopDetector
@@ -118,6 +120,27 @@ class LLMSelectionMixin:
             logger.info("[%s] escalation (advanced) LLM: %s", self.name, advanced_profile)
             self._escalation_llm_cached = client
         return client
+
+    def _llm_for_tier(self: Agent, tier: str, tiers: dict) -> Optional[tuple[LLMClient, str]]:
+        """(client, profile info) for a run on *tier*, else None: the agent's own client.
+
+        The first of model_tiers.tier_profiles that can be built; one that cannot leaves the run to the next,
+        with an error logged. It is an override like any other: the agent's own llm_params for the profile
+        apply, its own chain is the fallback.
+        """
+        if self.agent_config is None:
+            return None
+        from ....llm.factory import override_for_profile
+
+        for profile, params, note in tier_profiles(self.agent_config, tier, tiers):
+            try:
+                client, label = override_for_profile(self.system_config, self.agent_config, profile, params or None)
+            except Exception as e:
+                logger.error("[%s] cannot run the %s tier on LLM profile %r: %s", self.name, tier, profile, e)
+                continue
+            logger.info("[%s] %s tier runs on %s%s", self.name, tier, label, note)
+            return client, label + note
+        return None
 
     def _llm_from_caller(self: Agent) -> Optional[tuple[LLMClient, str]]:
         """(client, profile info) for a run on the caller's LLM, else None.

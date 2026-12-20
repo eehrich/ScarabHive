@@ -34,6 +34,35 @@ const KINDS = {
   },
 };
 
+/** The model of the sub-agents on *tier* (llm/model_tiers.py): the profile list, with what is no profile on top. */
+function tierKind(tier, rows) {
+  const choice = () => selector().getLLMTiers()[tier];
+  return {
+    ...KINDS.profile,
+    tier,
+    rows,
+    current: () => (choice() === 'off' ? 'off' : choice()?.profile || ''),
+    fallback: () => null,
+    level: () => choice()?.thinking_level || '',
+    pick: (name, level) => selector().setTier(tier, name === '' ? null : name === 'off' ? 'off'
+      : { profile: name, ...(level ? { thinking_level: level } : {}) }),
+  };
+}
+const OWN = { name: '', label: "Each agent's own", description: 'What its configuration names for this tier' };
+KINDS.worker = tierKind('worker', [OWN]);
+KINDS.advanced = tierKind('advanced', [OWN,
+  { name: 'off', label: 'Off', description: 'Nothing this chat starts runs on an advanced model' }]);
+/** The dialog's tabs: the chat's own model and its sub-agents'. */
+const TABS = [['profile', 'This chat'], ['worker', 'Worker sub-agents'], ['advanced', 'Advanced sub-agents']];
+const NOTES = {
+  worker: 'For small, clearly cut jobs.',
+  advanced: 'For hard jobs, when the agent asks for more.',
+};
+/** An agent follows the choice when its YAML names a model_tier (llm/model_tiers.py). */
+const FOLLOWERS = ' Used by sub-agents that follow the chat\'s choice; the others keep their own models.';
+/** The profile lists share one grouping and one loading state. */
+const listOf = (kind) => (kind === 'agent' ? 'agent' : 'profile');
+
 function storedGroupings() {
   try { return JSON.parse(localStorage.getItem(GROUPING_KEY)) || {}; } catch { return {}; }
 }
@@ -45,6 +74,9 @@ export class Picker {
     this.groups = document.getElementById('pickerGroups');
     this.input = document.getElementById('pickerInput');
     this.list = document.getElementById('pickerList');
+    this.tabs = document.getElementById('pickerTabs');
+    this.tierBar = document.getElementById('pickerTier');
+    this.level = document.getElementById('pickerLevel');
     this.kind = null;
     this.shown = [];
     this.selected = 0;
@@ -56,11 +88,19 @@ export class Picker {
       const row = event.target.closest('[data-index]');
       if (row) this.pick(Number(row.dataset.index));
     });
+    this.tabs.addEventListener('click', (event) => {
+      const tab = event.target.closest('[data-kind]');
+      if (tab) this.show(tab.dataset.kind);
+    });
+    this.level.addEventListener('change', () => {  // on the model chosen already; else it goes with the pick
+      const spec = KINDS[this.kind];
+      spec.pick(spec.current(), this.level.value);
+    });
     this.groups.addEventListener('click', (event) => {
       const button = event.target.closest('[data-grouping]');
       if (!button) return;
       const stored = storedGroupings();
-      stored[this.kind] = button.dataset.grouping;
+      stored[listOf(this.kind)] = button.dataset.grouping;
       try { localStorage.setItem(GROUPING_KEY, JSON.stringify(stored)); } catch { /* storage unavailable */ }
       this.render('keep');
       this.input.focus();
@@ -71,26 +111,49 @@ export class Picker {
     // opened before its list arrived: it shows the list when it comes, on the current choice
     // (nothing was shown to keep); a restore while a list is shown keeps the viewer's row
     window.addEventListener('selector:change', (event) => {
-      if (this.dialog.open && event.detail.kind === this.kind) this.render(this.shown.length ? 'keep' : 'current');
+      if (!this.dialog.open) return;
+      const { tier } = KINDS[this.kind];
+      if (event.detail.kind !== listOf(this.kind) && !(tier && event.detail.kind === 'tiers')) return;
+      if (tier && event.detail.kind === 'profile') this.fillLevels();
+      this.render(this.listed ? 'keep' : 'current');
     });
   }
 
   open(kind) {
-    this.kind = kind;
-    const spec = KINDS[kind];
-    this.title.textContent = spec.title;
-    this.input.placeholder = spec.placeholder;
-    this.input.value = '';
-    this.render('current');
+    this.show(kind);
     this.dialog.showModal();
     // only a shown list scrolls: render's own scroll ran while the dialog was still closed
     this.list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
     this.input.focus();
   }
 
+  /** One kind's list in the dialog: opened on it, or its tab clicked. */
+  show(kind) {
+    this.kind = kind;
+    const spec = KINDS[kind];
+    this.title.textContent = spec.title;
+    this.input.placeholder = spec.placeholder;
+    this.input.value = '';
+    this.tabs.hidden = kind === 'agent';
+    render(this.tabs, TABS.map(([key, label]) => html`<button type="button" class="pk-btn pk-btn--ghost pk-btn--sm"
+      data-kind="${key}" aria-pressed="${String(key === kind)}">${label}</button>`));
+    this.tierBar.hidden = !spec.tier;
+    if (spec.tier) {
+      document.getElementById('pickerTierNote').textContent = NOTES[spec.tier] + FOLLOWERS;
+      this.fillLevels();
+    }
+    this.render('current');
+    if (this.dialog.open) this.input.focus();
+  }
+
+  fillLevels() {
+    render(this.level, ['', ...selector().thinkingLevels()].map((level) => html`<option value="${level}">${level || 'Default'}</option>`));
+    this.level.value = KINDS[this.kind].level();
+  }
+
   grouping() {
     const { groupings } = KINDS[this.kind];
-    return groupings.find(([key]) => key === storedGroupings()[this.kind]) || groupings[0];
+    return groupings.find(([key]) => key === storedGroupings()[listOf(this.kind)]) || groupings[0];
   }
 
   onKey(event) {
@@ -109,7 +172,7 @@ export class Picker {
     const item = this.shown[index];
     if (!item) return;
     this.dialog.close();
-    KINDS[this.kind].pick(item.name);
+    KINDS[this.kind].pick(item.name, this.level.value);
   }
 
   /** select: 'current' (opened), 'keep' (the same item, wherever it moved) or 'first' (the search changed). */
@@ -122,12 +185,15 @@ export class Picker {
 
     const query = this.input.value.trim();
     const items = spec.items();
-    if (!items.length) {
+    this.listed = items.length > 0;
+    const state = selector().listState(listOf(this.kind));
+    const missing = this.listed ? ''
+      : state === 'loading' ? html`<div class="pk-empty"><span class="pk-spinner"></span><div>Loading…</div></div>`
+      : html`<div class="pk-empty">${icon('circle-alert')}<div>${state === 'failed' ? 'The list could not be loaded' : 'Nothing to choose from'}</div></div>`;
+    if (!this.listed && !spec.rows) {
       this.shown = [];
       this.input.removeAttribute('aria-activedescendant');
-      const state = selector().listState(this.kind);
-      render(this.list, state === 'loading' ? html`<div class="pk-empty"><span class="pk-spinner"></span><div>Loading…</div></div>`
-        : html`<div class="pk-empty">${icon('circle-alert')}<div>${state === 'failed' ? 'The list could not be loaded' : 'Nothing to choose from'}</div></div>`);
+      render(this.list, missing);
       return;
     }
     const byName = (a, b) => a.name.localeCompare(b.name);
@@ -136,6 +202,8 @@ export class Picker {
       .map((item) => ({ ...item, group: groupOf(item) }))
       .sort((a, b) => (a.group === b.group ? byName(a, b)
         : a.group === 'Other' ? 1 : b.group === 'Other' ? -1 : a.group.localeCompare(b.group)));
+    // without the list too: a tier's choice can be taken back although the profiles did not load
+    if (!query || !this.listed) this.shown.unshift(...(spec.rows || []));
     if (!this.shown.length) {
       this.input.removeAttribute('aria-activedescendant');
       render(this.list, html`<div class="pk-empty">${icon('search')}<div>Nothing matches "${query}"</div></div>`);
@@ -147,7 +215,7 @@ export class Picker {
     const current = spec.current();
     const fallback = spec.fallback();
     let group = null;
-    render(this.list, this.shown.map((item, index) => {
+    render(this.list, [...this.shown.map((item, index) => {
       const heading = item.group && item.group !== group ? html`<div class="palette-group">${item.group}</div>` : '';
       group = item.group;
       const hint = spec.hint(item);
@@ -155,12 +223,12 @@ export class Picker {
           aria-selected="${String(index === this.selected)}">
         <span class="picker-check">${item.name === current ? icon('check', { size: 'sm', label: 'Current' }) : ''}</span>
         <span class="picker-text">
-          <span class="picker-name"><span class="pk-truncate">${item.name}</span>${item.name === fallback ? html`<span class="pk-badge">default</span>` : ''}</span>
+          <span class="picker-name"><span class="pk-truncate">${item.label || item.name}</span>${item.name === fallback ? html`<span class="pk-badge">default</span>` : ''}</span>
           ${hint ? html`<span class="picker-hint pk-truncate">${hint}</span>` : ''}
         </span>
         ${spec.meta(item) ? html`<span class="palette-hint pk-truncate">${spec.meta(item)}</span>` : ''}
       </div>`;
-    }));
+    }), missing]);
     this.input.setAttribute('aria-activedescendant', `picker-option-${this.selected}`);
     this.list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
   }

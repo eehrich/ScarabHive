@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
@@ -27,6 +27,7 @@ from starlette.background import BackgroundTask
 from agent_system import app_state
 from agent_system.api.app_context import AppContext, NotAnAgent, lookup_agent
 from agent_system.core.session_presence import forget_stop
+from agent_system.llm.model_tiers import llm_profiles, llm_tiers_problem
 from agent_system.services.background_job_manager import get_background_job_manager
 from agent_system.services.session_store import SessionPermissionError
 from agent_system.servers.agent.components.status_forwarding import in_line_with_a_live_run
@@ -92,20 +93,34 @@ async def validate_client_request_id(client_request_id: str) -> str:
     return rid
 
 
-def llm_params_from(raw: Any) -> dict:
-    """A request's llm_params: an object (JSON body) or its JSON text (a form field); 400 if neither."""
+def _object_from(raw: Any, name: str, problem_of: Callable[[Any], Optional[str]]) -> dict:
+    """A request's field *name*: an object (JSON body) or its JSON text (a form field); 400 if neither, or if
+    *problem_of* finds one."""
     if raw is None or raw == "":
         return {}
     if isinstance(raw, str):
         try:
             raw = json.loads(raw)
         except ValueError:
-            raise HTTPException(status_code=400, detail="llm_params is not valid JSON")
-    from agent_system.llm.factory import chat_llm_params_problem
-    problem = chat_llm_params_problem(raw)
+            raise HTTPException(status_code=400, detail=f"{name} is not valid JSON")
+    problem = problem_of(raw)
     if problem:
         raise HTTPException(status_code=400, detail=problem)
     return dict(raw)
+
+
+def llm_params_from(raw: Any) -> dict:
+    """A request's llm_params, what a chat set for its model."""
+    from agent_system.llm.factory import chat_llm_params_problem
+
+    return _object_from(raw, "llm_params", chat_llm_params_problem)
+
+
+def llm_tiers_from(raw: Any, ctx: AppContext) -> dict:
+    """A request's llm_tiers, the models its session chose for the worker and the advanced tier
+    (llm/model_tiers.py). A profile the configuration does not have is a 400 too: run without it, every
+    sub-agent would silently go out on another model than the one shown."""
+    return _object_from(raw, "llm_tiers", lambda tiers: llm_tiers_problem(tiers, llm_profiles(ctx.live_config())))
 
 
 def _agent_not_found(agent_name: str) -> HTTPException:

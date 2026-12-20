@@ -6,7 +6,9 @@ import logging
 from typing import TYPE_CHECKING, Any, List, Optional
 
 from agent_system.auth.agent_access import agent_allowed
+from agent_system.llm.model_tiers import ADVANCED, MODEL_TIERS, NORMAL, own_tier
 from agent_system.utils.params import as_bool
+from plugins.sub_agent_manager.manager import CallerMistake
 
 if TYPE_CHECKING:
     from .server import SubAgentManagerServer
@@ -16,6 +18,26 @@ logger = logging.getLogger(__name__)
 
 class AgentPolicy:
     """Agent allow/block globs, workflow phase filtering, role gate, and advanced-model guards."""
+
+    @staticmethod
+    def _asked_tier(params: dict[str, Any]) -> Optional[str]:
+        """The model tier the caller asks for (llm/model_tiers.py), None for the agent's own: ``model_tier``,
+        else ``use_advanced_model`` as the advanced one."""
+        tier = str(params.get("model_tier") or "").strip().lower() or (
+            ADVANCED if as_bool(params.get("use_advanced_model"), False) else None)
+        if tier is not None and tier not in MODEL_TIERS:
+            raise CallerMistake(f"model_tier must be one of {', '.join(MODEL_TIERS)}, not '{tier}'.")
+        return tier
+
+    def _granted_tier(self: SubAgentManagerServer, tier: Optional[str], agent_type: str, agent: Any, *,
+                      create: bool) -> Optional[str]:
+        """*tier* -- or normal where the run would be an advanced one, asked for or the agent's own, and a guard
+        of this instance refuses it: the normal tier, not the agent's own, which may be the cheap one."""
+        if (tier or own_tier(getattr(agent, "agent_config", None))) != ADVANCED:
+            return tier
+        guard = self._create_use_advanced if create else self._continue_use_advanced
+        granted = self._effective_use_advanced({"use_advanced_model": True}) and guard(agent_type, True)
+        return tier if granted else NORMAL
 
     def _effective_use_advanced(self: SubAgentManagerServer, params: dict[str, Any]) -> bool:
         """Check the caller's requested ``use_advanced_model`` against the

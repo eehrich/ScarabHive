@@ -123,7 +123,7 @@ class _AskingAgent:
         self.injected = []
 
     async def run_events(self, task, request_id=None, session_id=None, llm_override=None,
-                         llm_profile_info_override=None):
+                         llm_profile_info_override=None, llm_tiers=None):
         yield {"type": "start", "request_id": request_id, "session_id": session_id}
         self.request_id = request_id
         self.attended = run_is_attended(request_id)

@@ -2,8 +2,9 @@
 // The dialog to choose in is shell/picker.js; this stays a plain script because the chat scripts read it.
 //
 // The model follows the agent: a chat runs on the agent's own profile (its chain, its escalation) until a
-// person picks another one -- the override -- or sets a thinking level -- the params. Only those go out
-// with a run (llm_profile, llm_params). A person's pick of another agent drops both; a session's restore
+// person picks another one -- the override -- or sets a thinking level -- the params -- or a model for its
+// sub-agents' worker or advanced tier -- the tiers (llm/model_tiers.py). Only those go out with a run
+// (llm_profile, llm_params, llm_tiers). A person's pick of another agent drops them; a session's restore
 // takes what the session ran with.
 (function (global) {
   const SelectorModule = {};
@@ -21,6 +22,9 @@
   let override = null;
   /** what a person set for the model: {thinking_level} or {} */
   let params = {};
+  /** the sub-agents' models: {worker: {profile, thinking_level?}, advanced: the same or 'off'}, or {} */
+  let tiers = {};
+  const TIERS = ['worker', 'advanced'];
   // Set before the lists arrived (a reconnect's or a session's restore): applied once both are here
   let pendingRestore = null;
   // A list that could not be loaded stays null like one still on its way: these tell the two apart
@@ -47,6 +51,22 @@
     return typeof level === 'string' && known ? { thinking_level: level } : {};
   }
 
+  /** Only what the server takes, as usableParams: a profile it no longer has is dropped. */
+  function usableTiers(value) {
+    return Object.fromEntries(TIERS.map((tier) => {
+      const choice = value && value[tier];
+      if (choice === 'off') return [tier, tier === 'advanced' ? choice : null];
+      if (!choice || typeof choice.profile !== 'string' || !(profilesFailed || has(profiles, choice.profile))) return [tier, null];
+      return [tier, { profile: choice.profile, ...usableParams(choice) }];
+    }).filter(([, choice]) => choice));
+  }
+
+  /** How a tier's choice reads, as agent-cli says it (model_tiers.tier_label). */
+  function tierLabel(choice) {
+    if (!choice) return "each agent's own";
+    return choice === 'off' ? 'off' : choice.profile + (choice.thinking_level ? `, thinking ${choice.thinking_level}` : '');
+  }
+
   function currentProfile() {
     return override || agentDefault();
   }
@@ -64,11 +84,13 @@
         || (profilesState === 'ready' ? "Agent's own model" : `Profile: ${EMPTY_LABEL[profilesState]}`);
     }
     if (modelPicker) {
-      modelPicker.classList.toggle('is-custom', Boolean(override));
+      const chosen = TIERS.filter((tier) => tiers[tier]);
+      modelPicker.classList.toggle('is-custom', Boolean(override) || chosen.length > 0);
       const own = agentDefault();
-      modelPicker.title = override
+      modelPicker.title = [override
         ? `Model profile, chosen for this chat${own ? ` -- ${currentAgent} runs on ${own} by itself` : ''}`
-        : 'Model profile: the agent\'s own';
+        : 'Model profile: the agent\'s own',
+      ...chosen.map((tier) => `Sub-agents, ${tier} tier: ${tierLabel(tiers[tier])}`)].join('\n');
     }
     const level = params.thinking_level;
     if (thinkLabel) thinkLabel.textContent = level ? `Thinking: ${level}` : 'Thinking';
@@ -171,7 +193,7 @@
     await Promise.all([loadAgents(), loadLLMProfiles()]);
   }
 
-  function applyRestore({ agent, profile, params: stored }) {
+  function applyRestore({ agent, profile, params: stored, tiers: storedTiers }) {
     if (agents) {
       const usable = has(agents, defaultAgent) ? defaultAgent : agents[0]?.name || null;
       if (agent && !has(agents, agent)) console.warn(`agent "${agent}" not found, using "${usable}"`);
@@ -182,6 +204,7 @@
     // the profile list (it failed) the pick stays -- the server judges it, as it does a stored level
     override = profile && (profilesFailed || has(profiles, profile)) && profile !== own ? profile : null;
     params = usableParams(stored);
+    tiers = usableTiers(storedTiers);
     announce('agent');
     announce('profile');
   }
@@ -202,10 +225,11 @@
     if (!known) console.warn(`agent "${name}" not found, using "${usable}"`);
     const next = known ? name : usable;
     let dropped = null;
-    if (next !== currentAgent && (override || params.thinking_level)) {
-      dropped = { profile: override, params: { ...params } };
+    if (next !== currentAgent && (override || params.thinking_level || Object.keys(tiers).length)) {
+      dropped = { profile: override, params: { ...params }, tiers: { ...tiers } };
       override = null;
       params = {};
+      tiers = {};
     }
     currentAgent = next;
     announce('agent', { dropped });
@@ -236,6 +260,17 @@
     return true;
   }
 
+  /** A person's model for the sub-agents on *tier*: {profile, thinking_level?}, 'off' (advanced), or null for
+   *  each agent's own. True if it stands now. */
+  function setTier(tier, choice) {
+    const usable = usableTiers({ [tier]: choice })[tier] || null;
+    if (choice && !usable) return false;
+    tiers = Object.fromEntries(Object.entries({ ...tiers, [tier]: usable }).filter(([, kept]) => kept));
+    if (pendingRestore) pendingRestore.tiers = { ...pendingRestore.tiers, [tier]: usable };
+    announce('tiers');
+    return true;
+  }
+
   SelectorModule.init = init;
   SelectorModule.getCurrentAgent = () => currentAgent;
   /** the profile the chat runs on: the override, else the agent's own (null while that is not known) */
@@ -251,6 +286,13 @@
     if (waiting()) return typeof stored?.thinking_level === 'string' ? { thinking_level: stored.thinking_level } : {};
     return { ...params };
   };
+  /** what a run sends as llm_tiers: {} unless a person chose a model for the sub-agents */
+  SelectorModule.getLLMTiers = () => {
+    const stored = waiting() ? waiting().tiers || {} : tiers;
+    return Object.fromEntries(TIERS.filter((tier) => stored[tier]).map((tier) => [tier, stored[tier]]));
+  };
+  SelectorModule.setTier = setTier;
+  SelectorModule.tierLabel = tierLabel;
   SelectorModule.agentDefaultProfile = (agent) => agentDefault(agent);
   SelectorModule.thinkingLevels = () => thinkingLevels.slice();
   SelectorModule.defaultAgent = () => defaultAgent;
@@ -263,7 +305,7 @@
   SelectorModule.setAgent = setAgent;
   SelectorModule.setLLMProfile = setLLMProfile;
   SelectorModule.setThinking = setThinking;
-  /** What a session ran with -- its agent, profile (the effective one, as stored) and llm_params. */
+  /** What a session ran with -- its agent, profile (the effective one, as stored), llm_params and llm_tiers. */
   SelectorModule.restore = (stored) => {
     if (!settled()) {
       // The agent goes at once where the list is there: a message sent before the profiles arrive
@@ -278,12 +320,13 @@
     applyRestore(stored);
   };
   /** The model choice as it stands, and putting it back (a reload of the same session in between). */
-  SelectorModule.choice = () => ({ override, params: { ...params } });
+  SelectorModule.choice = () => ({ override, params: { ...params }, tiers: { ...tiers } });
   SelectorModule.setChoice = (choice) => {
     // the check applyRestore makes: without the list (it failed) the pick stays, the server judges it
     override = choice.override && (profilesFailed || has(profiles, choice.override)) && choice.override !== agentDefault()
       ? choice.override : null;
     params = usableParams(choice.params);
+    tiers = usableTiers(choice.tiers);
     announce('profile');
   };
 

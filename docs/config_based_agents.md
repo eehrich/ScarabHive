@@ -126,6 +126,8 @@ Without `--agent`, the CLIs and the web UI start `default_agent` from
 |-------|---------|---------|
 | `llm_profile` | `[normal, think]` | A profile name or a chain `[primary, fallback, ...]` from `llm_system.profiles`. `[]` is an error. |
 | `llm_profile_advanced` | `[]` | A chain of its own for the advanced model (`use_advanced_model`). |
+| `llm_profile_worker` | `[]` | A chain of its own for the cheap model of small jobs (see [Model tiers](#model-tiers-worker-normal-advanced)). Empty: a worker run takes `llm_profile`. |
+| `model_tier` | -- | `worker`, `normal` or `advanced`: the tier this agent runs on as a sub-agent, and with it the model a session picked for that tier. Unset, or `own` (over an inherited tier): it keeps its own models. |
 | `llm_params` | -- | Request parameters per profile: flat for every profile of the chains, or keyed by profile name (`"*"` for all); the exact key wins. |
 | `inherit_parent_llm` | `false` | As a sub-agent, run on the model the calling run was switched to (see below). |
 | `fallback_recovery_seconds` | `3600` | Longest block the agent places on a failing LLM. |
@@ -244,6 +246,56 @@ call passes it on. A run started later in another process (a wake, a job
 worker) gets nothing and runs on its chain. An agent with `type: <other agent>`
 inherits the switch; `skills_agent_multimodal` sets it back to `false` because
 it needs a model that reads media.
+
+### Model tiers (worker, normal, advanced)
+
+A chat can give its sub-agents other models than its own: cheap ones for small
+jobs, a strong one for hard jobs. There are three tiers:
+
+| Tier | The agent's own chain | What a session can pick for it |
+|------|-----------------------|--------------------------------|
+| `worker` | `llm_profile_worker`, else `llm_profile` | web chat: the tab *Worker sub-agents* of the model dialog; `--worker-llm PROFILE[:LEVEL]`; `/model worker PROFILE [LEVEL]` |
+| `normal` | `llm_profile` | the chat's own model: the model picker, `--llm`, `/model PROFILE` |
+| `advanced` | `llm_profile_advanced`, else `llm_profile` | the tab *Advanced sub-agents*; `--advanced-llm PROFILE[:LEVEL]`; `/model advanced PROFILE [LEVEL]`; or `off` |
+
+```yaml
+code_explorer:
+  type: basic_agent
+  agent_config:
+    llm_profile: [small, small_fallback]
+    model_tier: worker        # follows the session's worker model
+```
+
+1. **Only an agent with a `model_tier` follows the session.** One without keeps
+   its own models, whatever the session picked: it may be tuned to them.
+   `model_tier: own` says so for an agent that inherits a tier (`null` would keep
+   the inherited one).
+2. **The caller can deviate for one job:** `model_tier` of the
+   `manage_sub_agent` tool. An instance created with `worker` stays a worker when
+   it is continued; `normal` and `advanced` count for that run only.
+   `use_advanced_model: true` is another name for `model_tier: advanced`. Where
+   the sub-agent manager's guards (`allow_advanced_model` ...) refuse an advanced
+   run, it is a normal one.
+3. **Order:** an override passed for exactly this run; the session's pick for
+   the tier (agents with a `model_tier`); the agent's own chain of the tier;
+   `inherit_parent_llm`; the agent's `llm_profile`. The agent's own chains stay
+   the fallback of a picked model, and its `llm_params` for that profile apply.
+4. **An advanced run without an advanced model is a normal run.**
+5. **`advanced: off`** keeps every run of the session off the advanced models,
+   agents without a `model_tier` included, as a fallback too, and switches
+   `auto_escalate_on_stuck` off. A workflow step that names a profile outright
+   (`llm_profile`) still runs on it.
+6. **A workflow keeps to the session too.** Its steps run on what the session
+   picked as of the last message that reached the workflow (an event or a
+   continue the agent sends for it included). One resumed or forked without a
+   message (after a restart, from the panel) reads the session's record; a click
+   in the panel on a run still at work leaves its models as they are.
+7. The picks are stored with the session, travel with its runs over any depth of
+   sub-agents and into workflows, and end when the chat switches to another agent.
+
+Over HTTP they are the field `llm_tiers` of `POST /run` and `POST /events`:
+`{"worker": {"profile": "small", "thinking_level": "low"}, "advanced": "off"}`.
+The normal tier is `llm_profile` and `llm_params` of the same request.
 
 ## System prompt
 

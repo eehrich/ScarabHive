@@ -352,10 +352,11 @@ class SessionService:
         who holds it -- a run's own, a put back, an append: it turns every holder away, the caller too.
 
         ``llm_choice``: what was CHOSEN for the run's model -- ``{"profile": <a profile picked over the
-        agent's own, or None>, "params": <llm_params, a chat's thinking level>}`` -- written beside
+        agent's own, or None>, "params": <llm_params, a chat's thinking level>, "tiers": <the models of its
+        sub-agents' tiers, llm/model_tiers.py>}`` -- written beside
         llm_profile, which names the profile that ran either way: the record says whether a person (or a
         caller) picked it, so a restore does not take the agent's own profile of the day for a choice. An
-        empty part removes the record's; None (a save that does not know) leaves both."""
+        empty part removes the record's; None (a save that does not know) leaves them."""
         if is_ephemeral_session(session_id):
             return False
         async with self.save_lock(session_id):
@@ -503,11 +504,11 @@ class SessionService:
                 # null, not absent: "nobody picked one" -- a record without the key predates it, and
                 # its llm_profile is all a reader has (cli_utils/session_defaults.py)
                 session_data["llm_profile_override"] = llm_choice.get("profile") or None
-                params = dict(llm_choice.get("params") or {})
-                if params:
-                    session_data["llm_params"] = params
-                else:
-                    session_data.pop("llm_params", None)
+                for key, part in (("llm_params", "params"), ("llm_tiers", "tiers")):
+                    if chosen := dict(llm_choice.get(part) or {}):
+                        session_data[key] = chosen
+                    else:
+                        session_data.pop(key, None)
 
             # Save back
             await self.session_manager.save_session(session_data)

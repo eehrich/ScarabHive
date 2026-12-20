@@ -45,8 +45,8 @@ SHOWN = ("provider", "model", "base_url", "context_window", "max_tokens", "think
 #: One write at a time: two saves would read the same file and the later one drop the other's change -- the lock
 #: the other writers of config/local.yaml (the signing key) take too.
 WRITING = local_layer.WRITING
-#: A key that names a chat profile: an agent's llm_profile, llm_profile_advanced, a default_profile ...
-PROFILE_KEY = re.compile(r"(?:\A|_)profile(?:_advanced)?\Z")
+#: A key that names a chat profile: an agent's llm_profile, llm_profile_worker, a default_profile ...
+PROFILE_KEY = re.compile(r"(?:\A|_)profile(?:_advanced|_worker)?\Z")
 
 
 def _rel(path: Path, cfg_path: Path) -> str:

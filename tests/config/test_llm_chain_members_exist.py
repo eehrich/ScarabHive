@@ -25,7 +25,7 @@ from agent_system.config.models import (
 from agent_system.config.settings import _report_unknown_llm_profiles
 
 
-def _config(chain, advanced=None):
+def _config(chain, advanced=None, worker=None):
     return AgentSystemConfig(
         llm_system=LLMSystemConfig(
             models={"m": LLMModelConfig(provider="ollama", model="q")},
@@ -34,7 +34,7 @@ def _config(chain, advanced=None):
         ),
         plugins=PluginsConfig(servers={"an_agent": ToolServerConfig(
             agent_config=AgentConfig(llm_profile=chain,
-                                     llm_profile_advanced=advanced))}),
+                                     llm_profile_advanced=advanced, llm_profile_worker=worker))}),
     )
 
 
@@ -60,6 +60,8 @@ class TestUnknownChainMembersAreReported:
     def test_the_advanced_chain_is_checked_too(self, caplog):
         messages = _errors(caplog, _config(["good"], advanced=["adv_tpyo"]))
         assert messages and "adv_tpyo" in messages[0]
+        messages = _errors(caplog, _config(["good"], worker=["work_tpyo"]))
+        assert messages and "work_tpyo" in messages[0]
 
     def test_a_healthy_config_is_silent(self, caplog):
         """Counter-check: a guard that always fires is noise, and noise is

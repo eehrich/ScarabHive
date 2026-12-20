@@ -44,6 +44,7 @@ from agent_system.core import turn_runs
 from agent_system.core.cancellation import SHUTDOWN, get_cancellation_manager
 from agent_system.core.request_context import (current_run_session, get_request_user, register_request_user,
                                                run_is_attended)
+from agent_system.llm.model_tiers import current_llm_tiers, without_own_profile
 from agent_system.llm.models import ChatMessage
 from agent_system.servers.agent.components.status_forwarding import StatusEventForwarder
 from agent_system.servers.agent.server import SESSION_LOCKED, Agent
@@ -109,9 +110,12 @@ class MachineAgent(Agent):
                          llm_profile_info_override: Optional[str] = None,
                          use_advanced_model: bool = False,
                          tool_bindings: Optional[dict] = None,
-                         pauses_for: Optional[str] = None) -> AsyncIterator[dict[str, Any]]:
+                         pauses_for: Optional[str] = None, model_tier: Optional[str] = None,
+                         llm_tiers: Optional[dict] = None) -> AsyncIterator[dict[str, Any]]:
         # pauses_for (a caller that waits, Agent.run_events) is not taken: a machine has no step of its own
-        # to pause between -- it runs to its end, as before.
+        # to pause between -- it runs to its end, as before. Nor are the tiers for itself (model_tier, as
+        # llm_override and use_advanced_model): no model answers here. What the session chose for its sub-agents
+        # (llm_tiers) holds for the agents its steps run.
         request_id = request_id or short_id()
         # The role gate Agent.run_events asks first -- this override does not call it.
         refusal = self._refusal_event(request_id, session_id)
@@ -159,6 +163,9 @@ class MachineAgent(Agent):
         # (core/turn_runs.py), as a sub-agent is below the turn that called it.
         above = current_run_session.get()
         current_run_session.set(session_id)
+        tiers_before = current_llm_tiers.get()
+        if llm_tiers is not None:
+            current_llm_tiers.set(without_own_profile(llm_tiers, self.agent_config) or None)
         turn: Optional[turn_runs.Turn] = None
         forwarder = StatusEventForwarder()
         outcome: dict[str, Any] = {"type": "error", "request_id": request_id,
@@ -202,6 +209,7 @@ class MachineAgent(Agent):
                 told = {}
             turn_runs.ended(turn, session_id, told, token.is_cancelled)
             current_run_session.set(above)
+            current_llm_tiers.set(tiers_before)
             try:
                 current_request_id.reset(reset)
             except ValueError:  # closed from another task (a consumer that stopped early): nothing to restore
@@ -279,6 +287,7 @@ class MachineAgent(Agent):
                 yield await refuse(f"{self.name}: run {run_id} is {state or 'gone'}; a continue does not start "
                                    "a new run")
                 return
+            server.service.take_tiers(run_id)
             # the message answers the question the run asked -- a timer that takes no event is waited out below
             if ask and state == "waiting" and waits_of(row):
                 since = last_seq(server.run_store, run_id)

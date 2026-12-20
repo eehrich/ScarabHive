@@ -6,6 +6,7 @@ import asyncio
 import logging
 import random
 import weakref
+from agent_system.llm.model_tiers import WORKER
 from agent_system.services.session_store import SessionNotFoundError
 from agent_system.services.session_service import PLACEHOLDER_TITLE, is_ephemeral_session
 from datetime import UTC, datetime
@@ -329,6 +330,9 @@ class SubAgentManager:
         # a continue, a run in another process -- is held to the same values.
         if params and params.get("_tool_bindings"):
             session_data["metadata"]["tool_bindings"] = params["_tool_bindings"]
+        # Spawned as a worker: a continue that names no tier stays one (_validate_continue_request)
+        if params and str(params.get("model_tier") or "").strip().lower() == WORKER:
+            session_data["metadata"]["model_tier"] = WORKER
 
         # Inherit context_vars from parent (can be overridden by sub-agent's set_context).
         #
@@ -674,6 +678,7 @@ class SubAgentManager:
                 error=None,  # an earlier run's: a later failure that stores none would report it
                 error_type=None,  # likewise: a refusal's, reported with a later failure
                 ending_unread=None,  # continued, the caller has it: the bell of the job's process stops
+                model_tier=None, ran_on=None,  # the last run's: this one's come with its first answer
             )
 
     async def discard_sub_session(self, parent_session_id: str, sub_session_id: str,

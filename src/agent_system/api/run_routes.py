@@ -28,6 +28,7 @@ from agent_system.api.run_start import (
     carry_title,
     get_agent_with_overrides,
     llm_params_from,
+    llm_tiers_from,
     open_session_for_run,
     refused_before_the_run,
     save_after_run,
@@ -43,6 +44,7 @@ from agent_system.core.request_context import (
     release_run_attended,
     set_run_attended,
 )
+from agent_system.llm.model_tiers import run_tiers
 from agent_system.services.background_job_manager import DuplicateRequestIdError, get_background_job_manager
 from agent_system.utils.id import short_id
 
@@ -52,7 +54,7 @@ router = APIRouter()
 
 
 async def _mirror_run_as_job(request_id: str, user_id: str, agent_name: str,
-                             session_id: Optional[str], llm_profile: Optional[str], llm_params: dict):
+                             session_id: Optional[str], llm_profile: Optional[str], llm_choice: dict):
     """A BackgroundJob that shows a run somebody else collects, or None.
 
     POST /run answers its caller from collect_final_result and made no job, so
@@ -74,7 +76,7 @@ async def _mirror_run_as_job(request_id: str, user_id: str, agent_name: str,
         job = await get_background_job_manager().create_job(
             request_id=request_id, user_id=user_id, agent_name=agent_name,
             session_id=session_id, agent_runner=relay, llm_profile=llm_profile,
-            llm_params=llm_params, mirror=True)
+            llm_params=llm_choice["params"], llm_tiers=llm_choice["tiers"], mirror=True)
     except DuplicateRequestIdError:
         logger.warning("[RUN] refused duplicate request_id=%s -- a job is already running under it", request_id)
         raise HTTPException(status_code=409, detail="request_id is already running")
@@ -172,6 +174,7 @@ async def run(
     # query below, validated + applied after parsing.
     client_request_id: Optional[str] = None
     raw_llm_params: Any = None  # JSON body: an object; multipart: its JSON text
+    raw_llm_tiers: Any = None  # the same
     # The client shows the run's questions to the person who started it
     # (form field ``attended``; the chat sends it with files). Only a run
     # streamed back to that client can be: the text-only run is not.
@@ -195,6 +198,7 @@ async def run(
             if not llm_profile and 'llm_profile' in body:
                 llm_profile = body.get('llm_profile')
             raw_llm_params = body.get('llm_params')
+            raw_llm_tiers = body.get('llm_tiers')
             if not session_title and 'session_title' in body:
                 session_title = body.get('session_title')
             if 'request_id' in body:
@@ -228,6 +232,7 @@ async def run(
         if not llm_profile and 'llm_profile' in form:
             llm_profile = form.get('llm_profile')
         raw_llm_params = form.get('llm_params')
+        raw_llm_tiers = form.get('llm_tiers')
         if not session_title and 'session_title' in form:
             session_title = form.get('session_title')
         if 'request_id' in form:
@@ -276,7 +281,7 @@ async def run(
     # Get agent with LLM override
     llm_params = llm_params_from(raw_llm_params)
     # what the caller chose for the model: the session's record keeps it (SessionService.save_session)
-    llm_choice = {"profile": llm_profile, "params": llm_params}
+    llm_choice = {"profile": llm_profile, "params": llm_params, "tiers": llm_tiers_from(raw_llm_tiers, ctx)}
     selected_agent, llm_override, llm_profile_info = get_agent_with_overrides(
         ctx, agent_name, llm_profile, requester=current_user, llm_params=llm_params)
 
@@ -305,7 +310,7 @@ async def run(
         try:
             mirror = await _mirror_run_as_job(
                 request_id, user_id, selected_agent.name, session_id,
-                llm_profile or selected_agent.agent_config.default_llm_profile, llm_params)
+                llm_profile or selected_agent.agent_config.default_llm_profile, llm_choice)
         except HTTPException:
             if made_session:  # opened already, and nothing below lets go of it
                 selected_agent._session_tracker.discard_session(session_id)
@@ -348,6 +353,7 @@ async def run(
                     session_id=session_id,
                     llm_override=llm_override,
                     llm_profile_info_override=llm_profile_info,
+                    llm_tiers=run_tiers(llm_choice),
                     on_event=on_event,
                 )
 
@@ -476,7 +482,8 @@ async def run(
 
                 # tool_approval may ask the person reading this stream (released below)
                 set_run_attended(request_id, asks_a_person(attended, current_user, ctx.live_config().auth.enabled))
-                async for event in selected_agent.run_events(multimodal_msg, request_id=request_id, session_id=actual_session_id, llm_override=llm_override, llm_profile_info_override=llm_profile_info):
+                async for event in selected_agent.run_events(multimodal_msg, request_id=request_id, session_id=actual_session_id, llm_override=llm_override, llm_profile_info_override=llm_profile_info,
+                                                             llm_tiers=run_tiers(llm_choice)):
                     event_type = event.get("type")
                     refused = refused or refused_before_the_run(event)
 

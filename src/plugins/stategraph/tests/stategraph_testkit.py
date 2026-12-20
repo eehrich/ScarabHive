@@ -155,7 +155,9 @@ class FakeAgent:
 
         self.name = name
         self.answer = answer if answer is not None else (lambda call: f"{name} answers {call['task']}")
-        self.agent_config = SimpleNamespace(default_llm_profile="normal", template_vars=dict(template_vars or {}))
+        self.agent_config = SimpleNamespace(default_llm_profile="normal", advanced_llm_profile=None,
+                                            worker_llm_profile=None, model_tier=None,
+                                            template_vars=dict(template_vars or {}))
         self._session_tracker = SessionTracker()
         self._session_service: Any = None
         self.calls: list[dict[str, Any]] = []
@@ -165,8 +167,9 @@ class FakeAgent:
     async def run_events(self, task: str, request_id: Optional[str] = None, session_id: Optional[str] = None,
                          llm_override: Any = None, llm_profile_info_override: Any = None,
                          use_advanced_model: bool = False, tool_bindings: Any = None, tool_scope: Any = None,
-                         skills: Any = None):
+                         skills: Any = None, model_tier: Any = None):
         from agent_system.core.cancellation import get_cancellation_manager
+        from agent_system.llm.model_tiers import current_llm_tiers
         from agent_system.llm.models import ChatMessage
 
         tracker = self._session_tracker
@@ -177,7 +180,7 @@ class FakeAgent:
                 "advanced": use_advanced_model, "llm": (llm_override, llm_profile_info_override),
                 "vars": dict(tracker.get_session_template_vars(session_id)),
                 "history": [message.content for message in history], "token": token, "tool_bindings": tool_bindings,
-                "tool_scope": tool_scope, "skills": skills}
+                "tool_scope": tool_scope, "skills": skills, "model_tier": model_tier, "tiers": current_llm_tiers.get()}
         self.calls.append(call)
         try:
             yield {"type": "start"}

@@ -79,8 +79,9 @@ def run_env(tmp_path, monkeypatch):
         return _DummyAgent(agent_name, cfg.plugins.servers[agent_name].agent_config)
 
     async def fake_request(agent, request, session_id, llm_override=None,
-                           llm_profile_info=None, request_id=None):
+                           llm_profile_info=None, request_id=None, llm_tiers=None):
         seen["profile_info"] = llm_profile_info
+        seen["tiers"] = llm_tiers
         return {"summary": "done", "calls": []}
 
     async def fake_save(**kwargs):
@@ -159,6 +160,7 @@ class TestAgentRunContinuesLikeAgentCli:
         try:
             record = loop.run_until_complete(manager.load_session("cli_user", "s1"))
             record["llm_params"] = {"thinking_level": "high"}
+            record["llm_tiers"] = {"worker": {"profile": STORED_PROFILE}, "advanced": {"profile": "retired"}}
             loop.run_until_complete(manager.save_session(record))
         finally:
             loop.close()
@@ -168,7 +170,10 @@ class TestAgentRunContinuesLikeAgentCli:
 
         assert "thinking_level=high" in (run_env.seen["profile_info"] or ""), run_env.seen["profile_info"]
         assert run_env.seen["saved"].get("llm_choice") == {
-            "profile": STORED_PROFILE, "params": {"thinking_level": "high"}}
+            "profile": STORED_PROFILE, "params": {"thinking_level": "high"},
+            "tiers": {"worker": {"profile": STORED_PROFILE}}}, "a tier's retired profile is dropped, the rest stays"
+        assert run_env.seen["tiers"] == {"worker": {"profile": STORED_PROFILE},
+                                         "normal": {"profile": STORED_PROFILE, "thinking_level": "high"}}
 
     def test_the_record_is_not_overwritten_with_the_defaults(self, run_env):
         # The defect this exists for: agent-run wrote config.default_agent and
@@ -315,7 +320,7 @@ class TestSessionPresence:
         woken = []
         monkeypatch.setattr(sp.presence, "spawn_wake", lambda session_id, user_id, depth: woken.append(session_id) or (0, 0.0))
 
-        async def run(agent, request, session_id, llm_override=None, llm_profile_info=None, request_id=None):
+        async def run(agent, request, session_id, llm_override=None, llm_profile_info=None, request_id=None, llm_tiers=None):
             # holds and lets go of the session as the agent loop does, never told of the stop
             assert presence.hold(session_id, "cli_user", "agent", run="r-run")
             assert presence.notify(session_id, "cli_user")[0] == "delivered_next_step", "fixture: not held"

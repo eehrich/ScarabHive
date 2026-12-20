@@ -18,8 +18,9 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from agent_system.chat_actions import one_line as _one_line
 from agent_system.chat_commands import apply_vars, parse_vars, refuse_fixed, store_vars
+from ...llm.model_tiers import CHOSEN_TIERS, tier_label
 from ..attachments import sort_attachments
-from ..session_defaults import load_session_llm_params, session_defaults
+from ..session_defaults import load_session_llm_params, load_session_llm_tiers, session_defaults
 from ..session_listing import (DEFAULT_LIMIT, in_chat_selector, newest_of, parse_listing,
                                print_sessions)
 from . import agent_setup, context, interruptible
@@ -207,6 +208,9 @@ async def _resume_session(ctx: _ChatContext, session_id: str) -> bool:
     if stored_params is None:
         # none stored: --llm-params typed for this chat stay, as they do when it starts on a session
         stored_params = dict(ctx.llm_params)
+    # its sub-agents' models are the session's, none where it chose none
+    stored_tiers = await load_session_llm_tiers(
+        ctx.session_manager, ctx.session_user, session_id, system_config) or {}
     own = getattr(getattr(ctx.agent, "agent_config", None), "default_llm_profile", None)
     # Nothing stored: nobody picked one for that session (or llm.yaml retired it), so it runs on the
     # agent's own, as --session <id> starts it. Staying on this chat's pick wrote it into that record
@@ -243,6 +247,7 @@ async def _resume_session(ctx: _ChatContext, session_id: str) -> bool:
     ctx.session_id = session_id
     ctx.was_new_session = False
     ctx.session_title = None
+    tiers_changed, ctx.llm_tiers = stored_tiers != ctx.llm_tiers, stored_tiers
     left_a_pick = back_to_own and ctx.llm_override is not None
     if back_to_own:
         ctx.llm_override = None
@@ -257,6 +262,8 @@ async def _resume_session(ctx: _ChatContext, session_id: str) -> bool:
     print(f"({count} messages restored)")
     if left_a_pick:
         print(f"LLM: {own}   (the agent's own -- the session has no pick)")
+    if tiers_changed:
+        print("Sub-agents: " + ", ".join(f"{tier} tier {tier_label(stored_tiers.get(tier))}" for tier in CHOSEN_TIERS))
     if built is not None:
         ctx.llm_params = stored_params
         agent_setup._use_profile(ctx, target, built)

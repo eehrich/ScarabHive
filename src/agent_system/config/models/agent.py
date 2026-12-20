@@ -196,6 +196,15 @@ class AgentConfig(BaseModel):
     # last safety net: when a chain has run out of its own fallbacks, the
     # other chain is tried through completely (fallback_chain()).
     llm_profile_advanced: Optional[List[str]] = None
+    # Worker CHAIN (a run on the worker tier): the cheap model for many small jobs, same structure.
+    # Empty/missing = the worker tier runs llm_profile.
+    llm_profile_worker: Optional[List[str]] = None
+    # The tier this agent runs on as a SUB-AGENT when its caller names none -- and its consent to
+    # run on what the session chose for a tier (llm/model_tiers.py: the web chat's model dialog,
+    # CLI --worker-llm/--advanced-llm, the chat's /model worker). Unset: it keeps its own models
+    # whatever the session chose -- right for an agent tuned to one. "own" says the same where a
+    # tier was inherited: null would leave the parent's. A run started by a person takes the normal tier.
+    model_tier: Optional[Literal["own", "worker", "normal", "advanced"]] = None
     # Run on the caller's LLM (opt-in): when the run that starts this agent was
     # switched to another profile than its agent's own (API llm_profile, the
     # web chat's model picker, CLI --llm, the chat's /model, use_advanced_model
@@ -410,13 +419,14 @@ class AgentConfig(BaseModel):
         # only after inheritance: get_tool_server_config validates the merged
         # entry again, and the keys are judged there.
         p = self.llm_params
-        if _merges_into_inherited(self.llm_profile) or _merges_into_inherited(self.llm_profile_advanced):
+        if any(map(_merges_into_inherited, (self.llm_profile, self.llm_profile_advanced, self.llm_profile_worker))):
             return self
         if p and not any(k in LLMModelConfig.model_fields for k in p):
             valid = {"*"}
             chain = self.llm_profile if isinstance(self.llm_profile, list) else [self.llm_profile]
             valid.update(chain)
             valid.update(self.llm_profile_advanced or [])
+            valid.update(self.llm_profile_worker or [])
             unknown = set(p) - valid
             if unknown:
                 msg = (
@@ -446,12 +456,12 @@ class AgentConfig(BaseModel):
 
     @property
     def available_llm_profiles(self) -> List[str]:
-        """ALL profiles assigned to the agent (normal + advanced chain,
+        """ALL profiles assigned to the agent (normal + advanced + worker chain,
         deduplicated, order stable) — for selection enums (schema_based)
         and validation of explicit llm_profile parameters."""
         base = list(self.llm_profile) if isinstance(self.llm_profile, list) else [self.llm_profile]
         seen: list[str] = []
-        for p in base + (self.llm_profile_advanced or []):
+        for p in base + (self.llm_profile_advanced or []) + (self.llm_profile_worker or []):
             if p not in seen:
                 seen.append(p)
         return seen
@@ -464,6 +474,12 @@ class AgentConfig(BaseModel):
         return adv[0] if adv else None
 
     @property
+    def worker_llm_profile(self) -> Optional[str]:
+        """Primary worker profile (the worker tier) -- None if no worker chain
+        is configured (then worker = normal)."""
+        return self.llm_profile_worker[0] if self.llm_profile_worker else None
+
+    @property
     def fallback_profiles(self) -> List[str]:
         """Fallback chain of the NORMAL mode: llm_profile[1:]."""
         if isinstance(self.llm_profile, list):
@@ -471,12 +487,15 @@ class AgentConfig(BaseModel):
         return []
 
     def fallback_chain(self, use_advanced_model: bool = False,
-                       exclude: Optional[str] = None) -> List[str]:
+                       exclude: Optional[str] = None, *, worker: bool = False,
+                       advanced_off: bool = False) -> List[str]:
         """Fallback order for the retry loop (without the active primary model).
 
         The chains are each other's last safety net (symmetric):
         - normal:   llm_profile[1:]           + complete advanced chain
         - advanced: llm_profile_advanced[1:]  + complete normal chain
+        - worker:   llm_profile_worker        + complete normal chain + complete advanced chain
+          (complete: the run is on an override, which exclude names)
         Keeps the old resilience ("ultimate fallback when both providers are down"):
         a run never ends up empty-handed as long as ANY chain still has a model.
         Deduplicated, order stable, active primary model excluded.
@@ -485,10 +504,16 @@ class AgentConfig(BaseModel):
         differs from the config primary (escalation swap, explicit llm_profile
         override) — otherwise the model that just failed would be retried as its
         own fallback (double retry).
+
+        advanced_off: the session switched the advanced tier off -- its chain is no safety net either.
         """
         base = list(self.llm_profile) if isinstance(self.llm_profile, list) else [self.llm_profile]
-        adv = list(self.llm_profile_advanced or [])
-        if use_advanced_model and self.advanced_llm_profile:
+        adv = [] if advanced_off else list(self.llm_profile_advanced or [])
+        active: Optional[str]
+        if worker:
+            chain = list(self.llm_profile_worker or []) + base + adv
+            active = None
+        elif use_advanced_model and self.advanced_llm_profile:
             chain = adv[1:] + base
             active = self.advanced_llm_profile
         else:

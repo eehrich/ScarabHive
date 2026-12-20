@@ -70,7 +70,7 @@ def _report_dropped_llm_params(data: dict, cfg: AgentSystemConfig) -> None:
     """Whole-config pass over the raw server dicts (load_settings).
 
     Except where the load could not judge. An entry that inherits -- its
-    ``type`` names another server -- and does not set both chains itself was
+    ``type`` names another server -- and does not set every chain itself was
     validated against chains that are not its own: the model default stands
     where the parent's chain will be once _resolve_server_inheritance has run.
     Its profile-keyed params were dropped for a mismatch that does not exist,
@@ -90,7 +90,7 @@ def _report_dropped_llm_params(data: dict, cfg: AgentSystemConfig) -> None:
         raw = raw_agent.get("llm_params")
         agent_cfg = getattr(server, "agent_config", None)
         inherits = raw_server.get("type") in raw_servers
-        if inherits and not {"llm_profile", "llm_profile_advanced"} <= set(raw_agent):
+        if inherits and not {"llm_profile", "llm_profile_advanced", "llm_profile_worker"} <= set(raw_agent):
             _restore_llm_params(raw, agent_cfg)
             continue
         _warn_stale_llm_params(name, raw, agent_cfg)
@@ -142,6 +142,8 @@ def _report_unknown_llm_profiles(cfg: AgentSystemConfig) -> None:
             chain += _profile_names(agent_cfg.llm_profile)
         if "llm_profile_advanced" in own:
             chain += _profile_names(agent_cfg.llm_profile_advanced or [])
+        if "llm_profile_worker" in own:
+            chain += _profile_names(agent_cfg.llm_profile_worker or [])
         chain = list(dict.fromkeys(chain))
         unknown = [p for p in chain if p not in profiles]
         if not unknown:

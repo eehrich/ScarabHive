@@ -31,7 +31,7 @@ from .cli_utils.commands.hooks import run_hooks_command
 from .cli_utils.commands.mcp import run_mcp_command
 from .cli_utils.commands.plugins import run_plugins_command
 from .cli_utils.commands.reload import run_reload_command
-from .cli_utils.commands.run import run_agent_command
+from .cli_utils.commands.run import run_agent_command, typed_tiers
 from .cli_utils.commands.runs import run_runs_command
 
 
@@ -208,6 +208,14 @@ def _main() -> None:
             and not store_only
             and config.llm_system and config.llm_system.profiles):
         _exit_on_unknown_profile(config, args.llm_profile_override)
+    if not store_only:
+        from .llm.model_tiers import llm_profiles, llm_tiers_problem
+
+        problem = llm_tiers_problem({tier: choice for tier, choice in typed_tiers(args).items() if choice},
+                                    llm_profiles(config))
+        if problem:
+            print(f"ERROR: {problem}", file=sys.stderr)
+            sys.exit(1)
 
     # The commands that inspect or post first: no agent, no heavy bootstrap.
     if args.subcommand == "reload":

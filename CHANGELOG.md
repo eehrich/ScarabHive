@@ -39,6 +39,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Model tiers for sub-agents: worker (small jobs, a cheap model), normal and advanced. A session picks a model for its
+  workers and one for hard jobs, beside its own: tabs in the web chat's model dialog, `/model worker PROFILE [LEVEL]` and
+  `/model advanced PROFILE [LEVEL]`, `--worker-llm` and `--advanced-llm`, `llm_tiers` of `POST /run` and `/events`.
+  `advanced` can be `off`: nothing the session starts runs on an advanced model, as a fallback or an escalation either. An
+  agent follows the picks when its YAML names a `model_tier`; one without keeps its own models. `manage_sub_agent` takes
+  `model_tier` to deviate for one job (`use_advanced_model` stays, as another name for `advanced`),
+  `agent_config.llm_profile_worker` is an agent's own worker chain, and the answers and the Sub-Agents panel name the
+  model that really ran. The coder's explorer and tester are workers, its reviewer runs on the chat's model. An
+  instance's guards (`allow_advanced_model` ...) turn a refused advanced run into a normal one.
 - Terminal sandbox on Windows, optional: `agent-cli sandbox setup <project folder>`, run once per project by an
   administrator, lets the commands of that project's terminals run as a local account of their own. They write only in
   the project's folders, and read neither the other projects nor the installation's credential files, user store and
@@ -162,6 +171,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An agent's `llm_params` with a `context_window` no longer claim that window for a picked model that has a smaller one
+  (`--llm`, `/model`, the model picker): the history was compacted too late for it.
 - The install scripts take Python 3.11 to 3.14 and pass over a newer one for a fitting one beside it; `requires-python`
   says the same. With 3.15 (Fedora 45's `python3`) pip stopped halfway, because `onnxruntime` has no build for it. A
   `.venv` of such a run is made again.

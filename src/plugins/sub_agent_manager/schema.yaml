@@ -72,9 +72,18 @@ tools:
               Without the flag you stay awake and poll or wait yourself.
             default: false
 
+          model_tier:
+            type: string
+            enum: [worker, normal, advanced]
+            description: |
+              Which model the run gets (create/continue). Omit it for the agent's own tier --
+              right for most jobs. worker: a small, clearly cut job (find, list, run, rename);
+              the instance stays on it. normal: needs judgement. advanced: the normal model got
+              stuck or the job is hard. normal and advanced count for this run only.
+
           use_advanced_model:
             type: boolean
-            description: "Use better LLM (create/continue, default=false)"
+            description: "Same as model_tier=advanced: better LLM (create/continue, default=false)"
             default: false
 
           instance_id:

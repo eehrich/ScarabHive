@@ -237,13 +237,13 @@ def profile_context_window(agent: Any, llm_profile: Optional[str]) -> int:
         return 0
     try:
         from .config.models import AgentConfig
-        from .llm.factory import agent_params_for_profile, resolve_llm_config_for_agent
+        from .llm.factory import params_within_window, resolve_llm_config_for_agent
 
         resolved = resolve_llm_config_for_agent(
             config,
             AgentConfig(llm_profile=llm_profile,
-                        llm_params=agent_params_for_profile(
-                            getattr(agent, "agent_config", None), llm_profile)))
+                        llm_params=params_within_window(
+                            config, getattr(agent, "agent_config", None), llm_profile)))
         window = resolved.spec.context_window
     except Exception:
         logger.debug("No window for profile %s", llm_profile, exc_info=True)

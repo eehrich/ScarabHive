@@ -290,7 +290,7 @@
         if (window.selectorModule && !again) {     // read again, what the viewer picked for the next message stays
           window.selectorModule.restore({
             agent: session.agent_name || window.selectorModule.getCurrentAgent(),
-            profile: session.llm_profile_override, params: session.llm_params,
+            profile: session.llm_profile_override, params: session.llm_params, tiers: session.llm_tiers,
           });
           if (!readOnly) noteMissingAgent(session.agent_name);
         }

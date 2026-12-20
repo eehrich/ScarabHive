@@ -5,7 +5,7 @@ import {
   badge, disabledIf, fieldElement, focusFirst, fold, hasPath, inherited, keepFocus, nextId, readOnly, setPath, shown,
   unsetPath,
 } from './helpers.js';
-import { field, fillYaml, input, toggle, yamlField } from './fields.js';
+import { choice, field, fillYaml, input, option, toggle, yamlField } from './fields.js';
 import { changed } from './actions.js';
 
 const chainOf = (value) => (value === undefined || value === null ? [] : Array.isArray(value) ? value : [value]);
@@ -19,7 +19,13 @@ export function drawModel() {
     'No profile: the model default “normal” applies.')}
       ${chainField(['agent_config', 'llm_profile_advanced'], 'Advanced chain', 'Used while the agent escalates.',
     'No advanced chain: a request for the advanced model runs on the model chain above, and auto-escalation stays off.')}
+      ${chainField(['agent_config', 'llm_profile_worker'], 'Worker chain', 'A cheap model for small jobs: used when the agent runs on the worker tier.',
+    'No worker chain: a run on the worker tier takes the model chain above.')}
       <div class="ae-grid">
+        ${field(['agent_config', 'model_tier'], 'Model tier', choice(['agent_config', 'model_tier'],
+          [['own', 'its own models'], ['worker'], ['normal'], ['advanced']].map(([tier, label]) =>
+            option(tier, shown(['agent_config', 'model_tier']) || 'own', label))),
+          { help: 'As a sub-agent it runs on this tier, and on the model the session picked for it.' })}
         ${field(['agent_config', 'inherit_parent_llm'], 'Caller’s model',
           toggle(['agent_config', 'inherit_parent_llm'], 'Run on the model the caller was switched to', false),
           { help: 'Only when the caller runs on another model than its own; the chains above stay the fallback.' })}
