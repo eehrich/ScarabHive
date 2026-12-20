@@ -1063,8 +1063,8 @@ and @{tt}chat@{utt}, @{tt}/model PROFILE@{utt} inside @{tt}agent-cli chat@{utt};
 @{b}advanced@{ub} tier (hard jobs; can be switched off). In the terminal
 @{tt}/model worker PROFILE@{utt}, @{tt}/model advanced PROFILE@{utt},
 @{tt}--worker-llm@{utt} and @{tt}--advanced-llm@{utt}. Only an agent whose
-YAML names a @{tt}model_tier@{utt} follows this; one without keeps its own
-models.
+YAML sets @{tt}inherit_parent_llm: true@{utt} follows this; one without keeps
+its own models.
 
 An agent builds its LLM client when it starts: changes to
 @{tt}llm.yaml@{utt} or to an agent's profiles reach running agents only
@@ -1905,8 +1905,8 @@ worker chain.
 @{table}
 Key | Default | Meaning
 @{tt}llm_params@{utt} | none | model parameters laid over the chain's model entries: flat (@{tt}{max_tokens: 8000}@{utt}, for every member) or keyed by profile (@{tt}"*"@{utt} for all, a profile name for one). Which model it is (@{tt}provider@{utt}, @{tt}model@{utt}, @{tt}api_key@{utt}, @{tt}base_url@{utt}) cannot be set here; an unknown key fails the load
-@{tt}model_tier@{utt} | none | @{tt}worker@{utt}, @{tt}normal@{utt} or @{tt}advanced@{utt}: the tier this agent runs on as a sub-agent; it then follows the model a session picked for that tier. Unset, or @{tt}own@{utt} over an inherited tier: it keeps its own models
-@{tt}inherit_parent_llm@{utt} | @{tt}false@{utt} | true: when the run that starts this agent was switched to another profile (the model picker, @{tt}--llm@{utt}, @{tt}/model@{utt}, the advanced model), this agent runs on that profile too; its own chain stays the fallback
+@{tt}model_tier@{utt} | none | @{tt}worker@{utt}, @{tt}normal@{utt} or @{tt}advanced@{utt}: the tier this agent starts on as a sub-agent when its caller names none; unset: normal
+@{tt}inherit_parent_llm@{utt} | @{tt}false@{utt} | true: as a sub-agent it runs on its parent's models -- the one picked in the chat for the tier it is on (the model picker, @{tt}--llm@{utt}, @{tt}/model@{utt}, @{tt}/model worker@{utt}), or the profile the run that starts it was switched to; its own chain stays the fallback. false: it keeps its own models, whatever was picked
 @{tt}auto_escalate_on_stuck@{utt} | @{tt}false@{utt} | true: when the run is stuck -- a tool-call loop, or @{tt}escalate_error_streak@{utt} (2) steps in a row whose tool calls all failed -- switch to @{tt}llm_profile_advanced@{utt} for @{tt}escalate_rounds@{utt} (2) steps, at most @{tt}escalate_max_calls@{utt} (6) advanced calls per run
 @{tt}fallback_recovery_seconds@{utt} | @{tt}3600@{utt} | the longest a failing model is set aside: a rate limit starts at 60 s and doubles up to this; a refused key (401, 402, 403, 404) or an exhausted quota blocks this long at once
 @{tt}network_outage_seconds@{utt} | @{tt}1800@{utt} | when no model of the chain could be reached at all (the connect timed out or found no route, a name that does not resolve; a refused connection ends the run at once): the step waits, 10 s doubling up to 2 min, and asks the run's own model again, for this many seconds from the first failed call; time in which other runs find the network gone (two or more hosts unreachable since the last answer of any run) does not count (for at most a day, then it runs again); 0: the run ends at once

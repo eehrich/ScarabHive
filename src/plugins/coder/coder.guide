@@ -155,7 +155,7 @@ the coder to say so and fall back to reading the code.
 @{table}
 Limit | Value
 Steps per run | coder 300, reviewer 200, explorer and tester 40
-Context window | coder 400,000 tokens, the other three 200,000
+Context window | 400,000 tokens, on @{tt}code_worker_fallback@{utt} 200,000
 Answer cut off at the output cap | sent back with a note, up to twice in a row (coder only)
 Sub-agents | 4 at work at once, the others wait their turn; 12 active per type, 20 active per session, at either of these limits the oldest active one is archived
 Wait for a sub-agent | 3600 s
@@ -166,7 +166,7 @@ Wait for a sub-agent | 3600 s
 @{h1}The four agents
 
 @{table}
-Agent | Does | Tools | Models
+Agent | Does | Tools | Usual models
 coder | the change: plans, edits, runs, gets reviewed | everything below, writable files | code, code_fallback
 coder_explorer | "where is X, who calls Y" -- paths and lines, no judgement | read-only files | code_worker, code_worker_fallback
 coder_reviewer | attacks a finished change, reports only findings that survived a refutation attempt | read-only files, skills | code, code_fallback
@@ -175,12 +175,16 @@ coder_tester | runs tests, lint, types; reports only the failing lines; mutation
 
 The model names are profiles of the installation's LLM configuration
 (see @{" LLM models and profiles " link scarabhive/llm}). The coder and
-the reviewer escalate to @{tt}code_adv@{utt}, @{tt}code_adv_fallback@{utt},
-the tester to @{tt}code@{utt}, @{tt}code_fallback@{utt}; the explorer has
-no escalation chain. Started on the worker tier, as in a swarm, the reviewer
-takes @{tt}code_worker@{utt} too.
+the reviewer escalate to @{tt}code_adv@{utt}, @{tt}code_adv_fallback@{utt}.
+The explorer and the tester are workers unless the coder asks for the normal tier:
+then they run on @{tt}code@{utt}, @{tt}code_fallback@{utt}. Started on the
+worker tier, as in a swarm, the reviewer takes @{tt}code_worker@{utt} too.
+All four take these chains, and their @{tt}llm_params@{utt}, from one entry, @{tt}coder_models@{utt} in
+@{tt}agents/coder.yaml@{utt}: change them there.
 
-They are the models without a choice of yours. A model picked for the
+They are the models without a choice of yours, under a coder on its normal
+tier; one started on the advanced tier has its reviewer on the advanced
+model as well. A model picked for the
 worker tier of a session replaces the explorer's and the tester's, the
 chat's own model is the reviewer's too, and one picked for the advanced
 tier takes the hard reviews: see

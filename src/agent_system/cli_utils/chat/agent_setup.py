@@ -130,7 +130,7 @@ def _llm_profiles(ctx: "_ChatContext") -> dict:
 def _set_tier(ctx: "_ChatContext", tier: str, wanted: str) -> bool:
     """Show or change the model of this chat's sub-agents on *tier* (``/model worker ...``); True if it changed.
 
-    For the sub-agents that name a tier of their own (agent_config.model_tier); the others keep their models.
+    For the sub-agents on their parent's models (agent_config.inherit_parent_llm); the others keep their own.
     """
     if not wanted:
         print(f"{tier.capitalize()} tier: {tier_label(ctx.llm_tiers.get(tier))}")

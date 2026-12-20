@@ -13,7 +13,7 @@ plugins:
   servers:
 
     coder_tester:
-      type: multi_turn_agent
+      type: coder_models
       enabled: true
       description: "Test runner — runs targeted suites, reports failures compactly, and performs the mutation probe on request"
 
@@ -24,17 +24,11 @@ plugins:
       agent_config:
         # Running a command and quoting the failure verbatim is not a
         # reasoning task. Diagnosis belongs to the coder.
-        llm_profile: [code_worker, code_worker_fallback]
-        llm_profile_advanced: [code, code_fallback]
-        # The model a session picks for its workers (/model worker ...) takes the place of llm_profile.
+        # On the coder's models: those picked in the chat (/model ..., /model worker ...), else those of
+        # coder_models (coder.yaml).
+        inherit_parent_llm: true
+        # Which of them when the coder names none: the cheap one.
         model_tier: worker
-
-        llm_params:
-          "*":
-            context_window: 200000
-            # Minutes pass between its calls (long tools, waits): on Claude the
-            # cache holds the prefix 1 h instead of 5 min (cache_key.ANTHROPIC_TTL).
-            prompt_cache_ttl: long
 
         max_steps: 40
 

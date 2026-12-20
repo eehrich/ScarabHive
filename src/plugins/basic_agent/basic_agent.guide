@@ -153,8 +153,8 @@ use_advanced_model | true runs on the first profile of @{tt}llm_profile_advanced
 @{body}
 
 Without either argument the agent runs its default chain -- or, when its
-@{tt}agent_config.inherit_parent_llm@{utt} is true and the calling run was
-switched to another profile, on the caller's profile.
+@{tt}agent_config.inherit_parent_llm@{utt} is true and another model was
+picked for the calling run, on that one.
 
 With @{tt}agent_config.auto_escalate_on_stuck: true@{utt} the core loop
 moves a run that is stuck -- a tool-call loop, or

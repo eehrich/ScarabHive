@@ -127,9 +127,9 @@ Without `--agent`, the CLIs and the web UI start `default_agent` from
 | `llm_profile` | `[normal, think]` | A profile name or a chain `[primary, fallback, ...]` from `llm_system.profiles`. `[]` is an error. |
 | `llm_profile_advanced` | `[]` | A chain of its own for the advanced model (`use_advanced_model`). |
 | `llm_profile_worker` | `[]` | A chain of its own for the cheap model of small jobs (see [Model tiers](#model-tiers-worker-normal-advanced)). Empty: a worker run takes `llm_profile`. |
-| `model_tier` | -- | `worker`, `normal` or `advanced`: the tier this agent runs on as a sub-agent, and with it the model a session picked for that tier. Unset, or `own` (over an inherited tier): it keeps its own models. |
+| `model_tier` | -- | `worker`, `normal` or `advanced`: the tier this agent starts on as a sub-agent when its caller names none. Unset: `normal`. Whose models it runs on there is `inherit_parent_llm`. |
 | `llm_params` | -- | Request parameters per profile: flat for every profile of the chains, or keyed by profile name (`"*"` for all); the exact key wins. |
-| `inherit_parent_llm` | `false` | As a sub-agent, run on the model the calling run was switched to (see below). |
+| `inherit_parent_llm` | `false` | As a sub-agent, run on its parent's models: those picked in the chat, per tier (see below). Off: it keeps its own, whatever was picked. |
 | `fallback_recovery_seconds` | `3600` | Longest block the agent places on a failing LLM. |
 | `network_outage_seconds` | `1800` | How long a run waits for the network when no LLM of the chain could be reached at all (the connect timed out or found no route, a name that does not resolve; a refused connection ends the run at once; a coding CLI link that failed without saying why counts neither way), counted from the first failed call of the outage; meanwhile it asks its own model again every 10 s to 2 min. While other runs of the process find the network gone (since the last answer of any run, two or more hosts unreachable), the time does not count (for at most a day, then the budget runs again), and a chain that cannot tell waits too. `0`: the run ends at once. |
 | `max_steps` | `20` | Upper bound of tool-calling steps per run. |
@@ -213,7 +213,7 @@ rejected key (401/402/403/404) blocks the LLM for every agent in the process:
 Details: [Agent architecture](_arch_agent_architecture.md), section "LLM
 fallback and blocks".
 
-### Inheriting the caller's LLM (`inherit_parent_llm`)
+### Running on the parent's LLMs (`inherit_parent_llm`)
 
 A sub-agent normally runs on its own chain. Some do the work of their caller
 and should run on its model -- a skills or coding helper that would otherwise
@@ -225,25 +225,34 @@ skills_agent:
     inherit_parent_llm: true
 ```
 
+This switch alone decides whether a pick in the chat reaches a sub-agent. One
+tuned to its model -- it has to see, hear or draw -- leaves it off and is never
+moved.
+
 1. **Only a switch is passed on.** If the calling run was set to a profile
    other than its own -- `llm_profile` of the API, the model picker in the web
    chat, `--llm` of the CLI, `/model` in the chat, `use_advanced_model` -- the
-   sub-agent runs on that profile. A caller on its own chain, or with only
-   different parameters on its own primary profile (`--llm-params` alone),
-   passes nothing on.
+   sub-agent runs on that profile; on the worker or the advanced tier, on the
+   model the session picked for that tier (see
+   [Model tiers](#model-tiers-worker-normal-advanced)). A caller on its own
+   chain, or with only different parameters on its own primary profile
+   (`--llm-params` alone), passes nothing on. Where sub-agents are to share
+   their parent's chains too, let both inherit one entry that names them, as the
+   coder's do (`coder_models` in `src/plugins/coder/agents/coder.yaml`).
 2. **It stays itself.** Its `llm_params` for that profile apply; its chain
    remains the fallback, its primary profile first.
 3. **A choice made for exactly this run wins:** an override the sub-agent start
    passes along, or `use_advanced_model` for an agent with an advanced chain.
 4. **Further down only if every level wants it.** A grandchild inherits from
-   the sub-agent, not from the grandparent run.
+   the sub-agent, not from the grandparent run. The models picked for the worker
+   and the advanced tier hold for the whole session.
 5. **A profile the config does not know** leaves the sub-agent on its chain,
    with a warning in the log.
 
 The profile travels with the run (`agent_system/llm/caller_llm.py`), not
 through the sub-agent manager: every plugin that starts an agent inside a tool
-call passes it on. A run started later in another process (a wake, a job
-worker) gets nothing and runs on its chain. An agent with `type: <other agent>`
+call passes it on. A session woken in another process, or a workflow resumed
+there, reads what was picked from the session's record. An agent with `type: <other agent>`
 inherits the switch; `skills_agent_multimodal` sets it back to `false` because
 it needs a model that reads media.
 
@@ -262,14 +271,23 @@ jobs, a strong one for hard jobs. There are three tiers:
 code_explorer:
   type: basic_agent
   agent_config:
-    llm_profile: [small, small_fallback]
-    model_tier: worker        # follows the session's worker model
+    llm_profile: [code, code_fallback]
+    llm_profile_worker: [small, small_fallback]
+    inherit_parent_llm: true  # runs on what the session picked
+    model_tier: worker        # and starts on the worker tier
 ```
 
-1. **Only an agent with a `model_tier` follows the session.** One without keeps
-   its own models, whatever the session picked: it may be tuned to them.
-   `model_tier: own` says so for an agent that inherits a tier (`null` would keep
-   the inherited one).
+Two questions, two settings:
+
+- **Which tier?** The one the caller names, else the agent's `model_tier`, else
+  `normal`.
+- **Whose model for it?** With `inherit_parent_llm: true` the one the session
+  picked for that tier. Where nothing was picked, the agent's own chain; on the
+  normal tier first the profile the calling run was switched to, so what an
+  advanced run starts is on its model. Without it always the agent's own chain.
+
+1. **`model_tier` is the default only.** It does not make an agent follow the
+   session.
 2. **The caller can deviate for one job:** `model_tier` of the
    `manage_sub_agent` tool. An instance created with `worker` stays a worker when
    it is continued; `normal` and `advanced` count for that run only.
@@ -277,12 +295,13 @@ code_explorer:
    the sub-agent manager's guards (`allow_advanced_model` ...) refuse an advanced
    run, it is a normal one.
 3. **Order:** an override passed for exactly this run; the session's pick for
-   the tier (agents with a `model_tier`); the agent's own chain of the tier;
-   `inherit_parent_llm`; the agent's `llm_profile`. The agent's own chains stay
+   the tier (agents with `inherit_parent_llm`); the agent's own chain of the
+   tier; the profile the calling run was switched to (`inherit_parent_llm`
+   again); the agent's `llm_profile`. The agent's own chains stay
    the fallback of a picked model, and its `llm_params` for that profile apply.
 4. **An advanced run without an advanced model is a normal run.**
 5. **`advanced: off`** keeps every run of the session off the advanced models,
-   agents without a `model_tier` included, as a fallback too, and switches
+   agents without `inherit_parent_llm` included, as a fallback too, and switches
    `auto_escalate_on_stuck` off. A workflow step that names a profile outright
    (`llm_profile`) still runs on it.
 6. **A workflow keeps to the session too.** Its steps run on what the session

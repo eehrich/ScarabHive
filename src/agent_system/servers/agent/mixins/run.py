@@ -19,7 +19,8 @@ from ....core.cancellation import get_cancellation_manager
 from ....core.session_presence import SessionBusy, presence_for
 from ....utils.id import short_id
 from ....llm.model_tiers import (
-    ADVANCED, MODEL_TIERS, WORKER, current_llm_tiers, own_tier, settled_tier, without_own_profile)
+    ADVANCED, MODEL_TIERS, WORKER, current_llm_tiers, own_tier, settled_tier, without_normal,
+    without_own_profile)
 from ....llm.models import ChatMessage, LLMClient, task_text as task_text_of
 from ....llm.structured_output import ResponseFormat
 from ....tools.status import (
@@ -174,8 +175,12 @@ class RunMixin:
         # choice made for this very run and stands.
         from ....core.request_context import current_run_session
         sub_run = llm_tiers is None and current_run_session.get() is not None  # still the caller's
-        tiers = (current_llm_tiers.get() or {}) if llm_tiers is None else \
-            without_own_profile(llm_tiers, self.agent_config)
+        if llm_tiers is not None:
+            tiers = without_own_profile(llm_tiers, self.agent_config)
+        elif llm_override is not None or not (self.agent_config and self.agent_config.inherit_parent_llm):
+            tiers = without_normal(current_llm_tiers.get())  # off the chat's model, and so is what it starts
+        else:
+            tiers = current_llm_tiers.get() or {}
         tier = settled_tier(ADVANCED if use_advanced_model else model_tier,
                             own_tier(self.agent_config) if sub_run else None, tiers)
         use_advanced_model = tier == ADVANCED
@@ -186,9 +191,9 @@ class RunMixin:
                 llm_override, llm_profile_info_override = of_tier
                 on_worker = tier == WORKER
 
-        # The caller's LLM (agent_config.inherit_parent_llm): after the choices
-        # made for this very run, which win over it -- an override passed in, or
-        # a tier with a model of its own.
+        # What the caller itself was switched to (agent_config.inherit_parent_llm),
+        # where nothing above decided: no override passed in, no model picked for
+        # the tier, no chain of the agent's own for it.
         if llm_override is None:
             from_caller = self._llm_from_caller()
             if from_caller is not None:

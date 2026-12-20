@@ -38,10 +38,11 @@ class _Client:
 
 
 class _Tiers(_World):
-    def use(self, **agent_config) -> None:
+    def use(self, inherit_parent_llm=True, **agent_config) -> None:
         """The spawnable agent, with these settings."""
         config = ToolServerConfig(type="agent", enabled=True, agent_config=AgentConfig(
-            max_steps=1, llm_profile=["own"], llm_profile_advanced=["own_advanced"], **agent_config))
+            max_steps=1, llm_profile=["own"], llm_profile_advanced=["own_advanced"],
+            inherit_parent_llm=inherit_parent_llm, **agent_config))
         self.agent = Agent("worker_agent", CONFIG, config, ToolServerRegistry())
         self.agent._session_service = self.service
         self.registry = ToolServerRegistry()
@@ -165,8 +166,8 @@ async def test_an_unknown_tier_starts_nothing(tiers):
     assert not tiers.answered and listed["count"] == 0, "refused, yet an instance was left behind"
 
 
-async def test_an_agent_without_a_tier_keeps_its_own_models(tiers):
-    tiers.use()
+async def test_an_agent_off_its_parents_models_keeps_its_own(tiers):
+    tiers.use(inherit_parent_llm=False, model_tier="worker")
     await tiers.create()
     await tiers.create(model_tier="worker")
     await tiers.create(model_tier="advanced")

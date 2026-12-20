@@ -501,17 +501,49 @@ def test_a_round_of_a_swarm_is_bounded_and_does_not_archive_its_own_workers(conf
     assert 0 < sam.max_concurrent_runs < sam.max_sub_agents_per_type <= sam.max_sub_agents
 
 
-def test_every_worker_of_the_coder_runs_on_the_one_worker_model(config):
-    """A reviewer of a swarm ran on its normal, dearer chain: only the other two named a cheap one."""
-    from agent_system.llm.model_tiers import WORKER, tier_profiles
+def test_the_coder_and_its_sub_agents_share_one_set_of_models(config):
+    """Each named its own chains. The explorer's and the tester's normal one was the worker model: asked for
+    model_tier="normal", they were workers all the same."""
+    chains = {agent: (c.llm_profile, c.llm_profile_advanced, c.llm_profile_worker, c.llm_params)
+              for agent in HARNESS_AGENTS for c in [_agent_config(config, agent)]}
+    assert all(chain == chains["coder"] for chain in chains.values()), chains
+    assert len({chain[0] for chain in chains["coder"][:3]}) == 3, chains["coder"]  # a tier each, none standing in
 
-    chains = {}
-    for agent in ("coder_explorer", "coder_reviewer", "coder_tester"):
-        agent_config = _agent_config(config, agent)
-        first = next((profile for profile, _, _ in tier_profiles(agent_config, WORKER, None)),
-                     agent_config.default_llm_profile)
-        chains[agent] = (first, agent_config.fallback_chain(exclude=first, worker=True)[0])
-    assert len(set(chains.values())) == 1, chains
+
+@pytest.mark.parametrize("agent, tier, follows", [
+    ("coder", None, False), ("coder_explorer", "worker", True), ("coder_tester", "worker", True),
+    ("coder_reviewer", None, True)])
+def test_the_searching_and_testing_start_cheap_and_only_sub_agents_follow_the_chat(config, agent, tier, follows):
+    """With one set of chains the default tier is all that keeps the explorer and the tester off the dear model."""
+    agent_config = _agent_config(config, agent)
+    assert (agent_config.model_tier, agent_config.inherit_parent_llm) == (tier, follows)
+
+
+def test_the_shared_models_are_no_agent(config):
+    assert not config.plugins.servers["coder_models"].enabled
+
+
+def test_the_shared_window_is_no_larger_than_a_model_of_the_chains_has(config):
+    """The window an agent sets counts for its own chains as it stands: past the model's the call is refused
+    before the history is compacted."""
+    from agent_system.llm.factory import agent_params_for_profile
+
+    agent_config, system = _agent_config(config, "coder"), config.llm_system
+    for profile in agent_config.available_llm_profiles:
+        has = system.models[system.profiles[profile].model_ref].context_window
+        claimed = agent_params_for_profile(agent_config, profile)["context_window"]
+        assert has and claimed <= has, (profile, claimed, has)
+
+
+@pytest.mark.parametrize("agent", ["coder_explorer", "coder_reviewer", "coder_tester"])
+def test_a_model_picked_in_the_chat_goes_over_the_configured_one(config, agent):
+    """Each was on a model of its own whatever the chat ran on."""
+    from agent_system.llm.model_tiers import MODEL_TIERS, tier_profiles
+
+    agent_config = _agent_config(config, agent)
+    picked = {tier: {"profile": f"picked-{tier}"} for tier in MODEL_TIERS}
+    for tier in MODEL_TIERS:
+        assert tier_profiles(agent_config, tier, picked)[0][0] == f"picked-{tier}"
 
 
 def test_only_the_user_starts_the_swarm_skill(config):

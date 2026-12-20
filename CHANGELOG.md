@@ -44,6 +44,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - LLM profiles `code_worker` and `code_worker_fallback`: the model of the coder's workers, set in one place.
   **Operator-visible:** the coder's explorer and tester run on them instead of `structured`; an installation with an
   `llm.yaml` of its own needs both profiles.
+- The coder and its three sub-agents take their models and `llm_params` from one entry, `coder_models` in `coder.yaml`,
+  with a chain for each tier; the sub-agents get the coder's context window (400,000, was 200,000).
+  **Operator-visible:** the explorer and the tester, asked for `model_tier: normal` or `advanced`, run on the coder's
+  models for it; an override of their `llm_profile` in a configuration of your own belongs in `llm_profile_worker`.
+  A model there with less than 400,000 tokens needs its own `context_window` in `llm_params`; without
+  `code_worker_fallback` in the chain the log says that its `llm_params` have no effect, which is harmless. The three
+  run on the models of the run that starts them: below a coder on the advanced tier the reviewer is on the advanced
+  model too.
 - Sub-agent manager: `max_concurrent_runs`, how many runs of an instance go on at once in a process; more wait their turn
   in order, without using up a caller's `wait`. Default: no limit. The coder's instance runs four, and keeps up to twelve
   sub-agents of a type open (was four).
@@ -54,7 +62,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   workers and one for hard jobs, beside its own: tabs in the web chat's model dialog, `/model worker PROFILE [LEVEL]` and
   `/model advanced PROFILE [LEVEL]`, `--worker-llm` and `--advanced-llm`, `llm_tiers` of `POST /run` and `/events`.
   `advanced` can be `off`: nothing the session starts runs on an advanced model, as a fallback or an escalation either. An
-  agent follows the picks when its YAML names a `model_tier`; one without keeps its own models. `manage_sub_agent` takes
+  agent follows the picks when its YAML sets `inherit_parent_llm: true`; one without keeps its own models. Its
+  `model_tier` is the tier it starts on when its caller names none. `manage_sub_agent` takes
   `model_tier` to deviate for one job (`use_advanced_model` stays, as another name for `advanced`),
   `agent_config.llm_profile_worker` is an agent's own worker chain, and the answers and the Sub-Agents panel name the
   model that really ran. The coder's explorer and tester are workers, its reviewer runs on the chat's model. An

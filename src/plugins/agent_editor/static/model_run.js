@@ -23,12 +23,11 @@ export function drawModel() {
     'No worker chain: a run on the worker tier takes the model chain above.')}
       <div class="ae-grid">
         ${field(['agent_config', 'model_tier'], 'Model tier', choice(['agent_config', 'model_tier'],
-          [['own', 'its own models'], ['worker'], ['normal'], ['advanced']].map(([tier, label]) =>
-            option(tier, shown(['agent_config', 'model_tier']) || 'own', label))),
-          { help: 'As a sub-agent it runs on this tier, and on the model the session picked for it.' })}
-        ${field(['agent_config', 'inherit_parent_llm'], 'Caller’s model',
-          toggle(['agent_config', 'inherit_parent_llm'], 'Run on the model the caller was switched to', false),
-          { help: 'Only when the caller runs on another model than its own; the chains above stay the fallback.' })}
+          ['worker', 'normal', 'advanced'].map((tier) => option(tier, shown(['agent_config', 'model_tier']) || 'normal'))),
+          { help: 'The tier it starts on as a sub-agent when its caller names none.' })}
+        ${field(['agent_config', 'inherit_parent_llm'], 'Parent’s models',
+          toggle(['agent_config', 'inherit_parent_llm'], 'Run on the models picked in the chat', false),
+          { help: 'As a sub-agent, on the one picked for its tier. Off: it keeps its own models. With nothing picked, the model its caller was switched to, else the chains above.' })}
       </div>
     </section>
     <section class="ae-section" aria-labelledby="modelSettingsTitle">

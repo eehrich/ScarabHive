@@ -716,6 +716,7 @@ async def test_a_calls_llm_params_go_over_the_model_of_its_tier(harness, tmp_pat
         built.append((profile, params)) or (f"client-{profile}", profile)))
     writer = FakeAgent("writer")
     writer.agent_config.model_tier, writer.agent_config.advanced_llm_profile = "worker", "adv"
+    writer.agent_config.inherit_parent_llm = True
     text = machine("""\
         a:
           do: {agent: writer, task: t, llm_params: {service_tier: flex}}

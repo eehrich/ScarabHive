@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Optional
 
-from ..llm.model_tiers import llm_profiles, run_tiers, usable_tiers
+from ..llm.model_tiers import llm_profiles, run_tiers, usable_tiers, without_normal
 
 logger = logging.getLogger(__name__)
 
@@ -86,24 +86,31 @@ async def load_session_llm_tiers(session_manager: Any, session_user: str, sessio
 async def load_top_session_tiers(session_manager: Any, session_user: str, session_id: Optional[str],
                                  config: Any) -> dict:
     """The tiers (model_tiers.run_tiers) of the person's session *session_id* hangs below -- itself, when it hangs
-    below none -- from its record: for a piece of its work that goes on outside any run, where nothing holds them."""
+    below none -- from its record: for a piece of its work that goes on outside any run, where nothing holds them.
+    Without its own model where a sub-agent on the way up keeps its own, as in a run (RunMixin.run_events)."""
     from ..config.settings import get_tool_server_config
 
+    def config_of(agent: str) -> Any:
+        return getattr(get_tool_server_config(agent, config), "agent_config", None)
+
     seen: set[str] = set()
+    on_chats_model = True
     while session_id and session_id not in seen:
         seen.add(session_id)
         above = (await _stored_object(session_manager, session_user, session_id, "parent_session") or {}).get("session_id")
         if not above:
             break
+        agent = usable_session_defaults(*await load_session_settings(session_manager, session_user, session_id), config)[0]
+        on_chats_model = on_chats_model and bool(agent and config_of(agent).inherit_parent_llm)
         session_id = above
     stored_agent, stored_llm = await load_session_settings(session_manager, session_user, session_id)
     agent, profile = usable_session_defaults(stored_agent, stored_llm, config)
     if agent:  # the agent's own profile is no pick (choose_llm_profile)
-        agent_config = getattr(get_tool_server_config(agent, config), "agent_config", None)
-        profile = choose_llm_profile(None, profile, agent, agent, getattr(agent_config, "default_llm_profile", None))
-    return run_tiers({"profile": profile,
+        profile = choose_llm_profile(None, profile, agent, agent, getattr(config_of(agent), "default_llm_profile", None))
+    tiers = run_tiers({"profile": profile,
                       "params": await load_session_llm_params(session_manager, session_user, session_id),
                       "tiers": await load_session_llm_tiers(session_manager, session_user, session_id, config)})
+    return tiers if on_chats_model else without_normal(tiers)
 
 
 def config_defines_agent(config: Any, name: str) -> bool:

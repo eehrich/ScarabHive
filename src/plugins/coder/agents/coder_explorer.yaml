@@ -10,7 +10,7 @@ plugins:
   servers:
 
     coder_explorer:
-      type: multi_turn_agent
+      type: coder_models
       enabled: true
       description: "Read-only code explorer — answers 'where is X, who calls Y, how does Z flow' with file paths and line numbers"
 
@@ -22,14 +22,11 @@ plugins:
         # Search is finding-and-selecting work over a lot of text: a cheap
         # model with a large window beats an expensive one here, and the
         # answer is checkable (the coder opens the paths it names).
-        llm_profile: [code_worker, code_worker_fallback]
-        llm_profile_advanced: []
-        # The model a session picks for its workers (/model worker ...) takes the place of the chain above.
+        # On the coder's models: those picked in the chat (/model ..., /model worker ...), else those of
+        # coder_models (coder.yaml).
+        inherit_parent_llm: true
+        # Which of them when the coder names none: the cheap one.
         model_tier: worker
-
-        llm_params:
-          "*":
-            context_window: 200000
 
         # A sweep is search, read, narrow, report. It does not need 300.
         max_steps: 40

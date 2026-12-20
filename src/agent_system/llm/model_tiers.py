@@ -2,8 +2,9 @@
 
 An agent's YAML holds a chain per tier (``llm_profile_worker``, ``llm_profile``, ``llm_profile_advanced``). A
 session can choose a model for each: ``normal`` is the chat's own model (llm_profile, llm_params), ``worker`` and
-``advanced`` are the request's ``llm_tiers``. The choice is for the sub-agents: one that names its own tier
-(``agent_config.model_tier``) follows it, one that does not keeps its own models -- it may be tuned to them.
+``advanced`` are the request's ``llm_tiers``. The choice is for the sub-agents that run on their parent's models
+(``agent_config.inherit_parent_llm``); one that does not keeps its own -- it may be tuned to them. Which tier a
+sub-agent starts on when its caller names none is another matter: ``agent_config.model_tier``.
 
 The choice travels as a value of the run (``current_llm_tiers``, set and reset by Agent.run_events beside the
 tool scope), not through the spawner: whatever starts a sub-agent inside a run -- the sub-agent manager, a
@@ -70,8 +71,8 @@ def usable_tiers(stored: Any, profiles: Optional[Collection[str]] = None) -> dic
 
 
 def own_tier(agent_config: Any) -> Optional[str]:
-    """The tier an agent names for itself (``agent_config.model_tier``), None for one that keeps its own models:
-    it names none, or ``own`` over an inherited one."""
+    """The tier an agent starts on as a sub-agent when its caller names none (``agent_config.model_tier``), or None.
+    Nothing else: whose models it runs on there is ``inherit_parent_llm``."""
     tier = getattr(agent_config, "model_tier", None)
     return tier if tier in MODEL_TIERS else None
 
@@ -79,10 +80,11 @@ def own_tier(agent_config: Any) -> Optional[str]:
 def tier_profiles(agent_config: Any, tier: str, tiers: Optional[dict]) -> list[tuple[str, dict, str]]:
     """What an agent's run on *tier* goes out on instead of its own client, best first: ``(profile, params, note)``.
 
-    What the session chose for the tier (*tiers*), for an agent that follows it (own_tier); then the agent's own
-    chain for the tier, where it has one that differs from llm_profile. Empty: the agent's own client."""
+    What the session chose for the tier (*tiers*), for an agent on its parent's models (inherit_parent_llm); then
+    the agent's own chain for the tier, where it has one that differs from llm_profile. Empty: the agent's own
+    client."""
     wanted: list[tuple[str, dict, str]] = []
-    choice = (tiers or {}).get(tier) if own_tier(agent_config) else None
+    choice = (tiers or {}).get(tier) if agent_config.inherit_parent_llm else None
     if isinstance(choice, dict) and choice.get("profile"):
         wanted.append((choice["profile"], {key: value for key, value in choice.items() if key != "profile"},
                        f" (session's {tier} model)"))
@@ -111,8 +113,14 @@ def without_own_profile(tiers: Optional[dict], agent_config: Any) -> dict:
     tiers = tiers or {}
     own = getattr(agent_config, "default_llm_profile", None)
     if own and (tiers.get(NORMAL) or {}).get("profile") == own:
-        return {tier: choice for tier, choice in tiers.items() if tier != NORMAL}
+        return without_normal(tiers)
     return tiers
+
+
+def without_normal(tiers: Optional[dict]) -> dict:
+    """*tiers* without the chat's own model, for what a sub-agent off that model starts in turn: a child follows its
+    parent, not the chat above it. The models picked for the other tiers hold for the whole session."""
+    return {tier: choice for tier, choice in (tiers or {}).items() if tier != NORMAL}
 
 
 def settled_tier(asked: Optional[str], own: Optional[str], tiers: Optional[dict]) -> str:

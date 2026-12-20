@@ -189,12 +189,11 @@ written as an empty list, which switches the inherited one off.
 the agent runs on the worker tier; without it such a run takes the model
 chain.
 @{bullet}@{b}Model tier@{ub} (@{tt}model_tier@{utt}) -- the tier the agent
-runs on as a sub-agent, and with it the model a session picked for that
-tier (see @{" Model tiers " link sub_agent_manager/tiers}). @{b}its own
-models@{ub} (@{tt}own@{utt}) is the default, and takes an inherited tier
-off again.
-@{bullet}@{b}Caller's model@{ub} (@{tt}inherit_parent_llm@{utt}) -- run
-on the model the calling run was switched to, when it was switched.
+starts on as a sub-agent when its caller names none; the default is
+normal (see @{" Model tiers " link sub_agent_manager/tiers}).
+@{bullet}@{b}Parent's models@{ub} (@{tt}inherit_parent_llm@{utt}) -- run
+on the models picked in the chat, each for its tier. Off: the agent keeps
+its own models.
 @{bullet}@{b}Fallback recovery@{ub} -- seconds a failed profile rests.
 @{bullet}@{b}LLM parameters@{ub} -- YAML, for every profile or keyed by
 profile name or @{tt}*@{utt}.

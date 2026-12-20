@@ -32,14 +32,11 @@ config:
         allowed_directories: [".", "src/plugins/coder/skills/"]
       coder_fs_ro:
         allowed_directories: [".", "src/plugins/coder/skills/"]
-      coder:
-        agent_config: {llm_profile: [or-deepseek-flash], llm_profile_advanced: []}
-      coder_explorer:
-        agent_config: {llm_profile: [or-deepseek-flash], llm_profile_advanced: []}
-      coder_reviewer:
-        agent_config: {llm_profile: [or-deepseek-flash], llm_profile_advanced: []}
-      coder_tester:
-        agent_config: {llm_profile: [or-deepseek-flash], llm_profile_advanced: []}
+      coder_models:
+        agent_config:
+          llm_profile: [or-deepseek-flash]
+          llm_profile_advanced: []
+          llm_profile_worker: []
 arms:
   new: {}
   old:

@@ -129,37 +129,44 @@ async def _child_on(answered, *, tiers=CHOSEN, asked=None, parent_tier=None, **c
 
 @pytest.mark.parametrize("tier, model", [("worker", ("cheap", "low")), ("advanced", ("strong", None)),
                                          ("normal", ("picked", None))])
-async def test_a_sub_agent_that_names_a_tier_runs_on_what_the_session_chose_for_it(answered, tier, model):
-    assert await _child_on(answered, model_tier=tier) == model
+async def test_a_sub_agent_on_its_parents_models_runs_on_what_the_session_chose_for_its_tier(answered, tier, model):
+    assert await _child_on(answered, model_tier=tier, inherit_parent_llm=True) == model
 
 
-async def test_a_sub_agent_that_names_none_keeps_its_own_models(answered):
-    """Also when the caller asks for a tier: its own chain for that tier, never the session's."""
-    assert (await _child_on(answered))[0] == "own"
-    answered.clear()
-    asked = {"model_tier": "worker"}
-    assert (await _child_on(answered, asked=asked, llm_profile_worker=["own_worker"]))[0] == "own_worker"
-    answered.clear()
-    assert (await _child_on(answered, asked=asked))[0] == "own"
-    answered.clear()
-    assert (await _child_on(answered, asked=asked, model_tier="own"))[0] == "own", "own takes an inherited tier off again"
+async def test_the_tier_is_the_default_only_and_no_consent_to_the_sessions_models(answered):
+    """An artist tuned to its model named a tier and lost it to what was picked in the chat."""
+    own = {"llm_profile_worker": ["own_worker"], "llm_profile_advanced": ["own_advanced"]}
+    for tier, model in (("worker", "own_worker"), ("normal", "own"), ("advanced", "own_advanced")):
+        assert (await _child_on(answered, model_tier=tier, **own))[0] == model
+        answered.clear()
+        assert (await _child_on(answered, asked={"model_tier": tier}, **own))[0] == model
+        answered.clear()
+    assert (await _child_on(answered, asked={"model_tier": "worker"}))[0] == "own"
+
+
+async def test_without_a_tier_named_anywhere_it_is_the_normal_one(answered):
+    assert (await _child_on(answered, inherit_parent_llm=True))[0] == "picked"
 
 
 async def test_the_caller_names_another_tier_for_one_run(answered):
-    assert (await _child_on(answered, asked={"model_tier": "worker"}, model_tier="normal"))[0] == "cheap"
+    assert (await _child_on(answered, asked={"model_tier": "worker"}, model_tier="normal", inherit_parent_llm=True))[0] == "cheap"
     answered.clear()
-    assert (await _child_on(answered, asked={"use_advanced_model": True}, model_tier="worker"))[0] == "strong"
+    assert (await _child_on(answered, asked={"use_advanced_model": True}, model_tier="worker", inherit_parent_llm=True))[0] == "strong"
+    answered.clear()
+    assert (await _child_on(answered, asked={"model_tier": "normal"}, model_tier="worker", inherit_parent_llm=True))[0] == "picked"
 
 
 async def test_without_a_choice_the_agents_own_chain_for_the_tier_runs(answered):
-    assert (await _child_on(answered, tiers={}, model_tier="worker", llm_profile_worker=["own_worker"]))[0] == "own_worker"
+    assert (await _child_on(answered, tiers={}, model_tier="worker", inherit_parent_llm=True,
+                            llm_profile_worker=["own_worker"]))[0] == "own_worker"
     answered.clear()
-    assert (await _child_on(answered, tiers={}, model_tier="worker"))[0] == "own"
+    assert (await _child_on(answered, tiers={}, model_tier="worker", inherit_parent_llm=True))[0] == "own"
 
 
 async def test_advanced_without_any_advanced_model_is_the_normal_tier_not_a_weaker_one(answered):
     tiers = {"normal": {"profile": "picked"}}
-    assert (await _child_on(answered, tiers=tiers, asked={"model_tier": "advanced"}, model_tier="worker"))[0] == "picked"
+    assert (await _child_on(answered, tiers=tiers, asked={"model_tier": "advanced"}, model_tier="worker",
+                            inherit_parent_llm=True))[0] == "picked"
 
 
 async def test_advanced_off_holds_for_every_agent_its_fallbacks_included(answered):
@@ -179,31 +186,41 @@ async def test_advanced_off_holds_for_every_agent_its_fallbacks_included(answere
 async def test_an_override_for_this_very_run_wins(answered):
     client, info = override_for_profile(CONFIG, None, "own_advanced", None)
     asked = {"llm_override": client, "llm_profile_info_override": info, "model_tier": "worker"}
-    assert (await _child_on(answered, asked=asked, model_tier="worker"))[0] == "own_advanced"
+    assert (await _child_on(answered, asked=asked, model_tier="worker", inherit_parent_llm=True))[0] == "own_advanced"
 
 
 async def test_a_worker_model_that_fails_falls_back_to_the_agents_own_worker_chain(answered):
     answered.down.add("cheap-model")
-    model = await _child_on(answered, model_tier="worker", llm_profile_worker=["own_worker"])
+    model = await _child_on(answered, model_tier="worker", inherit_parent_llm=True, llm_profile_worker=["own_worker"])
     assert model[0] == "own_worker"
 
 
-async def test_the_choice_reaches_a_grandchild_through_one_that_does_not_follow(answered):
-    grandchild = _agent("grandchild", answered, model_tier="worker")
-    child = _agent("child", answered, spawns=_child_run(grandchild))
-    await _run(_agent("parent", answered, spawns=_child_run(child)))
-    assert answered.models() == ["own", "own", "cheap", "own", "own"]
-
-    # also through one that runs on the picked model anyway: only a person's run drops its own profile as a pick
+async def _below(answered, *, tier, between=None, asked=None):
+    """The model of a grandchild on its parent's models, below a child with the settings *between*."""
     answered.clear()
-    grandchild = _agent("grandchild", answered, model_tier="normal")
-    child = _agent("child", answered, spawns=_child_run(grandchild), llm_profile="picked")
-    await _run(_agent("parent", answered, spawns=_child_run(child)))
-    assert answered.models()[2] == "picked", answered.models()
+    grandchild = _agent("grandchild", answered, model_tier=tier, inherit_parent_llm=True)
+    child = _agent("child", answered, spawns=_child_run(grandchild), **(between or {}))
+    await _run(_agent("parent", answered, spawns=_child_run(child, **(asked or {}))))
+    assert len(answered) == 5, f"fixture: {answered.models()}"
+    return answered.models()[2]
+
+
+async def test_the_models_of_the_other_tiers_hold_for_the_whole_session(answered):
+    assert await _below(answered, tier="worker") == "cheap"
+
+
+async def test_a_grandchild_follows_its_parent_not_the_chat_above_it(answered):
+    """The chat's own model goes down as far as it is followed: below one that keeps its own, or that was put on
+    another for this run, there is nothing of the chat's to follow."""
+    assert await _below(answered, tier="normal", between={"inherit_parent_llm": True}) == "picked"
+    assert await _below(answered, tier="normal") == "own"
+    client, info = override_for_profile(CONFIG, None, "own_advanced", None)
+    asked = {"llm_override": client, "llm_profile_info_override": info}
+    assert await _below(answered, tier="normal", between={"inherit_parent_llm": True}, asked=asked) == "own_advanced"
 
 
 async def test_the_agents_own_tier_is_no_rule_for_a_run_a_person_starts(answered):
-    await _run(_agent("child", answered, model_tier="worker"), {"worker": {"profile": "cheap"}})
+    await _run(_agent("child", answered, model_tier="worker", inherit_parent_llm=True), {"worker": {"profile": "cheap"}})
     assert answered.models() == ["own"]
 
 
@@ -342,10 +359,13 @@ async def test_work_that_goes_on_outside_a_run_reads_the_tiers_of_the_persons_se
     from agent_system.services.session_manager import SessionManager
 
     config = AgentSystemConfig(llm_system=CONFIG.llm_system, plugins={"servers": {
-        "coder": {"type": "agent", "enabled": True, "agent_config": {"llm_profile": "own"}}}})
+        "coder": {"type": "agent", "enabled": True, "agent_config": {"llm_profile": "own"}},
+        "follower": {"type": "agent", "enabled": True, "agent_config": {"llm_profile": "own",
+                                                                        "inherit_parent_llm": True}}}})
     sessions = SessionManager(tmp_path)
-    for session, above in (("top", None), ("sub", "top"), ("subsub", "sub")):
-        await sessions.create_session(user_id="ann", session_id=session, title=session, agent_name="coder",
+    for session, above, agent in (("top", None, "coder"), ("sub", "top", "follower"), ("subsub", "sub", "follower"),
+                                  ("off", "sub", "coder"), ("below_off", "off", "follower")):
+        await sessions.create_session(user_id="ann", session_id=session, title=session, agent_name=agent,
                                       llm_profile="own", parent_session_id=above)
 
     async def stored(**changes):
@@ -356,6 +376,9 @@ async def test_work_that_goes_on_outside_a_run_reads_the_tiers_of_the_persons_se
     assert await stored(llm_profile_override="picked", llm_params={"thinking_level": "high"},
                         llm_tiers={"worker": {"profile": "cheap"}, "advanced": {"profile": "gone"}}) == {
         "worker": {"profile": "cheap"}, "normal": {"profile": "picked", "thinking_level": "high"}}
+    # a sub-agent that keeps its own model hands the chat's on to nobody, nor does one further up
+    for session in ("off", "below_off"):
+        assert await load_top_session_tiers(sessions, "ann", session, config) == {"worker": {"profile": "cheap"}}
     with caplog.at_level("INFO"):
         assert await stored(llm_profile_override="own", llm_tiers={"advanced": {"profile": "gone"}}) == {}
     assert "gone" in caplog.text, "a pick that no longer holds went without a word"

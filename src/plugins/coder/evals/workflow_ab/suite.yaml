@@ -39,14 +39,11 @@ config:
         allowed_directories: [".", "src/plugins/coder/skills/"]
       # Every agent of both arms on one cheap model: coder_ultra (it inherits the coder's chain), the builder and
       # the three it starts. What is compared is the workflow, not the model.
-      coder:
-        agent_config: {llm_profile: [or-deepseek-flash], llm_profile_advanced: []}
-      coder_explorer:
-        agent_config: {llm_profile: [or-deepseek-flash], llm_profile_advanced: []}
-      coder_reviewer:
-        agent_config: {llm_profile: [or-deepseek-flash], llm_profile_advanced: []}
-      coder_tester:
-        agent_config: {llm_profile: [or-deepseek-flash], llm_profile_advanced: []}
+      coder_models:
+        agent_config:
+          llm_profile: [or-deepseek-flash]
+          llm_profile_advanced: []
+          llm_profile_worker: []
 arms:
   workflow: {}
   solo:

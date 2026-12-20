@@ -265,12 +265,14 @@ normal | @{tt}llm_profile@{utt}
 advanced | @{tt}llm_profile_advanced@{utt}, else @{tt}llm_profile@{utt}
 @{body}
 
-@{bullet}An agent names its usual tier with
-@{tt}agent_config.model_tier@{utt}; the caller deviates for one job with the
+@{bullet}An agent names the tier it starts on with
+@{tt}agent_config.model_tier@{utt} (default: normal); the caller deviates for one job with the
 parameter @{tt}model_tier@{utt}.
-@{bullet}Only an agent that names a tier runs on what the user picked. One
-without keeps its own models -- it may be tuned to them;
-@{tt}model_tier: own@{utt} takes an inherited tier off again.
+@{bullet}Only an agent with @{tt}agent_config.inherit_parent_llm: true@{utt}
+runs on what the user picked. Without a pick it takes its own chain of the
+table -- on the normal tier the model its caller was switched to, if it was
+(an advanced caller's, say). One without the switch keeps its own models on every
+tier -- it may be tuned to them, as one that draws is.
 @{bullet}@{tt}/model advanced off@{utt}: nothing this session starts runs on
 an advanced model; such a run takes the normal tier.
 @{bullet}What really ran is in the answer (@{tt}ran_on@{utt}) and on the

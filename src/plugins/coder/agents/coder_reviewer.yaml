@@ -15,7 +15,7 @@ plugins:
   servers:
 
     coder_reviewer:
-      type: multi_turn_agent
+      type: coder_models
       enabled: true
       description: "Adversarial code reviewer — read-only, tries to refute every finding before reporting it"
 
@@ -24,19 +24,10 @@ plugins:
         coder_reviewer_list_available_tools: "List the read-only review tools available"
 
       agent_config:
-        # Same chain as the coder: judging a change is not the cheaper half of
-        # the work, so it does not get the cheaper model.
-        llm_profile: [code, code_fallback]
-        # Reached via model_tier="advanced" when a caller escalates.
-        llm_profile_advanced: [code_adv, code_adv_fallback]
-        # For model_tier="worker", the many small checks of a /swarm.
-        llm_profile_worker: [code_worker, code_worker_fallback]
-        # Runs on the model picked for the coder's chat, when one was picked.
-        model_tier: normal
-
-        llm_params:
-          "*":
-            context_window: 200000
+        # On the coder's models: those picked in the chat (/model ..., /model worker ...), else those of
+        # coder_models (coder.yaml). On the normal one when the coder names none: judging a change is not the
+        # cheaper half of the work.
+        inherit_parent_llm: true
 
         # Read the diff, read around it, chase the callers, try to break each
         # finding. That is a lot of reading for one report, and on a large

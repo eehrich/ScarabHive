@@ -199,22 +199,20 @@ class AgentConfig(BaseModel):
     # Worker CHAIN (a run on the worker tier): the cheap model for many small jobs, same structure.
     # Empty/missing = the worker tier runs llm_profile.
     llm_profile_worker: Optional[List[str]] = None
-    # The tier this agent runs on as a SUB-AGENT when its caller names none -- and its consent to
-    # run on what the session chose for a tier (llm/model_tiers.py: the web chat's model dialog,
-    # CLI --worker-llm/--advanced-llm, the chat's /model worker). Unset: it keeps its own models
-    # whatever the session chose -- right for an agent tuned to one. "own" says the same where a
-    # tier was inherited: null would leave the parent's. A run started by a person takes the normal tier.
-    model_tier: Optional[Literal["own", "worker", "normal", "advanced"]] = None
-    # Run on the caller's LLM (opt-in): when the run that starts this agent was
-    # switched to another profile than its agent's own (API llm_profile, the
-    # web chat's model picker, CLI --llm, the chat's /model, use_advanced_model
-    # -- or it followed its own caller this way), this agent runs on that
-    # profile too, with its own llm_params for it; its chain stays the
-    # fallback, its own primary first. Without such a switch it runs its own
-    # chain. A choice made for this very run wins: an override
-    # passed to it, or use_advanced_model. Any plugin that starts sub-agents
-    # inside a tool call gets this without doing anything (llm/caller_llm.py);
-    # a run started later in another process does not.
+    # The tier this agent runs on as a SUB-AGENT when its caller names none. Unset: normal. Only the
+    # default -- whose models it runs on there is inherit_parent_llm. A run started by a person takes
+    # the normal tier.
+    model_tier: Optional[Literal["worker", "normal", "advanced"]] = None
+    # Run on the parent's LLMs (opt-in), with its own llm_params for them. In this order:
+    # - what the session picked for the tier the run is on (llm/model_tiers.py): the chat's own model
+    #   for the normal one, /model worker and /model advanced, --worker-llm, the web chat's dialog;
+    # - the agent's own chain for the tier (llm_profile_worker, llm_profile_advanced);
+    # - the profile its caller's run was switched to (API llm_profile, --llm, use_advanced_model, or
+    #   followed from above; llm/caller_llm.py);
+    # - its llm_profile, which also stays the fallback.
+    # Off: it keeps its own models whatever was picked -- right for an agent tuned to one, and what it
+    # starts does not see the chat's model either. An override passed for this very run wins. Any plugin
+    # that starts sub-agents inside a tool call gets this without doing anything.
     inherit_parent_llm: bool = False
     # REMOVED (old semantics [std_fallback, adv_fallback]) — migration:
     # scripts/migrate_llm_profiles.py. Deliberately kept as a field so that

@@ -58,7 +58,7 @@ const NOTES = {
   worker: 'For small, clearly cut jobs.',
   advanced: 'For hard jobs, when the agent asks for more.',
 };
-/** An agent follows the choice when its YAML names a model_tier (llm/model_tiers.py). */
+/** An agent follows the choice when its YAML sets inherit_parent_llm (llm/model_tiers.py). */
 const FOLLOWERS = ' Used by sub-agents that follow the chat\'s choice; the others keep their own models.';
 /** The profile lists share one grouping and one loading state. */
 const listOf = (kind) => (kind === 'agent' ? 'agent' : 'profile');

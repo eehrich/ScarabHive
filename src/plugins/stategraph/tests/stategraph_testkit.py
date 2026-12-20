@@ -156,7 +156,7 @@ class FakeAgent:
         self.name = name
         self.answer = answer if answer is not None else (lambda call: f"{name} answers {call['task']}")
         self.agent_config = SimpleNamespace(default_llm_profile="normal", advanced_llm_profile=None,
-                                            worker_llm_profile=None, model_tier=None,
+                                            worker_llm_profile=None, model_tier=None, inherit_parent_llm=False,
                                             template_vars=dict(template_vars or {}))
         self._session_tracker = SessionTracker()
         self._session_service: Any = None
