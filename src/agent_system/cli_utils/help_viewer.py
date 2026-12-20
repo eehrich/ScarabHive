@@ -510,7 +510,9 @@ class Viewer:
         return True
 
     def search(self, query: str) -> bool:
-        self.say("Searching the help ...", DIM)  # the first search builds the index: seconds
+        from ..ui.help_index import builds_first  # imported here, as in _find
+        self.say("Searching the help ... The first search prepares its index, once: this can take a few minutes."
+                 if builds_first() else "Searching the help ...", DIM)
         finished, result = self.run(_find(self.library, query))
         if not finished:
             raise KeyboardInterrupt  # the runner said it was cancelled: Ctrl-C leaves the viewer

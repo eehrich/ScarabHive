@@ -209,6 +209,78 @@ def test_after_a_failure_the_model_rests_before_it_is_tried_again(plugins, monke
     assert "fallback" not in search(root, "lion")
 
 
+def test_while_the_index_is_built_the_words_answer_and_then_the_ranking(plugins, monkeypatch, tmp_path):
+    """The first search of an installation showed nothing for minutes: it waited for the whole index."""
+    root, plugin = plugins
+    plugin("zoo", guide(("main", "Zoo", "zebra"), ("cats", "Cats", "lion")))
+    ready, calls = threading.Event(), []
+    model = BagOfWords()
+
+    def slow(texts, batch_size=128, normalize=True):
+        calls.append(texts)
+        assert ready.wait(20)
+        return model(texts)
+
+    file = tmp_path / "index.json"
+    use_fake_model(monkeypatch, file, slow)
+    assert help_index.builds_first()
+
+    for query, node in (("lion", "cats"), ("zebra", "main"), ("lion", "cats")):  # however often it is asked for
+        result = search(root, query, patience=0.05)
+        assert result["building"] is True and result["fallback"] == "lexical"
+        assert [(hit["node"], hit["score"]) for hit in result["hits"]] == [(node, None)]
+    # one build under way, not one per question: the others would queue on the index, unseen by the model
+    assert [thread.name for thread in threading.enumerate()].count("help-search") == 1
+
+    ready.set()
+    help_index._index.work.result(20)
+    result = search(root, "lion", patience=20)
+    assert "building" not in result and "fallback" not in result
+    assert result["hits"][0]["node"] == "cats" and result["hits"][0]["score"] > 0
+    assert model.texts.count("Zoo\nzebra") == 1 and not help_index.builds_first()
+
+
+def test_a_build_that_fails_after_its_caller_left_ends_the_building(plugins, monkeypatch, tmp_path):
+    """Else the viewer would ask again for ever, and every question would be one more download attempt."""
+    root, plugin = plugins
+    plugin("zoo", guide(("main", "Zoo", "zebra"), ("cats", "Cats", "lion")))
+    offline, tries = threading.Event(), []
+
+    def fails_late(texts, batch_size=128, normalize=True):
+        tries.append(texts)
+        assert offline.wait(20)
+        raise TimeoutError("the download timed out")  # what a wait that ran out raises, too
+
+    use_fake_model(monkeypatch, tmp_path / "index.json", fails_late)
+    assert search(root, "lion", patience=0.05)["building"] is True
+    offline.set()
+    assert isinstance(help_index._index.work.exception(20), TimeoutError)
+
+    assert not help_index.builds_first()  # the model rests: the next search answers at once
+    result = search(root, "lion", patience=0.05)
+    assert "building" not in result and result["fallback"] == "lexical" and result["hits"][0]["node"] == "cats"
+    assert len(tries) == 1
+
+
+def test_a_thread_that_cannot_start_costs_one_search_the_ranking_not_all(plugins, monkeypatch, tmp_path):
+    root, plugin = plugins
+    plugin("zoo", guide(("main", "Zoo", "zebra"), ("cats", "Cats", "lion")))
+    use_fake_model(monkeypatch, tmp_path / "index.json")
+
+    def refused(self):
+        raise RuntimeError("can't start new thread")
+
+    async def once():  # the pool's thread is there already: only the search's own is refused
+        await asyncio.to_thread(int)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(threading.Thread, "start", refused)
+            return await help_index.find_help(Library([root]), "lion", patience=20)
+
+    result = asyncio.run(once())
+    assert result["fallback"] == "lexical" and "building" not in result
+    assert "fallback" not in search(root, "lion", patience=20)
+
+
 def test_concurrent_first_searches_embed_the_guides_once(plugins, monkeypatch, tmp_path):
     root, plugin = plugins
     plugin("zoo", guide(("main", "Zoo", "zebra"), ("cats", "Cats", "lion")))
@@ -285,6 +357,30 @@ def test_the_route_answers_with_the_ranking_and_the_exact_node(plugins, monkeypa
 
     assert found["exact"] == {"guide": "zoo", "node": "cats", "title": "Cats"}
     assert found["hits"] and found["total"] == len(found["hits"])
+
+
+def test_the_route_does_not_wait_for_the_index(plugins, monkeypatch, tmp_path):
+    root, plugin = plugins
+    plugin("zoo", guide(("main", "Zoo", "zebra"), ("cats", "Cats", "lion")))
+    ready = threading.Event()
+    model = BagOfWords()
+
+    def slow(texts, batch_size=128, normalize=True):
+        assert ready.wait(20)
+        return model(texts)
+
+    use_fake_model(monkeypatch, tmp_path / "index.json", slow)
+    monkeypatch.setattr(help_module, "SEARCH_PATIENCE", 0.05)
+    app = FastAPI()
+    app.include_router(router)
+    app.state.config = SimpleNamespace(plugins=SimpleNamespace(plugin_dirs=[str(root)]))
+    try:
+        found = TestClient(app).get("/api/help/search", params={"q": "lion"}).json()
+    finally:
+        ready.set()
+        help_index._index.work.result(20)  # on the fake model: past this test it would load the real one
+
+    assert found["building"] is True and found["total"] == 1 and found["hits"][0]["node"] == "cats"
 
 
 def test_a_file_another_process_is_replacing_is_tried_again(monkeypatch):

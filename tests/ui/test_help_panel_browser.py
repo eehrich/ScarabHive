@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
@@ -181,10 +181,31 @@ def refuse_prism_once(app: FastAPI) -> None:
         return FileResponse(STATIC_DIR / "vendor" / "prism" / "prism.js", media_type="text/javascript")
 
 
+def building_twice(app: FastAPI) -> None:
+    """Two queries answered as the server does while it builds the index: the words' hit, a failure in between (a
+    restart), then the ranking at the fourth time of asking -- or at the second for the query whose reader has left
+    (a re-ask would replace the page)."""
+    asked: list[str] = []
+
+    @app.get("/api/help/search")
+    async def search(request: Request, q: str = ""):
+        if not q.startswith("index under way"):
+            return await help_module.help_search(request, q)
+        asked.append(q)
+        if asked.count(q) == 2 and not q.endswith("left"):
+            return Response(status_code=503)
+        building = asked.count(q) <= (1 if q.endswith("left") else 3)
+        node, title = ("second", "Second page") if building else ("help", "Using this help")
+        hit = {"guide": "scarabhive", "node": node, "title": title, "database": "Probe manual", "snippet": "", "score": None}
+        return {"query": q, "exact": None, "hits": [hit], "total": 1,
+                **({"fallback": "lexical", "building": True} if building else {})}
+
+
 def stub_app(plugin_dirs: Path) -> FastAPI:
     app = FastAPI()
     app.state.config = SimpleNamespace(plugins=SimpleNamespace(plugin_dirs=[str(plugin_dirs)]))
     refuse_prism_once(app)
+    building_twice(app)
     app.include_router(router)
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     app.mount("/tests/ui", StaticFiles(directory=UI_TESTS), name="ui-tests")
@@ -224,6 +245,8 @@ EXPECTED = [
     'a web link opens in a new tab and nothing else',
     'a search lists its hits, a hit opens, Back returns to the hits',
     'a search naming a node shows it exactly above the ranking',
+    "a search while the index is built shows the words' hits and why, then the ranking in their place",
+    'a page opened while the index is built stays on screen',
     'a node that does not exist says so and offers the manual',
     'a search as the first page still offers the manual',
     'a failed load of the colours is tried again on the next page',

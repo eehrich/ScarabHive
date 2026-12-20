@@ -182,6 +182,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The first search of the help on a new installation showed nothing until its index was built, half a minute to some
+  minutes. After two seconds it now answers with the pages that contain every word, says that the index is being
+  prepared, and puts the ranking in their place when it is ready. `/help` in the terminal says why it waits.
 - An agent's `llm_params` with a `context_window` no longer claim that window for a picked model that has a smaller one
   (`--llm`, `/model`, the model picker): the history was compacted too late for it.
 - The install scripts take Python 3.11 to 3.14 and pass over a newer one for a fitting one beside it; `requires-python`

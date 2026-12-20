@@ -162,6 +162,34 @@
     return exact.textContent.trim() === 'Second page' && $('.pk-guide-hit') !== null;
   });
 
+  await check('a search while the index is built shows the words\' hits and why, then the ranking in their place', async () => {
+    await open('/ui/panels/help');
+    await until('the main node', () => pageText().includes('Welcome to the probe.'));
+    const form = $('.pk-guide-search');
+    form.q.value = 'index under way';  // the server answers it as building, with a failure in between (building_twice)
+    form.requestSubmit();
+    await until('the words\' hits', () => pageText().includes('node contains'));
+    const said = !$('.pk-guide-stale').hidden && $('.pk-guide-stale').textContent.includes('being prepared')
+      && !pageText().includes('not available') && $('.pk-guide-hit a[data-node="second"]') !== null;
+    await until('the failure', () => $('.pk-guide-stale').textContent.includes('Could not open'));
+    await until('the waiting again', () => $('.pk-guide-stale').textContent.includes('being prepared'));
+    await until('the ranking', () => pageText().includes('Closest in meaning'));
+    const replaced = $('.pk-guide-stale').hidden && $('.pk-guide-hit a[data-node="help"]') !== null;
+    button('back').click();  // one search, one step: Back leaves it
+    await until('the main node again', () => pageText().includes('Welcome to the probe.'));
+    return said && replaced && button('back').disabled;
+  });
+
+  await check('a page opened while the index is built stays on screen', async () => {
+    const form = $('.pk-guide-search');
+    form.q.value = 'index under way, reader left';
+    form.requestSubmit();
+    (await until('the words\' hits', () => $('.pk-guide-hit a[data-node="second"]'))).click();
+    await until('the second node', () => !$('.pk-guide-hit') && pageText().includes('This is the second page.'));
+    await sleep(2600);  // longer than the viewer waits before it asks again
+    return pageText().includes('This is the second page.') && $('.pk-guide-stale').hidden;
+  });
+
   await check('a node that does not exist says so and offers the manual', async () => {
     await open('/ui/panels/help?guide=nope&node=main');
     await until('the empty state', () => $('.pk-guide-page .pk-empty'));

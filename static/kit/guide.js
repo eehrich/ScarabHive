@@ -24,6 +24,9 @@ import {
 } from './panel-kit.js';
 
 const MANUAL = { guide: 'scarabhive', node: 'main' };
+// A search the server answers with the words' hits while it still builds the index (`building`): asked again so often.
+const ASK_AGAIN_MS = 2000;
+const PREPARING = 'The search index is being prepared. On a new installation this can take a few minutes, once. Better hits appear here as soon as it is ready.';
 // Where the buttons lead before a node has said so (a search as the first page): the manual.
 const MANUAL_NAV = { contents: MANUAL, index: { guide: 'scarabhive', node: 'index' } };
 let instances = 0;
@@ -347,6 +350,7 @@ class GuideViewer extends HTMLElement {
   }
 
   async open(to, { move = '' } = {}) {
+    clearTimeout(this.again);
     try {
       const node = await api(`/api/help/node?${new URLSearchParams(place(to))}`, { latest: this.key, quiet: true });
       const focused = this.contains(document.activeElement);  // before the link that has it is drawn away
@@ -367,30 +371,46 @@ class GuideViewer extends HTMLElement {
     }
   }
 
-  async search(query, { move = '' } = {}) {
+  // `again`: the search on screen asked once more, for the ranking that was not ready -- no step on the way taken.
+  async search(query, { move = '', again = false } = {}) {
+    clearTimeout(this.again);
+    // said only where the answer takes a moment: no flicker over a quick one
+    const slow = again ? 0 : setTimeout(() => notice(this.stale, `Searching for “${query}” …`, { kind: 'info' }), 300);
     try {
-      const result = await api(`/api/help/search?${new URLSearchParams({ q: query })}`, { latest: this.key, quiet: true });
+      const result = await api(`/api/help/search?${new URLSearchParams({ q: query })}`, { latest: this.key, quiet: true })
+        .finally(() => clearTimeout(slow));
+      if (result.building) this.askAgain(query);
+      if (result.building && again) {  // the words' hits stay until the ranking is there
+        notice(this.stale, PREPARING, { kind: 'info' });
+        return;
+      }
       const focused = this.contains(document.activeElement);
-      this.step(move);
-      this.shown = { query };
+      if (!again) this.step(move);
+      this.shown = { query, building: result.building };
       notice(this.stale, '');
       notice(this.problems, '');
       // ranked by meaning (agent_system/ui/help_index.py); without its model, the nodes holding every word
       const count = result.hits.length;
       const total = result.total ?? count;  // the words' fallback finds more than it shows
+      if (result.building) notice(this.stale, PREPARING, { kind: 'info' });
       const head = result.fallback
-        ? `${total} ${total === 1 ? 'node contains' : 'nodes contain'} “${query}”${total > count ? `, the first ${count} shown` : ''} (the search by meaning is not available).`
+        ? `${total} ${total === 1 ? 'node contains' : 'nodes contain'} “${query}”${total > count ? `, the first ${count} shown` : ''}${result.building ? '' : ' (the search by meaning is not available)'}.`
         : `Closest in meaning to “${query}”:`;
       const exact = result.exact && html`<p class="pk-guide-line pk-guide-exact">Named exactly: ${nodeLink(result.exact, ` ${result.exact.title} `)}</p>`;
       render(this.page, count || exact
         ? html`${exact}<p class="pk-guide-line pk-guide-fg-shadow">${head}</p>${result.hits.map(hit)}`
-        : emptyState('search', 'Nothing found', `No guide contains “${query}”.`));
+        : result.building ? emptyState('search', 'Still searching', `No guide contains “${query}” word for word.`)
+          : emptyState('search', 'Nothing found', `No guide contains “${query}”.`));
       this.anchor();
       this.showing({ browse: false, focused }, `Search: ${query}`, { q: query }, { query });
-      this.scrollToLine(0);
+      if (!again) this.scrollToLine(0);
     } catch (error) {
       if (!isAborted(error)) this.failed(`the search for “${query}”`, error);
     }
+  }
+
+  askAgain(query) {
+    this.again = setTimeout(() => this.isConnected && this.search(query, { again: true }), ASK_AGAIN_MS);
   }
 
   /** The way taken, once a page arrived: Back moves the page left onto the way ahead, Forward back onto the way
@@ -504,6 +524,7 @@ class GuideViewer extends HTMLElement {
 
   failed(what, error) {
     notice(this.stale, `Could not open ${what} (${errorText(error)}).`);
+    if (this.shown?.building) this.askAgain(this.shown.query);  // it still waits for its ranking
     if (this.shown) return;  // the page on screen stays; the notice says why nothing changed
     render(this.page, html`${emptyState('circle-help', 'Nothing to show', 'This page of the help does not exist.')}
       <p class="pk-guide-line pk-guide-center">${nodeLink(MANUAL, ' ScarabHive manual ')}</p>`);

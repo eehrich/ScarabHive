@@ -7,6 +7,9 @@ queries the model found the right guide 3 times in 8, and the multilingual model
 
 Where the model cannot be readied (no network on the first use), the search falls back on the words
 (``Library.search``) and says so in the result -- it never fails its caller over the index.
+
+The first search of an installation downloads the model and embeds every guide: half a minute and more. A caller
+with ``patience`` gets the words' hits meanwhile, marked ``building``, and asks again.
 """
 from __future__ import annotations
 
@@ -19,6 +22,7 @@ import os
 import re
 import threading
 import time
+from concurrent.futures import Future, wait
 from pathlib import Path
 from typing import Any
 
@@ -66,6 +70,13 @@ class _Index:
         self.guides: dict[str, dict[str, Any]] | None = None
         #: time.monotonic() of the model's last failure; only the window after it counts
         self.failed_at: float | None = None
+        #: the ranking under way or the last one: the one whose caller may have stopped waiting
+        self.work: Future | None = None
+        self.starting = threading.Lock()
+
+    def resting(self) -> bool:
+        """Whether the model failed a moment ago: the words answer at once, it is not tried again yet."""
+        return self.failed_at is not None and time.monotonic() - self.failed_at < RETRY_MODEL_AFTER
 
     def _read(self) -> dict[str, dict[str, Any]]:
         import numpy as np
@@ -159,6 +170,12 @@ def _the_index() -> _Index:
         return _index
 
 
+def builds_first() -> bool:
+    """Whether the next search builds this installation's index before it answers, which takes its time."""
+    index = _the_index()
+    return not index.file.exists() and not index.resting()
+
+
 def _normal(text: str) -> str:
     """Lower case, with spaces, underscores and hyphens alike: "Sub-agent manager" is "sub_agent_manager"."""
     return " ".join(re.split(r"[\s_-]+", text.strip().lower())).strip()
@@ -183,7 +200,49 @@ def _exact(library: Library, query: str) -> dict[str, str] | None:
     return {"guide": found[0], "node": found[1], "title": library.guides[found[0]].nodes[found[1]].title}
 
 
-def _search(library: Library, query: str, limit: int) -> dict[str, Any]:
+def _rank(index: _Index, library: Library, query: str) -> tuple[list[tuple[str, str]], Any]:
+    """(guide, node) of every node and its closeness to ``query``; the index brought up to date first."""
+    import numpy as np
+    try:
+        refs, matrix = index.refresh(library)
+        if not refs:
+            return refs, np.empty(0)
+        # unit vectors both: the dot product is the cosine
+        return refs, matrix @ np.asarray(vector_store.compute_embeddings([query])[0], dtype=np.float32)
+    except Exception as error:  # the model could not be readied: the words still find something
+        index.failed_at = time.monotonic()
+        logger.warning("Help search by meaning unavailable (%s); searching the words for %d s",
+                       error, int(RETRY_MODEL_AFTER))
+        raise
+
+
+def _rank_within(index: _Index, library: Library, query: str, patience: float | None) -> Any:
+    """``_rank``'s answer, or None where it takes longer than ``patience`` seconds: it goes on without its caller,
+    in one thread however often it is asked for meanwhile (a daemon: the API stops without waiting for it)."""
+    with index.starting:
+        work = index.work
+        mine = False
+        if work is None or work.done():
+            mine = True
+            work = Future()
+            threading.Thread(target=_settle, args=(work, index, library, query), name="help-search", daemon=True).start()
+            index.work = work  # only once it runs: a thread that did not start would leave it under way for ever
+    if not wait([work], patience).done:
+        return None
+    if mine:
+        return work.result()
+    work.result()  # another caller's: its failure is this one's too, not a second try
+    return _rank(index, library, query)
+
+
+def _settle(work: Future, *args: Any) -> None:
+    try:
+        work.set_result(_rank(*args))
+    except BaseException as error:  # handed to whoever waits
+        work.set_exception(error)
+
+
+def _search(library: Library, query: str, limit: int, patience: float | None = None) -> dict[str, Any]:
     import numpy as np
     exact = _exact(library, query)
     if not query.strip():
@@ -195,18 +254,16 @@ def _search(library: Library, query: str, limit: int) -> dict[str, Any]:
         hits = [{**hit, "score": None} for hit in found[:limit]]
         return {"query": query, "exact": exact, "hits": hits, "fallback": "lexical", "total": len(found)}
 
-    if index.failed_at is not None and time.monotonic() - index.failed_at < RETRY_MODEL_AFTER:
+    if index.resting():
         return by_words()
     try:
-        refs, matrix = index.refresh(library)
-        scores = np.empty(0)
-        if refs:  # unit vectors both: the dot product is the cosine
-            scores = matrix @ np.asarray(vector_store.compute_embeddings([query])[0], dtype=np.float32)
-    except Exception as error:  # the model could not be readied: the words still find something
-        index.failed_at = time.monotonic()
-        logger.warning("Help search by meaning unavailable (%s); searching the words for %d s",
-                       error, int(RETRY_MODEL_AFTER))
+        ranked = _rank_within(index, library, query, patience)
+    except Exception as error:  # the model's is told by _rank; also a thread that could not start
+        logger.info("Help search: the words answer (%s)", error)
         return by_words()
+    if ranked is None:
+        return {**by_words(), "building": True}
+    refs, scores = ranked
     # the snippet shows the longest query word the node holds -- the most telling one -- else the node's start
     words = sorted({word for word in re.findall(r"\w+", query.lower()) if len(word) > 2}, key=len, reverse=True)
     hits = []
@@ -222,13 +279,14 @@ def _search(library: Library, query: str, limit: int) -> dict[str, Any]:
     return {"query": query, "exact": exact, "hits": hits}
 
 
-async def find_help(library: Library, query: str, *, limit: int = 8) -> dict:
+async def find_help(library: Library, query: str, *, limit: int = 8, patience: float | None = None) -> dict:
     """The help nodes closest in meaning to ``query``, and the node it names exactly, if any.
 
     ``{"query": <as typed>, "exact": {"guide", "node", "title"} | None,
     "hits": [{"guide", "node", "title", "database", "snippet", "score"}, ...]}`` -- best first, at most
     ``limit``. With ``"fallback": "lexical"`` when the embedding model could not be readied: the hits are then
-    the nodes holding every word (``Library.search``), ``score`` None. The first call builds the index (seconds);
-    the embedding runs off the event loop.
+    the nodes holding every word (``Library.search``), ``score`` None. The first call builds the index (half a minute
+    and more): past ``patience`` seconds the answer is that fallback with ``"building": True``, and asked again later
+    it is the ranking; None waits for it. The embedding runs off the event loop.
     """
-    return await asyncio.to_thread(_search, library, query, limit)
+    return await asyncio.to_thread(_search, library, query, limit, patience)

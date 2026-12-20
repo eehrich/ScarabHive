@@ -188,6 +188,21 @@ class TestNavigation:
         assert [where for _, where in asked] == [
             "search:keep a task list", "todo/rules", "search:keep a task list", "todo/tool"]
 
+    @pytest.mark.parametrize("built", [False, True])
+    def test_the_first_search_says_why_it_takes_its_time(self, library, monkeypatch, tmp_path, capsys, built):
+        async def find_help(library_, query, *, limit):
+            return {"query": query, "exact": None, "hits": []}
+
+        index = tmp_path / "index.json"
+        if built:
+            index.write_text("{}", encoding="utf-8")
+        monkeypatch.setattr(help_index, "_index", help_index._Index(index))
+        monkeypatch.setattr(help_index, "find_help", find_help)
+        viewer, _ = _viewer(library, run=_run)
+        viewer.search("anything")
+        out = capsys.readouterr().out
+        assert "Searching the help ..." in out and ("prepares its index" in out) is not built
+
     def test_an_exact_answer_opens_directly(self, library, monkeypatch):
         async def find_help(library_, query, *, limit):
             return {"query": query, "exact": {"guide": "todo", "node": "setup", "title": "Setting it up"},

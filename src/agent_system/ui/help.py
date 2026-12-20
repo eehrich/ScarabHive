@@ -293,6 +293,10 @@ def _snippet(text: str, term: str, width: int = 140) -> str:
     return ("…" if start else "") + flat[start:start + width] + ("…" if start + width < len(flat) else "")
 
 
+#: Seconds a search waits for the ranking before the words answer: the index of a new installation takes half a
+#: minute and more, and the viewer asks again (``building``).
+SEARCH_PATIENCE = 2.0
+
 router = APIRouter(tags=["help"])
 
 
@@ -325,5 +329,5 @@ async def help_search(request: Request, q: str = "") -> dict[str, Any]:
     """The nodes of every guide closest in meaning to ``q``, and the one it names exactly (help_index.find_help)."""
     from .help_index import find_help  # it builds on this module
     library = await asyncio.to_thread(_library, request)  # reading the guides is file work
-    result = await find_help(library, q)
+    result = await find_help(library, q, patience=SEARCH_PATIENCE)
     return {"total": len(result["hits"]), **result}  # the words' fallback brings its own total

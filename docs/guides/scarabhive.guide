@@ -2255,11 +2255,13 @@ that names a guide (@{tt}sub_agent_manager@{utt}) or a node
 
 The search understands English best; ask in English.
 
-The very first search builds an index of every guide, which takes a few
-seconds. It is kept on disk, and later only a guide that changed is
-indexed again. Where the model behind it cannot be loaded (no network on
-that first use), the search falls back on the words: a node then matches
-when it contains all of them.
+The very first search loads a small language model and builds an index of
+every guide, which can take a few minutes. Until it is ready the search
+answers with the pages that contain every word, and the better hits
+replace them by themselves; the terminal waits for them. The index is kept
+on disk, and later only a guide that changed is indexed again. Where the
+model cannot be loaded (no network on that first use), the search stays
+with the words: a node then matches when it contains all of them.
 
 In the web chat, @{tt}/help <topic>@{utt} opens this search for the topic.
 In the terminal chat it lists the hits to choose from, and a guide or node
