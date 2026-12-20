@@ -683,6 +683,19 @@ deepseek/deepseek-v4.1-flash:
   output: 0.60
   cached_input: 0.006
 
+# DeepSeek V4.1 Flash, pinned snapshots. DeepInfra fp8 (20.12.2026), like
+# "~deepseek/deepseek-flash-latest" above, which is the newest of them; our
+# routing sorts fp8 providers by price, so a call can cost less.
+deepseek/deepseek-v4.1-flash-1214:
+  input: 0.098
+  output: 0.294
+  cached_input: 0.003
+
+deepseek/deepseek-v4.1-flash-1017:
+  input: 0.098
+  output: 0.294
+  cached_input: 0.003
+
 # Zhipu GLM via OpenRouter
 # Source: https://openrouter.ai/z-ai/glm-5.2
 z-ai/glm-5.2:
@@ -763,6 +776,8 @@ laya-multilingual:
 tencent/hy4:
   input: 0.417
   output: 1.251
+  cached_input: 0.021
 minimax/minimax-m4:
   input: 0.8
   output: 3.1
+  cached_input: 0.05
