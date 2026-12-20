@@ -72,8 +72,8 @@ script, the API creates `admin` on its very first start, while the user database
 (`data/users.db`) is still empty, with a generated password it shows once on the console;
 run `python -m agent_system.auth.first_admin` before that start to choose one instead.
 
-Then open the **Setup** panel: click the grid icon in the top bar (tooltip *Panels*) and type
-`setup`.
+The **Setup** panel opens by itself while the chat's model has no key. Later you find it behind
+the grid icon in the top bar (tooltip *Panels*): type `setup`.
 
 - **API keys:** Paste your OpenRouter key into the field next to `OPENROUTER_API_KEY` (another
   provider's key next to its own variable, such as `ANTHROPIC_API_KEY`) and click

@@ -7,11 +7,15 @@ a model whose entry names no key can still find one in its host's variable.
 from __future__ import annotations
 
 import asyncio
+import os
 from typing import Any, Optional
 
 from agent_system.config.settings import get_tool_server_config
 from agent_system.llm.factory import create_llm_from_profile
 from agent_system.llm.models import ChatMessage
+from plugins.llm_common.api_keys import remote_key_var
+
+from .status import key_state
 
 #: Long enough for a cold provider, short enough for a panel waiting on it.
 PROBE_TIMEOUT = 60.0
@@ -25,6 +29,26 @@ def default_chat_profile(config: Any) -> tuple[Optional[str], Optional[str]]:
     if agent_config is None:
         return agent, None
     return agent, agent_config.default_llm_profile
+
+
+def chat_key(config: Any, profile: Optional[str]) -> Optional[str]:
+    """The key of the model behind *profile* as key_state judges it (``set``, ``missing``, ``placeholder``);
+    ``no_model`` where the profile or its model is not configured. A model naming no key is judged by the variable
+    its client falls back to for a known remote host (remote_key_var: OPENROUTER_API_KEY for openrouter.ai); None
+    where that is not told here -- a local server, or a provider's own default endpoint. Read from *config* as
+    loaded: a key saved since counts once the config is reloaded (the Setup panel reloads it)."""
+    system = getattr(config, "llm_system", None)
+    if system is None or not profile:
+        return "no_model"
+    entry = system.profiles.get(profile)
+    model = system.models.get(entry.model_ref) if entry else None
+    if model is None:
+        return "no_model"
+    api_key = getattr(model, "api_key", None)
+    if api_key is not None:
+        return key_state(api_key)
+    fallback = remote_key_var(getattr(model, "base_url", None))
+    return key_state(os.environ.get(fallback)) if fallback else None
 
 
 def runs_as_a_batch(config: Any, profile: str) -> bool:

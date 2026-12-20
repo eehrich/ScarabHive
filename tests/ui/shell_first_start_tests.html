@@ -1,0 +1,87 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>The shell opens the Setup panel on a first start</title>
+<style>body { margin: 0; } iframe { width: 1280px; height: 800px; border: 0; }</style></head>
+<body>
+<iframe id="shell" title="shell"></iframe>
+<script type="module">
+  // The real shell (index.html) against the shell tests' stub app with the Setup panel in its catalogue
+  // (test_shell_first_start_browser.py); /plugins/setup/state answers as the cookie stub_chat_key says.
+  const results = {};
+  const check = async (name, fn) => {
+    try { results[name] = (await fn()) === true ? 'ok' : 'failed'; }
+    catch (error) { results[name] = `error: ${error && error.message}`; }
+  };
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  async function until(what, predicate, timeout = 15000) {
+    const end = performance.now() + timeout;
+    for (;;) {
+      let value = null;
+      try { value = await predicate(); } catch { /* not there yet */ }
+      if (value) return value;
+      if (performance.now() > end) throw new Error(`timed out waiting for ${what}`);
+      await sleep(40);
+    }
+  }
+  const frame = document.getElementById('shell');
+  const setupFrame = () => [...frame.contentDocument.querySelectorAll('iframe.panel-frame')]
+    .find((f) => f.src.includes('/plugins/setup/'));
+  const asked = async () => (await (await fetch('/__stub/setup-asked')).json()).state;
+
+  const load = (src) => new Promise((resolve) => { frame.onload = resolve; frame.src = src; });
+
+  /** The shell started at `src` afresh, its Setup state answering `key`: the shell before it gone, and with it
+   * anything it could still save, before its layout is cleared -- nothing is open from before. */
+  async function freshAt(key, src) {
+    document.cookie = `stub_chat_key=${key}; path=/`;
+    await load('about:blank');
+    localStorage.clear();  // the shell's origin: its layout
+    await load(src);
+  }
+
+  /** freshAt '/'; resolves once the shell has asked for the Setup state and had time to act on the answer. */
+  async function startWith(key) {
+    const before = await asked();
+    await freshAt(key, '/');
+    await until('the shell asking for the Setup state', async () => (await asked()) > before);
+    await sleep(800);
+  }
+
+  await check('a chat whose model has its key: the shell asks, and opens nothing', async () => {
+    await startWith('set');
+    return !setupFrame();
+  });
+
+  await check('a model that names no key: nothing opens', async () => {
+    await startWith('none');
+    return !setupFrame();
+  });
+
+  await check('a viewer refused the state: nothing opens', async () => {
+    await startWith('forbidden');
+    return !setupFrame() && !frame.contentDocument.querySelector('.pk-toast');  // asked quietly: no error toast
+  });
+
+  await check('a link to a panel: that panel opens, and Setup is not asked over it', async () => {
+    const before = await asked();
+    await freshAt('missing', `/?panel=${encodeURIComponent('/plugins/memory/')}`);
+    await until('the linked panel', () => [...frame.contentDocument.querySelectorAll('iframe.panel-frame')]
+      .find((f) => f.src.includes('/plugins/memory/')));
+    await sleep(1500);
+    return !setupFrame() && (await asked()) === before;
+  });
+
+  await check('a missing key: the Setup panel opens after the login', async () => {
+    await startWith('missing');
+    return Boolean(await until('the Setup panel', () => setupFrame()));
+  });
+
+  await check("a template's placeholder: the Setup panel opens too", async () => {
+    await startWith('placeholder');
+    return Boolean(await until('the Setup panel', () => setupFrame()));
+  });
+
+  fetch('/__results', { method: 'POST', body: JSON.stringify(results) });
+</script>
+</body>
+</html>

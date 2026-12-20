@@ -477,7 +477,7 @@ async function start() {
   workspace.restore();
   workspace.showWidgets($('widgets'), shownWidgets(catalog, view));
   await sessions.restore();
-  await openFromLink(sessions);
+  const linked = await openFromLink(sessions);
   setInterval(pollHealth, 30000);
   // the run stream breaks the moment the server goes and opens again when it is back: asked then, the status bar
   // says so at once; the tick stays for the version and a server that answers the stream but not /health
@@ -485,6 +485,9 @@ async function start() {
   // After restore, so the first poll asks about the rows that are actually shown.
   sessions.watchActivity();
   sessions.watchList();
+  // not awaited: the state takes its time (every config file read), and nothing above should wait for it; not
+  // over a panel a link opened, which the viewer came for (the next start without one opens Setup)
+  if (!linked) openSetupWhileTheChatHasNoKey();
 }
 
 /**
@@ -492,11 +495,11 @@ async function start() {
  * a link someone kept. The panel whose catalogue URL the path starts with opens at that page -- docked, or where it
  * already is. A session the page was pinned to opens in the chat too; the pin stays, for a panel may keep more by
  * it than the session it follows (message_debugger filters by it). The address goes back to plain, so a reload
- * does not open it again.
+ * does not open it again. True when a panel opened.
  */
 async function openFromLink(sessions) {
   const wanted = new URLSearchParams(window.location.search).get('panel');
-  if (wanted === null) return;
+  if (wanted === null) return false;
   history.replaceState(history.state, '', window.location.pathname + window.location.hash);
   let page = null;
   try { page = new URL(wanted, window.location.origin); } catch { /* no address at all: it names no panel either */ }
@@ -504,12 +507,32 @@ async function openFromLink(sessions) {
   const panel = page?.origin === window.location.origin && workspace.panelAt(path);
   if (!panel) {
     showToast(document, 'The link names no panel of this ScarabHive', 'warn');
-    return;
+    return false;
   }
   const sessionId = page.searchParams.get('session_id');
   if (sessionId && panel.contexts?.session) await sessions.loadSession(sessionId);
   // the page itself, also the panel's own URL: a panel that went elsewhere by itself comes to the page linked
   workspace.open(panel.id, { path });
+  return true;
+}
+
+/**
+ * A first start: while the model behind the default chat has no key (missing, a template's placeholder, no model
+ * at all), the Setup panel opens by itself -- after a login the chat could not answer, and the installer's hint in
+ * the terminal has long scrolled away under the API's output. Only where the catalogue lists the panel (an admin);
+ * a state that cannot be read opens nothing.
+ */
+async function openSetupWhileTheChatHasNoKey() {
+  const setup = catalog.panels.find((p) => p.id === 'setup');
+  if (!setup) return;
+  let state = null;
+  try {
+    state = await api(`${setup.url}state`, { quiet: true });
+  } catch {
+    return;
+  }
+  const key = state?.chat?.key;
+  if (key && key !== 'set') workspace.open(setup.id);
 }
 
 function showStartupError(error) {

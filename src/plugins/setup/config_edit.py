@@ -156,7 +156,7 @@ def _target(cfg_path: Path, keys: list[str], target: str) -> Path:
     return next((path for depth, path in held if depth == deepest), cfg_path) if deepest else cfg_path
 
 
-def read(cfg_path: Path, keys: list[str]) -> dict[str, Any]:
+def read(cfg_path: Path, keys: Any) -> dict[str, Any]:  # checked here: a tool's argument
     """The value as the configuration merges it (`effective`), as the file that defines it holds it (`config`) and as
     config/local.yaml sets it (`local`, absent: not set there)."""
     keys = check_path(keys)

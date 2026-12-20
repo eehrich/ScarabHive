@@ -84,10 +84,17 @@ def key_var_for(base_url: str) -> Optional[str]:
     hostname = (urlparse(base_url or "").hostname or "").lower()
     if not hostname:
         return None
+    return remote_key_var(base_url) or (_LOCAL_KEY_VAR if _is_local(hostname) else None)
+
+
+def remote_key_var(base_url: Optional[str]) -> Optional[str]:
+    """The variable resolve_api_key falls back to for a known remote host (openrouter.ai, ...); None for a local one,
+    whose need of a key depends on the client, and for a host no variable serves."""
+    hostname = (urlparse(base_url or "").hostname or "").lower()
     for host, var in _HOST_KEYS.items():
         if hostname == host or hostname.endswith("." + host):
             return var
-    return _LOCAL_KEY_VAR if _is_local(hostname) else None
+    return None
 
 
 def targets_openai(base_url: Optional[str]) -> bool:

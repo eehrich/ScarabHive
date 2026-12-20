@@ -61,7 +61,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1    # Windows PowerShell
 
 The script installs everything into `.venv`, creates a signing key for this installation, asks
 for a password for the `admin` account (Enter generates one) and opens `http://127.0.0.1:8000`.
-Log in as `admin`, open the **Setup** panel and enter your key. Docker, a manual installation and
+Log in as `admin`: the **Setup** panel opens by itself while no key is set; enter your key there. Docker, a manual installation and
 troubleshooting: [INSTALLATION.md](INSTALLATION.md).
 
 **Your first agent** is one YAML file, `config/agents/summarizer.yaml`:

@@ -256,9 +256,65 @@ class TestThePanelContract:
         assert set(state) == {"keys", "chat", "auth", "config_writable", "sandbox"}
         assert set(state["sandbox"]) == {"setting", "confines", "missing", "optional"}
         assert state["keys"] and set(state["keys"][0]) == {"name", "state", "named_in", "from_environment"}
-        assert set(state["chat"]) == {"agent", "profile"}
+        assert set(state["chat"]) == {"agent", "profile", "key"}
         assert set(state["auth"]) == {"admin", "default_admin_password", "shared_signing_key",
                                       "signing_key_needs_restart", "configured_signing_key_known"}
+
+
+CHAT_MODELS = """llm_system:
+  models:
+    remote: {provider: openai, model: x, api_key: "${SETUP_TEST_CHAT_KEY}"}
+    local: {provider: ollama, model: y}
+    routed: {provider: openai_responses, model: z, base_url: "https://openrouter.ai/api/v1"}
+    nearby: {provider: openai_responses, model: z, base_url: "http://localhost:8080/v1"}
+  profiles:
+    chat: {model_ref: remote}
+    here: {model_ref: local}
+    routed: {model_ref: routed}
+    nearby: {model_ref: nearby}
+"""
+
+
+class TestTheChatKey:
+    """chat.key, which the shell opens the Setup panel by after a login: the key of the model behind a profile, read
+    from a config the real loader expanded."""
+
+    @pytest.fixture
+    def models(self, tmp_path):
+        (tmp_path / "config.yaml").write_text(CHAT_MODELS, encoding="utf-8")
+        return lambda: load_settings(str(tmp_path / "config.yaml"))
+
+    @pytest.mark.parametrize("value, judged", [(None, "missing"), ("sk-or-v1-...", "placeholder"), ("sk-real", "set")])
+    def test_the_key_as_the_keys_table_judges_it(self, models, monkeypatch, value, judged):
+        if value is None:
+            monkeypatch.delenv("SETUP_TEST_CHAT_KEY", raising=False)
+        else:
+            monkeypatch.setenv("SETUP_TEST_CHAT_KEY", value)
+
+        assert module.chat_key(models(), "chat") == judged
+
+    def test_a_model_naming_no_key_is_not_judged(self, models):
+        assert module.chat_key(models(), "here") is None
+
+    @pytest.mark.parametrize("value, judged", [(None, "missing"), ("sk-or-real", "set")])
+    def test_a_model_naming_no_key_is_judged_by_the_variable_its_client_falls_back_to(self, models, monkeypatch,
+                                                                                    value, judged):
+        """No api_key line and openrouter.ai: the client reads OPENROUTER_API_KEY and fails without it."""
+        if value is None:
+            monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+        else:
+            monkeypatch.setenv("OPENROUTER_API_KEY", value)
+
+        assert module.chat_key(models(), "routed") == judged
+
+    def test_a_local_server_naming_no_key_is_not_judged(self, models, monkeypatch):
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+        assert module.chat_key(models(), "nearby") is None
+
+    @pytest.mark.parametrize("profile", ["not_configured", None])
+    def test_no_model_behind_the_profile_is_said_so(self, models, profile):
+        assert module.chat_key(models(), profile) == "no_model"
 
 
 @pytest.fixture
@@ -315,6 +371,24 @@ class TestThePanelEndpoints:
         assert "0123456789abcdef" not in state.text
         assert probe.status_code == 200 and probe.json()["ok"] is True, probe.text
         assert forged.status_code == 415, forged.text
+
+    def test_the_chat_key_is_read_from_the_config_running_now(self, app, server, config):
+        """The chat builds its client for each message from app.state.config: a key saved and reloaded counts at
+        once, and one gone since the start is missing -- whatever the config the plugin started with says."""
+        _agent, profile = module.default_chat_profile(config)
+        reference = config.llm_system.profiles[profile].model_ref
+
+        def with_key(value):
+            copy = config.model_copy(deep=True)
+            copy.llm_system.models[reference] = copy.llm_system.models[reference].model_copy(update={"api_key": value})
+            return copy
+        server.system_config = with_key("***REMOVED***")
+        app.state.config = with_key("")
+        app.dependency_overrides[require_admin_viewer] = lambda: None
+
+        state = TestClient(app).get("/plugins/setup/state").json()
+
+        assert state["chat"]["key"] == "missing", state["chat"]
 
     def test_the_chat_is_the_one_that_started_whatever_a_reload_says(self, app, config):
         """A reload replaces app.state.config and moves neither the chat's entry agent nor its client (app.py):

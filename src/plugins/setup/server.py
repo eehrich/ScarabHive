@@ -33,7 +33,7 @@ from plugins.agent_editor.errors import StoreError
 from plugins.agent_editor.yaml_text import dump, to_node
 
 from . import config_edit, llm_models
-from .probe import default_chat_profile, probe_chat, runs_as_a_batch
+from .probe import chat_key, default_chat_profile, probe_chat, runs_as_a_batch
 from .status import (SHIPPED_SIGNING_KEYS, api_keys, auth_status, config_writable, keys_status, sandbox_status,
                      user_database)
 
@@ -49,17 +49,19 @@ LISTED_ENTRIES = 120
 templates = ui_templates(Path(__file__).parent / "templates")
 
 
-def installation_state(config: Any, signing_key: Optional[str] = None) -> dict[str, Any]:
+def installation_state(config: Any, signing_key: Optional[str] = None, llm_config: Any = None) -> dict[str, Any]:
     """Keys (never a value), the default chat, the admin's password and the signing key.
 
-    *config* is the one the process started with -- the chat's entry agent and its
-    client stay until a restart, whatever a reload says, and so do the checking of
-    logins and the key they are signed with (*signing_key*). The key a restart
-    applies is read from the config file.
+    *config* is the one the process started with -- the chat's entry agent stays
+    until a restart, whatever a reload says, and so do the checking of logins and
+    the key they are signed with (*signing_key*). The key a restart applies is read
+    from the config file. The chat's client is built for each message from the
+    config running now (*llm_config*, default *config*): ``chat.key`` reads that one.
     """
     agent, profile = default_chat_profile(config)
     source = getattr(config, "source_path", None)
-    return {"keys": keys_status(source), "chat": {"agent": agent, "profile": profile},
+    return {"keys": keys_status(source),
+            "chat": {"agent": agent, "profile": profile, "key": chat_key(llm_config or config, profile)},
             "auth": auth_status(config, signing_key), "config_writable": config_writable(source),
             "sandbox": sandbox_status(source)}
 
@@ -132,7 +134,7 @@ class SetupServer(SchemaBasedToolServer):
         if refused:
             return refused
         signing_key = running_signing_key()
-        state = await asyncio.to_thread(installation_state, self.system_config, signing_key)
+        state = await asyncio.to_thread(installation_state, self.system_config, signing_key, self._running_config)
         if signing_key is None and state["auth"]["shared_signing_key"] is False:
             # Not the API: an own key configured says nothing of the one it signs with.
             state["auth"]["shared_signing_key"] = None
@@ -309,7 +311,8 @@ class SetupServer(SchemaBasedToolServer):
         return templates.TemplateResponse(request, "panel.html", {"plugin": self.name})
 
     async def get_state(self, request: Request, _admin: None = Depends(require_admin_viewer)) -> dict[str, Any]:
-        state = await asyncio.to_thread(installation_state, self.system_config, running_signing_key())
+        state = await asyncio.to_thread(installation_state, self.system_config, running_signing_key(),
+                                        getattr(request.app.state, "config", None))
         return {**state, "assistant": curator_state(registry_of(request), "config_assistant")}
 
     async def post_probe(self, request: Request, _admin: None = Depends(require_admin_viewer)) -> dict[str, Any]:
@@ -348,7 +351,8 @@ class SetupServer(SchemaBasedToolServer):
             reloaded = str(error)
         logger.info("setup: %s written to %s", name, cfg_path.parent / LOCAL_SECRETS)  # the name only
         return {"name": name, "reload_error": reloaded,
-                "state": await asyncio.to_thread(installation_state, self.system_config, running_signing_key())}
+                "state": await asyncio.to_thread(installation_state, self.system_config, running_signing_key(),
+                                                 getattr(request.app.state, "config", None))}
 
     async def get_llm(self, request: Request, _admin: None = Depends(require_admin_viewer)) -> dict[str, Any]:
         """Every model and profile, where it is defined and whether this machine's layer sets it; per profile the
@@ -466,7 +470,8 @@ class SetupServer(SchemaBasedToolServer):
                               cfg_path) from None
         logger.info("setup signing key: %s", message)
         return {"message": message,
-                "state": await asyncio.to_thread(installation_state, self.system_config, running_signing_key())}
+                "state": await asyncio.to_thread(installation_state, self.system_config, running_signing_key(),
+                                                 getattr(request.app.state, "config", None))}
 
     async def post_sandbox(self, request: Request, _admin: None = Depends(require_admin_viewer)) -> dict[str, Any]:
         """Set processes.sandbox (auto or off) in config/local.yaml; the terminals take it at the next start."""
@@ -487,7 +492,8 @@ class SetupServer(SchemaBasedToolServer):
             raise not_written("Not written", error, "Set processes: sandbox: in config/local.yaml where that folder "
                               "is writable, then restart the API.", cfg_path) from None
         logger.info("setup: processes.sandbox set to %s", setting)
-        return {"state": await asyncio.to_thread(installation_state, self.system_config, running_signing_key())}
+        return {"state": await asyncio.to_thread(installation_state, self.system_config, running_signing_key(),
+                                                 getattr(request.app.state, "config", None))}
 
 
 WRITTEN_NOTE = ("written; the API takes it with its next config reload (Setup panel: Reload configuration) or restart "
