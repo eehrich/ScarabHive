@@ -1060,7 +1060,9 @@ and @{tt}chat@{utt}, @{tt}/model PROFILE@{utt} inside @{tt}agent-cli chat@{utt};
 @{tt}--llm-params@{utt} for single parameters.
 @{bullet}For the sub-agents: the model dialog has a tab for the
 @{b}worker@{ub} tier (small jobs, a cheap model) and one for the
-@{b}advanced@{ub} tier (hard jobs; can be switched off). In the terminal
+@{b}advanced@{ub} tier (hard jobs; can be switched off). It stays open for the
+next choice and each tab shows its own; @{b}Done@{ub}, Esc or picking the
+chosen model again closes it. In the terminal
 @{tt}/model worker PROFILE@{utt}, @{tt}/model advanced PROFILE@{utt},
 @{tt}--worker-llm@{utt} and @{tt}--advanced-llm@{utt}. Only an agent whose
 YAML sets @{tt}inherit_parent_llm: true@{utt} follows this; one without keeps

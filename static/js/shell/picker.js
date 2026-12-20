@@ -52,8 +52,9 @@ const OWN = { name: '', label: "Each agent's own", description: 'What its config
 KINDS.worker = tierKind('worker', [OWN]);
 KINDS.advanced = tierKind('advanced', [OWN,
   { name: 'off', label: 'Off', description: 'Nothing this chat starts runs on an advanced model' }]);
-/** The dialog's tabs: the chat's own model and its sub-agents'. */
+/** The dialog's tabs, the chat's own model and its sub-agents', each with what is chosen there. */
 const TABS = [['profile', 'This chat'], ['worker', 'Worker sub-agents'], ['advanced', 'Advanced sub-agents']];
+const chosen = (kind) => (kind === 'profile' ? KINDS.profile.current() || "the agent's own" : selector().tierLabel(selector().getLLMTiers()[kind]));
 const NOTES = {
   worker: 'For small, clearly cut jobs.',
   advanced: 'For hard jobs, when the agent asks for more.',
@@ -77,6 +78,7 @@ export class Picker {
     this.tabs = document.getElementById('pickerTabs');
     this.tierBar = document.getElementById('pickerTier');
     this.level = document.getElementById('pickerLevel');
+    this.done = document.getElementById('pickerDone');
     this.kind = null;
     this.shown = [];
     this.selected = 0;
@@ -105,15 +107,19 @@ export class Picker {
       this.render('keep');
       this.input.focus();
     });
+    this.done.addEventListener('click', () => this.dialog.close());
     this.dialog.addEventListener('click', (event) => {
-      if (event.target === this.dialog) this.dialog.close();
+      if (event.target !== this.dialog) return;  // beside the dialog, or on its own padding: that closes nothing
+      const { left, right, top, bottom } = this.dialog.getBoundingClientRect();
+      const { clientX: x, clientY: y } = event;
+      if (x < left || x > right || y < top || y > bottom) this.dialog.close();
     });
     // opened before its list arrived: it shows the list when it comes, on the current choice
     // (nothing was shown to keep); a restore while a list is shown keeps the viewer's row
     window.addEventListener('selector:change', (event) => {
       if (!this.dialog.open) return;
       const { tier } = KINDS[this.kind];
-      if (event.detail.kind !== listOf(this.kind) && !(tier && event.detail.kind === 'tiers')) return;
+      if (event.detail.kind !== listOf(this.kind) && !(this.kind !== 'agent' && event.detail.kind === 'tiers')) return;
       if (tier && event.detail.kind === 'profile') this.fillLevels();
       this.render(this.listed ? 'keep' : 'current');
     });
@@ -134,9 +140,7 @@ export class Picker {
     this.title.textContent = spec.title;
     this.input.placeholder = spec.placeholder;
     this.input.value = '';
-    this.tabs.hidden = kind === 'agent';
-    render(this.tabs, TABS.map(([key, label]) => html`<button type="button" class="pk-btn pk-btn--ghost pk-btn--sm"
-      data-kind="${key}" aria-pressed="${String(key === kind)}">${label}</button>`));
+    this.tabs.hidden = this.done.hidden = kind === 'agent';
     this.tierBar.hidden = !spec.tier;
     if (spec.tier) {
       document.getElementById('pickerTierNote').textContent = NOTES[spec.tier] + FOLLOWERS;
@@ -168,11 +172,17 @@ export class Picker {
     }
   }
 
+  /** An agent is one choice, and it closes. The models are three: the dialog stays for the next one, and goes
+   *  when the one chosen already is picked again (Enter twice, a double click). */
   pick(index) {
     const item = this.shown[index];
     if (!item) return;
-    this.dialog.close();
-    KINDS[this.kind].pick(item.name, this.level.value);
+    const spec = KINDS[this.kind];
+    if (this.kind === 'agent' || item.name === spec.current()) this.dialog.close();
+    this.selected = index;
+    spec.pick(item.name, this.level.value);  // announces it: the open dialog shows it then
+    if (spec.tier) this.fillLevels();  // the level went with the pick, or is gone with the model
+    if (this.dialog.open) this.input.focus();
   }
 
   /** select: 'current' (opened), 'keep' (the same item, wherever it moved) or 'first' (the search changed). */
@@ -181,7 +191,12 @@ export class Picker {
     const [groupingKey, , groupOf] = this.grouping();
     const held = select === 'keep' ? this.shown[this.selected]?.name : select === 'current' ? spec.current() : null;
     render(this.groups, spec.groupings.map(([key, label]) => html`<button type="button" class="pk-btn pk-btn--ghost pk-btn--sm"
-      data-grouping="${key}" aria-pressed="${String(key === groupingKey)}">${label}</button>`));
+      data-grouping="${key}" data-key="group-${key}" aria-pressed="${String(key === groupingKey)}">${label}</button>`));
+
+    if (this.kind !== 'agent') {
+      render(this.tabs, TABS.map(([key, label]) => html`<button type="button" class="pk-btn pk-btn--ghost picker-tab"
+        data-kind="${key}" data-key="tab-${key}" title="${chosen(key)}" aria-pressed="${String(key === this.kind)}">${label}<span class="picker-hint pk-truncate">${chosen(key)}</span></button>`));
+    }
 
     const query = this.input.value.trim();
     const items = spec.items();

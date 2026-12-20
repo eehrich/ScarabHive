@@ -395,6 +395,12 @@ body:has(.app-body:not([data-sessions="closed"])) .app-runs[data-runs-quiet="0"]
 .picker-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); padding: var(--space-1) var(--space-2) 0; }
 .picker-head .pk-dialog-title { font-size: var(--text-md); margin-right: auto; }
 .picker-groups, .picker-tabs { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+/* the name over what is chosen there; on a narrow screen the name wraps */
+.picker-tab {
+  flex: 1 1 0; min-width: 0; height: auto; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 2px;
+  padding: var(--space-1) var(--space-2); font-size: var(--text-xs); line-height: 1.35; text-align: left; white-space: normal;
+}
+.picker-tab .picker-hint { max-width: 100%; font-weight: 400; }
 .picker-tabs, .picker-tier { padding: 0 var(--space-2); }
 .picker-tier { display: flex; align-items: center; gap: var(--space-3); font-size: var(--text-xs); }
 .picker-tier p { flex: 1; min-width: 0; margin: 0; }

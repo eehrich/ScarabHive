@@ -233,6 +233,16 @@
     picker.close();
     $('#modelPicker').click();
     const chat = visible('#pickerTabs') && !visible('#pickerTier') && tab('profile').getAttribute('aria-pressed') === 'true';
+    tab('worker').focus();
+    win().selectorModule.setLLMProfile(own);  // announced, as a list that arrives is: the tab keeps the focus
+    const focusKept = doc().activeElement === tab('worker');
+    const box = picker.getBoundingClientRect();
+    const clickAt = (x, y) => picker.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: x, clientY: y }));
+    clickAt(box.left + 2, box.top + 2);  // its own padding
+    const paddingStays = picker.open;
+    clickAt(box.left - 5, box.top + 2);
+    const besideCloses = !picker.open;
+    $('#modelPicker').click();
     tab('worker').focus();  // as a real click does: the search box takes it back
     tab('worker').click();
     const worker = visible('#pickerTier') && tab('worker').getAttribute('aria-pressed') === 'true' && doc().activeElement === $('#pickerInput')
@@ -240,24 +250,31 @@
     level('low');  // goes with the pick; alone it names no model
     const levelAlone = tiers() === '{}';
     row('fast').click();
-    const picked = !picker.open && tiers() === '{"worker":{"profile":"fast","thinking_level":"low"}}'
-      && $('#modelPicker').title.includes('worker tier: fast, thinking low') && win().selectorModule.getCurrentLLMProfile() === own;
+    const says = (kind) => tab(kind).querySelector('.picker-hint').textContent;
+    // open for the next choice, what is chosen on every tab
+    const picked = picker.open && tiers() === '{"worker":{"profile":"fast","thinking_level":"low"}}'
+      && $('#modelPicker').title.includes('worker tier: fast, thinking low') && win().selectorModule.getCurrentLLMProfile() === own
+      && checkedRow() === 'fast' && says('worker') === 'fast, thinking low' && says('profile') === own
+      && says('advanced') === "each agent's own" && doc().activeElement === $('#pickerInput');
+    row('fast').click();  // the chosen one again
+    const closedByAgain = !picker.open && tiers() === '{"worker":{"profile":"fast","thinking_level":"low"}}';
 
     $('#modelPicker').click();
     tab('worker').click();
-    const shownAgain = checkedRow() === 'fast' && $('#pickerLevel').value === 'low';
+    const shownAgain = closedByAgain && checkedRow() === 'fast' && $('#pickerLevel').value === 'low';
     level('high');
     const relevelled = picker.open && JSON.parse(tiers()).worker.thinking_level === 'high';
     tab('advanced').click();
     const advanced = names().slice(0, 2).join() === "Each agent's own,Off" && $('#pickerLevel').value === '';
     row('Off').click();
-    const off = JSON.parse(tiers()).advanced === 'off';
-    for (const kind of ['worker', 'advanced']) {
-      $('#modelPicker').click();
-      tab(kind).click();
-      row("Each agent's own").click();
-    }
-    return agentsHaveNone && chat && worker && levelAlone && picked && shownAgain && relevelled && advanced && off && tiers() === '{}';
+    const off = JSON.parse(tiers()).advanced === 'off' && says('advanced') === 'off';
+    tab('worker').click();
+    row("Each agent's own").click();
+    const levelGone = picker.open && $('#pickerLevel').value === '';  // it was high, with the model
+    tab('advanced').click();
+    row("Each agent's own").click();
+    $('#pickerDone').click();
+    return agentsHaveNone && focusKept && paddingStays && besideCloses && chat && worker && levelAlone && picked && shownAgain && relevelled && advanced && off && levelGone && !picker.open && tiers() === '{}';
   });
 
   await check('the agent and profile pickers open on the current choice, search, group by a remembered grouping and pick by click or keyboard', async () => {
@@ -284,7 +301,9 @@
       search('deepseek');  // the model name, not the profile name
       const found = pointsAtSelected && noneShown && names().join() === 'deep' && selectedName() === 'deep';
       key('Enter');
-      const byKey = !picker.open && $('#modelLabel').textContent === 'deep' && win().selectorModule.getCurrentLLMProfile() === 'deep';
+      const stays = picker.open && names().join() === 'deep';
+      key('Enter');
+      const byKey = stays && !picker.open && $('#modelLabel').textContent === 'deep' && win().selectorModule.getCurrentLLMProfile() === 'deep';
       $('#modelPicker').click();
       const onCurrent = $('#pickerInput').value === '' && selectedName() === 'deep';
       $('#pickerGroups [data-grouping="model"]').click();
@@ -294,14 +313,15 @@
       $('#modelPicker').click();
       const remembered = headings().join('|') === 'deepseek/pro|google/flash|gpt-x';
       $$('#pickerList [data-index]').find((row) => row.textContent.includes('fast')).click();
-      const byClick = !picker.open && $('#modelLabel').textContent === 'fast';
+      const byClick = picker.open && $('#modelLabel').textContent === 'fast' && selectedName() === 'fast';
+      $('#pickerDone').click();
 
       $('#agentPicker').click();
-      const agents = $('#pickerTitle').textContent === 'Choose an agent' && selectedName() === 'assistant'
+      const agents = $('#pickerDone').hidden && $('#pickerTitle').textContent === 'Choose an agent' && selectedName() === 'assistant'
         && headings().join('|') === 'tools|Other';  // no category: last, though "Other" sorts before "tools"
       key('ArrowDown');
       key('Enter');
-      const agentByKey = $('#agentLabel').textContent === 'writer' && win().selectorModule.getCurrentAgent() === 'writer';
+      const agentByKey = !picker.open && $('#agentLabel').textContent === 'writer' && win().selectorModule.getCurrentAgent() === 'writer';
       // the slash commands are per agent: their catalogue is asked for the new one before anything is typed
       await until('the slash catalogue of the picked agent', async () => await hits('commands:writer') > 0, 3000);
       $('#pickerList').style.maxHeight = '40px';  // the current one (writer, last) lies below the fold

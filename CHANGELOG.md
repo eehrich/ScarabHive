@@ -63,8 +63,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them, and they are left out of an agent's `on_demand` index. **Operator-visible:** four shipped skills carry it
   (`grill-me`, `handoff`, `teach`, `to-questionnaire`); an agent that loaded them itself no longer does.
 - Model tiers for sub-agents: worker (small jobs, a cheap model), normal and advanced. A session picks a model for its
-  workers and one for hard jobs, beside its own: tabs in the web chat's model dialog, `/model worker PROFILE [LEVEL]` and
-  `/model advanced PROFILE [LEVEL]`, `--worker-llm` and `--advanced-llm`, `llm_tiers` of `POST /run` and `/events`.
+  workers and one for hard jobs, beside its own: tabs in the web chat's model dialog, which stays open from one
+  to the next, `/model worker PROFILE [LEVEL]` and `/model advanced PROFILE [LEVEL]`, `--worker-llm` and
+  `--advanced-llm`, `llm_tiers` of `POST /run` and `/events`.
   `advanced` can be `off`: nothing the session starts runs on an advanced model, as a fallback or an escalation either. An
   agent follows the picks when its YAML sets `inherit_parent_llm: true`; one without keeps its own models. Its
   `model_tier` is the tier it starts on when its caller names none. `manage_sub_agent` takes
