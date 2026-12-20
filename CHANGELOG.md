@@ -162,6 +162,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The install scripts take Python 3.11 to 3.14 and pass over a newer one for a fitting one beside it; `requires-python`
+  says the same. With 3.15 (Fedora 45's `python3`) pip stopped halfway, because `onnxruntime` has no build for it. A
+  `.venv` of such a run is made again.
+- After an installation, how to log in stands below the API's start-up lines, which used to push it off the screen. The
+  Setup panel links the page where the provider hands out its keys, says "Key refused" where the provider answers 401,
+  and names the key that sends a message (Ctrl+Enter).
 - A run whose heartbeat cannot be written waits for the next one (5 s). Before, it tried again at once, for as long as
   the disk refused, and filled the log with `event run.heartbeat not kept`.
 - todo: one `update_todo` that adds and removes dependencies does both (the removal was skipped), and a dependency

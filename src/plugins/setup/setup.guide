@@ -72,9 +72,9 @@ configuration as the API runs now, so a key saved in this panel a moment
 ago is the one tried. The test waits up to a minute, and the section says
 @{i}Testing@{ui} meanwhile, also across a reload. Then it shows the model
 and @{b}Answers@{ub}, or @{b}No answer@{ub} with the error the provider
-gave: a refused key reads as such. A profile that runs through the batch
-queue is not tested -- it would queue a real batch job. Only the arrival of
-an answer counts; its text is not shown.
+gave -- @{b}Key refused@{ub} where it did not accept the key (HTTP 401). A
+profile that runs through the batch queue is not tested -- it would queue a
+real batch job. Only the arrival of an answer counts; its text is not shown.
 
 @{h2}Access
 
@@ -258,6 +258,9 @@ the model answered with nothing | an empty answer
 the default agent 'x' names no LLM profile | no profile given and the default agent has none
 profile 'x' runs through the batch queue: a probe would queue a batch job | a batch profile, never sent
 @{body}
+
+@{tt}key_refused@{utt} stands beside a provider's error: true where it
+answered HTTP 401, whatever its message says.
 
 @{tt}model@{utt} is present once the client was built. The agent comes
 from the configuration the process started with; the client from the

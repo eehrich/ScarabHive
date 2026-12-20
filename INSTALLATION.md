@@ -6,9 +6,11 @@ This gets ScarabHive running on one machine: the web UI at `http://127.0.0.1:800
 
 ## 1. What you need
 
-- **Python 3.11 or newer** (3.12 recommended; the Docker image uses it), and git. Check with
+- **Python 3.11 to 3.14** (3.12 recommended; the Docker image uses it), and git. Check with
   `python --version` (`python3 --version` on Linux and macOS; on Windows `py --version` if
   `python` opens the Microsoft Store). On Debian/Ubuntu also `sudo apt-get install python3-venv`.
+  Python 3.15 is too new for some of the packages; where `python3` is 3.15 (Fedora 45), install
+  3.14 beside it (`sudo dnf install python3.14`), the script finds it.
 - **About 2 GB of disk** and network access to PyPI. The first installation takes a few minutes.
 - **Optional, for SVG layers in images:** the cairo library, pkg-config, a C compiler and
   Python's headers. Outside Windows, `pycairo` is built from source against them. You need not install them yourself: the
@@ -59,7 +61,8 @@ The script:
    asked for a new one, which also revokes that account's API key. If you aborted this step, the script stops
    and does not start the API.
 5. Starts the API and opens `http://127.0.0.1:8000` in the browser as soon as it answers. On
-   Linux without a desktop (no `DISPLAY` or `WAYLAND_DISPLAY`) it only prints the address.
+   Linux without a desktop (no `DISPLAY` or `WAYLAND_DISPLAY`) it only prints the address. How to
+   log in stands below the API's start-up lines.
 
 Running the script again installs what a `git pull` added and starts the API; stop a running
 API first. To start the API later without the script, run `.venv\Scripts\agent-api.exe` (Windows) or `.venv/bin/agent-api`
@@ -73,7 +76,8 @@ script, the API creates `admin` on its very first start, while the user database
 run `python -m agent_system.auth.first_admin` before that start to choose one instead.
 
 The **Setup** panel opens by itself while the chat's model has no key. Later you find it behind
-the grid icon in the top bar (tooltip *Panels*): type `setup`.
+the grid icon in the top bar (tooltip *Panels*): type `setup`. Its **First steps** take the key, test the chat and say when you can start.
+In the chat, Ctrl+Enter or the arrow button sends; Enter starts a new line.
 
 - **API keys:** Paste your OpenRouter key into the field next to `OPENROUTER_API_KEY` (another
   provider's key next to its own variable, such as `ANTHROPIC_API_KEY`) and click
@@ -200,7 +204,7 @@ downloaded once, on first use, into `~/.cache/chroma`, so that first use needs n
 
 | What you see | What it means |
 |---|---|
-| `Python 3.11 or newer is needed` | Install Python from [python.org](https://www.python.org/downloads/), then run the script again. |
+| `Python 3.11 to 3.14 is needed` | Install one of them beside the Python you have: Fedora `sudo dnf install python3.14`, macOS `brew install python@3.14`, else from [python.org](https://www.python.org/downloads/). Then run the script again. |
 | `Could not create the virtual environment` | Debian/Ubuntu: `sudo apt-get install python3-venv`. |
 | `SVG layers in images are off: ...` at the end of the script, or an svg layer answers `SVG layers need reportlab's cairo backend` | The optional part is missing. Run the command the line names (macOS: `brew install cairo pkg-config`; Debian/Ubuntu: `sudo apt-get update && sudo apt-get install -y build-essential libcairo2-dev pkg-config`, plus `python3.X-dev` for your Python 3.X if it lacks its headers; the line names exactly what is missing), then the script again. Everything else works without it. |
 | `running scripts is disabled on this system` | PowerShell's execution policy: start the script as shown in step 2. |

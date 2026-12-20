@@ -15,6 +15,7 @@ from agent_system.config.environment import ENV_PLACEHOLDER
 from agent_system.config.settings import get_tool_server_config
 from agent_system.llm.factory import create_llm_from_profile
 from agent_system.llm.models import ChatMessage
+from agent_system.llm.retry_utils import _status_code
 from plugins.llm_common.api_keys import remote_key_var
 
 from . import llm_models
@@ -92,7 +93,8 @@ async def probe_chat(config: Any, profile: Optional[str] = None,
     """Send one short request through *profile* (default: the default agent's first) and say how it went.
 
     The answer text is not returned -- only whether one came, and else the error
-    the provider gave, which names a refused key as such. The agent comes from
+    the provider gave, and ``key_refused`` where it answered 401: "User not found." is all some of them say of a
+    wrong key. The agent comes from
     *config*; the client is built from *llm_config* where given (the config as the
     API runs now, which a message's own model is built from), else from *config*.
     """
@@ -114,7 +116,8 @@ async def probe_chat(config: Any, profile: Optional[str] = None,
     except asyncio.TimeoutError:
         return {**result, "ok": False, "error": f"no answer within {timeout:.0f} s"}
     except Exception as error:  # the provider's refusal is the finding, not a crash
-        return {**result, "ok": False, "error": f"{type(error).__name__}: {str(error)[:300]}"}
+        return {**result, "ok": False, "key_refused": _status_code(error) == 401,
+                "error": f"{type(error).__name__}: {str(error)[:300]}"}
     if not (answer or "").strip():
         return {**result, "ok": False, "error": "the model answered with nothing"}
     return {**result, "ok": True}

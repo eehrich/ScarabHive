@@ -12,24 +12,34 @@ function Invoke-Checked([string]$exe, [string[]]$arguments) {
 }
 
 function Test-Python([string]$exe, [string[]]$prefix) {
+    $ErrorActionPreference = "Continue"  # with "Stop", a mere warning on stderr throws: a healthy .venv would be removed
     if (-not (Get-Command $exe -ErrorAction SilentlyContinue)) { return $false }
-    try { & $exe @prefix -c "import sys; sys.exit(sys.version_info < (3, 11))" *> $null } catch { return $false }
+    # not newer than 3.14 (requires-python in pyproject.toml): some packages (onnxruntime) have no build for 3.15 yet
+    try { & $exe @prefix -c "import sys; sys.exit(not (3, 11) <= sys.version_info < (3, 15))" *> $null } catch { return $false }
     return $LASTEXITCODE -eq 0
 }
 
-# The py launcher first: "python" may be the Microsoft Store's stand-in.
-$pyExe = $null
-$pyPrefix = @()
-if (Test-Python "py" @("-3")) { $pyExe = "py"; $pyPrefix = @("-3") }
-elseif (Test-Python "python" @()) { $pyExe = "python" }
-if (-not $pyExe) {
-    Write-Host "Python 3.11 or newer is needed: https://www.python.org/downloads/" -ForegroundColor Red
-    exit 1
-}
-
-if (-not (Test-Path .venv)) { Invoke-Checked $pyExe ($pyPrefix + @("-m", "venv", ".venv")) }
 $bin = Join-Path $PSScriptRoot ".venv\Scripts"
 $python = Join-Path $bin "python.exe"
+# A .venv of an earlier run with a Python outside that range: made again, it holds nothing but the installation.
+if ((Test-Path $python) -and -not (Test-Python $python @())) {
+    Write-Host ".venv has a Python that is not 3.11 to 3.14: making it again."
+    Remove-Item -Recurse -Force .venv
+}
+if (-not (Test-Path .venv)) {
+    # The py launcher first: "python" may be the Microsoft Store's stand-in. Each version by name: "py -3" is the newest.
+    $pyExe = $null
+    $pyPrefix = @()
+    foreach ($version in "-3.14", "-3.13", "-3.12", "-3.11") {
+        if (Test-Python "py" @($version)) { $pyExe = "py"; $pyPrefix = @($version); break }
+    }
+    if (-not $pyExe -and (Test-Python "python" @())) { $pyExe = "python" }
+    if (-not $pyExe) {
+        Write-Host "Python 3.11 to 3.14 is needed: https://www.python.org/downloads/" -ForegroundColor Red
+        exit 1
+    }
+    Invoke-Checked $pyExe ($pyPrefix + @("-m", "venv", ".venv"))
+}
 if (-not (Test-Path $python)) {
     Write-Host ".venv holds no Python: remove the folder and run this again." -ForegroundColor Red
     exit 1
@@ -59,23 +69,11 @@ $port = if ($env:PORT) { $env:PORT } else { "8000" }
 $url = "http://127.0.0.1:$port"
 Write-Host ""
 Write-Host "Starting ScarabHive at $url -- the browser opens when it answers."
-Write-Host "Log in with the admin account. Then open the Setup panel (grid icon, type 'setup')"
-Write-Host "and enter your OpenRouter key. Stop the API with Ctrl+C;"
-Write-Host "start it again with: .venv\Scripts\agent-api.exe"
 if ($svgOff) { Write-Host "SVG layers in images are off: run install.ps1 again." -ForegroundColor Yellow }
 Write-Host ""
 
-$null = Start-Job -ArgumentList $url -ScriptBlock {
-    param($url)
-    for ($i = 0; $i -lt 180; $i++) {
-        try {
-            Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 2 | Out-Null
-            break
-        } catch {
-            if ($_.Exception.Response) { break }  # it answers, if only with a login
-            Start-Sleep -Seconds 1
-        }
-    }
-    if ($i -lt 180) { Start-Process $url }
-}
-& (Join-Path $bin "agent-api.exe")
+# How to log in, once the API answers: printed now, its start-up lines would push it off the screen.
+$waiter = Start-Process -PassThru -NoNewWindow -FilePath $python -ArgumentList "scripts\when_it_answers.py", $url, ".venv\Scripts\agent-api.exe", "--open"
+$null = $waiter.Handle  # held, so that HasExited speaks of this process and not of a later one with its number
+try { & (Join-Path $bin "agent-api.exe") }
+finally { if (-not $waiter.HasExited) { $waiter.Kill() } }  # an API that did not start: nothing left to wait for

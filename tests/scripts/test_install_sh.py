@@ -45,6 +45,7 @@ LOGGING_STUB = '#!/bin/sh\necho "{name} $*" >> "$STUB_LOG"\n'
 STUBS = {
     "python": LOGGING_STUB.format(name="python") + (
         'case "$*" in\n'
+        '  *"< (3, 15)"*) exit "${VENV_SUPPORTED_RC:-0}" ;;\n'
         '  *"version_info[:2]"*) echo "${PY_VERSION:-3.12}" ;;\n'
         '  *Python.h*) exit "${PY_HEADERS_RC:-0}" ;;\n'
         # rlPyCairo imports once a successful optional install (or the test) put it there.
@@ -54,7 +55,13 @@ STUBS = {
         '    exit "${PIP_OPTIONAL_RC:-0}" ;;\n'
         '  *"install -e ."*) exit "${PIP_CORE_RC:-0}" ;;\n'
         "esac\n"),
-    "python3": LOGGING_STUB.format(name="python3"),
+    # The system's python3, and one installed beside it: `-m venv` makes a .venv with the stub python and agent-api.
+    **{name: LOGGING_STUB.format(name=name) + (
+        'case "$*" in\n'
+        f'  *"< (3, 15)"*) exit "${{{variable}:-0}}" ;;\n'
+        '  *"version_info[:2]"*) echo "${PYTHON3_VERSION:-3.12}" ;;\n'
+        '  "-m venv .venv") mkdir -p .venv/bin; cp "$STUB_STATE"/venv/* .venv/bin/ ;;\n'
+        "esac\n") for name, variable in (("python3", "PYTHON3_SUPPORTED_RC"), ("python3.14", "PYTHON314_SUPPORTED_RC"))},
     "agent-api": LOGGING_STUB.format(name="agent-api") + 'echo "agent-api sees OS=$OS" >> "$STUB_LOG"\n',
     "uname": LOGGING_STUB.format(name="uname") + 'echo "${STUB_OS:-Darwin}"\n',
     "id": 'echo "${STUB_UID:-1000}"\n',
@@ -96,7 +103,7 @@ class Run:
 
 
 def run_install(tmp_path: Path, shell: str = "/bin/sh", *, tools=("pkg-config", "brew", "xcode-select"), windows=False,
-                tty=False, rlpycairo=False, brew_off_path=False, private=False, **env_overrides) -> Run:
+                tty=False, rlpycairo=False, brew_off_path=False, private=False, venv_there=True, **env_overrides) -> Run:
     """Copy install.sh into tmp_path with a stubbed .venv and PATH, run it, return what it did."""
     work = tmp_path / "checkout"
     work.mkdir()
@@ -121,10 +128,14 @@ def run_install(tmp_path: Path, shell: str = "/bin/sh", *, tools=("pkg-config", 
     stub(venv / "agent-api", STUBS["agent-api"])
     for name in ("python3", "uname", "id", *tools):
         stub(path / name, STUBS[name])
-    (path / "dirname").symlink_to(shutil.which("dirname"))
+    for name in ("dirname", "rm", "mkdir", "cp"):
+        (path / name).symlink_to(shutil.which(name))
 
     state = tmp_path / "state"
     state.mkdir()
+    shutil.copytree(venv, state / "venv")  # what a stub python's `-m venv` puts there
+    if not venv_there:
+        shutil.rmtree(work / ".venv")
     if rlpycairo:
         (state / "rlPyCairo").touch()
     # The script also looks for Homebrew off PATH, at its usual places -- on a Mac
@@ -139,7 +150,7 @@ def run_install(tmp_path: Path, shell: str = "/bin/sh", *, tools=("pkg-config", 
     env = dict(os.environ)  # keeps the root conftest's session marker
     for name in ("SCARABHIVE_NO_SYSTEM_PACKAGES", "PORT", "SUDO_NEEDS_PASSWORD", "PIP_OPTIONAL_RC",
                  "PIP_CORE_RC", "PKG_CONFIG_RC", "BREW_RC", "APT_RC", "APT_UPDATE_RC", "STUB_OS",
-                 "STUB_UID", "PY_VERSION", "PY_HEADERS_RC", "XCODE_RC", "PIP_OPTIONAL_BROKEN"):
+                 "STUB_UID", "PY_VERSION", "VENV_SUPPORTED_RC", "PYTHON3_SUPPORTED_RC", "PYTHON314_SUPPORTED_RC", "PY_HEADERS_RC", "XCODE_RC", "PIP_OPTIONAL_BROKEN"):
         env.pop(name, None)
     env.update(PATH=str(path), STUB_LOG=str(log), STUB_STATE=str(state), DISPLAY="", WAYLAND_DISPLAY="",
                _SCARABHIVE_BREW_PROBE=str(probe))
@@ -224,6 +235,48 @@ def test_a_failing_optional_install_leaves_svg_off_and_the_install_goes_on(tmp_p
     assert any(OPTIONAL in c for c in run.calls), "fixture: the optional part was never tried"
     assert "Going on without SVG layers" in run.err, run.err
     assert [line for line in run.out.splitlines() if line.startswith(SUMMARY)], run.out
+
+
+# -- Which Python ------------------------------------------------------------
+
+def test_a_python3_too_new_is_passed_over_for_the_one_beside_it(tmp_path):
+    """Fedora 45: python3 is 3.15, which onnxruntime has no wheels for; python3.14 is installed beside it."""
+    run = run_install(tmp_path, tools=("pkg-config", "cc", "python3.14"), STUB_OS="Linux", PKG_CONFIG_RC=0,
+                      venv_there=False, PYTHON3_SUPPORTED_RC=1)
+    assert_went_on(run)
+    assert "python3.14 -m venv .venv" in run.calls and "python3 -m venv .venv" not in run.calls, run.calls
+
+
+def test_without_a_fitting_python_it_says_which_and_installs_nothing(tmp_path):
+    run = run_install(tmp_path, venv_there=False, PYTHON3_SUPPORTED_RC=1)
+    assert run.rc == 1 and "Python 3.11 to 3.14 is needed" in run.err and "dnf install python3.14" in run.err, run.err
+    assert not any("pip install" in call for call in run.calls), run.calls
+
+
+def test_a_venv_of_a_python_too_new_is_made_again(tmp_path):
+    """What the script left behind where it stopped on 3.15 before it checked."""
+    run = run_install(tmp_path, PKG_CONFIG_RC=0, VENV_SUPPORTED_RC=1)
+    assert_went_on(run)
+    assert "making it again" in run.out and "python3 -m venv .venv" in run.calls, (run.out, run.calls)
+
+
+def test_a_fitting_venv_is_kept(tmp_path):
+    run = run_install(tmp_path, PKG_CONFIG_RC=0, PYTHON3_SUPPORTED_RC=1)  # no other Python is even looked for
+    assert_went_on(run)
+    assert not any("-m venv" in call for call in run.calls), run.calls
+
+
+# -- How to log in ------------------------------------------------------------
+
+@pytest.mark.parametrize("display, opens", [("", False), (":0", True)])
+def test_how_to_log_in_is_left_to_the_script_that_waits_for_the_api(tmp_path, display, opens):
+    """Printed before the start, the API's start-up lines push it off the screen."""
+    run = run_install(tmp_path, tools=("pkg-config", "cc"), STUB_OS="Linux", PKG_CONFIG_RC=0, DISPLAY=display, PORT=8123)
+    assert_went_on(run)
+    waits = [call for call in run.calls if "when_it_answers.py" in call]
+    assert waits == ["python scripts/when_it_answers.py http://127.0.0.1:8123 .venv/bin/agent-api"
+                     + (" --open" if opens else "")], run.calls
+    assert "Log in" not in run.out, run.out
 
 
 def test_a_failing_core_install_stops_the_script(tmp_path):
@@ -345,13 +398,17 @@ def test_macos_without_the_command_line_tools_names_them_and_runs_nothing(tmp_pa
     assert "brew install cairo pkg-config" in run.err
 
 
-@pytest.mark.parametrize("tool, command", [
-    ("dnf", "sudo dnf install -y cairo-devel pkgconf-pkg-config gcc python3-devel"),
-    ("pacman", "sudo pacman -S --needed cairo pkgconf gcc"),
-    (None, "install cairo's development files, pkg-config, a C compiler and Python's headers"),
+@pytest.mark.parametrize("tool, env, command", [
+    ("dnf", {}, "sudo dnf install -y cairo-devel pkgconf-pkg-config gcc, then"),
+    ("dnf", {"PY_HEADERS_RC": 1}, "sudo dnf install -y cairo-devel pkgconf-pkg-config gcc python3-devel, then"),
+    # Fedora 45: the .venv is 3.14, python3-devel would bring the headers of 3.15 and the same advice again
+    ("dnf", {"PY_HEADERS_RC": 1, "PY_VERSION": "3.14", "PYTHON3_VERSION": "3.15"},
+     "sudo dnf install -y cairo-devel pkgconf-pkg-config gcc python3.14-devel, then"),
+    ("pacman", {}, "sudo pacman -S --needed cairo pkgconf gcc"),
+    (None, {}, "install cairo's development files, pkg-config, a C compiler and Python's headers"),
 ])
-def test_other_linux_systems_get_the_command_and_nothing_is_run(tmp_path, tool, command):
-    run = run_install(tmp_path, tools=("pkg-config", "sudo") + ((tool,) if tool else ()), STUB_OS="Linux")
+def test_other_linux_systems_get_the_command_and_nothing_is_run(tmp_path, tool, env, command):
+    run = run_install(tmp_path, tools=("pkg-config", "sudo") + ((tool,) if tool else ()), STUB_OS="Linux", **env)
     assert_went_on(run)
     assert not run.called("sudo") and not (tool and run.called(tool)), run.calls
     assert_svg_off(run, command)

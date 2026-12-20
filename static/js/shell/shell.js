@@ -518,9 +518,8 @@ async function openFromLink(sessions) {
 
 /**
  * A first start: while the model behind the default chat has no key (missing, a template's placeholder, no model
- * at all), the Setup panel opens by itself -- after a login the chat could not answer, and the installer's hint in
- * the terminal has long scrolled away under the API's output. Only where the catalogue lists the panel (an admin);
- * a state that cannot be read opens nothing.
+ * at all), the Setup panel opens by itself -- after a login the chat could not answer. Only where the catalogue lists
+ * the panel (an admin); a state that cannot be read opens nothing.
  */
 async function openSetupWhileTheChatHasNoKey() {
   const setup = catalog.panels.find((p) => p.id === 'setup');

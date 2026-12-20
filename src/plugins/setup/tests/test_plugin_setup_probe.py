@@ -3,6 +3,7 @@ only the network edge (registry.build_client); config, agent, profile and factor
 import asyncio
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from agent_system.config.settings import load_settings
@@ -48,6 +49,16 @@ class TestTheProbe:
         result = await probe.probe_chat(config)
 
         assert result["ok"] is False and "401" in result["error"] and "User not found" in result["error"], result
+        assert result["key_refused"] is False, "no status to tell it by: an error's words are not parsed"
+
+    @pytest.mark.parametrize("status, refused", [(401, True), (402, False), (503, False)])
+    async def test_a_401_is_told_as_a_refused_key(self, config, monkeypatch, status, refused):
+        """OpenRouter's words for a wrong key are "User not found."; the panel says what that means."""
+        request = httpx.Request("POST", "https://provider.example/v1/responses")
+        error = httpx.HTTPStatusError("User not found.", request=request, response=httpx.Response(status, request=request))
+        monkeypatch.setattr(probe, "create_llm_from_profile", lambda cfg, profile: Refusing(error=error))
+
+        assert (await probe.probe_chat(config))["key_refused"] is refused
 
     async def test_the_agent_is_the_started_one_and_the_client_the_running_configs(self, config, monkeypatch):
         """As the chat's next message: a reload does not move the entry agent, and the client is built from the config

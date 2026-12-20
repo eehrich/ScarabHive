@@ -46,7 +46,7 @@ Anthropic, Gemini, DeepSeek, or a local model through Ollama, vLLM or llama.cpp.
 
 ## Quick start
 
-You need Python 3.11 or newer (3.12 recommended), git, about 2 GB of disk and an LLM provider.
+You need Python 3.11 to 3.14 (3.12 recommended), git, about 2 GB of disk and an LLM provider.
 For the simplest start, take an [OpenRouter API key](https://openrouter.ai/keys): as shipped,
 every agent that is switched on runs on OpenRouter. To use OpenAI, Anthropic,
 Google Gemini, DeepSeek or a local Ollama instead, point the profiles in `config/llm.yaml` and

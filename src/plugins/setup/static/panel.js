@@ -217,6 +217,15 @@ $('keys').addEventListener('submit', async (event) => {
 // this page's life once shown, so the last step -- the chat answers -- stays readable after the key is set.
 let firstStepsShown = false;
 
+/** Where the provider of a variable hands out its keys; any other variable is its provider's business. */
+const KEY_PAGES = {
+  OPENROUTER_API_KEY: 'https://openrouter.ai/keys',
+  OPENAI_API_KEY: 'https://platform.openai.com/api-keys',
+  ANTHROPIC_API_KEY: 'https://console.anthropic.com/settings/keys',
+  GOOGLE_API_KEY: 'https://aistudio.google.com/apikey',
+  DEEPSEEK_API_KEY: 'https://platform.deepseek.com/api_keys',
+};
+
 function renderFirstSteps(state, probe, testing) {
   const chat = state?.chat ?? {};
   firstStepsShown ||= chat.key === 'missing' || chat.key === 'placeholder';
@@ -224,6 +233,7 @@ function renderFirstSteps(state, probe, testing) {
   if (!firstStepsShown) return;
   const refused = chat.key === 'set' && probe && !probe.ok;  // perhaps the key: it can be replaced here
   const row = (state.keys ?? []).find((key) => key.name === chat.key_name);
+  const keyPage = Object.hasOwn(KEY_PAGES, chat.key_name ?? '') ? KEY_PAGES[chat.key_name] : '';
   let keyStep;
   if (probe?.ok) keyStep = html`${badge('ok', 'Done')} The chat has the key it needs.`;
   else if (chat.key === 'no_model') {
@@ -250,7 +260,9 @@ function renderFirstSteps(state, probe, testing) {
         <input class="pk-input" type="password" name="value" required autocomplete="off"
           data-key="first:${chat.key_name}" placeholder="${{ placeholder: 'replace the placeholder',
             set: 'another key, if the provider refused this one' }[chat.key] ?? 'paste the key'}">
-        <span class="pk-help">Create one on your provider's website. It is saved in <code>config/local.env</code>
+        <span class="pk-help">Create one ${keyPage
+          ? html`at <a href="${keyPage}" target="_blank" rel="noopener noreferrer">${keyPage.replace('https://', '')}</a>`
+          : 'on your provider’s website'} and copy it whole. It is saved in <code>config/local.env</code>
           on this machine, never in the repository.</span></label>
       <div><button type="submit" class="pk-btn pk-btn--primary pk-btn--sm">Save and test the chat</button></div>
     </form>`;
@@ -259,7 +271,10 @@ function renderFirstSteps(state, probe, testing) {
   let testStep = html`<span class="pk-help">After the key: one short request shows whether the provider takes it.</span>`;
   if (testing) testStep = html`<span class="pk-spinner" aria-hidden="true"></span> Testing — up to a minute.`;
   else if (probe?.ok) testStep = html`${badge('ok', 'Done')} The chat answers.`;
-  else if (probe) testStep = html`${badge('danger', 'No answer')} <code>${probe.error}</code> ${testButton}`;
+  else if (probe?.key_refused) {
+    testStep = html`${badge('danger', 'Key refused')} The provider does not accept this key. Check that it was copied
+      whole, or create a new one. ${testButton} <span class="pk-help">Its answer: <code>${probe.error}</code></span>`;
+  } else if (probe) testStep = html`${badge('danger', 'No answer')} <code>${probe.error}</code> ${testButton}`;
   else if (!chat.key || chat.key === 'set') testStep = testButton;
   // a redraw (a test started from the Chat card) must not take what is half typed -- nor put it in another variable's field
   const before = $('firstKey');
@@ -268,7 +283,7 @@ function renderFirstSteps(state, probe, testing) {
     <li><strong>Enter the chat's key.</strong> ${keyStep}</li>
     <li><strong>Test the chat.</strong> ${testStep}</li>
     <li><strong>Start chatting.</strong> ${probe?.ok
-      ? 'Close this panel and write your first message. Everything below can wait.'
+      ? 'Close this panel and write your first message: Ctrl+Enter or the arrow button sends it, Enter starts a new line. Everything below can wait.'
       : html`<span class="pk-help">Once the test answers.</span>`}</li>
   </ol>`);
   const field = $('firstKey')?.querySelector('[name=value]');
@@ -299,7 +314,7 @@ function renderChat(chat, probe, testing) {
   let outcome = html`<p class="pk-help">Not tested yet. A test sends one short request.</p>`;
   if (testing) outcome = html`<p><span class="pk-spinner" aria-hidden="true"></span> Testing — up to a minute.</p>`;
   else if (probe?.ok) outcome = html`<p>${badge('ok', 'Answers')} The chat works.</p>`;
-  else if (probe) outcome = html`<p>${badge('danger', 'No answer')} <code>${probe.error}</code></p>`;
+  else if (probe) outcome = html`<p>${badge('danger', probe.key_refused ? 'Key refused' : 'No answer')} <code>${probe.error}</code></p>`;
   $('chat').setAttribute('aria-busy', String(Boolean(testing)));
   update($('chat'), html`${who}${outcome}`);
   renderFirstSteps(lastState, probe, testing);

@@ -8,7 +8,7 @@ Security issues are not reported through issues or pull requests; see
 
 ## Development setup
 
-ScarabHive needs Python 3.11 or newer; 3.12 is recommended (the Docker image
+ScarabHive needs Python 3.11 to 3.14; 3.12 is recommended (the Docker image
 uses it; CI tests 3.11, 3.12 and 3.14). The server resolves `config/`, `templates/` and
 `static/` relative to the checkout, so install it in **editable** mode.
 
