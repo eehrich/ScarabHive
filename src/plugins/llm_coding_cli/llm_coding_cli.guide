@@ -194,8 +194,14 @@ process: after a restart, and in every one-shot @{tt}agent-cli@{utt} turn, the
 next call starts afresh.
 @{bullet}Cancelling the agent cancels the wait, and coding_cli stops a run
 whose waiting caller is cancelled; a wait that fails for another reason
-stops the run too. A run whose agent's process has ended (a restart) is
-stopped by whoever takes it over or watches it: nobody reads its answer.
+stops the run too. The next message in that session resumes a cancelled run
+whose model had answered at least once, so it still knows what it had done:
+the agent's history holds nothing of it. Not resumed: a run stopped before
+that, an agy run that left outsourced task parts unread (they are kept for
+hours only), and a run that cannot be resumed at all (see above: a restart,
+another model) -- its work is forgotten, its files stay. A run whose agent's
+process has ended (a restart) is stopped by whoever takes it over or watches
+it: nobody reads its answer.
 @{bullet}The answer: the run's final text as the assistant message, no tool
 calls, @{tt}served_by@{utt} @{tt}<provider>:<instance>@{utt}. Usage reports
 cost 0 -- the subscription pays -- and the run's tokens: prompt tokens with

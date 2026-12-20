@@ -6,6 +6,7 @@ detached process, the gateway plugin and the calling agent; only the CLI is repl
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
 import subprocess
@@ -17,6 +18,7 @@ import pytest
 from agent_system import app_state
 from agent_system.config.models import (AgentConfig, AgentSystemConfig, LLMModelConfig, LLMProfile, LLMSystemConfig,
                                         ToolConfig, ToolServerConfig)
+from agent_system.core.cancellation import CancellationToken
 from agent_system.core.request_context import current_run_agent, current_run_session, current_run_user
 from agent_system.llm.models import LLMServerError
 from agent_system.servers.agent.server import Agent
@@ -111,6 +113,29 @@ async def test_a_call_is_a_run_of_the_instance_and_the_next_one_resumes_it(insta
     runs = sorted(server._records(), key=lambda r: r["started_at"])
     assert argv[argv.index("--resume") + 1] == runs[0]["claude_session"] and runs[1]["prior"] == runs[0]["run_id"]
     assert log()["task"] == render(MORE[3:])
+
+
+async def test_the_message_after_a_cancel_resumes_the_stopped_run(instance, log):
+    """Stopped while run_task waits (30 s here), in the middle of its work."""
+    server = instance()
+    asked = [MESSAGES[0], {"role": "user", "content": "WRITE b.txt one\nSLEEP 30"}]
+    token = CancellationToken("req-1")
+    call = asyncio.ensure_future(client().chat_tools(asked, [], cancellation_token=token))
+    for _ in range(200):
+        await asyncio.sleep(0.05)
+        if any((Path(r["worktree"]) / "b.txt").exists() for r in server._records() if r.get("worktree")):
+            break
+    else:
+        pytest.fail("the run never wrote its file")
+    token.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(call, 20)
+    stopped, = server._records()
+    assert stopped["state"] == "cancelled"
+    more = [*asked, {"role": "user", "content": "Shorter."}]
+    await client().chat_tools(more, [])
+    argv = log()["argv"]
+    assert argv[argv.index("--resume") + 1] == stopped["claude_session"] and log()["task"] == render(more[2:])
 
 
 async def test_a_resume_the_instance_refuses_starts_a_fresh_run(instance, log):

@@ -13,7 +13,7 @@ from agent_system import app_state
 from agent_system.config.models import AgentSystemConfig, LLMModelConfig, ToolServerConfig
 from agent_system.core.cancellation import CancellationToken
 from agent_system.core.request_context import current_run_session, current_run_user
-from agent_system.llm.models import LLMConnectionError, LLMQuotaExhaustedError, LLMServerError
+from agent_system.llm.models import ChatMessage, LLMConnectionError, LLMQuotaExhaustedError, LLMServerError
 from agent_system.tools.base import ToolServer, ToolServerRegistry
 from agent_system.tools.status import current_request_id
 from plugins.llm_coding_cli import client as client_module
@@ -36,11 +36,16 @@ class _Instance(ToolServer):
         self.waiting = asyncio.Event()
         self.cancelled = False
         self.stopped = False             # by cancel_run
+        self.waits_as = "r1"             # the run a "hang" in run_task is of
         self.stop_answer: dict[str, Any] = {}    # what cancel_run adds to its answer (a stopped run's usage)
 
     async def _answer(self, name, params):
-        self.calls.append((name, {k: v for k, v in params.items() if k != "_status"}))
+        self.calls.append((name, {k: v for k, v in params.items() if k not in ("_status", "_on_started")}))
         answer = self.answers.pop(0)
+        # as the instance does: the run started, its id is told before the call waits for its end
+        if name == "run_task" and not isinstance(answer, BaseException) and (
+                not isinstance(answer, dict) or answer.get("status") != "error"):
+            params["_on_started"](answer["run_id"] if isinstance(answer, dict) else self.waits_as)
         if isinstance(answer, BaseException):
             raise answer
         if answer in ("hang", "hang unheard"):
@@ -451,7 +456,8 @@ class TestCalls:
         assert [p.get("resume") for _, p in server.calls] == [None, "r1", None]
 
     @pytest.mark.parametrize("ending", [{"status": "success", "run_id": "r2", "state": "failed", "turns": 3},
-                                        done("", run_id="r2")], ids=["failed", "no_answer"])
+                                        {**done("", run_id="r2"), "model_answered": True}],
+                             ids=["failed", "no_answer"])
     async def test_a_resumed_run_that_failed_is_not_resumed_from_again(self, instance, ending):
         """It went on, so the CLI's conversation holds its turns -- whether it answered or not."""
         server = instance(done(), ending, done("third", run_id="r3"))
@@ -459,7 +465,7 @@ class TestCalls:
         two = MESSAGES + [{"role": "assistant", "content": "the answer"}, {"role": "user", "content": "Shorter."}]
         with pytest.raises(LLMServerError):
             await client().chat_tools(two, [])
-        await client().chat_tools(two, [])
+        await client().chat_tools(two + [{"role": "user", "content": "Go on."}], [])
         assert [p.get("resume") for _, p in server.calls] == [None, "r1", None]
 
     async def test_a_resume_held_up_for_another_reason_is_not_started_fresh(self, instance):
@@ -874,6 +880,156 @@ class TestCancel:
         assert not server.cancelled, "the stand-in's wait heard the cancel: this test would prove nothing"
         assert server.stopped and ("cancel_run", "r1") in [(n, p.get("run_id")) for n, p in server.calls]
 
+    async def _cancelled(self, server, messages, llm=None):
+        """One model call the user cancels while its run works."""
+        token = CancellationToken("req-1")
+        server.waiting.clear()
+        call = asyncio.ensure_future((llm or client()).chat_tools(messages, [], cancellation_token=token))
+        await asyncio.wait_for(server.waiting.wait(), 5)
+        token.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(call, 5)
+
+    async def test_a_run_cancelled_while_run_task_still_waits_is_gone_on_with(self, instance):
+        """run_task waits minutes before it answers with the run's id: most cancels land there."""
+        server = instance("hang", done("second", run_id="r2"))
+        server.stop_answer = {"model_answered": True, "usage": {"input_tokens": 60, "output_tokens": 400}}
+        booked = []
+
+        async def post(info):
+            booked.append(info["unanswered_usage"])
+
+        llm = client()
+        llm._on_post_llm_response = post
+        await self._cancelled(server, MESSAGES, llm)
+        await client().chat_tools(MESSAGES + [{"role": "user", "content": "It has only 512 MB."}], [])
+        assert [(n, p.get("resume")) for n, p in server.calls] \
+            == [("run_task", None), ("cancel_run", None), ("run_task", "r1")]
+        assert [b and b["completion_tokens"] for b in booked] == [400], "what it spent was not booked"
+
+    async def test_the_hooks_notes_at_the_end_of_a_stopped_call_do_not_cost_the_run(self, instance):
+        """The session drops a note no answer follows (answered_history): the next call comes without it."""
+        server = instance("hang", done("second", run_id="r2"))
+        server.stop_answer = {"model_answered": True}
+        asked = [ChatMessage(**m) for m in MESSAGES]
+        note = ChatMessage(role="developer", content="Two tasks are open.", injected_by="todo")
+        await self._cancelled(server, [*asked, note])
+        await client().chat_tools([*asked, ChatMessage(role="user", content="It has only 512 MB."), note], [])
+        second = server.calls[-1][1]
+        assert second.get("resume") == "r1" and "Write the scene." not in second["task"]
+
+    async def test_a_note_in_front_of_the_task_does_not_cost_the_run(self, instance):
+        """A project's instructions stand behind the system prompt: unanswered, the session drops them and the next
+        call puts them there again."""
+        server = instance("hang", done("second", run_id="r2"))
+        server.stop_answer = {"model_answered": True}
+        system, asked = (ChatMessage(**m) for m in MESSAGES)
+        note = ChatMessage(role="developer", content="AGENTS.md says: tabs.", injected_by="project_instructions")
+        await self._cancelled(server, [system, note, asked])
+        await client().chat_tools([system, note, asked, ChatMessage(role="user", content="It has only 512 MB.")], [])
+        second = server.calls[-1][1]
+        assert second.get("resume") == "r1" and second["task"] == "## user\n\nIt has only 512 MB."
+
+    async def test_a_stopped_resume_after_a_refused_step_keeps_the_work_before_it(self, instance):
+        """The call went on from r0, its r1 ended on a refused step and r1's resume r2 was stopped before it did
+        anything: r0's conversation holds r1's work, so it is not forgotten."""
+        server = instance(done(run_id="r0"), silent("r1"), "hang", done("fourth", run_id="r3"), cli="antigravity")
+        llm = client("antigravity")
+        await llm.chat_tools(MESSAGES, [])
+        server.waits_as = "r2"
+        two = MESSAGES + [{"role": "assistant", "content": "the answer"}, {"role": "user", "content": "Shorter."}]
+        await self._cancelled(server, two, llm)
+        await llm.chat_tools(two + [{"role": "user", "content": "Go on."}], [])
+        assert [p.get("resume") for n, p in server.calls if n == "run_task"] == [None, "r0", "r1", "r0"]
+
+    async def test_a_second_cancel_before_anything_was_done_keeps_the_first_run(self, instance):
+        server = instance("hang", "hang", done("third", run_id="r3"))
+        server.stop_answer = {"model_answered": True}
+        await self._cancelled(server, MESSAGES)
+        server.stop_answer, server.waits_as = {}, "r2"
+        two = MESSAGES + [{"role": "user", "content": "It has only 512 MB."}]
+        await self._cancelled(server, two)
+        await client().chat_tools(two + [{"role": "user", "content": "And no network."}], [])
+        runs = [p for name, p in server.calls if name == "run_task"]
+        assert [p.get("resume") for p in runs] == [None, "r1", "r1"]
+        assert "It has only 512 MB." in runs[2]["task"] and "And no network." in runs[2]["task"]
+
+    async def test_a_fresh_run_after_a_refused_resume_is_the_one_gone_on_with(self, instance):
+        refused = {"status": "error", "error": "worktree gone", "code": "resume_refused"}
+        server = instance(done(), refused, "hang", done("third", run_id="r3"))
+        await client().chat_tools(MESSAGES, [])
+        server.stop_answer, server.waits_as = {"model_answered": True}, "r2"
+        two = MESSAGES + [{"role": "assistant", "content": "the answer"}, {"role": "user", "content": "Shorter."}]
+        await self._cancelled(server, two)
+        await client().chat_tools(two + [{"role": "user", "content": "Go on."}], [])
+        assert [p.get("resume") for n, p in server.calls if n == "run_task"] == [None, "r1", None, "r2"]
+
+    async def test_a_stopped_fresh_run_outranks_the_older_run_its_notes_made_longer(self, instance):
+        """A stopped run is counted without the hooks' notes, an answered one with them: the run gone on with is the
+        one whose messages reach furthest into the next call's."""
+        refused = {"status": "error", "error": "worktree gone", "code": "resume_refused"}
+        server = instance(done(run_id="r0"), refused, "hang", done("third", run_id="r3"))
+        system, asked = (ChatMessage(**m) for m in MESSAGES)
+        notes = [ChatMessage(role="developer", content=f"note {i}", injected_by="todo") for i in range(3)]
+        one = [system, *notes, asked]
+        await client().chat_tools(one, [])
+        server.stop_answer, server.waits_as = {"model_answered": True}, "r2"
+        two = one + [ChatMessage(role="assistant", content="the answer"), ChatMessage(role="user", content="Shorter.")]
+        await self._cancelled(server, two)
+        await client().chat_tools(two + [ChatMessage(role="user", content="Go on.")], [])
+        assert [p.get("resume") for n, p in server.calls if n == "run_task"] == [None, "r0", None, "r2"]
+
+    async def test_the_second_run_after_a_lost_login_is_the_one_gone_on_with(self, instance, monkeypatch):
+        monkeypatch.setattr(client_module, "AUTH_RETRY_S", 0)
+        monkeypatch.setattr(client_module, "_login_lost_until", {})
+        lost = {"status": "success", "run_id": "r1", "state": "failed", "turns": 0,
+                "result": "authentication failed or timed out"}
+        server = instance(lost, "hang", done("third", run_id="r3"), cli="antigravity")
+        server.stop_answer, server.waits_as = {"model_answered": True}, "r2"
+        await self._cancelled(server, MESSAGES, client("antigravity"))
+        await client("antigravity").chat_tools(MESSAGES + [{"role": "user", "content": "Go on."}], [])
+        assert [p.get("resume") for n, p in server.calls if n == "run_task"] == [None, None, "r2"]
+
+    @pytest.mark.parametrize("heard", ["hang", "hang unheard"])
+    async def test_the_message_after_a_cancel_goes_on_with_the_stopped_run(self, instance, heard):
+        """The agent's history holds nothing of what the stopped run did: only its own conversation does."""
+        running = {"status": "success", "run_id": "r1", "state": "running"}
+        server = instance(running, heard, {**running, "run_id": "r2"}, heard, done("third", run_id="r3"))
+        server.stop_answer = {"model_answered": True}
+        await self._cancelled(server, MESSAGES)
+        two = MESSAGES + [{"role": "user", "content": "It has only 512 MB."}]
+        await self._cancelled(server, two)
+        assert [r[0] for r in client_module._conversations[("cc", "", "", "ada", "sess-1")]] == ["r2"], \
+            "r1's conversation holds r2's turns: nothing goes on from r1's history any more"
+        three = two + [{"role": "user", "content": "And no network."}]
+        await client().chat_tools(three, [])
+        runs = [p for name, p in server.calls if name == "run_task"]
+        assert [p.get("resume") for p in runs] == [None, "r1", "r2"]
+        assert [p["task"] for p in runs[1:]] == ["## user\n\nIt has only 512 MB.", "## user\n\nAnd no network."]
+
+    @pytest.mark.parametrize("stopped", [{}, {"model_answered": False}, {"model_answered": True, "state": "failed"},
+                                         {"model_answered": True, "status": "error"},
+                                         {"model_answered": True, "unread_parts": [3]}])
+    async def test_a_run_stopped_before_its_model_answered_is_not_resumed(self, instance, stopped):
+        """Its conversation may be missing or lack the task: the next call brings the whole one."""
+        server = instance({"status": "success", "run_id": "r1", "state": "running"}, "hang", done(run_id="r2"))
+        server.stop_answer = stopped
+        await self._cancelled(server, MESSAGES)
+        await client().chat_tools(MESSAGES + [{"role": "user", "content": "It has only 512 MB."}], [])
+        [_, second] = [p for name, p in server.calls if name == "run_task"]
+        assert "resume" not in second and "Write the scene." in second["task"]
+
+    async def test_a_stopped_turn_asked_again_is_gone_on_from_in_its_second_run(self, instance):
+        """Both runs were given the same messages; the history goes on from the one that answered."""
+        server = instance({"status": "success", "run_id": "r1", "state": "running"}, "hang",
+                          done("the answer", run_id="r2"), done("shorter", run_id="r3"))
+        server.stop_answer = {"model_answered": True}
+        await self._cancelled(server, MESSAGES)
+        await client().chat_tools(MESSAGES, [])
+        await client().chat_tools(MESSAGES + [{"role": "assistant", "content": "the answer"},
+                                              {"role": "user", "content": "Shorter."}], [])
+        runs = [p for name, p in server.calls if name == "run_task"]
+        assert [p.get("resume") for p in runs] == [None, None, "r2"] and runs[2]["task"] == "## user\n\nShorter."
 
     async def test_a_stopped_run_reports_what_it_spent_as_never_answered(self, instance):
         """The run's end (cancel_run) carries what it spent until the stop; the call raises, so the agent's

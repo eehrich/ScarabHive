@@ -385,6 +385,9 @@ class CodingCliServer(RunRequest, RunSweep, RunRecords, RunLifecycle, RunEnding,
         except _Refused as refused:
             return await self._fail(status, refused.message, **refused.extra)
         run_id = record["run_id"]
+        on_started = params.get("_on_started")
+        if callable(on_started):
+            on_started(run_id)      # a caller stopped while this call waits gets no answer, and no id from it
         try:
             return await self._answer(status, record, monitor, ask.task, ask.mode, params.get("_request_id"),
                                       ask.session_id, ask.user_id, ask.wake,

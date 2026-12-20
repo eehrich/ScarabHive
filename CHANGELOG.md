@@ -196,6 +196,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A coding CLI as the model (`claude-code-*`, `agy-*`): after a cancelled turn the next message started over, knowing
+  nothing of the files already written and the questions already answered. It now goes on in the stopped run's
+  conversation, once that run's model had answered.
 - The first search of the help on a new installation showed nothing until its index was built, half a minute to some
   minutes. After two seconds it now answers with the pages that contain every word, says that the index is being
   prepared, and puts the ranking in their place when it is ready. `/help` in the terminal says why it waits.

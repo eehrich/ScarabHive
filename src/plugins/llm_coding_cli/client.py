@@ -5,8 +5,8 @@ conversation as one task, runs its own tool loop -- the tools of the instance's 
 the agent's own, where the workdir's gateway says ``caller`` -- and its final answer comes back as the assistant
 message, without tool calls. A later call of the same session --
 a nudge or format correction in the same agent run, the next turn of a continued sub-agent -- resumes that CLI run
-with the messages added since. Whatever keeps the CLI from answering raises an error the chain moves on at: the
-next link answers instead.
+with the messages added since; so does the turn after a cancelled one. Whatever keeps the CLI from answering raises
+an error the chain moves on at: the next link answers instead.
 """
 from __future__ import annotations
 
@@ -36,12 +36,13 @@ CLI_OF = {"claude_code": "claude", "antigravity": "antigravity"}
 MEDIA_OF = {"claude_code": (True, False), "antigravity": (True, True)}
 #: The CLI runs a later call of their session may go on with: (instance, the entry's model and effort, user,
 #: session) -> its last runs, newest last, each (run id, how many messages it was given, their fingerprint, the
-#: fingerprint of its answer). In this process, not one client's: a continued sub-agent is built anew, with clients
-#: of its own. Several per session: a hook's own call in between (another conversation) must not cost the agent's
-#: its run. By model and effort: coding_cli resumes a run on what that run asked for, so a call that asks for
-#: another -- or for none, the instance's own -- starts a run of its own instead of inheriting the last one's
-#: (a chat switched back from thinking_level max went on at max).
-_conversations: "OrderedDict[tuple[str, ...], list[tuple[str, int, str, str]]]" = OrderedDict()
+#: fingerprint of its answer -- "" for a run the user stopped, which gave none). In this process, not one client's: a
+#: continued sub-agent is built anew, with clients of its own. Several per session: a hook's own call in between
+#: (another conversation) must not cost the agent's its run. By model and effort: coding_cli resumes a run on what
+#: that run asked for, so a call that asks for another -- or for none, the instance's own -- starts a run of its own
+#: instead of inheriting the last one's (a chat switched back from thinking_level max went on at max).
+#: Per session: (run id, messages counted, their fingerprint, the answer's digest, counted without notes).
+_conversations: "OrderedDict[tuple[str, ...], list[tuple[str, int, str, str, bool]]]" = OrderedDict()
 MAX_REMEMBERED_SESSIONS = 256
 #: What a call that brought no run's counts reports: nothing, at no cost. Never the size of the agent's context:
 #: the CLI's run is a conversation of its own, its counts summed over its model calls -- the usage store keeps them as
@@ -191,6 +192,14 @@ def render(messages: list[Any]) -> str:
     return render_with_media(messages, allow_images=False, allow_audio=False)[0]
 
 
+def _not_notes(messages: list[Any]) -> list[int]:
+    """Where *messages* hold no hook's volatile note: one a stopped turn ended on, or one put in front of the task (a
+    project's instructions), is gone or rebuilt in the next call -- the session keeps no unanswered note."""
+    from agent_system.servers.agent.components.session_tracking import is_volatile_note
+
+    return [i for i, m in enumerate(messages) if not is_volatile_note(m)]
+
+
 def _fingerprint(messages: list[Any]) -> str:
     """The messages' text and every part that is not text, as they stand in the messages: a tool result's file by
     its description (path, hash), not read again -- a file gone since must not make a conversation another one, and
@@ -270,6 +279,15 @@ EFFORT_OF = {"minimal": "low", "low": "low", "medium": "medium", "high": "high",
 def _refused_resume(answer: Any) -> bool:
     """coding_cli refused to go on with the run it was asked to resume: said by its code, not its words."""
     return isinstance(answer, dict) and answer.get("status") == "error" and answer.get("code") == RESUME_REFUSED
+
+
+def _can_go_on(answer: Any) -> bool:
+    """A stopped run whose conversation is worth resuming: its model had answered. One stopped before that may have
+    left no conversation, or one without its task -- resumed with the next message alone it would know neither. Nor
+    one with outsourced task parts left unread: they are kept for hours only, and a later resume would miss them."""
+    return (isinstance(answer, dict) and bool(answer.get("run_id")) and answer.get("status") != "error"
+            and answer.get("state") != "failed" and answer.get("model_answered") is True
+            and not answer.get("unread_parts"))
 
 
 def _short_of_memory(answer: Any) -> bool:
@@ -404,6 +422,7 @@ class CodingCliClient(LLMClient):
                     args.pop("resume")
                     if "_media" not in fresh:
                         args.pop("_media", None)
+                    answer = None           # answered: a notice from here on is the fresh run's
                     started = time.monotonic()
                     await self._pre(args)
                     posted = False
@@ -420,6 +439,7 @@ class CodingCliClient(LLMClient):
                     from plugins.llm_common.cancellation import await_call
 
                     await await_call(asyncio.ensure_future(asyncio.sleep(AUTH_RETRY_S)), cancellation_token)
+                    answer = None           # it spent nothing; stopped from here on, the second run's end counts
                     answer = await self._run(server, args, user, session, request_id, cancellation_token, room)
                     if self._login_raced(answer, login):
                         _login_lost_until[login] = time.monotonic() + LOGIN_LOST_S
@@ -483,25 +503,43 @@ class CodingCliClient(LLMClient):
                 # (spent) reach a post_llm_call -- the notice carries them to be booked
                 await self._post(answer, f"{type(error).__name__}: {error}" if error is not None else None, started,
                                  unanswered=_summed(*spent, _usage(answer)) if error is not None else None)
-            if "resume" in args and not (isinstance(answer, dict) and answer.get("status") == "error"):
-                # The run it resumed went on, ended well or not (a cancel, a failed or cut run): the CLI's
-                # conversation holds the new turns, one that went on from the old run's history would get them twice.
-                # Only a refusal before the start (coding_cli's error answer) leaves it as it was.
+            stopped = isinstance(error, asyncio.CancelledError)
+            goes_on = stopped and _can_go_on(answer)
+            if ("resume" in args and not (isinstance(answer, dict) and answer.get("status") == "error")
+                    and (goes_on or not stopped)):
+                # The run it resumed went on, ended well or not (a failed or cut run): the CLI's conversation holds
+                # the new turns, one that went on from the old run's history would get them twice. Two leave it as it
+                # was: a refusal before the start (coding_cli's error answer), and a run stopped before its model
+                # answered -- forgetting the conversation costs all its work, keeping it one message told twice.
                 went_on.append(args["resume"])
-            if went_on:
+            if went_on and (goes_on or not stopped):
+                # A stopped run that did not go on leaves every conversation as it was: one of them holds the work
+                # of this call's earlier runs, resumed it tells the next message once more at worst.
                 kept = [r for r in _conversations.get(key, []) if r[0] not in went_on]
                 if kept:
                     _conversations[key] = kept
                 else:
                     _conversations.pop(key, None)
-        runs = [r for r in _conversations.pop(key, []) if r[0] != answer["run_id"]]
-        _conversations[key] = (runs + [(answer["run_id"], len(messages), _fingerprint(messages),
-                                        _answer_digest(text))])[-RUNS_PER_SESSION:]
-        while len(_conversations) > MAX_REMEMBERED_SESSIONS:
-            _conversations.popitem(last=False)
+            if goes_on:
+                # The agent's history holds nothing of a stopped run's work, only the CLI's conversation does: the
+                # user's next message goes on there, or the files it wrote and the questions it asked are forgotten.
+                # Known by its messages without the hooks' notes: the next call holds none of them, or rebuilt.
+                self._remember(key, answer["run_id"], [messages[i] for i in _not_notes(messages)], "", without_notes=True)
+        self._remember(key, answer["run_id"], messages, _answer_digest(text))
         return {"assistant": {"role": "assistant", "content": text,
                               "served_by": f"{self.provider}:{self.instance}"},
                 "usage": _summed(*spent, _usage(answer)), "finish_reason": "stop"}
+
+    @staticmethod
+    def _remember(key: tuple[str, ...], run_id: str, messages: list[Any], answered: str, *,
+                  without_notes: bool = False) -> None:
+        """A later call whose messages go on from these may resume this run (_going_on); *without_notes*: they were
+        counted without the hooks' notes, and a later call's are too."""
+        runs = [r for r in _conversations.pop(key, []) if r[0] != run_id]
+        entry = (run_id, len(messages), _fingerprint(messages), answered, without_notes)
+        _conversations[key] = (runs + [entry])[-RUNS_PER_SESSION:]
+        while len(_conversations) > MAX_REMEMBERED_SESSIONS:
+            _conversations.popitem(last=False)
 
     async def _pre(self, args: dict) -> None:
         payload = args
@@ -537,25 +575,34 @@ class CodingCliClient(LLMClient):
     @staticmethod
     def _going_on(messages: list[Any], key: tuple[str, ...], *,
                   allow_images: bool = False, allow_audio: bool = False) -> dict | None:
-        """The task that resumes a run of this session which these messages go on from -- the longest such
-        conversation --, or None: a history compacted since, another conversation (a hook's own call), nothing new
-        start a run of their own, or the CLI would answer another conversation."""
-        for run_id, count, fingerprint, answered in sorted(_conversations.get(key, []), key=lambda r: -r[1]):
-            if count >= len(messages) or _fingerprint(messages[:count]) != fingerprint:
+        """The task that resumes a run of this session which these messages go on from -- the one reaching furthest
+        into them, the newest of equals (a stopped turn asked again) --, or None: a history compacted
+        since, another conversation (a hook's own call), nothing new start a run of their own, or the CLI would answer
+        another conversation."""
+        best: tuple[int, str, str] | None = None     # where its messages end in these, the run, its answer's digest
+        for run_id, count, fingerprint, answered, without_notes in reversed(_conversations.get(key, [])):
+            at = _not_notes(messages) if without_notes else range(len(messages))
+            if count >= len(at) or _fingerprint([messages[i] for i in at[:count]]) != fingerprint:
                 continue
-            added = messages[count:]
-            # Its own answer, as the agent keeps it, is the CLI's last turn already.
-            if (_field(added[0], "role") == "assistant" and not _field(added[0], "tool_calls")
-                    and _answer_digest(_text(_field(added[0], "content"))) == answered):
-                added = added[1:]
-            task, added_media = render_with_media(added, allow_images=allow_images, allow_audio=allow_audio)
-            if not task.strip():
-                return None
-            out: dict[str, Any] = {"task": task, "resume": run_id}
-            if added_media:
-                out["_media"] = added_media
-            return out
-        return None
+            # Ranked by where it ends in these messages, not by its count: a stopped run's leaves the notes out.
+            end = at[count - 1] + 1 if count else 0  # the notes behind its last message come along
+            if best is None or end > best[0]:
+                best = (end, run_id, answered)
+        if best is None:
+            return None
+        end, run_id, answered = best
+        added = messages[end:]
+        # Its own answer, as the agent keeps it, is the CLI's last turn already.
+        if (_field(added[0], "role") == "assistant" and not _field(added[0], "tool_calls")
+                and _answer_digest(_text(_field(added[0], "content"))) == answered):
+            added = added[1:]
+        task, added_media = render_with_media(added, allow_images=allow_images, allow_audio=allow_audio)
+        if not task.strip():
+            return None
+        out: dict[str, Any] = {"task": task, "resume": run_id}
+        if added_media:
+            out["_media"] = added_media
+        return out
 
     def _server(self) -> Any:
         from agent_system import app_state
@@ -582,10 +629,12 @@ class CodingCliClient(LLMClient):
         # call_with_status routes the status by request_id and hands it on as _request_id, which run_task reads
         # (the prefix of the run's grant).
         context = {"_user_id": user, "_session_id": session, "request_id": request_id}
+        begun: list[str] = []       # the run's id once it started: run_task itself waits minutes before it answers
 
         async def drive() -> dict:
-            answer = await self._start_when_room(server, args, context, room if room is not None else {})
             try:
+                answer = await self._start_when_room(server, {**args, "_on_started": begun.append}, context,
+                                                     room if room is not None else {})
                 while isinstance(answer, dict) and answer.get("state") == "running":
                     answer = await server.call_with_status(f"{self.instance}_get_run", {
                         "run_id": answer["run_id"], "wait_s": WAIT_S, "stop_if_cancelled": True, **context})
@@ -593,13 +642,15 @@ class CodingCliClient(LLMClient):
                 # get_run stops the run only when the cancel lands in its handler; one that lands around it (its
                 # status scope publishing) would leave the run going on the subscription, its answer thrown away.
                 # So would a get_run that raised: the chain moves on, and the run would work on with the agent's
-                # tools for an answer nobody reads.
-                with contextlib.suppress(Exception):
-                    stopped = await asyncio.shield(server.call_with_status(f"{self.instance}_cancel_run",
-                                                                           {"run_id": answer["run_id"], **context}))
-                    # the stopped run's end, with what it spent: chat_tools reports it, nobody gets an answer
-                    if room is not None and isinstance(stopped, dict):
-                        room["stopped"] = stopped
+                # tools for an answer nobody reads. One cancelled while run_task waited is stopped by it already:
+                # asked all the same for its end.
+                if begun:
+                    with contextlib.suppress(Exception):
+                        stopped = await asyncio.shield(server.call_with_status(
+                            f"{self.instance}_cancel_run", {"run_id": begun[-1], **context}))
+                        # the stopped run's end, with what it spent: chat_tools reports it, nobody gets an answer
+                        if room is not None and isinstance(stopped, dict):
+                            room["stopped"] = stopped
                 raise
             return answer
 
