@@ -511,12 +511,21 @@ def test_the_coder_and_its_sub_agents_share_one_set_of_models(config):
 
 
 @pytest.mark.parametrize("agent, tier, follows", [
-    ("coder", None, False), ("coder_explorer", "worker", True), ("coder_tester", "worker", True),
+    ("coder", None, True), ("coder_explorer", "worker", True), ("coder_tester", "worker", True),
     ("coder_reviewer", None, True)])
-def test_the_searching_and_testing_start_cheap_and_only_sub_agents_follow_the_chat(config, agent, tier, follows):
+def test_the_searching_and_testing_start_cheap_and_all_follow_the_chat(config, agent, tier, follows):
     """With one set of chains the default tier is all that keeps the explorer and the tester off the dear model."""
     agent_config = _agent_config(config, agent)
     assert (agent_config.model_tier, agent_config.inherit_parent_llm) == (tier, follows)
+
+
+def test_the_coder_is_told_of_the_fork_its_manager_starts_and_ultra_is_not(config):
+    """coder_ultra inherits the prompt, but has its workflows write, one builder at a time."""
+    fork = _agent_config(config, "coder").fixed_vars["harness_fork"]
+    assert fork in get_tool_server_config("coder_sam", config).allowed_agents
+    told = f'agent_type="{fork}"'
+    assert told in _rendered_prompt(config, "coder")
+    assert told not in _rendered_prompt(config, "coder_ultra", tools=["stategraph_run_workflow"])
 
 
 def test_the_shared_models_are_no_agent(config):
@@ -829,8 +838,8 @@ def test_a_specialised_coder_names_its_own_instances_everywhere():
 
     names = {"harness_fs": "my_fs", "harness_shell": "my_shell", "harness_pipe": "my_pipe", "harness_okf": "my_okf",
              "okf_bundle": "data/okf/my", "harness_sam": "my_sam", "harness_explorer": "my_explorer",
-             "harness_reviewer": "my_reviewer", "harness_tester": "my_tester", "harness_scratch": "data/my/tmp",
-             "harness_project_root": "data/my/root"}
+             "harness_reviewer": "my_reviewer", "harness_tester": "my_tester", "harness_fork": "my_coder",
+             "harness_scratch": "data/my/tmp", "harness_project_root": "data/my/root"}
     config = load_settings()
     assert set(names) == set(_agent_config(config, "coder").fixed_vars), "the coder names more or fewer than this sets"
     config.plugins.servers["my_coder"] = ToolServerConfig.model_validate(
@@ -851,6 +860,7 @@ def test_a_specialised_coder_names_its_own_instances_everywhere():
     assert preloaded == ["my_fs_grep_search", "my_fs_semantic_search"]
     assert "`data/okf/my` — **pass as `bundle` to every `my_okf` call.**" in prompt
     assert "my_sam_manage_sub_agent(" in prompt and "`my_reviewer`" in prompt and "`my_fs_semantic_search`" in prompt
+    assert 'agent_type="my_coder"' in prompt and 'agent_type="coder"' not in prompt
     assert "{{" not in prompt and "{{" not in wiring, "a placeholder left unfilled"
     coder = re.compile(r"coder_(fs|shell|pipe|okf|sam|explorer|reviewer|tester)|data/okf/coder|\.scratch")
     assert not coder.search(prompt), f"the prompt still names the coder's: {coder.findall(prompt)}"

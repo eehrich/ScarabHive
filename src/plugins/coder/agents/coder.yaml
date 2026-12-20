@@ -53,6 +53,9 @@ plugins:
         coder_list_available_tools: "List the coding tools available (files, shell, sub-agents, skills)"
 
       agent_config:
+        # Started by another agent, as a fork or as coder_ultra's builder, it runs on the model picked in that chat.
+        inherit_parent_llm: true
+
         # A real change is many turns: read, edit, run tests, react to a
         # failure, review, fix. 300 is a safety net, not a target.
         max_steps: 300
@@ -88,6 +91,7 @@ plugins:
           harness_explorer: coder_explorer  # the three sub-agents it starts
           harness_reviewer: coder_reviewer
           harness_tester: coder_tester
+          harness_fork: coder               # itself, to write in parallel
           harness_scratch: "data/workspace/.scratch"  # throwaway work
           harness_project_root: "."         # AGENTS.md: harness_fs's own "." -- see the hook below
 
@@ -101,7 +105,7 @@ plugins:
           allowed:
             - "+{{ harness_fs }}/*"         # read/write inside the sandbox
             - "+{{ harness_shell }}/*"      # builds, tests, git (read)
-            - "+{{ harness_sam }}/*"        # explorer, reviewer, tester
+            - "+{{ harness_sam }}/*"        # explorer, reviewer, tester, a fork
             - "+skills/*"                   # read the bundled reference files
             - "+todo/*"                     # the task list, visible across turns
             - "+{{ harness_pipe }}/*"       # one script chains its tool calls (tools.yaml)

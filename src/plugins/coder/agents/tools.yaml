@@ -231,13 +231,13 @@ plugins:
 
     # Sub-agent manager for the harness roles.
     #
-    # Nesting is capped at 2: coder -> role sub-agent, and there it ends. The
-    # roles are leaves by design, none of them owns a manager, so a review
+    # Nesting is capped at 2: coder -> fork -> role sub-agent, and there it ends.
+    # The roles are leaves by design, none of them owns a manager, so a review
     # cannot start a review.
     coder_sam:
       type: sub_agent_manager
       enabled: true
-      description: "coder harness: explorer, reviewer and test-runner sub-agents"
+      description: "coder harness: explorer, reviewer and test-runner sub-agents, and forks of the coder"
       max_nesting_depth: 2
       # 12, so that one round of /swarm does not archive its own instances; how
       # many of them run at once is the next key, the others wait their turn.
@@ -250,6 +250,7 @@ plugins:
         - coder_explorer
         - coder_reviewer
         - coder_tester
+        - coder                     # fork self: a second writer, in a worktree of its own
       hook_config:
         enabled: true
         inject_sub_agent_context:

@@ -2,7 +2,7 @@
 name: coding-harness
 description: The working loop for a coding change — understand the real flow before editing, plan as a task list, fix the root cause rather than the reported symptom, verify what you claim, and have the finished change attacked before calling it done. Use for any request to write, fix, refactor or review code.
 metadata:
-  version: '1.3.0'
+  version: '1.3.1'
 ---
 
 # The loop
@@ -128,17 +128,26 @@ state the question as a question.
 
 # A second writer gets a worktree of its own
 
-`coder_ultra` can start a `coder` that writes while you keep working, one at a
-time. Give it a git worktree in the scratch folder your prompt names
-(`<project>-<what>/` in it), on a branch of its own. Two writers in one tree
-build over each other's files.
+You can start a fork of yourself that writes while you keep working, when your
+prompt says so: for a part of a large change that has files of its own. A small
+or connected change you write yourself, and any change in a project whose files
+`git ls-files` does not list there: a worktree would not hold them.
+
+Give the fork a git worktree in the scratch folder your prompt names
+(`<project>-<what>/` in it), on a branch of its own. Two writers in one tree build
+over each other's files. Create it by absolute path, a relative one counts from
+where git runs: `git worktree add -b <branch> <absolute path>`. If that folder is
+out of git's reach, write the part yourself.
 
 - The worktree holds only the last commit. If the writer needs your
-  uncommitted changes, it commits your diff first, as a commit of its own.
-  That commit counts as already landed.
+  uncommitted changes, carry them over first, new files included, as a commit of
+  their own on its branch. That commit counts as already landed.
 - A sub-agent starts in your project, not in the worktree. The brief says:
-  - `cwd=<worktree>` on every shell call;
-  - absolute paths in the file tools;
+  - that it is a fork, which starts no other fork;
+  - the worktree, as `git worktree list` prints it: `cwd=<worktree>` on every
+    shell call, absolute paths below it in the file tools;
+  - to search with `git grep` there: the search tools find the project's files,
+    not the worktree's;
   - `git rev-parse --show-toplevel` must name the worktree before its first
     commit;
   - the branch;
@@ -149,6 +158,9 @@ build over each other's files.
   `git diff <last landed> <branch> --binary | git apply`. The first time,
   `<last landed>` is the commit the branch started from, or the commit with
   your diff. Note each commit you land. Commits on the user's branch stay the user's.
+- Several forks: land one branch at a time and run the tests in the project
+  after each. A worktree has no `.venv` and no other ignored file, so a fork's own
+  run may have checked the project's code instead of its own.
 - Done: remove the worktree and delete the branch. Use `--force` and `-D` only
   once `git status` there shows nothing that has not landed.
 

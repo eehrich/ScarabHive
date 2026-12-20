@@ -74,7 +74,8 @@ plugins:
     # coder it spawns itself; one builder at a time in a workflow is the
     # pattern's (build_until_green builds in a loop) -- two in one tree write
     # over each other. Explorer, reviewer and tester stay on coder_sam, which
-    # coder_ultra inherits.
+    # coder_ultra inherits. coder_sam starts forks of the coder too; the prompt
+    # tells coder_ultra nothing of them.
     coder_ultra_sam:
       type: sub_agent_manager
       enabled: true

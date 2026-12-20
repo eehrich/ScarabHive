@@ -100,8 +100,9 @@ finish, it says where it stopped and what is missing.
 
 @{h2}Commits and git
 
-It never commits or pushes on its own. Asked to commit, it commits only
-the files it changed, by path. It first checks with
+It never commits or pushes your work on its own; a fork of it commits on
+the temporary branch it writes on. Asked to commit, it commits only the
+files it changed, by path. It first checks with
 @{tt}git rev-parse --show-toplevel@{utt} which repository git is talking
 about: a project under @{tt}data/workspace/@{utt} is ignored by this
 repository, so there git shows other people's changes and none of its own
@@ -186,8 +187,8 @@ They are the models without a choice of yours, under a coder on its normal
 tier; one started on the advanced tier has its reviewer on the advanced
 model as well. A model picked for the
 worker tier of a session replaces the explorer's and the tester's, the
-chat's own model is the reviewer's too, and one picked for the advanced
-tier takes the hard reviews: see
+chat's own model is the reviewer's and a fork's too, and one picked for
+the advanced tier takes the hard reviews: see
 @{" Model tiers " link sub_agent_manager/tiers}.
 
 @{h2}Why separate agents
@@ -204,7 +205,9 @@ either, but its shell can write -- the mutation probe needs that.
 
 None of the three has a sub-agent manager, so a review cannot start a
 review. The coder starts them through @{tt}coder_sam@{utt}, which allows
-exactly these three.
+these three and the coder itself: for a large change it can have up to three
+forks write parts side by side, each in a git worktree on a branch of its own,
+and applies the branches to your project uncommitted, one after the other.
 @endnode
 
 @node knowledge "What it remembers"
@@ -486,7 +489,7 @@ nothing, silently.
 
 @{table}
 Key | Value | Default in code
-allowed_agents | coder_explorer, coder_reviewer, coder_tester | --
+allowed_agents | coder_explorer, coder_reviewer, coder_tester, coder | --
 max_nesting_depth | 2 | 5
 max_sub_agents_per_type | 12 | 3
 max_concurrent_runs | 4 | no limit
@@ -512,6 +515,7 @@ harness_okf | coder_okf | the knowledge bundle's tools
 okf_bundle | data/okf/coder | the bundle -- inside harness_okf's directory
 harness_sam | coder_sam | the sub-agent manager
 harness_explorer, harness_reviewer, harness_tester | coder_explorer, coder_reviewer, coder_tester | the sub-agents it is told about
+harness_fork | coder | the agent it starts to write in parallel: itself
 harness_scratch | data/workspace/.scratch | throwaway work
 harness_project_root | . | where AGENTS.md is read
 @{body}
@@ -558,6 +562,9 @@ first search builds the index they read. Explorer and reviewer agents of
 its own on its collection make that true (named in
 @{tt}harness_explorer@{utt} and @{tt}harness_reviewer@{utt}, and in
 @{tt}harness_sam@{utt}'s @{tt}allowed_agents@{utt}).
+@{bullet}Itself as @{tt}harness_fork@{utt}, in the same
+@{tt}allowed_agents@{utt}: the coder it would start otherwise has the
+coder's file tools and bundle.
 
 Skills are inserted verbatim, never rendered: @{tt}coding-harness@{utt}
 says "the file tools", not an instance. @{tt}gamedev@{utt} (plugin godot)

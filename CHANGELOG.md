@@ -39,6 +39,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- For a large change the coder can start up to three forks of itself that write parts side by side, each in a git worktree
+  on a branch of its own; it applies the branches one after the other, uncommitted.
+- A coder started by another agent, such as a fork or the builder of a `coder_ultra` workflow, runs on the model picked in
+  the chat.
 - `/swarm <task>` for the coder: it cuts the task into independent pieces, has sub-agents on the worker tier search and
   check them side by side, verifies their answers and writes the change itself. Only the user starts it.
 - LLM profiles `code_worker` and `code_worker_fallback`: the model of the coder's workers, set in one place.
