@@ -18,6 +18,7 @@ from .execution import RunExecution
 from .instances import SubAgentInstances
 from .lifecycle import SubAgentLifecycle
 from .policy import AgentPolicy
+from .run_queue import RunQueue
 from .waking import ParentWaking
 
 if TYPE_CHECKING:
@@ -69,7 +70,10 @@ class SubAgentManagerServer(
         self.max_sub_agents = int(getattr(server_config, 'max_sub_agents_per_session', 10))
         self.max_nesting_depth = int(getattr(server_config, 'max_nesting_depth', 5))
         self.max_sub_agents_per_type = int(getattr(server_config, 'max_sub_agents_per_type', 3))
-        
+        # How many of its runs go on at once in this process, all sessions together; 0: no limit
+        self.max_concurrent_runs = int(getattr(server_config, 'max_concurrent_runs', None) or 0)
+        self._run_queue = RunQueue(lambda: self.max_concurrent_runs)
+
         # Auto-archive oldest sub-agent when limit is reached
         self.auto_archive_on_limit = bool(getattr(server_config, 'auto_archive_on_limit', False))
 
@@ -188,6 +192,7 @@ class SubAgentManagerServer(
         _upd("max_sub_agents", int(getattr(server_config, 'max_sub_agents_per_session', 10)))
         _upd("max_nesting_depth", int(getattr(server_config, 'max_nesting_depth', 5)))
         _upd("max_sub_agents_per_type", int(getattr(server_config, 'max_sub_agents_per_type', 3)))
+        _upd("max_concurrent_runs", int(getattr(server_config, 'max_concurrent_runs', None) or 0))
         _upd("auto_archive_on_limit", bool(getattr(server_config, 'auto_archive_on_limit', False)))
         _upd("default_wait_timeout", int(getattr(server_config, 'default_wait_timeout', 3600)))
         _upd("info_default_limit", int(getattr(server_config, 'info_default_limit', 20)))

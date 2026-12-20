@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from agent_system.utils import yaml_io
+from agent_system.utils.params import as_bool
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +119,9 @@ class Skill:
     allowed_tools: tuple[str, ...] = ()
     #: The ``arguments`` frontmatter: names for ``$name``, in argument order.
     argument_names: tuple[str, ...] = ()
+    #: ``disable-model-invocation: true``: only a person starts it, with ``/name``. The model is not told of it
+    #: (the skills plugin, the on_demand index); an operator's ``always`` still puts it into a prompt.
+    user_only: bool = False
 
     @property
     def entry(self) -> str:
@@ -295,6 +299,12 @@ def _parse_frontmatter(skill_dir: Path) -> Optional[Skill]:
             skill_dir, " ".join(tools),
         )
 
+    try:
+        user_only = as_bool(front.get("disable-model-invocation"), name="disable-model-invocation", strict=True)
+    except ValueError as error:
+        logger.warning("Skill at %s: %s - the model may open it", skill_dir, error)
+        user_only = False
+
     # A space-separated string or a YAML list, as Claude Code takes it.
     raw_args = front.get("arguments") or ()
     if isinstance(raw_args, str):
@@ -319,6 +329,7 @@ def _parse_frontmatter(skill_dir: Path) -> Optional[Skill]:
         metadata=meta,
         allowed_tools=tools,
         argument_names=argument_names,
+        user_only=user_only,
     )
 
 

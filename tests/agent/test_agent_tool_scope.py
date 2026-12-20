@@ -184,7 +184,10 @@ class TestSkills:
         root = tmp_path / "plugins" / "norms" / "skills"
         _skill(root, "clause-rules", "CLAUSE RULES BODY")
         agent = _agent(_Files(), skill_dirs=[root])
-        with pytest.raises(ValueError, match="'missing' is not installed"):
+        (_skill(root, "mine", "BODY") or root / "mine" / "SKILL.md").write_text(
+            "---\nname: mine\ndescription: d\ndisable-model-invocation: true\n---\nBODY", encoding="utf-8")
+        # a skill only the user starts is not named to the model as one to take instead
+        with pytest.raises(ValueError, match=r"'missing' is not installed \(known: clause-rules\)"):
             await _run(agent=agent, skills=["missing"])
         with pytest.raises(ValueError, match="'other/clause-rules' is not installed"):
             await _run(agent=agent, skills=["other/clause-rules"])

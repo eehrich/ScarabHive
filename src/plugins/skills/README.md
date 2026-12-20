@@ -2,7 +2,7 @@
 
 Lets an agent browse skill bundles -- folders with a `SKILL.md` and the reference files, scripts and templates next
 to it -- and read the instructions or one file when a task needs it. Read-only; it stores nothing. It sees every skill
-the core finds under `skills.skill_dirs`; what a skill is and how one gets into a prompt is the core's "Skills" node
+the core finds under `skills.skill_dirs`, except those only the user starts (`disable-model-invocation: true`); what a skill is and how one gets into a prompt is the core's "Skills" node
 in the ScarabHive guide. It has no hooks and no panel.
 
 - **Tools** `skills_list` (all skills with their description, or one by `name` with its files) and `skills_read`

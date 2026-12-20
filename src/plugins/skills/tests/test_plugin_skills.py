@@ -64,6 +64,38 @@ def server(tmp_path, monkeypatch):
     return srv, root
 
 
+class TestUserOnly:
+    """``disable-model-invocation: true``: a person starts the skill with /name, the model neither sees nor opens it."""
+
+    @pytest.fixture
+    def srv(self, server):
+        srv, root = server
+        folder = _write_skill(root, "beta", "BETA-BODY", extra={"FORMAT.md": "THE-FORMAT"})
+        text = (folder / "SKILL.md").read_text(encoding="utf-8")
+        (folder / "SKILL.md").write_text(text.replace("name: beta", "name: beta\ndisable-model-invocation: true"),
+                                         encoding="utf-8")
+        return srv
+
+    async def test_it_is_in_no_list(self, srv, status):
+        listed = await srv.list({"_status": status})
+        assert [s["name"] for s in listed["skills"]] == ["alpha"] and listed["count"] == 1
+        for answer in (await srv.list({"name": "bet", "_status": status}),
+                       await srv.read({"name": "bet", "_status": status}), await srv.read({"_status": status})):
+            assert answer["available"] == ["alpha"] and not answer.get("did_you_mean"), answer
+
+    @pytest.mark.parametrize("operation, args", [
+        ("list", {}), ("read", {}), ("read", {"path": "SKILL.md"}), ("read", {"path": "./SKILL.md"}),
+    ])
+    async def test_its_instructions_stay_closed_and_the_answer_says_who_opens_them(self, srv, status, operation, args):
+        answer = await getattr(srv, operation)({"name": "beta", **args, "_status": status})
+        assert answer["status"] == "error" and "/beta" in answer["error"], answer
+        assert "BETA-BODY" not in str(answer) and status.messages[-1][0] == "error"
+
+    async def test_the_files_its_instructions_send_to_open(self, srv, status):
+        answer = await srv.read({"name": "beta", "path": "FORMAT.md", "_status": status})
+        assert answer["content"] == "THE-FORMAT", answer
+
+
 class TestList:
     async def test_lists_all_skills_compact(self, server, status):
         """Without a name only name + description: with every file of every

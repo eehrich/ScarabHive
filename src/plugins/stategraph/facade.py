@@ -105,6 +105,9 @@ class MachineAgent(Agent):
             self._as_tool.discard(own["_request_id"])
 
     # ------------------------------------------------------------ the one method every caller uses
+    #: A caller that waits for a run of it is not freed by a message (run_events below): the sub-agent manager asks.
+    pauses_for_callers = False
+
     async def run_events(self, task: Union[str, ChatMessage], request_id: Optional[str] = None,
                          session_id: Optional[str] = None, llm_override: Any = None,
                          llm_profile_info_override: Optional[str] = None,

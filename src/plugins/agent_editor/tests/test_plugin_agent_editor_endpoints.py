@@ -335,7 +335,7 @@ plugins:
         llm_profile_advanced: [slow, gone]
         llm_profile_worker: [fast, lost]
         system_template: config/prompts/missing.md
-        skills: {always: [known, ghost], on_demand: [spook, ghost]}
+        skills: {always: [known, mine, ghost], on_demand: [spook, ghost, mine]}
         tools: {allowed: ["files/*", "web/nothing", "ext_on.*", "ext_off.*", "ext_on", "ext_o*", "ext_off*", "ext_on.ech?", "zzz*", "ext_on.", "[a]*"],
                 blocked: ["files/none", "web/web_fetch", "ext_off.x"]}
     steady:
@@ -352,12 +352,14 @@ plugins:
 
 def test_problems_name_what_the_editor_warns_about(db, tree, tmp_path, monkeypatch):
     (tmp_path / "config/agents/shaky.yaml").write_text(SHAKY, encoding="utf-8")
-    monkeypatch.setattr(sources, "skills", lambda config: [{"name": "known", "description": ""}])
+    monkeypatch.setattr(sources, "skills", lambda config: [
+        {"name": "known", "description": ""}, {"name": "mine", "description": "", "user_only": True}])
     answer = make_client(tree, started_app_or_none(tree)).get(f"{BASE}/agents", headers=as_user("root"))
     listed = {row["name"]: row for row in answer.json()["agents"]}
     assert listed["shaky"]["problems"] == [
         "Unknown model profile: nope", "Unknown model profile: ${AGENT_EDITOR_TEST_KEY}", "Unknown model profile: gone", "Unknown model profile: lost",
         "Prompt template not found: config/prompts/missing.md", "Unknown skill: ghost", "Unknown skill: spook",
+        "On demand, but only the user starts it: mine",
         "Matches no tool: web/nothing", "Matches no tool: ext_on", "Matches no tool: ext_on.ech?", "Matches no tool: zzz*",
         "Matches no tool: ext_on.", "Matches no tool: [a]*", "Matches no tool: files/none",
         "External server is off: ext_off.*", "External server is off: ext_off*",  # an external server's tools are not listed: ext_on.* is not judged
@@ -989,11 +991,16 @@ def test_meta_scans_the_configured_skill_roots(db, tmp_path):
     skill = tmp_path / "skills" / "house-style"
     skill.mkdir(parents=True)
     (skill / "SKILL.md").write_text("---\nname: house-style\ndescription: How we write\n---\nBody\n", encoding="utf-8")
+    mine = tmp_path / "skills" / "mine"
+    mine.mkdir()
+    (mine / "SKILL.md").write_text("---\nname: mine\ndescription: Mine\ndisable-model-invocation: true\n---\nBody\n",
+                                   encoding="utf-8")
     tree = build_tree(tmp_path)
     config = tree.read_text(encoding="utf-8") + f"skills:\n  skill_dirs:\n    - \"{(tmp_path / 'skills').as_posix()}\"\n"
     tree.write_text(config, encoding="utf-8")
     meta = make_client(tree, started_app(tree)).get(f"{BASE}/meta", headers=as_user("root")).json()
-    assert meta["skills"] == [{"name": "house-style", "description": "How we write"}]
+    assert meta["skills"] == [{"name": "house-style", "description": "How we write"},
+                              {"name": "mine", "description": "Mine", "user_only": True}]
 
 
 def prompt(web, **params):

@@ -12,11 +12,11 @@ renderer needs it; this plugin is the tool surface over it — the same split as
 from __future__ import annotations
 
 import json
-from typing import Any, TYPE_CHECKING
+from typing import Any, List, TYPE_CHECKING
 
 from agent_system.tools.schema_based import SchemaBasedToolServer
 from agent_system.skills import configured_skill_registry
-from agent_system.skills.registry import DEFAULT_ENTRY, TEXT_ENCODING
+from agent_system.skills.registry import DEFAULT_ENTRY, TEXT_ENCODING, Skill
 from agent_system.utils.suggest import suggest_path
 
 if TYPE_CHECKING:
@@ -50,6 +50,16 @@ class SkillsServer(SchemaBasedToolServer):
         """
         return configured_skill_registry(self._system_config)
 
+    def _offered(self) -> "List[Skill]":
+        """The skills the model may open: not those only the user starts (``disable-model-invocation``)."""
+        return [skill for skill in self._registry().list_skills() if not skill.user_only]
+
+    @staticmethod
+    async def _refuse_user_only(skill: Skill, status: Any) -> dict[str, Any]:
+        msg = f"Skill '{skill.name}' is started by the user only, by typing /{skill.name} in the chat"
+        await status.error(msg)
+        return {"status": "error", "error": msg}
+
     async def list(self, params: dict[str, Any]) -> dict[str, Any]:
         """List skills (name + description); with ``name`` one skill in detail."""
         status = params["_status"]  # Status is mandatory from framework
@@ -59,7 +69,7 @@ class SkillsServer(SchemaBasedToolServer):
         if wanted:
             skill = registry.get(wanted)
             if skill is None:
-                names = registry.names()
+                names = [s.name for s in self._offered()]
                 hint = suggest_path(wanted, names)
                 msg = (f"Unknown skill '{wanted}'"
                        + (f" — did you mean '{hint}'?" if hint else ""))
@@ -70,6 +80,8 @@ class SkillsServer(SchemaBasedToolServer):
                     "did_you_mean": hint,
                     "available": names,
                 }
+            if skill.user_only:
+                return await self._refuse_user_only(skill, status)
             files = skill.list_files()
             await status.end(_line(
                 f"{skill.name} v{skill.version}: {len(files)} file(s) — {', '.join(files)}"
@@ -85,7 +97,7 @@ class SkillsServer(SchemaBasedToolServer):
                 },
             }
 
-        skills = registry.list_skills()
+        skills = self._offered()
         names = [s.name for s in skills]
         await status.end(_line(
             f"{len(names)} skill(s) available: {', '.join(names)}" if names
@@ -107,11 +119,11 @@ class SkillsServer(SchemaBasedToolServer):
         if not name:
             await status.error("'name' is required")
             return {"status": "error", "error": "'name' is required",
-                    "available": registry.names()}
+                    "available": [s.name for s in self._offered()]}
 
         skill = registry.get(name)
         if skill is None:
-            names = registry.names()
+            names = [s.name for s in self._offered()]
             hint = suggest_path(name, names)
             msg = (f"Unknown skill '{name}'"
                    + (f" — did you mean '{hint}'?" if hint else ""))
@@ -130,7 +142,7 @@ class SkillsServer(SchemaBasedToolServer):
         offset = int(offset_text or 0)
         await status.progress(f"Reading {name}/{rel or DEFAULT_ENTRY}")
         try:
-            target = skill.resolve(rel) if rel else skill.entry_path
+            target = skill.resolve(rel) if rel else skill.entry_path.resolve()
         except (ValueError, FileNotFoundError) as e:
             # Path escapes the bundle, or simply is not there — both are the
             # caller's problem, not a server error: report and list what exists.
@@ -140,6 +152,9 @@ class SkillsServer(SchemaBasedToolServer):
             await status.error(f"{name}: {message}")
             return {"status": "error", "error": message,
                     "did_you_mean": hint, "files": files}
+        # The instructions only: a file beside them is what they send the agent to once the user started the skill.
+        if skill.user_only and target == skill.entry_path.resolve():
+            return await self._refuse_user_only(skill, status)
 
         try:
             if not rel:

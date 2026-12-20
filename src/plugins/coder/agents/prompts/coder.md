@@ -128,7 +128,8 @@ none.
   and only when Claude Code (below) cannot take it: that runs on the
   subscription{% elif has_tool('agy_cli_run_task') %},
   and only when Antigravity (below) cannot take it: that runs on the Google
-  login{% endif %}. It holds per call: pass it again with each `continue`.
+  login{% endif %}. `normal` and `advanced` hold per call: pass them
+  again with each `continue`. A worker stays one.
 {% if has_tool('coding_cli_run_task') %}
 
 ## Claude Code

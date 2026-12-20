@@ -24,7 +24,7 @@ plugins:
       agent_config:
         # Running a command and quoting the failure verbatim is not a
         # reasoning task. Diagnosis belongs to the coder.
-        llm_profile: [structured, structured_fallback]
+        llm_profile: [code_worker, code_worker_fallback]
         llm_profile_advanced: [code, code_fallback]
         # The model a session picks for its workers (/model worker ...) takes the place of llm_profile.
         model_tier: worker

@@ -39,6 +39,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `/swarm <task>` for the coder: it cuts the task into independent pieces, has sub-agents on the worker tier search and
+  check them side by side, verifies their answers and writes the change itself. Only the user starts it.
+- LLM profiles `code_worker` and `code_worker_fallback`: the model of the coder's workers, set in one place.
+  **Operator-visible:** the coder's explorer and tester run on them instead of `structured`; an installation with an
+  `llm.yaml` of its own needs both profiles.
+- Sub-agent manager: `max_concurrent_runs`, how many runs of an instance go on at once in a process; more wait their turn
+  in order, without using up a caller's `wait`. Default: no limit. The coder's instance runs four, and keeps up to twelve
+  sub-agents of a type open (was four).
+- Skills with `disable-model-invocation: true` are for the user to start (`/name`): the skills tools neither list nor open
+  them, and they are left out of an agent's `on_demand` index. **Operator-visible:** four shipped skills carry it
+  (`grill-me`, `handoff`, `teach`, `to-questionnaire`); an agent that loaded them itself no longer does.
 - Model tiers for sub-agents: worker (small jobs, a cheap model), normal and advanced. A session picks a model for its
   workers and one for hard jobs, beside its own: tabs in the web chat's model dialog, `/model worker PROFILE [LEVEL]` and
   `/model advanced PROFILE [LEVEL]`, `--worker-llm` and `--advanced-llm`, `llm_tiers` of `POST /run` and `/events`.

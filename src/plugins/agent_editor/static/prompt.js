@@ -116,12 +116,14 @@ function skillList(kind) {
 
 export function skillLists() {
   const query = store.skillQuery.trim().toLowerCase();
-  const known = store.meta?.skills ?? [];
-  const searched = known.filter((one) => !query || `${one.name} ${one.description || ''}`.toLowerCase().includes(query));
+  const all = store.meta?.skills ?? [];
   store.skillKept ??= {};
   return [['always', 'Always', 'In the prompt from the start.'], ['on_demand', 'On demand', 'Only listed; the agent loads them with the skills tools.']]
     .map(([kind, label, help]) => {
       const list = skillList(kind);
+      // one only the user starts is never offered to the agent: on demand, its box would do nothing
+      const known = all.filter((one) => kind === 'always' || !one.user_only);
+      const searched = known.filter((one) => !query || `${one.name} ${one.description || ''}`.toLowerCase().includes(query));
       const locked = list.some(prefixed);
       const id = nextId();
       store.skillKept[kind] ??= new Set(known.filter((one) => list.includes(one.name) === (store.skillFilter === 'on')).map((one) => one.name));
@@ -134,7 +136,7 @@ export function skillLists() {
           <span class="pk-mono">${one.name}</span><span class="pk-muted pk-truncate">${one.description || ''}</span></label>`)
     : known.length ? emptyState('search', 'No skill matches') : emptyState('book-open', 'No skills found')}
         ${list.filter((name) => !prefixed(name) && !known.some((one) => one.name === name))
-    .map((name) => html`<span class="pk-text--warn">${name}: unknown</span>`)}
+    .map((name) => html`<span class="pk-text--warn">${name}: ${all.some((one) => one.name === name) ? 'only the user starts it' : 'unknown'}</span>`)}
       </div>` }, { help: locked ? 'This list uses + or ! entries: edit it in the YAML tab.' : help, group: true,
         set: ownsSkillList(kind) });
     });

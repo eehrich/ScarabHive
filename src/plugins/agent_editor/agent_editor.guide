@@ -81,7 +81,9 @@ instances are agents.
 
 The problems are read from the files as saved: "Does not resolve"
 (with the loader's reason), "Unknown model profile", "Prompt template not
-found", "Unknown skill", "Matches no tool" (an allowed or blocked pattern
+found", "Unknown skill", "On demand, but only the user starts it" (a skill
+with @{tt}disable-model-invocation: true@{utt}, which the agent could not
+open), "Matches no tool" (an allowed or blocked pattern
 that names no tool of the running app), "Deferred matches no allowed tool"
 (a @{tt}tools.deferred@{utt} pattern that holds back none of the agent's
 tools) and "External server is off" (an

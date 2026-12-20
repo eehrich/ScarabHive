@@ -270,7 +270,7 @@ class AsyncJobs:
             _register_request_user(sub_request_id, user_id)
 
             run: dict[str, Any] = {}  # what the run's error event said (_consume_run)
-            result_text = await self._consume_run(
+            result_text = await self._run_in_turn(
                 agent, manager,
                 parent_session_id=parent_session_id, instance_id=instance_id,
                 task=task, request_id=sub_request_id,

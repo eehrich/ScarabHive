@@ -137,7 +137,7 @@ Without `--agent`, the CLIs and the web UI start `default_agent` from
 | `system_prompt` | -- | Prompt text inline; it beats `system_template` (see [System prompt](#system-prompt)). |
 | `template_vars` | -- | Variables for the prompt, any YAML value. |
 | `fixed_vars` | -- | Variables the configuration is written with: filled into this `agent_config` and the prompt, unchangeable by a session (see [Fixed variables](#fixed-variables-fixed_vars)). |
-| `skills` | -- | `always: [...]` (bodies appended to the prompt) and `on_demand: [...]` (only an index; the agent reads a body with the `skills` tool, so it needs e.g. `skills/*` in `tools.allowed`, else the index is left out with an error). A bare list means `always`. |
+| `skills` | -- | `always: [...]` (bodies appended to the prompt) and `on_demand: [...]` (only an index; the agent reads a body with the `skills` tool, so it needs e.g. `skills/*` in `tools.allowed`, else the index is left out with an error; a skill with `disable-model-invocation: true` is left out too, the user starts it with `/name`). A bare list means `always`. |
 | `tools` | deny all | `allowed`, `blocked`, `deferred` (see [Tools](#tools)). |
 | `hooks` | `enabled: true` | Per-agent hook switches (see [Hooks](#hooks)). |
 | `timeouts` | from `default_config` | Internal safety limits (status queue, session lock, LLM polling, tool cleanup); there is no run timeout here. |

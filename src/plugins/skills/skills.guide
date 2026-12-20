@@ -59,7 +59,13 @@ agent_config:
 
 The plugin sees every skill the core finds, not only the ones the agent
 names in its @{tt}skills@{utt} block: an agent with these tools can list
-and read any of them. The roots are @{tt}skills.skill_dirs@{utt} in
+and read any of them. One kind is left out: a skill with
+@{tt}disable-model-invocation: true@{utt} in its header is for the user to
+start, with @{tt}/skill-name@{utt} in the chat. It is in no list, and asking
+for it or its @{tt}SKILL.md@{utt} by name is refused; its other files can be
+read, since the instructions may send the agent to them.
+
+The roots are @{tt}skills.skill_dirs@{utt} in
 @{tt}config/config.yaml@{utt}, the same list the prompt uses. When that key
 is missing or empty, the environment variable
 @{tt}AGENT_SKILL_DIRS@{utt} (roots separated by the system's path
@@ -124,7 +130,9 @@ files that cannot be read as text, such as images.
 An unknown name answers @{tt}status@{utt} "error" with
 @{tt}error@{utt} "Unknown skill '<name>'", plus " — did you mean
 '<other>'?" when one name is close enough, @{tt}did_you_mean@{utt} (that
-name or null) and @{tt}available@{utt} (all names).
+name or null) and @{tt}available@{utt} (all names). A skill only the user
+starts answers "Skill '<name>' is started by the user only, by typing
+/<name> in the chat".
 
 @{h2}An example
 
@@ -198,6 +206,7 @@ All errors are answers with @{tt}status@{utt} "error" and
 error | When, and what else comes with it
 'name' is required | no name, or only spaces; @{tt}available@{utt}
 Unknown skill '<name>' | as with the list: @{tt}did_you_mean@{utt}, @{tt}available@{utt}
+Skill '<name>' is started by the user only, by typing /<name> in the chat | its instructions, with or without @{tt}path@{utt}; nothing else
 '<path>' must be relative to the skill directory | an absolute path; @{tt}did_you_mean@{utt}, @{tt}files@{utt}
 '<path>' escapes skill '<name>' | the path leads out of the folder; @{tt}did_you_mean@{utt}, @{tt}files@{utt}
 '<path>' not found in skill '<name>' | no such file; @{tt}did_you_mean@{utt}, @{tt}files@{utt}

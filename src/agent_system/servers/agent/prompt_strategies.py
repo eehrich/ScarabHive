@@ -373,6 +373,13 @@ class PromptRenderer:
                         registry.scanned_dirs or "no dirs",
                     )
                 continue
+            if skill.user_only:  # the skills tools do not open it: an entry here would name a closed door
+                key = (context.agent_name, name)
+                if key not in _reported_missing_skills:
+                    _reported_missing_skills.add(key)
+                    logger.error("Agent %s: on_demand skill '%s' is for the user to start (disable-model-invocation) "
+                                 "— left out of the index.", context.agent_name, name)
+                continue
             desc = " ".join((skill.description or "").split()) or "(no description)"
             lines.append(f"- `{skill.name}`: {desc}")
 

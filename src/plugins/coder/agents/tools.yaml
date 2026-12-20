@@ -239,7 +239,10 @@ plugins:
       enabled: true
       description: "coder harness: explorer, reviewer and test-runner sub-agents"
       max_nesting_depth: 2
-      max_sub_agents_per_type: 4
+      # 12, so that one round of /swarm does not archive its own instances; how
+      # many of them run at once is the next key, the others wait their turn.
+      max_sub_agents_per_type: 12
+      max_concurrent_runs: 4
       max_sub_agents_per_session: 20
       default_wait_timeout: 3600
       auto_archive_on_limit: true

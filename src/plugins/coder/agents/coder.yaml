@@ -253,8 +253,12 @@ plugins:
             #             five words or more, so "ok" or "weiter" cost nothing.
             # A follow-up turn searches again for ITS message; one repeated
             # verbatim is not searched twice (dedup).
+            # `/swarm <task>` puts the skill's text before the task: the search
+            # is for what follows ARGUMENTS (skills/invocation.py), not for the
+            # skill's own words.
             tool_preload.preload:
               enabled: true
+              text_from: "\n\nARGUMENTS: "
               rules:
                 - match: "\\S"
                   tool: "{{ harness_fs }}_grep_search"

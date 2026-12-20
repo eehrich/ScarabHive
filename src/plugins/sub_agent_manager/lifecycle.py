@@ -291,12 +291,13 @@ class SubAgentLifecycle:
             _register_request_user(sub_request_id, user_id)
             run.update(agent=agent, request_id=sub_request_id)
 
-            result_text = await self._consume_run(
+            result_text = await self._run_in_turn(
                 agent, manager,
                 parent_session_id=parent_session_id, instance_id=sub_session_id,
                 task=task, request_id=sub_request_id,
                 model_tier=model_tier, run=run, tool_bindings=tool_bindings,
-                pauses_for=parent_request_id,
+                pauses_for=parent_request_id, status=status,
+                caller_token=params.get("_cancellation_token"),
             )
             refused = await self._answer_refused_run(run, manager, parent_session_id, sub_session_id, status,
                                                      agent=agent, created=True, params=params)
@@ -610,12 +611,13 @@ class SubAgentLifecycle:
             _register_request_user(sub_request_id, user_id)
             run.update(agent=agent, request_id=sub_request_id)
 
-            result_text = await self._consume_run(
+            result_text = await self._run_in_turn(
                 agent, manager,
                 parent_session_id=parent_session_id, instance_id=instance_id,
                 task=message, request_id=sub_request_id,
                 model_tier=model_tier, run=run, tool_bindings=tool_bindings,
-                pauses_for=None if background else parent_request_id,
+                pauses_for=None if background else parent_request_id, status=status,
+                caller_token=params.get("_cancellation_token"),
             )
             refused = await self._answer_refused_run(run, manager, parent_session_id, instance_id, status)
             if refused is not None:

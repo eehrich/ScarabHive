@@ -14,8 +14,8 @@ finds things, @{b}coder_reviewer@{ub} reviews read-only,
 @{b}coder_tester@{ub} runs the checks. What it learns about a project it
 keeps in a knowledge bundle that is folded into later sessions.
 
-The plugin is configuration only: four agents, their prompts, five tool
-instances and three skills. It has no tools, hooks or panel of its own.
+The plugin is configuration only: the four agents and @{tt}coder_ultra@{utt},
+their prompts, six tool instances and five skills. It has no tools, hooks or panel of its own.
 
 @{code}
 For users
@@ -46,6 +46,25 @@ the whole checkout, @{tt}config/secrets.env@{utt} included, so only an
 admin account (or the local operator of agent-cli) can start them. The
 gate needs authentication switched on (@{tt}auth.enabled@{utt}); without
 it there are no roles, and anyone who reaches the API can start them.
+
+@{h2}A swarm: /swarm
+
+In a chat, in the web UI or with @{tt}agent-cli chat@{utt},
+@{tt}/swarm <task>@{utt} asks for one task to be done as a swarm: the coder
+cuts it into independent pieces, starts a sub-agent for each on the cheap
+@{b}worker@{ub} tier, at most four of them working at once, checks what they
+answer, and does the writing and the testing itself. It suits searching
+several areas, checking many files, or a review from several angles. For a
+small or closely connected change the coder says so and works alone. It
+holds for that one task; type it again for the next.
+
+It pays off with a strong model in the chat and a cheap one for the workers:
+pick that with @{tt}/model worker <profile>@{utt} or in the model menu of the
+web UI, see @{" Model tiers " link sub_agent_manager/tiers}. Without that all
+workers run on the profile @{tt}code_worker@{utt} of @{tt}config/llm.yaml@{utt}: set
+the model for good there. Only you can
+start it: the coder does not know the skill, so it never starts a swarm on
+its own.
 
 @{h2}What it reaches
 
@@ -136,9 +155,9 @@ the coder to say so and fall back to reading the code.
 @{table}
 Limit | Value
 Steps per run | coder 300, reviewer 200, explorer and tester 40
-Context window | 200,000 tokens, all four
+Context window | coder 400,000 tokens, the other three 200,000
 Answer cut off at the output cap | sent back with a note, up to twice in a row (coder only)
-Sub-agents | 4 active per type, 20 active per session; at either limit the oldest active one is archived
+Sub-agents | 4 at work at once, the others wait their turn; 12 active per type, 20 active per session, at either of these limits the oldest active one is archived
 Wait for a sub-agent | 3600 s
 @{body}
 @endnode
@@ -149,16 +168,17 @@ Wait for a sub-agent | 3600 s
 @{table}
 Agent | Does | Tools | Models
 coder | the change: plans, edits, runs, gets reviewed | everything below, writable files | code, code_fallback
-coder_explorer | "where is X, who calls Y" -- paths and lines, no judgement | read-only files | structured, structured_fallback
+coder_explorer | "where is X, who calls Y" -- paths and lines, no judgement | read-only files | code_worker, code_worker_fallback
 coder_reviewer | attacks a finished change, reports only findings that survived a refutation attempt | read-only files, skills | code, code_fallback
-coder_tester | runs tests, lint, types; reports only the failing lines; mutation probe | shell, read-only files | structured, structured_fallback
+coder_tester | runs tests, lint, types; reports only the failing lines; mutation probe | shell, read-only files | code_worker, code_worker_fallback
 @{body}
 
 The model names are profiles of the installation's LLM configuration
 (see @{" LLM models and profiles " link scarabhive/llm}). The coder and
 the reviewer escalate to @{tt}code_adv@{utt}, @{tt}code_adv_fallback@{utt},
 the tester to @{tt}code@{utt}, @{tt}code_fallback@{utt}; the explorer has
-no escalation chain.
+no escalation chain. Started on the worker tier, as in a swarm, the reviewer
+takes @{tt}code_worker@{utt} too.
 
 They are the models without a choice of yours. A model picked for the
 worker tier of a session replaces the explorer's and the tester's, the
@@ -219,9 +239,11 @@ adversarial-review | this plugin | the reviewer's, in full; for the coder only i
 tdd, diagnosing-bugs, codebase-design | @{tt}skills/coding/@{utt} | the coder's (and codebase-design the reviewer's), description only
 forge-workflow | the forge plugin | the coder's, description only
 web-testing | this plugin | the coder's, description only
+coder-workflows | this plugin | coder_ultra's, description only
+swarm | this plugin | not at all: you start it with @{tt}/swarm@{utt}, see @{" Working with it " link use}
 @{body}
 
-The coder can edit the three skills of this plugin: they lie inside its
+The coder can edit the skills of this plugin: they lie inside its
 sandbox.
 
 @{h2}The project's own instructions
@@ -357,14 +379,13 @@ file_checkpoints.record_before_change, _after_change | on | on
 tool_preload.preload | on, grep and semantic search of the message | --
 coder_fs.changed_files_notice | on, files changed since the previous turn | --
 todo.inject_todo_tasks | on, open tasks only | --
-coder_sam.inject_sub_agent_context | off | off
+coder_sam.inject_sub_agent_context | on, ended background runs only | off
 @{body}
 
 The todo list is appended at the end of the history, only while a task is
 open and only when it changed, so the cached prefix stays as it was. The
-sub-agent context is off on purpose: it would append the agent's own tool
-results again whenever they change, which is mid-turn, for content that is
-in the transcript already. Sequential thinking is not in the coder's tool
+sub-agent context appends only a background run that ended and was not read
+yet, once: the rest is in the transcript already. Sequential thinking is not in the coder's tool
 list, so its hook has nothing to show. The sub-agents switch on the checkpoint hooks
 although they write nothing, so the coder's checkpoint does not name them
 as spawns whose changes go unrecorded.
@@ -386,9 +407,9 @@ Nothing to enable: the files are found by convention.
 @{table}
 File | Picked up by
 agents/coder.yaml, coder_explorer.yaml, coder_reviewer.yaml, coder_tester.yaml | @{tt}config/config.yaml@{utt} includes @{tt}../src/plugins*/*/agents/*.yaml@{utt}
-agents/tools.yaml | the same include; defines the five tool instances
+agents/tools.yaml | the same include; defines the six tool instances
 agents/prompts/*.md | @{tt}system_template@{utt}, relative to the YAML
-skills/coding-harness, skills/adversarial-review, skills/web-testing | @{tt}skills.skill_dirs@{utt} lists @{tt}src/plugins*/*/skills@{utt}
+skills/coding-harness, skills/adversarial-review, skills/web-testing, skills/coder-workflows, skills/swarm | @{tt}skills.skill_dirs@{utt} lists @{tt}src/plugins*/*/skills@{utt}
 @{body}
 
 @{h2}What it needs
@@ -400,7 +421,7 @@ The shared instances in @{tt}config/plugins.yaml@{utt}: @{tt}skills@{utt},
 @{tt}file_checkpoints@{utt}, @{tt}tool_preload@{utt}; optionally @{tt}coding_cli@{utt},
 @{tt}agy_cli@{utt} and @{tt}forge@{utt}. The LLM profiles @{tt}code@{utt},
 @{tt}code_fallback@{utt}, @{tt}code_adv@{utt}, @{tt}code_adv_fallback@{utt},
-@{tt}structured@{utt}, @{tt}structured_fallback@{utt}. On the server:
+@{tt}code_worker@{utt}, @{tt}code_worker_fallback@{utt}. On the server:
 whatever the projects build and test with; for the browser node with
 npx, and Edge or Chromium (see @{" Working with it " link use}).
 
@@ -463,7 +484,8 @@ nothing, silently.
 Key | Value | Default in code
 allowed_agents | coder_explorer, coder_reviewer, coder_tester | --
 max_nesting_depth | 2 | 5
-max_sub_agents_per_type | 4 | 3
+max_sub_agents_per_type | 12 | 3
+max_concurrent_runs | 4 | no limit
 max_sub_agents_per_session | 20 | 10
 default_wait_timeout | 3600 | 3600
 auto_archive_on_limit | true | false

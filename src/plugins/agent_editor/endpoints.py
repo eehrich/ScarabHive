@@ -179,7 +179,7 @@ class AgentEditorWebEndpoints:
         snap = store.snapshot()  # one snapshot for every row: a write in between must not mix two states
         catalog = catalog_for(snap.config)
         is_agent = sources.is_agent_rule(state, catalog)
-        skill_names = {skill["name"] for skill in sources.skills(snap.config)}
+        skills_user_only = {skill["name"]: skill.get("user_only", False) for skill in sources.skills(snap.config)}
         external = sources.external_servers(snap.config)
         checked: dict[tuple, dict] = {}
 
@@ -195,7 +195,7 @@ class AgentEditorWebEndpoints:
             if is_agent(name, base):
                 row = self._row(store, snap, state, catalog, name, base)
                 row["problems"] = snap.mask(
-                    sources.problems(store, snap, name, skill_names, None if tools is None else check))
+                    sources.problems(store, snap, name, skills_user_only, None if tools is None else check))
                 rows.append(row)
         runtime = getattr(state, "runtime", None)
         for name, decl in (runtime.declarations().items() if runtime is not None else ()):

@@ -421,6 +421,7 @@ plugins:
       max_nesting_depth: 5         # levels granted below the caller
       max_sub_agents_per_session: 10
       max_sub_agents_per_type: 3
+      max_concurrent_runs: 0        # runs at work at once; more wait their turn (0: no limit)
       auto_archive_on_limit: false # true = archive the oldest instead of failing
       default_wait_timeout: 3600   # seconds
       phase_filtering:
@@ -539,7 +540,7 @@ result2 = continue_sub_agent(instance_id=instance_id, message="Follow-up questio
 2. Reduce `max_sub_agents_shown` in the hook options
 3. Consider splitting into multiple parent sessions
 
-Limits: `max_sub_agents_per_session` (default 10) and `max_sub_agents_per_type` (default 3) count active sub-agents; with `auto_archive_on_limit: true` the oldest one is archived instead of failing.
+Limits: `max_sub_agents_per_session` (default 10) and `max_sub_agents_per_type` (default 3) count active sub-agents; with `auto_archive_on_limit: true` the oldest one is archived instead of failing. `max_concurrent_runs` (default 0: no limit) is how many runs of the instance go on at once in one process; more wait their turn.
 
 ## Performance Benchmarks
 

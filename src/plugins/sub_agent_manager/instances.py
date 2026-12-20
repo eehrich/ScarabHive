@@ -12,7 +12,7 @@ from agent_system.services.session_store import SessionNotFoundError
 
 from . import constants, transcript
 from . import manager as sam_manager
-from .common import _count_reads, _left_mid_run, _log_failure
+from .common import NEVER_BEGAN, WAITS_FOR_ITS_TURN, _count_reads, _left_mid_run, _log_failure
 
 if TYPE_CHECKING:
     from .manager import SubAgentManager
@@ -51,7 +51,8 @@ class SubAgentInstances:
             expect={key: metadata.get(key) for key in ("status", "last_used", "activity_updated_at")},
             status="interrupted",
             completed_at=datetime.now(UTC).isoformat(),
-            error="Server restarted or crashed while sub-agent was running",
+            error=(NEVER_BEGAN if metadata.get("current_activity") == WAITS_FOR_ITS_TURN
+                   else "Server restarted or crashed while sub-agent was running"),
             # Clear stale activity to prevent WebUI from displaying RUNNING forever.
             current_activity=None,
             activity_updated_at=None,

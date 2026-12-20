@@ -29,6 +29,8 @@ plugins:
         llm_profile: [code, code_fallback]
         # Reached via model_tier="advanced" when a caller escalates.
         llm_profile_advanced: [code_adv, code_adv_fallback]
+        # For model_tier="worker", the many small checks of a /swarm.
+        llm_profile_worker: [code_worker, code_worker_fallback]
         # Runs on the model picked for the coder's chat, when one was picked.
         model_tier: normal
 

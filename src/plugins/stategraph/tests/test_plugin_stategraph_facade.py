@@ -1054,3 +1054,9 @@ async def test_a_machine_agents_run_is_listed_under_the_chat_session_and_request
 
     assert [r["id"] for r in env.server.service.list_runs(session="chat-7")] == [answer["run_id"]]
     assert [r["id"] for r in env.server.service.list_runs(request="req7")] == [answer["run_id"]]
+
+
+def test_a_machine_says_that_a_message_to_its_waiting_caller_does_not_pause_it():
+    """The sub-agent manager asks before it frees a queued run for such a message (RunExecution._run_in_turn)."""
+    from plugins.stategraph.facade import MachineAgent
+    assert MachineAgent.pauses_for_callers is False

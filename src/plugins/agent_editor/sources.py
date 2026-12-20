@@ -168,7 +168,8 @@ def skills(config: AgentSystemConfig) -> list[dict]:
     """A private scan with the config's roots: the process registry serves prompt rendering and stays untouched."""
     registry = SkillRegistry()
     registry.discover(list(getattr(getattr(config, "skills", None), "skill_dirs", None) or default_skill_dirs()))
-    return [{"name": skill.name, "description": skill.description} for skill in registry.list_skills()]
+    return [{"name": skill.name, "description": skill.description, **({"user_only": True} if skill.user_only else {})}
+            for skill in registry.list_skills()]
 
 
 def hooks() -> list[dict]:
@@ -258,11 +259,11 @@ def external_servers(config: AgentSystemConfig) -> dict[str, bool]:
     return {name: server.enabled for name, server in remote.items()}
 
 
-def problems(store: Store, snap: Snapshot, name: str, skill_names: set[str],
+def problems(store: Store, snap: Snapshot, name: str, skills_user_only: dict[str, bool],
              tools: Optional[Callable[[list[str], list[str]], dict]]) -> list[str]:
     """What the editor warns about for this agent, for the list's filter: an entry that does not resolve, profiles
-    that do not exist, a missing prompt template, unknown skills, and (with `tools`, effective_tools for a pair of
-    lists) tool patterns that match nothing or name an external server that is off."""
+    that do not exist, a missing prompt template, skills that are unknown or only the user starts, and (with `tools`,
+    effective_tools for a pair of lists) tool patterns that match nothing or name an external server that is off."""
     if name in snap.resolve_errors:
         return [f"Does not resolve: {snap.resolve_errors[name]}"]
     resolved = snap.resolved.get(name)
@@ -279,7 +280,9 @@ def problems(store: Store, snap: Snapshot, name: str, skill_names: set[str],
         found.append(f"Prompt template not found: {store.rel(store.root / agent.system_template)}")
     if agent.skills is not None:
         found += [f"Unknown skill: {skill}" for skill in dict.fromkeys(agent.skills.always + agent.skills.on_demand)
-                  if skill not in skill_names]
+                  if skill not in skills_user_only]
+        found += [f"On demand, but only the user starts it: {skill}" for skill in dict.fromkeys(agent.skills.on_demand)
+                  if skills_user_only.get(skill)]
     if tools is not None:
         result = tools(list(agent.tools.allowed or []), list(agent.tools.blocked or []))
         found += [f"Matches no tool: {pattern}" for pattern in result["unmatched"]]

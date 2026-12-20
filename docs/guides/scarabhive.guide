@@ -1984,6 +1984,13 @@ the prompt renders, and the prompt renders without it.
 @{tt}/skills@{utt} lists the runnable ones and what the current agent loads.
 A built-in command or a plugin command of the same name comes first, see
 @{" Chat commands " link commands}.
+
+@{b}Only for the user@{ub}: with @{tt}disable-model-invocation: true@{utt} in
+its header, a skill runs from the chat only. The skills tools neither list nor
+open it, and an @{tt}on_demand@{utt} entry for it is left out with an error in
+the log; @{tt}always@{utt}, or a workflow step that names it under
+@{tt}skills@{utt}, still puts it into the prompt. It is no lock: an agent
+whose file tools reach the folder can read the file.
 @endnode
 
 
@@ -2028,8 +2035,9 @@ not read): @{tt}allowed_agents@{utt}, @{tt}blocked_agents@{utt},
 request for the advanced model), @{tt}advanced_create_only_agents@{utt},
 @{tt}advanced_continue_only_agents@{utt}, and
 the limits @{tt}max_sub_agents_per_session@{utt} (10),
-@{tt}max_nesting_depth@{utt} (5) and @{tt}max_sub_agents_per_type@{utt}
-(3). Everything else -- operations, waiting, background runs, the map
+@{tt}max_nesting_depth@{utt} (5), @{tt}max_sub_agents_per_type@{utt}
+(3) and @{tt}max_concurrent_runs@{utt} (0: no limit; more wait their turn).
+Everything else -- operations, waiting, background runs, the map
 panel: the @{" Sub-Agent Manager " link sub_agent_manager/main} guide.
 
 @{code yaml}

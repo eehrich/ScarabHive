@@ -47,6 +47,13 @@ def _stamp(value: Any) -> Optional[datetime]:
         return None
 
 
+#: The stored activity of a run that waits for a place (max_concurrent_runs).
+WAITS_FOR_ITS_TURN = "⏳ Waiting for its turn"
+#: The error of one whose process died meanwhile; stored when `list` marks it interrupted and clears the activity.
+NEVER_BEGAN = ("Its run never began: the process ended while it waited for its turn. It has not read its last task; "
+               "give it again with 'continue'.")
+
+
 def _left_mid_run(metadata: dict[str, Any]) -> bool:
     """Whether a stored activity nobody holds was left by a run that died, not after one ended.
 

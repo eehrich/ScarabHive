@@ -22,7 +22,7 @@ plugins:
         # Search is finding-and-selecting work over a lot of text: a cheap
         # model with a large window beats an expensive one here, and the
         # answer is checkable (the coder opens the paths it names).
-        llm_profile: [structured, structured_fallback]
+        llm_profile: [code_worker, code_worker_fallback]
         llm_profile_advanced: []
         # The model a session picks for its workers (/model worker ...) takes the place of the chain above.
         model_tier: worker

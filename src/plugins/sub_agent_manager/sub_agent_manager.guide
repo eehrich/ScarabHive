@@ -312,6 +312,9 @@ that). Failed, cancelled, archived and marked ones do not count. The type's limi
 @{tt}auto_archive_on_limit: true@{utt} the oldest counted one of that type
 (or of the session) is archived instead, even while it runs, and the create
 goes on.
+@{bullet}@{tt}max_concurrent_runs@{utt} is how many runs of this SAM go on at
+once, see "Waiting for a turn" below; unlike the two above it counts runs at
+work, not open sub-agents, and refuses nothing.
 @{bullet}Continuing a sub-agent that is not counted -- interrupted, failed,
 cancelled, archived -- takes a place like a new one: the limits apply, and
 an archived one is open again.
@@ -319,6 +322,28 @@ an archived one is open again.
 SAM allows below its caller. A sub-agent inherits the rest; a SAM further
 down can only lower it. With none left, create answers "Maximum nesting
 depth exceeded".
+
+@{h2}Waiting for a turn
+
+With @{tt}max_concurrent_runs@{utt} set, a run beyond that number waits, in
+the order the runs were started, until one ends -- blocking or in the
+background, a create or a continue. Meanwhile @{tt}list@{utt} and the panel
+show it running, a @{tt}poll@{utt} of a background one adds
+@{tt}queued: true@{utt}, and a blocking one says so in its status line. The
+time does not count against the timeout of a @{tt}wait@{utt} or
+@{tt}wait_all@{utt} in the same process. A @{tt}cancel@{utt} of it, of its caller, and a message
+to a caller that waits for it work as they do on a run at work. One
+cancelled before its turn never read its task: a later @{tt}continue@{utt}
+has to give it again. A blocking create or continue in a
+@{tt}tool_script@{utt} does use up the script's time per call while it
+waits.
+
+The places are those of one process, shared by all its sessions; another
+SAM instance has its own. A run started by a sub-agent of the same SAM shares
+that sub-agent's place, for the run above may wait for it and would hold the
+place it needs. The place comes free when the last run in it has ended, a
+background one below included. So the limit counts the runs at the top, each
+with whatever it starts.
 
 @{h2}Background runs and waking
 
@@ -594,6 +619,7 @@ blocked_agents | [] | never these, whatever allowed_agents says; exact names
 max_nesting_depth | 5 | levels of sub-agents below the caller
 max_sub_agents_per_session | 10 | running or idle sub-agents per session
 max_sub_agents_per_type | 3 | the same, per agent type
+max_concurrent_runs | 0 | runs at work at once, all sessions of the process together; more wait their turn. 0: no limit
 auto_archive_on_limit | false | true: archive the oldest instead of answering limit_reached
 default_wait_timeout | 3600 | seconds wait and wait_all wait
 allow_advanced_model | true | false: an advanced run becomes a normal one (logged)

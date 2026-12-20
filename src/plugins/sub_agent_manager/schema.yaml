@@ -204,6 +204,7 @@ config:
   max_sub_agents_per_session: 10
   max_nesting_depth: 5  # levels below the calling session; sub-sessions inherit the rest of the budget
   max_sub_agents_per_type: 3
+  max_concurrent_runs: 0  # runs at the same time, all sessions of the process together; more wait. 0 = no limit
   default_wait_timeout: 3600  # Default timeout in seconds for wait/wait_all operations (1 hour)
   auto_archive_on_limit: false  # If true, auto-archive oldest sub-agent when limit is reached
   allow_advanced_model: true  # false = the caller's use_advanced_model is ignored (logged) for every spawn/continue

@@ -326,7 +326,8 @@ class RunMixin:
             plugin, _, name = ref.rpartition("/")
             skill = registry.get(name)
             if skill is None or (plugin and skill.path.parent.parent.name != plugin):
-                raise ValueError(f"skill {ref!r} is not installed (known: {', '.join(registry.names()) or 'none'})")
+                known = ", ".join(s.name for s in registry.list_skills() if not s.user_only)
+                raise ValueError(f"skill {ref!r} is not installed (known: {known or 'none'})")
             if name not in names:
                 names.append(name)
         return names

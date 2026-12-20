@@ -11,7 +11,7 @@ from agent_system.llm import network_state, room_waits
 from agent_system.servers.agent.components.session_tree import written_above
 
 from . import constants, transcript
-from .common import _count_reads, _left_mid_run, _without_status
+from .common import NEVER_BEGAN, WAITS_FOR_ITS_TURN, _count_reads, _left_mid_run, _without_status
 
 #: What a wait answers when the person wrote to the conversation it held up (`_handle_wait`).
 WROTE_WHILE_WAITING = ("The user wrote to this conversation while you waited; their message follows. The "
@@ -154,8 +154,11 @@ class JobCoordination:
                         "instance_id": instance_id,
                         "status": "interrupted",
                         "agent_type": stored.get("agent_type"),
-                        "error": ("Its run was cut off: the process running it ended before the "
-                                  "run did. Read how far it got with 'info', or 'continue' it."),
+                        "error": (
+                            NEVER_BEGAN if (stored.get("current_activity") == WAITS_FOR_ITS_TURN
+                                            or stored.get("error") == NEVER_BEGAN) else
+                            "Its run was cut off: the process running it ended before the "
+                            "run did. Read how far it got with 'info', or 'continue' it."),
                     }
                 if stored.get("ending_unread"):
                     await self._hand_over(manager, parent_session_id, instance_id)
@@ -488,8 +491,8 @@ class JobCoordination:
             if status_ctx:
                 await status_ctx.error(f"Cancel: {instance_id} not found")
             return {"status": "error", "error": "Instance not found"}
-        if run["request_id"] is None:
-            run["early"] = True  # still being prepared: the run stops itself at its first event
+        if run["request_id"] is None or run.get("queued"):
+            run["early"] = True  # being prepared, or waiting for its turn: the run stops itself at its first event
         elif not await run["agent"].cancel_request(run["request_id"]):
             if status_ctx:
                 await status_ctx.error(f"Cancel: {instance_id} is already ending its run")
@@ -553,6 +556,7 @@ class JobCoordination:
                     "error": f"Cannot cancel instance with status '{job['status']}'"
                 }
 
+            unread = bool(job.get("queued"))
             if task_handle and not task_handle.done():
                 if job.get("request_id"):
                     # Its tool calls and sub-agents are tasks and requests of their own: cancelling the job's
@@ -592,7 +596,8 @@ class JobCoordination:
         return {
             "instance_id": instance_id,
             "status": "cancelled",
-            "message": "Sub-agent cancelled successfully"
+            "message": ("Cancelled while it waited for its turn: it never read this task" if unread
+                        else "Sub-agent cancelled successfully")
         }
 
     async def _handle_cancel(self: SubAgentManagerServer, params: dict[str, Any]) -> dict[str, Any]:

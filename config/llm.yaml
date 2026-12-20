@@ -541,6 +541,18 @@ llm_system:
       description: "Special LLM for coding tasks"
       max_steps: 500    
 
+    # The coder's workers: explorer, tester, and every sub-agent of a /swarm.
+    # One session picks another with /model worker PROFILE or --worker-llm.
+    code_worker:
+      model_ref: openrouter-deepseek-flash
+      description: "Cheap model for the coder's workers: searching, running tests, small checks"
+      max_steps: 500
+
+    code_worker_fallback:
+      model_ref: openrouter-gpt-luna
+      description: "Cheap model for the coder's workers: searching, running tests, small checks"
+      max_steps: 500
+
     structured:
       model_ref: openrouter-deepseek-flash
       description: "Structured building work: workflows, configs, schemas"

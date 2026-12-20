@@ -66,11 +66,12 @@ _BELOW: contextvars.ContextVar[str] = contextvars.ContextVar("turn_runs_below", 
 
 
 @contextlib.contextmanager
-def telling_below(session_id: Optional[str]) -> Iterator[None]:
+def telling_below(session_id: Optional[str], *, keep: bool = False) -> Iterator[None]:
     """The turns started in this context (and the tasks it starts) are told below ``session_id`` -- work a person
     started that goes on without the run that started it (a state machine resumed after a restart). Nothing for
-    an empty ``session_id``; in a process that tells nothing (``telling``) nothing is told all the same."""
-    if not session_id:
+    an empty ``session_id``; in a process that tells nothing (``telling``) nothing is told all the same.
+    ``keep``: a session named further out stays -- the work in between may never have been told itself."""
+    if not session_id or (keep and _BELOW.get()):
         yield
         return
     mark = _BELOW.set(str(session_id))

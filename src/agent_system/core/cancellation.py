@@ -248,7 +248,7 @@ class CancellationManager:
         
         # First, try exact match
         token = self._tokens.get(request_id)
-        if token and not self._is_protected(request_id):
+        if token and not self.is_protected(request_id):
             self._cancelled(request_id, token)
             cancelled_count += 1
         
@@ -271,7 +271,7 @@ class CancellationManager:
     def unprotect(self, request_id: str) -> None:
         self._protected.discard(request_id)
 
-    def _is_protected(self, token_id: str) -> bool:
+    def is_protected(self, token_id: str) -> bool:
         return any(in_request_tree(token_id, kept) for kept in self._protected)
 
     def cancel_sub_requests(self, request_id: str) -> int:
@@ -282,7 +282,7 @@ class CancellationManager:
         """
         cancelled_count = 0
         for token_id, token in list(self._tokens.items()):
-            if token_id.startswith(request_id + "_") and not self._is_protected(token_id):
+            if token_id.startswith(request_id + "_") and not self.is_protected(token_id):
                 self._cancelled(token_id, token)
                 cancelled_count += 1
         return cancelled_count

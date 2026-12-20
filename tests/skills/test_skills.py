@@ -447,6 +447,30 @@ class TestOnDemandIndex:
         assert "ghost" in caplog.text
         assert out.strip() == "BASE-PROMPT"  # empty index is not appended
 
+    @pytest.mark.parametrize("value, shown", [("true", False), ("'true'", False), ("false", True)])
+    def test_a_skill_only_the_user_starts_is_left_out_and_reported(self, monkeypatch, skill_root, caplog, value, shown):
+        """The skills tools refuse it: an index entry would send the agent to a closed door."""
+        import agent_system.servers.agent.prompt_strategies as ps
+        ps._reported_missing_skills.clear()
+        (skill_root / "mine").mkdir(parents=True)
+        (skill_root / "mine" / "SKILL.md").write_text(
+            f"---\nname: mine\ndescription: Mine.\ndisable-model-invocation: {value}\n---\nBODY", encoding="utf-8")
+        with caplog.at_level("ERROR"):
+            out = self._render(monkeypatch, skill_root, {"on_demand": ["mine"]})
+        assert ("`mine`: Mine." in out) is shown
+        assert ("mine" in caplog.text) is not shown
+        # an operator who names it under "always" still gets it into the prompt
+        assert "BODY" in self._render(monkeypatch, skill_root, {"always": ["mine"]})
+    def test_a_flag_nobody_can_read_is_reported(self, skill_root, caplog):
+        """Mistyped, it leaves the skill open to the model."""
+        (skill_root / "mine").mkdir(parents=True)
+        (skill_root / "mine" / "SKILL.md").write_text(
+            "---\nname: mine\ndescription: Mine.\ndisable-model-invocation: ture\n---\nBODY", encoding="utf-8")
+        registry = SkillRegistry()
+        registry.discover([str(skill_root)])
+        assert registry.get("mine").user_only is False
+        assert "disable-model-invocation" in caplog.text and "ture" in caplog.text
+
 
 class TestPromptMerge:
     """The merge sits in PromptRenderer.render(), so it applies to every

@@ -42,6 +42,8 @@ compatibility: Requires git, jq   # optional, only if the skill needs it
 allowed-tools: Read Grep          # optional; READ but NOT enforced here — we
                                   # have no per-skill tool gating, so this logs
                                   # a warning and the agent's own config applies
+disable-model-invocation: true    # optional: only the user starts it, with /name;
+                                  # the agent neither sees nor opens it
 metadata:                         # optional free-form string map
   version: '1.0.0'
 ---
@@ -88,7 +90,8 @@ agent knows it exists; it pulls the body (and any `references/` files) with the
 needed occasionally.
 
 `on_demand` is a **hint, not a permission**: an agent that has the `skills`
-plugin can list and read *every* discovered skill, whether or not its config
+plugin can list and read *every* discovered skill not reserved for the user
+(`disable-model-invocation`), whether or not its config
 names it. What the entry buys is the description sitting in the (cached) system
 prompt, so the agent knows the skill exists without spending a `skills_list()`
 call — and without having to think of making it.

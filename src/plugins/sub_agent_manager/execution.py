@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import weakref
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -13,6 +15,8 @@ import anyio
 from agent_system.core.session_presence import presence_for
 from agent_system.llm.model_tiers import ADVANCED, current_llm_tiers, own_tier, settled_tier
 from plugins.sub_agent_manager.manager import CallerMistake
+
+from .common import WAITS_FOR_ITS_TURN
 
 if TYPE_CHECKING:
     from plugins.sub_agent_manager.manager import SubAgentLimitReached, SubAgentManager
@@ -226,6 +230,108 @@ class RunExecution:
             # happen renders none. Both callers have always chosen the first.
             logger.warning(f"Could not restore context_vars for sub-agent {instance_id}: {e}")
         return user_id
+
+    async def _run_in_turn(
+        self: SubAgentManagerServer,
+        agent: Any,
+        manager: SubAgentManager,
+        *,
+        parent_session_id: str,
+        instance_id: str,
+        request_id: str,
+        run: dict[str, Any],
+        status: Any = None,
+        pauses_for: Optional[str] = None,
+        caller_token: Any = None,
+        **consumed: Any,
+    ) -> str:
+        """``_consume_run`` as soon as ``max_concurrent_runs`` leaves a place for it (run_queue.py).
+
+        Meanwhile the run has its session, in this process (its lock: a chat on it would be refused beside the run,
+        and must be beside one about to start) and for every other (the agent's presence hold). The run takes both
+        over under the same id; here they are let go of when it never starts. A wait for it does not time out
+        (room_waits). Its stored activity says that it waits: left behind by a process that died, it reads as
+        interrupted, not as a run that ended. The run is at work for its owner's entry (run_at_work) and told below
+        its caller's session (turn_runs) from here on: the caller's turn may be over when it starts.
+
+        What ends the wait early: a cancel of the run (``early``, as while it is prepared), one of its waiting
+        caller, or a message to that caller -- the run then starts and stops or pauses at once, which stores how it
+        ended. A background job is stopped by its task. ``caller_token`` is that of the waiting caller's tool call;
+        a caller without one (agent_caller) is asked by its run."""
+        from agent_system.core import turn_runs
+        from agent_system.core.cancellation import get_cancellation_manager
+        from agent_system.core.request_context import run_at_work, run_done
+        from agent_system.llm import room_waits
+        from agent_system.servers.agent.components.session_tree import runs_above, written_above
+
+        def caller_stopped() -> bool:
+            if not pauses_for:
+                return False
+            cancellation = get_cancellation_manager()
+            # cleanup work goes on while the runs above it are cancelled
+            above = [] if cancellation.is_protected(pauses_for) else [pauses_for, *runs_above(pauses_for)]
+            tokens = [caller_token, *map(cancellation.get_token, above)]
+            return any(token is not None and token.is_cancelled for token in tokens)
+
+        def gives_up() -> bool:
+            if caller_stopped():
+                run["early"] = True   # the run's own token, made at its start, knows nothing of that cancel
+            return bool(run.get("early")) or bool(pauses and written_above(pauses_for))
+
+        async def note(activity: Optional[str]) -> None:
+            try:
+                await manager.update_sub_agent_activity(parent_session_id, instance_id, activity)
+            except Exception as error:  # what is shown must not stop what runs
+                logger.debug(f"Could not note the activity of {instance_id}: {error}")
+
+        # a machine does not pause: freed from the queue by a message, it would run to its end past the limit
+        pauses = pauses_for and getattr(agent, "pauses_for_callers", True)
+        locked = held = False
+
+        @contextlib.asynccontextmanager
+        async def while_waiting() -> AsyncIterator[None]:
+            nonlocal locked, held
+            if agent._session_tracker.check_session_locked(instance_id) != (True, request_id):   # a continue has it
+                await self._take_the_session(agent, instance_id, request_id)
+                locked = True
+            job = self._async_jobs.get(instance_id)
+            run["queued"] = True
+            if job is not None:
+                job["queued"] = True
+            agent._presence_hold(instance_id, request_id)
+            run_at_work(request_id)
+            held = True
+            logger.info("Sub-agent %s waits for one of %d places", instance_id, self.max_concurrent_runs)
+            try:
+                await note(WAITS_FOR_ITS_TURN)
+                if status:
+                    await status.progress(f"Waiting: {self._run_queue.running} of {self.max_concurrent_runs} "
+                                          "sub-agent runs are under way")
+                with room_waits.waiting(request_id):
+                    yield
+            except BaseException:   # no run follows to clear it
+                with anyio.CancelScope(shield=True):
+                    await note(None)
+                raise
+            finally:
+                run.pop("queued", None)
+                if job is not None:
+                    job.pop("queued", None)
+
+        try:
+            async with self._run_queue.place(gives_up, while_waiting):
+                with turn_runs.telling_below(parent_session_id if held and not pauses_for else None, keep=True):
+                    return await self._consume_run(agent, manager, parent_session_id=parent_session_id,
+                                                   instance_id=instance_id, request_id=request_id, run=run,
+                                                   pauses_for=pauses_for, **consumed)
+        finally:
+            try:
+                if locked:
+                    await self._let_go_of_the_session(agent, instance_id, request_id)
+            finally:
+                if held:   # nothing left of it once the run took it over and ended. Last: it may wake the session
+                    run_done(request_id)
+                    agent._presence_release(request_id)
 
     async def _consume_run(
         self: SubAgentManagerServer,

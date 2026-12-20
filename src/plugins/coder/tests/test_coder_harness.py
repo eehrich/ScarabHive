@@ -492,6 +492,42 @@ def test_the_coders_keep_the_claude_cache_an_hour(config, agent_name):
     assert params.get("*", {}).get("prompt_cache_ttl") == "long", agent_name
 
 
+def test_a_round_of_a_swarm_is_bounded_and_does_not_archive_its_own_workers(config):
+    """At the limit of a type the instance archives its oldest, even one at work: with no more room per type than
+    runs at once, every round that queues would close instances it may still want to continue."""
+    from plugins.sub_agent_manager.server import SubAgentManagerServer
+
+    sam = SubAgentManagerServer("coder_sam", config, get_tool_server_config("coder_sam", config))
+    assert 0 < sam.max_concurrent_runs < sam.max_sub_agents_per_type <= sam.max_sub_agents
+
+
+def test_every_worker_of_the_coder_runs_on_the_one_worker_model(config):
+    """A reviewer of a swarm ran on its normal, dearer chain: only the other two named a cheap one."""
+    from agent_system.llm.model_tiers import WORKER, tier_profiles
+
+    chains = {}
+    for agent in ("coder_explorer", "coder_reviewer", "coder_tester"):
+        agent_config = _agent_config(config, agent)
+        first = next((profile for profile, _, _ in tier_profiles(agent_config, WORKER, None)),
+                     agent_config.default_llm_profile)
+        chains[agent] = (first, agent_config.fallback_chain(exclude=first, worker=True)[0])
+    assert len(set(chains.values())) == 1, chains
+
+
+def test_only_the_user_starts_the_swarm_skill(config):
+    from agent_system.chat_commands import runnable_skill_names
+    from agent_system.skills import configured_skill_registry
+
+    registry = configured_skill_registry(config)
+    skill = registry.get("swarm")
+    assert skill is not None and skill.user_only
+    # what the web chat and the CLI offer and run as /name
+    assert "swarm" in runnable_skill_names(s.name for s in registry.list_skills())
+    for agent in HARNESS_AGENTS:
+        skills = _agent_config(config, agent).skills
+        assert "swarm" not in (skills.always + skills.on_demand if skills else [])
+
+
 @pytest.mark.parametrize("agent_name", ["coder", "coder_ultra"])
 def test_a_coder_script_reaches_every_tool_of_its_agent(config, agent_name):
     """One script chains the coder's calls. A narrowing list on the instance left out tools the agent has (a
@@ -638,6 +674,22 @@ def test_the_coders_preload_rules_reach_its_search_tools(config):
             f"the coder may not call {rule['tool']}")
         used.update(re.findall(r"\{(\w+)\}", str(rule["params"])))
     assert {KEYWORDS_PLACEHOLDER, MESSAGE_PLACEHOLDER} <= used
+
+
+@pytest.mark.parametrize("agent_name", ["coder", "coder_ultra"])
+def test_a_skill_typed_with_a_task_is_searched_for_the_task(config, agent_name):
+    """``/swarm <task>`` reaches the model as the skill's text with the task behind it. The skill alone is longer
+    than what the rules see, and its backticks fill every keyword: the turn was searched for the skill's words."""
+    from agent_system.skills import configured_skill_registry
+    from agent_system.skills.invocation import invoke
+    from plugins.tool_preload.hooks import _rule_text, extract_keywords
+
+    override = _agent_config(config, agent_name).hooks.overrides["tool_preload.preload"]
+    task = "find every caller of build_client() in src/agent_system"
+    message = invoke(configured_skill_registry(config).get("swarm"), task)
+    assert message.endswith(task) and "worker" in extract_keywords(message), "fixture: no skill text before the task"
+    assert _rule_text(message, override) == task
+    assert _rule_text(task, override) == task
 
 
 def _preloading_agents(config):
