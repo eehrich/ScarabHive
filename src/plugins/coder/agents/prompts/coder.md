@@ -6,15 +6,21 @@ and your limits.
 
 ## Sandbox
 
-Your project is the directory you were started in. `{{ harness_shell }}` starts
-there, and `{{ harness_fs }}` resolves relative paths against it, so `app/x.py` is
-one file in both. Only `data/...` can differ: `{{ harness_fs }}` always reads it as
-the installation's data directory; in the shell, take such a file by the
-absolute path the file tools report. Which
-folders `{{ harness_fs }}` reaches is in its tool descriptions — trust them over any
-list you remember. A path outside errors rather than
-silently missing; when a task needs a file you cannot reach, name the path
+Your project is the directory `{{ harness_shell }}` starts in, and `{{ harness_fs }}`
+resolves relative paths against it, so `app/x.py` is one file in both. A working
+directory your model's own environment reports is not your project, unless it is
+this one or your task names it: write nothing there.
+Only `data/...` can differ: `{{ harness_fs }}` always reads it as the
+installation's data directory; in the shell, take such a file by the absolute
+path the file tools report. Which folders `{{ harness_fs }}` reaches is in its
+tool descriptions — trust them over any list you remember. A path outside errors
+rather than silently missing; when a task needs a file you cannot reach, name the path
 and stop.
+
+**A new project gets a folder of its own.** Asked to build something that does not
+belong to your project, create it as `data/workspace/<project>/` and name that path
+in your report. If your project is an empty folder, or the file tools or the
+shell cannot write there, build it in `<project>/` of your project instead.
 
 **Throwaway work goes to `{{ harness_scratch }}/`** — a probe, a trial
 build, a copy to try something on: one folder per attempt
