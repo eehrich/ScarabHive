@@ -162,10 +162,15 @@ def entry(cfg_path: Path, section: str, name: str) -> dict[str, Any]:
     result: dict[str, Any] = {"section": section, "name": name, "config": own, "local": overlay,
                               "config_file": _rel(_target(cfg_path, section, name, own or overlay, "config"), cfg_path)}
     if section == "models":
-        resolved = read_layers(cfg_path)
-        _resolve_model_inheritance(resolved)
-        result["resolved"] = _section(resolved, "models").get(name)
+        result["resolved"] = resolved_model(cfg_path, name)
     return result
+
+
+def resolved_model(cfg_path: Path, name: str) -> Optional[dict]:
+    """The model entry as the files write it after `extends` and the local layer, its ${VAR}s not expanded."""
+    resolved = read_layers(cfg_path)
+    _resolve_model_inheritance(resolved)
+    return _section(resolved, "models").get(name)
 
 
 def _check_section(section: str) -> None:

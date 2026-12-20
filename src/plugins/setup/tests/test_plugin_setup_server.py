@@ -256,7 +256,7 @@ class TestThePanelContract:
         assert set(state) == {"keys", "chat", "auth", "config_writable", "sandbox"}
         assert set(state["sandbox"]) == {"setting", "confines", "missing", "optional"}
         assert state["keys"] and set(state["keys"][0]) == {"name", "state", "named_in", "from_environment"}
-        assert set(state["chat"]) == {"agent", "profile", "key"}
+        assert set(state["chat"]) == {"agent", "profile", "key", "key_name"}
         assert set(state["auth"]) == {"admin", "default_admin_password", "shared_signing_key",
                                       "signing_key_needs_restart", "configured_signing_key_known"}
 
@@ -266,12 +266,18 @@ CHAT_MODELS = """llm_system:
     remote: {provider: openai, model: x, api_key: "${SETUP_TEST_CHAT_KEY}"}
     local: {provider: ollama, model: y}
     routed: {provider: openai_responses, model: z, base_url: "https://openrouter.ai/api/v1"}
+    inherited: {extends: remote, model: w}
+    literal: {provider: openai, model: v, api_key: "sk-written-in-the-file"}
+    paired: {provider: openai, model: u, api_key: "${SETUP_TEST_CHAT_KEY}${SETUP_TEST_OTHER_KEY}"}
     nearby: {provider: openai_responses, model: z, base_url: "http://localhost:8080/v1"}
   profiles:
     chat: {model_ref: remote}
     here: {model_ref: local}
     routed: {model_ref: routed}
     nearby: {model_ref: nearby}
+    inherited: {model_ref: inherited}
+    literal: {model_ref: literal}
+    paired: {model_ref: paired}
 """
 
 
@@ -315,6 +321,21 @@ class TestTheChatKey:
     @pytest.mark.parametrize("profile", ["not_configured", None])
     def test_no_model_behind_the_profile_is_said_so(self, models, profile):
         assert module.chat_key(models(), profile) == "no_model"
+
+    @pytest.mark.parametrize("profile, name", [
+        ("chat", "SETUP_TEST_CHAT_KEY"),        # the variable the entry names
+        ("inherited", "SETUP_TEST_CHAT_KEY"),   # named by the entry it extends: gone from the loaded config
+        ("routed", "OPENROUTER_API_KEY"),        # no api_key: the one its client falls back to
+        ("nearby", None), ("here", None),        # a local server: no variable to ask for
+        ("literal", None),                       # a key written in the file: no variable either
+        ("paired", None),                        # two variables make it: no one field to enter it in
+        ("not_configured", None), (None, None)])
+    def test_the_variable_the_key_is_entered_in(self, models, monkeypatch, profile, name):
+        """chat.key_name, the one field of the panel's first steps. Set, so the loader expands it: only the files
+        still say which variable it was."""
+        monkeypatch.setenv("SETUP_TEST_CHAT_KEY", "sk-real")
+
+        assert module.chat_key_name(models(), profile) == name
 
 
 @pytest.fixture
@@ -389,6 +410,18 @@ class TestThePanelEndpoints:
         state = TestClient(app).get("/plugins/setup/state").json()
 
         assert state["chat"]["key"] == "missing", state["chat"]
+
+    def test_the_key_name_is_read_from_the_config_running_now(self, app, server, config, monkeypatch):
+        """chat.key_name, the field the panel's first steps ask for, comes from the same config as chat.key."""
+        running = config.model_copy(deep=True)
+        app.state.config = running
+        monkeypatch.setattr(module, "chat_key_name",
+                            lambda cfg, profile: "RUNNING_NOW" if cfg is running else "STARTED_WITH")
+        app.dependency_overrides[require_admin_viewer] = lambda: None
+
+        state = TestClient(app).get("/plugins/setup/state").json()
+
+        assert state["chat"]["key_name"] == "RUNNING_NOW", state["chat"]
 
     def test_the_chat_is_the_one_that_started_whatever_a_reload_says(self, app, config):
         """A reload replaces app.state.config and moves neither the chat's entry agent nor its client (app.py):
@@ -472,6 +505,21 @@ def settings_file(master):
     return _read_secrets_file(master.parent / "local.env")
 
 
+#: an agent on {profile}, the model "chat" at {url}: no entry names a variable
+UNNAMED_CHAT_KEY = """default_agent: talker
+llm_system:
+  models:
+    chat: {provider: openai_responses, model: x, base_url: "{url}"}
+    other: {provider: openai_responses, model: y, base_url: "https://api.typesafe.ai/v1"}
+  profiles:
+    chat: {model_ref: chat}
+    other: {model_ref: other}
+plugins:
+  servers:
+    talker: {type: nothing, enabled: true, agent_config: {llm_profile: "{profile}"}}
+"""
+
+
 class TestTheKeyEndpoints:
     def test_a_key_is_written_to_local_env_and_the_next_chat_uses_it(self, machine):
         """The chat's next message builds its client from app.state.config (AppContext.live_config): the reload after
@@ -508,6 +556,33 @@ class TestTheKeyEndpoints:
 
         assert answer.status_code == 400, answer.text
         assert not (master.parent / "local.env").exists() and "SETUP_UNNAMED_KEY" not in __import__("os").environ
+
+    def test_the_variable_the_chat_falls_back_to_is_taken_unnamed(self, machine, monkeypatch, tmp_path):
+        """A chat model without an api_key line reads its host's variable, which no file names: the save takes the one
+        of the agent the API started with, on the model the config running now gives its profile -- no other."""
+        app, _master = machine
+        for name in ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "TYPESAFE_API_KEY"):
+            monkeypatch.setenv(name, "")
+            monkeypatch.delenv(name)
+
+        def config(folder, agents_profile, chats_url):
+            path = tmp_path / folder / "config.yaml"
+            path.parent.mkdir()
+            path.write_text(UNNAMED_CHAT_KEY.replace("{url}", chats_url).replace("{profile}", agents_profile), encoding="utf-8")
+            return load_settings(str(path))
+        app.state.setup_server.system_config = config("started", "chat", "https://api.openai.com/v1")
+        app.state.config = config("running", "other", "https://openrouter.ai/api/v1")
+        client = TestClient(app)
+
+        listed = {key["name"]: key["named_in"] for key in client.get("/plugins/setup/state").json()["keys"]}
+        refused = [client.post("/plugins/setup/key", json={"name": name, "value": "v"}).status_code
+                   for name in ("OPENAI_API_KEY", "TYPESAFE_API_KEY")]
+        taken = client.post("/plugins/setup/key", json={"name": "OPENROUTER_API_KEY", "value": "v"})
+
+        assert listed == {"OPENROUTER_API_KEY": []}
+        assert refused == [400, 400]
+        assert taken.status_code == 200, taken.text
+        assert os.environ["OPENROUTER_API_KEY"] == "v"
 
     def test_a_key_set_by_the_environment_cannot_be_entered(self, machine, monkeypatch):
         app, master = machine

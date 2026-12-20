@@ -33,7 +33,7 @@ from plugins.agent_editor.errors import StoreError
 from plugins.agent_editor.yaml_text import dump, to_node
 
 from . import config_edit, llm_models
-from .probe import chat_key, default_chat_profile, probe_chat, runs_as_a_batch
+from .probe import chat_key, chat_key_name, default_chat_profile, probe_chat, runs_as_a_batch
 from .status import (SHIPPED_SIGNING_KEYS, api_keys, auth_status, config_writable, keys_status, sandbox_status,
                      user_database)
 
@@ -56,12 +56,15 @@ def installation_state(config: Any, signing_key: Optional[str] = None, llm_confi
     until a restart, whatever a reload says, and so do the checking of logins and
     the key they are signed with (*signing_key*). The key a restart applies is read
     from the config file. The chat's client is built for each message from the
-    config running now (*llm_config*, default *config*): ``chat.key`` reads that one.
+    config running now (*llm_config*, default *config*): ``chat.key`` reads that one,
+    ``chat.key_name`` (the variable to enter it in) its model and the files as they name that model's key now.
     """
     agent, profile = default_chat_profile(config)
     source = getattr(config, "source_path", None)
-    return {"keys": keys_status(source),
-            "chat": {"agent": agent, "profile": profile, "key": chat_key(llm_config or config, profile)},
+    key_name = chat_key_name(llm_config or config, profile)
+    return {"keys": keys_status(source, key_name),
+            "chat": {"agent": agent, "profile": profile, "key": chat_key(llm_config or config, profile),
+                     "key_name": key_name},
             "auth": auth_status(config, signing_key), "config_writable": config_writable(source),
             "sandbox": sandbox_status(source)}
 
@@ -340,7 +343,9 @@ class SetupServer(SchemaBasedToolServer):
         if not isinstance(name, str) or not isinstance(value, str):
             raise HTTPException(status_code=400, detail="Send {\"name\": ..., \"value\": ...}")
         cfg_path = self._config_path()
-        await asyncio.to_thread(write_key, cfg_path, name, value)
+        running = getattr(request.app.state, "config", None) or self.system_config
+        chat_variable = await asyncio.to_thread(chat_key_name, running, default_chat_profile(self.system_config)[1])
+        await asyncio.to_thread(write_key, cfg_path, name, value, chat_variable)
         try:
             # On the loop, as the admin endpoint does: the reload walks the live plugin instances.
             reload_app_config(request.app)
@@ -558,10 +563,11 @@ def require_json(request: Request) -> None:
         raise HTTPException(status_code=415, detail="Send the request as JSON")
 
 
-def write_key(cfg_path: Path, name: str, value: str) -> None:
+def write_key(cfg_path: Path, name: str, value: str, chat_variable: Optional[str] = None) -> None:
     """A key the configuration names, into the local secrets file and this process's environment. HTTPException
-    where it cannot or must not be."""
-    if name not in api_keys(str(cfg_path)):
+    where it cannot or must not be. *chat_variable* (chat_key_name) is taken too: a chat model without an api_key
+    line reads its host's variable (OPENROUTER_API_KEY), which no file has to name."""
+    if name not in api_keys(str(cfg_path)) and name != chat_variable:
         raise HTTPException(status_code=400, detail=f"{name} is no API key the configuration names (the signing "
                                                     "key has a button of its own)")
     where = set_before_local_env(name)

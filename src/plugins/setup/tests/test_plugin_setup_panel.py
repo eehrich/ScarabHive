@@ -38,11 +38,14 @@ def panel_app(users_folder: Path, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
     absent = str(users_folder / "absent" / "users.db")
     config = loaded.model_copy(update={"auth": loaded.auth.model_copy(update={"database_path": absent})})
     real = module.installation_state(config)  # the shape the panel gets in production
+    # this machine's chat key would decide whether the first steps show in every check: a check sets it
+    assert {"key", "key_name"} <= set(real["chat"]), "the server's chat lacks a field the first steps read"
+    real["chat"].update(key="set", key_name="OPENROUTER_API_KEY")
     stub: dict[str, Any] = {"state": copy.deepcopy(real), "probe": {"ok": True}, "probe_delay": 0.0, "probe_fails": False,
                             "me": "admin", "me_fails": False, "me_delays": [], "patched": [], "state_fails": False,
-                            "state_delays": [], "calls": {"state": 0, "me": 0, "late": 0}}
+                            "state_delays": [], "calls": {"state": 0, "me": 0, "late": 0, "probe": 0}}
 
-    def state(config, signing_key=None):
+    def state(config, signing_key=None, llm_config=None):
         stub["calls"]["state"] += 1
         if stub["state_fails"]:
             raise RuntimeError("config.yaml does not parse")
@@ -53,12 +56,14 @@ def panel_app(users_folder: Path, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
         return answer
 
     async def probe(config, llm_config=None):
+        stub["calls"]["probe"] += 1
+        answer = copy.deepcopy(stub["probe"])  # of the key in use when it was asked
         await asyncio.sleep(stub["probe_delay"])
         if stub["probe_fails"]:
             raise RuntimeError("the probe itself broke")
-        return copy.deepcopy(stub["probe"])
+        return answer
 
-    def write_key(cfg_path, name, value):
+    def write_key(cfg_path, name, value, chat_variable=None):
         # the real one writes beside the config the server was built with: this machine's config/local.env
         stub["written"].append({"name": name, "value": value})
         if stub["key_refuse"]:
@@ -66,6 +71,8 @@ def panel_app(users_folder: Path, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
         for key in stub["state"]["keys"]:  # the row's state changes: the table is drawn anew
             if key["name"] == name:
                 key["state"] = "set"
+        if stub["state"]["chat"].get("key_name") == name:
+            stub["state"]["chat"]["key"] = "set"
 
     def reload_app_config(app):
         if stub["reload_error"]:
@@ -175,6 +182,9 @@ def panel_app(users_folder: Path, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
         for name, value in data.get("auth", {}).items():
             assert name in real["auth"], f"the server's auth has no field {name!r}"
             stub["state"]["auth"][name] = value
+        for name, value in data.get("chat", {}).items():
+            assert name in real["chat"], f"the server's chat has no field {name!r}"
+            stub["state"]["chat"][name] = value
         if "config_writable" in data:
             assert "config_writable" in real, "the server's state has no config_writable"
             stub["state"]["config_writable"] = data["config_writable"]
@@ -237,6 +247,10 @@ EXPECTED = [
     'removing an entry from the config file asks first, sends null and closes the drawer without an error',
     'the line on the chat names its profile, and its button opens that profile',
     'the assistant: not loaded, its button is off, says to restart and makes no session; loaded, it opens a chat with it',
+    'first steps: shown while the chat has no key, its one field keeps what is typed, saves the key and tests the chat, and the answer stays',
+    'first steps: a refused key can be replaced and tested again, and a test running during the save is made again',
+    'first steps: an answer from before another key is not shown, what was typed stays with its variable, a model without a key asks for none',
+    'first steps: a key from no single variable or from the environment gets no field, and a set key shows no card',
 ]
 
 

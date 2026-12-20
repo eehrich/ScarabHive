@@ -8,13 +8,16 @@ from __future__ import annotations
 
 import asyncio
 import os
+from pathlib import Path
 from typing import Any, Optional
 
+from agent_system.config.environment import ENV_PLACEHOLDER
 from agent_system.config.settings import get_tool_server_config
 from agent_system.llm.factory import create_llm_from_profile
 from agent_system.llm.models import ChatMessage
 from plugins.llm_common.api_keys import remote_key_var
 
+from . import llm_models
 from .status import key_state
 
 #: Long enough for a cold provider, short enough for a panel waiting on it.
@@ -49,6 +52,30 @@ def chat_key(config: Any, profile: Optional[str]) -> Optional[str]:
         return key_state(api_key)
     fallback = remote_key_var(getattr(model, "base_url", None))
     return key_state(os.environ.get(fallback)) if fallback else None
+
+
+def chat_key_name(config: Any, profile: Optional[str]) -> Optional[str]:
+    """The variable the chat's key is read from, for the one field the Setup panel's first steps show: the one the
+    model's api_key names (through ``extends``, as the files write it), else the one its client falls back to for its
+    host (remote_key_var). None where neither is one variable -- no model, a literal key, a local server."""
+    system = getattr(config, "llm_system", None)
+    if system is None or not profile:
+        return None
+    entry = system.profiles.get(profile)
+    model = system.models.get(entry.model_ref) if entry else None
+    if entry is None or model is None:
+        return None
+    if getattr(model, "api_key", None) is None:
+        return remote_key_var(getattr(model, "base_url", None))
+    source = getattr(config, "source_path", None)
+    if not source:
+        return None
+    try:
+        written = (llm_models.resolved_model(Path(source), entry.model_ref) or {}).get("api_key")
+    except Exception:  # a file the loader skips: no field offered, the keys table below still is
+        return None
+    names = set(ENV_PLACEHOLDER.findall(str(written or "")))
+    return names.pop() if len(names) == 1 else None
 
 
 def runs_as_a_batch(config: Any, profile: str) -> bool:

@@ -630,6 +630,89 @@
     }
   });
 
+  await check('first steps: shown while the chat has no key, its one field keeps what is typed, saves the key and tests the chat, and the answer stays', async () => {
+    await stub({ config_writable: true, reload_error: null, key_refuse: false,
+      probe: { ok: false, error: 'User not found.' }, probe_delay: 0, probe_fails: false,
+      keys: [{ ...KEYS[0], state: 'missing' }, KEYS[1]], chat: { key: 'missing', key_name: 'OPENROUTER_API_KEY' } });
+    const before = (await (await fetch('/__stub/written')).json()).keys.length;
+    await open();
+    await until('the first steps', () => !$('#firstSteps').hidden && $('#firstKey'));
+    const named = text('#firstKey .pk-label') === 'OPENROUTER_API_KEY';
+    type('#firstKey [name=value]', 'sk-or-the-real-one');
+    // a test from the Chat card redraws the card: what is half typed stays
+    $('#probe').click();
+    await until('the Chat card’s test done', () => !$('#probe').disabled && text('#firstStepsBody').includes('User not found'));
+    const kept = $('#firstKey [name=value]').value === 'sk-or-the-real-one';
+    await stub({ probe: { ok: true, model: 'some/model' } });  // only a test after the save can say it answers
+    $('#firstKey button[type=submit]').click();
+    const sent = await until('the key sent', async () => {
+      const keys = (await (await fetch('/__stub/written')).json()).keys.slice(before);
+      return keys.length && keys;
+    });
+    await until('the key step done and the answer', () => !$('#firstKey') && text('#firstStepsBody').includes('The chat answers'));
+    return named && kept && sent.length === 1 && sent[0].name === 'OPENROUTER_API_KEY' && sent[0].value === 'sk-or-the-real-one'
+      && !$('#firstSteps').hidden && !$('#firstKey') && text('#firstStepsBody').includes('write your first message');
+  });
+
+  await check('first steps: a refused key can be replaced and tested again, and a test running during the save is made again', async () => {
+    const save = async (value) => { type('#firstKey [name=value]', value); $('#firstKey').requestSubmit(); };
+    await stub({ probe: { ok: false, error: '401 refused' }, probe_delay: 0,
+      keys: [{ ...KEYS[0], state: 'missing' }, KEYS[1]], chat: { key: 'missing', key_name: 'OPENROUTER_API_KEY' } });
+    await open();
+    await until('the first steps', () => $('#firstKey'));
+    await save('sk-or-mistyped');
+    await until('the refusal', () => text('#firstStepsBody').includes('401 refused'));
+    const again = $('#firstKey [name=value]').value === '' && $('#firstSteps [data-first-test]') && !text('#firstStepsBody').includes('Done');
+    // a test on its way while the next key is saved: its refusal is of the key before
+    await stub({ probe_delay: 1 });
+    $('#firstSteps [data-first-test]').click();
+    await until('the test on its way', () => $('#firstSteps .pk-spinner'));
+    await sleep(200);  // past the request: the stub reads its delay when it arrives
+    await stub({ probe_delay: 0, probe: { ok: true } });
+    const probes = (await calls()).probe;
+    await save('sk-or-right');
+    await until('the answer', () => text('#firstStepsBody').includes('The chat answers'));
+    return Boolean(again) && (await calls()).probe > probes && (await written()).keys.at(-1).value === 'sk-or-right' && !$('#firstKey');
+  });
+
+  await check('first steps: an answer from before another key is not shown, what was typed stays with its variable, a model without a key asks for none', async () => {
+    await stub({ probe: { ok: true }, probe_delay: 0, keys: [{ ...KEYS[0], state: 'missing' }, KEYS[1]],
+      chat: { key: 'missing', key_name: 'OPENROUTER_API_KEY' } });
+    await open();
+    await until('the first steps', () => $('#firstKey'));
+    type('#firstKey [name=value]', 'sk-of-openrouter');
+    await stub({ chat: { key_name: 'OTHER_KEY' } });
+    refresh();
+    await until('the other variable', () => text('#firstKey .pk-label') === 'OTHER_KEY');
+    const empty = $('#firstKey [name=value]').value === '';
+    $('#probe').click();
+    await until('an answer', () => text('#firstStepsBody').includes('The chat answers'));
+    await stub({ chat: { key: 'placeholder' } });
+    refresh();
+    await until('the field again', () => $('#firstKey'));
+    const gone = !text('#firstStepsBody').includes('The chat answers') && !text('#firstStepsBody').includes('first message');
+    await stub({ chat: { key: null, key_name: null } });
+    refresh();
+    await until('no field', () => !$('#firstKey'));
+    return empty && gone && text('#firstStepsBody').includes('names no key') && Boolean($('#firstSteps [data-first-test]'));
+  });
+
+  await check('first steps: a key from no single variable or from the environment gets no field, and a set key shows no card', async () => {
+    await stub({ chat: { key: 'placeholder', key_name: null } });
+    await open();
+    await until('the first steps', () => !$('#firstSteps').hidden);
+    const noName = !$('#firstKey') && text('#firstStepsBody').includes('Models tab');
+    await stub({ chat: { key: 'missing', key_name: 'OPENROUTER_API_KEY' },
+      keys: [{ ...KEYS[0], state: 'missing', from_environment: true }] });
+    await open();
+    await until('the first steps', () => !$('#firstSteps').hidden);
+    const fromEnvironment = !$('#firstKey') && text('#firstStepsBody').includes('restart the API');
+    await stub({ chat: { key: 'set' }, keys: KEYS });
+    await open();
+    await sleep(300);
+    return noName && fromEnvironment && $('#firstSteps').hidden;
+  });
+
   await fetch('/__results', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(results) });
 </script>

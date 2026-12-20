@@ -39,7 +39,7 @@ function renderKeys(keys, writable) {
       const more = key.named_in.length > 3 ? ` +${key.named_in.length - 3}` : '';
       return html`<tr><td><code>${key.name}</code></td>
         <td data-sort-value="${key.state}">${badge(kind, text)}</td>
-        <td title="${key.named_in.join('\n')}">${key.named_in.slice(0, 3).join(', ')}${more}</td>
+        <td title="${key.named_in.join('\n')}">${key.named_in.length ? `${key.named_in.slice(0, 3).join(', ')}${more}` : 'read by the chat’s model'}</td>
         <td>${key.from_environment
           ? html`<span class="pk-help">set by the environment or the secrets file the API started with</span>`
           : readOnly ? html`<span class="pk-help">read-only here, see above</span>` : html`<form class="pk-row" data-name="${key.name}" autocomplete="off">
@@ -174,32 +174,122 @@ $('access').addEventListener('click', async (event) => {
   });
 });
 
+/** Save one key; the result, or null where the kit's toast already said why it failed (what was typed stays). */
+async function saveKey(name, value, { testNext = false } = {}) {
+  let result;
+  try {
+    result = await api(`${BASE}key`, { method: 'POST', json: { name, value } });
+  } catch {
+    return null;
+  }
+  // a plugin reads its key when the API starts; the chat builds its model's client for each message
+  const plugin = (lastState?.keys ?? []).find((key) => key.name === name)?.named_in
+    .some((section) => section.startsWith('plugins.'));
+  toast(result.reload_error
+    ? `${name} saved; the configuration did not reload (${result.reload_error}): restart the API.`
+    : plugin
+      ? `${name} saved. A plugin that uses it takes it after a restart of the API.`
+      : testNext ? `${name} saved. Testing the chat now.` : `${name} saved. Test the chat to see whether the provider takes it.`,
+  { kind: result.reload_error ? 'warn' : 'ok' });
+  // the state the answer brings, should the next read fail; a test made before this key says nothing of it
+  keySaves += 1;
+  lastProbe = null;
+  if (result.state) lastState = { ...lastState, ...result.state };
+  renderChat(lastState?.chat ?? {}, lastProbe, testing);
+  return result;
+}
+
 $('keys').addEventListener('submit', async (event) => {
   const form = event.target.closest('form[data-name]');
   if (!form) return;
   event.preventDefault();
   const name = form.dataset.name;
-  // a plugin reads its key when the API starts; the chat builds its model's client for each message
-  const plugin = (lastState?.keys ?? []).find((key) => key.name === name)?.named_in
-    .some((section) => section.startsWith('plugins.'));
   const value = new FormData(form).get('value');
   await withBusy(form.querySelectorAll('input, button'), async () => {
-    let result;
-    try {
-      result = await api(`${BASE}key`, { method: 'POST', json: { name, value } });
-    } catch {
-      return;  // the kit's toast says why; what was typed stays
-    }
+    if (!await saveKey(name, value)) return;
     // the form drawn now: a refresh while the request ran may have drawn the table anew, the key put back in it
     (keyForms().find((one) => one.dataset.name === name) ?? form).reset();
-    toast(result.reload_error
-      ? `${name} saved; the configuration did not reload (${result.reload_error}): restart the API.`
-      : plugin
-        ? `${name} saved. A plugin that uses it takes it after a restart of the API.`
-        : `${name} saved. Test the chat to see whether the provider takes it.`,
-    { kind: result.reload_error ? 'warn' : 'ok' });
     await load();
   });
+});
+
+// First steps: shown while the chat's key is not set (the shell opens this panel then), and kept for the rest of
+// this page's life once shown, so the last step -- the chat answers -- stays readable after the key is set.
+let firstStepsShown = false;
+
+function renderFirstSteps(state, probe, testing) {
+  const chat = state?.chat ?? {};
+  firstStepsShown ||= chat.key === 'missing' || chat.key === 'placeholder';
+  $('firstSteps').hidden = !firstStepsShown;
+  if (!firstStepsShown) return;
+  const refused = chat.key === 'set' && probe && !probe.ok;  // perhaps the key: it can be replaced here
+  const row = (state.keys ?? []).find((key) => key.name === chat.key_name);
+  let keyStep;
+  if (probe?.ok) keyStep = html`${badge('ok', 'Done')} The chat has the key it needs.`;
+  else if (chat.key === 'no_model') {
+    keyStep = html`The profile <code>${chat.profile || '—'}</code> has no model that is configured: choose one in the
+      <strong>Models</strong> tab.`;
+  } else if (!chat.key) keyStep = 'The chat’s model names no key: there is none to enter here.';
+  else if (chat.key === 'set' && !refused) {
+    keyStep = html`${badge('ok', 'Done')} <code>${chat.key_name || 'the key'}</code> is set.`;
+  } else if (!chat.key_name) {
+    keyStep = html`The chat's model (profile <code>${chat.profile || '—'}</code>) takes its key from no single
+      variable: give it one in the <strong>Models</strong> tab.`;
+  } else if (row?.from_environment) {
+    keyStep = html`<code>${chat.key_name}</code> comes from the environment the API started with: change it there
+      and restart the API.`;
+  } else if (state.config_writable === false) {
+    keyStep = html`The configuration folder is read-only here: set <code>${chat.key_name}</code> in the environment
+      the API starts with, then restart the API.`;
+  } else if (chat.key !== 'set' && row?.state === 'set') {
+    keyStep = html`<code>${chat.key_name}</code> is saved, but the running configuration does not have it yet:
+      restart the API.`;
+  } else {
+    keyStep = html`<form id="firstKey" class="pk-stack" data-name="${chat.key_name}" autocomplete="off">
+      <label class="pk-field"><span class="pk-label">${chat.key_name}</span>
+        <input class="pk-input" type="password" name="value" required autocomplete="off"
+          data-key="first:${chat.key_name}" placeholder="${{ placeholder: 'replace the placeholder',
+            set: 'another key, if the provider refused this one' }[chat.key] ?? 'paste the key'}">
+        <span class="pk-help">Create one on your provider's website. It is saved in <code>config/local.env</code>
+          on this machine, never in the repository.</span></label>
+      <div><button type="submit" class="pk-btn pk-btn--primary pk-btn--sm">Save and test the chat</button></div>
+    </form>`;
+  }
+  const testButton = html`<button type="button" class="pk-btn pk-btn--sm" data-first-test>Test the chat</button>`;
+  let testStep = html`<span class="pk-help">After the key: one short request shows whether the provider takes it.</span>`;
+  if (testing) testStep = html`<span class="pk-spinner" aria-hidden="true"></span> Testing — up to a minute.`;
+  else if (probe?.ok) testStep = html`${badge('ok', 'Done')} The chat answers.`;
+  else if (probe) testStep = html`${badge('danger', 'No answer')} <code>${probe.error}</code> ${testButton}`;
+  else if (!chat.key || chat.key === 'set') testStep = testButton;
+  // a redraw (a test started from the Chat card) must not take what is half typed -- nor put it in another variable's field
+  const before = $('firstKey');
+  const typed = before?.dataset.name === chat.key_name ? before.querySelector('[name=value]').value : '';
+  update($('firstStepsBody'), html`<ol class="pk-stack">
+    <li><strong>Enter the chat's key.</strong> ${keyStep}</li>
+    <li><strong>Test the chat.</strong> ${testStep}</li>
+    <li><strong>Start chatting.</strong> ${probe?.ok
+      ? 'Close this panel and write your first message. Everything below can wait.'
+      : html`<span class="pk-help">Once the test answers.</span>`}</li>
+  </ol>`);
+  const field = $('firstKey')?.querySelector('[name=value]');
+  if (typed && field && !field.value) field.value = typed;
+}
+
+$('firstSteps').addEventListener('submit', async (event) => {
+  if (event.target.id !== 'firstKey') return;
+  event.preventDefault();
+  const form = event.target;
+  const name = form.dataset.name;  // the variable the field was shown for
+  const value = new FormData(form).get('value');  // before withBusy: a disabled field is not in the FormData
+  const saved = await withBusy(form.querySelectorAll('input, button'), () => saveKey(name, value, { testNext: true }));
+  if (!saved) return;
+  ($('firstKey') ?? form).reset();  // the form drawn now, as in the table
+  await load();
+  if (!saved.reload_error) await testTheChat();
+});
+
+$('firstSteps').addEventListener('click', (event) => {
+  if (event.target.closest('[data-first-test]')) testTheChat();
 });
 
 function renderChat(chat, probe, testing) {
@@ -212,12 +302,14 @@ function renderChat(chat, probe, testing) {
   else if (probe) outcome = html`<p>${badge('danger', 'No answer')} <code>${probe.error}</code></p>`;
   $('chat').setAttribute('aria-busy', String(Boolean(testing)));
   update($('chat'), html`${who}${outcome}`);
+  renderFirstSteps(lastState, probe, testing);
 }
 
 // What the page shows between loads: a reload during a test keeps "Testing".
 let lastState = null;
 let lastProbe = null;
 let testing = false;
+let keySaves = 0;  // a test that ran while a key was saved is made again
 let me = null;
 
 async function load() {
@@ -237,6 +329,8 @@ async function load() {
     }
   }
   notice($('problem'), '');
+  // another profile, variable or key state since the last read: what a test said then is not of this chat
+  if (['profile', 'key_name', 'key'].some((field) => lastState && lastState.chat?.[field] !== state.chat[field])) lastProbe = null;
   lastState = state;
   renderChat(state.chat, lastProbe, testing);
   renderAccess(state.auth, me, state.config_writable);
@@ -272,24 +366,29 @@ $('configAssistant').addEventListener('click', async (event) => {
   });
 });
 
-$('probe').addEventListener('click', async () => {
+$('probe').addEventListener('click', () => testTheChat());
+
+async function testTheChat() {
   const tested = await withBusy($('probe'), async () => {
     testing = true;
     renderChat(lastState?.chat ?? {}, lastProbe, true);  // also before the state was ever read
-    try {
-      lastProbe = await api(`${BASE}probe`, { method: 'POST', json: {} });
-    } catch (error) {
-      // the kit's toast says why; an answer from before must not stand for this test
-      lastProbe = { ok: false, error: error.detail || error.message };
-    } finally {
-      testing = false;
-    }
+    let saves;
+    do {
+      saves = keySaves;
+      try {
+        lastProbe = await api(`${BASE}probe`, { method: 'POST', json: {} });
+      } catch (error) {
+        // the kit's toast says why; an answer from before must not stand for this test
+        lastProbe = { ok: false, error: error.detail || error.message };
+      }
+    } while (saves !== keySaves);
+    testing = false;
     renderChat(lastState?.chat ?? {}, lastProbe, false);
     return true;
   });
   // outside withBusy: the button is free once the answer shows, however long the reload takes
   if (tested) await load();
-});
+}
 
 document.addEventListener('refresh', () => { load(); loadLlm(); });
 load();

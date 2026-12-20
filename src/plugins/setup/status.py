@@ -105,12 +105,16 @@ def key_state(value: Optional[str]) -> str:
     return "set"
 
 
-def keys_status(config_path: Optional[str] = None) -> list[dict[str, Any]]:
+def keys_status(config_path: Optional[str] = None, also: Optional[str] = None) -> list[dict[str, Any]]:
     """The state of every key the configuration names, sorted by name. Never the value. ``from_environment``: set by
-    the real environment or a ``paths.secrets_file``, which the Setup panel's file cannot change."""
+    the real environment or a ``paths.secrets_file``, which the Setup panel's file cannot change. *also*: a variable
+    in use that no file has to name (the one the chat's client falls back to), listed with an empty ``named_in``."""
+    named = api_keys(config_path)
+    if also:
+        named.setdefault(also, [])
     return [{"name": name, "state": key_state(os.environ.get(name)), "named_in": sections,
              "from_environment": set_before_local_env(name) is not None}
-            for name, sections in sorted(api_keys(config_path).items())]
+            for name, sections in sorted(named.items())]
 
 
 def api_keys(config_path: Optional[str] = None) -> dict[str, list[str]]:

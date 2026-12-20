@@ -11,7 +11,7 @@ tools:
         the config sections that name it (other entries inherit it through `extends`). A missing key
         matters only for what uses it; whether the chat answers, setup_probe_chat tells. Also: the
         default chat agent, its first LLM profile and the state of that model's key (chat.key; null:
-        not told here, never "fine"), whether an admin still opens with a publicly
+        not told here, never "fine") and the variable it is read from (chat.key_name), whether an admin still opens with a publicly
         known password, whether logins are signed with a publicly known key, and whether the config file
         names one (a restart applies it). In auth, null means it cannot be told from here, never "no".
         Never returns a key's value.
@@ -259,7 +259,7 @@ web_ui:
       method: "POST"
       handler: "post_key"
       response_type: "json"
-      description: "Write one key the configuration names into config/local.env and reload the config; never returns the value"
+      description: "Write one key the configuration names, or the one the chat's client falls back to, into config/local.env and reload the config; never returns the value"
 
     - path: "/llm"
       method: "GET"

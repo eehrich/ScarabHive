@@ -53,6 +53,15 @@ The panel opens on the tab you used last.
 
 @{image docs/panel.png "The Setup panel"}
 
+@{h2}First steps
+
+Shown at the top while the key of the chat's model is missing or a
+placeholder, and until the panel is loaded again. Its one field is for
+the variable that model reads its key from; @{b}Save and test the chat@{ub}
+saves the key as the table under API keys does and runs the chat test.
+After a test that fails the field is there again, for another key. Where
+no key can be entered here, the card says what to do instead.
+
 @{h2}Chat
 
 The default agent and its first LLM profile -- the agent the chat started
@@ -121,7 +130,8 @@ does not load.
 
 @{h2}API keys
 
-Every key the configuration names, one row each:
+Every key the configuration names, one row each, and the variable the
+chat's client falls back to where its model names none:
 
 @{table}
 Column | Shows
@@ -174,18 +184,19 @@ JSON. The tool takes no parameters and never returns a key's value.
 {"status": "success",
  "keys": [{"name": "OPENROUTER_API_KEY", "state": "set",
            "named_in": ["llm_system.models.openrouter-base"], "from_environment": false}],
- "chat": {"agent": "chat_agent", "profile": "chat", "key": "set"},
+ "chat": {"agent": "chat_agent", "profile": "chat", "key": "set", "key_name": "OPENROUTER_API_KEY"},
  "auth": {"admin": "admin", "default_admin_password": true, "shared_signing_key": true,
           "signing_key_needs_restart": false, "configured_signing_key_known": true}}
 @{body}
 
 @{table}
 Field | Meaning
-keys | every key the configuration names, sorted by name (see @{" API keys " link panel})
+keys | every key the configuration names, and the chat's (chat.key_name) with an empty named_in where no file names it; sorted by name (see @{" API keys " link panel})
 keys[].state | set, missing or placeholder -- as the environment of the process running the tool has it
 keys[].from_environment | set by the real environment, which no file can change
 chat.agent, chat.profile | the default agent and its first LLM profile; profile null: the agent names none
-chat.key | the key of the model behind that profile: set, missing, placeholder; no_model where the profile or its model is not configured; null where it cannot be told here (a local server, a provider's own default endpoint), never "fine". While it is not set, the shell opens the Setup panel after an admin's login
+chat.key | the key of the model behind that profile: set, missing, placeholder; no_model where the profile or its model is not configured; null where it cannot be told here (a local server, a provider's own default endpoint), never "fine". While it is not set, the shell opens the Setup panel after an admin's login; the panel asks for a missing or placeholder key first
+chat.key_name | the variable that key is read from, as the config files name it now (through `extends`), or the one its client falls back to for its host; null where it is not one variable
 auth.admin | the admin a known password opens, else the configured default admin's name
 auth.default_admin_password | true: an active admin opens with a known password
 auth.shared_signing_key | true: logins are signed with a known key
@@ -292,7 +303,7 @@ POST /config/assistant | a new chat session with the configuration assistant; 40
 
 @{table}
 Status | When
-400 | the body is no JSON object with two strings; the name is no API key the configuration names; the value is empty, spans lines, holds a character that is not printable, starts or ends with a quote, or is longer than the environment can hold
+400 | the body is no JSON object with two strings; the name is neither an API key the configuration names nor chat.key_name; the value is empty, spans lines, holds a character that is not printable, starts or ends with a quote, or is longer than the environment can hold
 409 | the name is set in the environment the API was started with; the configuration came from no file; the configuration folder is read-only for the API (a container that mounts it so, or owns it as another user) -- the answer says to set the key in the environment or in config/local.env where the folder is writable, then restart
 500 | config/local.env could not be written for another reason; the API log says why (the answer names no path)
 @{body}

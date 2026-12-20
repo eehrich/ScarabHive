@@ -103,6 +103,16 @@ class TestTheStateOfAKey:
                          "from_environment": True}]
         assert "4f9a8c7e2b" not in repr(keys)
 
+    def test_a_variable_in_use_that_no_file_names_is_listed_once(self, tmp_path, monkeypatch):
+        config = write_config(tmp_path, "includes:\n  - llm.yaml\n",
+                              llm="llm_system:\n  models:\n    fast:\n      api_key: ${FAST_KEY}\n")
+        monkeypatch.delenv("SETUP_FALLBACK_KEY", raising=False)
+
+        listed = {key["name"]: key["named_in"] for key in status.keys_status(config, "SETUP_FALLBACK_KEY")}
+
+        assert listed == {"FAST_KEY": ["llm_system.models.fast"], "SETUP_FALLBACK_KEY": []}
+        assert status.keys_status(config, "FAST_KEY") == status.keys_status(config)
+
 
 #: A user database that is not there, set per test to a folder of its own: the signing tests look at no
 #: accounts, least of all this machine's -- and whatever a mutant creates there is gone with the test.
