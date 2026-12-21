@@ -195,6 +195,14 @@ async def test_a_worker_model_that_fails_falls_back_to_the_agents_own_worker_cha
     assert model[0] == "own_worker"
 
 
+async def test_a_worker_run_with_an_override_keeps_the_worker_fallbacks(answered):
+    """A workflow step's llm_params: the caller builds the worker's model itself, its fallbacks are the tier's."""
+    answered.down.add("cheap-model")
+    client, info = override_for_profile(CONFIG, None, "cheap", None)
+    asked = {"llm_override": client, "llm_profile_info_override": info, "model_tier": "worker"}
+    assert (await _child_on(answered, asked=asked, llm_profile_worker=["cheap", "own_worker"]))[0] == "own_worker"
+
+
 async def _below(answered, *, tier, between=None, asked=None):
     """The model of a grandchild on its parent's models, below a child with the settings *between*."""
     answered.clear()

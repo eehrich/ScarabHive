@@ -423,8 +423,8 @@ class StatusEventForwarder:
         said after it was missing. So the lines stay here, by step, and are put on whatever message carries
         that step's number: when the step's message is made, when the next step begins, and before the run's
         last save. From the end back to where this run began: the message that opened it (it carries the run's
-        id, ChatMessage.request_id; in a session older than that, the one a person typed) or a step numbered no
-        lower than the one after it -- what stands before is the run before this one, whose steps are numbered
+        id, ChatMessage.request_id; in a session older than that, the one a person typed) or a step numbered
+        higher than the one after it -- what stands before is the run before this one, whose steps are numbered
         from one as well. A message that holds more lines than its step's (two messages merged into one) keeps
         them.
         """
@@ -436,7 +436,9 @@ class StatusEventForwarder:
                 break
             if role != "assistant" or not isinstance(step, int):
                 continue
-            if after is not None and step >= after:
+            if after is not None and step == after:
+                continue    # the tool steps a coding CLI made, before its answer in the same step
+            if after is not None and step > after:
                 break
             after = step
             lines = self._lines.get(step)

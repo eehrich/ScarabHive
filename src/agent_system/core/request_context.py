@@ -122,8 +122,8 @@ current_run_pauses_for: ContextVar[Optional[str]] = ContextVar("current_run_paus
 #: Set in the context of one model call of the agent loop only (llm_call._polled_call): takes the tool steps a
 #: model that is a run of its own (a coding CLI) made during the call, as history messages, into the run's
 #: history -- before its answer, whatever way the call ends. Not a value of the run (run_value): a call the run's
-#: tools or hooks make is no model call of this run.
-current_model_steps: ContextVar[Optional[Callable[[list], None]]] = ContextVar("current_model_steps", default=None)
+#: tools or hooks make is no model call of this run. Answers whether the history took them.
+current_model_steps: ContextVar[Optional[Callable[[list], bool]]] = ContextVar("current_model_steps", default=None)
 
 
 @dataclass(frozen=True)

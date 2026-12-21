@@ -312,6 +312,56 @@ async def test_the_max_steps_request_stays_last_for_the_fallback_after_a_cli_run
     assert _outcome(events) == (["the backup's summary"], [])
 
 
+class _Compacts(PluginHook):
+    """Stands in for a compaction: cuts a long tool result, and records the model it sized the history for."""
+
+    def __init__(self):
+        super().__init__({})
+        self.sized_for = []
+
+    async def on_pre_llm_call(self, context):
+        self.sized_for.append(context.llm)
+        for message in context.messages:
+            if message.tool_call_id == "cli_1":
+                message.content = "[cut]"
+        return HookResult(success=True, modified=True, context=context)
+
+
+@pytest.mark.asyncio
+async def test_the_history_a_failed_cli_run_grew_is_sized_for_the_fallback():
+    """The hooks ran before the CLI's run, which can write more into the history than the fallback's window holds."""
+    backup, compacts = _LLM(text_on_final="the backup's summary"), _Compacts()
+    cli = _CliFailsOnFinal()
+    events, _, _ = await _run(cli, max_steps=1, fallback=backup,
+                              hooks=[(HookType.PRE_LLM_CALL, "test.final_call.compacts", compacts)])
+
+    assert compacts.sized_for == [cli, cli, backup]
+    assert [m.content for m in backup.seen[0] if m.tool_call_id == "cli_1"] == ["[cut]"]
+    assert sum(m.injected_by == MAX_STEPS_REQUEST for m in backup.seen[0]) == 1, "asked for the answer twice"
+    assert _outcome(events) == (["the backup's summary"], [])
+
+
+@pytest.mark.asyncio
+async def test_a_tool_called_inside_the_model_call_reads_what_the_hooks_added():
+    """compact replaces the history by one made of the live copy: what a hook handed over once would be gone."""
+    class _Adds(PluginHook):
+        async def on_pre_llm_call(self, context):
+            context.messages.append(ChatMessage(role=DEVELOPER, content="handed once", injected_by="test"))
+            return HookResult(success=True, modified=True, context=context)
+
+    class _LooksInside(_LLM):
+        def supports_streaming(self):
+            return False
+
+        async def chat_tools(self, messages, tools, cancellation_token=None, status_scope=None, **_):
+            self.seen.append([m.content for m in self.agent.get_live_messages("final_call")])
+            return {"assistant": {"role": "assistant", "content": "done"}}
+
+    llm = _LooksInside()
+    await _run(llm, max_steps=2, hooks=[(HookType.PRE_LLM_CALL, "test.final_call.adds", _Adds({}))])
+    assert "handed once" in llm.seen[0]
+
+
 @pytest.mark.parametrize("max_steps", [1, 5, 30])
 def test_the_call_after_the_budget_gets_the_max_steps_request(max_steps):
     note = Agent._step_budget_note(max_steps, max_steps)

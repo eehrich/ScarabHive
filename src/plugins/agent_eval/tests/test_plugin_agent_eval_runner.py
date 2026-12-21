@@ -423,6 +423,27 @@ def test_check_arms_and_the_runs_see_the_suites_config(tmp_path, monkeypatch):
     assert layers.process_layer == {} and "zz_eval_suite_profile" not in load_settings().llm_system.profiles
 
 
+def test_an_agent_an_arm_overlays_is_expected_on_the_tier_it_starts_on(tmp_path):
+    """It runs as a sub-agent of the arm's: one that starts on the worker tier (agent_config.model_tier) runs its
+    worker chain, and was reported as fallen back on every healthy run."""
+    from agent_system.config.settings import load_settings
+    from plugins.agent_eval.suite import load_suite
+
+    llm = load_settings().llm_system
+    first, other = [name for name, profile in llm.profiles.items() if profile.model_ref in llm.models][:2]
+    path = _suite(tmp_path, f"""
+        name: s
+        agent: file_ops_test_agent
+        arms:
+          base: {{}}
+          worker: {{agents: {{chat_agent: {{llm_profile: [{first}], llm_profile_worker: [{other}], model_tier: worker}}}}}}
+        tasks:
+          - {{id: t1, input: x, check: {{expect: {{contains: [ok]}}}}}}
+    """)
+    models = runner.expected_models(load_suite(path))["worker"]["models"]
+    assert models["chat_agent"]["model"] == llm.models[llm.profiles[other].model_ref].model
+
+
 @pytest.mark.parametrize("section", ["paths", "auth", "includes"])
 def test_a_suites_config_leaves_data_auth_and_includes_alone(tmp_path, section):
     from plugins.agent_eval.suite import load_suite

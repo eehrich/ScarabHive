@@ -715,6 +715,28 @@
     return noName && fromEnvironment && $('#firstSteps').hidden;
   });
 
+  await check('first steps: a chat without a model says so, on the Installation tab also when the Models tab was the last one open', async () => {
+    await stub({ chat: { key: 'set', key_name: 'OPENROUTER_API_KEY' }, keys: KEYS });
+    await open();
+    const tab = (name) => $(`#setupTabs [data-tab="${name}"]`);
+    tab('models').click();
+    await open();
+    const kept = tab('models').getAttribute('aria-selected') === 'true';  // nothing wanted: the tab stays as left
+    await stub({ chat: { key: 'no_model', key_name: null, profile: 'chat' } });
+    await open();
+    await until('the first steps', () => !$('#firstSteps').hidden && $('#firstSteps').getClientRects().length);
+    const said = text('#firstStepsBody').includes('has no model that is configured');
+    // the card sends there: a later read must not take the tab away
+    tab('models').click();
+    const before = await calls();
+    refresh();
+    await reloaded('state', before);
+    const stays = tab('models').getAttribute('aria-selected') === 'true';
+    tab('install').click();
+    await stub({ chat: { key: 'set', key_name: 'OPENROUTER_API_KEY' } });
+    return kept && said && stays;
+  });
+
   await fetch('/__results', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(results) });
 </script>

@@ -35,7 +35,7 @@ class _Cli:
         take = current_model_steps.get()
         self.took.append(take)
         if take is not None:
-            take(_pair("cli_1"))
+            assert take(_pair("cli_1")) is True, "steps in time are told as not taken"
         return {"assistant": {"role": "assistant", "content": "done"}}
 
 
@@ -60,6 +60,39 @@ async def test_the_models_own_steps_stand_before_its_answer_in_the_step_it_made_
     assert history[at].step == history[at + 1].step == history[-1].step, "the steps belong to the answer's step"
     assert any(copy[-1].role == "tool" for copy in seen), "the live copy got them as they came, not with the answer"
     assert current_model_steps.get() is None, "the run left the taker in the caller's context"
+
+
+async def test_a_history_one_of_the_models_calls_replaced_keeps_the_steps_and_the_answer():
+    """context_engineer's compact, called by a coding CLI: the tool only stages the new history, and a text answer
+    is no tool step that would take it in."""
+    agent = _agent()
+
+    class _Compacts(_Cli):
+        async def chat_tools(self, messages, tools, **kwargs):
+            agent._session_tracker.set_compacted_messages("sess-staged", [
+                ChatMessage(role="user", content="[compacted]")])
+            return await super().chat_tools(messages, tools, **kwargs)
+
+    agent.llm = _Compacts()
+    [event async for event in agent.run_events("go", session_id="sess-staged")]
+    stored = agent._session_tracker.get_session_messages("sess-staged")
+    assert [(m.role, m.content) for m in stored] == [
+        ("user", "[compacted]"), ("assistant", None), ("tool", "x = 1"), ("assistant", "done")]
+
+
+async def test_the_session_holds_the_steps_as_soon_as_they_are_handed_over():
+    """What the checkpoint writes: a fallback may work on for hours before the step ends."""
+    agent, held = _agent(), []
+
+    class _Looks(_Cli):
+        async def chat_tools(self, messages, tools, **kwargs):
+            answer = await super().chat_tools(messages, tools, **kwargs)
+            held.extend(m.role for m in agent._session_tracker.get_session_messages("sess-held"))
+            return answer
+
+    agent.llm = _Looks()
+    [event async for event in agent.run_events("go", session_id="sess-held")]
+    assert held == ["user", "assistant", "tool"]
 
 
 async def test_a_polled_call_hands_the_taker_to_its_own_call_only():
@@ -110,7 +143,7 @@ async def test_steps_handed_over_after_the_call_ended_are_not_kept(monkeypatch):
     from agent_system.servers.agent.mixins.llm_loop import llm_call
 
     monkeypatch.setattr(llm_call, "CLEANUP_WAIT_S", 0.05)
-    handed = asyncio.Event()
+    handed, told = asyncio.Event(), []
 
     class _Slow(_Cli):
         async def chat_tools(self, messages, tools, cancellation_token=None, status_scope=None, **_):
@@ -118,7 +151,7 @@ async def test_steps_handed_over_after_the_call_ended_are_not_kept(monkeypatch):
                 await asyncio.Event().wait()
             finally:
                 await asyncio.sleep(0.3)
-                current_model_steps.get()(_pair("cli_1"))
+                told.append(current_model_steps.get()(_pair("cli_1")))
                 handed.set()
             return {}
 
@@ -138,3 +171,4 @@ async def test_steps_handed_over_after_the_call_ended_are_not_kept(monkeypatch):
         pass
     await asyncio.wait_for(handed.wait(), 5)
     assert took == [], "steps handed over after the call ended were taken in"
+    assert told == [False], "the model takes them for part of the history"

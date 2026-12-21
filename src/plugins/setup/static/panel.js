@@ -213,9 +213,10 @@ $('keys').addEventListener('submit', async (event) => {
   });
 });
 
-// First steps: shown while the chat's key is not set (the shell opens this panel then), and kept for the rest of
+// First steps: shown while the chat has no key that is set, or no model (the shell opens this panel then), and kept for the rest of
 // this page's life once shown, so the last step -- the chat answers -- stays readable after the key is set.
 let firstStepsShown = false;
+let stateRead = false;
 
 /** Where the provider of a variable hands out its keys; any other variable is its provider's business. */
 const KEY_PAGES = {
@@ -228,7 +229,11 @@ const KEY_PAGES = {
 
 function renderFirstSteps(state, probe, testing) {
   const chat = state?.chat ?? {};
-  firstStepsShown ||= chat.key === 'missing' || chat.key === 'placeholder';
+  const wanted = Boolean(chat.key) && chat.key !== 'set';  // as the shell asks it (openSetupWhileTheChatHasNoKey)
+  // on the first read only: the tab kept from last time may be the other one, and the card would stand out of sight
+  if (wanted && state && !stateRead) document.querySelector('#setupTabs [data-tab="install"]').click();
+  stateRead ||= Boolean(state);
+  firstStepsShown ||= wanted;
   $('firstSteps').hidden = !firstStepsShown;
   if (!firstStepsShown) return;
   const refused = chat.key === 'set' && probe && !probe.ok;  // perhaps the key: it can be replaced here
@@ -264,6 +269,8 @@ function renderFirstSteps(state, probe, testing) {
           ? html`at <a href="${keyPage}" target="_blank" rel="noopener noreferrer">${keyPage.replace('https://', '')}</a>`
           : 'on your provider’s website'} and copy it whole. It is saved in <code>config/local.env</code>
           on this machine, never in the repository.</span></label>
+      <p class="pk-help">Another provider, Claude Code or a model on this computer instead? In the
+        <strong>Models</strong> tab, give the profile <code>${chat.profile || 'chat'}</code> one of its models.</p>
       <div><button type="submit" class="pk-btn pk-btn--primary pk-btn--sm">Save and test the chat</button></div>
     </form>`;
   }

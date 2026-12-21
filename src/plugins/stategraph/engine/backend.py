@@ -463,13 +463,22 @@ class ScarabHiveBackend(RunTranscript):
 
     def _skills(self, agent: Any, skills: Optional[list[str]]) -> Optional[list[str]]:
         """``skills`` checked as the agent run checks them (installed, ``<plugin>/<skill>`` in that plugin): an
-        unknown one fails the activity, naming it, before an instance exists."""
+        unknown one fails the activity, naming it, before an instance exists. So does one only a person starts
+        (Skill.user_only), in a workflow a model wrote."""
         if not skills:
             return None
         try:
-            return agent._run_skills(list(skills))
+            names = agent._run_skills(list(skills))
         except ValueError as exc:
             raise ActivityError("config", f"{agent.name}: {exc}") from None
+        if self.workflow:  # a model wrote it: a skill only a person starts is not its to hand out
+            from agent_system.skills.registry import configured_skill_registry
+
+            registry = configured_skill_registry(self.system_config)
+            for name in names:
+                if getattr(registry.get(name), "user_only", False):
+                    raise ActivityError("config", f"{agent.name}: skill {name!r} is only started by the user")
+        return names
 
     async def agent_continue(self, act: "ActivityRun", *, agent: str, instance_id: str, message: str,
                              advanced: bool, vars: dict[str, Any], llm_profile: Optional[str] = None,

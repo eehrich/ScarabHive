@@ -65,7 +65,7 @@ from .mixins.tool_session import TOOL_SESSION_ID_MAX  # noqa: F401 - re-exported
 from .mixins.run_phases import ConversationContext  # noqa: F401 - re-exported
 from .mixins.llm_loop.fallback import FORMAT_NOTE  # noqa: F401 - re-exported
 from .mixins.llm_loop.llm_call import _name_the_model  # noqa: F401 - re-exported
-from .mixins.llm_loop.tool_step import _instruction_head  # noqa: F401 - re-exported
+from .mixins.llm_loop.step import _instruction_head  # noqa: F401 - re-exported
 #: STRUCTURED_OUTPUT_UNSUPPORTED and STRUCTURED_OUTPUT_INVALID are the
 #: ``error_type``s of a structured run's error events; llm/structured_output.py says when.
 from ...llm.structured_output import (  # noqa: F401 - re-exported

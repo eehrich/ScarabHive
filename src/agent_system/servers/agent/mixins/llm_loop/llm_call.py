@@ -299,12 +299,13 @@ async def _polled_call(
     context = context_for_tool(hand_down)
     late = False        # the call has ended: the run saves its history, steps handed over after it go nowhere
 
-    def take(steps: list) -> None:
-        if late:
+    def take(steps: list) -> bool:
+        if late or on_steps is None:
             # a cleanup that outlasted the wait below: the run, or the next one of the session, is past them
             logger.warning("A model handed %d steps over after its call had ended: not kept", len(steps))
-        elif on_steps is not None:
-            on_steps(steps)
+            return False
+        on_steps(steps)
+        return True
 
     if on_steps is not None:
         context.run(current_model_steps.set, take)

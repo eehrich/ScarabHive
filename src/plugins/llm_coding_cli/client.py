@@ -563,7 +563,7 @@ class CodingCliClient(LLMClient):
         """The calls the runs made, written into the agent's history as the steps an API model's loop writes, before
         the answer (current_model_steps; only in the agent loop's own model call): another model, a fallback that
         answers instead, a restart or a reader of the session then knows what was done -- the CLI's conversation
-        alone held it. The messages written, or [] where none were."""
+        alone held it. The messages the history took, or []."""
         from agent_system.core.request_context import current_model_steps
 
         take = current_model_steps.get()
@@ -571,7 +571,8 @@ class CodingCliClient(LLMClient):
             return []
         try:
             written = _step_messages(taken, f"{self.provider}:{self.instance}")
-            take(written)
+            if not take(written):
+                return []       # too late for the history: what the CLI alone knows is no part of the mark
         except Exception:   # noqa: BLE001 -- the answer stands; the next call then starts afresh (no fingerprint)
             logger.exception("%s %s: the run's %d tool step(s) could not be written into the agent's history",
                              self.provider, self.instance, len(taken))

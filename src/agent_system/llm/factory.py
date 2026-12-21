@@ -450,7 +450,9 @@ def _digest(*parts: str) -> str:
 
 
 def chat_fingerprint(config: AgentSystemConfig, profile: str, llm_params: Optional[dict] = None) -> str:
-    """What a chat client of *profile* is built from: the resolved spec, its batch wiring and ssl_verify."""
+    """What a chat client of *profile* is built from: the resolved spec, its batch wiring and ssl_verify.
+    An entry without api_key leaves the key to its client, which reads a variable of the environment: that value is
+    in no spec, so such a client is built anew after every config reload (a key replaced in the Setup panel)."""
     resolved = resolve_llm_config_for_agent(
         config, AgentConfig(llm_profile=profile, llm_params=resolve_llm_params(llm_params, profile)))
     batch = ""
@@ -459,7 +461,7 @@ def chat_fingerprint(config: AgentSystemConfig, profile: str, llm_params: Option
         batch = provider.model_dump_json() if provider else ""
     ssl_verify = getattr(config.network, "ssl_verify", None) if config.network else None
     return _digest(resolved.spec.model_dump_json(), str(resolved.is_batch), str(resolved.batch_provider),
-                   batch, str(ssl_verify))
+                   batch, str(ssl_verify), "" if resolved.spec.api_key else str(_reload_generation))
 
 
 class ProfileClients:

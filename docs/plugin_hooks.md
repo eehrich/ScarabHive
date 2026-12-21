@@ -77,7 +77,9 @@ cancellation token by reference).
 
 ### PRE_LLM_CALL
 
-**Trigger:** Every step before the LLM call, including the final call after `max_steps`
+**Trigger:** Every step before the LLM call, including the final call after `max_steps`. Once more
+within a step when its model made tool calls of its own (a coding CLI) and then failed: the fallback gets the longer
+history
 **Use Cases:** Context optimization, prompt injection, validation
 **Can Modify:** `messages` — the changed list is sent as-is and synced to the session tracker.
 The context also carries `tools_schema`, `llm`, `step` and `cancellation_token`.

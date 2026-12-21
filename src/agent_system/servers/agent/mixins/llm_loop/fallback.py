@@ -174,6 +174,17 @@ class FallbackMixin:
         # LLM call with streaming support and fallback handling (st.llm_out starts as None)
         self._start_round(run, st)
         while True:  # Retry loop for fallbacks (rate limits + upstream errors)
+            if st.model_steps:
+                # The model that failed made tool steps first (a coding CLI's whole run): the history grew as over
+                # many steps. The hooks run as before a next step, for the model asked now -- unsized, the work of
+                # hours overflowed the window of every fallback. The budget note goes: they are followed by it anew.
+                st.model_steps = False
+                run.messages = [m for m in run.messages if m is not st.budget_note]
+                run.context.messages = run.messages
+                self._step_llms[run.session_id] = st.current_llm
+                async with contextlib.aclosing(self._run_pre_llm_hooks(run, st)) as events:
+                    async for event in events:
+                        yield event
             async with contextlib.aclosing(self._prepare_llm_call(run, st)) as events:
                 async for event in events:
                     yield event
@@ -282,12 +293,6 @@ class FallbackMixin:
         # For tools that size the context themselves (compact, summarize):
         # the model answering this session's step, see llm_for_session.
         self._step_llms[run.session_id] = st.current_llm
-        # The step's budget note stays the last thing the model reads (_run_pre_llm_hooks): a model of this step that
-        # failed after its run made calls (a coding CLI, _take_model_steps) wrote them in behind it.
-        at = next((i for i, m in enumerate(run.messages) if m is st.budget_note), None)
-        if at is not None and at != len(run.messages) - 1:
-            run.messages.append(run.messages.pop(at))
-            run.context.messages = run.messages
         # Structured output, decided per CALL: a fallback within the step is another
         # model. The field goes on every call of the run, the tool steps included --
         # constant through the run, it keeps the cached prefix (OpenAI puts the schema

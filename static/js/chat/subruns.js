@@ -734,7 +734,8 @@
   /**
    * The request ids the status lines of the step's later messages name. A coding CLI as the model writes its
    * calls into the history before its answer, and the answer holds the run's lines, each call's with what it was
-   * asked and answered: such a call is shown there, once.
+   * asked and answered: such a call is shown there, once. A line
+   * without them (its call was cut off) shows nothing of it: that call stays where it stands.
    */
   function linesLater(messages, index) {
     const step = messages[index].step;
@@ -745,7 +746,7 @@
       if (msg.role !== 'assistant') continue;
       if (msg.step !== step) break;
       (Array.isArray(msg.status_lines) ? msg.status_lines : []).forEach((line) => {
-        if (line && line.request_id) ids.add(line.request_id);
+        if (line && line.request_id && line.call) ids.add(line.request_id);
       });
     }
     return ids;

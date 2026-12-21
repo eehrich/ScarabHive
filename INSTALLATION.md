@@ -79,11 +79,12 @@ The **Setup** panel opens by itself while the chat's model has no key. Later you
 the grid icon in the top bar (tooltip *Panels*): type `setup`. Its **First steps** take the key, test the chat and say when you can start.
 In the chat, Ctrl+Enter or the arrow button sends; Enter starts a new line.
 
-- **API keys:** Paste your OpenRouter key into the field next to `OPENROUTER_API_KEY` (another
-  provider's key next to its own variable, such as `ANTHROPIC_API_KEY`) and click
+- **API keys:** Paste your OpenRouter key into the field next to `OPENROUTER_API_KEY` and click
   *Save*. It goes into `config/local.env`, and the chat uses it from the next message on.
-  Sub-agents, background jobs, fallback models and plugins that read their key at start (a web
-  search, for example) use it after a restart. Each key shows as *set*, *missing* or
+  Plugins that read their key at start (a web search, for example) use it after a restart. The
+  chat ships on OpenRouter: for another provider, a coding CLI or a local model, first point the
+  profile `chat` at one of its models (**Models** tab), then enter that provider's key, if it
+  needs one. Each key shows as *set*, *missing* or
   *placeholder*. You only need the keys for the services you use.
 - **Test the chat:** Sends one short request through the default chat model and shows the
   answer or the provider's error.

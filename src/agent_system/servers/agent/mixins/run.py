@@ -190,6 +190,8 @@ class RunMixin:
             if of_tier is not None:
                 llm_override, llm_profile_info_override = of_tier
                 on_worker = tier == WORKER
+        elif tier == WORKER:
+            on_worker = True    # its model built by the caller (a workflow step's llm_params): the same fallbacks
 
         # What the caller itself was switched to (agent_config.inherit_parent_llm),
         # where nothing above decided: no override passed in, no model picked for

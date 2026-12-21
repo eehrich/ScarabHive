@@ -419,6 +419,26 @@ async def test_an_unknown_skill_fails_the_call_naming_it(harness, tmp_path):
     assert writer.calls == []
 
 
+@pytest.mark.parametrize("workflow, refused", [({"caller": "coder"}, True), ({}, False)])
+def test_a_workflow_a_model_wrote_hands_out_no_skill_only_the_user_starts(tmp_path, workflow, refused):
+    from types import SimpleNamespace
+
+    from agent_system.config.models import AgentSystemConfig
+    from plugins.stategraph.engine.backend import ActivityError, ScarabHiveBackend
+
+    (tmp_path / "mine").mkdir()
+    (tmp_path / "mine" / "SKILL.md").write_text(
+        "---\nname: mine\ndescription: d\ndisable-model-invocation: true\n---\nBODY", encoding="utf-8")
+    backend = SimpleNamespace(workflow=workflow, system_config=AgentSystemConfig(
+        skills={"skill_dirs": [str(tmp_path)]}))
+    agent = SimpleNamespace(name="writer", _run_skills=list)
+    if refused:
+        with pytest.raises(ActivityError, match="'mine' is only started by the user"):
+            ScarabHiveBackend._skills(backend, agent, ["mine"])
+    else:  # a machine an operator wrote and saved
+        assert ScarabHiveBackend._skills(backend, agent, ["mine"]) == ["mine"]
+
+
 # ------------------------------------------------------------------ the service finds the machine
 
 async def test_the_service_finds_a_chosen_machine_by_id_and_says_why_not(tmp_path):

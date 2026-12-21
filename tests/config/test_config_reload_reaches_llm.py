@@ -239,6 +239,16 @@ class TestTheReloadServiceHandsOverTheSystemConfig:
 
 
 class TestProfileClients:
+    def test_a_client_that_reads_its_key_itself_is_built_anew_after_a_reload(self):
+        """An entry without api_key: the key a person replaced is in no spec."""
+        system, clients = _system(), ProfileClients(build=lambda *_: object())
+        system.llm_system.models["gpt-5"].api_key = None
+        named, unnamed = clients.get(system, "normal"), clients.get(system, "big")
+        assert clients.get(system, "big") is unnamed, "built anew without a reload"
+        config_reloaded()
+        assert clients.get(system, "big") is not unnamed, "goes on with the key from before"
+        assert clients.get(system, "normal") is named, "its key is in its spec, which did not change"
+
     def test_a_failure_is_built_once_until_a_reload(self):
         builds = []
 

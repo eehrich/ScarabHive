@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from .....core import turn_runs
 from .....core.cancellation import get_cancellation_manager
-from .....llm.message_roles import DEVELOPER
+from .....llm.message_roles import DEVELOPER, conversation_messages, leading_instructions, role_of
 from .....llm.models import ChatMessage
 from .....utils.json_utils import history_safe_tool_calls
 from .....utils.reasoning_artifacts import unsigned_tool_calls
@@ -29,6 +29,35 @@ if TYPE_CHECKING:
     from ...server import Agent
 
 logger = logging.getLogger(__name__)
+
+
+def _instruction_head(messages: list, rebuilt: list) -> list:
+    """The leading instruction block, minus whatever ``rebuilt`` already has.
+
+    A history rebuild is "the head + the conversation a hook handed
+    back", and what that hook hands back differs per hook. context_engineer
+    strips the prompts and returns only its own compaction system messages
+    (the archive pointers, the prune breadcrumb); context_summarizer returns
+    the WHOLE list, prompts included, and says so in a comment. So there is no
+    fixed set to subtract -- the only rule that holds for both is: do not put
+    back what is already there.
+
+    Prepending blindly sent the breadcrumb twice on one hook and both prompts
+    twice on the other, and the persist right after wrote the copies to disk;
+    the next prune then read a doubled total. The version before that took
+    ``messages[0]`` alone, which duplicated the first prompt and dropped the
+    second one entirely.
+    """
+    def key(msg):
+        content = msg.get("content") if isinstance(msg, dict) else getattr(msg, "content", None)
+        return role_of(msg), content if isinstance(content, str) else repr(content)
+
+    # id() as well as the key: a hook usually hands the SAME objects back, and
+    # two different prompts could in principle share a text.
+    seen_ids = {id(msg) for msg in rebuilt}
+    seen = {key(msg) for msg in rebuilt}
+    return [msg for msg in leading_instructions(messages)
+            if id(msg) not in seen_ids and key(msg) not in seen]
 
 
 def paused_answer(step: int) -> str:
@@ -224,6 +253,10 @@ class StepMixin:
             if hook_task is not None and not hook_task.done():
                 hook_task.cancel()
 
+        # What the hooks added is part of what a tool replacing the history reads (get_live_messages): a coding CLI
+        # calls it inside the model call, before any other point refreshes the live copy.
+        self._set_live_messages(run.session_id, run.messages.copy())
+
         # AFTER the hooks, so the run keeps the last word. Plugins append
         # their blocks in pre_llm_call, and the max-steps request ("answer
         # NOW, do NOT use any tools") only does its job as the last thing
@@ -237,14 +270,32 @@ class StepMixin:
 
     def _take_model_steps(self: Agent, run: LoopState, st: StepState, steps: list[ChatMessage]) -> None:
         """The tool steps a model that is a run of its own (a coding CLI) made in this step's call: into the history
-        before its answer, and into the live copy -- a cancel or a restart keeps them, and a fallback that answers
-        instead, or another model later, knows what was done."""
+        before its answer, into the live copy and into the session -- a cancel or a restart keeps them, and a fallback
+        that answers instead, or another model later, knows what was done."""
+        self._take_staged_history(run)  # one of those calls replaced the history: a text answer reads it nowhere else
         for message in steps:
             message.step = st.step + 1      # the step as the live events number it (ChatMessage.step)
         run.messages.extend(steps)
         if run.context.messages is not run.messages:
             run.context.messages.extend(steps)
+        st.model_steps = True
         self._set_live_messages(run.session_id, run.messages.copy())
+        # what the checkpoint writes while a fallback works on, for hours if it is another coding CLI
+        self._session_tracker.set_session_messages(run.session_id, conversation_messages(run.messages))
+
+    def _take_staged_history(self: Agent, run: LoopState) -> None:
+        """A history a tool put in the run's place (session_tracker.set_compacted_messages: context_engineer's
+        compact, context_summarizer) becomes the run's: the leading instruction block + the new conversation.
+        What the tools answered is the caller's to add."""
+        staged = self._session_tracker.get_compacted_messages(run.session_id)
+        if staged is None:
+            return
+        logger.info("Tool modified session: %d new msgs replacing %d old msgs. Reconstructing conversation.",
+                    len(staged), sum(m.role != "system" for m in run.messages))
+        run.messages = _instruction_head(run.messages, staged) + list(staged)
+        run.context.messages = run.messages
+        self._session_tracker.clear_compacted_messages(run.session_id)
+        self._session_tracker.set_session_messages(run.session_id, list(staged))
 
     async def _record_answer(self: Agent, run: LoopState, st: StepState) -> None:
         """Phase: the answer of the call becomes the step's assistant message, in the history."""

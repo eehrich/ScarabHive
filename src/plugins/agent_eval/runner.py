@@ -205,6 +205,7 @@ def expected_models(suite: Suite) -> Dict[str, Dict[str, Any]]:
     first model where a task's own overlay changes it. An agent or a profile the configuration lacks is left out
     (check_arms refuses what cannot run)."""
     from agent_system.config.settings import get_tool_server_config, load_settings
+    from agent_system.llm.model_tiers import NORMAL, own_tier, tier_profiles
 
     try:
         config = load_settings()
@@ -213,8 +214,10 @@ def expected_models(suite: Suite) -> Dict[str, Dict[str, Any]]:
     def first(chain: Any) -> Optional[str]:
         return _first_model(config, chain)
 
-    def runs_on(agent_config) -> Dict[str, Optional[str]]:
-        return {"model": first(agent_config.llm_profile),
+    def runs_on(agent_config, *, below: bool = False) -> Dict[str, Optional[str]]:
+        # as a sub-agent it starts on its own tier, whose chain may be another (agent_config.model_tier)
+        tier = tier_profiles(agent_config, own_tier(agent_config) or NORMAL, None) if below else []
+        return {"model": first(tier[0][0] if tier else agent_config.llm_profile),
                 "advanced": first(agent_config.llm_profile_advanced) if agent_config.auto_escalate_on_stuck else None}
 
     out: Dict[str, Dict[str, Any]] = {}
@@ -222,7 +225,7 @@ def expected_models(suite: Suite) -> Dict[str, Dict[str, Any]]:
         agent = arm.agent or suite.agent
         try:
             layered = layer_agents(config, arm.agents)
-            found = {other: runs_on(get_tool_server_config(other, layered).agent_config) for other in arm.agents}
+            found = {other: runs_on(get_tool_server_config(other, layered).agent_config, below=True) for other in arm.agents}
             # last: the suite's agent gets the arm's overlay over its layer, as the child builds it
             found[agent] = runs_on(resolve_layered(config, agent, [arm.agent_config], arm.agents).agent_config)
             # as the child applies them: the task's material first, the arm's change over it

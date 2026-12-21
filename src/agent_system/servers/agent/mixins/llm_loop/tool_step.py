@@ -15,7 +15,7 @@ import logging
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
-from .....llm.message_roles import DEVELOPER, leading_instructions, role_of
+from .....llm.message_roles import DEVELOPER
 from .....llm.models import ChatMessage
 from .....utils.json_utils import history_safe_tool_calls
 from ...components.tool_execution import tool_message_never_ran
@@ -25,35 +25,6 @@ if TYPE_CHECKING:
     from ...server import Agent
 
 logger = logging.getLogger(__name__)
-
-
-def _instruction_head(messages: list, rebuilt: list) -> list:
-    """The leading instruction block, minus whatever ``rebuilt`` already has.
-
-    Both history rebuilds below are "the head + the conversation a hook handed
-    back", and what that hook hands back differs per hook. context_engineer
-    strips the prompts and returns only its own compaction system messages
-    (the archive pointers, the prune breadcrumb); context_summarizer returns
-    the WHOLE list, prompts included, and says so in a comment. So there is no
-    fixed set to subtract -- the only rule that holds for both is: do not put
-    back what is already there.
-
-    Prepending blindly sent the breadcrumb twice on one hook and both prompts
-    twice on the other, and the persist right after wrote the copies to disk;
-    the next prune then read a doubled total. The version before that took
-    ``messages[0]`` alone, which duplicated the first prompt and dropped the
-    second one entirely.
-    """
-    def key(msg):
-        content = msg.get("content") if isinstance(msg, dict) else getattr(msg, "content", None)
-        return role_of(msg), content if isinstance(content, str) else repr(content)
-
-    # id() as well as the key: a hook usually hands the SAME objects back, and
-    # two different prompts could in principle share a text.
-    seen_ids = {id(msg) for msg in rebuilt}
-    seen = {key(msg) for msg in rebuilt}
-    return [msg for msg in leading_instructions(messages)
-            if id(msg) not in seen_ids and key(msg) not in seen]
 
 
 class ToolStepMixin:
@@ -305,44 +276,10 @@ class ToolStepMixin:
     def _merge_tool_results(self: Agent, run: LoopState, st: StepState) -> None:
         """The tool results join the history -- or the history a tool replaced, rebuilt around
         them -- followed by the loop intervention, if any."""
-        session_id = run.session_id
-        messages = run.messages
         tool_messages = st.tool_messages
-        # CRITICAL: Check if ANY tool modified the session messages during execution.
-        # Tools can set modified messages via session_tracker.set_compacted_messages()
-        # This is a generic mechanism - any tool can use it to replace the message history.
-        #
-        # Examples of tools that use this:
-        # - context_engineer.compact() - Compresses messages to save tokens
-        # - context_summarizer - Summarizes old conversation history
-        # - Any custom tool that wants to modify conversation state
-        #
-        # The session tracker stores conversation messages WITHOUT system message.
-        compacted_messages = self._session_tracker.get_compacted_messages(session_id)
-
-        if compacted_messages is not None:
-            # A tool replaced the message history - use the new messages
-            local_conversation = [m for m in messages if m.role != "system"]
-            logger.info(
-                f"Tool modified session: {len(compacted_messages)} new msgs replacing "
-                f"{len(local_conversation)} old msgs. Reconstructing conversation."
-            )
-
-            # Reconstruct: the leading instruction block + the modified
-            # conversation + tool results. It used to be messages[0]
-            # alone, so the tools prompt — a second system message —
-            # and anything else standing at the head was dropped.
-            messages = (_instruction_head(messages, compacted_messages)
-                        + list(compacted_messages) + tool_messages)
-
-            # Clear compacted messages - they've been applied
-            self._session_tracker.clear_compacted_messages(session_id)
-
-            # Update session storage to match
-            self._session_tracker.set_session_messages(session_id, list(compacted_messages))
-        else:
-            # Normal case: no tool modified messages, just extend with tool results
-            messages.extend(tool_messages)
+        self._take_staged_history(run)
+        messages = run.messages
+        messages.extend(tool_messages)
 
         if st.pending_intervention_msg is not None and not st.final_call:
             messages.append(st.pending_intervention_msg)

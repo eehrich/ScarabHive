@@ -2254,7 +2254,11 @@
         { role: 'assistant', content: null, step: 1, tool_request_ids: { cli_1: rid },
           tool_calls: [{ id: 'cli_1', type: 'function', function: { name: 'coder_fs_read_file', arguments: '{"path": "a.py"}' } }] },
         { role: 'tool', tool_call_id: 'cli_1', name: 'coder_fs_read_file', content: 'x = 1' },
-        { role: 'assistant', content: 'Fixed.', step: 1, status_lines: [{ request_id: rid, server: 'coder_fs.read_file()',
+        { role: 'assistant', content: null, step: 1, tool_request_ids: { cli_2: 'r-cli_ab12_mcp002' },
+          tool_calls: [{ id: 'cli_2', type: 'function', function: { name: 'coder_fs_read_file', arguments: '{"path": "cut_off.py"}' } }] },
+        { role: 'tool', tool_call_id: 'cli_2', name: 'coder_fs_read_file', content: 'stopped before it answered' },
+        { role: 'assistant', content: 'Fixed.', step: 1, status_lines: [{ request_id: 'r-cli_ab12_mcp002', server: 'coder_fs.read_file()',
+          phase: 'progress', message: 'reading', timestamp: '2026-12-20T10:00:00+00:00', tree: { parent_id: 'r-cli', depth_level: 1 } }, { request_id: rid, server: 'coder_fs.read_file()',
           phase: 'end', message: 'Read a.py', timestamp: '2026-12-20T10:00:00+00:00',
           tree: { parent_id: 'r-cli', depth_level: 1 }, call: { arguments: { path: 'a.py' }, result: 'x = 1' } }] }] });
       await loadShell();
@@ -2262,7 +2266,8 @@
       await until('the session', () => $('#headerSessionId').textContent === 'CLI steps');
       need($$(`#chat .operation-progress[data-request-id="${rid}"]`).length === 1, 'fixture: the call\'s line is not read back');
       const asked = $$('#chat .tool-detail-part[data-kind="arguments"]');
-      return need(asked.length === 1, `what the call was asked shows ${asked.length} times`);
+      // the first on its line; the second was cut off, its line holds nothing of it: shown where the call stands
+      return need(asked.length === 2, `what the two calls were asked shows ${asked.length} times`);
     } finally {
       await loadShell();
     }

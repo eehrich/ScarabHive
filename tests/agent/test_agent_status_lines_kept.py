@@ -42,6 +42,20 @@ def _said(message):
     return [(line["request_id"], line["phase"], line["message"]) for line in message.status_lines or []]
 
 
+async def test_the_tool_steps_a_model_made_do_not_end_the_walk_to_the_earlier_steps(run):
+    """A coding CLI's calls stand before its answer under the answer's step number; the earlier steps' messages were
+    copied since (a hook) and get their lines from here."""
+    messages = [ChatMessage(role="user", content="go")]
+    _step(run, messages, 1)
+    async with status_scope(status_bus, "file_ops.read_file()", "r1_004") as tool:
+        await tool.end("Read README.md")
+    _step(run, messages, 2)
+    rebuilt = [messages[0], ChatMessage(role="assistant", content="", step=1),
+               ChatMessage(role="assistant", content=None, step=2), messages[2]]
+    run.stamp(rebuilt)
+    assert _said(rebuilt[1]) == [("r1_004", "end", "Read README.md")]
+
+
 async def test_a_step_keeps_the_last_line_of_each_of_its_operations(run):
     messages = [ChatMessage(role="user", content="go")]
     run.begin_step(1, messages)

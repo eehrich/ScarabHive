@@ -74,7 +74,8 @@ whole messages, the largest first; the instructions and the last message
 stay in the message. Parts a run left unread go along when its resume is
 outsourced anew.
 Subsequent turns of the same session resume the conversation and send only the
-newly added messages. The shipped profiles set @{tt}context_window: 200000@{utt}.
+newly added messages. The shipped opus and sonnet profiles set
+@{tt}context_window: 400000@{utt}, the others 200000.
 @{bullet}No streaming: the answer arrives when the run ends.
 @{bullet}Costs: none per call -- the subscription pays. Its windows bound
 Claude Code: at 80 % of a window no run starts until it resets.
@@ -108,8 +109,8 @@ The provider is @{tt}claude_code@{utt} or @{tt}antigravity@{utt};
 level picked for a chat -- is the run's effort (minimal counts as low, none
 asks for none); for an agy model whose id names its level it is dropped.
 @{tt}context_window@{utt} is what the agent's context management keeps the
-conversation under, not something the CLI is sent (200000 on the shipped
-profiles; tasks over agy's 55,000-token single-message bound are outsourced
+conversation under, not something the CLI is sent (400000 on the shipped
+opus and sonnet profiles, 200000 on the others; tasks over agy's 55,000-token single-message bound are outsourced
 through the gateway when one serves, else set it to 55000). A dialect key set
 here is named in the log as ignored.
 

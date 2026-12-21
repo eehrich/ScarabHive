@@ -16,7 +16,8 @@ tools:
         names one (a restart applies it). In auth, null means it cannot be told from here, never "no".
         Never returns a key's value.
         Administrators only. Never ask for a key in the chat: the user enters it in the Setup
-        panel (API keys); the chat's next message uses it, sub-agents and plugins after a restart.
+        panel (API keys); the next message uses it, sub-agents and fallback models too, plugins
+        that read their key at start after a restart.
       parameters:
         type: object
         properties: {}

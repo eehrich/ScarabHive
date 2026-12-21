@@ -1081,7 +1081,7 @@ def read(path, text="x = 1", request_id=None):
 def history():
     """The loop's history, which takes the steps of its model call (current_model_steps), as the loop does."""
     messages = [ChatMessage(**m) for m in MESSAGES]
-    token = current_model_steps.set(messages.extend)
+    token = current_model_steps.set(lambda steps: messages.extend(steps) or True)
     yield messages
     current_model_steps.reset(token)
 
@@ -1113,6 +1113,20 @@ class TestStepsInHistory:
         await client().chat_tools(history, [])
         second = server.calls[-1][1]
         assert second.get("resume") == "r1" and second["task"] == "## user\n\nGo on."
+
+    async def test_calls_the_history_did_not_take_are_no_part_of_what_it_must_begin_with(self, instance, history):
+        """Handed over too late, after the run was saved (llm_call.take): the next message still goes on there."""
+        server = instance("hang", done("second", run_id="r2"))
+        server.made, server.stop_answer = [read("a.py")], {"model_answered": True}
+        token = current_model_steps.set(lambda steps: False)
+        try:
+            await TestCancel()._cancelled(server, history)
+        finally:
+            current_model_steps.reset(token)
+        assert len(history) == 2, "fixture: the history took them"
+        history.append(ChatMessage(role="user", content="Go on."))
+        await client().chat_tools(history, [])
+        assert server.calls[-1][1].get("resume") == "r1", "the stopped run's work is forgotten"
 
     async def test_a_fresh_run_after_a_failed_one_is_told_what_that_one_did(self, instance, history):
         failed = {"status": "success", "run_id": "r1", "state": "failed", "result": "boom"}

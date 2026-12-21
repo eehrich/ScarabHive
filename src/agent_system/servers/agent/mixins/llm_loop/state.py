@@ -196,6 +196,8 @@ class StepState:
     #: would have spent the whole budget before the outage began.
     round_failed_at: Optional[float] = None
     budget_note: Optional[ChatMessage] = None
+    #: The step's model wrote tool steps of its own into the history (step.py, _take_model_steps).
+    model_steps: bool = False
 
     # -- the call and its retries (fallback.py)
     wire_format: Optional[ResponseFormat] = None

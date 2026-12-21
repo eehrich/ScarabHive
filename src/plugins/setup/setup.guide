@@ -49,14 +49,16 @@ interval.
 
 Two tabs: @{b}Installation@{ub} (the chat test, access and the API keys,
 below) and @{b}Models@{ub} (@{" LLM models and the curator " link llm}).
-The panel opens on the tab you used last.
+The panel opens on the tab you used last -- on Installation while the
+chat has no key or no model.
 
 @{image docs/panel.png "The Setup panel"}
 
 @{h2}First steps
 
 Shown at the top while the key of the chat's model is missing or a
-placeholder, and until the panel is loaded again. Its one field is for
+placeholder, or the chat's profile has no model, and until the panel is
+loaded again. Its one field is for
 the variable that model reads its key from; @{b}Save and test the chat@{ub}
 saves the key as the table under API keys does and runs the chat test.
 After a test that fails the field is there again, for another key. Where
@@ -153,9 +155,9 @@ tells.
 @{b}Save@{ub} writes the key into @{tt}config/local.env@{utt}, which a
 start reads before @{tt}config/secrets.env@{utt} (the first file to name a
 variable wins), puts it into the API's environment and reloads the
-configuration. The chat uses it from the next message on. Sub-agents,
-background jobs, fallback models and plugins that read their key at start
-keep the old one until the API restarts; for a key a plugin
+configuration. The chat, its sub-agents and the fallback models use it from
+the next message on. Plugins that read their key at start, and programs
+running beside the API, keep the old one until they restart; for a key a plugin
 section names, the confirmation says so. If the reload fails, the key is saved all the same
 and the message says to restart.
 
@@ -195,7 +197,7 @@ keys | every key the configuration names, and the chat's (chat.key_name) with an
 keys[].state | set, missing or placeholder -- as the environment of the process running the tool has it
 keys[].from_environment | set by the real environment, which no file can change
 chat.agent, chat.profile | the default agent and its first LLM profile; profile null: the agent names none
-chat.key | the key of the model behind that profile: set, missing, placeholder; no_model where the profile or its model is not configured; null where it cannot be told here (a local server, a provider's own default endpoint), never "fine". While it is not set, the shell opens the Setup panel after an admin's login; the panel asks for a missing or placeholder key first
+chat.key | the key of the model behind that profile: set, missing, placeholder; no_model where the profile or its model is not configured; null where it cannot be told here (a local server, a provider's own default endpoint), never "fine". While it is not set, the shell opens the Setup panel after an admin's login; its First steps then ask for the key, or send to the Models tab where there is no model
 chat.key_name | the variable that key is read from, as the config files name it now (through `extends`), or the one its client falls back to for its host; null where it is not one variable
 auth.admin | the admin a known password opens, else the configured default admin's name
 auth.default_admin_password | true: an active admin opens with a known password
@@ -430,8 +432,8 @@ part of the entry out with it -- left behind, it would be an entry of a
 few fields. The diff then shows both files.
 
 @{b}Show the change@{ub} shows the diff, @{b}Save@{ub} writes it and
-reloads the configuration: the chat uses it from its next message,
-sub-agents and background jobs after a restart. A change after which the
+reloads the configuration: the chat and its sub-agents use it from the
+next message, programs running beside the API after their restart. A change after which the
 configuration would not load, or something would name an entry there is
 not, is refused -- already by @{b}Show the change@{ub} -- and the reason
 shown in the drawer; nothing is written. A new entry needs a name not in

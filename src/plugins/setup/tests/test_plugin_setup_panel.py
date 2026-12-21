@@ -251,6 +251,7 @@ EXPECTED = [
     'first steps: a refused key can be replaced and tested again, and a test running during the save is made again',
     'first steps: an answer from before another key is not shown, what was typed stays with its variable, a model without a key asks for none',
     'first steps: a key from no single variable or from the environment gets no field, and a set key shows no card',
+    'first steps: a chat without a model says so, on the Installation tab also when the Models tab was the last one open',
 ]
 
 
