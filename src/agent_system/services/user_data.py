@@ -179,9 +179,14 @@ class NameHoldsData(ValueError):
     """A new account would take a name that still has a deleted account's data."""
 
 
-def refuse_name_with_data(username: str) -> None:
-    """Raise ``NameHoldsData`` while data of a deleted account lies under ``username`` (``user_data_left``)."""
-    if user_data_left(username):
+def refuse_name_with_data(username: str, *, archive_root: Optional[Path] = None) -> None:
+    """Raise ``NameHoldsData`` while data of a deleted account lies under ``username`` (``user_data_left``), or
+    the plugins' part of its removal is still to come: it goes by name, and would take the new account's."""
+    if any(entry["username"].casefold() == username.casefold() for entry in pending_removals()):
+        raise NameHoldsData(
+            f"Plugin data of the deleted account '{username}' is still to be removed: restart the app first, "
+            f"or choose another name")
+    if user_data_left(username, archive_root=archive_root):
         raise NameHoldsData(
             f"Data of a deleted account is still kept under '{username}': remove it first "
             f"(agent-cli users purge {username}) or choose another name")
@@ -353,9 +358,15 @@ def _write_ledger(path: Path, entries: List[Dict[str, Any]]) -> None:
 
 def _write_ledger_entry(data_dir: Optional[Path], username: str, session_ids: List[str],
                         done: List[str]) -> None:
+    """A second removal before the app's next start finds fewer sessions, or none: what an entry already names
+    stays named, and a plugin is done only if it was done both times."""
     path = _ledger_path(data_dir)
     with FileLock(str(path) + ".lock", timeout=30):
         entries = _read_ledger(path)
+        for earlier in entries:
+            if earlier["username"].casefold() == username.casefold():
+                session_ids = list(dict.fromkeys([*(earlier.get("session_ids") or []), *session_ids]))
+                done = [name for name in done if name in (earlier.get("done") or [])]
         entries = [entry for entry in entries if entry["username"].casefold() != username.casefold()] + [{
             "username": username,
             "session_ids": session_ids,

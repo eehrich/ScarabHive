@@ -52,7 +52,7 @@ session_archive: # type SessionArchiveConfig
   first_sweep_delay_seconds: 300.0  # let the app finish starting before the first sweep
   max_trees_per_sweep: 0        # 0 = no cap: one pass takes everything old enough
   # archive_path: null          # default: data/session_archive
-  backup_retention_days: 7      # the copy a session delete keeps goes after this; 0 keeps it
+  backup_retention_days: 0      # days until the copy a session delete keeps goes; 0 keeps it
 
 # Network settings
 network:

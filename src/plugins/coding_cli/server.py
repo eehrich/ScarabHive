@@ -28,6 +28,7 @@ import logging
 import os
 import re
 import secrets
+import shutil
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
@@ -147,7 +148,8 @@ class CodingCliServer(RunRequest, RunSweep, RunRecords, RunLifecycle, RunEnding,
         register_user_data_holder(name, self)
 
     async def remove_user_data(self, username: str, session_ids: list[str]) -> int:
-        """Delete the runs of a deleted user and of their sessions: records, output, worktrees. A run still
+        """Delete the runs of a deleted user and of their sessions: records, output, worktrees, and the user's
+        agy home (its conversations and memories: a later account of the name would get them). A run still
         going is stopped and raises: the app removes it at its next start, once it has ended."""
         sessions = set(session_ids)
         records = [record for record in await asyncio.to_thread(self._records)
@@ -163,6 +165,10 @@ class CodingCliServer(RunRequest, RunSweep, RunRecords, RunLifecycle, RunEnding,
             await asyncio.to_thread(self._remove_run, record)
         if going:
             raise RuntimeError(f"{len(going)} runs were still going: stopped, removed once they have ended")
+        # the user's own, not _agy_home: that maps the local operator to the admin's. Only a name that is its
+        # folder's as it stands -- another would share it
+        if re.fullmatch(r"[A-Za-z0-9_-]{1,60}", username):
+            await asyncio.to_thread(shutil.rmtree, self._root() / "agy_home" / username, True)
         return len(ended)
 
     def _remove_run(self, record: dict) -> None:
@@ -631,5 +637,3 @@ class CodingCliServer(RunRequest, RunSweep, RunRecords, RunLifecycle, RunEnding,
 
 
     # ── answers ──
-
-

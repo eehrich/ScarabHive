@@ -168,6 +168,7 @@ def test_context_usage_tracker_deletes_the_snapshots_of_the_users_sessions(tmp_p
     ("plugins.forge.server", "ForgeServer"),
     ("plugins.openai_api.plugin", "OpenAIApiPlugin"),
     ("plugins.coding_cli.server", "CodingCliServer"),
+    ("plugins.comfyui.server", "ComfyUIServer"),
     ("plugins.file_checkpoints.hooks", "FileCheckpointsPlugin"),
     ("plugins.todo.plugin", "TodoManagementHybridPlugin"),
     ("plugins.memory.plugin", "MemoryManagementHybridPlugin"),
@@ -192,3 +193,30 @@ def test_the_plugins_keeping_what_a_user_gave_offer_it_for_their_export(module, 
     import inspect
     plugin = getattr(importlib.import_module(module), cls)
     assert inspect.iscoroutinefunction(plugin.export_user_data)
+
+
+def test_comfyui_deletes_the_jobs_of_the_users_sessions(tmp_path):
+    from plugins.comfyui.job_tracker import ComfyUIJobTracker
+    tracker = ComfyUIJobTracker(tmp_path / "jobs.db")
+    for job, session in (("mine", "s1"), ("his", "b1"), ("nobodys", None)):
+        tracker.register_job(job, "w", "w", {"prompt": "a cat"}, session_id=session)
+
+    assert tracker.remove_sessions(SESSIONS) == 1
+
+    with closing(sqlite3.connect(tmp_path / "jobs.db")) as conn:
+        assert left(conn, "jobs", "prompt_id") == ["his", "nobodys"]
+
+
+async def test_coding_cli_deletes_the_users_agy_home_and_no_other(tmp_path, monkeypatch):
+    from plugins.coding_cli.server import CodingCliServer
+    server = CodingCliServer.__new__(CodingCliServer)
+    monkeypatch.setattr(server, "_root", lambda: tmp_path, raising=False)
+    monkeypatch.setattr(server, "_records", lambda: [], raising=False)
+    for name in ("eve", "bob", "a_b"):
+        (tmp_path / "agy_home" / name).mkdir(parents=True)
+        (tmp_path / "agy_home" / name / "memories.db").write_bytes(b"x")
+
+    for name in ("eve", "a.b", "..", ""):  # the last three are no account's name: they meet nobody's folder
+        await server.remove_user_data(name, [])
+
+    assert sorted(path.name for path in (tmp_path / "agy_home").iterdir()) == ["a_b", "bob"]

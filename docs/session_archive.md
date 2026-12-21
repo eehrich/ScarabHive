@@ -222,8 +222,8 @@ Changes require a **restart** — the service is built at startup.
 
 ## What it does not do
 
-* **The `.backup_*.json` files** from `delete_session` are not cleaned up. That
-  is a separate retention question (3 files on this machine so far).
+* **The `.backup_*.json` files** from `delete_session` stay, unless
+  `session_archive.backup_retention_days` says after how many days they go.
 * **Heal the main index.** If `index.json` is missing entirely, the
   `SessionManager` still rebuilds it from a full scan — that is the honest
   repair path for a real loss, and it never runs in normal operation.

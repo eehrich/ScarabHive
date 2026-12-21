@@ -14,7 +14,7 @@ data/sessions/
   │   ├── {session_id}.json
   │   ├── index.json                             (top-level sessions)
   │   ├── .subs.{parent_id}.index.json           (one partition per parent)
-  │   └── .backup_{session_id}_{timestamp}.json  (deleted sessions, removed after session_archive.backup_retention_days)
+  │   └── .backup_{session_id}_{timestamp}.json  (deleted sessions; kept unless session_archive.backup_retention_days is set)
   └── anonymous/
       └── {session_id}.json
 ```
@@ -191,9 +191,9 @@ Response:
 
 ### Delete Session
 
-Delete a session (creates backup by default; the backup is removed after
-`session_archive.backup_retention_days`, 7 as shipped, so a delete is for good
-then -- 0 keeps backups):
+Delete a session (creates backup by default; the backup stays, unless
+`session_archive.backup_retention_days` says after how many days it goes --
+only then is a delete for good):
 
 ```http
 DELETE /api/sessions/{session_id}?create_backup=true

@@ -182,8 +182,9 @@ the account (Users panel, `DELETE /admin/users/{id}`,
 `agent-cli users delete <name>`) removes it for good: the sessions with their
 sub-agent sessions and backups, the session archive, the files agents handed
 over, and what plugins keep by user or by session. A session the person
-deletes leaves a copy that is removed after
-`session_archive.backup_retention_days` (7 as shipped). Accounts deleted before
+deletes leaves a copy; it stays unless
+`session_archive.backup_retention_days` is set (0 as shipped: kept), which
+removes it after that many days. Accounts deleted before
 this existed may have left data: `agent-cli users purge <name>` removes it,
 and a new account cannot take such a name until it is gone.
 
@@ -210,6 +211,8 @@ Kept by the server, not by person, and not removed with an account:
 - What an agent wrote into a workdir, a repository or a folder outside the
   data directory.
 - Lessons in `lessons_learned`: they are kept per agent and shared.
+- Images and audio files `comfyui` generated: its output folder is shared. The jobs
+  with their prompts are removed.
 
 To take an installation out of service, stop the server and delete:
 

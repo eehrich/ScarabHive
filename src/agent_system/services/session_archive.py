@@ -142,7 +142,7 @@ class SessionArchive:
     ) -> None:
         self._session_manager = session_manager
         # The copies a session delete keeps (.backup_<id>_<unix time>.json) go after this many days;
-        # 0 keeps them (a destructive pass is opt-in in code; config.yaml ships 7).
+        # 0 keeps them (the default: a destructive pass is opt-in).
         self.backup_retention_days = backup_retention_days
         # Whether the loop archives; with only backup_retention_days it prunes backups and archives nothing.
         self.archive_enabled = archive

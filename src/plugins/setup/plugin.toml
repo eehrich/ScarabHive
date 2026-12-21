@@ -11,6 +11,6 @@ entrypoint = "plugin:PLUGIN_FACTORY"
 type = ["tool-server", "web"]
 category = "infrastructure"
 requires = { agent_system = ">=0.7.0" }
-plugins = ["agent_editor"]
+plugins = ["agent_editor", "llm_common"]
 # ruamel through agent_editor's store: the configuration is rewritten with its comments kept.
 dependencies = ["ruamel.yaml>=0.18"]

@@ -280,6 +280,13 @@ class ComfyUIJobTracker:
         with self._connect() as conn:
             return conn.execute(f"SELECT 1 FROM jobs WHERE 1=1{where} LIMIT 1", args).fetchone() is not None
 
+    def remove_sessions(self, sessions: Sequence[str]) -> int:
+        """Delete the jobs of sessions whose user was deleted. The jobs deleted."""
+        from agent_system.services.user_data import removed_sessions_table
+        with self._connect() as conn:
+            return conn.execute(
+                f"DELETE FROM jobs WHERE session_id IN ({removed_sessions_table(conn, sessions)})").rowcount
+
     def get_active_jobs(self, sessions: Sequence[str] | None = None) -> list[dict[str, Any]]:
         """Get all queued/running jobs -- of ``sessions`` only, when given.
 

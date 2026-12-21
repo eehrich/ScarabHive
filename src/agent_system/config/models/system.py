@@ -138,10 +138,10 @@ class SessionArchiveConfig(BaseModel):
     # everything old enough, which is what "archive what is older than X" asks for.
     # A positive value bounds what ONE pass writes and leaves the rest for the next.
     archive_path: Optional[str] = None  # default: <sessions>/../session_archive
-    # A session delete keeps a copy (.backup_<id>_<time>.json); it is removed after this many days, so
-    # that deleting is for good (CRA Annex I part I (2)(m)). 0 keeps the copies. Pruned by the same
-    # timer as the archive, also with ``enabled: false``.
-    backup_retention_days: int = Field(default=7, ge=0)
+    # A session delete keeps a copy (.backup_<id>_<time>.json). 0 keeps it; a number removes it after that
+    # many days, so that deleting is for good (CRA Annex I part I (2)(m)). Pruned by the same timer as the
+    # archive, also with ``enabled: false``.
+    backup_retention_days: int = Field(default=0, ge=0)
 
 
 class ProcessesConfig(BaseModel):

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import APIRouter
 
 from agent_system.paths import data_path
+from agent_system.services.user_data import register_user_data_holder
 from agent_system.tools.schema_based import SchemaBasedToolServer
 
 from .comfyui_client import ComfyUIClient
@@ -168,6 +169,8 @@ class ComfyUIBase(SchemaBasedToolServer):
         # Initialize job tracker
         db_path = self.output_dir.parent / "jobs.db"
         self.job_tracker = ComfyUIJobTracker(db_path)
+        # the jobs of a deleted user's sessions go with the account (agent_system/services/user_data.py)
+        register_user_data_holder(name, self)
         
         # Flag for lazy startup sync (will run on first tool call)
         self._startup_sync_done = False
@@ -435,6 +438,10 @@ class ComfyUIBase(SchemaBasedToolServer):
     def get_static_assets(self) -> Path:
         """The panel's script and stylesheet, served under /plugins/<name>/static/."""
         return Path(__file__).parent / "static"
+
+    async def remove_user_data(self, username: str, session_ids: list[str]) -> int:
+        """Delete the jobs of a deleted user's sessions (prompts and parameters; kept by session only)."""
+        return await asyncio.to_thread(self.job_tracker.remove_sessions, session_ids)
 
     async def has_session_data(self, session_id: str, user_id: str) -> bool:
         """Whether the panel opened on ``session_id`` lists a job: one of its own or of a session below it (a

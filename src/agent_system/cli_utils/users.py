@@ -149,7 +149,7 @@ def create_user(
             is_active=not inactive
         )
         
-        refuse_name_with_data(user_data.username)
+        refuse_name_with_data(user_data.username, archive_root=_archive_root())
         created_user = db.create_user(user_data)
 
         typer.echo("✓ User created successfully:")
@@ -244,7 +244,10 @@ def purge_user_data(
     from agent_system.services.user_data import user_data_left
 
     db = get_configured_db()
-    account = db.get_user_by_username(username)
+    # in any case, as the folders are found: "purge bob" must not empty the active account Bob
+    account = db.get_user_in_any_case(username)
+    if account is not None:
+        username = account.username
     if account is not None and account.is_active:
         typer.echo(f"'{username}' is an active account: deactivate it first "
                    f"('agent-cli users update {username} --deactivate'), or remove its data in the Users panel.",
@@ -254,6 +257,8 @@ def purge_user_data(
     if not left:
         typer.echo(f"Nothing is kept under '{username}'.")
         raise typer.Exit(0)
+    if account is None:
+        username = left[0].name  # as the deleted account wrote it: plugins compare the name exactly
     if not force:
         typer.echo("Kept under that name:")
         for path in left:

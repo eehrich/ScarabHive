@@ -328,6 +328,25 @@ def test_users_purge_removes_what_a_deleted_account_left_and_refuses_a_live_acco
     assert runner.invoke(users_cli.app, ["purge", "mallory"]).output.startswith("Nothing is kept")
 
 
+def test_users_purge_in_another_case_does_not_empty_an_active_account(users_with_data):
+    from typer.testing import CliRunner
+
+    refused = CliRunner().invoke(users_cli.app, ["purge", "EVE", "--force"])
+    assert refused.exit_code == 1 and "is an active account" in refused.output
+    assert (users_with_data / "sessions" / "eve" / "s1.json").exists()
+
+
+def test_users_create_refuses_a_name_with_data_in_the_configured_archive(users_with_data, monkeypatch):
+    from typer.testing import CliRunner
+
+    archive = users_with_data / "elsewhere"
+    (archive / "Trudy").mkdir(parents=True)
+    (archive / "Trudy" / "a.zip").write_bytes(b"x")
+    monkeypatch.setattr(users_cli, "_archive_root", lambda: archive)
+    taken = CliRunner().invoke(users_cli.app, ["create", "trudy", "t@example.com", "--password", "correct-horse"])
+    assert taken.exit_code == 1 and "users purge trudy" in taken.output
+
+
 def test_users_purge_of_a_deactivated_account_removes_its_data_and_keeps_it(users_with_data):
     from typer.testing import CliRunner
 

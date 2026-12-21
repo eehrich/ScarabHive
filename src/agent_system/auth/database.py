@@ -219,6 +219,12 @@ class UserDatabase:
             row = cursor.fetchone()
             return self._row_to_user(row) if row else None
     
+    def get_user_in_any_case(self, username: str) -> Optional[UserInDB]:
+        """The account that holds this name, written in whatever case -- one name is one account (create_user)."""
+        with self._get_connection() as conn:
+            row = conn.execute("SELECT * FROM users WHERE username = ? COLLATE NOCASE", (username,)).fetchone()
+            return self._row_to_user(row) if row else None
+
     def get_user_by_email(self, email: str) -> Optional[UserInDB]:
         """Get user by email."""
         with self._get_connection() as conn:

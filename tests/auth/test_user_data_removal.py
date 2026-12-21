@@ -173,6 +173,17 @@ def test_a_new_account_of_a_name_with_old_data_is_refused_until_the_data_is_gone
     assert (store / "sessions" / "Eve").exists()
 
 
+async def test_a_name_stays_taken_until_the_plugins_removed_the_deleted_accounts_part(store, monkeypatch):
+    monkeypatch.setattr(user_data, "_ledger_path", lambda data_dir: store / user_data.LEDGER_NAME)
+    monkeypatch.setattr(user_data, "user_data_left", lambda name, **_: [])
+    await remove(store, "Eve", plugins_here=False)  # agent-cli users delete: the plugins' part waits
+    with pytest.raises(user_data.NameHoldsData):
+        user_data.refuse_name_with_data("eve")
+    user_data.refuse_name_with_data("adam")
+    await user_data.finish_pending_removals(store)  # the app's next start
+    user_data.refuse_name_with_data("eve")
+
+
 def test_self_registration_on_such_a_name_learns_nothing_about_the_deleted_account(web):
     from agent_system.api.auth_endpoints import registration_settings
     from agent_system.config.models.auth import RegistrationConfig
@@ -210,6 +221,15 @@ def test_without_a_retention_no_backup_is_touched(store):
     assert (store / "sessions" / "Eve" / ".backup_s0_1700000000.json").exists()
 
 
-def test_the_shipped_configuration_removes_backups_after_a_week():
+def test_the_shipped_configuration_keeps_backups():
     from agent_system.config.settings import load_settings
-    assert load_settings().session_archive.backup_retention_days == 7
+    from agent_system.config.models.system import SessionArchiveConfig
+    assert load_settings().session_archive.backup_retention_days == 0
+    assert SessionArchiveConfig().backup_retention_days == 0
+
+
+async def test_a_second_removal_before_the_restart_keeps_the_sessions_the_first_one_named(store):
+    await remove(store, plugins_here=False)
+    first = user_data.pending_removals(store)[0]["session_ids"]
+    await remove(store, plugins_here=False)  # finds nothing any more
+    assert first and user_data.pending_removals(store)[0]["session_ids"] == first

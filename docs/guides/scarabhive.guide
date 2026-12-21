@@ -525,7 +525,7 @@ Key | Shipped | Meaning
 @{tt}first_sweep_delay_seconds@{utt} | @{tt}300.0@{utt} | the wait after the start
 @{tt}max_trees_per_sweep@{utt} | @{tt}0@{utt} | 0 = no cap
 @{tt}archive_path@{utt} | unset | default: @{tt}session_archive@{utt} in the data directory
-@{tt}backup_retention_days@{utt} | @{tt}7@{utt} | the copy a session delete keeps goes after this; 0 keeps it
+@{tt}backup_retention_days@{utt} | @{tt}0@{utt} | days until the copy a session delete keeps goes; 0 keeps it
 @{body}
 
 Changes need a restart. Restore a tree in the @{b}Session Archive@{ub}
