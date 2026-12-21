@@ -47,4 +47,9 @@ def test_the_template_names_no_private_address_and_keeps_secrets_out():
     private = [candidate for candidate in re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", text)
                if ipaddress.ip_address(candidate).is_private and not ipaddress.ip_address(candidate).is_loopback]
     assert private == []
-    assert _service().get("EnvironmentFile"), "secrets need a place outside the unit and the checkout"
+    service = _service()
+    # systemd would put the file's values into the real environment, and so into the processes that run an
+    # agent's code: ScarabHive reads the file itself (paths.secrets_file).
+    assert "EnvironmentFile" not in service
+    assert not [line for line in service["Environment"] if re.search(r"(?i)(secret|token|password|_key)\w*=", line)]
+    assert "secrets_file:" in text, "secrets need a place outside the unit and the checkout"

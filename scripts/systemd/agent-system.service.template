@@ -8,9 +8,8 @@
 #    group scarabhive, mode 640 -- not into the checkout. ScarabHive reads it itself: name
 #    it in config/local.yaml as `paths: secrets_file:`, so its values never reach the
 #    processes that run an agent's code and confined commands do not see it. The service
-#    user reads it but cannot change it. config/config.yaml ships a published signing key:
-#    set `secret_key: "${AUTH_SECRET_KEY}"` and `reject_default_secret_key: true` in
-#    config/local.yaml (README.md).
+#    user reads it but cannot change it. config/config.yaml takes the signing key from
+#    AUTH_SECRET_KEY; the server does not start without one of its own (README.md).
 # 3. Copy this file to /etc/systemd/system/scarabhive.service, adjust the paths, then
 #      sudo systemctl daemon-reload && sudo systemctl enable --now scarabhive.service
 #

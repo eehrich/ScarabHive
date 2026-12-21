@@ -27,17 +27,16 @@ sudo systemctl enable --now scarabhive.service
 sudo systemctl status scarabhive.service
 ```
 
-Then name the file and the signing key in `config/local.yaml`, this machine's
-own layer (read after `config/config.yaml`, never in the repository) --
-`config/config.yaml` ships a published development key:
+Then name the file in `config/local.yaml`, this machine's own layer (read after
+`config/config.yaml`, never in the repository):
 
 ```yaml
 paths:
   secrets_file: /etc/scarabhive/env
-auth:
-  secret_key: "${AUTH_SECRET_KEY}"
-  reject_default_secret_key: true
 ```
+
+`config/config.yaml` takes the signing key from `AUTH_SECRET_KEY`; the server does
+not start without one of its own.
 
 ScarabHive reads the file itself at each start, before `config/local.env` and
 `config/secrets.env`: a name it holds wins over theirs, and a variable set in the
