@@ -23,7 +23,9 @@ and text are written as they are, anything else as JSON).
 The ledger. Where the plugins are not built -- ``agent-cli users delete`` runs without them -- or one of
 them fails, what is left to do is written to ``user_removals.json`` in the data directory, and the app
 does it when it next starts (``finish_pending_removals``). An entry stays until every holder registered
-then has done it; a plugin switched off at that time keeps what it holds.
+then has done it; a plugin switched off at that time keeps what it holds. An account that was kept may
+have been used since: a holder that removes by user takes ``before`` (epoch seconds) as well, and then
+leaves alone what is the user's but younger. Of a deleted account everything goes, whatever its age.
 """
 from __future__ import annotations
 
@@ -72,6 +74,19 @@ def unregister_user_data_holder(name: str, holder: Any = None) -> None:
 
 def user_data_holders() -> Dict[str, Any]:
     return dict(_holders)
+
+
+def last_change(path: Path) -> float:
+    """When anything in a file or folder was last written (epoch seconds; 0.0 when it is gone): for a holder
+    that keeps files and is asked with ``before``."""
+    newest = 0.0
+    for one in (path, *path.rglob("*")):
+        try:
+            if not one.is_dir():
+                newest = max(newest, one.stat().st_mtime)
+        except OSError:
+            continue
+    return newest
 
 
 def removed_sessions_table(conn: sqlite3.Connection, session_ids: Sequence[str]) -> str:
@@ -309,13 +324,18 @@ def _forget_in_manager(session_ids: List[str]) -> None:
         manager.forget_removed_sessions(session_ids)
 
 
-async def _ask_holders(removal: Removal, holders: Dict[str, Any], *, skip: Iterable[str] = ()) -> None:
+async def _ask_holders(removal: Removal, holders: Dict[str, Any], *, skip: Iterable[str] = (),
+                       before: Optional[float] = None) -> None:
+    """``before``: the removal is made up for later -- what came after that moment is not its business."""
     skipped = set(skip)
     for name, holder in holders.items():
         if name in skipped:
             continue
         try:
-            answer = holder.remove_user_data(removal.username, list(removal.session_ids))
+            late = {}
+            if before is not None and "before" in inspect.signature(holder.remove_user_data).parameters:
+                late = {"before": before}
+            answer = holder.remove_user_data(removal.username, list(removal.session_ids), **late)
             if inspect.isawaitable(answer):
                 answer = await answer
             removal.plugins[name] = int(answer or 0)
@@ -370,7 +390,7 @@ def _write_ledger_entry(data_dir: Optional[Path], username: str, session_ids: Li
         entries = [entry for entry in entries if entry["username"].casefold() != username.casefold()] + [{
             "username": username,
             "session_ids": session_ids,
-            "removed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "removed_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
             "done": done,
         }]
         _write_ledger(path, entries)
@@ -382,6 +402,21 @@ def pending_removals(data_dir: Optional[Path] = None) -> List[Dict[str, Any]]:
         return _read_ledger(_ledger_path(data_dir))
     except (OSError, ValueError):
         return []
+
+
+def _account_gone(username: str) -> bool:
+    """Whether the account was deleted: what is younger than its removal is then its own too (a run the CLI
+    could not stop), as nobody else gets the name before the removal is finished. Not where that is unknown,
+    nor for the names that work without an account."""
+    from agent_system.auth import database
+    db = database._db  # not get_db(): it would make a store where the login is off
+    if db is None or username.casefold() in db.RESERVED_USERNAMES:
+        return False
+    try:
+        return db.get_user_in_any_case(username) is None
+    except sqlite3.Error as exc:
+        logger.warning("user data of %s: account not looked up (%s); what is younger stays", username, exc)
+        return False
 
 
 async def finish_pending_removals(data_dir: Optional[Path] = None) -> int:
@@ -401,7 +436,14 @@ async def finish_pending_removals(data_dir: Optional[Path] = None) -> int:
         for entry in entries:
             removal = Removal(username=entry["username"], session_ids=list(entry.get("session_ids") or []))
             done = set(entry.get("done") or [])
-            await _ask_holders(removal, holders, skip=done)
+            try:
+                before = datetime.fromisoformat(entry["removed_at"]).timestamp()
+            except (KeyError, TypeError, ValueError):
+                logger.warning("user data of %s: no time of removal in %s; left as it is", removal.username, path)
+                left.append(entry)
+                continue
+            gone = _account_gone(removal.username)
+            await _ask_holders(removal, holders, skip=done, before=None if gone else before)
             done |= set(removal.plugins)
             if set(holders) - done:
                 left.append({**entry, "done": sorted(done)})

@@ -233,3 +233,53 @@ async def test_a_second_removal_before_the_restart_keeps_the_sessions_the_first_
     first = user_data.pending_removals(store)[0]["session_ids"]
     await remove(store, plugins_here=False)  # finds nothing any more
     assert first and user_data.pending_removals(store)[0]["session_ids"] == first
+
+
+async def test_a_removal_made_up_for_later_says_from_when_it_is(store):
+    class Late(Holder):
+        before = "never asked"
+
+        async def remove_user_data(self, username, session_ids, before=None):
+            self.before = before
+            return await super().remove_user_data(username, session_ids)
+
+    late = Late(fail=True)
+    user_data.register_user_data_holder("late", late)
+    earlier = time.time()
+    await remove(store)
+    assert late.before is None  # at once: all of it
+    late.fail = False
+    assert await user_data.finish_pending_removals(store) == 1
+    assert earlier - 1 < late.before <= time.time()
+
+
+async def test_an_entry_without_a_time_removes_nothing_and_stays(store):
+    holder = Holder()
+    user_data.register_user_data_holder("todo", holder)
+    (store / user_data.LEDGER_NAME).write_text('[{"username": "eve", "session_ids": ["s1"]}]', encoding="utf-8")
+    assert await user_data.finish_pending_removals(store) == 0
+    assert holder.calls == [] and len(user_data.pending_removals(store)) == 1
+
+
+@pytest.mark.parametrize("name, account, all_of_it", [
+    ("eve", False, True),         # deleted: a run the CLI could not stop wrote on, and that is hers too
+    ("eve", True, False),         # kept, and may have been used since
+    ("cli_user", False, False),   # works without an account
+])
+async def test_what_is_younger_goes_only_with_a_deleted_account(store, monkeypatch, name, account, all_of_it):
+    from agent_system.auth import database
+    users = database.UserDatabase(store / "users.db")
+    monkeypatch.setattr(database, "_db", users)
+    if account:
+        users.create_user(UserCreate(username="Eve", email="eve@example.com", password=PASSWORD))
+
+    class Late(Holder):
+        async def remove_user_data(self, username, session_ids, before=None):
+            self.before = before
+            return 0
+
+    late = Late()
+    user_data.register_user_data_holder("late", late)
+    await remove(store, name, plugins_here=False)
+    assert await user_data.finish_pending_removals(store) == 1
+    assert (late.before is None) is all_of_it

@@ -66,13 +66,15 @@ class Store:
             db.execute("INSERT OR REPLACE INTO bindings VALUES (?, ?, ?, ?, ?, ?)",
                        (repo, target, key, user_id, session_id, time.time()))
 
-    def delete_user(self, user_id: str, session_ids: list[str]) -> int:
-        """Delete a deleted user's bindings, messages and recorded outcomes. The rows deleted."""
+    def delete_user(self, user_id: str, session_ids: list[str], before: Optional[float] = None) -> int:
+        """Delete a deleted user's bindings, messages and recorded outcomes; ``before`` (epoch seconds) leaves
+        the user's later ones. The rows deleted."""
         from agent_system.services.user_data import removed_sessions_table
         with closing(self._db()) as db, db:
-            where = f"user_id = ? OR session_id IN ({removed_sessions_table(db, session_ids)})"
-            return sum(db.execute(f"DELETE FROM {table} WHERE {where}", (user_id,)).rowcount
-                       for table in ("bindings", "inbox", "outcomes"))
+            sessions = removed_sessions_table(db, session_ids)
+            return sum(db.execute(f"DELETE FROM {table} WHERE (user_id = ? AND {at} <= ?) OR session_id IN ({sessions})",
+                                  (user_id, float("inf") if before is None else before)).rowcount
+                       for table, at in (("bindings", "updated"), ("inbox", "created"), ("outcomes", "at")))
 
     def unbind(self, repo: str, target: str, key: str) -> None:
         with closing(self._db()) as db, db:

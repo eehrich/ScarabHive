@@ -537,8 +537,9 @@ class MyServer(SchemaBasedToolServer):
         ...
         register_user_data_holder(name, self)
 
-    async def remove_user_data(self, username: str, session_ids: list[str]) -> int:
-        return await asyncio.to_thread(self.store.delete_user, username, session_ids)
+    async def remove_user_data(self, username: str, session_ids: list[str],
+                               before: Optional[float] = None) -> int:
+        return await asyncio.to_thread(self.store.delete_user, username, session_ids, before)
 ```
 
 `username` is the `user_id` the plugin was given (`_user_id`,
@@ -551,6 +552,13 @@ so raise for what cannot go yet -- a run still going -- rather than report
 it done. The same call removes the data of an account an admin keeps
 (`POST /admin/users/{id}/remove-data`): delete by the user and their sessions,
 not on the assumption that the account is gone.
+
+A removal made up for at the start gets `before`, the moment (epoch seconds)
+the user's data was removed, if the account was kept: it may have been used since. What a
+plugin deletes **by user** must then be no younger; what belongs to
+`session_ids` goes whatever its age. A plugin that keeps data by session only
+leaves the parameter out. For files, `last_change(path)` from the same module
+says when something in a folder was last written.
 
 What the user gave -- a task list, a memory, a text they wrote -- the plugin
 also offers for their export (`GET /auth/me/export`), with an optional
@@ -3382,4 +3390,3 @@ For complete hooks documentation, see [Plugin Hook System](./plugin_hooks.md).
 ---
 
 **Ready to build your plugin?** Start with the [Quick Start](#quick-start-your-first-plugin) section and refer back to specific sections as needed.
-

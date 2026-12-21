@@ -182,11 +182,11 @@ class OpenAIApiPlugin(SchemaBasedPluginWebInterface):
         # a deleted user's responses go with the account (agent_system/services/user_data.py)
         register_user_data_holder(name, self)
 
-    async def remove_user_data(self, username: str, session_ids: list[str]) -> int:
+    async def remove_user_data(self, username: str, session_ids: list[str], before: Optional[float] = None) -> int:
         """Delete the responses of a deleted user and what is kept for their sessions."""
         store = ResponseStore(self.responses_db) if self._stopped else self.store
         try:
-            return await asyncio.to_thread(store.delete_user, username, session_ids)
+            return await asyncio.to_thread(store.delete_user, username, session_ids, before)
         finally:
             if store is not self._store:
                 store.close()

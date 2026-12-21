@@ -67,6 +67,11 @@ AGY_NO_UPDATER = "AGY_CLI_DISABLE_AUTO_UPDATE"
 # When agy last looked for an update, as the file's time: a run in a home where it is missing or old starts the
 # updater, whatever AGY_NO_UPDATER says (measured 1.5.16, 2026-11-25).
 AGY_LAST_CHECK = "last_check.timestamp"
+# What agy keeps of all conversations in one file -- titles, previews, the last one of each folder -- so its time says
+# nothing about one of them. Without these a conversation is resumed all the same, and agy makes them anew (measured
+# 1.6.1, 2026-12-21).
+AGY_INDEXES = frozenset({"conversation_summaries.db", "jetbox_summaries_proto.pb", "last_conversations.json",
+                         "conversation_metadata.json"})
 # Claude Code's own variables: its login token goes to no other program.
 CLAUDE_ONLY_ENV = frozenset({"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"})
 

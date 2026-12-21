@@ -167,9 +167,9 @@ class StateGraphServer(SchemaBasedToolServer):
         # a deleted user's runs go with the account (agent_system/services/user_data.py)
         register_user_data_holder(name, self)
 
-    async def remove_user_data(self, username: str, session_ids: list[str]) -> int:
+    async def remove_user_data(self, username: str, session_ids: list[str], before: Optional[float] = None) -> int:
         """Terminate and delete the runs of a deleted user and of their sessions."""
-        run_ids = await asyncio.to_thread(self.run_store.user_run_ids, username, session_ids)
+        run_ids = await asyncio.to_thread(self.run_store.user_run_ids, username, session_ids, before)
         for run_id in run_ids:
             if run_id in self.run_manager.live:
                 self.run_manager.control(run_id, "terminate", reason="its user was deleted")

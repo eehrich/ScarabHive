@@ -190,16 +190,19 @@ class RunStore(RunSpend):
     # ---------------------------------------------------------------- a deleted user's runs (user_data.py)
     _RUN_TABLES = ("journal", "callers", "callbacks", "frames", "semaphore_holders", "run_tags", "workflow_results")
 
-    def user_run_ids(self, user_id: str, session_ids: list[str]) -> list[str]:
-        """The runs of a deleted user: theirs, run in one of their sessions, or started from one."""
+    def user_run_ids(self, user_id: str, session_ids: list[str], before: Optional[float] = None) -> list[str]:
+        """The runs of a deleted user: theirs, run in one of their sessions, or started from one. ``before``
+        (epoch seconds) leaves theirs created later."""
         from agent_system.services.user_data import removed_sessions_table
         with self._lock:
             db = self._db()
             sessions = removed_sessions_table(db, session_ids)
+            # created_at is utc_now's text, which sorts as time does; "~" stands after every digit
+            until = "~" if before is None else datetime.fromtimestamp(before, timezone.utc).isoformat(timespec="milliseconds")
             try:
                 return [row[0] for row in db.execute(
-                    f"SELECT id FROM runs WHERE user_id = ? OR session_id IN ({sessions})"
-                    f" OR caller_session IN ({sessions})", (user_id,))]
+                    f"SELECT id FROM runs WHERE (user_id = ? AND created_at <= ?) OR session_id IN ({sessions})"
+                    f" OR caller_session IN ({sessions})", (user_id, until))]
             finally:
                 db.execute("DELETE FROM removed_sessions")
 

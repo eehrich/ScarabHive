@@ -3,6 +3,7 @@ their rows and the rows of the user's sessions go, another user's stay. Store by
 """
 from __future__ import annotations
 
+import os
 import sqlite3
 from contextlib import closing
 
@@ -220,3 +221,158 @@ async def test_coding_cli_deletes_the_users_agy_home_and_no_other(tmp_path, monk
         await server.remove_user_data(name, [])
 
     assert sorted(path.name for path in (tmp_path / "agy_home").iterdir()) == ["a_b", "bob"]
+
+
+# -- made up for later: what the user did since the removal stays ------------------------------------
+
+REMOVED_AT = 1_800_000_000.0
+SINCE = REMOVED_AT + 60
+OLD = REMOVED_AT - 60
+
+
+def test_message_debugger_leaves_what_the_user_did_since(tmp_path):
+    from plugins.message_debugger.database import MessageDebuggerDB
+    db = MessageDebuggerDB(tmp_path / "debugger.db")
+    try:
+        conn = db._get_conn()
+        for table in ("turns", "llm_requests"):
+            put(conn, table, id=1, user_id="eve", session_id="x", timestamp_ms=OLD * 1000)
+            put(conn, table, id=2, user_id="eve", session_id="new", timestamp_ms=SINCE * 1000)
+            put(conn, table, id=3, user_id="eve", session_id="s1", timestamp_ms=SINCE * 1000)  # a removed session
+        conn.commit()
+        db.call(lambda: db.delete_user("eve", SESSIONS, REMOVED_AT))
+        assert left(conn, "turns", "id") == left(conn, "llm_requests", "id") == [2]
+    finally:
+        db.close()
+
+
+def test_forge_leaves_what_the_user_did_since(tmp_path):
+    from plugins.forge.events import Store
+    store = Store(tmp_path / "events.db")
+    with closing(store._db()) as conn, conn:
+        for table, at in (("bindings", "updated"), ("inbox", "created"), ("outcomes", "at")):
+            for session, when in (("x", OLD), ("new", SINCE)):
+                put(conn, table, user_id="eve", session_id=session, **{at: when},
+                    **({} if table == "inbox" else {"repo": session}))
+    assert store.delete_user("eve", SESSIONS, REMOVED_AT) == 3
+    with closing(store._db()) as conn:
+        assert [left(conn, table, "session_id") for table in ("bindings", "inbox", "outcomes")] == [["new"]] * 3
+
+
+def test_openai_api_leaves_what_the_user_did_since_and_the_conversation_it_is_in(tmp_path):
+    from plugins.openai_api.store import ResponseStore
+    store = ResponseStore(tmp_path / "responses.db")
+    try:
+        with store._db as conn:
+            for response, session, when in (("r1", "over", OLD), ("r2", "goes_on", OLD), ("r3", "goes_on", SINCE)):
+                put(conn, "responses", id=response, user="eve", session_id=session, agent="a", created=when)
+            for session in ("over", "goes_on", "s1"):
+                put(conn, "conversations", session_id=session, latest="r")
+        store.delete_user("eve", SESSIONS, REMOVED_AT)
+        assert left(store._db, "responses", "id") == ["r3"]
+        assert left(store._db, "conversations", "session_id") == ["goes_on"]
+    finally:
+        store.close()
+
+
+def test_stategraph_leaves_the_runs_the_user_started_since(tmp_path):
+    from datetime import datetime, timezone
+    from plugins.stategraph.engine.journal import RunStore
+    store = RunStore(tmp_path / "runs.db")
+    try:
+        for run, when in (("old", OLD), ("new", SINCE)):
+            put(store._db(), "runs", id=run, user_id="eve",
+                created_at=datetime.fromtimestamp(when, timezone.utc).isoformat(timespec="milliseconds"))
+        assert store.user_run_ids("eve", SESSIONS, REMOVED_AT) == ["old"]
+        assert sorted(store.user_run_ids("eve", SESSIONS)) == ["new", "old"]
+    finally:
+        store.close()
+
+
+def written(path, when: float):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"x")
+    os.utime(path, (when, when))
+
+
+async def test_coding_cli_leaves_the_runs_and_the_agy_files_since(tmp_path, monkeypatch):
+    from plugins.coding_cli.server import CodingCliServer
+    server = CodingCliServer.__new__(CodingCliServer)
+    removed = []
+    monkeypatch.setattr(server, "_root", lambda: tmp_path, raising=False)
+    monkeypatch.setattr(server, "_remove_run", lambda record, with_worktree: removed.append(
+        (record["run_id"], with_worktree)), raising=False)
+    monkeypatch.setattr(server, "_records", lambda: [
+        {"run_id": "old", "user_id": "eve", "state": "done", "started_at": OLD, "worktree": "w1"},
+        {"run_id": "resumed", "user_id": "eve", "state": "done", "started_at": OLD, "worktree": "w2"},
+        {"run_id": "new", "user_id": "eve", "state": "running", "started_at": SINCE, "worktree": "w2"}],
+        raising=False)
+    home = tmp_path / "agy_home" / "eve"
+    written(home / "a.db", OLD)
+    written(home / "b.db", OLD)
+    written(home / "b.db-wal", SINCE)  # b is in use: it stays whole
+    written(home / "c.db", SINCE)
+    agy = home / ".gemini" / "antigravity-cli"
+    written(agy / "conversation_summaries.db", SINCE)  # the titles of all conversations, the removed ones' too
+    written(agy / "conversation_summaries.db-wal", SINCE)
+    written(agy / "cache" / "last_conversations.json", SINCE)
+    written(agy / "builtin" / "tool.mjs", OLD)  # agy's own
+    written(agy / "bin" / "encoder.exe", OLD)
+
+    assert await server.remove_user_data("eve", [], before=REMOVED_AT) == 2
+
+    assert removed == [("old", True), ("resumed", False)]  # the new run works on in the resumed one's worktree
+    assert sorted(path.name for path in home.rglob("*") if path.is_file()) == [
+        "b.db", "b.db-wal", "c.db", "encoder.exe", "tool.mjs"]
+
+
+async def test_coding_cli_is_asked_again_for_an_agy_file_in_use(tmp_path, monkeypatch):
+    from plugins.coding_cli.server import CodingCliServer
+    written(tmp_path / "a.db", OLD)
+
+    def in_use(path, missing_ok=False):
+        raise PermissionError("in use")
+    monkeypatch.setattr(type(tmp_path), "unlink", in_use)
+    with pytest.raises(RuntimeError, match="1 files"):
+        CodingCliServer._remove_agy_home(tmp_path, REMOVED_AT)
+
+
+def test_coding_cli_removes_a_runs_worktree_unless_it_is_in_use(tmp_path, monkeypatch):
+    import subprocess
+    from plugins.coding_cli.server import CodingCliServer
+    repo, worktree = tmp_path / "repo", tmp_path / "worktrees" / "w"
+
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=repo, check=True,
+                       capture_output=True)
+    repo.mkdir()
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "first")
+    git("worktree", "add", "-q", "-b", "run", str(worktree))
+    server = CodingCliServer.__new__(CodingCliServer)
+    monkeypatch.setattr(server, "_root", lambda: tmp_path, raising=False)
+    record = {"run_id": "r", "worktree": str(worktree), "branch": "run", "repo": str(repo)}
+
+    server._remove_run(record, False)
+    assert worktree.exists()
+    server._remove_run(record)
+    assert not worktree.exists()
+
+
+async def test_file_checkpoints_leaves_the_records_written_since(tmp_path):
+    from plugins.file_checkpoints.hooks import FileCheckpointsPlugin
+    plugin = FileCheckpointsPlugin.__new__(FileCheckpointsPlugin)
+    plugin.root, plugin._caches = tmp_path, {}
+    looks = tmp_path / ".snapshots" / "eve" / "loose"
+    area = looks / "in_use" / "manifest.json"
+    written(looks / "old" / "blobs" / "content", OLD)
+    written(tmp_path / "eve" / "old" / "journal.db", OLD)
+    written(tmp_path / "eve" / "new" / "journal.db", SINCE)
+    written(area, SINCE)
+
+    assert await plugin.remove_user_data("eve", [], before=REMOVED_AT) == 1
+    assert [path.name for path in (tmp_path / "eve").iterdir()] == ["new"]
+    assert [path.name for path in looks.iterdir()] == ["in_use"] and area.exists()
+
+    assert await plugin.remove_user_data("eve", []) == 1  # asked at once: everything
+    assert not (tmp_path / "eve").exists() and not area.exists()

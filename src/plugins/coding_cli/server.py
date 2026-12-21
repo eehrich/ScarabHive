@@ -36,10 +36,10 @@ from typing import TYPE_CHECKING, Any, Optional
 from agent_system.core.cancellation import CancellationToken
 from agent_system.core.session_presence import alive
 from agent_system.paths import PROJECT_ROOT, data_path
-from agent_system.services.user_data import register_user_data_holder
+from agent_system.services.user_data import last_change, register_user_data_holder
 from agent_system.tools.schema_based import SchemaBasedToolServer
 
-from . import cli_agy, cli_claude, cli_quota
+from . import cli_agy, cli_claude, cli_quota, git_worktree
 from . import run as cli
 from .live import LiveRun
 from . import constants
@@ -147,13 +147,16 @@ class CodingCliServer(RunRequest, RunSweep, RunRecords, RunLifecycle, RunEnding,
         # a deleted user's runs go with the account (agent_system/services/user_data.py)
         register_user_data_holder(name, self)
 
-    async def remove_user_data(self, username: str, session_ids: list[str]) -> int:
+    async def remove_user_data(self, username: str, session_ids: list[str], before: Optional[float] = None) -> int:
         """Delete the runs of a deleted user and of their sessions: records, output, worktrees, and the user's
         agy home (its conversations and memories: a later account of the name would get them). A run still
-        going is stopped and raises: the app removes it at its next start, once it has ended."""
+        going is stopped and raises: the app removes it at its next start, once it has ended -- and
+        with ``before`` (epoch seconds) leaves what the user did since."""
         sessions = set(session_ids)
-        records = [record for record in await asyncio.to_thread(self._records)
-                   if record.get("user_id") == username or record.get("session_id") in sessions]
+        every = await asyncio.to_thread(self._records)
+        records = [record for record in every
+                   if record.get("session_id") in sessions or record.get("user_id") == username
+                   and (before is None or float(record.get("started_at") or 0) <= before)]
         going = [record for record in records if record.get("state") not in FINAL_STATES]
         for record in going:
             if record.get("state") == "running" and alive(record.get("pid"), record.get("pid_started")):
@@ -161,24 +164,51 @@ class CodingCliServer(RunRequest, RunSweep, RunRecords, RunLifecycle, RunEnding,
             else:
                 self._stop(record["run_id"], "its user was deleted")
         ended = [record for record in records if record.get("state") in FINAL_STATES]
+        # a run resumed since works on in the worktree of the one it resumed
+        removed_ids = {record["run_id"] for record in records}
+        in_use = {record.get("worktree") for record in every if record["run_id"] not in removed_ids}
         for record in ended:
-            await asyncio.to_thread(self._remove_run, record)
+            await asyncio.to_thread(self._remove_run, record, record.get("worktree") not in in_use)
         if going:
             raise RuntimeError(f"{len(going)} runs were still going: stopped, removed once they have ended")
         # the user's own, not _agy_home: that maps the local operator to the admin's. Only a name that is its
         # folder's as it stands -- another would share it
         if re.fullmatch(r"[A-Za-z0-9_-]{1,60}", username):
-            await asyncio.to_thread(shutil.rmtree, self._root() / "agy_home" / username, True)
+            await asyncio.to_thread(self._remove_agy_home, self._root() / "agy_home" / username, before)
         return len(ended)
 
-    def _remove_run(self, record: dict) -> None:
+    @staticmethod
+    def _remove_agy_home(home: Path, before: Optional[float]) -> None:
+        """All of it; with ``before`` only the files not written since -- a database goes or stays with its
+        -wal and -shm. Its folders stay then: agy may be at work in them. Raises for a file it could not
+        remove then: the app tries again at its next start."""
+        if before is None:
+            shutil.rmtree(home, ignore_errors=True)
+            return
+        base = home / ".gemini" / "antigravity-cli"
+        programs = (base / "builtin", base / "bin")  # agy's own files, nothing of the user's
+        stuck = 0
+        for path in [path for path in home.rglob("*") if path.is_file()]:
+            if any(path.is_relative_to(folder) for folder in programs):
+                continue
+            stem = re.sub(r"-(wal|shm|journal)$", "", path.name)
+            if (stem in cli_agy.AGY_INDEXES or max(
+                    last_change(path.with_name(stem + end)) for end in ("", "-wal", "-shm", "-journal")) <= before):
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    stuck += 1
+        if stuck:
+            raise RuntimeError(f"{stuck} files of the agy home are in use")
+
+    def _remove_run(self, record: dict, with_worktree: bool = True) -> None:
         """An ended run's files, and its worktree -- only one this plugin made under its data folder."""
         run_id = record["run_id"]
         worktree, branch, repo = record.get("worktree"), record.get("branch"), record.get("repo")
         made_here = (self._root() / "worktrees").resolve()
-        if worktree and branch and repo and Path(worktree).resolve().is_relative_to(made_here):
+        if with_worktree and worktree and branch and repo and Path(worktree).resolve().is_relative_to(made_here):
             try:
-                cli.remove_worktree(Path(repo), Path(worktree), str(branch))
+                git_worktree.remove_worktree(Path(repo), Path(worktree), str(branch))
             except Exception as exc:  # noqa: BLE001 - the records go all the same
                 logger.warning("coding_cli: worktree of run %s not removed (%s)", run_id, exc)
         for path in (self._root() / "runs").glob(f"{run_id}.*"):

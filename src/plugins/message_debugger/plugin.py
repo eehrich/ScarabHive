@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
 
 from agent_system.paths import data_path
 from agent_system.plugins.web_base import SchemaBasedPluginWebInterface
@@ -75,9 +75,9 @@ class MessageDebuggerHybridPlugin(SchemaBasedPluginWebInterface):
         # a deleted user's captures go with the account (agent_system/services/user_data.py)
         register_user_data_holder(name, self)
 
-    async def remove_user_data(self, username: str, session_ids: list[str]) -> int:
+    async def remove_user_data(self, username: str, session_ids: list[str], before: Optional[float] = None) -> int:
         """Delete the turns and requests captured for a deleted user and their sessions."""
-        return await asyncio.to_thread(self._db.call, lambda: self._db.delete_user(username, session_ids))
+        return await asyncio.to_thread(self._db.call, lambda: self._db.delete_user(username, session_ids, before))
     
     # Hook interface - delegate to hooks plugin
     def get_hooks(self):

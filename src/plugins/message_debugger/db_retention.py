@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 import time
-from typing import Any, Dict, Sequence
+from typing import Any, Dict, Optional, Sequence
 
 from .db_base import DebuggerDBBase
 from .db_records import EVERYONE
@@ -123,16 +123,18 @@ class DebuggerRetention(DebuggerDBBase):
     
     # ---- Maintenance ----
 
-    def delete_user(self, username: str, session_ids: Sequence[str]) -> int:
+    def delete_user(self, username: str, session_ids: Sequence[str], before: Optional[float] = None) -> int:
         """Delete what was captured for a deleted user: their rows, and the rows of their sessions (a
-        capture without a user, auth off, still names its session). Run it through ``call``. The rows deleted."""
+        capture without a user, auth off, still names its session). ``before`` (epoch seconds) leaves the user's later rows. Run it through ``call``.
+        The rows deleted."""
         from agent_system.services.user_data import removed_sessions_table
         conn = self._get_conn()
-        where = f"user_id = ? OR session_id IN ({removed_sessions_table(conn, session_ids)})"
-        conn.execute(f"DELETE FROM llm_payloads WHERE id IN (SELECT id FROM llm_requests WHERE {where})",
-                     (username,))
-        requests = conn.execute(f"DELETE FROM llm_requests WHERE {where}", (username,)).rowcount
-        turns = conn.execute(f"DELETE FROM turns WHERE {where}", (username,)).rowcount
+        where = (f"(user_id = ? AND timestamp_ms <= ?) OR session_id IN "
+                 f"({removed_sessions_table(conn, session_ids)})")
+        mine = (username, float("inf") if before is None else before * 1000)
+        conn.execute(f"DELETE FROM llm_payloads WHERE id IN (SELECT id FROM llm_requests WHERE {where})", mine)
+        requests = conn.execute(f"DELETE FROM llm_requests WHERE {where}", mine).rowcount
+        turns = conn.execute(f"DELETE FROM turns WHERE {where}", mine).rowcount
         conn.execute("DELETE FROM removed_sessions")
         conn.commit()
         return requests + turns

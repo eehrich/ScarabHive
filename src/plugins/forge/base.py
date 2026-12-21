@@ -322,9 +322,9 @@ class ForgeBase(SchemaBasedToolServer):
         # a deleted user's bindings and messages go with the account (agent_system/services/user_data.py)
         register_user_data_holder(name, self)
 
-    async def remove_user_data(self, username: str, session_ids: list[str]) -> int:
+    async def remove_user_data(self, username: str, session_ids: list[str], before: Optional[float] = None) -> int:
         """Delete the bindings, waiting messages and outcomes of a deleted user and their sessions."""
-        return await asyncio.to_thread(self.events.delete_user, username, session_ids)
+        return await asyncio.to_thread(self.events.delete_user, username, session_ids, before)
 
     def _load(self, hosts: Any, repos: Any) -> None:
         """Repositories whose host, provider and token are all there. A broken

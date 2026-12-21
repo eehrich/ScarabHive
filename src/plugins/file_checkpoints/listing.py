@@ -8,7 +8,10 @@ import json
 import logging
 import shutil
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
+
+from agent_system.services.user_data import last_change
 
 from .base import (
     LISTED_FILES,
@@ -176,18 +179,35 @@ class Listing(Recording):
             entries.append({**entry, "files": _files(shown)})
         return {"checkpoints": entries, "text": _listing_text(text_entries)}
 
-    async def remove_user_data(self, username: str, session_ids: list[str]) -> int:
-        """Delete every record of a deleted user, and their snapshot area. The session records deleted."""
+    async def remove_user_data(self, username: str, session_ids: list[str], before: Optional[float] = None) -> int:
+        """Delete every record of a deleted user, and their snapshot area; ``before`` (epoch seconds)
+        leaves the records and the looks (one folder of the area each) written since. The session records
+        deleted."""
         removed = 0
         for session_id in session_ids:
             removed += await self.forget(user_id=username, session_id=session_id)
-        self._caches.pop(username, None)
         records = self.root / safe_user(username)  # what is left: records of sessions no longer listed
-        if records.is_dir():
-            removed += sum(1 for child in records.iterdir() if child.is_dir())
-        for directory in (records, self.root / ".snapshots" / safe_user(username)):
-            await asyncio.to_thread(shutil.rmtree, directory, True)
-        return removed
+
+        area = self.root / ".snapshots" / safe_user(username)
+
+        def folders(directory: Path) -> list[Path]:
+            return [child for child in directory.iterdir() if child.is_dir()] if directory.is_dir() else []
+
+        def remove_rest() -> int:
+            children = folders(records)
+            if before is None:
+                for directory in (records, area):
+                    shutil.rmtree(directory, ignore_errors=True)
+                return len(children)
+            old = [child for child in children if last_change(child) <= before]
+            looks = [look for kind in folders(area) for look in folders(kind)]
+            for directory in (*old, *(look for look in looks if last_change(look) <= before)):
+                shutil.rmtree(directory, ignore_errors=True)
+            return len(old)
+
+        gone = await asyncio.to_thread(remove_rest)
+        self._caches.pop(username, None)  # read from the disk again
+        return removed + gone
 
     async def forget(self, *, user_id: str, session_id: str) -> bool:
         """Delete a session's record (the person deleted the session)."""

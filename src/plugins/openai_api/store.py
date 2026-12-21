@@ -33,16 +33,19 @@ class ResponseStore:
             self._db.execute("CREATE TABLE IF NOT EXISTS instructions (session_id TEXT PRIMARY KEY, "
                              "text TEXT NOT NULL)")
 
-    def delete_user(self, user: str, session_ids: list[str]) -> int:
-        """Delete a deleted user's responses, and the conversations and instructions of their sessions."""
+    def delete_user(self, user: str, session_ids: list[str], before: Optional[float] = None) -> int:
+        """Delete a deleted user's responses, and the conversations and instructions of their sessions.
+        ``before`` (epoch seconds) leaves later responses, and the conversations they are in."""
         from agent_system.services.user_data import removed_sessions_table
         with self._lock, self._db:
             sessions = removed_sessions_table(self._db, session_ids)
-            mine = f"SELECT session_id FROM responses WHERE user = ? UNION {sessions}"  # noqa: S608 -- constant table names and subquery
-            deleted = sum(self._db.execute(f"DELETE FROM {table} WHERE session_id IN ({mine})", (user,)).rowcount  # noqa: S608 -- constant table names and subquery
+            until = float("inf") if before is None else before
+            mine = ("SELECT session_id FROM responses WHERE user = ? AND created <= ? "  # noqa: S608 -- constant table names and subquery
+                    f"EXCEPT SELECT session_id FROM responses WHERE created > ? UNION {sessions}")
+            deleted = sum(self._db.execute(f"DELETE FROM {table} WHERE session_id IN ({mine})", (user, until, until)).rowcount  # noqa: S608 -- constant table names and subquery
                           for table in ("conversations", "instructions"))
-            deleted += self._db.execute(f"DELETE FROM responses WHERE user = ? OR session_id IN ({sessions})",  # noqa: S608 -- constant table names and subquery
-                                        (user,)).rowcount
+            deleted += self._db.execute(f"DELETE FROM responses WHERE (user = ? AND created <= ?) OR session_id IN ({sessions})",  # noqa: S608 -- constant table names and subquery
+                                        (user, until)).rowcount
             self._db.execute("DELETE FROM removed_sessions")
             return deleted
 

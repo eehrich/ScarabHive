@@ -213,6 +213,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A new account cannot take a name under which a deleted account's sessions still lie: they would be its own.
   `agent-cli users purge <name>` removes them; self-registration answers only that the name is not available.
   The name also stays taken until the plugins have removed their part (`data/user_removals.json`).
+- A plugin's part of a removal made up for at the app's next start leaves what the user did since, where the
+  account was kept: `remove_user_data` gets the moment of the removal as `before`.
 - `session_archive.backup_retention_days` (shipped: 0, off) removes the copy a session delete keeps
   (`.backup_<id>_<time>.json`) after that many days, by the archive's timer -- also with the archive switched off.
 - `auth.llm_security.audit_llm_requests` is gone: nothing read it, and no LLM request was ever logged for it. A
