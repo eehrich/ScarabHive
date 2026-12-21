@@ -1862,11 +1862,6 @@
           "title": "Validate Session Ownership",
           "type": "boolean"
         },
-        "audit_llm_requests": {
-          "default": true,
-          "title": "Audit Llm Requests",
-          "type": "boolean"
-        },
         "max_tokens_per_request_anonymous": {
           "anyOf": [
             {
@@ -2093,6 +2088,12 @@
         "backup_count": {
           "default": 5,
           "title": "Backup Count",
+          "type": "integer"
+        },
+        "retention_days": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Retention Days",
           "type": "integer"
         }
       },
@@ -2971,6 +2972,12 @@
           ],
           "default": null,
           "title": "Archive Path"
+        },
+        "backup_retention_days": {
+          "default": 7,
+          "minimum": 0,
+          "title": "Backup Retention Days",
+          "type": "integer"
         }
       },
       "title": "SessionArchiveConfig",

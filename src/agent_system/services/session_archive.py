@@ -137,8 +137,15 @@ class SessionArchive:
         max_trees_per_sweep: int = 0,
         presence: Any = None,
         busy_sessions: Optional[Callable[[], Awaitable[Set[str]]]] = None,
+        backup_retention_days: int = 0,
+        archive: bool = True,
     ) -> None:
         self._session_manager = session_manager
+        # The copies a session delete keeps (.backup_<id>_<unix time>.json) go after this many days;
+        # 0 keeps them (a destructive pass is opt-in in code; config.yaml ships 7).
+        self.backup_retention_days = backup_retention_days
+        # Whether the loop archives; with only backup_retention_days it prunes backups and archives nothing.
+        self.archive_enabled = archive
         self.storage_path = Path(session_manager.storage_path)
         self.archive_path = (
             Path(archive_path) if archive_path
@@ -827,6 +834,38 @@ class SessionArchive:
             if not self._session_manager.belongs_to(user_id, session_id):
                 session_files.remove(files_root, user_id, session_id)
 
+    # -- backups of deleted sessions -----------------------------------------
+
+    def prune_backups(self, *, now: Optional[float] = None) -> int:
+        """Remove the copies session deletes kept that are older than ``backup_retention_days`` -- a delete
+        is for good once they are past it. Their age is the time in the name: ``copy2`` gave the file the
+        session's own mtime. The number removed; 0 when the retention is 0."""
+        days = self.backup_retention_days
+        if days <= 0:
+            return 0
+        cutoff = (time.time() if now is None else now) - days * 86400
+        removed = 0
+        for user_id in self.known_users():
+            try:
+                entries = list(os.scandir(self._user_dir(user_id)))
+            except OSError:
+                continue
+            for entry in entries:
+                name = entry.name
+                if not (name.startswith(".backup_") and name.endswith(".json")) or not entry.is_file():
+                    continue
+                stamp = name[: -len(".json")].rpartition("_")[2]
+                try:
+                    made = float(stamp) if stamp.isdigit() else entry.stat().st_mtime
+                    if made < cutoff:
+                        os.unlink(entry.path)
+                        removed += 1
+                except OSError as exc:
+                    logger.warning("session archive: backup %s not removed (%s)", entry.path, exc)
+        if removed:
+            logger.info("session archive: removed %d session backups older than %d days", removed, days)
+        return removed
+
     # -- the periodic sweep --------------------------------------------------
 
     async def sweep_loop(self) -> None:
@@ -835,7 +874,10 @@ class SessionArchive:
             await asyncio.sleep(self.first_sweep_delay_seconds)
             while True:
                 try:
-                    await self.sweep()
+                    if self.archive_enabled:
+                        await self.sweep()
+                    if self.backup_retention_days > 0:
+                        await asyncio.to_thread(self.prune_backups)
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001

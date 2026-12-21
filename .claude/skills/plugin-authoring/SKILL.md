@@ -253,6 +253,10 @@ the repo (dead links, unknown commands).
 
 ## Don't forget
 
+- Data kept by user or by session (a `user_id`/`session_id` column, a file per session)? Register
+  `remove_user_data(username, session_ids)` with `register_user_data_holder` -- deleting an account deletes it --
+  and, for what the user gave, `export_user_data(username, session_ids) -> {file name: content}` for their
+  export (`docs/plugin_authoring.md`, "Data kept by user or by session").
 - CLI (`cli.py`, `__main__.py`, pyproject script) is **optional**, despite the docs.
 - Web UI/panel: skill `panel-authoring`. Slash commands: `commands:` in
   schema.yaml → [tools.md](references/tools.md).

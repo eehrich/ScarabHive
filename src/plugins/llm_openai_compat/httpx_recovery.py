@@ -413,7 +413,7 @@ class HTTPXRecoveryMixin:
             if attempt < self.rate_limit_max_retries and (free or not spent and (
                     retry_after is None or retry_after <= MAX_RETRY_AFTER_SECONDS)):
                 base = retry_after or (self.rate_limit_backoff * (1.5 ** attempt))
-                jitter = base * random.uniform(0.0, 0.5)
+                jitter = base * random.uniform(0.0, 0.5)  # noqa: S311 -- jitter, order or load spread, not a secret
                 # No waiting out a pinned backend's 429: the retry is
                 # free to go to another one.
                 backoff_time = 0.0 if free else base + jitter

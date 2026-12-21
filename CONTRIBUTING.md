@@ -97,6 +97,10 @@ CI runs ruff on the whole tree with the rule set named in `pyproject.toml`
 ruff check .
 ```
 
+The set includes ruff's security rules (`S`, from flake8-bandit) for shipped code; tests
+are exempt. Where a finding is not a problem, say why on the line:
+`# noqa: S311 -- jitter, not a secret`. A bare `# noqa` is not enough for review.
+
 Mypy is reported in CI but does not fail the build yet, because the code base
 still has several hundred errors:
 

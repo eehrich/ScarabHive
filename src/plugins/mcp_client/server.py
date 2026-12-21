@@ -52,7 +52,7 @@ def _positive_int(value: Any, default: int) -> int:
 
 #: network.host values that mean "every interface", not an address -> the loopback address the app is
 #: reached on then (a socket on :: listens on IPv6 only: 127.0.0.1 does not reach it).
-_ANY_ADDRESS = {"0.0.0.0": "127.0.0.1", "::": "[::1]", "[::]": "[::1]"}
+_ANY_ADDRESS = {"0.0.0.0": "127.0.0.1", "::": "[::1]", "[::]": "[::1]"}  # noqa: S104 -- a map of wildcard addresses to loopback, not a bind
 
 
 def _positive_float(value: Any, default: float) -> float:

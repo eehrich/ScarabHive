@@ -57,7 +57,7 @@ def tools_fingerprint(tools: list) -> str:
     every block on every call."""
     names = [((t.get("function") or {}).get("name") or t.get("name") or "") if isinstance(t, dict) else str(t)
              for t in tools or []]
-    return hashlib.sha1("\n".join(names).encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha1("\n".join(names).encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
 
 
 if TYPE_CHECKING:

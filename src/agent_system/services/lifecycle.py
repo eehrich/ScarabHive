@@ -110,7 +110,7 @@ def _leave(outright: bool) -> None:
         except (OSError, ValueError):
             pass
     if _pending == "restart" and os.name != "nt":
-        os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
+        os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])  # noqa: S606 -- re-executes this process for a restart
     code = RESTART_EXIT_CODE if _pending == "restart" else 0
     if outright:
         os._exit(code)  # from a thread, with the main one stuck: sys.exit would only end this thread

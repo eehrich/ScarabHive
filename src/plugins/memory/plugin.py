@@ -11,10 +11,13 @@ Exports PLUGIN_FACTORY for AgentSystem plugin discovery.
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter
+
+from agent_system.services.user_data import register_user_data_holder
 
 from .server import MemoryServer
 from .web_endpoints import MemoryWebFactory
@@ -48,6 +51,16 @@ class MemoryManagementHybridPlugin:
         
         # Create web factory (provides REST API + HTML)
         self.web_factory = MemoryWebFactory(self.server)
+        # the memories of a deleted user's sessions go with the account (agent_system/services/user_data.py)
+        register_user_data_holder(name, self)
+
+    async def remove_user_data(self, username: str, session_ids: list[str]) -> int:
+        """Delete the memories of a deleted user's sessions (they are kept by session only)."""
+        return await asyncio.to_thread(self.server.remove_sessions, session_ids)
+
+    async def export_user_data(self, username: str, session_ids: list[str]) -> dict[str, bytes]:
+        """The memories of the user's sessions, for their export."""
+        return await asyncio.to_thread(self.server.export_sessions, session_ids)
     
     # =========================================================================
     # Tool interface (delegate to server)

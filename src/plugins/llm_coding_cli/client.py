@@ -724,7 +724,7 @@ class CodingCliClient(LLMClient):
                 said = waited
                 logger.warning("%s %s: short of memory for a run (%s), %.0f s waited -- asking again, not the "
                                "next link", self.provider, self.instance, answer.get("error"), waited)
-            pause = BUSY_RETRY_S * random.uniform(0.5, 1.5)
+            pause = BUSY_RETRY_S * random.uniform(0.5, 1.5)  # noqa: S311 -- jitter, order or load spread, not a secret
             with room_waits.waiting(context["request_id"]):   # a wait for this run does not count this time
                 await asyncio.sleep(pause)
             waited += pause

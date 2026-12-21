@@ -31,6 +31,7 @@ from .store import (
     ForeignJournal,
     Journal,
     is_session_id,
+    safe_user,
 )
 from .turns import head_index, position
 
@@ -174,6 +175,19 @@ class Listing(Recording):
                                            f"{max(c.after_seq for c in left)}")
             entries.append({**entry, "files": _files(shown)})
         return {"checkpoints": entries, "text": _listing_text(text_entries)}
+
+    async def remove_user_data(self, username: str, session_ids: list[str]) -> int:
+        """Delete every record of a deleted user, and their snapshot area. The session records deleted."""
+        removed = 0
+        for session_id in session_ids:
+            removed += await self.forget(user_id=username, session_id=session_id)
+        self._caches.pop(username, None)
+        records = self.root / safe_user(username)  # what is left: records of sessions no longer listed
+        if records.is_dir():
+            removed += sum(1 for child in records.iterdir() if child.is_dir())
+        for directory in (records, self.root / ".snapshots" / safe_user(username)):
+            await asyncio.to_thread(shutil.rmtree, directory, True)
+        return removed
 
     async def forget(self, *, user_id: str, session_id: str) -> bool:
         """Delete a session's record (the person deleted the session)."""

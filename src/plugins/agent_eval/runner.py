@@ -243,7 +243,7 @@ def expected_models(suite: Suite) -> Dict[str, Dict[str, Any]]:
 def _schedule(suite: Suite, run_id: str) -> List[List[Dict[str, Any]]]:
     """The runs as waves; a wave's runs may run at the same time, a wave starts when the one before is done.
     Without a chain one wave holds everything; with one, a wave is one task of one repeat for every arm."""
-    rng = random.Random(run_id)
+    rng = random.Random(run_id)  # noqa: S311 -- jitter, order or load spread, not a secret
     arms = list(suite.arms)
     waves: List[List[Dict[str, Any]]] = []
     for rep in range(suite.repeats):
@@ -288,7 +288,7 @@ def _setup(suite: Suite, task: Task, run_id: str, progress: Callable[[str], None
     # `python` in the command is the runner's own interpreter, also when its environment was never activated.
     # The setup's only: the agent under test gets the PATH it would get in production.
     env["PATH"] = os.pathsep.join(filter(None, [str(Path(sys.executable).parent), env.get("PATH")]))
-    code = run_bounded(task.setup, cwd=workspace, log=log, timeout=suite.timeout_s, env=env, shell=True)
+    code = run_bounded(task.setup, cwd=workspace, log=log, timeout=suite.timeout_s, env=env, shell=True)  # noqa: S604 -- the suite's own configured shell command
     if code != 0:
         why = f"timed out after {suite.timeout_s:.0f}s" if code is None else f"exit {code}"
         progress(f"setup of {task.id} failed ({why}), see {log}")
@@ -604,7 +604,7 @@ def _judge_task(suite: Suite, run_id: str, task: Task, pending: List[Dict[str, A
     """One judge call over a task's products, shuffled (by the run id: the same run asks the same) and labelled
     P1..Pn; each run's judgment appended. A run whose product the answer leaves out is not counted."""
     order = sorted(pending, key=lambda r: r["n"])
-    random.Random(f"{run_id}:{task.id}").shuffle(order)
+    random.Random(f"{run_id}:{task.id}").shuffle(order)  # noqa: S311 -- jitter, order or load spread, not a secret
     labelled = {f"P{i}": r for i, r in enumerate(order, 1)}
     criteria = suite.criteria(task)
     products = {label: Path(r["product"]).read_text(encoding="utf-8") for label, r in labelled.items()}

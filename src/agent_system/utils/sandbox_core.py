@@ -61,7 +61,7 @@ def _refuse_sandbox_owned(root: object, error: type[Exception] = SandboxUnavaila
     """A listed root the sandbox mounts its own over (/dev, /proc, the private /tmp) is refused: bound before
     those mounts it is covered, after them it replaces them -- a root of /proc showed the host's processes."""
     posix = _posix(root)
-    if posix in ("/tmp", "/dev", "/proc") or posix.startswith(("/dev/", "/proc/")):
+    if posix in ("/tmp", "/dev", "/proc") or posix.startswith(("/dev/", "/proc/")):  # noqa: S108 -- a path compared, not used
         raise error(
             f"the folder {root} lies where the sandbox mounts its own /dev, /proc "
             f"or private /tmp; list the folders inside it instead (a folder below /tmp is fine).")

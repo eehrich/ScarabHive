@@ -23,6 +23,7 @@ from agent_system.file_rewind import (
 from agent_system.hooks import HookContext, HookResult, SchemaBasedPluginHook
 from agent_system.servers.agent.components.session_tracking import session_chain
 from agent_system.servers.agent.components.status_forwarding import run_is_live, run_streams
+from agent_system.services.user_data import register_user_data_holder
 
 from .fs import ABSENT, DIR, State
 from .snapshot import Caches, Limits, Snapshot, clear_stale_scratch
@@ -380,6 +381,8 @@ class CheckpointsBase(SchemaBasedPluginHook):
         self._awaiting_guard = threading.Lock()
         self._apply_retention()
         register_file_rewinder(self)
+        # a deleted user's records go with the account (agent_system/services/user_data.py)
+        register_user_data_holder(name, self)
 
     def get_schema_data(self) -> dict:
         """The schema with ``{{ name }}`` filled in: the catalogue reads the panel's endpoint from it, and the

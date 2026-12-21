@@ -8,7 +8,7 @@ import logging
 import os
 import weakref
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterable, Optional
 from uuid import uuid4
 
 from ..paths import data_path
@@ -322,6 +322,14 @@ class SessionStore:
             self._deleted.discard(session_id)
             return False
         return True
+
+    def forget_removed_sessions(self, session_ids: Iterable[str]) -> None:
+        """Sessions whose files were removed with their user (services/user_data.py): out of the cache, and
+        tombstoned -- a late save of a run still going must not bring one back."""
+        for session_id in session_ids:
+            self._cache.drop(session_id)
+            self._written.pop(session_id, None)
+            self._deleted.add(session_id)
 
     def lift_tombstone(self, session_id: str) -> None:
         """Let this manager write *session_id* again after it deleted it (is_deleted).

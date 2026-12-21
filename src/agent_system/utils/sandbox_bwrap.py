@@ -139,7 +139,7 @@ class _Bubblewrap:
             *self._kernel_settings(),
             # A private /tmp: mkstemp-family tools keep working and their
             # leftovers cannot reach the host.
-            "--tmpfs", "/tmp",
+            "--tmpfs", "/tmp",  # noqa: S108 -- bwrap's private /tmp inside the sandbox
             *self._without_host_services(sandbox),
             # A root below /tmp after the tmpfs, as the workspace below: before it, it was covered (measured).
             *self._readable(sandbox, under_tmp=True),
@@ -211,7 +211,7 @@ class _Bubblewrap:
         whole = sandbox.readable_roots is None
         shown = [Path(os.path.realpath(p)) for p in _Bubblewrap._visible(sandbox)]
         # The folders the sandbox empties show nothing from a place above them.
-        emptied = [Path("/tmp"), *([Path("/run")] if whole and not sandbox.network_access else [])]
+        emptied = [Path("/tmp"), *([Path("/run")] if whole and not sandbox.network_access else [])]  # noqa: S108 -- the sandbox's own
 
         def there(path: Path, place: Path) -> bool:
             return _within(path, place) and not any(_within(path, e) and not _within(place, e) for e in emptied)
@@ -275,7 +275,7 @@ class _Bubblewrap:
         visible = _Bubblewrap._visible(sandbox, workspace=False)
         args: list[str] = []
         for root in visible:
-            if _posix(root).startswith("/tmp/") != under_tmp:
+            if _posix(root).startswith("/tmp/") != under_tmp:  # noqa: S108 -- a path compared, not used
                 continue
             if root in _PLATFORM_READ_ROOTS and os.path.islink(root):
                 target = Path(os.path.realpath(root))
@@ -466,7 +466,7 @@ def _probe_bubblewrap() -> "_Bubblewrap | None":
         # Not below /tmp: the sandbox's private /tmp would take the write outside the workspace, and the bait
         # would no longer ask whether the root is read-only (measured).
         scratch = tempfile.mkdtemp(prefix="scarabhive-sandbox-probe-",
-                                   dir="/var/tmp" if os.path.isdir("/var/tmp") else None)
+                                   dir="/var/tmp" if os.path.isdir("/var/tmp") else None)  # noqa: S108 -- tempfile makes the name
     except OSError as exc:
         return _unusable(f"no scratch directory for the probe: {exc}")
     try:

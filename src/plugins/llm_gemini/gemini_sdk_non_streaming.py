@@ -227,7 +227,7 @@ class GeminiSDKNonStreamingMixin:
                     # Add small buffer to parsed delay
                     if parsed_delay:
                         base_wait = parsed_delay + 2.0
-                    jitter = base_wait * random.uniform(0.0, 0.5)
+                    jitter = base_wait * random.uniform(0.0, 0.5)  # noqa: S311 -- jitter, order or load spread, not a secret
                     wait_time = base_wait + jitter
                     
                     # Check if we have retries left

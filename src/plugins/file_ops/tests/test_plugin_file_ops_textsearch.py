@@ -627,7 +627,7 @@ class TestReviewRoundOfTheEngines:
     def test_ripgrep_never_reports_a_line_python_would_not_match(self, tmp_path, search_engine):
         """ripgrep's --ignore-case folds the long s onto s; Python's lower()
         keeps it. Every line ripgrep reports is held against Python's reading."""
-        (tmp_path / "a.txt").write_text("the sun\nthe ſun\n")
+        (tmp_path / "a.txt").write_text("the sun\nthe ſun\n", encoding="utf-8")
 
         result = textsearch.grep([tmp_path], "sun")
 

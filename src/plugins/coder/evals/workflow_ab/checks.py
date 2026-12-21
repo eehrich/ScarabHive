@@ -144,7 +144,7 @@ def _pytest(workspace: Path, paths: list[str], name: str) -> tuple[tuple[int, in
     if not report.exists():
         return (0, len(paths)), f"{name}: no report\n{output}"
     total = failed = 0
-    for element in ET.parse(report).getroot().iter("testsuite"):
+    for element in ET.parse(report).getroot().iter("testsuite"):  # noqa: S314 -- a JUnit report of a local test run; expat resolves no external entities
         total += int(element.get("tests", 0)) - int(element.get("skipped", 0))
         failed += int(element.get("failures", 0)) + int(element.get("errors", 0))
     if total == 0:

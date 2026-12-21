@@ -79,6 +79,37 @@ class MemoryBase(SchemaBasedHookToolServer):
             f"use_semantic_injection={self.use_semantic_injection}"
         )
 
+    def remove_sessions(self, session_ids: list[str]) -> int:
+        """Delete the memories of sessions whose user was deleted (agent_system/services/user_data.py): the
+        metadata file and the vector collection of each. The sessions that had memories."""
+        removed = 0
+        for session_id in session_ids:
+            try:
+                path = self._get_metadata_path(session_id)
+            except StorageError:
+                continue
+            self._collections_cache.pop(session_id, None)
+            self._cache_access_times.pop(session_id, None)
+            self._memory_counters.pop(session_id, None)
+            if path.exists():
+                path.unlink(missing_ok=True)
+                removed += 1
+            self.vector_store.delete_collection(self._get_collection_name(session_id))
+        return removed
+
+    def export_sessions(self, session_ids: list[str]) -> dict[str, bytes]:
+        """The memories of these sessions as they are stored (the metadata file holds each memory's text),
+        by file name -- for a user's export (agent_system/services/user_data.py)."""
+        found: dict[str, bytes] = {}
+        for session_id in session_ids:
+            try:
+                path = self._get_metadata_path(session_id)
+            except StorageError:
+                continue
+            if path.is_file():
+                found[path.name] = path.read_bytes()
+        return found
+
     def _get_collection_name(self, session_id: str) -> str:
         """Get collection name for session"""
         # Sanitize session_id for collection name

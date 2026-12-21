@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 #: One index pass at a time across processes -- see rebuild_index.
-_PASS_LOCK_NAME = ".file_ops_index_pass.lock"
+_PASS_LOCK_NAME = ".file_ops_index_pass.lock"  # noqa: S105 -- a name or marker, not a secret
 
 #: The instance that builds each index in this process, by (store, collection).
 #: A reader of a shared index (``enable_indexing: false`` -- the coder's

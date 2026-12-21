@@ -175,7 +175,7 @@ class HTTPXNonStreamingMixin:
                         _body_429_msg = self._detect_body_429(response_data)
                         if _body_429_msg and attempt < self.rate_limit_max_retries:
                             base = self.rate_limit_backoff * (1.5 ** attempt)
-                            jitter = base * random.uniform(0.0, 0.5)
+                            jitter = base * random.uniform(0.0, 0.5)  # noqa: S311 -- jitter, order or load spread, not a secret
                             backoff_time = 0.0 if req.release_pin(self) else base + jitter
                             tier_note = ""
                             if payload.get("service_tier"):

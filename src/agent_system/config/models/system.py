@@ -55,6 +55,9 @@ class LoggingConfig(BaseModel):
     rotation_enabled: bool = True  # Enable log rotation
     max_bytes: Union[int, str] = Field(default="10MB")  # Max size per log file (int in bytes or string like "10MB", "100KB", "1GB")
     backup_count: int = 5  # Number of backup files to keep
+    # Lines older than this many days are deleted, a day later at most (utils/log_retention.py); 0 keeps
+    # them as rotation does. The logs name users and their addresses.
+    retention_days: int = Field(default=0, ge=0)
     
     @field_validator('max_bytes', mode='before')
     @classmethod
@@ -135,6 +138,10 @@ class SessionArchiveConfig(BaseModel):
     # everything old enough, which is what "archive what is older than X" asks for.
     # A positive value bounds what ONE pass writes and leaves the rest for the next.
     archive_path: Optional[str] = None  # default: <sessions>/../session_archive
+    # A session delete keeps a copy (.backup_<id>_<time>.json); it is removed after this many days, so
+    # that deleting is for good (CRA Annex I part I (2)(m)). 0 keeps the copies. Pruned by the same
+    # timer as the archive, also with ``enabled: false``.
+    backup_retention_days: int = Field(default=7, ge=0)
 
 
 class ProcessesConfig(BaseModel):

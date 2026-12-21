@@ -106,7 +106,7 @@ class ArchivalSearch(ArchivalBase):
             if operators and token in ("AND", "OR"):
                 operator = f" {token} "
                 continue
-            if operators and token == "NOT":
+            if operators and token == "NOT":  # noqa: S105 -- a name or marker, not a secret
                 leave_out = True
                 continue
             # Remove/escape problematic chars
