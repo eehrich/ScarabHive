@@ -347,7 +347,8 @@ class RunLifecycle:
                                      session_vars=session_vars if gateway else None,
                                      ttl_s=max_run_s + GRANT_SLACK_S, gateway=gw_instance or "mcp_gateway",
                                      runner=gateway.get("runner") if gateway else None,
-                                     local_tools=local_tools)
+                                     local_tools=local_tools,
+                                     steps=gateway.get("steps") if gateway and gateway.get("runner") else None)
             except (LookupError, ValueError) as exc:
                 raise OSError(f"mcp gateway: {exc}") from None
             _GRANTS[run_id] = token

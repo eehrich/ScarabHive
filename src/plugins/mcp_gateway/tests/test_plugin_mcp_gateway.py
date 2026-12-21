@@ -59,14 +59,16 @@ class _Store(ToolServer):
                                                   "parameters": {"type": "object"}}}]
 
     async def _record(self, name, params):
-        from agent_system.core.request_context import current_run_agent, current_run_session, current_run_user
+        from agent_system.core.request_context import (current_model_steps, current_run_agent, current_run_session,
+                                                        current_run_user)
         from agent_system.core.session_presence.process import wake_depth
         from agent_system.llm.caller_llm import caller_llm_profile
         from agent_system.tools.status import current_request_id
 
         self.received.append((name, {**params, "ctx": (current_request_id.get(), current_run_user.get(),
                                                        current_run_session.get()),
-                                     "run": (wake_depth(), caller_llm_profile(), current_run_agent.get())}))
+                                     "run": (wake_depth(), caller_llm_profile(), current_run_agent.get()),
+                                     "taker": current_model_steps.get()}))
         return {"status": "ok", "project_id": params.get("project_id"), "text": params.get("text")}
 
     async def store_batch(self, params):
@@ -592,6 +594,74 @@ class TestRunByItsCaller:
         assert [name for name, _ in own_store.received] == ["store_secret"] and runner_store.received == []
         name, received = own_store.received[0]
         assert received["_agent"] is agent and received["_session_id"] == "sess-1" and received["_user_id"] == "ada"
+
+    async def test_a_model_runs_calls_are_kept_as_its_model_saw_them(self, gateway):
+        """The caller writes them into the agent's history: a refused call too, the run's own help (a local tool)
+        not."""
+        app, _ = gateway
+        agent, _ = self.caller(["store/store_echo"])
+        steps: list = []
+        local = {"read_part": grants.LocalTool("a part", {"type": "object", "properties": {}}, lambda a: {"part": 1})}
+        token = issue(runner=agent, tools=["store_echo"], session_id="sess-1", steps=steps, local_tools=local)
+        told = await call(app, token, "store_echo", {"project_id": 3, "text": "hi"})
+        refused = await call(app, token, "store_global", {"text": "x"})
+        assert (await call(app, token, "read_part", {}))[0] is False
+        assert refused[0] and [(s["name"], s["arguments"], s["text"]) for s in steps] == [
+            ("store_echo", {"project_id": 3, "text": "hi"}, told[1]), ("store_global", {"text": "x"}, refused[1])]
+        # the id the call's status line ran under, so the chat shows the call once; a refused one ran under none
+        grant = grants.lookup("mcp_gateway", token)
+        assert [s["request_id"] for s in steps] == [f"{grant.request_id}_mcp001", None]
+        with pytest.raises(ValueError, match="steps"):
+            issue(tools=["store_echo"], steps=[])      # the gateway's own runner: no model's call to keep
+
+    async def test_a_call_that_ends_by_an_error_is_kept_too(self, gateway, monkeypatch):
+        """Stopped or broken while it ran, it may have done its work: the history says it was made."""
+        from plugins.mcp_gateway.gateway import Gateway
+
+        async def broken(self, grant, name, arguments, seen=None):
+            raise RuntimeError("the store went away")
+
+        app, _ = gateway
+        agent, _ = self.caller(["store/store_echo"])
+        steps: list = []
+        token = issue(runner=agent, tools=["store_echo"], session_id="sess-1", steps=steps)
+        monkeypatch.setattr(Gateway, "_call", broken)
+        with pytest.raises(ExceptionGroup) as raised:     # the client's MCPError, out of its task group
+            await call(app, token, "store_echo", {"project_id": 3})
+        assert raised.group_contains(Exception, match="the store went away", depth=None)
+        assert [(s["name"], s["text"]) for s in steps] == [("store_echo", "store_echo: RuntimeError: the store went away")]
+
+    async def test_a_call_still_running_is_kept_as_stopped_until_it_answers(self, gateway):
+        """A cancel ends the run, and its caller reads the steps, while the call it cut still runs: that call is in
+        them already, as one stopped before it answered."""
+        app, _ = gateway
+        agent, store = self.caller(["store/store_echo"])
+        steps: list = []
+        token = issue(runner=agent, tools=["store_echo"], session_id="sess-1", steps=steps)
+        running = asyncio.ensure_future(call(app, token, "store_echo", {"project_id": 1, "text": "slow"}))
+        try:
+            await asyncio.wait_for(store.started.wait(), 10)
+            assert [(s["text"], s["request_id"]) for s in steps] == [
+                ("store_echo: the call was stopped before it answered.", f"{grants.lookup('mcp_gateway', token).request_id}_mcp001")]
+            assert grants.revoke(token)
+            await asyncio.wait_for(running, 10)
+        finally:
+            running.cancel()
+        assert steps[0]["text"] == "store_echo: the run's token was revoked or expired; the call was stopped."
+
+    async def test_a_call_does_not_hand_a_model_calls_taker_on(self, gateway):
+        """The listener may have started inside a model call's context (a coding CLI's run start): the calls it
+        serves are not that model call, and a model call one of them makes must not write into its history."""
+        from agent_system.core.request_context import current_model_steps
+
+        app, store = gateway
+        reset = current_model_steps.set(lambda steps: None)
+        try:
+            await call(app, issue(session_id="sess-1"), "store_echo", {"project_id": 3})
+        finally:
+            current_model_steps.reset(reset)
+        ((_, received),) = store.received
+        assert received["taker"] is None
 
     async def test_the_callers_turn_says_the_tool_while_it_runs_and_the_model_after_it(self, gateway, monkeypatch):
         from agent_system.core import turn_runs

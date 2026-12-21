@@ -276,7 +276,7 @@
    * beside the live one drifts, and then the page shows two different truths
    * about one run.
    */
-  function replayStep(blk, msg, stepNo, resultFor) {
+  function replayStep(blk, msg, stepNo, resultFor, shownLater = new Set()) {
     const calls = msg.tool_calls || [];
     const thinking = storedThinking(msg);
     const lines = (Array.isArray(msg.status_lines) ? msg.status_lines : []).filter((line) => line && line.request_id);
@@ -321,6 +321,8 @@
         // call started carry it as their prefix, and hang from this block
         // (attachStoredSubRuns) -- also while the call still waits for them.
         const ranUnder = msg.tool_request_ids && msg.tool_request_ids[tc.id];
+        // its line, on a later message of the step, shows it (linesLater): a coding CLI's call
+        if (ranUnder && shownLater.has(ranUnder)) return;
         const data = { action: fn.name || 'tool', request_id: ranUnder || tc.id || '' };
         toolDetail(blk, data, 'arguments', maybeJson(fn.arguments));
         if (answer) toolDetail(blk, data, 'result', maybeJson(answer.content));

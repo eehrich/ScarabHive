@@ -19,6 +19,7 @@ import logging
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Iterable, List, Optional
 
 from .....core.cancellation import CancellationToken
+from .....core.request_context import current_model_steps
 from .....llm.caller_llm import context_for_tool
 from .....llm.models import ChatMessage, LLMClient, abandon_report
 from .....llm.structured_output import ResponseFormat
@@ -31,6 +32,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# How long a model call cancelled from outside is given to clean up (_polled_call): a coding CLI as the model stops
+# its run and hands the calls it made over in that time.
+CLEANUP_WAIT_S = 15.0
 
 # llm_progress hooks fire every this many characters of thinking. A hook sets
 # its own, coarser interval on top; this only bounds how often the loop pays
@@ -285,17 +289,31 @@ async def _polled_call(
     timeouts: Any,
     heartbeat_interval_seconds: float,
     hand_down: Optional[str] = None,
+    on_steps: Optional[Callable[[list], None]] = None,
 ):
-    """The non-streaming path: the call runs as a task, polled every 100ms for status events."""
+    """The non-streaming path: the call runs as a task, polled every 100ms for status events. *on_steps* takes the
+    tool steps a model that is a run of its own made (current_model_steps), in this call's context only."""
     # Create task for LLM call -- in a context holding the profile the run hands its tools: a model that is a run of
     # its own (a coding CLI, plugins/llm_coding_cli) makes the run's tool calls itself, and a sub-agent one of them
     # starts follows the run's switch as it would from a tool call the loop makes (llm/caller_llm.py).
+    context = context_for_tool(hand_down)
+    late = False        # the call has ended: the run saves its history, steps handed over after it go nowhere
+
+    def take(steps: list) -> None:
+        if late:
+            # a cleanup that outlasted the wait below: the run, or the next one of the session, is past them
+            logger.warning("A model handed %d steps over after its call had ended: not kept", len(steps))
+        elif on_steps is not None:
+            on_steps(steps)
+
+    if on_steps is not None:
+        context.run(current_model_steps.set, take)
     llm_task = asyncio.create_task(llm.chat_tools(
         messages, tools_schema,
         cancellation_token=cancellation_token,
         status_scope=status_scope,
         **wire_format,
-    ), context=context_for_tool(hand_down))
+    ), context=context)
 
     # Poll for status events while waiting
     # For batch mode: The batch queue manager has its own timeout (max_wait_hours in llm.yaml)
@@ -351,6 +369,13 @@ async def _polled_call(
         # cancelled already (the max-iterations exit) is let finish its cleanup: a second cancel would cut it.
         if not llm_task.done() and not llm_task.cancelling():
             llm_task.cancel()
+        # Its cleanup ends before the run saves its history: a model that is a run of its own hands the calls it made
+        # over there (on_steps), and the history saved before them would not hold them. Bounded: a cleanup that hangs
+        # does not hold the cancel up.
+        if not llm_task.done():
+            with contextlib.suppress(BaseException):
+                await asyncio.wait({llm_task}, timeout=CLEANUP_WAIT_S)
+        late = True
         raise
 
     # Get result
@@ -387,6 +412,7 @@ class LLMCallMixin:
         on_reasoning_progress=None,
         response_format: Optional[ResponseFormat] = None,
         hand_down: Optional[str] = None,
+        on_steps: Optional[Callable[[list], None]] = None,
     ):
         """Call LLM with streaming support and interleaved status events.
 
@@ -409,6 +435,8 @@ class LLMCallMixin:
                 client that never wired the keyword is never given it.
             hand_down: The LLM profile the run hands its tools (_profile_to_hand_down), for what a
                 non-streaming model starts itself (a coding CLI's tool calls).
+            on_steps: Takes the tool steps a non-streaming model that is a run of its own made into the
+                run's history (current_model_steps); a streaming model makes none.
 
         Yields:
             - {"type": "thinking_delta", "step": int, "delta": str, "accumulated": str}
@@ -429,7 +457,7 @@ class LLMCallMixin:
             call = _polled_call(
                 llm, messages, tools_schema, cancellation_token, step, yield_pending_status_fn,
                 status_scope, wire_format,
-                self.timeouts, self.system_config.status.llm_heartbeat_interval, hand_down)
+                self.timeouts, self.system_config.status.llm_heartbeat_interval, hand_down, on_steps)
         # The reply the agent suggests comes off here, the one point both paths pass: before
         # this, nothing has read the answer -- not the history, the hooks or any client.
         suggests = response_format is None and reply_suggestion.enabled(getattr(self, "agent_config", None))

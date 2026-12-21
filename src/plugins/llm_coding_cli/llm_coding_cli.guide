@@ -63,8 +63,10 @@ belongs to one person.
 itself until it has the answer. The chat shows the run as a box with its
 steps; the agent's tool calls appear as usual.
 @{bullet}The tools Claude Code calls are the agent's own, with the agent's
-rights: its allowlist, its approval questions, its files. They are not kept
-in the agent's history -- the answer is.
+rights: its allowlist, its approval questions, its files. When the run ends,
+each call stands in the agent's history before the answer, as an API model's
+would: the call, then what it answered. A model the chat switches to later
+knows the work.
 @{bullet}agy takes about 55,000 tokens directly in one message; longer
 conversations (up to @{tt}max_task_chars@{utt}) are outsourced automatically
 into numbered parts that agy reads via @{tt}mcp_gateway_read_task_part@{utt}:
@@ -181,8 +183,9 @@ sub-session per model call, the whole conversation in each.
 @{bullet}A later call of the same session -- a nudge or a format correction
 in the same agent run, the next turn of a continued sub-agent (a new agent run,
 built anew) -- resumes the run it goes on from with only the messages added
-since: when the conversation it gets is one it gave before, grown (the longest
-such one). The CLI's own answer, as the agent kept it, is not sent again. A
+since: when the conversation it gets begins with one it gave before and the
+calls and answer that run wrote into it (the longest such one). Those calls
+and the CLI's answer are not sent again. A
 history compacted in between, another conversation (a hook's own model call),
 another user or session, another model or effort than the run was asked for
 (a chat switched to another profile or thinking level), or nothing new starts
@@ -194,12 +197,13 @@ process: after a restart, and in every one-shot @{tt}agent-cli@{utt} turn, the
 next call starts afresh.
 @{bullet}Cancelling the agent cancels the wait, and coding_cli stops a run
 whose waiting caller is cancelled; a wait that fails for another reason
-stops the run too. The next message in that session resumes a cancelled run
-whose model had answered at least once, so it still knows what it had done:
-the agent's history holds nothing of it. Not resumed: a run stopped before
-that, an agy run that left outsourced task parts unread (they are kept for
-hours only), and a run that cannot be resumed at all (see above: a restart,
-another model) -- its work is forgotten, its files stay. A run whose agent's
+stops the run too. The calls a cancelled run made stay in the agent's
+history. The next message in that session resumes a cancelled run whose model
+had answered at least once, so the CLI also keeps what its model said between
+the calls. Not resumed: a run stopped before that, an agy run that left
+outsourced task parts unread (they are kept for hours only), and a run that
+cannot be resumed at all (see above: a restart, another model) -- the next
+run starts afresh with the history, the calls included. A run whose agent's
 process has ended (a restart) is stopped by whoever takes it over or watches
 it: nobody reads its answer.
 @{bullet}The answer: the run's final text as the assistant message, no tool
@@ -266,8 +270,12 @@ the blocks and media of the messages added since its last call.
 
 @{h2}Token and cache effect
 
-None on the agent's own requests: nothing is added to its prompt or history.
-The CLI's own context is the CLI's. The runs of an instance without files
+Nothing is added to the agent's prompt. Its history takes the run's calls
+with their results (each text at most the gateway's
+@{tt}max_result_chars@{utt}, the images a result sent as they are): a model
+the chat switches to reads them, as does a run that starts afresh, and
+the agent's context management compacts them like its own steps. The CLI's
+own context is the CLI's. The runs of an instance without files
 share one room, so the part every conversation of an agent starts with (the
 system prompt) is read from the subscription's cache.
 @endnode
@@ -316,9 +324,13 @@ What the client reads of a refusal is coding_cli's @{tt}code@{utt}
 @{h1}Known gaps
 
 @{bullet}The CLI's tool calls are the agent's, but not in the agent's loop:
-they are not in its history, its step budget and loop detection do not count
-them, and a long tool result is the CLI's to carry, not the agent's context
-management's. The run's time limit and the subscription bound them.
+they reach its history when the run ends, its step budget and loop detection
+do not count them, and while the run goes on a long tool result is the CLI's
+to carry, not the agent's context management's. The run's time limit and the
+subscription bound them.
+@{bullet}What the CLI's model says between its calls is not kept in the
+history, nor agy's own steps (its web search): a model the chat switches to
+knows the calls and the answer, not the CLI's notes on the way.
 @{bullet}A tool the gateway cannot run is missing for the CLI: tools of
 external MCP servers, and whatever the agent's allowlist leaves out. A tool
 result over the gateway's @{tt}max_result_chars@{utt} (60 000) is refused

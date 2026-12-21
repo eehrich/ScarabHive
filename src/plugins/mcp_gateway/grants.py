@@ -79,6 +79,10 @@ class Grant:
     _on_end: list[Callable[[], None]] = field(default_factory=list, repr=False)
     #: The loop its calls wait in (set by the first call): a revoke from another thread wakes it there.
     loop: Optional[asyncio.AbstractEventLoop] = field(default=None, repr=False)
+    #: Where a run that answers as its runner's model has each of its calls kept, as the model saw it ({name,
+    #: arguments, text, media, request_id: the id its status line ran under, None for a refused call}): its caller
+    #: writes them into the agent's history (llm_coding_cli). None: nothing kept.
+    steps: Optional[list[dict[str, Any]]] = field(default=None, repr=False)
 
     def next_request_id(self) -> str:
         self.calls += 1
@@ -98,7 +102,8 @@ def _check_path(path: Any) -> None:
 def issue(user_id: str, tools: list[str], *, request_id: str, pinned: Optional[dict[str, Any]] = None,
           allowed: Optional[dict[str, dict[str, list[Any]]]] = None, session_id: Optional[str] = None,
           session_vars: Optional[dict[str, Any]] = None, ttl_s: float = 3600.0, gateway: str = "mcp_gateway",
-          runner: Any = None, local_tools: Optional[Mapping[str, LocalTool]] = None) -> str:
+          runner: Any = None, local_tools: Optional[Mapping[str, LocalTool]] = None,
+          steps: Optional[list[dict[str, Any]]] = None) -> str:
     """A token for one run. ValueError for an argument that cannot hold, LookupError when ``gateway`` does not serve
     (not enabled, or not started in this process).
 
@@ -106,6 +111,7 @@ def issue(user_id: str, tools: list[str], *, request_id: str, pinned: Optional[d
     (Grant.runner); None: the gateway's runner agent.
     ``local_tools``: run-scoped tools answered by the gateway itself (without a runner); when given, ``tools`` may
     be empty.
+    ``steps``: a list the runner's calls are kept in, as the model saw them (Grant.steps); only with a runner.
 
     Issued in the context of the run it is for: the grant takes along what the run holds (Grant.run_values) -- a
     caller in a thread of its own runs there in a copy of that context (contextvars.copy_context().run)."""
@@ -148,6 +154,8 @@ def issue(user_id: str, tools: list[str], *, request_id: str, pinned: Optional[d
         raise ValueError("session_vars: they are a session's -- give its session_id")
     if runner is not None and not callable(getattr(runner, "dispatch_tool_call", None)):
         raise ValueError("runner: an agent (its dispatch_tool_call runs the calls), or None")
+    if steps is not None and (runner is None or not isinstance(steps, list)):
+        raise ValueError("steps: a list, and only for a grant its caller runs (runner)")
     if runner is not None and session_vars:
         raise ValueError("session_vars: a grant its caller runs works in the caller's own session -- leave them out")
     token = secrets.token_urlsafe(32)
@@ -156,7 +164,7 @@ def issue(user_id: str, tools: list[str], *, request_id: str, pinned: Optional[d
                   allowed={p: {path: list(v) for path, v in rules.items()} for p, rules in allowed.items()},
                   session_id=session_id, expires_at=time.monotonic() + ttl_s, key=digest[:12],
                   cancel=CancellationToken(request_id), session_vars=dict(session_vars or {}), runner=runner,
-                  local_tools=checked_local, run_values=run_values())
+                  local_tools=checked_local, run_values=run_values(), steps=steps)
     with _lock:  # under the lock that a stop takes: a grant cannot slip in beside a stopping gateway
         if gateway not in _serving:
             raise LookupError(f"mcp gateway {gateway!r} does not serve in this process (plugin not enabled?)")

@@ -188,6 +188,18 @@ async def test_the_calling_runs_bindings_hold_its_tools_in_the_run_it_starts(rep
         current_tool_bindings.reset(reset)
 
 
+async def test_a_model_calls_runs_keep_their_calls_where_the_caller_said(repo, gateway, log):
+    """llm_coding_cli sends a list as _steps: the run's grant keeps each of its calls there, as the model saw them,
+    for the caller to write into the agent's history."""
+    server = make_server(repo, workdirs=caller_workdir(repo), wait_s=0.2)
+    steps: list = []
+    started, _ = await call(server, "run_task", task="SLEEP 30", _agent=agent_with(["probe/*"]), _steps=steps)
+    try:
+        assert (await grant_of(server, started["run_id"])).steps is steps
+    finally:
+        await call(server, "cancel_run", run_id=started["run_id"])
+
+
 async def test_a_model_calls_bindings_are_dropped_where_the_workdir_hands_on_no_tool(repo, gateway, log):
     """llm_coding_cli sends its agent run's bindings as _pin: a workdir without a gateway gives the CLI no tool of
     the agent's, so they hold nothing -- as pin it refused every bound run. With a gateway they are the run's."""

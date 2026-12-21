@@ -2244,6 +2244,30 @@
     }
   });
 
+  await check('a coding CLI\'s call in the history shows once, on the line its answer keeps', async () => {
+    // A coding CLI as the model writes its calls into the history before its answer, and the answer holds the run's
+    // lines, each call's with what it was asked and answered: read back, the call stood there twice.
+    try {
+      const rid = 'r-cli_ab12_mcp001';
+      await stub('/__stub/sessions', { session_id: 's-cli', title: 'CLI steps', messages: [
+        { role: 'user', content: 'Fix it', request_id: 'r-cli' },
+        { role: 'assistant', content: null, step: 1, tool_request_ids: { cli_1: rid },
+          tool_calls: [{ id: 'cli_1', type: 'function', function: { name: 'coder_fs_read_file', arguments: '{"path": "a.py"}' } }] },
+        { role: 'tool', tool_call_id: 'cli_1', name: 'coder_fs_read_file', content: 'x = 1' },
+        { role: 'assistant', content: 'Fixed.', step: 1, status_lines: [{ request_id: rid, server: 'coder_fs.read_file()',
+          phase: 'end', message: 'Read a.py', timestamp: '2026-12-20T10:00:00+00:00',
+          tree: { parent_id: 'r-cli', depth_level: 1 }, call: { arguments: { path: 'a.py' }, result: 'x = 1' } }] }] });
+      await loadShell();
+      sessionButton('s-cli', 'open').click();
+      await until('the session', () => $('#headerSessionId').textContent === 'CLI steps');
+      need($$(`#chat .operation-progress[data-request-id="${rid}"]`).length === 1, 'fixture: the call\'s line is not read back');
+      const asked = $$('#chat .tool-detail-part[data-kind="arguments"]');
+      return need(asked.length === 1, `what the call was asked shows ${asked.length} times`);
+    } finally {
+      await loadShell();
+    }
+  });
+
   await check('steps stay open while the run works and fold once it has answered; one opened by hand stays open', async () => {
     // Folding the finished call as the next one started took away what the viewer was
     // reading while the next call was still thinking -- the run could not be followed.

@@ -39,6 +39,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A coding CLI as the model (`claude-code-*`, `agy-*`) writes the tool calls of its run into the agent's history,
+  before its answer, as an API model's loop does: a model the chat switches to later knows the work, and a cancelled
+  run's calls stay. The next call goes on in the CLI's conversation when the history begins with what that run left
+  there; otherwise a fresh run reads the whole history, the calls included. The chat shows each call once.
 - For a large change the coder can start up to three forks of itself that write parts side by side, each in a git worktree
   on a branch of its own; it applies the branches one after the other, uncommitted.
 - A coder started by another agent, such as a fork or the builder of a `coder_ultra` workflow, runs on the model picked in

@@ -17,6 +17,8 @@ assistant message.
   call, run by that agent. The provider has to match the instance's `cli`.
 - **One CLI conversation per session**: a later model call of the same session -- in the same agent run, or the next
   turn of a continued sub-agent -- resumes that CLI run with the messages added since.
+- **The run's calls in the history**: each tool call a run made stands before its answer as an API model's would,
+  so a model switched to later knows the work; a cancelled run's calls stay.
 - **Fallback**: the subscription's limit blocks the link until it resets, every other failure (instance busy or
   missing, a failed run, no answer) moves the chain on at once -- with a log line naming why. An agy run that
   failed on its login before its first turn starts once more first, and one that answered without reading all
@@ -30,9 +32,12 @@ the gaps -- is the plugin's guide, `llm_coding_cli.guide`, in the Help panel.
 - **What the model sees**: the CLI reads the conversation as one text (`# Instructions`, then `## user`,
   `## assistant`, `## tool` blocks) and, with a `caller` gateway, the agent's tools as MCP tools
   `mcp__gateway__<tool>` (agy: `mcp_gateway_<tool>`). The agent's own model sees nothing of this plugin.
-- **Token and cache effect**: none on the agent's requests. The runs of an instance without files share one room,
-  so a conversation's common start is read from the subscription's cache.
-- **Known gaps**: the CLI's tool calls are not in the agent's history, step budget or loop detection; agy tasks over
+- **Token and cache effect**: nothing added to the agent's prompt; its history takes the run's calls with their
+  results (each text at most the gateway's `max_result_chars`, the images a result sent as they are), read by a
+  model switched to and by a fresh run. The runs of an instance without files share one room, so a conversation's
+  common start is read from the subscription's cache.
+- **Known gaps**: the CLI's tool calls reach the agent's history when the run ends, not its step budget or loop
+  detection, and what its model says between them (and agy's web search) is not kept; agy tasks over
   ~55,000 tokens are loaded in chunks via the gateway (`mcp_gateway_read_task_part`), and its web search runs beside
   the agent's tools (`with_web`); images are passed to both Claude Code and agy, audio to agy only (video is named,
   not passed); no streaming.

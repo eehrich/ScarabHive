@@ -19,9 +19,11 @@ import json
 import logging
 import random
 import re
+import secrets
 import socket
 import time
 from collections import OrderedDict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
@@ -200,6 +202,26 @@ def _not_notes(messages: list[Any]) -> list[int]:
     return [i for i, m in enumerate(messages) if not is_volatile_note(m)]
 
 
+def _step_messages(taken: list[dict], served_by: str) -> list[Any]:
+    """Each call a run made as the pair an API model's loop writes: the call, then what it answered."""
+    from agent_system.llm.models import ChatMessage
+
+    now, tag, out = datetime.now(timezone.utc), secrets.token_hex(4), []
+    for n, step in enumerate(taken, 1):
+        call_id = f"cli_{tag}_{n}"
+        # tool_request_ids: the id the call ran under, which its status line (the run's, on the answer) names: the
+        # chat shows the call once, on that line
+        ran_under = {call_id: step["request_id"]} if step.get("request_id") else None
+        out += [ChatMessage(role="assistant", content=None, served_by=served_by, timestamp=now,
+                            tool_request_ids=ran_under, tool_calls=[{
+                                "id": call_id, "type": "function", "function": {
+                                    "name": step["name"],
+                                    "arguments": json.dumps(step["arguments"], ensure_ascii=False, default=str)}}]),
+                ChatMessage(role="tool", tool_call_id=call_id, name=step["name"], content=step["text"], timestamp=now,
+                            multimodal_content=step["media"] or None)]
+    return out
+
+
 def _fingerprint(messages: list[Any]) -> str:
     """The messages' text and every part that is not text, as they stand in the messages: a tool result's file by
     its description (path, hash), not read again -- a file gone since must not make a conversation another one, and
@@ -372,6 +394,8 @@ class CodingCliClient(LLMClient):
                                                         current_tool_bindings, current_tool_scope)
         from agent_system.tools.status import current_request_id
 
+        asked = list(messages)  # as asked: the steps this call writes go into the loop's list, which may be this one
+
         request_id, user, session = current_request_id.get(), current_run_user.get(), current_run_session.get()
         if not request_id or not user or not session:
             # The CLI's tool calls belong to the agent's session (a store's owner); there is none to give them.
@@ -408,9 +432,11 @@ class CodingCliClient(LLMClient):
         went_on: list[str] = []         # runs a run of this call resumed: their conversation holds its turns
         room: dict[str, Any] = {}       # the refusal a run waits out for memory, while it does (_start_when_room)
         spent: list[dict] = []          # the usage of runs of this call another went on from: counted too
+        taken: list[dict] = []          # the runs' calls of the agent's tools, as their model saw them (coding_cli)
+        written: list[Any] = []         # those calls as history messages, in the agent's history (current_model_steps)
         try:
             try:
-                answer = await self._run(server, args, user, session, request_id, cancellation_token, room)
+                answer = await self._run(server, args, user, session, request_id, cancellation_token, room, taken)
                 if "resume" in args and _refused_resume(answer):
                     # Its run cannot go on (its worktree gone, another run in it): the whole conversation, fresh --
                     # a request of its own for whoever reads the notices, the refused one answered first.
@@ -426,7 +452,7 @@ class CodingCliClient(LLMClient):
                     started = time.monotonic()
                     await self._pre(args)
                     posted = False
-                    answer = await self._run(server, args, user, session, request_id, cancellation_token, room)
+                    answer = await self._run(server, args, user, session, request_id, cancellation_token, room, taken)
                 login = (self.instance, user)
                 if self._login_raced(answer, login):
                     # agy renews its login itself; measured, one run ended before its first turn on "authentication
@@ -440,7 +466,7 @@ class CodingCliClient(LLMClient):
 
                     await await_call(asyncio.ensure_future(asyncio.sleep(AUTH_RETRY_S)), cancellation_token)
                     answer = None           # it spent nothing; stopped from here on, the second run's end counts
-                    answer = await self._run(server, args, user, session, request_id, cancellation_token, room)
+                    answer = await self._run(server, args, user, session, request_id, cancellation_token, room, taken)
                     if self._login_raced(answer, login):
                         _login_lost_until[login] = time.monotonic() + LOGIN_LOST_S
                 if isinstance(answer, dict) and answer.get("state") == "done":
@@ -461,7 +487,7 @@ class CodingCliClient(LLMClient):
                     started = time.monotonic()
                     await self._pre(args)
                     posted = False
-                    answer = await self._run(server, args, user, session, request_id, cancellation_token, room)
+                    answer = await self._run(server, args, user, session, request_id, cancellation_token, room, taken)
                 unread, total, task_tool = self._ended_with_unread(answer)
                 if unread:
                     from plugins.coding_cli.task_parts import format_ranges
@@ -481,7 +507,7 @@ class CodingCliClient(LLMClient):
                     started = time.monotonic()
                     await self._pre(args)
                     posted = False
-                    answer = await self._run(server, args, user, session, request_id, cancellation_token, room)
+                    answer = await self._run(server, args, user, session, request_id, cancellation_token, room, taken)
                     if isinstance(answer, dict) and answer.get("state") == "done":
                         _login_lost_until.pop(login, None)
             except Exception as exc:
@@ -493,6 +519,7 @@ class CodingCliClient(LLMClient):
             error = exc
             raise
         finally:
+            written = self._write_steps(taken)
             if answer is None and "refused" in room:
                 # Ended while it waited for memory (a cancel, the call's time): no run started, as for a refusal
                 answer = room["refused"]
@@ -521,14 +548,35 @@ class CodingCliClient(LLMClient):
                 else:
                     _conversations.pop(key, None)
             if goes_on:
-                # The agent's history holds nothing of a stopped run's work, only the CLI's conversation does: the
-                # user's next message goes on there, or the files it wrote and the questions it asked are forgotten.
+                # The agent's history holds a stopped run's calls (written), the CLI's conversation also what its
+                # model said between them: the user's next message goes on there, from the conversation's cache.
                 # Known by its messages without the hooks' notes: the next call holds none of them, or rebuilt.
-                self._remember(key, answer["run_id"], [messages[i] for i in _not_notes(messages)], "", without_notes=True)
-        self._remember(key, answer["run_id"], messages, _answer_digest(text))
+                kept = [*asked, *written]
+                self._remember(key, answer["run_id"], [kept[i] for i in _not_notes(kept)], "", without_notes=True)
+        # What the CLI's conversation holds, as the agent's history will: the steps it wrote, then this answer
+        self._remember(key, answer["run_id"], [*asked, *written], _answer_digest(text))
         return {"assistant": {"role": "assistant", "content": text,
                               "served_by": f"{self.provider}:{self.instance}"},
                 "usage": _summed(*spent, _usage(answer)), "finish_reason": "stop"}
+
+    def _write_steps(self, taken: list[dict]) -> list[Any]:
+        """The calls the runs made, written into the agent's history as the steps an API model's loop writes, before
+        the answer (current_model_steps; only in the agent loop's own model call): another model, a fallback that
+        answers instead, a restart or a reader of the session then knows what was done -- the CLI's conversation
+        alone held it. The messages written, or [] where none were."""
+        from agent_system.core.request_context import current_model_steps
+
+        take = current_model_steps.get()
+        if not taken or take is None:
+            return []
+        try:
+            written = _step_messages(taken, f"{self.provider}:{self.instance}")
+            take(written)
+        except Exception:   # noqa: BLE001 -- the answer stands; the next call then starts afresh (no fingerprint)
+            logger.exception("%s %s: the run's %d tool step(s) could not be written into the agent's history",
+                             self.provider, self.instance, len(taken))
+            return []
+        return written
 
     @staticmethod
     def _remember(key: tuple[str, ...], run_id: str, messages: list[Any], answered: str, *,
@@ -621,9 +669,10 @@ class CodingCliClient(LLMClient):
         return server
 
     async def _run(self, server: Any, args: dict, user: str, session: str, request_id: str, token: Any,
-                   room: Optional[dict] = None) -> dict:
+                   room: Optional[dict] = None, steps: Optional[list] = None) -> dict:
         """The finished run's answer. Cancelling the agent cancels the wait, which stops the run (stop_if_cancelled:
-        coding_cli stops a run whose waiting caller is cancelled)."""
+        coding_cli stops a run whose waiting caller is cancelled). *steps* gets each of the run's calls of the
+        agent's tools, as the model saw them (coding_cli's _steps)."""
         from plugins.llm_common.cancellation import await_call
 
         # call_with_status routes the status by request_id and hands it on as _request_id, which run_task reads
@@ -633,7 +682,8 @@ class CodingCliClient(LLMClient):
 
         async def drive() -> dict:
             try:
-                answer = await self._start_when_room(server, {**args, "_on_started": begun.append}, context,
+                answer = await self._start_when_room(server, {**args, "_on_started": begun.append,
+                                                                     **({"_steps": steps} if steps is not None else {})}, context,
                                                      room if room is not None else {})
                 while isinstance(answer, dict) and answer.get("state") == "running":
                     answer = await server.call_with_status(f"{self.instance}_get_run", {

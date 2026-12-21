@@ -731,6 +731,26 @@
     return answers;
   }
 
+  /**
+   * The request ids the status lines of the step's later messages name. A coding CLI as the model writes its
+   * calls into the history before its answer, and the answer holds the run's lines, each call's with what it was
+   * asked and answered: such a call is shown there, once.
+   */
+  function linesLater(messages, index) {
+    const step = messages[index].step;
+    const ids = new Set();
+    for (let at = index + 1; step && at < messages.length; at += 1) {
+      const msg = messages[at];
+      if (msg.role === 'user' && !msg.injected_by) break;
+      if (msg.role !== 'assistant') continue;
+      if (msg.step !== step) break;
+      (Array.isArray(msg.status_lines) ? msg.status_lines : []).forEach((line) => {
+        if (line && line.request_id) ids.add(line.request_id);
+      });
+    }
+    return ids;
+  }
+
   /** A run's messages after its first, read back into its view: a step per LLM call, the answer in its box. */
   function replayRun(view, messages) {
     let stepNo = 0;
@@ -742,7 +762,7 @@
       // numbered as the server numbered it (ChatMessage.step), which counts a step that
       // stored nothing too; counted, in a session older than that
       stepNo = msg.step || stepNo + 1;
-      replayStep(view, msg, stepNo, answersTo(messages, index));
+      replayStep(view, msg, stepNo, answersTo(messages, index), linesLater(messages, index));
       answered = !!msg.content && !(msg.tool_calls && msg.tool_calls.length);
       if (msg.content) showAnswer(view, msg.content);
     });
@@ -866,6 +886,7 @@
   C.startStoredSubRunAttach = startStoredSubRunAttach;
   C.endsInAnswer = endsInAnswer;
   C.answersTo = answersTo;
+  C.linesLater = linesLater;
   C.endSubRuns = endSubRuns;
   C.handleSubRunEvent = handleSubRunEvent;
 })(window);

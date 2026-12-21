@@ -235,6 +235,17 @@ class StepMixin:
             run.messages.append(st.budget_note)
             run.context.messages = run.messages
 
+    def _take_model_steps(self: Agent, run: LoopState, st: StepState, steps: list[ChatMessage]) -> None:
+        """The tool steps a model that is a run of its own (a coding CLI) made in this step's call: into the history
+        before its answer, and into the live copy -- a cancel or a restart keeps them, and a fallback that answers
+        instead, or another model later, knows what was done."""
+        for message in steps:
+            message.step = st.step + 1      # the step as the live events number it (ChatMessage.step)
+        run.messages.extend(steps)
+        if run.context.messages is not run.messages:
+            run.context.messages.extend(steps)
+        self._set_live_messages(run.session_id, run.messages.copy())
+
     async def _record_answer(self: Agent, run: LoopState, st: StepState) -> None:
         """Phase: the answer of the call becomes the step's assistant message, in the history."""
         # Signal LLM call completion

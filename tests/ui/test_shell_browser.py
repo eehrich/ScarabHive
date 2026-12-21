@@ -2047,6 +2047,7 @@ EXPECTED = [
     'a session read back keeps a run a hook continued as one run, not two turns',
     "a session read back shows a hook's notes between the steps they came before, not piled under the answer",
     'two runs of a session read back keep their calls apart, whatever id the provider gave them',
+    "a coding CLI's call in the history shows once, on the line its answer keeps",
     'steps stay open while the run works and fold once it has answered; one opened by hand stays open',
     "a sub-agent's run stays in the step that started it and shows its own steps, one level in",
     'a message appended mid-run moves the run on to a new block, and its answer folds the steps of both',

@@ -12,7 +12,7 @@ import pytest
 from agent_system import app_state
 from agent_system.config.models import AgentSystemConfig, LLMModelConfig, ToolServerConfig
 from agent_system.core.cancellation import CancellationToken
-from agent_system.core.request_context import current_run_session, current_run_user
+from agent_system.core.request_context import current_model_steps, current_run_session, current_run_user
 from agent_system.llm.models import ChatMessage, LLMConnectionError, LLMQuotaExhaustedError, LLMServerError
 from agent_system.tools.base import ToolServer, ToolServerRegistry
 from agent_system.tools.status import current_request_id
@@ -38,10 +38,14 @@ class _Instance(ToolServer):
         self.stopped = False             # by cancel_run
         self.waits_as = "r1"             # the run a "hang" in run_task is of
         self.stop_answer: dict[str, Any] = {}    # what cancel_run adds to its answer (a stopped run's usage)
+        self.made: list[dict[str, Any]] = []      # the calls the next run makes through the gateway (its _steps)
 
     async def _answer(self, name, params):
-        self.calls.append((name, {k: v for k, v in params.items() if k not in ("_status", "_on_started")}))
+        self.calls.append((name, {k: v for k, v in params.items() if k not in ("_status", "_on_started", "_steps")}))
         answer = self.answers.pop(0)
+        if name == "run_task" and self.made:
+            params["_steps"].extend(self.made)  # as the run's grant keeps them
+            self.made = []
         # as the instance does: the run started, its id is told before the call waits for its end
         if name == "run_task" and not isinstance(answer, BaseException) and (
                 not isinstance(answer, dict) or answer.get("status") != "error"):
@@ -1066,6 +1070,67 @@ class TestCancel:
         llm._on_post_llm_response = post
         await llm.chat_tools(MESSAGES, [])
         assert [notice["unanswered_usage"] for notice in seen] == [None]
+
+
+def read(path, text="x = 1", request_id=None):
+    return {"name": "coder_fs_read_file", "arguments": {"path": path}, "text": text, "media": [],
+            "request_id": request_id}
+
+
+@pytest.fixture
+def history():
+    """The loop's history, which takes the steps of its model call (current_model_steps), as the loop does."""
+    messages = [ChatMessage(**m) for m in MESSAGES]
+    token = current_model_steps.set(messages.extend)
+    yield messages
+    current_model_steps.reset(token)
+
+
+class TestStepsInHistory:
+    async def test_the_runs_calls_stand_before_its_answer_and_the_next_call_goes_on_with_only_what_is_new(
+            self, instance, history):
+        server = instance(done("first"), done("second", run_id="r2"))
+        server.made = [read("a.py", request_id="r1_mcp001")]
+        out = await client().chat_tools(history, [])
+        call, result = history[2:]
+        # the id its status line ran under: the chat shows the call on that line, not a second time
+        assert call.tool_request_ids == {call.tool_calls[0]["id"]: "r1_mcp001"}
+        assert call.tool_calls[0]["function"] == {"name": "coder_fs_read_file", "arguments": '{"path": "a.py"}'}
+        assert (result.role, result.tool_call_id, result.content) == ("tool", call.tool_calls[0]["id"], "x = 1")
+        assert call.served_by == "claude_code:cc"
+        history += [ChatMessage(role="assistant", content=out["assistant"]["content"]),
+                    ChatMessage(role="user", content="Shorter.")]
+        await client().chat_tools(history, [])
+        second = server.calls[-1][1]
+        assert second.get("resume") == "r1" and second["task"] == "## user\n\nShorter."
+
+    async def test_a_cancelled_runs_calls_are_kept_and_its_conversation_goes_on(self, instance, history):
+        server = instance("hang", done("second", run_id="r2"))
+        server.made, server.stop_answer = [read("a.py")], {"model_answered": True}
+        await TestCancel()._cancelled(server, history)
+        assert [m.role for m in history[2:]] == ["assistant", "tool"], "the stopped run's calls are not in the history"
+        history.append(ChatMessage(role="user", content="Go on."))
+        await client().chat_tools(history, [])
+        second = server.calls[-1][1]
+        assert second.get("resume") == "r1" and second["task"] == "## user\n\nGo on."
+
+    async def test_a_fresh_run_after_a_failed_one_is_told_what_that_one_did(self, instance, history):
+        failed = {"status": "success", "run_id": "r1", "state": "failed", "result": "boom"}
+        server = instance(failed, done("second", run_id="r2"))
+        server.made = [read("a.py", "the old text")]
+        with pytest.raises(LLMServerError):
+            await client().chat_tools(history, [])
+        await client().chat_tools(history, [])
+        second = server.calls[-1][1]
+        assert "resume" not in second and "[called coder_fs_read_file with" in second["task"]
+        assert "the old text" in second["task"]
+
+    async def test_a_call_outside_an_agent_loops_model_call_writes_nothing(self, instance):
+        server = instance(done())
+        server.made = [read("a.py")]
+        messages = [ChatMessage(**m) for m in MESSAGES]
+        await client().chat_tools(messages, [])
+        assert len(messages) == 2
 
 
 class TestDebuggerNotices:

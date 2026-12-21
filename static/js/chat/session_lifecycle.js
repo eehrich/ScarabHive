@@ -23,6 +23,7 @@
     forgetStoredSubRuns,
     startStoredSubRunAttach,
     answersTo,
+    linesLater,
     showCaller,
     resetLiveRereadForNew,
     resetLiveRereadForLoaded,
@@ -245,7 +246,7 @@
               runBlocks.push(runBlk);
             }
             stepNo = msg.step || stepNo + 1;   // as the server numbered it (ChatMessage.step)
-            replayStep(runBlk, msg, stepNo, answersTo(session.messages, index));
+            replayStep(runBlk, msg, stepNo, answersTo(session.messages, index), linesLater(session.messages, index));
             answered = !!msg.content && !(msg.tool_calls && msg.tool_calls.length);
             if (msg.content) showAnswer(runBlk, msg.content);
           } else if (msg.role === 'developer') {

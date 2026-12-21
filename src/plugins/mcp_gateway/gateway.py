@@ -134,8 +134,23 @@ class Gateway:
     async def call_tool(self, grant: Grant, name: str, arguments: Optional[dict[str, Any]]) -> types.CallToolResult:
         started, failed = time.monotonic(), True
         extra: list[types.ContentBlock] = []
+        # The step as the model will have seen it (a refused call too: the history says what it was told), kept from
+        # the start: the caller reads the run's steps when the run ends, a cancel may end it while this call still
+        # runs -- the call is in the history then, as one stopped before it answered, which it may have done its
+        # work for. _call fills in its request id and the images it sends. A local tool is the CLI's own help (its
+        # transcript, its task's parts), no step of the agent's.
+        seen: dict[str, Any] = {"name": name, "arguments": dict(arguments or {}), "media": [], "request_id": None,
+                                "text": f"{name}: the call was stopped before it answered."}
+        if grant.steps is not None and name not in grant.local_tools:
+            grant.steps.append(seen)
+        text = seen["text"]
         try:
-            text, extra, failed = await self._call(grant, name, dict(arguments or {}))
+            text, extra, failed = await self._call(grant, name, dict(arguments or {}), seen)
+            seen["text"] = text
+        except BaseException as error:
+            if not isinstance(error, asyncio.CancelledError):
+                seen["text"] = text = f"{name}: {type(error).__name__}: {error}"
+            raise
         finally:  # a call that raises is a call too
             logger.info("mcp_gateway %s: grant %s %s %s in %d ms", self.name, grant.key, name,
                         "error" if failed else "ok", (time.monotonic() - started) * 1000)
@@ -165,9 +180,11 @@ class Gateway:
                                                 or (outcome.get("error") and outcome.get("status") is None))
         return text, [], bool(failed)
 
-    async def _call(self, grant: Grant, name: str,
-                    arguments: dict[str, Any]) -> tuple[str, list[types.ContentBlock], bool]:
-        """(the answer's text, extra multimodal MCP content blocks, whether it is an error)."""
+    async def _call(self, grant: Grant, name: str, arguments: dict[str, Any],
+                    seen: Optional[dict[str, Any]] = None) -> tuple[str, list[types.ContentBlock], bool]:
+        """(the answer's text, extra multimodal MCP content blocks, whether it is an error); *seen* gets the request
+        id the call ran under ("request_id", none for a call refused before) and the multimodal items that went as
+        blocks ("media")."""
         local = grant.local_tools.get(name)
         if local is not None:
             return await self._call_local(grant, name, local, arguments)
@@ -197,19 +214,22 @@ class Gateway:
             return f"{name}: {problem}", [], True
         # The hooks see the call as the model asked for it: the bound values go in after them, in dispatch_tool_call.
         arguments = {key: value for key, value in arguments.items() if key not in bound}
-        from agent_system.core.request_context import (current_run_session, current_run_user, current_tool_bindings,
-                                                        run_context)
+        from agent_system.core.request_context import (current_model_steps, current_run_session, current_run_user,
+                                                        current_tool_bindings, run_context)
         from agent_system.tools.status import current_request_id
 
         request_id = grant.next_request_id()
+        if seen is not None:
+            seen["request_id"] = request_id
         grant.loop = asyncio.get_running_loop()
         # The call is the issuing run's: made with what that run holds (a sub-agent it starts is judged at the run's
         # wake depth, inherits the LLM profile the run hands its tools, is told below the run's turn --
         # core/turn_runs.py), and with the grant's own over it: the call's request id, the account, the session and
-        # the bindings dispatch_tool_call holds the call to -- what the gateway checked the call against.
+        # the bindings dispatch_tool_call holds the call to -- what the gateway checked the call against. Not the
+        # taker of a model call's steps: the call is not that model call, whatever context the listener started in.
         context = run_context((*grant.run_values, (current_request_id, request_id), (current_run_user, grant.user_id),
                                (current_tool_bindings, grant.pinned or None),
-                               (current_run_session, grant.session_id or None)))
+                               (current_run_session, grant.session_id or None), (current_model_steps, None)))
         read_before = context.run(read_so_far)
         call = asyncio.get_running_loop().create_task(runner.dispatch_tool_call(
             name, arguments, session_id=grant.session_id, user_id=grant.user_id, request_id=request_id,
@@ -255,7 +275,7 @@ class Gateway:
         extra: list[types.ContentBlock] = []
         if isinstance(result, dict) and "_multimodal_content" in result:
             result = dict(result)
-            extra = _mcp_image_blocks(result, name)
+            extra = _mcp_image_blocks(result, name, seen["media"] if seen is not None else None)
         # The model's copy, as the agent's own loop gives it (data_notice), counted for the issuing run.
         text = context.run(model_copy, result, name, name if runner.tool_untrusted_output(name) else None,
                            read_before, str)
@@ -330,7 +350,8 @@ class Gateway:
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
 
-def _mcp_image_blocks(result: dict[str, Any], tool_name: str) -> list[types.ContentBlock]:
+def _mcp_image_blocks(result: dict[str, Any], tool_name: str,
+                      sent: Optional[list[Any]] = None) -> list[types.ContentBlock]:
     """Take the image items of a tool result's ``_multimodal_content`` out as MCP ``ImageContent`` blocks.
 
     Both Claude Code and Antigravity consume MCP ``ImageContent`` from tool results (measured on agy:
@@ -350,6 +371,8 @@ def _mcp_image_blocks(result: dict[str, Any], tool_name: str) -> list[types.Cont
         # Over the largest image the Anthropic API takes (a Claude Code run would fail on it): described instead.
         if isinstance(encoded, EncodedMultimodalContent) and len(encoded.data) * 3 // 4 <= MAX_IMAGE_BYTES:
             blocks.append(types.ImageContent(type="image", data=encoded.data, mime_type=encoded.mime_type))
+            if sent is not None:
+                sent.append(item)
         else:
             kept.append(item)
     if kept:

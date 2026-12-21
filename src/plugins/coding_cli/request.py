@@ -241,7 +241,9 @@ class RunRequest:
             if isinstance(found, str):
                 raise _Refused(f"not started: {found}")
             # None left (an agent without tools, a call that names none): a run without a gateway.
-            gateway = {**gateway, "tools": found[0], "runner": found[1]} if found[0] else None
+            # _steps: where the caller has the run's calls kept (llm_coding_cli writes them into the agent's history)
+            gateway = ({**gateway, "tools": found[0], "runner": found[1], "steps": params.get("_steps")}
+                       if found[0] else None)
             spec = {**spec, "gateway": gateway}
         eager: list[str] = []
         all_schemas: dict[str, tuple[str, dict[str, Any]]] = {}

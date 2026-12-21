@@ -282,6 +282,12 @@ class FallbackMixin:
         # For tools that size the context themselves (compact, summarize):
         # the model answering this session's step, see llm_for_session.
         self._step_llms[run.session_id] = st.current_llm
+        # The step's budget note stays the last thing the model reads (_run_pre_llm_hooks): a model of this step that
+        # failed after its run made calls (a coding CLI, _take_model_steps) wrote them in behind it.
+        at = next((i for i, m in enumerate(run.messages) if m is st.budget_note), None)
+        if at is not None and at != len(run.messages) - 1:
+            run.messages.append(run.messages.pop(at))
+            run.context.messages = run.messages
         # Structured output, decided per CALL: a fallback within the step is another
         # model. The field goes on every call of the run, the tool steps included --
         # constant through the run, it keeps the cached prefix (OpenAI puts the schema
@@ -369,6 +375,7 @@ class FallbackMixin:
                                        else None),
                 response_format=st.wire_format,
                 hand_down=self._profile_to_hand_down(run.llm_override),
+                on_steps=functools.partial(self._take_model_steps, run, st),
             )) as events:
             async for event in events:
                 event_type = event.get("type")

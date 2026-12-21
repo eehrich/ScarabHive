@@ -281,6 +281,37 @@ async def test_the_max_steps_call_falls_back_on_a_server_error():
     assert _outcome(events) == (["the backup's summary"], [])
 
 
+class _CliFailsOnFinal(_LLM):
+    """A model that is a run of its own (a coding CLI): on the max-steps request its run makes a call, then fails."""
+
+    def supports_streaming(self):
+        return False
+
+    async def chat_tools(self, messages, tools, cancellation_token=None, status_scope=None, **_):
+        from agent_system.core.request_context import current_model_steps
+
+        self.seen.append(list(messages))
+        if messages[-1].injected_by != MAX_STEPS_REQUEST:
+            return {"assistant": {"role": "assistant", "content": None, "tool_calls": [_tool_call(1, "{}")]}}
+        current_model_steps.get()([
+            ChatMessage(role="assistant", content=None, tool_calls=[
+                {"id": "cli_1", "type": "function", "function": {"name": "probe_read", "arguments": "{}"}}]),
+            ChatMessage(role="tool", tool_call_id="cli_1", name="probe_read", content="x = 1")])
+        raise LLMServerError("boom", status_code=503)
+
+
+@pytest.mark.asyncio
+async def test_the_max_steps_request_stays_last_for_the_fallback_after_a_cli_run_that_made_calls():
+    backup = _LLM(text_on_final="the backup's summary")
+    events, _, _ = await _run(_CliFailsOnFinal(), max_steps=1, fallback=backup)
+
+    assert len(backup.seen) == 1, f"fixture: the backup answered {len(backup.seen)} calls"
+    asked = backup.seen[0]
+    assert any(m.tool_call_id == "cli_1" for m in asked), "fixture: the CLI's call is not in the history"
+    assert asked[-1].injected_by == MAX_STEPS_REQUEST, "the CLI's calls stand behind the max-steps request"
+    assert _outcome(events) == (["the backup's summary"], [])
+
+
 @pytest.mark.parametrize("max_steps", [1, 5, 30])
 def test_the_call_after_the_budget_gets_the_max_steps_request(max_steps):
     note = Agent._step_budget_note(max_steps, max_steps)
