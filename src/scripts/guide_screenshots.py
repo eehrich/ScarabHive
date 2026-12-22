@@ -299,7 +299,7 @@ def main(plugins: list[str]) -> None:
                 with serve(app) as port, contextlib.chdir(data):
                     url = f"http://127.0.0.1:{port}{page}"
                     # the browser takes a picture of an error page as well: a page that fails keeps the old one
-                    with urllib.request.urlopen(url, timeout=30) as answer:
+                    with urllib.request.urlopen(url, timeout=30) as answer:  # noqa: S310 -- fixed http URL, this machine
                         if answer.status != 200:
                             raise SystemExit(f"{url} answered {answer.status}")
                     docs = REPO / "docs" / "images" if plugin == "readme" else plugin_dir(plugin) / "docs"
