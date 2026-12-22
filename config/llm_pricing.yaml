@@ -215,6 +215,20 @@ claude-haiku-4-5-20251001:
   cache_write: 0.25
   batch_discount: 0.5
 
+claude-opus-5-6:
+  input: 4
+  output: 20
+  cached_input: 0.2
+  cache_write: 1
+  batch_discount: 0.5
+claude-sonnet-5-6:
+  input: 2
+  output: 10
+  cached_input: 0.1
+  cache_write: 0.5
+  batch_discount: 0.5
+
+
 # =============================================================================
 # OpenAI — Direct API (api.openai.com)
 # Cache read = 0.1x of input price
@@ -781,3 +795,14 @@ minimax/minimax-m4:
   input: 0.8
   output: 3.1
   cached_input: 0.05
+
+anthropic/claude-opus-5.6:
+  input: 4
+  output: 20
+  cached_input: 0.2
+  cache_write: 1
+anthropic/claude-sonnet-5.6:
+  input: 2
+  output: 10
+  cached_input: 0.1
+  cache_write: 0.5
