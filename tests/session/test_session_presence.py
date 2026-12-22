@@ -366,6 +366,23 @@ def test_a_message_does_not_make_an_idle_session_look_busy(store, tmp_path, monk
         waking.join(5)
 
 
+def test_a_locked_file_that_names_no_agent_is_waited_out(store, tmp_path):
+    # notify() holds the file without naming an agent: before its wake marker,
+    # between the truncate and the write of one, and after a woken run that
+    # ended at once. A run beginning then waits it out -- in CI it was turned
+    # away as a session running elsewhere.
+    _stored(tmp_path, "sb")
+    path = tmp_path / USER / "sb.lock"
+    fd = sp.presence._open_locked(path)
+    assert fd is not None, "fixture: the file could not be locked"
+    sp.presence._write(fd, {"wake_pid": 0, "wake_started": 0.0})  # a woken run that is gone again
+    threading.Timer(0.2, sp.presence._unlock_and_close, args=(fd,)).start()
+    other = sp.SessionPresence(tmp_path)  # another process's view of the file
+    assert other._lock_path("sb", USER) == path, "fixture: not the file a hold takes"
+
+    assert other.hold("sb", USER, "agent_c") is True
+
+
 def test_letting_go_survives_a_wake_the_disk_refuses(store, tmp_path, monkeypatch):
     # release() runs in the finally of its callers -- the endpoints, the CLI,
     # the agent loop. A wake that cannot even write its marker must not replace

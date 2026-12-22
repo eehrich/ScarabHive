@@ -116,7 +116,10 @@ def _take(path: Path, session_id: str) -> int:
         if fd is not None:
             return fd
         state = _probe(path)
-        if state and state["status"] == "running":
+        # A hold names its agent (hold() writes it under the lock). A locked file that names none is notify()
+        # starting a wake -- before its marker, between truncate and write (_write), or after a woken run that
+        # ended at once: waited out like the wake it is, not reported as a session that runs.
+        if state and state["status"] == "running" and state["agent"]:
             # Asked once more before it is reported: the holder may have let go
             # between the attempt above and this answer, and then the session is
             # free -- the caller would be told it is worked on elsewhere and a
