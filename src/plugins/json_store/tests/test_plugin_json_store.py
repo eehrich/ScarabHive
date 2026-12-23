@@ -6,6 +6,7 @@ import pytest
 from unittest.mock import MagicMock
 
 from plugins.json_store.server import JsonStoreServer
+from plugins.json_store.values import JsonValues
 from agent_system.config.models import ToolServerConfig
 
 
@@ -1933,6 +1934,42 @@ class TestStats:
                                   "path": "phasen[0].beats"})
         assert res["status"] == "ok"
         assert any(e["term"] == "stoffmaus" for e in res["recurring_terms"])
+
+
+class TestQuotedPathKeys:
+    """Models quote a key that holds a space. Read literally, the quotes made a second entry beside the real one."""
+
+    @pytest.mark.asyncio
+    async def test_a_quoted_key_is_the_key_inside_the_quotes(self, server):
+        await server.write({**SID, "doc": "d", "data": {"people": {"Ada Lovelace": {"age": 36}, "Dr. No": {"age": 50}}}})
+        for quote in "\"'`":
+            res = await server.set_value({**SID, "doc": "d", "path": f"people.{quote}Ada Lovelace{quote}.job", "value": quote})
+            assert res["status"] == "ok", res
+        res = await server.set_value({**SID, "doc": "d", "path": 'people."Dr. No".job', "value": "villain"})
+        assert res["status"] == "ok", res
+
+        read = await server.read({**SID, "doc": "d"})
+        assert json.loads(read["json"])["people"] == {"Ada Lovelace": {"age": 36, "job": "`"},
+                                                     "Dr. No": {"age": 50, "job": "villain"}}
+
+        gone = await server.delete_keys({**SID, "doc": "d", "paths": ['people."Ada Lovelace"']})
+        assert gone["deleted"] == ['people."Ada Lovelace"'], gone
+
+    @pytest.mark.parametrize(("path", "segments"), [
+        ("a.b[2].c", ["a", "b", 2, "c"]), ("[0].x", [0, "x"]), (" .a. b ..c", ["a", "b", "c"]),
+        ('a."b.c"[1][0]', ["a", "b.c", 1, 0]), ('a."b [x]".c', ["a", "b [x]", "c"]),
+        # a quote that does not wrap the whole key belongs to it
+        ("a.D'Arcy.b", ["a", "D'Arcy", "b"]), ("a.'t Hooft's.b", ["a", "'t Hooft's", "b"]), ('a."b.c', ["a", '"b', "c"]),
+        # an entry whose key really holds quotes stays reachable
+        ("a.'\"b\"'", ["a", '"b"']),
+    ])
+    def test_path_segments(self, path, segments):
+        assert JsonValues._split_path(path) == segments
+
+    @pytest.mark.parametrize("path", ["", " . ", "a.b[x]", "a.b[1]c", 'a."b"[x]'])
+    def test_an_unreadable_path_is_an_error(self, path):
+        with pytest.raises(ValueError):
+            JsonValues._split_path(path)
 
 
 class TestNotFoundRecovery:

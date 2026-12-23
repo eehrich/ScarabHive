@@ -64,18 +64,23 @@ class JsonValues(JsonStoreBase):
         s = str(seg)
         return int(s) if s.isdigit() else None
 
-    @staticmethod
-    def _split_path(path: str) -> List[Any]:
-        """``a.b[2].c`` -> ['a', 'b', 2, 'c']; ``[0].x`` -> [0, 'x']."""
+    #: One path segment and its dot: a name, bare or quoted, then its [n] indices. Models quote a key that holds
+    #: a space (people."Ada Lovelace".age); inside the quotes a dot or a bracket belongs to the key.
+    _SEGMENT = re.compile(
+        r"""\s*(?:"([^"]+)"|'([^']+)'|`([^`]+)`|([^.\[\]]*))((?:\[\d+\])*)\s*(?:\.|\Z)""")
+
+    @classmethod
+    def _split_path(cls, path: str) -> List[Any]:
+        """``a.b[2].c`` -> ['a', 'b', 2, 'c']; ``[0].x`` -> [0, 'x']; ``a."b.c"`` -> ['a', 'b.c']."""
         segments: List[Any] = []
-        for raw in path.split("."):
-            raw = raw.strip()
-            if not raw:
-                continue
-            m = re.match(r"^([^\[\]]*)((?:\[\d+\])*)$", raw)
-            if not m or (not m.group(1) and not m.group(2)):
-                raise ValueError(f"Invalid path segment: '{raw}'")
-            name, indices = m.group(1), m.group(2)
+        pos = 0
+        while pos < len(path):
+            m = cls._SEGMENT.match(path, pos)
+            if not m:
+                raise ValueError(f"Invalid path segment: '{path[pos:].split('.')[0].strip()}'")
+            pos = m.end()
+            quoted, indices = m.group(1) or m.group(2) or m.group(3), m.group(5)
+            name = quoted or m.group(4).strip()
             if name:
                 segments.append(name)
             for idx in re.findall(r"\[(\d+)\]", indices):
