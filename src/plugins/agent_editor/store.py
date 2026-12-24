@@ -506,8 +506,10 @@ class Store:
     def problems(self, config: AgentSystemConfig, names: list[str]) -> set[str]:
         """What the loader would not catch until the agent starts or runs, per entry: an unknown type or an
         inheritance cycle, a resolution error, unknown profiles, a missing template. An entry that does not resolve
-        is checked on the fields it sets itself, so one problem never hides another."""
+        is checked on the fields it sets itself, so one problem never hides another. An error of an entry its heirs
+        in *names* fail on too is told once, as its own."""
         found: set[str] = set()
+        unresolved: dict[str, str] = {}
         profiles = set(getattr(config.llm_system, "profiles", None) or {})
         types = catalog_for(config).types() | {"agent"}
         for name in names:
@@ -526,7 +528,7 @@ class Store:
             try:
                 resolved = get_tool_server_config(name, config)
             except Exception as error:
-                found.add(f"{name}: {error_text(error)}")
+                unresolved[name] = error_text(error)
                 agent, own_fields = server.agent_config, True
             else:
                 agent, own_fields = (resolved.agent_config if resolved else None), False
@@ -543,4 +545,5 @@ class Store:
             inline = agent.system_prompt if "system_prompt" in given else None
             if template and not inline and not (self.root / template).is_file():
                 found.add(f"{name}: system_template {template} does not exist")
-        return found
+        return found | {f"{name}: {error}" for name, error in unresolved.items()
+                        if unresolved.get(parent_of(config, name)) != error}

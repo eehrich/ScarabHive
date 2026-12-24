@@ -12,25 +12,38 @@ import re
 import secrets
 import sys
 import threading
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Collection, Optional
+from typing import Collection, Iterator, Optional
 
 import yaml
+from filelock import FileLock
 
 from agent_system.utils import yaml_io
 from agent_system.utils.io import atomic_write_text
 
-from .environment import LOCAL_SECRETS, _read_secrets_file, environment_at_restart, expand_env, set_before_local_env
+from .environment import (LOCAL_SECRETS, _env_name, _read_secrets_file, environment_at_restart, expand_env,
+                          line_name, set_before_local_env)
 from .layers import LOCAL_CONFIG, local_text, master_section
 
 SIGNING_KEY_VARIABLE = "AUTH_SECRET_KEY"
 SIGNING_KEY_REFERENCE = "${%s}" % SIGNING_KEY_VARIABLE
 
-_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+#: A variable a config file can name (environment.ENV_PLACEHOLDER): a key under another name would never be read.
+_NAME = re.compile(r"[A-Z_][A-Z0-9_]*\Z")
 
-#: One write at a time: two saves read the file, and the later write would drop the other's line (two tabs of the
-#: panel, each save on a thread of its own). Reentrant: ensure_signing_key writes through write_secret.
-WRITING = threading.RLock()
+_THREADS = threading.RLock()
+
+
+@contextmanager
+def writing(cfg_path: Path) -> Iterator[None]:
+    """One write at a time to the config files beside *cfg_path*, across the threads of the panel and the processes
+    that write there (the API, an agent-cli run, an install script): each reads the file first, and the later write
+    would drop the other's line. Reentrant. Raises filelock.Timeout, an OSError, where another process holds it for
+    30 seconds."""
+    lock = FileLock(cfg_path.parent / ".local.lock", timeout=30, is_singleton=True)  # one per path: reentrant
+    with _THREADS, lock:
+        yield
 
 
 def _text(path: Path) -> str:
@@ -49,7 +62,7 @@ def write_secret(cfg_path: Path, name: str, value: str) -> Path:
     the file. Raises ValueError for what a secrets file cannot hold, OSError where it cannot be written."""
     value = value.strip()
     if not _NAME.match(name):
-        raise ValueError(f"{name!r} is no variable name")
+        raise ValueError(f"{name!r} is no name a config file can refer to: capital letters, digits and _")
     if not value:
         raise ValueError("the value is empty")
     # Every break splitlines() knows (U+2028, U+0085, a form feed ...) would start a line of its own on reading: a
@@ -59,10 +72,11 @@ def write_secret(cfg_path: Path, name: str, value: str) -> Path:
     if value[0] in "\"'" or value[-1] in "\"'":
         raise ValueError("the value starts or ends with a quote, which the loader strips")
     path = cfg_path.parent / LOCAL_SECRETS
-    with WRITING:
+    with writing(cfg_path):
         lines, written = [], False
         for line in _text(path).splitlines():
-            if line.strip().partition("=")[0].strip() == name and not line.strip().startswith("#"):
+            held = line_name(line)
+            if _env_name(held) == _env_name(name) and not held.startswith("#"):
                 if written:
                     continue  # a later line of the name: the first one counts, and it is this one now
                 line, written = f"{name}={value}", True
@@ -102,7 +116,7 @@ def ensure_signing_key(cfg_path: Path, known: Collection[str] = ()) -> str:
     """
     try:
         current = signing_key_at_restart(cfg_path)
-    except Exception:  # noqa: BLE001 -- a broken auth section: the start fails on it, not on the key
+    except Exception:  # a broken auth section: the start fails on it, not on the key
         raise ValueError("the auth section of the configuration does not load: fix it first") from None
     if _own(current, known):
         return "this installation already has its own signing key"
@@ -110,7 +124,7 @@ def ensure_signing_key(cfg_path: Path, known: Collection[str] = ()) -> str:
     if where:  # before any file is touched: nothing here could apply
         raise ValueError(f"{SIGNING_KEY_VARIABLE} is set in {where}, which wins over {LOCAL_SECRETS}: set an own "
                          f"key there")
-    with WRITING:
+    with writing(cfg_path):
         return _make_signing_key(cfg_path, known)
 
 

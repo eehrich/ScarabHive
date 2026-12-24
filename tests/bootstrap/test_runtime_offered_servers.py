@@ -45,7 +45,7 @@ def test_an_offered_server_is_declared_as_the_config_names_one_and_built_at_the_
     assert decl is not None and decl.offered_by == "offering_agent" and decl.type == "basic_agent"
     assert "offered_probe" in runtime.config.plugins.servers, "a lookup by name does not find it"
     runtime.start()
-    assert runtime.registry.get("offered_probe")._description == "offered"
+    assert runtime.registry.get("offered_probe").server_config.description == "offered"
 
 
 def test_a_reloaded_config_keeps_the_offered_servers(offering, monkeypatch):

@@ -92,7 +92,7 @@ sees which session), `agent_access.py` (an agent's `min_role`), `database.py`
 
 | Service | Role |
 |---------|------|
-| `InitializationService` | One bootstrap for API, `agent-cli` and `agent-run`: builds and starts the `Runtime`, creates `SessionManager`/`SessionService` lazily and injects the session service into the agents (`agent_injection`) |
+| `InitializationService` | One bootstrap for API, `agent-cli` and `agent-run`: builds and starts the `Runtime`, creates `SessionManager`/`SessionService` lazily and hands the session service to the `Runtime`, which gives it to every agent it builds |
 | `ConfigService` | `load_config(config_path=None, force_reload=False)` -- delegates to `config.settings.load_settings` (includes, `${VAR}` expansion, models) |
 | `SessionManager` | Session files, one directory per user; async, works on dicts: `create_session`, `load_session`, `save_session`, `list_sessions`, `delete_session`. The facade over two components it owns: `SessionIndex` (`session_index.py`, the per-user index partitions and the listings read from them) and `SessionCache` (`session_cache.py`, recent copies and what this process has seen of each file); `session_paths.py` holds the id and path rules |
 | `SessionService` | What a run does with its session: `open_for_run`, `load_and_restore_session`, `save_session` |
@@ -100,7 +100,7 @@ sees which session), `agent_access.py` (an agent's `min_role`), `database.py`
 | `BackgroundJobManager` | Every streamed run is a job: its event buffer, followers, reconnect, `cancel_job` |
 | `ToolServerService` | Status of tool servers and tools (`GET /tools/status`, `agent-cli mcp list`, `status`, `test`) |
 | `ToolService` | `list_tools` for `agent-cli mcp tools`; unused by the API |
-| `config_reload` | `POST /admin/reload-config` and `agent-cli reload` |
+| `config_reload` | `POST /admin/reload-config` and `agent-cli reload`: resolves every running server against the files read afresh (in a thread), hands each its new entry (on the loop), keeps the sections only a start reads and names what waits for a restart |
 | `system_status` | What the System panel shows (`GET /admin/system`) and the commit the process started from |
 
 The lifecycle of the tool servers (`initialize`, `shutdown`, `list_all_tools`)
@@ -115,8 +115,8 @@ and tool calls -- hooks, parallel execution -- run in `ToolExecutionManager`
 
 1. `ConfigService().load_config(config_path=...)` loads the configuration.
 2. `InitializationService.bootstrap_and_inject()` builds and starts the
-   `Runtime`, which bootstraps every configured server, and injects the
-   session service into the agents. (Skipped only when an earlier `build_app`
+   `Runtime`, which builds every configured server and gives the agents the
+   session service. (Skipped only when an earlier `build_app`
    in the same process left a bootstrapped `ToolServerIntegration`.)
 3. `app.state` gets `agent`, `tool_registry`, `config`, `runtime`,
    `config_service`, `config_path`, `auth_config` and `context` (the
@@ -149,9 +149,8 @@ hands session presence the waker that runs woken turns in the server
 (`woken_runs.install`; a turn rung before the server is ready waits for it,
 one rung after the stop signal waits for the next run), and runs `_init_mcp_for_app`: it starts the batch queue manager, runs
 `initialize_tools()` (`ToolServerIntegration.initialize` -- its bootstrap is
-skipped because the registry is already filled -- then plugin discovery,
-plugin hooks, `start_all()`), injects the session service into the plugin
-registry (`InitializationService.initialize_for_api(plugin_registry=...)`),
+skipped because the registry is already filled, so a server the start left out
+stays out -- then plugin hooks, `start_all()`),
 sets `app.state.session_manager` and `app.state.session_archive`, and mounts
 the plugins' web routers and static files (`plugin_web_registry.apply_to_app`).
 Then it starts the archive sweep and the job cleanup. Plugin routes exist only

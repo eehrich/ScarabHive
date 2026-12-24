@@ -190,8 +190,7 @@ def run_plugins_command(args: Any, config: Any) -> None:
     # Metadata should have been attached by discover_all_plugins() when
     # filesystem plugin dirs were provided. If any metadata is still
     # missing, leave it blank rather than attempting to read repository
-    # paths — callers should configure plugin_dirs in `mcp.yaml` if
-    # they expect filesystem plugin metadata to be used.
+    # paths: a plugin directory belongs into plugins.plugin_dirs of the config.
     if args.out_format == "table":
         _print_plugin_table(listing)
         return

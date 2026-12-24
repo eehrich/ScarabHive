@@ -127,7 +127,9 @@
     await until('the report', () => toasts().includes('Config reloaded'));
     await until('the button back', () => !button().disabled);
     await sleep(300);
-    return toasts().includes('Config reloaded: 2 servers changed; 1 failed: broken_server; auth changed on disk: takes effect on a restart')
+    return toasts().includes('Config reloaded: 2 servers changed; 1 failed: broken_server; auth changed on disk: takes effect on a restart; '
+        + 'still running, but no longer in the config: gone_server; needs a restart: network.port, server s1: new, server s2: new, '
+        + 'server s3: new, server s4: new and 1 more')
       && (await asked()).endsWith('reload') && win().busy.join() === 'true,false' && loads === before;
   });
 

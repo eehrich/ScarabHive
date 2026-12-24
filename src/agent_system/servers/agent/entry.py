@@ -1,14 +1,12 @@
-"""The agent a run starts on, by name.
+"""The agent a run starts on, by name: the registered one, or a fresh build from its merged server config.
 
-One rule for the API, agent-cli, agent-run, the chat's /agent and the plugins
-that build their own helper agents: the registered agent, or a fresh build
-from its MERGED server config. Each caller keeps only its own answer to
-NotAnAgent (exit, HTTP error, a generic fallback).
+One rule for the API, both command lines, the chat's /agent and the plugins that build helper agents. Each caller keeps
+only its own answer to NotAnAgent (exit, HTTP error, a generic fallback).
 """
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Optional
 
 from ...config.settings import get_tool_server_config
 from .server import Agent
@@ -29,41 +27,26 @@ class NotAnAgent(ValueError):
 
 
 def agent_entry_names(config: Any) -> list[str]:
-    """Names this configuration can build an entry agent for, sorted.
-
-    The RAW ``plugins.servers`` entry with an ``agent_config`` -- the gate
-    entry_agent applies, and what the chat's /agent offers: a listing that
-    offers a name the build then rejects is worse than none.
-
-    Raw on purpose. plugins.default_config carries an agent_config, so every
-    MERGED config has one and a merged gate would wave through any tool server
-    (measured on the real config 25.09.2026: 101 of 236 servers have no raw
-    agent_config, and no ``type:`` chain of theirs runs through an entry
-    that has one -- all tool servers, no agent among them).
-    """
+    """Names this configuration can build an entry agent for, sorted: what entry_agent accepts and the chat's /agent
+    offers. An entry counts by its raw ``agent_config``: merged, every tool server has the one of default_config."""
     servers = getattr(getattr(config, "plugins", None), "servers", None) or {}
     return sorted(name for name, entry in servers.items()
                   if getattr(entry, "agent_config", None))
 
 
-def entry_agent(name: str, config: Any, registry: Any, session_service: Any = None) -> Agent:
+def entry_agent(name: Optional[str], config: Any, registry: Any, session_service: Any = None) -> Agent:
     """The agent for *name*: the registered one, or a fresh build, registered.
 
-    A registered agent is rewired to THIS registry and, when one is given, this
-    session service -- bootstrap injects both, but an agent picked up later
-    (the chat's /agent) would otherwise save into whatever service built it.
-    None keeps the service the agent has.
+    A registered agent is rewired to this registry and, when one is given, this session service: one picked up later
+    (the chat's /agent) would otherwise save into the service that built it. A fresh build uses the merged server
+    config, as bootstrap does.
 
-    A fresh build uses the MERGED server config (default_config plus the
-    ``type:`` chain), what bootstrap gives every other agent: the raw entry
-    alone ran 133 of 203 agents with a max_steps of 20 where the merged value
-    is 100 or 30 (measured 01.09.2026).
-
-    Raises NotAnAgent when the name is registered as something else --
-    building one would push that server out of the registry -- or has no
-    agent_config of its own.
+    Raises NotAnAgent when there is no name (default_agent_name found none), when it is registered as something else --
+    building one would push that server out of the registry -- or has no agent_config of its own.
     """
     names = agent_entry_names(config)
+    if not name:
+        raise NotAnAgent("No agent named: set default_agent in the config, or ask for one.", names)
     if name in registry.list():
         existing = registry.get(name)
         if not isinstance(existing, Agent):

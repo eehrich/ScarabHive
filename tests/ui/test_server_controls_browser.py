@@ -2,7 +2,8 @@
 
 The script is the real one (static/js/shell/server.js) on a small page of its own
 (server_controls_probe.html: the button and the status item, as index.html has them); the server behind it
-is a stub. Two requests are running. POST /admin/reload-config reports two servers changed, one failed and the auth section changed.
+is a stub. Two requests are running. POST /admin/reload-config reports two servers changed, one failed, one gone from
+the config, and the auth section and six other things changed that wait for a restart.
 POST /admin/server/restart "restarts" it: for 1.5 s /health does not answer, then it answers as a new process
 (uptime from zero). With the cookie ``stub_server=refuses`` stop and restart answer 409, with ``stub_server=instant`` the restarted server answers at once -- it is never seen
 down. GET /__stub/asked lists the actions posted.
@@ -58,7 +59,10 @@ def stub_app() -> FastAPI:
         state["asked"].append("reload")
         return {"status": "ok", "report": {"refreshed": [{"server": "a", "changes": {}}, {"server": "b", "changes": {}}],
                                            "errors": [{"server": "broken_server", "error": "boom"}],
-                                           "auth": "changed on disk: takes effect on a restart"}}
+                                           "auth": "changed on disk: takes effect on a restart",
+                                           "not_in_config": ["gone_server"],
+                                           "restart": ["network.port", "server s1: new", "server s2: new",
+                                                       "server s3: new", "server s4: new", "server s5: new"]}}
 
     @app.get("/__stub/asked")
     async def asked():

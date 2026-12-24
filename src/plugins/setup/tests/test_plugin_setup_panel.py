@@ -74,7 +74,7 @@ def panel_app(users_folder: Path, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
         if stub["state"]["chat"].get("key_name") == name:
             stub["state"]["chat"]["key"] = "set"
 
-    def reload_app_config(app):
+    async def reload_app_config(app):
         if stub["reload_error"]:
             raise module.ConfigReloadFailed(stub["reload_error"])
         return {}

@@ -113,8 +113,8 @@ def test_discovery_keeps_the_first_source_of_a_type(tmp_path, monkeypatch, caplo
 
 
 def test_the_tool_registry_keeps_the_same_one(tmp_path, monkeypatch):
-    """Its own discovery builds the servers the Runtime did not -- with the
-    other plugin of a doubled type, the two would disagree."""
+    """register_plugin builds from its own discovery -- with the other plugin
+    of a doubled type, it and the Runtime would disagree."""
     from agent_system.plugins import discovery
     from agent_system.plugins.tool_adapter import PluginToolRegistry
 

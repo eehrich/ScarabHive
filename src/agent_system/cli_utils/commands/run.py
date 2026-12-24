@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Union
 
 from ...config.models import AgentSystemConfig
+from ...config.settings import default_agent_name
 from ...core.session_presence import SessionBusy, presence_for
 from ...llm.batch.initialization import init_batch_system, shutdown_batch_system
 from ...llm.model_tiers import ADVANCED, WORKER, parse_tier_choice, run_tiers
@@ -126,8 +127,6 @@ def setup_cli_logging(config: AgentSystemConfig, verbose: bool) -> None:
 
 def bootstrap(config: AgentSystemConfig, vprint: VPrint) -> Bootstrapped:
     """Registry, session service and session store, built by InitializationService."""
-    from ...services.initialization_service import apply_ssl_verify_to_environment
-    apply_ssl_verify_to_environment(config)
     vprint("[cli] bootstrapping servers...")
     logger.info("Bootstrapping servers")
 
@@ -721,7 +720,7 @@ def run_agent_command(args: Any, config: AgentSystemConfig,
 
     # Determine CLI agent name from config (can be overridden with --agent)
     entry_name = choose_agent_name(
-        getattr(args, "agent_override", None), stored_agent, config.default_agent)
+        getattr(args, "agent_override", None), stored_agent, default_agent_name(config))
     if stored_agent and entry_name == stored_agent:
         vprint(f"[cli] continuing session with its own agent: {entry_name}")
 

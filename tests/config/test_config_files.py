@@ -53,3 +53,31 @@ def test_placeholders_are_expanded_and_unset_ones_named(tmp_path: Path, monkeypa
 
     assert loaded.plugins.servers["probe"].description == "research_tools and "
     assert "CFG_TEST_UNSET" in caplog.text
+
+
+@pytest.mark.parametrize("how", ["argument", "environment", "config service"])
+def test_a_named_config_that_is_not_there_stops_the_start(tmp_path: Path, monkeypatch, how):
+    """A mistyped --config or AGENT_CONFIG_PATH: the models' defaults instead would be an API without
+    authentication and without a plugin."""
+    from agent_system.services.config_service import ConfigService
+
+    missing = tmp_path / "confg" / "config.yaml"
+    if how == "environment":
+        monkeypatch.setenv("AGENT_CONFIG_PATH", str(missing))
+    load = {"argument": lambda: load_settings(str(missing)), "environment": load_settings,
+            "config service": lambda: ConfigService().load_config(config_path=str(missing))}[how]
+
+    with pytest.raises(FileNotFoundError, match="confg"):
+        load()
+
+
+def test_the_default_config_may_be_missing_and_is_said_to_be(tmp_path: Path, monkeypatch, caplog):
+    """An installed package has no project folder; a start that names no config goes on with the defaults."""
+    monkeypatch.chdir(tmp_path)
+
+    with caplog.at_level("WARNING"):
+        loaded = load_settings()
+
+    assert loaded.plugins is None or not loaded.plugins.servers
+    named = [r.getMessage() for r in caplog.records if str(Path("config") / "config.yaml") in r.getMessage()]
+    assert len(named) == 1, caplog.text

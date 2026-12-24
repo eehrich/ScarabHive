@@ -5,18 +5,20 @@ panel, configured with the tools it names. A configuration tree of each test's o
 assistant's configuration."""
 from pathlib import Path
 
+import filelock
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from agent_system.api.debug_endpoints import require_admin_viewer
+from agent_system.config import local_layer
 from agent_system.config.models import ToolServerConfig
-from agent_system.config.settings import get_tool_server_config, load_settings
+from agent_system.config.settings import get_tool_server_config, load_settings, preview_settings
 from agent_system.llm import pricing
 from agent_system.plugins.web_adapter import PluginWebRegistry
 from agent_system.runtime import ServerView
 from plugins.agent_editor.errors import StoreError
-from plugins.setup import config_edit
+from plugins.setup import config_edit, llm_models
 from plugins.setup import server as module
 from plugins.setup.server import SetupServer
 
@@ -231,6 +233,36 @@ def test_a_write_the_configuration_would_not_load_with_is_refused_before_a_file_
     assert (tree.parent / "llm.yaml").read_bytes() == before
 
 
+@pytest.mark.parametrize("error", [PermissionError(13, "Permission denied"), filelock.Timeout(".local.lock")],
+                         ids=["a read-only folder", "held by another process"])
+def test_without_the_lock_a_preview_is_shown_and_a_write_is_refused(tree, prices, monkeypatch, error):
+    """A container mounts config/ read-only: what a change would look like needs no lock file there."""
+    class Refused:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            raise error
+
+        def __exit__(self, *args):
+            pass
+
+    monkeypatch.setattr(local_layer, "FileLock", Refused)
+    writers = {
+        "a value": lambda dry: config_edit.write(tree, STEPS, 40, "local", dry_run=dry),
+        "a model": lambda dry: llm_models.write(tree, "profiles", "p3", {"model_ref": "m1"}, "local", dry_run=dry),
+        "a price": lambda dry: config_edit.write_price("vendor/m-1", {"input": 1.5, "output": 2.0}, dry_run=dry)}
+
+    before = {path: path.read_bytes() for path in tree.parent.rglob("*") if path.is_file()}
+    for what, write in writers.items():
+        assert write(True)["diff"], what
+        with pytest.raises(StoreError, match="cannot be written") as refused:
+            write(False)
+        assert refused.value.status == 400, what
+
+    assert {path: path.read_bytes() for path in tree.parent.rglob("*") if path.is_file()} == before
+
+
 def test_a_path_through_a_value_that_is_no_mapping_is_refused(tree):
     with pytest.raises(StoreError, match="not a mapping"):
         config_edit.write(tree, [*STEPS, "deeper"], 1, "config")
@@ -375,3 +407,21 @@ def test_the_assistant_is_configured_with_the_tools_it_names():
     assert Path(agent.agent_config.system_template).is_file()
     curator = get_tool_server_config(module.CURATOR, config)
     assert any(fnmatch.fnmatch("setup/setup_llm_price", p.lstrip("+")) for p in curator.agent_config.tools.allowed)
+
+
+def test_a_refusal_quotes_no_value_of_a_key_added_since_the_start(tree, monkeypatch):
+    """The change is judged with the secrets files as they read now, and a loader's message may quote what it filled
+    in: that value is in no environment of this process yet."""
+    monkeypatch.setenv("ADDED_TEST_KEY", "")
+    monkeypatch.delenv("ADDED_TEST_KEY")
+    (tree.parent / "local.env").write_text("ADDED_TEST_KEY=added-secret-value\n", encoding="utf-8")
+
+    def quoting(cfg_path, broken_before):
+        config = preview_settings(str(cfg_path))
+        raise StoreError(422, f"refused: {config.plugins.servers[STEPS[2]].description}")
+
+    monkeypatch.setattr(llm_models, "_verify", quoting)
+    with pytest.raises(StoreError) as refused:
+        config_edit.write(tree, [*STEPS[:3], "description"], "${ADDED_TEST_KEY}", "local", dry_run=True)
+
+    assert "added-secret-value" not in str(refused.value) and "${ADDED_TEST_KEY}" in str(refused.value)

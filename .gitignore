@@ -10,6 +10,8 @@ config/secrets.env
 config/local.yaml
 # This machine's keys (setup panel, install scripts), read before secrets.env.
 config/local.env
+# What an interrupted write of these files leaves, with all they hold.
+config/.*.tmp
 # Safety net for credentials that never belong in the repo -- deliberately
 # concrete names: a pattern like `credentials.*` would also hide a module
 # credentials.py. The .example templates stay tracked.

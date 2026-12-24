@@ -58,7 +58,8 @@ agent-run --agent my_analyst "..."
 `agent-cli` and `agent-run` read the configuration when they start, so a new
 agent is there at once. The API (web UI) needs a restart for a new agent.
 Without `--agent`, the CLIs and the web UI start `default_agent` from
-`config/config.yaml`.
+`config/config.yaml`; without that key, the server `basic_agent` where one is
+enabled.
 
 `validate-agents` checks each file on its own: YAML syntax and the fields of
 `agent_config`. A misspelt server-level key such as `enabeld`, or a list mixing
@@ -77,10 +78,11 @@ Without `--agent`, the CLIs and the web UI start `default_agent` from
   `config/plugins.yaml`: `type: basic_agent`, `enabled: false`,
   `llm_profile: [normal, think]`, `max_steps: 20`,
   `system_template: config/prompts/system_prompt.md`, hooks on.
-- **Typos:** `agent_config` is strict -- one unknown key in any agent stops the
-  whole configuration from loading ("Extra inputs are not permitted"). At server
-  level, in `metadata` and in `hooks`, unknown keys are ignored without a word: a
-  misspelt `enabeld: true` leaves the agent off.
+- **Typos:** `agent_config`, its blocks (`tools`, `hooks`, `timeouts`, `skills`,
+  `reasoning_loop`) and `metadata` are strict -- one unknown key in any agent
+  stops the whole configuration from loading ("Extra inputs are not permitted").
+  At server level an unknown key is taken for a setting of the plugin and passes
+  without a word: a misspelt `enabeld: true` leaves the agent off.
 - **Changes:** a prompt template is read from disk on every render, so an edit
   applies at once, even to runs in flight. `agent-cli reload` (or
   `POST /admin/reload-config`) gives a running agent its whole new
@@ -91,7 +93,8 @@ Without `--agent`, the CLIs and the web UI start `default_agent` from
   reload; an unchanged profile keeps its client. A run in flight keeps the
   model it started on and reads the rest from its next step on. A profile that does not build
   fails the reload for that agent, which keeps running as it was. A new or
-  removed entry, and a changed `type`, need a restart.
+  removed entry, and a changed `type`, need a restart; the answer names them. A
+  file that does not load fails the whole reload, and nothing changes.
 
 ## Server-level fields
 
@@ -140,7 +143,7 @@ Without `--agent`, the CLIs and the web UI start `default_agent` from
 | `skills` | -- | `always: [...]` (bodies appended to the prompt) and `on_demand: [...]` (only an index; the agent reads a body with the `skills` tool, so it needs e.g. `skills/*` in `tools.allowed`, else the index is left out with an error; a skill with `disable-model-invocation: true` is left out too, the user starts it with `/name`). A bare list means `always`. |
 | `tools` | deny all | `allowed`, `blocked`, `deferred` (see [Tools](#tools)). |
 | `hooks` | `enabled: true` | Per-agent hook switches (see [Hooks](#hooks)). |
-| `timeouts` | from `default_config` | Internal safety limits (status queue, session lock, LLM polling, tool cleanup); there is no run timeout here. |
+| `timeouts` | from `default_config` | Internal safety limits (session lock, LLM polling, tool cleanup); there is no run timeout here. |
 | `reply_suggestion` | `false` | The agent closes an answer that waits for its user with the reply they will most likely give, as `<suggested_reply>…</suggested_reply>`. The core takes the tag off before the history, the hooks or any client see the answer and hands the reply on as `reply_suggestion` on the `final` event; the web chat and `agent-cli chat` show it in the empty input, and Tab takes it. The core appends the instruction to the end of the system prompt unless the prompt names the tag itself (an instruction through `simple_prompt_inject` is a message of its own, so the core's is appended too). Only a tag at the very end counts; a structured answer the model is asked for on the wire (`response_format`) is not searched. |
 
 Further knobs -- `loop_detection`, `reasoning_loop`, `auto_escalate_on_stuck`,
@@ -602,10 +605,10 @@ This works for any list -- `llm_profile`, `blocked`, `allowed_agents` -- and
 also against `default_config` for an agent without a parent agent:
 `llm_profile: ["+turbo"]` gives `[normal, think, turbo]`.
 
-A list is either merged or a replacement, never both. Mixing prefixed and
-unprefixed entries in one list of an enabled agent stops the start --
-`agent-cli`, `agent-run` and the API alike -- with a `ValueError` naming the
-key and the entries ("mixes list merge syntax with replacement entries"). It
+A list is either merged or a replacement, never both. An enabled agent with
+prefixed and unprefixed entries in one list is left out at the start --
+`agent-cli`, `agent-run` and the API alike -- and the log names the key and the
+entries ("mixes list merge syntax with replacement entries"). It
 is almost always a forgotten `+`, and guessing either way would be wrong half
 the time.
 

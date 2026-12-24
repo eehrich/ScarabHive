@@ -22,7 +22,7 @@ import re
 import sys
 from typing import TYPE_CHECKING
 
-from .config.settings import load_settings
+from .config.settings import default_agent_name, load_settings
 from .paths import enter_project
 from .tools.status import status_bus
 from .servers.agent.server import Agent
@@ -254,7 +254,7 @@ async def main_async(request: str, agent_name: str | None = None, llm_profile: s
             session_user, session_id, config)
 
         # Get agent name from argument, from the session, or use the default
-        agent_name = choose_agent_name(agent_name, stored_agent, config.default_agent)
+        agent_name = choose_agent_name(agent_name, stored_agent, default_agent_name(config))
         logger.info(f"Using agent: {agent_name}")
 
         # Create and initialize agent

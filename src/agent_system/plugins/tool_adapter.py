@@ -121,17 +121,14 @@ def _plugin_dir(factory: Any) -> Optional[Path]:
     return Path(module_file).resolve().parent if module_file else None
 
 
-def _load_plugin_schema(name: str, plugin_server: Any, factory: Any = None,
-                        plugin_type: Optional[str] = None) -> Optional[Dict[str, Any]]:
+def _load_plugin_schema(name: str, plugin_server: Any, factory: Any = None) -> Optional[Dict[str, Any]]:
     """The schema of a plugin the registry has just built; None if none is found.
 
     Asked of the server first, then read from ``schema.yaml`` / ``schema.json``
     in the plugin's directory: the folder of the module that defines
-    *factory*, else ``src/plugins/<type>`` / ``plugins/<type>`` below the
-    working directory. The folder is the plugin TYPE's, never the instance
-    name's -- a config agent named ``slovak_tutor`` of type ``basic_agent``
-    has no folder of its own. register_existing_plugin_instance asks the
-    instance only.
+    *factory*, else ``src/plugins/<name>`` / ``plugins/<name>`` below the
+    working directory. register_existing_plugin_instance asks the instance
+    only.
     """
     schema = None
     schema_file = None
@@ -151,8 +148,7 @@ def _load_plugin_schema(name: str, plugin_server: Any, factory: Any = None,
         factory_dir = _plugin_dir(factory)
         if factory_dir is not None:
             candidates.append(factory_dir)
-        candidates.extend(Path(plugin_dir) / (plugin_type or name)
-                          for plugin_dir in ("src/plugins", "plugins"))
+        candidates.extend(Path(plugin_dir) / name for plugin_dir in ("src/plugins", "plugins"))
         schema_file = next((directory / filename for directory in candidates
                             for filename in ("schema.yaml", "schema.json")
                             if (directory / filename).exists()), None)
@@ -185,6 +181,7 @@ class PluginToolRegistry:
 
     def __init__(self):
         self.plugin_servers: Dict[str, PluginToolAdapter] = {}
+        #: Plugin type -> factory, for register_plugin. The Runtime that starts puts in what it discovered.
         self.plugin_factories: Dict[str, Any] = {}
         #: Plugins whose start_plugin() hook has run, so it runs exactly once.
         self._started: set[str] = set()
@@ -199,18 +196,14 @@ class PluginToolRegistry:
             path = Path(plugin_dir)
             if path.exists() and path.is_dir():
                 factories = module_names.discover(path)
-                # The Runtime's rule: the first source of a type wins. With
-                # update() here, a server this path builds (one the Runtime
-                # did not) would get the other plugin of the same name.
+                # The Runtime's rule: the first source of a type wins. With update() here, register_plugin would
+                # build the other plugin of the same name.
                 _add_plugins(self.plugin_factories, factories, str(path))
                 logger.info(f"Discovered {len(factories)} plugins from {plugin_dir}")
 
     def register_existing_plugin_instance(self, name: str, plugin_instance, system_config: AgentSystemConfig, server_config: ToolServerConfig) -> None:
-        """Register an already-instantiated plugin instance (to prevent duplicate creation).
-        
-        Used when bootstrap has already created the plugin and we want to register it
-        in the plugin_tool_registry without creating a second instance.
-        """
+        """Take in the instance a Runtime has built (runtime.materialize, the one build path of the configured
+        servers); a name that is taken keeps its instance."""
         if name in self.plugin_servers:
             logger.debug(f"Plugin {name} already registered, skipping duplicate registration")
             return
@@ -242,7 +235,8 @@ class PluginToolRegistry:
         logger.info(f"Registered existing plugin instance {name} in plugin_tool_registry")
     
     async def register_plugin(self, name: str, config: Optional[Dict[str, Any]] = None, parent_config: Optional[Dict[str, Any]] = None) -> None:
-        """Register a plugin as a tool server"""
+        """Build plugin *name* with *config* and register it as a tool server: a plugin's own way to add one that
+        is not configured. What the configuration names, the Runtime builds."""
         if name not in self.plugin_factories:
             raise Exception(f"Unknown plugin: {name}")
 
@@ -254,7 +248,7 @@ class PluginToolRegistry:
         # Create plugin instance with parent config injection
         factory = self.plugin_factories[name]
         plugin_config = dict(config or {})  # copy to avoid mutating original
-        # Remove reserved keys coming from mcp.yaml server definitions (e.g., 'type')
+        # `type` is the server entry's own key, not one of the plugin's settings
         if 'type' in plugin_config:
             plugin_config.pop('type', None)
 
@@ -328,7 +322,7 @@ class PluginToolRegistry:
             raise
 
         # Load schema if available
-        schema = _load_plugin_schema(name, plugin_server)
+        schema = _load_plugin_schema(name, plugin_server, factory)
 
         # Create tool adapter
         tool_adapter = PluginToolAdapter(name, plugin_server, schema)
@@ -342,18 +336,8 @@ class PluginToolRegistry:
         logger.info(f"Registered plugin {name} as tool server")
 
     async def start_plugin(self, name: str) -> None:
-        """Run a plugin's optional ``start_plugin()`` hook, at most once.
-
-        Seam: until this existed the registry created the plugin object and
-        then did nothing, so anything with a real lifecycle -- the external MCP
-        client, with its connections -- could not be a plugin at all.
-
-        Idempotent on purpose. Plugins arrive through different paths
-        (register_plugin, register_plugin_simple, and the synchronous
-        register_existing_plugin_instance used by bootstrap), and start_all()
-        sweeps up afterwards; hooking each path separately would either miss
-        one or start a plugin twice.
-        """
+        """Run a plugin's optional ``start_plugin()`` hook, at most once: register_plugin calls it, and start_all()
+        for whatever a Runtime built."""
         if name in self._started:
             return
         adapter = self.plugin_servers.get(name)
@@ -365,8 +349,8 @@ class PluginToolRegistry:
     async def start_all(self) -> None:
         """Start every registered plugin that has not been started yet.
 
-        Called once after discovery, which is what covers the synchronous
-        bootstrap path -- it cannot await a hook itself.
+        Called once the servers are built: the build is synchronous and cannot
+        await the hook itself.
         """
         for name in list(self.plugin_servers):
             await self.start_plugin(name)
@@ -417,129 +401,6 @@ class PluginToolRegistry:
     def list_available_plugins(self) -> List[str]:
         """List all available plugins (not necessarily registered)"""
         return list(self.plugin_factories.keys())
-
-    async def register_from_config(self, enabled_servers: List[str], servers_config: Dict[str, Any], system_config: AgentSystemConfig) -> None:
-        """Register plugins from configuration.
-        
-        Args:
-            enabled_servers: List of plugin names to register
-            servers_config: Dict[str, ToolServerConfig] OR Dict[str, dict] with plugin configurations
-            system_config: Complete AgentSystemConfig (not AgentConfig!)
-        """
-        logger.debug(f"register_from_config - servers_config keys: {list(servers_config.keys())}")
-
-        for server_name in enabled_servers:
-            # Get ToolServerConfig for this server FIRST — the factory is resolved via
-            # the server's TYPE, not its key. Config agents use arbitrary keys
-            # with e.g. type=basic_agent (same rule as servers/bootstrap.py);
-            # the old key-based lookup errored for every such server whenever
-            # this fallback path ran (broken startup ordering flooded the log
-            # with one error per config agent).
-            server_config = servers_config.get(server_name)
-
-            # Import ToolServerConfig here to avoid circular dependency
-            from agent_system.config.models import ToolServerConfig as ToolServerConfigClass, AgentConfig
-
-            # Convert dict to ToolServerConfig if necessary
-            if isinstance(server_config, dict):
-                # Build ToolServerConfig from dict
-                config_dict = dict(server_config)
-                config_type = config_dict.pop('type', server_name)
-                enabled = config_dict.pop('enabled', True)
-                agent_config = AgentConfig()  # Default agent config
-
-                # Create ToolServerConfig with extra fields allowed
-                resolved_config = ToolServerConfigClass(
-                    type=config_type,
-                    enabled=enabled,
-                    agent_config=agent_config,
-                    **config_dict  # Pass remaining fields as extra
-                )
-            elif isinstance(server_config, ToolServerConfigClass):
-                resolved_config = server_config
-            else:
-                logger.error(f"Plugin {server_name} config is invalid type: {type(server_config)}")
-                continue
-
-            plugin_type = resolved_config.type or server_name
-            if plugin_type not in self.plugin_factories:
-                logger.error(
-                    f"Plugin type '{plugin_type}' (server '{server_name}') is enabled "
-                    f"in config but not found in discovered plugins. "
-                    f"Available plugins: {list(self.plugin_factories.keys())}. "
-                    f"Check plugin.toml [plugin] 'name' matches the config 'type'."
-                )
-                continue
-
-            logger.debug(f"register_from_config - plugin {server_name} type: {resolved_config.type}")
-
-            try:
-                await self.register_plugin_simple(server_name, system_config, resolved_config)
-            except Exception as e:
-                logger.error(f"Failed to register plugin {server_name}: {e}")
-
-    async def register_plugin_simple(self, name: str, system_config: AgentSystemConfig, server_config: ToolServerConfig) -> None:
-        """SIMPLIFIED: Register a plugin with system_config and server_config (modern signature).
-        
-        Args:
-            name: Server key (instance name; may differ from the plugin type)
-            system_config: Complete AgentSystemConfig with LLM, network, context, etc.
-            server_config: ToolServerConfig with agent_config, enabled, type, etc.
-        """
-        # Factory is keyed by plugin TYPE (server_config.type); the server key is
-        # the instance name. For classic plugins key == type; config agents
-        # (e.g. key 'slovak_tutor' with type 'basic_agent') differ — same
-        # resolution rule as servers/bootstrap.py.
-        plugin_type = getattr(server_config, "type", None) or name
-        if plugin_type not in self.plugin_factories:
-            raise Exception(f"Unknown plugin type: {plugin_type} (server '{name}')")
-
-        # Check if already registered (by bootstrap_servers)
-        if name in self.plugin_servers:
-            logger.debug(f"Plugin {name} already registered, skipping duplicate instantiation")
-            return  # CRITICAL: Don't re-instantiate! Bootstrap already created it.
-
-        # Create plugin instance with modern factory signature: (name, system_config, server_config)
-        factory = self.plugin_factories[plugin_type]
-
-        try:
-            logger.info(f"tool registry creating plugin {name} (type={plugin_type}) with AgentSystemConfig and ToolServerConfig")
-            plugin_server = factory(name, system_config, server_config)  # Modern call - clean interface
-        except Exception as e:
-            logger.error(f"Failed to create plugin instance {name}: {e}")
-            raise
-
-        # Visible degraded mode instead of silent drift: agents created via
-        # this FALLBACK path (instead of via bootstrap_servers)
-        # get no shared ToolServerRegistry injected — tool access then runs
-        # only through the plugin registry. The primary path stays bootstrap.
-        if plugin_type != name:
-            try:
-                from agent_system.servers.agent.server import Agent as _Agent
-                if isinstance(plugin_server, _Agent):
-                    logger.warning(
-                        f"Config agent '{name}' (type={plugin_type}) registered via "
-                        f"Tool-integration fallback WITHOUT shared agent registry — "
-                        f"normally bootstrap_servers registers it first. Check startup order."
-                    )
-            except Exception:
-                pass
-
-        # Load schema if available
-        schema = _load_plugin_schema(name, plugin_server, factory, plugin_type)
-
-        # Create tool adapter
-        tool_adapter = PluginToolAdapter(name, plugin_server, schema)
-        # The instance's hook default travels with it, as in register_existing_plugin_instance.
-        tool_adapter.instance_hook_config = getattr(server_config, "hook_config", None)
-        self.plugin_servers[name] = tool_adapter
-
-        # Register web capabilities if plugin supports them
-        _register_web_capabilities(name, plugin_server)
-
-        await self.start_plugin(name)
-
-        logger.info(f"Registered plugin {name} as tool server")
 
     async def get_all_tools(self) -> Dict[str, List[ToolDef]]:
         """Get all tools from all registered plugins"""

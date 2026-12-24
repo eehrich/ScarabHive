@@ -3,12 +3,7 @@ Test plugin discovery requirements - ensures plugins are discoverable.
 
 These tests verify that:
 1. All plugins have PLUGIN_FACTORY in plugin.py (not just server.py)
-2. Plugin discovery uses config.plugins.plugin_dirs (not hardcoded paths)
-3. Plugins from all configured directories are discovered
-
-Background: Bug 2025-11-09 - plugins of a further root not discovered because:
-- PLUGIN_FACTORY was in server.py instead of plugin.py
-- ToolServerIntegration used hardcoded plugin_dirs instead of config
+2. Plugins from all configured directories are discovered
 """
 
 import pytest
@@ -16,7 +11,6 @@ from pathlib import Path
 import importlib.util
 
 from agent_system.plugins import discover_plugins, discover_all_plugins
-from agent_system.config.models import AgentSystemConfig, PluginsConfig
 
 
 class TestPluginFactoryRequirement:
@@ -128,38 +122,6 @@ class TestPluginDirsConfiguration:
         for root in plugin_dirs:
             own = {d.name for d in root.iterdir() if (d / 'plugin.toml').exists()}
             assert own & set(all_plugins), f"nothing from {root} was discovered"
-
-
-class TestToolServerIntegrationPluginDirs:
-    """Verify ToolServerIntegration reads plugin_dirs from config."""
-    
-    @pytest.mark.asyncio
-    async def test_tool_integration_uses_config_plugin_dirs(self):
-        """CRITICAL: ToolServerIntegration must use config.plugins.plugin_dirs."""
-        from agent_system.tools.integration import ToolServerIntegration
-        
-        # Create config with custom plugin_dirs
-        config = AgentSystemConfig(
-            plugins=PluginsConfig(
-                plugin_dirs=['src/plugins', 'src/plugins_extra'],
-                servers={}
-            )
-        )
-        
-        # Create ToolServerIntegration with config (not mock_registry)
-        # ToolServerIntegration requires AgentSystemConfig as parameter
-        ToolServerIntegration(app=None, config=config)
-        
-        # The _discover_and_register_plugins method should use config.plugins.plugin_dirs
-        # We can't easily test the private method, but we can verify the config is accessible
-        assert config.plugins is not None
-        assert config.plugins.plugin_dirs == ['src/plugins', 'src/plugins_extra']
-        
-        # Indirect test: Verify discovery would use these dirs
-        # (The actual method is async and has side effects, so we test the config structure)
-        plugin_dirs = config.plugins.plugin_dirs if config.plugins and config.plugins.plugin_dirs else ['src/plugins']
-        assert 'src/plugins_extra' in plugin_dirs, \
-            "plugin_dirs from config should include src/plugins_extra"
 
 
 class TestPluginDiscoveryDocumentation:

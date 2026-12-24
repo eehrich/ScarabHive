@@ -192,7 +192,10 @@ def _main() -> None:
     if cfg_arg:
         use_config(cfg_arg)
     vprint(f"[cli] loading config: {cfg_arg or os.environ.get('AGENT_CONFIG_PATH') or 'config/config.yaml'}")
-    config = load_settings(cfg_arg)
+    try:
+        config = load_settings(cfg_arg)
+    except FileNotFoundError as e:  # a mistyped --config or AGENT_CONFIG_PATH
+        parser.error(str(e))
     # `chat coder` names the agent: which word is one, only the config knows.
     if args.subcommand in ("run", "chat"):
         problem = take_agent_word(args, lambda name: config_defines_agent(config, name))

@@ -82,6 +82,12 @@ def run_reload_command(args: Any, config: Any) -> None:
     if unsupported:
         print(f"  ({len(unsupported)} server(s) without hot-reload support — a new/changed "
               f"definition there needs a restart)")
+    waiting = (["auth"] if report.get("auth") else []) + report.get("restart", []) + [
+        f"server {name}: no longer in the config" for name in report.get("not_in_config", [])]
+    if waiting:
+        print("  Takes effect on a restart:")
+        for what in waiting:
+            print(f"    {what}")
     for err in report.get("errors", []):
         print(f"  [ERR] {err.get('server')}: {err.get('error')}")
     if failed:

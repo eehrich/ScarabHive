@@ -102,6 +102,14 @@ backends — and with long contexts a cache miss easily costs more than the
 cheaper provider saves. That is why the entries set `provider_routing.order`
 and stay with the same backend.
 
+`llm_system.openrouter_routing` is the default for every model on openrouter.ai; a
+model's own `provider_routing` wins key by key. A `sort` there (`price`, the same as
+the model suffix `:floor`; `throughput`; `latency`) switches OpenRouter's load
+balancing off and weakens every `order`. A ceiling has no such side effect:
+`max_price` is a limit (the call fails when no endpoint is under it), our own
+`preferred_max_price` a wish (sent as `max_price`, dropped for a retry when no
+endpoint is under it).
+
 `allow_fallbacks: false` is set where falling back would be expensive: if the
 pinned provider fails, the **agent chain** (llm_profile) takes over, not a
 silent 2x price jump at OpenRouter.

@@ -2,12 +2,14 @@
 set auth's endpoint_security, llm_security and plugin_security -- nothing else of auth, and never an include a glob
 matched, which takes in every plugin's agents/*.yaml."""
 import logging
+import re
 from pathlib import Path
 
 import pytest
 import yaml
 
 from agent_system.config.settings import AUTH_RULE_SECTIONS, _expand_includes, load_settings
+from agent_system.plugins.web_adapter import PluginEndpointSecurityEnforcer
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -127,3 +129,62 @@ def test_a_named_file_being_replaced_is_read_once_it_is_there(config_dir, monkey
     auth = load_settings(str(config_dir / "config.yaml")).auth
 
     assert len(refused) == 3 and auth.plugin_security.default_min_role == "admin"
+
+
+@pytest.mark.parametrize("rules, named", [
+    ({"endpoint_security": {"rules": [{"pattern": "* /reports/*", "min_rol": "admin"}]}}, "rules.0.min_rol"),
+    ({"endpoint_security": {"rules": [{"pattern": "* /reports/*", "min_role": "admn"}]}}, "rules.0.min_role"),
+    ({"endpoint_security": {"default_polcy": "require_auth"}}, "endpoint_security.default_polcy"),
+    ({"llm_security": {"require_valid_usr": True}}, "llm_security.require_valid_usr"),
+    ({"plugin_security": {"default_min_rol": "admin"}}, "plugin_security.default_min_rol"),
+    ({"plugin_security": {"default_min_role": "admn"}}, "plugin_security.default_min_role"),
+    ({"plugin_security": {"plugin_overrides": {"reports": {"min_rol": "admin"}}}}, "plugin_overrides.reports.min_rol"),
+    ({"plugin_security": {"plugin_overrides": {"reports": {"min_role": "admn"}}}}, "plugin_overrides.reports.min_role"),
+    ({"plugin_security": {"plugin_overrides": {"reports": {"policy": "requires_auth"}}}}, "plugin_overrides.reports.policy"),
+    ({"plugin_security": {"plugin_overrides": {"reports": {"policy": True}}}}, "plugin_overrides.reports.policy"),
+])
+def test_a_misspelt_rule_fails_the_start(config_dir, rules, named):
+    """Taken as absent it asked for less than was written: any signed-in user where an admin was meant."""
+    write(config_dir / "security.yaml", {"auth": rules})
+
+    with pytest.raises(ValueError, match=re.escape(named)):
+        load_settings(str(config_dir / "config.yaml"))
+
+
+@pytest.mark.parametrize("section, named", [
+    ({"anonymus_access": {"enabled": True}}, "auth.anonymus_access"),
+    ({"anonymous_access": {"allowed_endpoint": ["GET /health"]}}, "auth.anonymous_access.allowed_endpoint"),
+])
+def test_a_misspelt_key_of_the_masters_auth_fails_the_start(config_dir, section, named):
+    write(config_dir / "config.yaml", {"auth": section})
+
+    with pytest.raises(ValueError, match=re.escape(named)):
+        load_settings(str(config_dir / "config.yaml"))
+
+
+def test_an_override_keeps_the_default_of_what_it_leaves_out(config_dir):
+    """An empty ``policy:`` read as a policy of its own, and the plugin's routes asked for no sign-in."""
+    write(config_dir / "security.yaml", {"auth": {"plugin_security": {
+        "default_policy": "require_auth", "default_min_role": "user", "endpoint_rules": [],
+        "plugin_overrides": {"reports": {"policy": None, "min_role": "Admin"}, "wall": {"policy": "allow_anonymous"},
+                             "notes": {"min_role": None}}}}})
+    enforcer = PluginEndpointSecurityEnforcer(load_settings(str(config_dir / "config.yaml")).auth)
+
+    asked = {name: enforcer.get_plugin_policy(name, f"/plugins/{name}/panel") for name in ("reports", "wall", "notes")}
+
+    assert {name: (policy["requires_auth"], policy["min_role"]) for name, policy in asked.items()} == {
+        "reports": (True, "admin"), "wall": (False, "user"), "notes": (True, "user")}
+
+
+def test_a_key_a_release_took_out_is_named_once_and_costs_no_start(config_dir, caplog, monkeypatch):
+    monkeypatch.setattr("agent_system.config.models.retired._named", set())
+    write(config_dir / "security.yaml", {"auth": {"llm_security": {
+        "validate_session_ownership": True, "max_tokens_per_request_anonymous": None, "audit_llm_requests": True,
+        "max_requests_per_hour_anonymous": 7}}})
+
+    with caplog.at_level(logging.WARNING):
+        auth = [load_settings(str(config_dir / "config.yaml")).auth for _load in range(2)][-1]
+
+    assert auth.llm_security.max_requests_per_hour_anonymous == 7
+    said = [record.getMessage() for record in caplog.records if "validate_session_ownership" in record.getMessage()]
+    assert len(said) == 1 and "max_tokens_per_request_anonymous" in said[0] and "audit_llm_requests" in said[0], caplog.text

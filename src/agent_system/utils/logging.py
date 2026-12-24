@@ -392,7 +392,9 @@ def setup_logging(
         "httpx",
         "asyncio"
     ]
-    
+    # It warns of every query that asks for more results than there are.
+    logging.getLogger("chromadb.segment.impl.vector.local_persistent_hnsw").setLevel(logging.ERROR)
+
     for logger_name in loggers_to_configure:
         logger = logging.getLogger(logger_name)
         logger.setLevel(lvl)

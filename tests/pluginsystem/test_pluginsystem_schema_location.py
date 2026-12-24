@@ -1,8 +1,7 @@
 """The registry finds a plugin's schema.yaml next to the plugin's factory.
 
-It used to look only in ``src/plugins/<instance name>/`` below the working
-directory: an instance whose name differs from its type, or any other working
-directory, ended up with no schema at all.
+Looked for only in ``src/plugins/<name>/`` below the working directory, a plugin
+of another root, or any other working directory, ends up with no schema at all.
 """
 
 import importlib.util
@@ -10,7 +9,6 @@ import sys
 
 import pytest
 
-from agent_system.config.models import AgentConfig, AgentSystemConfig, ToolServerConfig
 from agent_system.plugins.tool_adapter import PluginToolRegistry, _load_plugin_schema
 
 
@@ -46,25 +44,23 @@ def factory(tmp_path):
 
 def test_schema_comes_from_the_factorys_folder(factory, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)  # no src/plugins here
-    schema = _load_plugin_schema("my_instance", _Server("my_instance"), factory, "schemaplug")
-    assert schema["name"] == "my_instance"
+    schema = _load_plugin_schema("schemaplug", _Server("schemaplug"), factory)
+    assert schema["name"] == "schemaplug"
 
 
 @pytest.mark.asyncio
-async def test_instance_named_unlike_its_type_gets_its_schema(factory, tmp_path, monkeypatch):
+async def test_a_plugin_of_another_root_gets_its_schema(factory, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     registry = PluginToolRegistry()
     registry.plugin_factories["schemaplug"] = factory
-    await registry.register_plugin_simple(
-        "my_instance", AgentSystemConfig(),
-        ToolServerConfig(type="schemaplug", enabled=True, agent_config=AgentConfig()))
-    tools = await registry.get_server("my_instance").list_tools()
-    assert [tool.name for tool in tools] == ["my_instance_ping"]
+    await registry.register_plugin("schemaplug")
+    tools = await registry.get_server("schemaplug").list_tools()
+    assert [tool.name for tool in tools] == ["schemaplug_ping"]
 
 
-def test_without_a_factory_the_type_folder_below_cwd_is_used(tmp_path, monkeypatch):
+def test_without_a_factory_the_plugins_folder_below_cwd_is_used(tmp_path, monkeypatch):
     plugin_dir = tmp_path / "src" / "plugins" / "typed"
     plugin_dir.mkdir(parents=True)
     (plugin_dir / "schema.yaml").write_text("name: '{{ name }}'\n")
     monkeypatch.chdir(tmp_path)
-    assert _load_plugin_schema("inst", _Server("inst"), None, "typed") == {"name": "inst"}
+    assert _load_plugin_schema("typed", _Server("typed")) == {"name": "typed"}

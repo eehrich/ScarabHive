@@ -9,7 +9,7 @@ show up right in the editor.
 | Schema | Validates | Source (Pydantic) |
 |---|---|---|
 | `llm-config.schema.json` | `config/llm.yaml`, `config/llm_openrouter.yaml` | `LLMSystemConfig` |
-| `main-config.schema.json` | `config/config.yaml` (before the include merge) | `AgentSystemConfig` |
+| `main-config.schema.json` | `config/config.yaml` (before the include merge), `config/security.yaml` | `AgentSystemConfig` |
 | `plugins-config.schema.json` | `config/plugins.yaml` | `PluginsConfig` + `GlobalHooksConfig` |
 | `config-part.schema.json` | every file pulled in via `includes:`: `config/agents/*.yaml`, `config/mcp_servers.yaml`, the `src/plugins*/*/agents/*.yaml` | `AgentSystemConfig` without the master's own sections |
 
@@ -47,9 +47,12 @@ strictness is lost.
 `additionalProperties: false`. Most models ignore unknown keys at runtime
 (pydantic's default `extra="ignore"`), so a dead config key would never show up
 there; the editor is where it should be caught. A few refuse them at runtime
-too (`extra="forbid"`: `agent_config`, the LLM model entries, `hooks`,
-`auth.registration`). Models with `extra="allow"` (e.g.
+too (`extra="forbid"`: `agent_config`, the LLM model entries, `hooks`, the
+whole of `auth`). Models with `extra="allow"` (e.g.
 `ToolServerConfig`: plugin-specific keys) stay open.
+
+`config/local.yaml` has no mapping: an entry there says only what differs on
+this machine, so it lacks the `type` the schema asks of a server entry.
 
 ## Hand-maintained schemas (no model behind them)
 

@@ -121,11 +121,10 @@ class PluginEndpointSecurityEnforcer:
                 }
         
         # 2. Check plugin-specific overrides
-        if plugin_name in plugin_security.plugin_overrides:
-            override = plugin_security.plugin_overrides[plugin_name]
+        if override := plugin_security.plugin_overrides.get(plugin_name):
             return {
-                "requires_auth": override.get("policy", plugin_security.default_policy) == "require_auth",
-                "min_role": override.get("min_role", plugin_security.default_min_role),
+                "requires_auth": (override.policy or plugin_security.default_policy) == "require_auth",
+                "min_role": override.min_role or plugin_security.default_min_role,
                 "description": f"Plugin override for {plugin_name}"
             }
         

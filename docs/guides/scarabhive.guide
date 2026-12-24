@@ -737,8 +737,11 @@ of the tool servers that keep their own client from the start
 (@{tt}decision@{utt}, @{tt}llm_router@{utt}, the consolidation of
 @{tt}lessons_learned@{utt}) --, the authentication
 settings, MCP servers, @{tt}network@{utt}, batch mode,
-@{tt}session_archive@{utt}, the data directory. Prompt templates need
-neither: they are read from disk on every render. There is no file watcher;
+@{tt}session_archive@{utt}, the data directory. The answer names what of
+that changed on disk. A file that does not load fails the reload, and nothing
+changes. Keys in @{tt}config/local.env@{utt} are read again as well. Prompt
+templates need neither: they are read from disk on every render. There is no
+file watcher;
 a reload happens only when someone asks for it.
 
 @{tt}agent-cli reload@{utt} talks to @{tt}http://127.0.0.1:8000@{utt}
@@ -758,7 +761,7 @@ started again on its machine.
 @{bullet}@{b}Reload config@{ub} (@{tt}POST /admin/reload-config@{utt})
 re-reads the config files into the running server, as
 @{tt}agent-cli reload@{utt} does. Running requests go on; a toast says how
-many servers changed and which failed.
+many servers changed, which failed and what needs a restart.
 @{bullet}@{b}Restart@{ub} (@{tt}POST /admin/server/restart@{utt})
 stops the server and starts it again: new and changed plugins, agents,
 skills and code are loaded as on any start. The page waits and loads
@@ -1114,7 +1117,7 @@ that speak the Model Context Protocol. The @{tt}mcp_client@{utt} plugin
 
 @{code yaml}
 external_servers:
-  connection: {timeout: 5.0, parallel_connect: true}
+  connection: {timeout: 5.0}
   cache: {enabled: true, tool_list_ttl: 3600.0}
   remote_servers:
     my_server:

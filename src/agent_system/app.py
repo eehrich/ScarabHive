@@ -42,7 +42,6 @@ from .ui.resources import STATIC_DIR, revalidated
 from .ui.routes import router as ui_router
 from .tools.base import ToolServerRegistry
 from .utils.logging import setup_role_logging, unblock_console
-from .services.initialization_service import apply_ssl_verify_to_environment
 from .tools.integration import initialize_tools, shutdown_tools
 from .llm.batch.initialization import init_batch_system, shutdown_batch_system
 
@@ -159,11 +158,11 @@ async def _stop_runs_at(stop: asyncio.Event) -> None:
     cancellation.cancel_all(SHUTDOWN, force_within=SHUTDOWN_FORCE_SECONDS)
 
 
-def _build_entry_agent(entry_name: str, config, registry, session_service):
+def _build_entry_agent(entry_name: Optional[str], config, registry, session_service):
     """The API's entry agent: servers.agent.entry.entry_agent -- the registered
     one, or a build from its MERGED server config -- and, when the name is no
-    agent here, one from plugins.default_config: the API cannot exit over a
-    config mistake the way the command line does.
+    agent here or there is none, one from plugins.default_config: the API cannot
+    exit over a config mistake the way the command line does.
     """
     from .servers.agent.server import Agent as CoreAgent
     from .servers.agent.entry import NotAnAgent, entry_agent
@@ -172,16 +171,17 @@ def _build_entry_agent(entry_name: str, config, registry, session_service):
         return entry_agent(entry_name, config, registry, session_service)
     except NotAnAgent as e:
         logging.getLogger(__name__).warning(
-            "%s\nThe API runs a generic entry agent from plugins.default_config.", e)
+            "%s\nThe API runs a generic entry agent from plugins.default_config; default_agent in the config names "
+            "the one to run.", e)
+    entry_name = entry_name or "agent"
     # Read from the config that was passed in, not from the module-global
     # ConfigService: that global belongs to whichever build_app ran last.
     server_cfg = config.plugins.default_config if config.plugins else None
 
-    if not server_cfg:
+    if not (server_cfg and server_cfg.agent_config):
         from .config.models import ToolServerConfig, AgentConfig, ToolConfig
         logging.getLogger(__name__).warning(
-            "No default_config found in plugins configuration, creating default ToolServerConfig with llm_profile='normal'"
-        )
+            "plugins.default_config has no agent_config: the generic agent runs on llm_profile 'normal', without tools")
         server_cfg = ToolServerConfig(type="agent", enabled=True,
                             agent_config=AgentConfig(llm_profile="normal", tools=ToolConfig()))
 
@@ -262,8 +262,6 @@ def build_app(config_path: Optional[str] = None) -> FastAPI:
     app_state.config_service = ConfigService()
     config = app_state.config_service.load_config(config_path=cfg_path)
 
-    # Setup full logging via ConfigService (may reconfigure handlers)
-    app_state.config_service.setup_logging()
     unblock_console()  # a console that stops reading must not stop the server
     
     # Get logger AFTER logging is configured
@@ -329,13 +327,6 @@ def build_app(config_path: Optional[str] = None) -> FastAPI:
 
             # Initialize services
             app_state.tool_server_service = ToolServerService(tool_integration, config)
-
-            # CRITICAL: Inject session_service into ALL agents in plugin_registry
-            # This ensures hooks and tools can access session management
-            # Must be done AFTER bootstrap_servers() in initialize_tools() created agents
-            app_state.initialization_service.initialize_for_api(
-                plugin_registry=tool_integration.plugin_registry,
-            )
 
             # Store session manager in app state for dependency injection (after initialization)
             app.state.session_manager = app_state.session_manager
@@ -594,7 +585,6 @@ def build_app(config_path: Optional[str] = None) -> FastAPI:
     log_file = setup_role_logging(config.logging, "api")
     if log_file:
         logging.getLogger(__name__).info("Logging initialized, file=%s", log_file)
-    apply_ssl_verify_to_environment(config)
 
     # The JWT signing key, before any tool server starts -- a key the server
     # refuses (auth.security.check_secret_key) stops it here, not after the
@@ -628,20 +618,18 @@ def build_app(config_path: Optional[str] = None) -> FastAPI:
             app_state.tool_integration.servers_bootstrapped = True
         logging.getLogger(__name__).info("Bootstrapped servers using InitializationService")
     else:
-        # Servers already bootstrapped by initialize_tools, just populate local registry
-        # by copying from plugin_registry and inject sessions
+        # An earlier app of this process built the servers: take them over, the agents with this app's session service.
+        from .servers.agent.server import Agent
         for server_name in app_state.tool_integration.plugin_registry.list_servers():
             server_adapter = app_state.tool_integration.plugin_registry.get_server(server_name)
             if server_adapter and hasattr(server_adapter, 'plugin_server'):
+                if isinstance(server_adapter.plugin_server, Agent):
+                    server_adapter.plugin_server._session_service = app_state.session_service
                 registry.register(server_name, server_adapter.plugin_server)
         logging.getLogger(__name__).debug(f"Populated local registry with {len(registry.list())} servers from plugin_registry")
 
-        # Inject session_service into local registry agents
-        from .services.agent_injection import inject_session_service_into_agents
-        inject_session_service_into_agents(registry, app_state.session_service)
-
-    # Get entry agent from config
-    entry_name = config.default_agent or 'agent'
+    from .config.settings import default_agent_name
+    entry_name = default_agent_name(config)
     logging.getLogger(__name__).debug(f"Using entry agent: '{entry_name}'")
 
     # The registered agent, rewired to this registry and session service

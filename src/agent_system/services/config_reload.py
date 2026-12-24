@@ -1,45 +1,35 @@
-"""Deliberate, in-process config reload for already-registered plugin servers.
+"""A freshly loaded config handed to the servers that run, without a restart: POST /admin/reload-config, `agent-cli
+reload` and the Setup panel (api/admin_endpoints.reload_app_config).
 
-Refreshes the config-derived, mutable state of live plugin instances from a
-freshly parsed config WITHOUT tearing anything down (no restart, no dropped
-sessions/jobs). It is opt-in: only servers whose underlying plugin implements
-``reload_config(new_server_config) -> dict`` are refreshed.
-
-Scope (by design): this covers editing an EXISTING server's config — e.g. a
-sub-agent manager's ``allowed_agents`` / limits / phase filtering, or an agent's
-whole config: its LLM profile and params, tools, prompt, and the models of
-llm.yaml it runs on (Agent.reload_config). Registering a BRAND-NEW agent/plugin
-definition still needs a restart (the instance has to be created and wired into
-hooks/tool-schemas). The reload is always triggered deliberately (POST
-/admin/reload-config, `agent-cli reload`) — there is no file watcher.
+A server takes part by a ``reload_config(new_server_config) -> dict`` of what changed -- an agent takes over its whole
+``agent_config`` and the models it runs on. A new server, another type and what a process reads only at its start wait
+for a restart, and the report names them.
 """
 from __future__ import annotations
 
 import inspect
 import logging
-from typing import Any, Dict
+import os
+from typing import Any, Dict, Optional
+
+from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
+#: What a process reads once, at its start: section -> the keys of it that count from the reload on all the same.
+#: ``auth`` is api/admin_endpoints' own.
+_START_ONLY: Dict[str, tuple] = {
+    "default_agent": (), "external_servers": (), "hooks": (), "logging": (), "network": ("ssl_verify",),
+    "paths": ("secrets_file",), "processes": (), "session_archive": (), "status": ("llm_heartbeat_interval",),
+}
 
-#: A hybrid plugin (tools + hooks + web UI in one class) is what the registry
-#: holds, and it keeps the actual tool server behind an attribute instead of
-#: inheriting from it. Looking for ``reload_config`` only on the registered
-#: object therefore missed the ONLY implementation there was: measured
-#: 2026-09-01 on the live system, the reload reported "ok" and refreshed 0 of
-#: 286 servers, ``sub_agent_manager`` among the unsupported — although it
-#: implements the method on ``SubAgentManagerServer``.
+
+#: Where a hybrid plugin (tools, hooks and web UI in one class) keeps its tool server, which has the ``reload_config``.
 _INNER_SERVER_ATTRS = ("server", "tool_server")
 
 
 def _reload_target(plugin: Any):
-    """The bound ``reload_config`` to call, or None if there is none.
-
-    Checks the registered object first, then its inner tool server — the
-    hybrid-plugin convention. Delegating per plugin would work too, but
-    every future hybrid would have to remember it; the class of bug is
-    what needs closing, not the one instance.
-    """
+    """The bound ``reload_config`` of the plugin or of its inner tool server; None if there is none."""
     fn = getattr(plugin, "reload_config", None)
     if callable(fn):
         return fn
@@ -62,11 +52,86 @@ def _takes_system_config(fn: Any) -> bool:
         return False
 
 
-def reload_plugin_configs(fresh_config: Any) -> Dict[str, Any]:
-    """Refresh live plugin instances from ``fresh_config``.
+def keep_start_only(fresh: Any, running: Any) -> list[str]:
+    """Put into *fresh* what a process reads once, as *running* has it: what the config says stays what the process
+    does, and the next reload still finds the difference. Returns the keys that differ on disk."""
+    if os.getenv("AGENT_LOG_LEVEL"):  # wins over the file at a start too
+        fresh.logging.level = running.logging.level
+    differing: list[str] = []
+    for name, live in _START_ONLY.items():
+        before, now = getattr(running, name), getattr(fresh, name)
+        if isinstance(before, BaseModel) and isinstance(now, BaseModel):
+            differing += [f"{name}.{key}" for key in type(now).model_fields
+                          if key not in live and getattr(before, key) != getattr(now, key)]
+            before = before.model_copy(update={key: getattr(now, key) for key in live})
+        elif before != now:
+            differing.append(name)
+        setattr(fresh, name, before)
+    if fresh.plugins and running.plugins and fresh.plugins.plugin_dirs != running.plugins.plugin_dirs:
+        differing.append("plugins.plugin_dirs")
+        fresh.plugins.plugin_dirs = running.plugins.plugin_dirs
+    return differing
 
-    Args:
-        fresh_config: a freshly loaded ``AgentSystemConfig`` (force_reload=True).
+
+def resolve_live_servers(fresh_config: Any) -> Dict[str, Any]:
+    """The merged config of every running server from *fresh_config*: None where it has none, the exception where it
+    does not resolve. Touches no running server, so it may run in a thread."""
+    from agent_system.config.settings import get_tool_server_config
+    from agent_system.plugins.tool_adapter import plugin_tool_registry
+    from agent_system.runtime import Runtime
+
+    # The servers a plugin offered at the start (a stategraph machine's agent: block) are in no file: the fresh
+    # config keeps them, else they would read as gone -- and app.state.config would lose them.
+    if Runtime.last_started is not None:
+        Runtime.last_started.carry_offered(fresh_config)
+    resolved: Dict[str, Any] = {}
+    for name in plugin_tool_registry.list_servers():
+        # The MERGED config, as bootstrap built the live instance from it: the raw plugins.servers entry holds
+        # unresolved base values, and a reload with it would reset what the entry inherits.
+        try:
+            resolved[name] = get_tool_server_config(name, fresh_config)
+        except Exception as e:  # a broken entry must not abort the others
+            logger.exception("could not resolve config for server '%s'", name)
+            resolved[name] = e
+    return resolved
+
+
+def servers_waiting_for_a_start(fresh_config: Any, resolved: Dict[str, Any]) -> list[str]:
+    """The servers *fresh_config* changes in a way no reload applies: new ones, ones switched off, another type, and
+    any change of one that takes no reload. Those that are gone from the config are reload_plugin_configs'
+    ``not_in_config``."""
+    from agent_system.config.settings import get_tool_server_config
+    from agent_system.plugins.tool_adapter import plugin_tool_registry
+    from agent_system.runtime import Runtime
+
+    runtime = Runtime.last_started
+    if runtime is None or runtime.config.plugins is None or fresh_config.plugins is None:
+        return []
+    started, waiting = runtime.config.plugins.servers, {}
+    for name, entry in fresh_config.plugins.servers.items():
+        decl = runtime.describe(name)
+        if decl is None:
+            if entry.enabled and not (name in started and started[name].enabled):  # else: the start tried it, and said why
+                waiting[name] = "new"
+            continue
+        now = resolved.get(name)
+        if not entry.enabled:
+            waiting[name] = "switched off"
+        elif not isinstance(now, BaseModel):
+            continue
+        elif now.type != decl.type:
+            waiting[name] = f"now of type {now.type}"
+        elif _reload_target(getattr(plugin_tool_registry.get_server(name), "plugin_server", None)) is None:
+            # agent_config: every server inherits the default agent's, whether it is an agent or not
+            before = get_tool_server_config(name, runtime.config).model_dump(exclude={"agent_config"})
+            if before != now.model_dump(exclude={"agent_config"}):
+                waiting[name] = "changed"
+    return [f"server {name}: {what}" for name, what in sorted(waiting.items())]
+
+
+def reload_plugin_configs(fresh_config: Any, resolved: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Refresh live plugin instances from ``fresh_config``; ``resolved`` is what resolve_live_servers made of it, where
+    the caller has it already.
 
     Returns:
         A per-category report:
@@ -76,12 +141,10 @@ def reload_plugin_configs(fresh_config: Any) -> Dict[str, Any]:
         - ``errors``: [{"server": name, "error": str}]
         - ``not_in_config``: [name]  (live but absent from the fresh config)
     """
-    # The servers a plugin offered at the start (a stategraph machine's agent: block) are in no file: the fresh
-    # config keeps them, else they would read as gone -- and app.state.config would lose them.
+    if resolved is None:
+        resolved = resolve_live_servers(fresh_config)
     from agent_system.runtime import Runtime
     runtime = Runtime.last_started
-    if runtime is not None:
-        runtime.carry_offered(fresh_config)
     # A client that did not build is tried again: a key added at runtime changes no spec.
     from agent_system.llm.factory import config_reloaded
     config_reloaded()
@@ -93,7 +156,6 @@ def reload_plugin_configs(fresh_config: Any) -> Dict[str, Any]:
     # The process-wide registry that holds the LIVE plugin instances. Its
     # adapters expose the underlying plugin as ``.plugin_server``.
     from agent_system.plugins.tool_adapter import plugin_tool_registry
-    from agent_system.config.settings import get_tool_server_config
     from agent_system.servers.agent.server import Agent
 
     report: Dict[str, Any] = {
@@ -104,24 +166,14 @@ def reload_plugin_configs(fresh_config: Any) -> Dict[str, Any]:
         "not_in_config": [],
     }
 
-    for name in plugin_tool_registry.list_servers():
+    for name, new_cfg in resolved.items():
         adapter = plugin_tool_registry.get_server(name)
         plugin = getattr(adapter, "plugin_server", None)
 
-        # The MERGED config, exactly as bootstrap built the live instance from
-        # it (default_config + the ``type:`` inheritance chain). Handing over
-        # the raw ``plugins.servers[name]`` entry instead would feed back the
-        # unresolved base values: measured 2026-09-01 against the real config,
-        # 133 of 203 agents carry a raw ``max_steps`` of 20 while their merged
-        # value is 100 or 30 — a reload would have silently DOWNGRADED them.
-        try:
-            new_cfg = get_tool_server_config(name, fresh_config)
-        except Exception as e:  # a broken entry must not abort the others
-            logger.exception("could not resolve config for server '%s'", name)
+        if isinstance(new_cfg, Exception):
             report["errors"].append(
-                {"server": name, "error": f"config resolution failed: {e}"})
+                {"server": name, "error": f"config resolution failed: {new_cfg}"})
             continue
-
         if new_cfg is None:
             report["not_in_config"].append(name)
             continue

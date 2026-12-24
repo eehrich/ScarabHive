@@ -264,7 +264,7 @@ def first_api_start(tmp_path: Path, auth_lines: str = "") -> str:
     from agent_system import app as app_mod
     cfg = tmp_path / "config.yaml"
     cfg.write_text(
-        'name: "probe-hive"\nnetwork:\n  ssl_verify: true\n'
+        'name: "probe-hive"\n'
         "logging:\n  enabled: true\n  level: DEBUG\n  file_api: logs/api-probe.log\n  rotation_enabled: false\n"
         f"auth:\n  enabled: true\n  secret_key: \"{'7f' * 32}\"\n"
         f"  database_path: \"{(tmp_path / 'users.db').as_posix()}\"\n{auth_lines}",

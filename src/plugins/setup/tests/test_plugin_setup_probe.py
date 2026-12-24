@@ -84,6 +84,13 @@ class TestTheProbe:
 
         assert (await probe.probe_chat(config))["ok"] is False
 
+    def test_without_a_default_agent_the_server_basic_agent_is_asked(self, config):
+        agent = config.plugins.servers[config.default_agent]
+        plugins = config.plugins.model_copy(update={"servers": {"basic_agent": agent}})
+
+        assert probe.default_chat_profile(config.model_copy(update={"default_agent": None, "plugins": plugins}))[0] == \
+            "basic_agent"
+
     async def test_an_agent_without_a_profile_is_said_so(self):
         config = SimpleNamespace(default_agent=None)
 

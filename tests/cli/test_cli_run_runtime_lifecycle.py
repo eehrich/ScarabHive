@@ -60,6 +60,15 @@ def test_list_sessions_needs_neither_the_runtime_nor_the_agent(steps, monkeypatc
     assert steps == ["list:broken"]
 
 
+def test_without_a_default_agent_the_run_takes_the_server_basic_agent(steps, monkeypatch):
+    config = SimpleNamespace(default_agent=None, llm_system=None,
+                             plugins=SimpleNamespace(servers={"basic_agent": SimpleNamespace(enabled=True)}))
+    monkeypatch.setattr(run, "run_session_store_command",
+                        lambda args, config, boot, entry_name, vprint: steps.append(entry_name) or True)
+    run.run_agent_command(_args(), config, None, lambda line: None)
+    assert steps == ["basic_agent"]
+
+
 def test_an_agent_that_cannot_be_built_still_shuts_the_runtime_down(steps, monkeypatch):
     def build(*a, **kw):
         raise SystemExit(1)

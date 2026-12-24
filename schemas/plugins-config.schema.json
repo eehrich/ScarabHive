@@ -9,7 +9,7 @@
   "additionalProperties": false,
   "properties": {
     "plugins": {
-      "description": "Configuration for local plugins (matches config/plugins.yaml)",
+      "description": "The ``plugins:`` section: where plugins are looked for, and the servers and agents built from them.",
       "properties": {
         "plugin_dirs": {
           "items": {
@@ -37,7 +37,7 @@
       "anyOf": [
         {
           "additionalProperties": false,
-          "description": "Global hook settings: the top-level ``hooks:`` section of\nconfig/plugins.yaml or any included file, merged by load_settings like\n``plugins:``. Not the per-agent ``agent_config.hooks``.",
+          "description": "The top-level ``hooks:`` section, for every agent; an agent's own switches are ``agent_config.hooks``.",
           "properties": {
             "enabled": {
               "anyOf": [
@@ -98,7 +98,7 @@
   "$defs": {
     "AgentConfig": {
       "additionalProperties": false,
-      "description": "Configuration for individual agent instances (matches type comment in mcp.yaml)",
+      "description": "The ``agent_config:`` of a server entry: how one agent runs.",
       "properties": {
         "llm_profile": {
           "anyOf": [
@@ -336,7 +336,8 @@
       "type": "object"
     },
     "AgentMetadata": {
-      "description": "Metadata for agent configuration.\n\nProvides additional information about agents for discoverability,\ncategorization, and visibility control.",
+      "additionalProperties": false,
+      "description": "What an entry says about an agent, where it appears and who may run it.",
       "properties": {
         "author": {
           "anyOf": [
@@ -419,11 +420,11 @@
         }
       },
       "title": "AgentMetadata",
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
     "HooksConfig": {
-      "description": "Hook system configuration for individual agents.",
+      "additionalProperties": false,
+      "description": "An agent's own hook switches, over the global ``hooks:`` section (docs/plugin_hooks.md).",
       "properties": {
         "enabled": {
           "default": true,
@@ -440,8 +441,7 @@
         }
       },
       "title": "HooksConfig",
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
     "LoopDetectionConfig": {
       "description": "Configuration for tool call loop detection.\n\nPrevents agents from getting stuck in infinite loops calling\nthe same tool(s) repeatedly with identical arguments.",
@@ -482,7 +482,8 @@
       "additionalProperties": false
     },
     "ReasoningLoopConfig": {
-      "description": "Configuration for reasoning loop detection.\n\nCatches a model that is stuck inside its own THINKING and keeps paying\nfor it — measured: one run spent 65.535 reasoning tokens over 20 minutes\nrepeating a single sentence. The run loop aborts such a call and retries\nthe same model once.\n\nOnly the two knobs worth turning live here. The measurement geometry\n(window size, check interval, compared piece length) stays in\n``servers/agent/reasoning_loop.py``: those three were calibrated TOGETHER\nwith the threshold, so changing one here would quietly make the threshold\nmean something else.",
+      "additionalProperties": false,
+      "description": "A model that repeats itself inside its own thinking: the run loop aborts the call and asks the same model once\nmore.\n\nThe measurement itself (window, interval, compared length) is no setting: it is calibrated together with the\nthreshold (servers/agent/reasoning_loop.py).",
       "properties": {
         "enabled": {
           "default": true,
@@ -496,11 +497,11 @@
         }
       },
       "title": "ReasoningLoopConfig",
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
     "SkillsConfig": {
-      "description": "Which packaged skills an agent gets.\n\n``always`` skills are appended to the system prompt at render time — the\nagent HAS the knowledge, it does not have to ask for it. Deterministic and\ncache-friendly (part of the stable prefix).\n\nAccepts a bare list as shorthand, so both forms work::\n\n    skills: [\"house-style\"]              # == always: [\"house-style\"]\n    skills:\n      always: [\"house-style\"]\n\n``on_demand`` skills are NOT put in the prompt — only a one-line index of\nthem is, so the agent knows they exist and can pull the body (and any\nbundled ``reference/`` files) with the ``skills`` plugin's tools. Use it for\nmaterial that is large and only occasionally needed; anything the agent\nneeds most of the time belongs in ``always``, where it cannot be forgotten.",
+      "additionalProperties": false,
+      "description": "Which packaged skills an agent gets.\n\n``always``: appended to the system prompt, part of its stable prefix. A bare list means this.\n``on_demand``: only a one-line index is in the prompt; the agent reads the body, and bundled ``reference/`` files,\nwith the ``skills`` plugin's tools. For what is large and seldom needed.",
       "properties": {
         "always": {
           "items": {
@@ -518,17 +519,12 @@
         }
       },
       "title": "SkillsConfig",
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
     "TimeoutConfig": {
-      "description": "Timeout configuration for agent execution to prevent deadlocks.",
+      "additionalProperties": false,
+      "description": "Safety limits of a run against a hang; none of them is a run timeout.",
       "properties": {
-        "status_queue_put_timeout": {
-          "default": 5.0,
-          "title": "Status Queue Put Timeout",
-          "type": "number"
-        },
         "llm_task_max_iterations": {
           "default": 864000,
           "title": "Llm Task Max Iterations",
@@ -546,11 +542,11 @@
         }
       },
       "title": "TimeoutConfig",
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
     "ToolConfig": {
-      "description": "Tool access control configuration",
+      "additionalProperties": false,
+      "description": "Which tools an agent may use. Patterns like ``file_ops/*``; ``*`` allows all.",
       "properties": {
         "allowed": {
           "anyOf": [
@@ -596,12 +592,11 @@
         }
       },
       "title": "ToolConfig",
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
     "ToolServerConfig": {
       "additionalProperties": true,
-      "description": "tool server configuration (matches type comment in mcp.yaml for default_config)",
+      "description": "One entry of ``plugins.servers``, and ``plugins.default_config``: a tool server or an agent.",
       "properties": {
         "type": {
           "default": "basic_agent",
@@ -718,7 +713,7 @@
     },
     "HookOverrideConfig": {
       "additionalProperties": false,
-      "description": "Operator override for one hook. Only the fields that are set apply.",
+      "description": "What the config sets for one hook; a field left out keeps the hook's own value.",
       "properties": {
         "enabled": {
           "anyOf": [

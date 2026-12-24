@@ -197,6 +197,13 @@ class TestAgentRunContinuesLikeAgentCli:
         assert run_env.seen["agents"] == ["config_default_agent"]
         assert run_env.seen["saved"].get("agent_name") == "config_default_agent"
 
+    def test_without_a_default_agent_the_server_basic_agent_stands(self, run_env):
+        servers = run_env.config.plugins.servers
+        servers["basic_agent"] = servers["config_default_agent"]
+        run_env.config.default_agent = None
+        _run(session_id="fresh-one")
+        assert run_env.seen["agents"] == ["basic_agent"]
+
     def test_an_explicit_profile_still_wins(self, run_env):
         _run(session_id="s1", llm_profile=AGENT_DEFAULT_PROFILE)
         assert run_env.seen["profile_info"].startswith(AGENT_DEFAULT_PROFILE + ":")

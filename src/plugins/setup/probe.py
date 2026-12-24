@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from agent_system.config.environment import ENV_PLACEHOLDER
-from agent_system.config.settings import get_tool_server_config
+from agent_system.config.settings import default_agent_name, get_tool_server_config
 from agent_system.llm.factory import close_client, create_llm_from_profile
 from agent_system.llm.models import ChatMessage
 from agent_system.llm.retry_utils import _status_code
@@ -27,7 +27,7 @@ PROBE_TIMEOUT = 60.0
 
 def default_chat_profile(config: Any) -> tuple[Optional[str], Optional[str]]:
     """(default agent, its first LLM profile); None where the configuration names none."""
-    agent = getattr(config, "default_agent", None)
+    agent = default_agent_name(config)
     server = get_tool_server_config(agent, config) if agent else None
     agent_config = getattr(server, "agent_config", None) if server else None
     if agent_config is None:

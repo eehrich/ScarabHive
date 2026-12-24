@@ -587,9 +587,27 @@ and key otherwise come from `AGENT_SERVER_URL` and `AGENT_ADMIN_API_KEY` /
 `AGENT_API_KEY` respectively; the key must belong to an admin. A password change
 revokes it — generate a new one afterwards.
 
-The `auth` section takes effect only after a restart: the server keeps the one it
-was started with, and reports a change on disk in the report
-(`report.auth`: "changed on disk: takes effect on a restart").
+Every file has to load: one that does not -- also an agent's file a glob
+matched, which a start would leave out -- fails the reload (HTTP 400, naming the
+file), and the server runs on as it was. Only a file the running configuration
+was loaded without may still be broken. The secrets files (`config/local.env`,
+`config/secrets.env`, `paths.secrets_file`) are read again: one that is there
+and cannot be read fails the reload too, a new or changed key
+counts from the reload on, a variable of the server's real environment still
+wins, and a key taken out of a file stays until a restart.
+
+What the server reads only at its start stays as it runs until a restart. The
+output lists what differs on disk under "Takes effect on a restart:", the JSON
+report has it in three fields:
+
+- `report.auth`: the `auth` section changed;
+- `report.restart`: a list -- changed keys of `default_agent`,
+  `external_servers`, `hooks`, `logging`, `network` (all but `ssl_verify`),
+  `paths`, `processes`, `session_archive`, `status` and `plugins.plugin_dirs`,
+  and servers that are new, switched off, of another type, or changed but
+  without a reload of their own;
+- `report.not_in_config`: servers that run on although no file names them any
+  more.
 
 ---
 

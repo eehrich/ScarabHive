@@ -12,15 +12,19 @@ unknown keywords were all test fixtures believing they configured something.
 """
 from __future__ import annotations
 
+import logging
+import re
 import sys
 from pathlib import Path
 
 import pytest
+import yaml
 from pydantic import ValidationError
 
 sys.path.insert(0, str(Path(__file__).parents[2] / "src"))
 
 from agent_system.config.models import AgentConfig
+from agent_system.config.settings import load_settings
 
 
 class TestUnknownKeysAreRejected:
@@ -44,10 +48,6 @@ class TestUnknownKeysAreRejected:
         """The measurement that justified the switch, pinned: no shipped
         agent_config block carries an unknown key. If one ever should, this
         names the file instead of letting bootstrap explode."""
-        import yaml
-
-        import re
-
         rejected = []
         scanned = 0
         declaring: set[Path] = set()   # files whose TEXT declares an agent_config
@@ -118,3 +118,41 @@ class TestUnknownKeysAreRejected:
             + "\n  ".join(str(p) for p in sorted(declaring ^ reached)))
         assert scanned >= len(declaring), f"{scanned} blocks from {len(declaring)} files"
         assert not rejected, "\n".join(rejected)
+
+
+def load(tmp_path, data):
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return load_settings(str(path))
+
+
+@pytest.mark.parametrize("entry, named", [
+    ({"agent_config": {"tools": {"allowed": ["*"], "block": ["terminal/*"]}}}, "agent_config.tools.block"),
+    ({"agent_config": {"hooks": {"enabeld": False}}}, "agent_config.hooks.enabeld"),
+    ({"agent_config": {"timeouts": {"session_lock_timout": 1.0}}}, "agent_config.timeouts.session_lock_timout"),
+    ({"agent_config": {"reasoning_loop": {"repetition_treshold": 0.9}}}, "agent_config.reasoning_loop.repetition_treshold"),
+    ({"agent_config": {"skills": {"allways": ["house-style"]}}}, "agent_config.skills.allways"),
+    ({"metadata": {"visibility": "ui", "min_rol": "admin"}}, "metadata.min_rol"),
+])
+def test_a_typo_in_a_nested_block_fails_the_start(tmp_path, entry, named):
+    """Dropped without a word, ``block:`` was an agent without a blocklist and ``min_rol:`` one without a gate."""
+    with pytest.raises(ValidationError, match=re.escape(f"plugins.servers.helper.{named}\n")):
+        load(tmp_path, {"plugins": {"servers": {"helper": {"type": "basic_agent", **entry}}}})
+
+
+def test_a_typo_in_an_external_servers_tools_fails_the_start(tmp_path):
+    with pytest.raises(ValidationError, match=re.escape("external_servers.remote_servers.probe.tools.block\n")):
+        load(tmp_path, {"external_servers": {"remote_servers": {"probe": {
+            "url": "https://mcp.example.com", "tools": {"block": ["delete"]}}}}})
+
+
+def test_a_timeout_a_release_took_out_is_named_once_and_costs_no_start(tmp_path, caplog, monkeypatch):
+    monkeypatch.setattr("agent_system.config.models.retired._named", set())
+    timeouts = {"status_queue_put_timeout": 5.0, "session_lock_timeout": 7.0}
+
+    with caplog.at_level(logging.WARNING):
+        servers = load(tmp_path, {"plugins": {"servers": {
+            name: {"type": "basic_agent", "agent_config": {"timeouts": timeouts}} for name in ("one", "two")}}}).plugins.servers
+
+    assert [server.agent_config.timeouts.session_lock_timeout for server in servers.values()] == [7.0, 7.0]
+    assert caplog.text.count("status_queue_put_timeout") == 1, caplog.text

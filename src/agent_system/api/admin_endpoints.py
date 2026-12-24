@@ -7,6 +7,7 @@ Provides administrative endpoints for user management.
 from __future__ import annotations
 
 from typing import List, Literal, Optional, Any, Dict
+import asyncio
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, status, Query, Request, Response
@@ -64,7 +65,7 @@ async def reload_config_endpoint(
     explicit trigger (also reachable via ``agent-cli reload``).
     """
     try:
-        report = reload_app_config(request.app)
+        report = await reload_app_config(request.app)
     except ConfigReloadUnavailable as e:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e))
     except ConfigReloadFailed as e:
@@ -83,8 +84,6 @@ class ServerLifecycleResponse(BaseModel):
 
 
 async def _end_server(action: Literal["stop", "restart"], current_user: User) -> ServerLifecycleResponse:
-    import asyncio
-
     from agent_system.services import lifecycle
 
     try:
@@ -123,20 +122,37 @@ class ConfigReloadFailed(ValueError):
     """The config on disk does not load; the running one stays."""
 
 
-def reload_app_config(app: Any) -> Dict[str, Any]:
+#: One reload at a time: of two at once, the one that read the files first could be the last to put its config in place.
+_reload_lock = asyncio.Lock()
+
+
+async def reload_app_config(app: Any) -> Dict[str, Any]:
     """Re-read the config on disk into *app* and refresh the live plugin instances; the report of
-    reload_plugin_configs. Shared by this endpoint and the Setup panel (a key written at runtime)."""
+    reload_plugin_configs, with what waits for a restart under ``restart`` (and ``auth``) where there is any. Shared by
+    this endpoint and the Setup panel (a key written at runtime)."""
+    # shielded: a request that is cancelled leaves its thread running, which must keep the lock until it is done
+    return await asyncio.shield(_one_reload_at_a_time(app))
+
+
+async def _one_reload_at_a_time(app: Any) -> Dict[str, Any]:
+    async with _reload_lock:
+        return await _reload_app_config(app)
+
+
+async def _reload_app_config(app: Any) -> Dict[str, Any]:
     cfg_service = getattr(app.state, "config_service", None)
     cfg_path = getattr(app.state, "config_path", None)
     if cfg_service is None:
         raise ConfigReloadUnavailable("config reload unavailable (no config service in app state)")
     try:
-        fresh = cfg_service.load_config(config_path=cfg_path, force_reload=True)
+        # in a thread, like all that touches no running server: the requests beside it go on meanwhile
+        fresh = await asyncio.to_thread(cfg_service.load_config, config_path=cfg_path, force_reload=True)
     except Exception as e:
         # Bad edit on disk: keep the running config untouched, report the error.
         raise ConfigReloadFailed(f"config failed to parse, nothing reloaded: {e}") from e
 
-    from agent_system.services.config_reload import reload_plugin_configs
+    from agent_system.services.config_reload import (keep_start_only, reload_plugin_configs, resolve_live_servers,
+                                                     servers_waiting_for_a_start)
 
     # Authentication is set up once, at start: the middleware, the signing key, the plugin route rules. A reloaded
     # auth section would change only what the app says -- who viewer_role takes for an admin, which panels a role
@@ -145,10 +161,16 @@ def reload_app_config(app: Any) -> Dict[str, Any]:
     running_auth = app.state.config.auth
     auth_changed = fresh.auth != running_auth
     fresh.auth = running_auth
-    report = reload_plugin_configs(fresh)
+    restart = keep_start_only(fresh, app.state.config)
+    resolved = await asyncio.to_thread(resolve_live_servers, fresh)
+    restart += await asyncio.to_thread(servers_waiting_for_a_start, fresh, resolved)
+    report = reload_plugin_configs(fresh, resolved)
     if auth_changed:
         report["auth"] = "changed on disk: takes effect on a restart"
         logger.warning("Config reload: the auth section changed on disk and takes effect on a restart only")
+    if restart:
+        report["restart"] = restart
+        logger.warning("Config reload: takes effect on a restart only: %s", "; ".join(restart))
     app.state.config = fresh  # subsequent reads see the fresh config
     return report
 

@@ -21,9 +21,6 @@ class TestMCPAuthConfig:
         assert config.type == "none"
         assert config.api_key is None
         assert config.api_key_header == "Authorization"
-        # Note: ssl_verify and timeout are now in centralized config, not MCPAuthConfig
-        assert config.max_retries == 3
-        assert config.retry_delay == 1.0
 
     def test_api_key_config(self):
         """Test API key authentication configuration"""

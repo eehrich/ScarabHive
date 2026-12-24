@@ -10,7 +10,8 @@
       "config/llm_openrouter.yaml"
     ],
     "./schemas/main-config.schema.json": [
-      "config/config.yaml"
+      "config/config.yaml",
+      "config/security.yaml"
     ],
     "./schemas/plugins-config.schema.json": [
       "config/plugins.yaml"

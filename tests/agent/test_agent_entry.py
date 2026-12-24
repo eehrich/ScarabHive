@@ -91,3 +91,26 @@ def test_an_unknown_name_names_the_agents_there_are():
         entry_agent("nowhere", _config(), ToolServerRegistry())
     assert "probe" in str(refused.value)
     assert isinstance(refused.value, ValueError), "callers (agent-run, pipeline plugins) catch ValueError"
+
+
+@pytest.mark.parametrize("named, enabled, expected", [
+    ("probe", True, "probe"), (None, True, "basic_agent"), (None, False, None), (None, None, None)])
+def test_the_agent_of_a_run_without_a_name(named, enabled, expected):
+    from agent_system.config.settings import default_agent_name
+
+    config = _config()
+    config.default_agent = named
+    if enabled is not None:
+        config.plugins.servers["basic_agent"] = ToolServerConfig(type="agent", enabled=enabled, agent_config=AgentConfig())
+
+    assert default_agent_name(config) == expected
+
+
+def test_a_config_that_names_no_default_agent_is_told_so():
+    """agent-cli and agent-run hand over what the config names: a made-up name would be reported as not found."""
+    config = _config()
+    assert config.default_agent is None, "fixture: this config names one"
+
+    with pytest.raises(NotAnAgent, match="default_agent") as refused:
+        entry_agent(config.default_agent, config, ToolServerRegistry())
+    assert refused.value.available == ["probe"]

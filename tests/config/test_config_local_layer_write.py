@@ -1,6 +1,10 @@
 """agent_system.config.local_layer: what the Setup panel and the install scripts write -- a key into config/local.env,
 this installation's own signing key named in config/local.yaml -- and that a start then takes it."""
 import os
+import subprocess
+import sys
+
+from pathlib import Path
 
 import pytest
 import yaml
@@ -9,7 +13,26 @@ from agent_system.auth.security import check_secret_key
 from agent_system.config import environment, local_layer, settings
 from agent_system.config.local_layer import ensure_signing_key, main, signing_key_at_restart, write_secret
 
+REPO = Path(__file__).resolve().parents[2]
 SHIPPED = "published-signing-key-replace-with-your-own-0000000000"  # config/config.yaml's, public
+#: A process that has read the secrets file and writes it a second later, or once somebody else has written.
+WRITES_LATE = """
+import sys, time
+from pathlib import Path
+from agent_system.config import local_layer
+
+write = local_layer.atomic_write_text
+
+def late(path, text):
+    print("has read", flush=True)
+    end = time.monotonic() + 1
+    while time.monotonic() < end and not path.exists():
+        time.sleep(0.01)
+    write(path, text)
+
+local_layer.atomic_write_text = late
+local_layer.write_secret(Path(sys.argv[1]), "FIRST", "v")
+"""
 
 
 @pytest.fixture
@@ -56,7 +79,38 @@ class TestWriteSecret:
 
         assert env.read_text(encoding="utf-8") == "# LAYER_TEST_KEY=example\nLAYER_TEST_KEY=real\n"
 
-    @pytest.mark.parametrize("name, value", [("1BAD", "v"), ("A B", "v"), ("OK", ""), ("OK", "   "),
+    @pytest.mark.skipif(os.name != "nt", reason="names differing in case are one variable on Windows only")
+    def test_a_line_in_another_case_is_the_same_variable(self, master):
+        """Left standing before the new line, the old value would win at the next start."""
+        env = master.parent / "local.env"
+        env.write_text("layer_test_key=old\nOTHER=kept\n", encoding="utf-8")
+
+        write_secret(master, "LAYER_TEST_KEY", "new")
+
+        assert env.read_text(encoding="utf-8") == "LAYER_TEST_KEY=new\nOTHER=kept\n"
+
+    def test_a_line_written_for_a_shell_is_replaced(self, master):
+        """Left standing before the new line, the old value would win at the next start."""
+        env = master.parent / "local.env"
+        env.write_text("export LAYER_TEST_KEY=old\nOTHER=kept\n", encoding="utf-8")
+
+        write_secret(master, "LAYER_TEST_KEY", "new")
+
+        assert env.read_text(encoding="utf-8") == "LAYER_TEST_KEY=new\nOTHER=kept\n"
+
+    def test_a_write_waits_for_that_of_another_process(self, master):
+        """The panel in the API, the setup tool in an agent-cli run: a lock of one process alone does not hold here."""
+        run = subprocess.Popen([sys.executable, "-c", WRITES_LATE, str(master)], cwd=REPO, text=True,
+                               env={**os.environ, "PYTHONPATH": str(REPO / "src")},
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        assert run.stdout.readline().strip() == "has read", run.communicate(timeout=30)[1]
+
+        write_secret(master, "SECOND", "v")
+
+        assert (run.communicate(timeout=60)[1], run.returncode) == ("", 0)
+        assert settings._read_secrets_file(master.parent / "local.env") == {"FIRST": "v", "SECOND": "v"}
+
+    @pytest.mark.parametrize("name, value", [("1BAD", "v"), ("A B", "v"), ("lower_case", "v"), ("OK", ""), ("OK", "   "),
                                              ("OK", "two\nlines"), ("OK", "nul\0"), ("OK", '"quoted"'),
                                              ("OK", "a\u2028AUTH_SECRET_KEY=mine"), ("OK", "a\x85B=c"),
                                              ("OK", "a\x0cB=c"), ("OK", "tab\there")])

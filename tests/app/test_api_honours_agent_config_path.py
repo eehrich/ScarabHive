@@ -26,8 +26,7 @@ from agent_system import own_console
 
 def _config(tmp_path, extra=""):
     config = tmp_path / "config.yaml"
-    # false would make build_app write PYTHONHTTPSVERIFY and friends into os.environ, where nothing restores them
-    config.write_text('name: "probe-hive"\nversion: "9.9.9"\nnetwork:\n  ssl_verify: true\n' + extra,
+    config.write_text('name: "probe-hive"\nversion: "9.9.9"\nnetwork:\n  disable_cache: true\n' + extra,
                       encoding="utf-8")
     return config
 
@@ -130,7 +129,10 @@ def test_the_early_log_is_written_in_the_working_directory(monkeypatch, tmp_path
 
     app_mod.build_app(str(config))
 
-    assert (tmp_path / "logs" / "api.log").is_file()
+    early = tmp_path / "logs" / "api.log"
+    assert early.is_file()
+    # until the configured logging is set up, all the start says goes there
+    assert "AgentSystem API Server STARTING" in early.read_text(encoding="utf-8")
 
 
 def test_a_working_directory_it_cannot_write_to_does_not_stop_the_start(monkeypatch, tmp_path):

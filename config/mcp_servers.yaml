@@ -10,7 +10,6 @@ external_servers:
   # Connection settings
   connection:
     timeout: 5.0
-    parallel_connect: true
 
   # Caching configuration
   cache:
@@ -20,11 +19,8 @@ external_servers:
 
   # Remote MCP server definitions
   #
-  # CAREFUL when adding these from another file: a config included AFTER this
-  # one that declares `external_servers.remote_servers` REPLACES this whole
-  # block rather than merging into it -- its siblings `connection` and `cache`
-  # do merge. The servers below would silently disappear. Declare external
-  # servers here, in this file.
+  # Another included file may add servers under the same key. A name that is in
+  # both is merged key by key, the later file wins.
   remote_servers:
     # --- A local server over stdio --------------------------------------
     # The only stdio entry here, hence the detail: with transport stdio the
@@ -50,8 +46,6 @@ external_servers:
       # server never starts -- ask `npm view <package> version`.
       args: ["-y", "@modelcontextprotocol/server-everything@2026.8.31"]
       description: Protocol reference MCP server (example + smoke test)
-      features:
-        tools: true
 
     # --- The same server, from disk instead of on demand -----------------
     # external/ is gitignored: after a fresh checkout it is EMPTY and this
@@ -77,8 +71,6 @@ external_servers:
       command: node
       args: ["external/mcp/node_modules/@modelcontextprotocol/server-everything/dist/index.js"]
       description: Like 'everything', but from external/mcp instead of via npx
-      features:
-        tools: true
 
     # --- Trying out a server that asks the person --------------------------
     # A few pretend tools (book a table, order a pizza, connect an account)
@@ -154,8 +146,6 @@ external_servers:
       args: ["-y", "@playwright/mcp@0.0.83", "--browser", "msedge", "--headless", "--isolated",
              "--idle-timeout", "600000", "--output-dir", "data/playwright_mcp"]
       description: Headless browser (Playwright MCP) -- pages, clicks, console, screenshots
-      features:
-        tools: true
       tools:
         # run_code_unsafe runs Playwright code in the server's node process --
         # on this host, with our rights. file_upload hands any local file to a
@@ -198,5 +188,3 @@ external_servers:
         # Otherwise the package sends prompts + screenshots to a third-party
         # Supabase.
         BLENDER_MCP_DISABLE_TELEMETRY: "true"
-      features:
-        tools: true

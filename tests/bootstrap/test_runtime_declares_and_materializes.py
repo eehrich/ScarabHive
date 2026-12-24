@@ -75,10 +75,10 @@ def test_materialize_applies_the_instance_config():
 
     agent = runtime.materialize("probe_meta")
 
-    assert agent._description == "what this instance is"
-    assert agent._metadata["version"] == "9.9"
+    assert agent.server_config.description == "what this instance is"
+    assert agent.server_config.metadata.version == "9.9"
     assert agent._tool_public is True and agent._tool_visible is True
-    assert agent._self_tool_descriptions == {"probe_meta_execute_task": "run it"}
+    assert agent.server_config.self_tool_descriptions == {"probe_meta_execute_task": "run it"}
 
 
 def test_visibility_defaults_to_private():
@@ -169,7 +169,7 @@ def test_the_manifest_supplies_the_visibility_when_the_instance_does_not(tmp_pat
 def test_the_direct_agent_type_stays_out_of_the_plugin_registry():
     """Asymmetry kept from bootstrap on purpose: the ``type: agent`` branch
     registered its agent in the ToolServerRegistry and did nothing else -- no plugin
-    registry, no metadata, no description, no visibility. No shipped config
+    registry, no visibility. No shipped config
     uses the type, so both readings are equivalent today; this pins the one
     that keeps behaviour identical rather than the one that looks tidier."""
     runtime = Runtime(_config({"probe_direct": ToolServerConfig(
@@ -182,7 +182,6 @@ def test_the_direct_agent_type_stays_out_of_the_plugin_registry():
 
     assert agent.registry is runtime.registry, "the shared registry it always got"
     assert "probe_direct" not in plugin_tool_registry.plugin_servers
-    assert getattr(agent, "_description", None) is None, "the direct branch applied no description"
     assert agent._tool_public is False, "visibility 'both' was applied although the branch never did"
 
 
@@ -285,3 +284,74 @@ def test_materialize_injects_the_session_service():
     agent = runtime.materialize("probe_session")
 
     assert agent._session_service is session_service
+
+
+def _flaky_plugin(tmp_path: Path) -> Path:
+    """A plugin root with ``flaky_probe``, whose first build fails and whose second would work."""
+    flaky = tmp_path / "plugins_probe" / "flaky_probe"
+    flaky.mkdir(parents=True)
+    (flaky / "plugin.toml").write_text('[plugin]\nname = "flaky_probe"\n', encoding="utf-8")
+    (flaky / "plugin.py").write_text(
+        "BUILT = []\n\n\ndef PLUGIN_FACTORY(name, system_config, server_config):\n    BUILT.append(name)\n"
+        "    if len(BUILT) == 1:\n        raise OSError('database is locked')\n    return object()\n", encoding="utf-8")
+    return flaky.parent
+
+
+@pytest.mark.asyncio
+async def test_a_server_the_start_left_out_is_built_by_nobody_else(tmp_path, monkeypatch):
+    """The tool integration is initialized after the start, in every process. It built what it did not find, from
+    the raw entry: an agent without default_config's blocks, its list syntax unread, no shared registry."""
+    from agent_system.tools.integration import initialize_tools, shutdown_tools
+
+    flaky_root = _flaky_plugin(tmp_path)
+    mixes = _agent_server()
+    mixes.agent_config = AgentConfig(llm_profile="normal", tools={"allowed": ["+skills/*", "file_ops/*"]})
+    config = _config({"healthy": _agent_server(), "mixes_syntaxes": mixes,
+                      "flaky": ToolServerConfig(type="flaky_probe", enabled=True)},
+                     plugin_dirs=[str(REPO / "src" / "plugins"), str(flaky_root)])
+    monkeypatch.setattr(Runtime, "last_started", Runtime.last_started)  # start() sets it: given back afterwards
+
+    runtime = Runtime(config).start()
+    assert len(runtime.problems) == 2, f"fixture: {runtime.problems}"
+    await initialize_tools(config)
+    try:
+        assert list(plugin_tool_registry.plugin_servers) == ["healthy"] == runtime.registry.list()
+    finally:
+        await shutdown_tools()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("started", [True, False], ids=["after a start that built nothing", "with no start before it"])
+async def test_the_tool_integration_starts_the_servers_only_where_nothing_has(tmp_path, monkeypatch, started):
+    """An empty registry is no sign that nothing started: every server may have failed, and a second start would
+    run each constructor again. `agent-cli hooks` and `mcp` start nothing themselves and need it."""
+    from agent_system.tools.integration import initialize_tools, shutdown_tools
+
+    config = _config({"flaky": ToolServerConfig(type="flaky_probe", enabled=True)},
+                     plugin_dirs=[str(_flaky_plugin(tmp_path))])
+    monkeypatch.setattr(Runtime, "last_started", None)
+    if started:
+        assert Runtime(config).start().problems, "fixture: the first build did not fail"
+    await initialize_tools(config)
+    try:
+        assert plugin_tool_registry.plugin_servers == {}
+        assert bool(Runtime.last_started.problems), "the servers were started a second time"
+    finally:
+        await shutdown_tools()
+
+
+@pytest.mark.asyncio
+async def test_a_plugin_nobody_configured_can_be_registered_after_the_start(tmp_path, monkeypatch):
+    """register_plugin builds from what the Runtime discovered: a plugin's way to add one that is in no config."""
+    extra = tmp_path / "plugins_probe" / "extra_probe"
+    extra.mkdir(parents=True)
+    (extra / "plugin.toml").write_text('[plugin]\nname = "extra_probe"\n', encoding="utf-8")
+    (extra / "plugin.py").write_text(
+        "class Probe:\n    async def call(self, action, params):\n        return {'said': action}\n\n\n"
+        "def PLUGIN_FACTORY(name, system_config, server_config):\n    return Probe()\n", encoding="utf-8")
+    monkeypatch.setattr(Runtime, "last_started", None)
+    Runtime(_config({}, plugin_dirs=[str(extra.parent)])).start()
+
+    await plugin_tool_registry.register_plugin("extra_probe")
+
+    assert await plugin_tool_registry.call_plugin_tool("extra_probe", "hello", {}) == {"said": "hello"}

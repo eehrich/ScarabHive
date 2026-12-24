@@ -31,7 +31,7 @@ def app(tmp_path, monkeypatch):
     app.state.plugins_saw = []
     # the live plugin instances refresh from the reloaded config: what they are handed is recorded
     monkeypatch.setattr(config_reload, "reload_plugin_configs",
-                        lambda fresh: app.state.plugins_saw.append(fresh.auth.enabled) or {"refreshed": []})
+                        lambda fresh, resolved: app.state.plugins_saw.append(fresh.auth.enabled) or {"refreshed": []})
     app.dependency_overrides[require_admin] = lambda: SimpleNamespace(username="root")
     return app
 

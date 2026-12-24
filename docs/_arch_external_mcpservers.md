@@ -358,13 +358,7 @@ async def health_check_loop():
 
 ### 5.3 Parallel Connection
 
-**Configuration in `external_servers:` section:**
-```yaml
-external_servers:
-  connection:
-    timeout: 5.0
-    parallel_connect: true  # Connect to all servers concurrently
-```
+Connecting is always concurrent; `external_servers.connection.timeout` bounds each attempt.
 
 **Implementation** (`src/plugins/mcp_client/manager.py`):
 ```python
@@ -386,9 +380,6 @@ async def connect_all(self) -> Dict[str, Optional[str]]:
             results[name] = None
     return results
 ```
-
-Note: `parallel_connect` is configured and modelled but has never been read --
-connecting is always concurrent (`asyncio.gather`).
 
 ---
 
@@ -520,8 +511,6 @@ external_servers:
       enabled: true
       description: My MCP Server
       transport: streaming  # HTTP streaming
-      features:
-        tools: true
       auth:
         type: api_key
         api_key: ${MCP_API_KEY}
@@ -579,7 +568,7 @@ external_servers:
 **Rationale:**
 - Faster startup (5s → 1s with 5 servers)
 - Better user experience
-- Always on (`parallel_connect` is not read)
+- Always on, no switch
 
 **Status:** Accepted
 

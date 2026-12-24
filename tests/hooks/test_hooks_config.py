@@ -169,9 +169,8 @@ def test_a_wrongly_shaped_hooks_section_in_an_include_fails_the_load(tmp_path, m
         config_path = _config_dir(tmp_path, first, later_yaml="hooks: []\n")
     monkeypatch.delenv("AGENT_CONFIG_PATH", raising=False)
 
-    from pydantic import ValidationError
     from agent_system.config.settings import load_settings
-    with pytest.raises(ValidationError, match="hooks"):
+    with pytest.raises(ValueError, match="hooks"):
         load_settings(str(config_path))
 
 

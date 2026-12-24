@@ -15,13 +15,14 @@ from __future__ import annotations
 import codecs
 import json
 import math
+import os
 import re
 from pathlib import Path
 from typing import Any
 
 from ruamel.yaml.comments import CommentedMap
 
-from agent_system.config.environment import text_encoding
+from agent_system.config.environment import environment_at_restart, text_encoding
 from agent_system.config.layers import AUTH_RULE_SECTIONS, LOCAL_CONFIG, MASTER_ONLY_SECTIONS, _named_includes, \
     config_files, pending, read_config_bytes, read_layers, read_master
 from agent_system.llm import pricing
@@ -31,7 +32,7 @@ from plugins.agent_editor.errors import StoreError
 from plugins.agent_editor.yaml_text import dump, render, to_node, unified_diff, update_node
 
 from . import llm_models
-from .llm_models import WRITING, _Plan, _read, _rel
+from .llm_models import _Plan, _read, _rel
 
 TARGETS = ("config", "local")
 #: A key whose value is a secret -- and everything below it: in a file it may only name a variable (`${NAME}`,
@@ -282,7 +283,7 @@ def write(cfg_path: Path, keys: Any, value: Any, target: str, dry_run: bool = Tr
         raise StoreError(400, f"{keys[0]} is read from the master config file only: write it with target config")
     if not remove:
         _check_secrets(value, keys)
-    with WRITING:
+    with llm_models.sole_writer(cfg_path, dry_run):
         broken_before = llm_models._broken(cfg_path)
         plans = [plan_at(cfg_path, _target(cfg_path, keys, target), keys, value, remove)]
         if remove and not plans[0].diff:
@@ -300,7 +301,9 @@ def write(cfg_path: Path, keys: Any, value: Any, target: str, dry_run: bool = Tr
             try:
                 llm_models._verify(cfg_path, broken_before)
             except StoreError as error:   # the loader's message may quote a value it expanded from a variable
-                raise StoreError(error.status, hide_environment(str(error), _secret_names(cfg_path.parent))) from None
+                filled_in = environment_at_restart(str(cfg_path), remember=False)
+                names = _secret_names(cfg_path.parent) | (set(filled_in) - set(os.environ))
+                raise StoreError(error.status, hide_environment(str(error), names, filled_in)) from None
         if not dry_run:
             llm_models.apply(changes)
     return result
@@ -330,7 +333,7 @@ def write_price(model: Any, price: Any, dry_run: bool = True, remove: bool = Fal
         raise StoreError(400, "model is the provider's model id, as a model entry's `model` field names it")
     new = None if remove else check_price(price)
     path = pricing.DEFAULT_PRICING_PATH
-    with WRITING:
+    with llm_models.sole_writer(path, dry_run):
         plan = plan_at(path.parent / "config.yaml", path, [model], new, remove)
         if remove and not plan.diff:
             raise StoreError(404, f"{plan.rel} has no price for {model!r}")

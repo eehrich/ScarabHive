@@ -130,6 +130,7 @@ async def run_woken_turn(app: Any, presence: SessionPresence, session_id: str, u
         load_session_settings,
         usable_session_defaults,
     )
+    from agent_system.config.settings import default_agent_name
     from agent_system.core.request_context import (
         register_request_user,
         release_request_user_tree,
@@ -145,7 +146,7 @@ async def run_woken_turn(app: Any, presence: SessionPresence, session_id: str, u
     manager = app_state.session_service.session_manager
     stored_agent, stored_llm = await load_session_settings(manager, user_id, session_id)
     usable_agent, usable_llm = usable_session_defaults(stored_agent, stored_llm, config)
-    agent_name = choose_agent_name(None, usable_agent, getattr(config, "default_agent", None) or ctx.agent.name)
+    agent_name = choose_agent_name(None, usable_agent, default_agent_name(config) or ctx.agent.name)
     try:
         agent, _, _ = get_agent_with_overrides(ctx, agent_name, requester=user_id)
         llm_profile = choose_llm_profile(None, usable_llm, stored_agent, agent.name,

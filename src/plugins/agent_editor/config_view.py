@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
 from agent_system.auth.agent_access import agent_allowed
 from agent_system.config.environment import ENV_PLACEHOLDER
@@ -45,13 +45,14 @@ def placeholders(value: Any) -> set[str]:
     return set()
 
 
-def hide_environment(text: str, names: set[str]) -> str:
-    """`text` with the values of these variables (`MIN_MASKED_LENGTH` characters or more) shown as `${NAME}`.
+def hide_environment(text: str, names: set[str], environ: Mapping[str, str] = os.environ) -> str:
+    """`text` with the values of these variables (`MIN_MASKED_LENGTH` characters or more) shown as `${NAME}`; `environ`
+    is what the loader expanded from.
 
     For error messages: they quote what the loader expanded -- from the variables the files name, and from those an
     entry that was sent names. Other environment values cannot be in them, and stay readable words.
     """
-    values = {name: os.environ[name] for name in names if len(os.environ.get(name, "")) >= MIN_MASKED_LENGTH}
+    values = {name: environ[name] for name in names if len(environ.get(name, "")) >= MIN_MASKED_LENGTH}
     for name, value in sorted(values.items(), key=lambda item: len(item[1]), reverse=True):
         text = text.replace(value, f"${{{name}}}")
     return text
@@ -203,7 +204,7 @@ def _secret_names(config_dir: Path) -> set[str]:
     config/local.env and secrets.env."""
     from agent_system.config.settings import _read_secrets_file, secrets_files
     names: set[str] = set()
-    for path in secrets_files(config_dir / "config.yaml"):
+    for path in secrets_files(config_dir / "config.yaml", remember=False):
         try:
             names |= set(_read_secrets_file(path)) if path.is_file() else set()
         except (OSError, ValueError):  # the loader starts without it then, and says so

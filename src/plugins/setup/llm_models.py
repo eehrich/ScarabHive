@@ -13,22 +13,23 @@ config/local.env through the Setup panel's keys.
 from __future__ import annotations
 
 import codecs
+import contextlib
 import copy
 import re
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Collection, NamedTuple, Optional
+from typing import Any, Collection, Iterator, NamedTuple, Optional
 
 import yaml
 from ruamel.yaml.comments import CommentedMap
 
 from agent_system.api.agent_routes import route_host
-from agent_system.config import local_layer
 from agent_system.config.inheritance import _resolve_model_inheritance
-from agent_system.config.environment import text_encoding
+from agent_system.config.environment import ENV_PLACEHOLDER, text_encoding
 from agent_system.config.layers import LOCAL_CONFIG, config_files, pending, read_config_bytes, read_config_text, \
     read_layers
-from agent_system.config.settings import get_tool_server_config, load_settings
+from agent_system.config.local_layer import writing
+from agent_system.config.settings import get_tool_server_config, preview_settings
 from agent_system.llm.pricing import load_pricing
 from agent_system.utils import yaml_io
 from plugins.agent_editor.config_view import quiet_loader
@@ -39,12 +40,8 @@ from plugins.agent_editor.yaml_text import dump, render, to_node, unified_diff, 
 SECTIONS = ("models", "profiles")
 TARGETS = ("config", "local")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z")
-VARIABLE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}\Z")
 #: What a listing shows of a model, resolved through `extends`.
 SHOWN = ("provider", "model", "base_url", "context_window", "max_tokens", "thinking_level")
-#: One write at a time: two saves would read the same file and the later one drop the other's change -- the lock
-#: the other writers of config/local.yaml (the signing key) take too.
-WRITING = local_layer.WRITING
 #: A key that names a chat profile: an agent's llm_profile, llm_profile_worker, a default_profile ...
 PROFILE_KEY = re.compile(r"(?:\A|_)profile(?:_advanced|_worker)?\Z")
 
@@ -199,13 +196,27 @@ def _check_entry(value: Any, path: str = "") -> None:
     """No key in an entry: `api_key` names a variable, and its value lives in config/local.env."""
     if isinstance(value, dict):
         for key, item in value.items():
-            if key == "api_key" and item is not None and not (isinstance(item, str) and VARIABLE.match(item.strip())):
+            if key == "api_key" and item is not None and not (
+                    isinstance(item, str) and ENV_PLACEHOLDER.fullmatch(item.strip())):
                 raise StoreError(400, f"{path}api_key must name a variable like ${{OPENROUTER_API_KEY}}: the key "
                                       "itself is entered in the Setup panel (API keys), never in a config file")
             _check_entry(item, f"{path}{key}.")
     elif isinstance(value, list):
         for item in value:
             _check_entry(item, path)
+
+
+@contextlib.contextmanager
+def sole_writer(cfg_path: Path, dry_run: bool) -> Iterator[None]:
+    """The lock of all who write the files beside *cfg_path* (local_layer.writing); none for a dry run, which a folder
+    this process may not write to shows too. StoreError where it is not to be had."""
+    with contextlib.ExitStack() as held:
+        if not dry_run:
+            try:
+                held.enter_context(writing(cfg_path))
+            except OSError as error:
+                raise StoreError(400, f"{cfg_path.parent.name}/ cannot be written: {error}") from None
+        yield
 
 
 def write(cfg_path: Path, section: str, name: str, new: Optional[dict], target: str,
@@ -233,7 +244,7 @@ def write(cfg_path: Path, section: str, name: str, new: Optional[dict], target: 
         _check_entry(new)
         if section == "profiles" and not new.get("model_ref") and target == "config":
             raise StoreError(400, "a profile needs model_ref: the model entry it uses")
-    with WRITING:
+    with sole_writer(cfg_path, dry_run):
         files, local = _defined(cfg_path)
         if create and (files[section].get(name) or name in local[section]):
             raise StoreError(409, f"a {section[:-1]} named {name!r} exists already: open it to change it, or choose "
@@ -411,7 +422,7 @@ def _verify(cfg_path: Path, broken_before: set[str]) -> None:
     itself is there: every file a write goes into is one the loader reads.)"""
     with quiet_loader():
         try:
-            load_settings(str(cfg_path))
+            preview_settings(str(cfg_path))
         except Exception as error:  # noqa: BLE001 -- anything the loader refuses is the reason to put it back
             raise StoreError(422, f"the configuration does not load with this change, nothing kept: {error}")
     broken = sorted(_broken(cfg_path) - broken_before)

@@ -1,12 +1,4 @@
-"""
-Configuration models for AgentSystem.
-
-This module provides Pydantic models that match the new YAML configuration
-structure with config.yaml as the master configuration and included files
-for LLM and tool server configurations.
-
-One module per part of that structure; every name is importable from here, as
-it was when this package was a single file:
+"""The pydantic models of the configuration, one module per part of it; every name is importable from here.
 
 - ``llm``              -- ``llm_system:``: chat, TTS and decision models and their profiles
 - ``agent``            -- an agent's ``agent_config`` and the ``plugins:`` section whose
@@ -47,9 +39,7 @@ from .agent import (
 )
 from .external_servers import (
     ExternalServerCacheConfig,
-    ExternalServerConfig,
     ExternalServerConnectionConfig,
-    ExternalServersConfig,
     MCPAuthConfig,
     MCPServersConfig,
     RemoteMCPConfig,
@@ -62,6 +52,7 @@ from .auth import (
     LLMSecurityConfig,
     MailConfig,
     PasswordResetConfig,
+    PluginOverride,
     PluginSecurityConfig,
     RegistrationConfig,
 )
@@ -79,7 +70,6 @@ from .system import (
     SessionPresenceConfig,
     SkillsSystemConfig,
     StatusConfig,
-    VisionConfig,
     strip_empty_yaml_keys,
 )
 
@@ -113,9 +103,7 @@ __all__ = [
     "resolve_llm_params",
     # external_servers
     "ExternalServerCacheConfig",
-    "ExternalServerConfig",
     "ExternalServerConnectionConfig",
-    "ExternalServersConfig",
     "MCPAuthConfig",
     "MCPServersConfig",
     "RemoteMCPConfig",
@@ -127,6 +115,7 @@ __all__ = [
     "LLMSecurityConfig",
     "MailConfig",
     "PasswordResetConfig",
+    "PluginOverride",
     "PluginSecurityConfig",
     "RegistrationConfig",
     # system
@@ -143,6 +132,5 @@ __all__ = [
     "SessionPresenceConfig",
     "SkillsSystemConfig",
     "StatusConfig",
-    "VisionConfig",
     "strip_empty_yaml_keys",
 ]

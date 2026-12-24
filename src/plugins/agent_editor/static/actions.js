@@ -199,10 +199,14 @@ export async function reloadConfig() {
     const answer = await api(RELOAD_CONFIG, { method: 'POST' });
     const errors = answer.report?.errors ?? [];
     const count = answer.report?.refreshed?.length ?? 0;
+    const waiting = [...(answer.report?.not_in_config ?? []).map((name) => `server ${name}: no longer in the config`),
+      ...(answer.report?.restart ?? [])];
     if (errors.length) {
       toast(`Config reloaded with errors: ${errors.map((one) => `${one.server}: ${one.error}`).join('; ')}`, { kind: 'warn' });
     } else {
-      toast(`Config reloaded: ${plural(count, 'server')} refreshed`, { kind: 'ok' });
+      const rest = waiting.length > 5 ? ` and ${waiting.length - 5} more` : '';
+      toast(`Config reloaded: ${plural(count, 'server')} refreshed${waiting.length ? `; needs a restart: ${waiting.slice(0, 5).join(', ')}${rest}` : ''}`,
+        { kind: waiting.length ? 'warn' : 'ok' });
     }
     await refreshAll();
     // unsaved edits keep the form as it is: only what the running app has is asked for again

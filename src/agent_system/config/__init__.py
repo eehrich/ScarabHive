@@ -1,7 +1,4 @@
-"""Configuration package for the Agent System.
-
-This package provides configuration loading and model definitions.
-"""
+"""The configuration: its models (models/) and the loader (settings.py)."""
 
 from .models import (
     AgentSystemConfig,

@@ -13,58 +13,57 @@ import logging
 from pydantic import BaseModel, ConfigDict, Field, field_validator, ValidationInfo, model_validator
 from typing import Literal, Optional, Dict, List, Any
 
+from .auth import Role
 from .llm import LLMModelConfig
+from .retired import without_retired_keys
 
 logger = logging.getLogger(__name__)
 
 
-# ===========================
-# Tool server configuration Models
-# ===========================
-
 class ToolConfig(BaseModel):
-    """Tool access control configuration"""
-    allowed: Optional[List[str]] = Field(default_factory=list)  # list of allowed tools (use "*" to allow all tools)
-    blocked: Optional[List[str]] = Field(default_factory=list)  # list of blocked tools
-    # Allowed tools whose schema is held back until the model loads it with
-    # tool_search (servers/agent/deferred_tools.py). Read for agents only; an
-    # external MCP server entry (RemoteMCPConfig.tools) ignores it.
+    """Which tools an agent may use. Patterns like ``file_ops/*``; ``*`` allows all."""
+    model_config = ConfigDict(extra="forbid")
+
+    allowed: Optional[List[str]] = Field(default_factory=list)
+    blocked: Optional[List[str]] = Field(default_factory=list)  # wins over allowed
+    # Allowed tools whose schema is held back until the model loads it with tool_search
+    # (servers/agent/deferred_tools.py). For agents only: an external MCP server's entry ignores it.
     deferred: Optional[List[str]] = Field(default_factory=list)
 
-    def __init__(self, **data):
-        # Normalize an explicit None to [] -- but only for keys that were
-        # actually given. Injecting absent keys would mark them as "set",
-        # so model_dump(exclude_unset=True) in the server-inheritance
-        # resolver would export phantom empty lists that wipe parent lists.
-        for key in ("allowed", "blocked", "deferred"):
-            if key in data and data[key] is None:
-                data[key] = []
-        super().__init__(**data)
+    @model_validator(mode="before")
+    @classmethod
+    def _an_empty_key_sets_nothing(cls, data: Any) -> Any:
+        """``blocked:`` with every line under it commented out counts as absent: set, it would replace the list
+        of the agent this one inherits from. ``[]`` clears that list."""
+        return {key: value for key, value in data.items() if value is not None} if isinstance(data, dict) else data
 
 
 class HooksConfig(BaseModel):
-    """Hook system configuration for individual agents."""
-    enabled: bool = True  # Global switch: enable/disable all hooks for this agent
-    overrides: Dict[str, Dict[str, Any]] = Field(default_factory=dict)  # Per-hook config (enabled, timeout, custom config, etc.)
+    """An agent's own hook switches, over the global ``hooks:`` section (docs/plugin_hooks.md)."""
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True  # false: no hook runs for this agent
+    # full hook name -> {enabled: ...}; any other key reaches the hook as context.hook_config
+    overrides: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
 
 
 class TimeoutConfig(BaseModel):
-    """Timeout configuration for agent execution to prevent deadlocks."""
-    # Queue handler timeouts
-    status_queue_put_timeout: float = 5.0  # Timeout for status queue.put() operations (seconds)
-    
-    # LLM task polling timeout - safety net only!
-    # For batch mode: The actual timeout is controlled by max_wait_hours in llm.yaml
-    # For sync mode: The actual timeout is controlled by request_timeout in model config
-    # This is just a safety net for truly stuck calls (default: 24 hours)
-    llm_task_max_iterations: int = 864000  # 864000 * 0.1s = 24 hours safety net
-    
-    # Session lock timeout
-    session_lock_timeout: float = 5.0  # Timeout for acquiring session lock (seconds)
-    
-    # Tool cleanup timeout
-    tool_cleanup_timeout: float = 30.0  # Timeout for tool cleanup during cancellation (seconds)
-    
+    """Safety limits of a run against a hang; none of them is a run timeout."""
+    model_config = ConfigDict(extra="forbid")
+
+    # Polls of 0.1 s for an LLM call that never ends: 24 hours. The real limits are the model's request_timeout and,
+    # in a batch, max_wait_hours (llm.yaml).
+    llm_task_max_iterations: int = 864000
+
+    session_lock_timeout: float = 5.0  # seconds to wait for a session's lock
+
+    tool_cleanup_timeout: float = 30.0  # seconds a cancelled tool has to clean up
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_retired_keys(cls, data: Any) -> Any:
+        return without_retired_keys(data, "agent_config.timeouts", "status_queue_put_timeout")
+
 
 class LoopDetectionConfig(BaseModel):
     """Configuration for tool call loop detection.
@@ -81,28 +80,19 @@ class LoopDetectionConfig(BaseModel):
 
 
 class ReasoningLoopConfig(BaseModel):
-    """Configuration for reasoning loop detection.
+    """A model that repeats itself inside its own thinking: the run loop aborts the call and asks the same model once
+    more.
 
-    Catches a model that is stuck inside its own THINKING and keeps paying
-    for it — measured: one run spent 65.535 reasoning tokens over 20 minutes
-    repeating a single sentence. The run loop aborts such a call and retries
-    the same model once.
-
-    Only the two knobs worth turning live here. The measurement geometry
-    (window size, check interval, compared piece length) stays in
-    ``servers/agent/reasoning_loop.py``: those three were calibrated TOGETHER
-    with the threshold, so changing one here would quietly make the threshold
-    mean something else.
+    The measurement itself (window, interval, compared length) is no setting: it is calibrated together with the
+    threshold (servers/agent/reasoning_loop.py).
     """
-    enabled: bool = True  # Enable/disable reasoning loop detection
-    # Measured over 4.916 stored runs: the worst healthy window scored 0.19,
-    # the two stuck runs 0.90 and 0.95. Anything in 0.30..0.60 caught both
-    # with zero false alarms, so this sits in the middle of an empty gap.
-    repetition_threshold: float = 0.5
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    repetition_threshold: float = 0.5  # healthy runs stay below 0.2, stuck ones score above 0.9
 
 
-# Not overridable via agent_config.llm_params: these fields define the
-# IDENTITY of the model (that is what llm_profile / llm.yaml are for).
+# Not overridable via agent_config.llm_params: they say WHICH model it is, llm_profile's and llm.yaml's job.
 LLM_PARAMS_PROTECTED_FIELDS = frozenset({
     "provider", "model", "api_key", "base_url", "batch_provider", "ollama_mode",
 })
@@ -111,50 +101,28 @@ LLM_PARAMS_PROTECTED_FIELDS = frozenset({
 def resolve_llm_params(
     params: Optional[Dict[str, Any]], profile: str
 ) -> Optional[Dict[str, Any]]:
-    """Effective flat LLM params for ONE profile.
+    """The flat LLM params *params* sets for one profile, a primary or a fallback alike.
 
-    Flat form ({param: value}) applies unchanged to every profile the
-    caller applies it to. Profile-keyed form ({profile: {param: value}})
-    resolves to merge("*", params[profile]) — the specific entry
-    wins. Detection is unambiguous: flat keys are LLMModelConfig
-    field names, profile keys are not (mixed forms are rejected by the
-    AgentConfig validator at config load).
+    The flat form ({param: value}) holds for every profile. The profile-keyed one ({profile: {param: value}}) gives
+    the ``"*"`` entry with the profile's own over it. Flat keys are LLMModelConfig fields, profile keys are not;
+    AgentConfig refuses a mix.
     """
     if not params:
         return None
     if any(k in LLMModelConfig.model_fields for k in params):
-        return params  # Flat-Form
+        return params
     merged = {**(params.get("*") or {}), **(params.get(profile) or {})}
     return merged or None
-
-
-# Fallback profiles use the same resolve_llm_params semantics as the
-# primary models: flat form and "*" apply to ALL chain members,
-# the exactly keyed entry wins. Whoever sets "*" decides this
-# deliberately for the whole chain — cross-provider compatibility of the
-# values is up to the operator (profile-keyed entries allow
-# fine control per model).
 
 
 class SkillsConfig(BaseModel):
     """Which packaged skills an agent gets.
 
-    ``always`` skills are appended to the system prompt at render time — the
-    agent HAS the knowledge, it does not have to ask for it. Deterministic and
-    cache-friendly (part of the stable prefix).
-
-    Accepts a bare list as shorthand, so both forms work::
-
-        skills: ["house-style"]              # == always: ["house-style"]
-        skills:
-          always: ["house-style"]
-
-    ``on_demand`` skills are NOT put in the prompt — only a one-line index of
-    them is, so the agent knows they exist and can pull the body (and any
-    bundled ``reference/`` files) with the ``skills`` plugin's tools. Use it for
-    material that is large and only occasionally needed; anything the agent
-    needs most of the time belongs in ``always``, where it cannot be forgotten.
+    ``always``: appended to the system prompt, part of its stable prefix. A bare list means this.
+    ``on_demand``: only a one-line index is in the prompt; the agent reads the body, and bundled ``reference/`` files,
+    with the ``skills`` plugin's tools. For what is large and seldom needed.
     """
+    model_config = ConfigDict(extra="forbid")
 
     always: List[str] = Field(default_factory=list)
     on_demand: List[str] = Field(default_factory=list)
@@ -173,31 +141,18 @@ def _merges_into_inherited(entries: Any) -> bool:
 
 
 class AgentConfig(BaseModel):
-    """Configuration for individual agent instances (matches type comment in mcp.yaml)"""
+    """The ``agent_config:`` of a server entry: how one agent runs."""
 
-    # extra="forbid", not the pydantic default "ignore". A keyword this model
-    # does not know used to be dropped without a word — and
-    # `default_llm_profile` is a read-only PROPERTY below, so
-    # `AgentConfig(default_llm_profile="turbo")` silently kept the "normal"
-    # default. Two plugins built their LLM that way and ran for months on a
-    # model nobody chose. A typo in a config key has to be loud; it is the
-    # cheapest possible moment to catch it.
-    #
-    # Measured before switching: zero agent_config blocks in config/ or src/
-    # carry an unknown key, so no deployment is refused by this.
+    # Ignored, a typo runs the agent on a default nobody chose -- also from code: default_llm_profile below is a
+    # property, no field.
     model_config = ConfigDict(extra="forbid")
-    # LLM CHAIN (since 2026-07: new semantics!): list = [primary, fallback1, fallback2, ...]
-    # — position 0 is the default model, ALL further entries are fallbacks
-    # in order (rate limit/upstream errors). String = primary only, no fallbacks.
+    # The chain [primary, fallback1, ...]: the fallbacks take over in order on rate limits and upstream errors. A
+    # string is a primary without fallbacks.
     llm_profile: str | List[str] = "normal"
-    # Advanced CHAIN (use_advanced_model=True): same structure — [primary_adv,
-    # fallback1_adv, ...]. Empty/missing = NO advanced model (use_advanced_model
-    # then continues on the normal chain). The chains are each other's
-    # last safety net: when a chain has run out of its own fallbacks, the
-    # other chain is tried through completely (fallback_chain()).
+    # The advanced chain (use_advanced_model=True). None or empty: such a run stays on the normal chain. A chain that
+    # has run out goes on with the other one (fallback_chain()).
     llm_profile_advanced: Optional[List[str]] = None
-    # Worker CHAIN (a run on the worker tier): the cheap model for many small jobs, same structure.
-    # Empty/missing = the worker tier runs llm_profile.
+    # The worker tier's chain, a cheap model for many small jobs. None or empty: the tier runs llm_profile.
     llm_profile_worker: Optional[List[str]] = None
     # The tier this agent runs on as a SUB-AGENT when its caller names none. Unset: normal. Only the
     # default -- whose models it runs on there is inherit_parent_llm. A run started by a person takes
@@ -214,80 +169,48 @@ class AgentConfig(BaseModel):
     # starts does not see the chat's model either. An override passed for this very run wins. Any plugin
     # that starts sub-agents inside a tool call gets this without doing anything.
     inherit_parent_llm: bool = False
-    # REMOVED (old semantics [std_fallback, adv_fallback]) — migration:
-    # scripts/migrate_llm_profiles.py. Deliberately kept as a field so that
-    # unmigrated yamls fail LOUDLY at load instead of silently running wrong.
+    # Removed; still a field so that a YAML that sets it is told how to migrate (_reject_legacy_fallbacks).
     llm_profile_fallbacks: Optional[List[str]] = None
-    # Per-agent LLM parameter overrides: laid over the referenced
-    # llm_system.models entry when the llm_profile models
-    # (default/advanced/escalation) are resolved — instead of creating a
-    # separate model entry for every combination
-    # (model x thinking_level x max_tokens ...). All LLMModelConfig fields are
-    # allowed EXCEPT the identity fields (provider/model/api_key/base_url/
-    # batch_provider/ollama_mode — they define WHICH model and belong in llm.yaml).
-    # Applies uniformly to ALL chain members (primary + fallbacks of
-    # both chains, escalation): flat form and "*" work everywhere, the
-    # exactly keyed entry wins. Cross-provider compatibility of
-    # blanket values ("*" with thinking_level=max on a Gemini
-    # fallback) is the operator's responsibility — profile-keyed entries
-    # allow fine control per model. Explicit --llm-profile
-    # overrides still run without llm_params.
-    #
-    # TWO forms (different models know different keys):
-    #   flat  — applies to the whole chain (like "*"):
+    # Laid over the model entries of every chain member (primary, fallbacks, escalation): any LLMModelConfig field but
+    # LLM_PARAMS_PROTECTED_FIELDS. Flat for the whole chain, or keyed by profile, where a profile's own entry wins over
+    # "*" -- not both at once:
     #     llm_params: { max_tokens: 8000 }
-    #   profile-keyed — params stick to the model, not to the slot;
-    #     "*" applies to all chain members, a specific entry wins:
-    #     llm_params:
-    #       "*": { max_tokens: 8000 }
-    #       or-gpt-full-unlimited: { thinking_level: high }
-    #   Unknown keys (in no chain) are invalid. Mixed forms likewise.
+    #     llm_params: { "*": { max_tokens: 8000 }, some-profile: { thinking_level: high } }
+    # Whether a value fits every provider of the chain is the operator's concern. An explicit --llm-profile runs
+    # without them.
     llm_params: Optional[Dict[str, Any]] = None
-    # Longest block this agent puts on an LLM (llm/model_health.py, for every agent):
-    # a rate limit starts at 60 s and doubles up to this; an exhausted quota or a
-    # refused key (401/402/403/404) blocks this long at once.
+    # The longest block this agent puts on an LLM, for every agent (llm/model_health.py): a rate limit starts at 60 s
+    # and doubles up to this, an exhausted quota or a refused key (401/402/403/404) blocks this long at once.
     fallback_recovery_seconds: int = 3600
-    # How long a run waits out a network outage: when no LLM of a step's chain could even be
-    # reached (the connect timed out or found no route, a name that does not resolve), the step waits
-    # -- 10 s, doubling up to 2 min -- and asks the run's own model again, until this many
-    # seconds have passed since the outage began (calls included). An answer ends the outage.
-    # 0: the run ends at once, as before.
+    # How long a run waits out a network outage: where no LLM of a step's chain could even be reached, the step waits
+    # (10 s, doubling up to 2 min) and asks the run's own model again, until this many seconds have passed since the
+    # outage began. 0: the run ends at once.
     network_outage_seconds: float = Field(1800, ge=0)
-    max_steps: int = 20  # maximum steps for agents that support multi-step reasoning (default: 20, used if not set in config)
+    max_steps: int = 20
     tools: ToolConfig = Field(default_factory=ToolConfig)
-    hooks: Optional[HooksConfig] = None  # Hook system configuration (optional)
-    system_template: Optional[str] = None  # Path to system prompt template file
-    system_prompt: Optional[str] = None  # Inline system prompt (alternative to system_template)
-    # Packaged knowledge appended to the system prompt.
-    # Bare list allowed: `skills: ["house-style"]`.
+    hooks: Optional[HooksConfig] = None
+    system_template: Optional[str] = None  # the prompt as a markdown file (Jinja2); ./ is the YAML file's folder
+    system_prompt: Optional[str] = None  # the prompt inline
     skills: Optional[SkillsConfig] = None
-    template_vars: Optional[Dict[str, Any]] = None  # Custom variables for Jinja2 template rendering
+    template_vars: Optional[Dict[str, Any]] = None  # variables of the prompt template
     # Variables the configuration itself is written with: every `{{ name }}` of them in this agent_config is filled
     # in when it is resolved (config/fixed_vars.py), so an agent derived with `type:` sets only the names. The prompt
     # renders them too, over the session's variables, and a session never holds them: what wires the agent cannot
     # change while it runs, and the prompt cannot name what it does not have. Strings, numbers and booleans.
     fixed_vars: Optional[Dict[str, Any]] = None
-    timeouts: TimeoutConfig = Field(default_factory=TimeoutConfig)  # Timeout configuration for deadlock prevention
-    loop_detection: LoopDetectionConfig = Field(default_factory=LoopDetectionConfig)  # Tool call loop detection
-    # Reasoning loop detection: a model stuck inside its own thinking. Works
-    # on the streaming path only, and reads whatever the client reports as a
-    # thinking delta — raw reasoning for most models, a summary of it for the
-    # OpenAI family.
+    timeouts: TimeoutConfig = Field(default_factory=TimeoutConfig)
+    loop_detection: LoopDetectionConfig = Field(default_factory=LoopDetectionConfig)
+    # Streaming calls only: it reads what the client reports as a thinking delta.
     reasoning_loop: ReasoningLoopConfig = Field(default_factory=ReasoningLoopConfig)
-    # Auto-escalate to the advanced model (llm_profile_advanced[0]) when the run
-    # loop observes the agent is stuck (loop detector, or repeated all-error tool
-    # steps). Time-boxed + budget-capped; needs a non-empty llm_profile_advanced
-    # (distinct from the default). No-op when already running advanced.
+    # Switch to the advanced model for a while when the run is stuck (the loop detector, or steps whose tools all
+    # failed). Needs an llm_profile_advanced that differs from the default; nothing happens in a run on it already.
     auto_escalate_on_stuck: bool = False
-    escalate_rounds: int = 2          # steps to stay on the advanced model per trigger
-    escalate_max_calls: int = 6       # total advanced calls allowed per run (budget)
-    escalate_error_streak: int = 2    # trigger after N consecutive all-error tool steps
-    # How often in a row a TEXT answer cut off at the output cap (finish_reason
-    # length, no tool call left) is sent back with a note instead of delivered
-    # as the reply. 0 delivers it, as always -- right for an agent whose product
-    # is its text, and for a model that loops until the cap. For an agent that
-    # works through tool calls the cut is typically a lost call writing a large
-    # file (measured in the coder: three in a row, each ending the run).
+    escalate_rounds: int = 2          # steps on the advanced model per trigger
+    escalate_max_calls: int = 6       # advanced calls per run
+    escalate_error_streak: int = 2    # all-error steps in a row that trigger it
+    # How often in a row a text answer cut off at the output cap goes back with a note instead of out as the reply.
+    # 0 delivers it: right where the text is the product. For an agent that works through tool calls, the cut is mostly
+    # a lost call that wrote a large file.
     output_cap_notes: int = 0
     # The agent closes an answer that waits for its user with the reply they will most likely
     # give, which the chat puts into the empty input (Tab takes it). Its system prompt gets the
@@ -311,10 +234,7 @@ class AgentConfig(BaseModel):
     @field_validator("system_template")
     @classmethod
     def _validate_system_template_ext(cls, v: Optional[str]) -> Optional[str]:
-        """Prompt templates are markdown only (the multi-section YAML format was
-        removed). Reject a non-markdown extension at CONFIG LOAD with a migration
-        hint, so a stale/typo'd path fails fast at startup instead of raising
-        mid-run on the first (and every) render step."""
+        """Prompt templates are markdown only: a wrong path fails the load, not every step of a run."""
         if v and not v.lower().endswith((".md", ".txt", ".markdown")):
             raise ValueError(
                 f"system_template '{v}' must be a markdown file (.md/.txt/"
@@ -381,11 +301,7 @@ class AgentConfig(BaseModel):
 
     @model_validator(mode="after")
     def _reject_empty_llm_chain(self) -> "AgentConfig":
-        # `llm_profile: []` is not "use the default" — it is a chain the
-        # operator wrote and that resolves to nothing. default_llm_profile
-        # then hands out "normal", a profile nobody configured here, and the
-        # error arrives later as "Profile 'normal' not found" pointing at a
-        # name that appears nowhere in this file.
+        # Taken for "use the default", it would fail later on a profile "normal" that no file names.
         if isinstance(self.llm_profile, list) and not self.llm_profile:
             raise ValueError(
                 "llm_profile: [] is not a chain — name a profile "
@@ -395,9 +311,7 @@ class AgentConfig(BaseModel):
 
     @model_validator(mode="after")
     def _reject_legacy_fallbacks(self) -> "AgentConfig":
-        # The old positional [standard, advanced] reading is gone. A set
-        # llm_profile_fallbacks means an unmigrated YAML: fail loudly rather than
-        # run with llm_profile[1] silently meaning a fallback instead of advanced.
+        # A YAML that sets it also means llm_profile[1] as the advanced model; it would run as a fallback.
         if self.llm_profile_fallbacks:
             raise ValueError(
                 "llm_profile_fallbacks was removed. Now: "
@@ -409,13 +323,9 @@ class AgentConfig(BaseModel):
 
     @model_validator(mode="after")
     def _validate_llm_params_profile_keys(self, info: ValidationInfo) -> "AgentConfig":
-        # Keyed llm_params: valid keys are "*" plus EVERY member of both chains
-        # (primary and fallbacks) -- the params apply to each member ("*"/flat
-        # everywhere, the exact entry wins). An unknown key (a typo, an entry
-        # left over after a chain changed) would be a silent no-op and fails at
-        # load. A chain that merges into the inherited one ("+turbo") is whole
-        # only after inheritance: get_tool_server_config validates the merged
-        # entry again, and the keys are judged there.
+        # A key that is "*" or no member of a chain would do nothing: a typo, or left over from a changed chain. A chain
+        # that merges into the inherited one ("+turbo") is judged by get_tool_server_config, which validates the
+        # merged entry again.
         p = self.llm_params
         if any(map(_merges_into_inherited, (self.llm_profile, self.llm_profile_advanced, self.llm_profile_worker))):
             return self
@@ -435,10 +345,8 @@ class AgentConfig(BaseModel):
                     f"parent to '*', or move them into the child together "
                     f"with the chains."
                 )
-                # The caller decides whether a stale key costs the start. The
-                # real config load drops it and says so loudly instead — one
-                # key in ONE agent used to keep every server down. Everywhere
-                # else it stays an error: same rule, different consequence.
+                # The config load drops it and says so (llm_checks.py): one key in one agent must not keep every server
+                # down. Everywhere else it is an error.
                 if not (info.context or {}).get("drop_stale_llm_params"):
                     raise ValueError(msg)
                 for key in unknown:
@@ -454,9 +362,8 @@ class AgentConfig(BaseModel):
 
     @property
     def available_llm_profiles(self) -> List[str]:
-        """ALL profiles assigned to the agent (normal + advanced + worker chain,
-        deduplicated, order stable) — for selection enums (schema_based)
-        and validation of explicit llm_profile parameters."""
+        """Every profile of the agent's chains once, normal first, then advanced, then worker: what a caller may name
+        as llm_profile."""
         base = list(self.llm_profile) if isinstance(self.llm_profile, list) else [self.llm_profile]
         seen: list[str] = []
         for p in base + (self.llm_profile_advanced or []) + (self.llm_profile_worker or []):
@@ -466,20 +373,18 @@ class AgentConfig(BaseModel):
 
     @property
     def advanced_llm_profile(self) -> Optional[str]:
-        """Primary advanced profile (use_advanced_model=True) — None if
-        no advanced chain is configured (then advanced = normal)."""
+        """Primary profile of the advanced chain; None without one (advanced = normal then)."""
         adv = self.llm_profile_advanced or []
         return adv[0] if adv else None
 
     @property
     def worker_llm_profile(self) -> Optional[str]:
-        """Primary worker profile (the worker tier) -- None if no worker chain
-        is configured (then worker = normal)."""
+        """Primary profile of the worker chain; None without one (worker = normal then)."""
         return self.llm_profile_worker[0] if self.llm_profile_worker else None
 
     @property
     def fallback_profiles(self) -> List[str]:
-        """Fallback chain of the NORMAL mode: llm_profile[1:]."""
+        """The fallbacks of the normal chain."""
         if isinstance(self.llm_profile, list):
             return self.llm_profile[1:]
         return []
@@ -487,23 +392,16 @@ class AgentConfig(BaseModel):
     def fallback_chain(self, use_advanced_model: bool = False,
                        exclude: Optional[str] = None, *, worker: bool = False,
                        advanced_off: bool = False) -> List[str]:
-        """Fallback order for the retry loop (without the active primary model).
+        """The profiles to try when the active one fails, in order, each once, without the tier's primary:
 
-        The chains are each other's last safety net (symmetric):
         - normal:   llm_profile[1:]           + complete advanced chain
         - advanced: llm_profile_advanced[1:]  + complete normal chain
         - worker:   llm_profile_worker        + complete normal chain + complete advanced chain
           (complete: the run is on an override, which exclude names)
-        Keeps the old resilience ("ultimate fallback when both providers are down"):
-        a run never ends up empty-handed as long as ANY chain still has a model.
-        Deduplicated, order stable, active primary model excluded.
 
-        exclude: profile name of the model that is ACTUALLY active, when it
-        differs from the config primary (escalation swap, explicit llm_profile
-        override) — otherwise the model that just failed would be retried as its
-        own fallback (double retry).
-
-        advanced_off: the session switched the advanced tier off -- its chain is no safety net either.
+        exclude: the profile that is active where it is not the tier's primary (an escalation, an explicit
+        llm_profile): it would be tried again as its own fallback.
+        advanced_off: the session switched the advanced tier off; its chain is no safety net either.
         """
         base = list(self.llm_profile) if isinstance(self.llm_profile, list) else [self.llm_profile]
         adv = [] if advanced_off else list(self.llm_profile_advanced or [])
@@ -525,53 +423,43 @@ class AgentConfig(BaseModel):
 
 
 class AgentMetadata(BaseModel):
-    """Metadata for agent configuration.
+    """What an entry says about an agent, where it appears and who may run it."""
+    model_config = ConfigDict(extra="forbid")
 
-    Provides additional information about agents for discoverability,
-    categorization, and visibility control.
-    """
-    author: Optional[str] = None  # Author/creator of the agent
-    version: Optional[str] = None  # Version string (e.g., "1.0.0")
-    tags: Optional[List[str]] = None  # Tags for categorization/search
-    category: Optional[str] = None  # Category (e.g., "financial", "research", "development")
+    author: Optional[str] = None
+    version: Optional[str] = None
+    tags: Optional[List[str]] = None
+    category: Optional[str] = None
 
-    # Visibility control: determines where the agent appears
-    # Default: "private" - agents must explicitly opt-in to visibility
+    # ui: listed for people to pick; tool: offered to other agents as a tool; both; private: neither
     visibility: Literal["ui", "tool", "both", "private"] = "private"
-    # - "ui": Visible in UI dropdown, NOT available as tool for other agents
-    # - "tool": Available as tool for other agents, NOT in UI dropdown
-    # - "both": Visible in UI AND available as tool
-    # - "private": Neither UI nor tool (for testing/experimental agents)
 
-    # Role gate: the lowest account role that may RUN this agent -- from the UI,
-    # POST /run and /events, as a sub-agent (SAM), as another agent's tool, from a
-    # stategraph machine. None (the default) is no gate, exactly as before.
-    # Enforced only while auth is enabled (auth/agent_access.py): without
-    # accounts there is no role to compare. Inside agent-cli and agent-run
-    # (agent_access.local_operator_trusted) their default user "cli_user" passes
-    # every gate while no account holds that name; in the API process it is
-    # refused like any name without an account.
-    min_role: Optional[Literal["guest", "user", "admin"]] = None
+    # The lowest account role that may run this agent, by whatever way: the UI, POST /run and /events, as a sub-agent,
+    # as another agent's tool, from a stategraph machine. None: no gate. Enforced only while auth is enabled
+    # (auth/agent_access.py). In agent-cli and agent-run their default user "cli_user" passes every gate while no
+    # account holds that name; the API refuses it like any name without an account.
+    min_role: Optional[Role] = None
 
 
 class ToolServerConfig(BaseModel):
-    """tool server configuration (matches type comment in mcp.yaml for default_config)"""
-    model_config = {"extra": "allow"}  # Allow extra fields for plugin-specific config
+    """One entry of ``plugins.servers``, and ``plugins.default_config``: a tool server or an agent."""
+    # A plugin's own settings are extra fields; an error's text quotes none of them, a password may be among them.
+    model_config = ConfigDict(extra="allow", hide_input_in_errors=True)
 
-    type: str = "basic_agent"   # type of tool-server/agent to use
-    enabled: bool = False       # enable or disable this tool-server/agent
+    type: str = "basic_agent"   # a plugin, or another entry this one inherits from
+    enabled: bool = False
     enabled_with: Optional[str] = None  # the server this one belongs to: on only while that one is
-    description: Optional[str] = None  # Human-readable description of this instance
-    self_tool_descriptions: Optional[Dict[str, str]] = Field(default_factory=dict)  # Custom descriptions for this server's own tools
+    description: Optional[str] = None
+    self_tool_descriptions: Optional[Dict[str, str]] = Field(default_factory=dict)  # over those of its own tools
     agent_config: Optional[AgentConfig] = None
-    metadata: Optional[AgentMetadata] = None  # Instance metadata (author, version, visibility)
+    metadata: Optional[AgentMetadata] = None
 
 
 class PluginsConfig(BaseModel):
-    """Configuration for local plugins (matches config/plugins.yaml)"""
+    """The ``plugins:`` section: where plugins are looked for, and the servers and agents built from them."""
     plugin_dirs: List[str] = Field(default_factory=list)
     default_config: ToolServerConfig = Field(default_factory=ToolServerConfig)
-    servers: Dict[str, ToolServerConfig] = Field(default_factory=dict)  # Named tool server configurations
+    servers: Dict[str, ToolServerConfig] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _follow_the_servers_they_belong_to(self) -> "PluginsConfig":

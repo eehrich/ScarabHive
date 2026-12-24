@@ -278,7 +278,7 @@ class StatusBus:
             request_id: Only receive events with this request_id (optional)
             maxsize: Maximum queue size. If None, uses default_queue_maxsize from config.
                     Prevents memory exhaustion with slow consumers. When full, oldest events
-                    are dropped (see drop_oldest_when_full behavior in handlers).
+                    are dropped.
             
         Returns:
             Queue that will receive filtered StatusEvent objects

@@ -668,7 +668,7 @@ class TestTheKeyEndpoints:
         from agent_system.api.admin_endpoints import ConfigReloadFailed
         app, master = machine
 
-        def failing(app):
+        async def failing(app):
             raise ConfigReloadFailed("config failed to parse, nothing reloaded: bad indent")
         monkeypatch.setattr(module, "reload_app_config", failing)
 

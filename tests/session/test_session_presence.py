@@ -1533,6 +1533,16 @@ class TestAWakeTheAgentsRoleGateRefuses:
 
         assert (state == "woke_session") is woken, (state, note)
 
+    def test_without_a_default_agent_the_gate_of_the_server_basic_agent_counts(self, gated_world):
+        """The agent such a run takes (default_agent_name)."""
+        servers = gated_world.config.plugins.servers
+        servers["basic_agent"] = servers["gated_agent"]
+        gated_world.stored("sg", "bob", "renamed_long_ago")
+
+        state, note = gated_world.presence.notify("sg", "bob")
+
+        assert state != "woke_session", (state, note)
+
 
 @pytest.mark.skipif(os.name != "nt", reason="status() is slow on Windows only; elsewhere it finds the zombies")
 def test_alive_tells_processes_apart_without_the_slow_status_on_windows(monkeypatch):

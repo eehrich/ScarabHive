@@ -23,15 +23,12 @@ external_servers:
         api_key: "${WEATHER_API_KEY}"
         api_key_header: "X-API-Key"
       timeout: 30.0
-      features:
-        tools: true
       tools:
         blocked: ["admin_tools"]   # the only list that takes effect here
 
   # Connection and cache settings
   connection:
     timeout: 5.0
-    parallel_connect: true
 
   cache:
     enabled: true
@@ -187,10 +184,6 @@ external_servers:
         type: "api_key"
         api_key: "${WEATHER_API_KEY}"
         api_key_header: "X-Weather-Key"
-      features:
-        tools: true
-        resources: false
-        prompts: true
 
     # Database service with bearer token
     database_service:
@@ -201,10 +194,6 @@ external_servers:
         type: "bearer"
         bearer_token: "${DB_ACCESS_TOKEN}"
       timeout: 60.0
-      features:
-        tools: true
-        resources: true
-        prompts: false
       tools:
         blocked: ["delete", "drop", "truncate"]
 
@@ -216,10 +205,6 @@ external_servers:
         type: "basic"
         username: "${ANALYTICS_USER}"
         password: "${ANALYTICS_PASS}"
-      features:
-        tools: true
-        resources: true
-        prompts: true
 ```
 
 ## Entry Agent Selection (Dynamic)
@@ -227,17 +212,17 @@ external_servers:
 The system no longer relies on a hard-coded `MainAgent`. Instead you can choose which
 registered agent server acts as the primary entry point for `/run` and `/events` calls.
 
-Add to your top-level configuration (e.g. `agent.yaml` or merged config):
+Add to `config/config.yaml` (or `config/local.yaml`):
 
 ```yaml
-default_agent: basic_agent
+default_agent: multi_turn_agent   # an agent's entry under plugins.servers
 ```
 
 Behavior:
-* If `default_agent` matches a plugin-provided agent (e.g. `basic_agent`), that instance is used.
+* If `default_agent` names a registered agent, that instance is used.
 * If it does not exist, the API creates a core `Agent` under that name from `plugins.default_config` (the CLI refuses it).
-* If `default_agent` is empty, the name `agent` is used.
-* Legacy module `main_agent.py` has been deprecated and replaced by this dynamic selection.
+* If `default_agent` is missing or empty, the server `basic_agent` is meant, where one is enabled under `plugins.servers`.
+* Without that one too, the API starts a generic agent named `agent` from `plugins.default_config` and says so in its log; the CLI asks for an agent to be named.
 
 ## Per-Agent Tool Allow / Deny Lists
 

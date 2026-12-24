@@ -646,3 +646,55 @@ class TestToolListInheritance:
         assert tc.allowed == []
         tc2 = ToolConfig(allowed=None, blocked=None)
         assert tc2.allowed == [] and tc2.blocked == []
+
+    @pytest.mark.parametrize("key", ["allowed", "blocked", "deferred"])
+    def test_an_empty_key_keeps_the_parents_list_and_an_empty_list_clears_it(self, key):
+        """``blocked:`` with every line under it commented out opened what the parent blocks."""
+        def childs_list(tools):
+            config = AgentSystemConfig.model_validate({"plugins": {
+                "default_config": {"type": "basic_agent"},
+                "servers": {"parent_x": {"type": "basic_agent", "agent_config": {"tools": {key: ["parents/*"]}}},
+                            "child_x": {"type": "parent_x", "agent_config": {"tools": tools}}}}})
+            return getattr(get_tool_server_config("child_x", config).agent_config.tools, key)
+
+        assert childs_list({key: None}) == ["parents/*"]
+        assert childs_list({key: []}) == []
+
+
+class TestListSyntaxActsOnDefaultConfig:
+    """default_config is the root of every chain: '+x' and '!x' act on its list in an heir as in a direct agent."""
+
+    @pytest.fixture
+    def config(self):
+        def heir(**agent_config):
+            return {"type": "helper", "enabled": True, "agent_config": agent_config}
+
+        return AgentSystemConfig.model_validate({"plugins": {
+            "default_config": {"type": "basic_agent", "agent_config": {
+                "llm_profile": ["normal", "think"], "tools": {"allowed": ["*"], "blocked": ["terminal/*"]}}},
+            "servers": {
+                "helper": {"type": "basic_agent", "enabled": True},
+                "adds": heir(llm_profile=["+turbo"], tools={"blocked": ["+sql/*"]}),
+                "removes": heir(llm_profile=["!think"]),
+                "heir_of_the_heir": {"type": "adds", "enabled": True,
+                                     "agent_config": {"tools": {"blocked": ["+todo/*"]}}},
+            }}})
+
+    def test_plus_in_an_heir_adds_to_it(self, config):
+        adds = get_tool_server_config("adds", config).agent_config
+
+        assert adds.llm_profile == ["normal", "think", "turbo"]
+        assert adds.tools.blocked == ["terminal/*", "sql/*"], "default_config's block is gone"
+        assert get_tool_server_config("heir_of_the_heir", config).agent_config.tools.blocked == [
+            "terminal/*", "sql/*", "todo/*"]
+
+    def test_minus_in_an_heir_removes_from_it(self, config):
+        assert get_tool_server_config("removes", config).agent_config.llm_profile == ["normal"]
+
+
+def test_a_circular_type_is_reported_in_the_order_of_the_chain():
+    servers = {name: {"type": of} for name, of in {"one": "two", "two": "three", "three": "one"}.items()}
+    config = AgentSystemConfig.model_validate({"plugins": {"servers": servers}})
+
+    with pytest.raises(ValueError, match="one -> two -> three -> one"):
+        _resolve_server_inheritance("one", config)

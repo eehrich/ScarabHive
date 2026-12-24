@@ -22,7 +22,7 @@ from agent_system.api.admin_endpoints import ConfigReloadFailed, ConfigReloadUna
 from agent_system.api.agent_routes import listed_agent
 from agent_system.api.app_context import registry_of
 from agent_system.api.debug_endpoints import require_admin_viewer
-from agent_system.config.local_layer import SIGNING_KEY_VARIABLE, WRITING, ensure_signing_key, write_secret
+from agent_system.config.local_layer import SIGNING_KEY_VARIABLE, ensure_signing_key, write_secret, writing
 from agent_system.config.settings import LOCAL_SECRETS, environment_takes, set_before_local_env, take_secret
 from agent_system.plugins.schema_router import create_schema_router
 from agent_system.tools.schema_based import SchemaBasedToolServer
@@ -348,8 +348,7 @@ class SetupServer(SchemaBasedToolServer):
         chat_variable = await asyncio.to_thread(chat_key_name, running, default_chat_profile(self.system_config)[1])
         await asyncio.to_thread(write_key, cfg_path, name, value, chat_variable)
         try:
-            # On the loop, as the admin endpoint does: the reload walks the live plugin instances.
-            reload_app_config(request.app)
+            await reload_app_config(request.app)
             self._running_config = getattr(request.app.state, "config", None)
             reloaded = None
         except (ConfigReloadUnavailable, ConfigReloadFailed) as error:
@@ -419,17 +418,16 @@ class SetupServer(SchemaBasedToolServer):
             raise HTTPException(status_code=error.status, detail=str(error)) from None
         if dry_run or not result["diff"]:
             return result
-        return {**result, **self._reload(request)}
+        return {**result, **await self._reload(request)}
 
     async def post_llm_reload(self, request: Request, _admin: None = Depends(require_admin_viewer)) -> dict[str, Any]:
         """Re-read the config, so the chat's next message takes what was written meanwhile (by the curator)."""
         require_json(request)
-        return self._reload(request)
+        return await self._reload(request)
 
-    def _reload(self, request: Request) -> dict[str, Any]:
+    async def _reload(self, request: Request) -> dict[str, Any]:
         try:
-            # On the loop, as the admin endpoint does: the reload walks the live plugin instances.
-            reload_app_config(request.app)
+            await reload_app_config(request.app)
             self._running_config = getattr(request.app.state, "config", None)
             return {"reload_error": None}
         except (ConfigReloadUnavailable, ConfigReloadFailed) as error:
@@ -584,7 +582,7 @@ def write_key(cfg_path: Path, name: str, value: str, chat_variable: Optional[str
     if not environment_takes(name, value.strip()):  # before the file: written but not taken would be both
         raise HTTPException(status_code=400, detail=f"{name} not written: longer than an environment variable can be")
     try:
-        with WRITING:  # file and environment alike: two saves of one name must not leave them apart
+        with writing(cfg_path):  # file and environment alike: two saves of one name must not leave them apart
             write_secret(cfg_path, name, value)
             take_secret(name, value.strip())
     except ValueError as error:

@@ -7,6 +7,7 @@ import { api, confirm, dialog, html, render, showToast } from '/static/kit/panel
 const RESTART_TIMEOUT = 180000;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
+const first = (names, most = 5) => names.slice(0, most).join(', ') + (names.length > most ? ` and ${names.length - most} more` : '');
 
 export class ServerControls {
   /** state: the status bar's connection item; onBusy(bool): the health poll steps aside while this one watches. */
@@ -118,10 +119,14 @@ export class ServerControls {
     const report = answer.report || {};
     const refreshed = (report.refreshed || []).length;
     const errors = report.errors || [];
+    const gone = report.not_in_config || [];
+    const waiting = report.restart || [];
     const parts = [`Config reloaded: ${plural(refreshed, 'server', 'servers')} changed`];
     if (errors.length) parts.push(`${errors.length} failed: ${errors.map((e) => e.server).join(', ')}`);
     if (report.auth) parts.push(`auth ${report.auth}`);  // read at the start only: "changed on disk: takes effect on a restart"
-    showToast(document, parts.join('; '), errors.length || report.auth ? 'warn' : 'ok');
+    if (gone.length) parts.push(`still running, but no longer in the config: ${first(gone)}`);
+    if (waiting.length) parts.push(`needs a restart: ${first(waiting)}`);
+    showToast(document, parts.join('; '), parts.length > 1 ? 'warn' : 'ok');
   }
 
   /** When the answering server started, as this clock sees it; null while none answers. */

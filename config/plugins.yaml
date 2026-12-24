@@ -27,9 +27,6 @@ plugins:
         enabled: true
              
       timeouts:
-        # Queue handler timeouts (prevent cross-session blocking)
-        status_queue_put_timeout: 5.0  # seconds
-        
         # LLM task timeout - safety net only!
         # For batch mode: actual timeout is max_wait_hours in llm.yaml
         # For sync mode: actual timeout is request_timeout in model config

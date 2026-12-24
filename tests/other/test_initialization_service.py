@@ -44,14 +44,12 @@ class TestInitializationService:
         """Test bootstrap creates new registry when not provided."""
         registry = service.bootstrap_and_inject()
         assert isinstance(registry, ToolServerRegistry)
-        assert service.initialized is True
 
     def test_bootstrap_and_inject_uses_provided_registry(self, service):
         """Test bootstrap uses provided registry instead of creating new one."""
         existing_registry = ToolServerRegistry()
         registry = service.bootstrap_and_inject(registry=existing_registry)
         assert registry is existing_registry
-        assert service.initialized is True
 
     def test_bootstrap_registers_servers(self, service):
         """Test bootstrap actually registers configured servers."""
@@ -73,15 +71,6 @@ class TestInitializationService:
         assert session_service is not None
         assert session_service is service.session_service
         assert len(registry.list()) > 0
-        assert service.initialized is True
-
-    def test_initialize_for_api(self, service):
-        """Test API initialization returns session_service."""
-        session_service = service.initialize_for_api()
-        
-        assert session_service is not None
-        assert session_service is service.session_service
-        assert service.initialized is True
 
     def test_session_injection_happens(self, service):
         """Test that session_service is actually injected into agents."""
@@ -156,9 +145,7 @@ class TestTheRuntimeIsKept:
             f"{sorted(set(registry.list()) - declared)}")
 
     def test_every_agent_has_the_session_service_afterwards(self, service):
-        """The end state, whichever path put it there: the Runtime injects it
-        while building, and the injection walk covers agents built elsewhere.
-        (The Runtime's own half is measured in the runtime tests.)"""
+        """The Runtime gives it to every agent it builds."""
         registry = service.bootstrap_and_inject(ToolServerRegistry())
 
         from agent_system.servers.agent.server import Agent

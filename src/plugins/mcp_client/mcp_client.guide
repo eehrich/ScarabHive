@@ -534,9 +534,8 @@ after that answers that the old registration was dropped, and the next
 server's file in @{tt}mcp_client/oauth/@{utt} forgets the authorization.
 
 Read but without effect: @{tt}initialization_options@{utt} (the protocol
-has no such field; connecting logs a warning that it is not sent),
-@{tt}features@{utt}, @{tt}tools.allowed@{utt}, @{tt}auth.max_retries@{utt}
-and @{tt}auth.retry_delay@{utt}.
+has no such field; connecting logs a warning that it is not sent) and
+@{tt}tools.allowed@{utt}.
 
 @{h2}Plugin settings
 
@@ -556,7 +555,6 @@ elicitation_timeout | 300 | seconds a server's question waits for an answer
 @{table}
 Key | Default | Meaning
 connection.timeout | 5 | seconds, for servers without their own timeout
-connection.parallel_connect | true | not read: servers always connect at the same time
 cache.tool_list_ttl | 30 (shipped file: 3600) | seconds the plugin keeps the tool lists
 cache.enabled, cache.max_size | true, none | the runtime's catalogue of all tools, which is kept until a connect, disconnect or configuration change
 network.ssl_verify | true | check HTTPS certificates

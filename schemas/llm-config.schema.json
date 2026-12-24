@@ -9,7 +9,7 @@
   "additionalProperties": false,
   "properties": {
     "llm_system": {
-      "description": "Complete LLM system configuration",
+      "description": "The ``llm_system:`` section.",
       "properties": {
         "httpx_timeouts": {
           "anyOf": [
@@ -142,7 +142,7 @@
   },
   "$defs": {
     "BatchProviderConfig": {
-      "description": "Configuration for a specific batch provider (Gemini/OpenAI).\n\nBatch APIs provide 50% cost reduction and separate rate limits\nfor non-time-critical workloads. Requests are collected, submitted\nas batch jobs, and results are polled asynchronously.",
+      "description": "How one provider's batch API is used: requests are collected, sent as one job, and its results polled\n(docs/llm_batch_api.md).",
       "properties": {
         "enabled": {
           "default": true,
@@ -190,7 +190,7 @@
       "additionalProperties": false
     },
     "BatchSystemConfig": {
-      "description": "Global batch system configuration.\n\nCentralized configuration for batch processing. Models with\nprovider='batch' reference this config via their batch_provider field.",
+      "description": "``llm_system.batch``: for the models with provider ``batch``, which name one of *providers*.",
       "properties": {
         "storage_path": {
           "default": "data/batch_jobs",
@@ -211,7 +211,7 @@
     },
     "DecisionModelConfig": {
       "additionalProperties": false,
-      "description": "Individual decision model configuration.\n\nA decision model answers NAMED QUESTIONS about a piece of content with a\ntyped value and a probability — no message list, no prose, no tool calls\n(TypeSafe's Jev behind OpenRouter's ``/api/alpha/decisions`` is the first).\nIt therefore does not belong in ``models``: nothing here can serve\n``chat()``, and an entry there would be offered to every agent as a chat\nmodel and checked for a per-token price it does not have. OpenRouter's\nanswer carries its cost; one that carries none (a local Laya, TypeSafe\ndirect) is priced by the usage tracker from llm_pricing.yaml, by model.\n\nThe shape of ``TTSModelConfig`` minus its voice, for the same reason: a\nnon-chat client needs a connection and nothing from the chat knobs.",
+      "description": "One entry of ``llm_system.decision_models``: a model that answers named questions about a content with a typed\nvalue and a probability, without messages or tools. Not among ``models``, which are offered to agents as chat\nmodels. A call whose answer carries no cost is priced from llm_pricing.yaml.",
       "properties": {
         "provider": {
           "default": "openrouter_decisions",
@@ -266,7 +266,7 @@
     },
     "DecisionProfile": {
       "additionalProperties": false,
-      "description": "Named decision profile that references a decision model.",
+      "description": "A name for a decision model entry.",
       "properties": {
         "model_ref": {
           "title": "Model Ref",
@@ -292,7 +292,7 @@
       "type": "object"
     },
     "HTTPXTimeoutConfig": {
-      "description": "HTTPX timeout configuration",
+      "description": "httpx.Timeout, in seconds.",
       "properties": {
         "connect": {
           "default": 10.0,
@@ -321,7 +321,7 @@
     },
     "ImageModelConfig": {
       "additionalProperties": false,
-      "description": "Individual image generation model configuration.\n\nDefines an image generation backend (e.g. native Gemini image generation\nor OpenRouter image models) with its connection and default output knobs.\nSeparate from ``models`` because an image generator does not serve chat or\ntool calling and should not appear in the chat profile picker.",
+      "description": "One entry of ``llm_system.image_models``: an image generator, with the output it gives when a call names none.\nNot among ``models``, which are offered to agents as chat models.",
       "properties": {
         "provider": {
           "default": "gemini_image",
@@ -401,7 +401,7 @@
     },
     "ImageProfile": {
       "additionalProperties": false,
-      "description": "Named image generation profile that references an image model.",
+      "description": "A name for an image model entry.",
       "properties": {
         "model_ref": {
           "title": "Model Ref",
@@ -428,7 +428,7 @@
     },
     "LLMModelConfig": {
       "additionalProperties": false,
-      "description": "Individual LLM model configuration",
+      "description": "One entry of ``llm_system.models``. Which client reads which key, and why entries are set as they are:\ndocs/llm_catalog.md. None mostly means: the field is left out of the request, the provider's default applies.",
       "properties": {
         "provider": {
           "default": "ollama",
@@ -897,7 +897,7 @@
       "type": "object"
     },
     "LLMProfile": {
-      "description": "LLM usage profile that references a model",
+      "description": "A name agents use for a model entry.",
       "properties": {
         "model_ref": {
           "title": "Model Ref",
@@ -937,7 +937,7 @@
     },
     "ModelCapabilitiesConfig": {
       "additionalProperties": false,
-      "description": "What a model can take and produce.\n\nTHE definition — llm.capabilities.ModelCapabilities derives from this\nclass instead of repeating it. It used to be a second copy, field for\nfield, and a new capability had to be added twice.",
+      "description": "What a model can take and produce; llm.capabilities.ModelCapabilities derives from it.",
       "properties": {
         "tools": {
           "default": true,
@@ -1154,7 +1154,7 @@
       "type": "object"
     },
     "TTSModelConfig": {
-      "description": "Individual TTS model configuration.\n\nDefines a TTS backend (e.g. Gemini TTS) with its connection and\ngeneration parameters.",
+      "description": "One entry of ``llm_system.tts_models``.",
       "properties": {
         "provider": {
           "default": "gemini_tts",
@@ -1234,7 +1234,7 @@
       "additionalProperties": false
     },
     "TTSProfile": {
-      "description": "Named TTS profile that references a TTS model.\n\nNo voice here: the default voice lives on the MODEL entry\n(TTSModelConfig.voice) — a profile-level default_voice existed once,\nwas read by nobody, and only looked like configuration.",
+      "description": "A name for a TTS model entry, which also holds the default voice.",
       "properties": {
         "model_ref": {
           "title": "Model Ref",

@@ -430,9 +430,8 @@ async def test_instance_hook_config_disables_the_registration_default(clean_regi
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("registered", ["by bootstrap", "by the tool integration's fallback"])
 @pytest.mark.parametrize("entry", ["agent tool integration", "CLI bootstrap"])
-async def test_an_instance_the_callers_config_does_not_know_keeps_its_hook_default(monkeypatch, entry, registered):
+async def test_an_instance_the_callers_config_does_not_know_keeps_its_hook_default(monkeypatch, entry):
     """The hook registry is the process's, and whoever wires the hooks first reads every instance's default from
     ITS config. One built on another config -- a test rig, a CLI -- did not know a plugin's inject instances
     (hook_config.enabled: false), and their notes went to every agent. The default the instance was built with
@@ -448,11 +447,7 @@ async def test_an_instance_the_callers_config_does_not_know_keeps_its_hook_defau
     plugin.get_schema_data = lambda: {'hooks': [{'name': 'inject', 'type': 'pre_llm_call', 'enabled': True}]}
     tools = PluginToolRegistry()
     built_with = ToolServerConfig(type="dark_inject", hook_config={"enabled": False})
-    if registered == "by bootstrap":
-        tools.register_existing_plugin_instance("dark_inject", plugin, AgentSystemConfig(), built_with)
-    else:
-        tools.plugin_factories["dark_inject"] = lambda name, system_config, server_config: plugin
-        await tools.register_plugin_simple("dark_inject", AgentSystemConfig(), built_with)
+    tools.register_existing_plugin_instance("dark_inject", plugin, AgentSystemConfig(), built_with)
     callers_config = AgentSystemConfig()  # knows no such server
     if entry == "agent tool integration":
         integration = ToolServerIntegration(config=callers_config)

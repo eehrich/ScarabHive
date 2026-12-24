@@ -10,27 +10,19 @@ from typing import Literal, Optional, Dict, List, Any
 from .agent import ToolConfig
 
 
-class ExternalServerConfig(BaseModel):
-    """Configuration for external server connections and defaults"""
-    # This matches the type comment in mcp.yaml for external_server
-    pass  # Currently empty in YAML, can be extended
-
-
 class ExternalServerConnectionConfig(BaseModel):
-    """Configuration for external server connections"""
-    timeout: float = 5.0
-    parallel_connect: bool = True
+    timeout: float = 5.0  # seconds, for connecting and for an answer; a server's own timeout wins
 
 
 class ExternalServerCacheConfig(BaseModel):
-    """Configuration for external server caching"""
-    enabled: bool = True  # Enable tool list caching
-    tool_list_ttl: float = 30.0  # TTL for the mcp_client plugin's tool-list cache
-    max_size: Optional[int] = None  # Maximum cache entries (None = unlimited)
+    """The mcp_client plugin's cache of the servers' tool lists."""
+    enabled: bool = True
+    tool_list_ttl: float = 30.0  # seconds
+    max_size: Optional[int] = None  # entries; None: unlimited
 
 
 class MCPAuthConfig(BaseModel):
-    """Authentication configuration for tool servers"""
+    """How this system signs in at an external server."""
     type: str = "none"  # none, bearer, api_key, basic, oauth
     api_key: Optional[str] = None
     api_key_header: str = "Authorization"
@@ -48,10 +40,6 @@ class MCPAuthConfig(BaseModel):
     # reaches the app on. None: http://<network.host>:<network.port>/...
     redirect_uri: Optional[str] = None
 
-    # Retry settings
-    max_retries: int = 3
-    retry_delay: float = 1.0
-
 
 class RemoteMCPConfig(BaseModel):
     """Configuration for a remote MCP server"""
@@ -60,49 +48,30 @@ class RemoteMCPConfig(BaseModel):
     description: Optional[str] = None
     transport: str = "streaming"
     initialization_options: Optional[Dict[str, Any]] = None
-    features: Optional[Dict[str, bool]] = None
     tools: Optional[ToolConfig] = None
 
-    # Local servers (transport: stdio) are launched instead of dialled, so they
-    # need a command rather than a url. Without these fields pydantic dropped
-    # them silently (extra="ignore") and the stdio transport was unreachable
-    # from a real config, however correctly it was written.
+    # A local server (transport: stdio) is started instead of dialled: a command, no url.
     command: Optional[str] = None
     args: Optional[List[str]] = None
     env: Optional[Dict[str, str]] = None
 
-    # Per-server answer timeout in seconds; None falls back to the global
-    # external_servers.connection.timeout. A Blender render needs minutes,
-    # the everything demo answers in milliseconds -- one global value
-    # cannot serve both.
+    # Seconds to wait for an answer; None: external_servers.connection.timeout.
     timeout: Optional[float] = None
 
-    # When the connection is made. "startup": every process that boots the
-    # plugins connects (and, for stdio, STARTS) the server. "on_demand": only
-    # a process running an agent whose tools.allowed names this server
-    # (``<name>.*`` or ``<name>.<tool>``) -- a browser server otherwise ran
-    # once per CLI worker, for nobody.
+    # "startup": every process that boots the plugins connects to the server, a stdio one is started once in each.
+    # "on_demand": only a process running an agent whose tools.allowed names the server (``<name>.*``,
+    # ``<name>.<tool>``).
     connect: Literal["startup", "on_demand"] = "startup"
 
-    # Offer the server's resources and prompts to agents as tools of the server
-    # (<name>.mcp_read_resource ...). Off by default: on, <name>.* admits them,
-    # and a resource can carry what tools.blocked keeps a tool from reading.
+    # Offer the server's resources and prompts to agents as tools of it (<name>.mcp_read_resource ...). Off by default:
+    # <name>.* admits them, and a resource can carry what tools.blocked keeps a tool from reading.
     resources_and_prompts: bool = False
 
-    # Authentication and security
     auth: Optional[MCPAuthConfig] = None
 
 
-
-class ExternalServersConfig(BaseModel):
-    """Configuration for all external servers"""
-    connection: ExternalServerConnectionConfig = Field(default_factory=ExternalServerConnectionConfig)
-    cache: ExternalServerCacheConfig = Field(default_factory=ExternalServerCacheConfig)
-    remote_servers: Dict[str, RemoteMCPConfig] = Field(default_factory=dict)
-
-
 class MCPServersConfig(BaseModel):
-    """Configuration for external MCP servers (matches config/mcp_servers.yaml)"""
+    """The ``external_servers:`` section."""
     connection: ExternalServerConnectionConfig = Field(default_factory=ExternalServerConnectionConfig)
     cache: ExternalServerCacheConfig = Field(default_factory=ExternalServerCacheConfig)
     remote_servers: Dict[str, RemoteMCPConfig] = Field(default_factory=dict)

@@ -61,16 +61,6 @@
         }
       ]
     },
-    "vision": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/VisionConfig"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
     "session_presence": {
       "anyOf": [
         {
@@ -114,9 +104,16 @@
     "default_agent": {
       "anyOf": [
         {
-          "default": "basic_agent",
-          "title": "Default Agent",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default Agent"
         },
         {
           "type": "null"
@@ -211,7 +208,7 @@
   "$defs": {
     "AgentConfig": {
       "additionalProperties": false,
-      "description": "Configuration for individual agent instances (matches type comment in mcp.yaml)",
+      "description": "The ``agent_config:`` of a server entry: how one agent runs.",
       "properties": {
         "llm_profile": {
           "anyOf": [
@@ -449,7 +446,8 @@
       "type": "object"
     },
     "AgentMetadata": {
-      "description": "Metadata for agent configuration.\n\nProvides additional information about agents for discoverability,\ncategorization, and visibility control.",
+      "additionalProperties": false,
+      "description": "What an entry says about an agent, where it appears and who may run it.",
       "properties": {
         "author": {
           "anyOf": [
@@ -532,11 +530,11 @@
         }
       },
       "title": "AgentMetadata",
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
     "AnonymousAccessConfig": {
-      "description": "Configuration for anonymous (unauthenticated) access.\n\nWhen auth.enabled=true but anonymous_access.enabled=true,\nunauthenticated users can access certain endpoints with\na limited guest role.",
+      "additionalProperties": false,
+      "description": "What a request without a login may do while auth is enabled.",
       "properties": {
         "enabled": {
           "default": false,
@@ -562,11 +560,11 @@
         }
       },
       "title": "AnonymousAccessConfig",
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
     "AuthConfig": {
-      "description": "Authentication and authorization configuration.\n\nMulti-layered security configuration for the AgentSystem.\n\nSecurity Layers:\n1. Transport: HTTPS (handled externally by reverse proxy)\n2. Rate Limiting: Per-IP request limiting\n3. Authentication: JWT tokens / API keys\n4. Authorization: Role-based access control\n5. Request Context: User context in agent execution",
+      "additionalProperties": false,
+      "description": "The ``auth:`` section. HTTPS is the reverse proxy's part.",
       "properties": {
         "enabled": {
           "default": false,
@@ -731,11 +729,10 @@
         }
       },
       "title": "AuthConfig",
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
     "BatchProviderConfig": {
-      "description": "Configuration for a specific batch provider (Gemini/OpenAI).\n\nBatch APIs provide 50% cost reduction and separate rate limits\nfor non-time-critical workloads. Requests are collected, submitted\nas batch jobs, and results are polled asynchronously.",
+      "description": "How one provider's batch API is used: requests are collected, sent as one job, and its results polled\n(docs/llm_batch_api.md).",
       "properties": {
         "enabled": {
           "default": true,
@@ -783,7 +780,7 @@
       "additionalProperties": false
     },
     "BatchSystemConfig": {
-      "description": "Global batch system configuration.\n\nCentralized configuration for batch processing. Models with\nprovider='batch' reference this config via their batch_provider field.",
+      "description": "``llm_system.batch``: for the models with provider ``batch``, which name one of *providers*.",
       "properties": {
         "storage_path": {
           "default": "data/batch_jobs",
@@ -803,7 +800,6 @@
       "additionalProperties": false
     },
     "CancellationConfig": {
-      "description": "Configuration for the cancellation system",
       "properties": {
         "cleanup_timeout": {
           "default": 10.0,
@@ -821,7 +817,7 @@
       "additionalProperties": false
     },
     "ContextConfig": {
-      "description": "Context information configuration",
+      "description": "Date, time and place, as agents are told them.",
       "properties": {
         "auto_datetime": {
           "default": true,
@@ -845,7 +841,7 @@
     },
     "DecisionModelConfig": {
       "additionalProperties": false,
-      "description": "Individual decision model configuration.\n\nA decision model answers NAMED QUESTIONS about a piece of content with a\ntyped value and a probability — no message list, no prose, no tool calls\n(TypeSafe's Jev behind OpenRouter's ``/api/alpha/decisions`` is the first).\nIt therefore does not belong in ``models``: nothing here can serve\n``chat()``, and an entry there would be offered to every agent as a chat\nmodel and checked for a per-token price it does not have. OpenRouter's\nanswer carries its cost; one that carries none (a local Laya, TypeSafe\ndirect) is priced by the usage tracker from llm_pricing.yaml, by model.\n\nThe shape of ``TTSModelConfig`` minus its voice, for the same reason: a\nnon-chat client needs a connection and nothing from the chat knobs.",
+      "description": "One entry of ``llm_system.decision_models``: a model that answers named questions about a content with a typed\nvalue and a probability, without messages or tools. Not among ``models``, which are offered to agents as chat\nmodels. A call whose answer carries no cost is priced from llm_pricing.yaml.",
       "properties": {
         "provider": {
           "default": "openrouter_decisions",
@@ -900,7 +896,7 @@
     },
     "DecisionProfile": {
       "additionalProperties": false,
-      "description": "Named decision profile that references a decision model.",
+      "description": "A name for a decision model entry.",
       "properties": {
         "model_ref": {
           "title": "Model Ref",
@@ -926,7 +922,8 @@
       "type": "object"
     },
     "EndpointSecurityConfig": {
-      "description": "Endpoint-level security configuration.\n\nWhen auth.enabled=true, this config controls which endpoints\nrequire authentication and what role is needed.",
+      "additionalProperties": false,
+      "description": "Which routes ask for a login, and for which role, while auth is enabled.",
       "properties": {
         "default_policy": {
           "default": "require_auth",
@@ -951,11 +948,11 @@
         }
       },
       "title": "EndpointSecurityConfig",
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
     "EndpointSecurityRule": {
-      "description": "Security rule for an endpoint pattern.\n\nPatterns support:\n- Exact match: \"GET /agents\"\n- Wildcard: \"/admin/*\", \"* /sessions/*\"\n- Method prefix: \"POST /run\", \"GET /events\"",
+      "additionalProperties": false,
+      "description": "What a route asks for.",
       "properties": {
         "pattern": {
           "title": "Pattern",
@@ -973,6 +970,11 @@
         "min_role": {
           "anyOf": [
             {
+              "enum": [
+                "guest",
+                "user",
+                "admin"
+              ],
               "type": "string"
             },
             {
@@ -999,11 +1001,10 @@
         "pattern"
       ],
       "title": "EndpointSecurityRule",
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
     "ExternalServerCacheConfig": {
-      "description": "Configuration for external server caching",
+      "description": "The mcp_client plugin's cache of the servers' tool lists.",
       "properties": {
         "enabled": {
           "default": true,
@@ -1033,17 +1034,11 @@
       "additionalProperties": false
     },
     "ExternalServerConnectionConfig": {
-      "description": "Configuration for external server connections",
       "properties": {
         "timeout": {
           "default": 5.0,
           "title": "Timeout",
           "type": "number"
-        },
-        "parallel_connect": {
-          "default": true,
-          "title": "Parallel Connect",
-          "type": "boolean"
         }
       },
       "title": "ExternalServerConnectionConfig",
@@ -1052,7 +1047,7 @@
     },
     "GlobalHooksConfig": {
       "additionalProperties": false,
-      "description": "Global hook settings: the top-level ``hooks:`` section of\nconfig/plugins.yaml or any included file, merged by load_settings like\n``plugins:``. Not the per-agent ``agent_config.hooks``.",
+      "description": "The top-level ``hooks:`` section, for every agent; an agent's own switches are ``agent_config.hooks``.",
       "properties": {
         "enabled": {
           "anyOf": [
@@ -1105,7 +1100,7 @@
       "type": "object"
     },
     "HTTPXTimeoutConfig": {
-      "description": "HTTPX timeout configuration",
+      "description": "httpx.Timeout, in seconds.",
       "properties": {
         "connect": {
           "default": 10.0,
@@ -1170,7 +1165,7 @@
     },
     "HookOverrideConfig": {
       "additionalProperties": false,
-      "description": "Operator override for one hook. Only the fields that are set apply.",
+      "description": "What the config sets for one hook; a field left out keeps the hook's own value.",
       "properties": {
         "enabled": {
           "anyOf": [
@@ -1213,7 +1208,8 @@
       "type": "object"
     },
     "HooksConfig": {
-      "description": "Hook system configuration for individual agents.",
+      "additionalProperties": false,
+      "description": "An agent's own hook switches, over the global ``hooks:`` section (docs/plugin_hooks.md).",
       "properties": {
         "enabled": {
           "default": true,
@@ -1230,12 +1226,11 @@
         }
       },
       "title": "HooksConfig",
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
     "ImageModelConfig": {
       "additionalProperties": false,
-      "description": "Individual image generation model configuration.\n\nDefines an image generation backend (e.g. native Gemini image generation\nor OpenRouter image models) with its connection and default output knobs.\nSeparate from ``models`` because an image generator does not serve chat or\ntool calling and should not appear in the chat profile picker.",
+      "description": "One entry of ``llm_system.image_models``: an image generator, with the output it gives when a call names none.\nNot among ``models``, which are offered to agents as chat models.",
       "properties": {
         "provider": {
           "default": "gemini_image",
@@ -1315,7 +1310,7 @@
     },
     "ImageProfile": {
       "additionalProperties": false,
-      "description": "Named image generation profile that references an image model.",
+      "description": "A name for an image model entry.",
       "properties": {
         "model_ref": {
           "title": "Model Ref",
@@ -1342,7 +1337,7 @@
     },
     "LLMModelConfig": {
       "additionalProperties": false,
-      "description": "Individual LLM model configuration",
+      "description": "One entry of ``llm_system.models``. Which client reads which key, and why entries are set as they are:\ndocs/llm_catalog.md. None mostly means: the field is left out of the request, the provider's default applies.",
       "properties": {
         "provider": {
           "default": "ollama",
@@ -1811,7 +1806,7 @@
       "type": "object"
     },
     "LLMProfile": {
-      "description": "LLM usage profile that references a model",
+      "description": "A name agents use for a model entry.",
       "properties": {
         "model_ref": {
           "title": "Model Ref",
@@ -1850,29 +1845,13 @@
       "additionalProperties": false
     },
     "LLMSecurityConfig": {
-      "description": "Security configuration for LLM API calls.\n\nThese settings ensure that LLM requests (which cost money)\nare properly authorized and audited.",
+      "additionalProperties": false,
+      "description": "Who may start an LLM call, which costs money.",
       "properties": {
         "require_valid_user": {
           "default": true,
           "title": "Require Valid User",
           "type": "boolean"
-        },
-        "validate_session_ownership": {
-          "default": true,
-          "title": "Validate Session Ownership",
-          "type": "boolean"
-        },
-        "max_tokens_per_request_anonymous": {
-          "anyOf": [
-            {
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Max Tokens Per Request Anonymous"
         },
         "max_requests_per_hour_anonymous": {
           "default": 0,
@@ -1881,11 +1860,10 @@
         }
       },
       "title": "LLMSecurityConfig",
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
     "LLMSystemConfig": {
-      "description": "Complete LLM system configuration",
+      "description": "The ``llm_system:`` section.",
       "properties": {
         "httpx_timeouts": {
           "anyOf": [
@@ -2016,7 +1994,6 @@
       "additionalProperties": false
     },
     "LoggingConfig": {
-      "description": "Logging configuration",
       "properties": {
         "enabled": {
           "default": true,
@@ -2140,7 +2117,7 @@
       "additionalProperties": false
     },
     "MCPAuthConfig": {
-      "description": "Authentication configuration for tool servers",
+      "description": "How this system signs in at an external server.",
       "properties": {
         "type": {
           "default": "none",
@@ -2235,16 +2212,6 @@
           ],
           "default": null,
           "title": "Redirect Uri"
-        },
-        "max_retries": {
-          "default": 3,
-          "title": "Max Retries",
-          "type": "integer"
-        },
-        "retry_delay": {
-          "default": 1.0,
-          "title": "Retry Delay",
-          "type": "number"
         }
       },
       "title": "MCPAuthConfig",
@@ -2252,7 +2219,7 @@
       "additionalProperties": false
     },
     "MCPServersConfig": {
-      "description": "Configuration for external MCP servers (matches config/mcp_servers.yaml)",
+      "description": "The ``external_servers:`` section.",
       "properties": {
         "connection": {
           "$ref": "#/$defs/ExternalServerConnectionConfig"
@@ -2329,7 +2296,7 @@
     },
     "ModelCapabilitiesConfig": {
       "additionalProperties": false,
-      "description": "What a model can take and produce.\n\nTHE definition — llm.capabilities.ModelCapabilities derives from this\nclass instead of repeating it. It used to be a second copy, field for\nfield, and a new capability had to be added twice.",
+      "description": "What a model can take and produce; llm.capabilities.ModelCapabilities derives from it.",
       "properties": {
         "tools": {
           "default": true,
@@ -2546,7 +2513,7 @@
       "type": "object"
     },
     "NetworkConfig": {
-      "description": "Network configuration for the application",
+      "description": "Where the API listens, and how this system's own clients connect.",
       "properties": {
         "ssl_verify": {
           "default": true,
@@ -2583,16 +2550,6 @@
           "title": "Disable Cache",
           "type": "boolean"
         },
-        "http_connection_limit": {
-          "default": 10,
-          "title": "Http Connection Limit",
-          "type": "integer"
-        },
-        "http_connection_limit_per_host": {
-          "default": 5,
-          "title": "Http Connection Limit Per Host",
-          "type": "integer"
-        },
         "cli_request_timeout": {
           "default": 5.0,
           "title": "Cli Request Timeout",
@@ -2624,7 +2581,7 @@
       "type": "object"
     },
     "PathsConfig": {
-      "description": "Where the system keeps what it writes (agent_system/paths.py).\n\n``data_dir`` moves the whole data directory: every relative ``data/...``\npath -- in this configuration, in plugin schema defaults, in the code --\nthen lands in it. Relative values are relative to the project; the\nenvironment variable AGENT_DATA_DIR wins over this. Only the master config\ncan set it, and changing it needs a restart.",
+      "description": "Where the system keeps what it writes (agent_system/paths.py). Only the master config and config/local.yaml\ncan set this section.",
       "properties": {
         "data_dir": {
           "anyOf": [
@@ -2655,8 +2612,50 @@
       "type": "object",
       "additionalProperties": false
     },
+    "PluginOverride": {
+      "additionalProperties": false,
+      "description": "What one plugin's routes ask for; what it leaves out keeps the default of the section.",
+      "properties": {
+        "policy": {
+          "anyOf": [
+            {
+              "enum": [
+                "require_auth",
+                "allow_anonymous"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Policy"
+        },
+        "min_role": {
+          "anyOf": [
+            {
+              "enum": [
+                "guest",
+                "user",
+                "admin"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min Role"
+        }
+      },
+      "title": "PluginOverride",
+      "type": "object"
+    },
     "PluginSecurityConfig": {
-      "description": "Security configuration for plugin web endpoints.\n\nControls how plugin-provided HTTP endpoints are secured.\nBy default, all plugin endpoints require authentication.",
+      "additionalProperties": false,
+      "description": "What the routes of plugins ask for.",
       "properties": {
         "default_policy": {
           "default": "require_auth",
@@ -2669,13 +2668,17 @@
         },
         "default_min_role": {
           "default": "user",
+          "enum": [
+            "guest",
+            "user",
+            "admin"
+          ],
           "title": "Default Min Role",
           "type": "string"
         },
         "plugin_overrides": {
           "additionalProperties": {
-            "additionalProperties": true,
-            "type": "object"
+            "$ref": "#/$defs/PluginOverride"
           },
           "title": "Plugin Overrides",
           "type": "object"
@@ -2689,11 +2692,10 @@
         }
       },
       "title": "PluginSecurityConfig",
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
     "PluginsConfig": {
-      "description": "Configuration for local plugins (matches config/plugins.yaml)",
+      "description": "The ``plugins:`` section: where plugins are looked for, and the servers and agents built from them.",
       "properties": {
         "plugin_dirs": {
           "items": {
@@ -2732,7 +2734,8 @@
       "additionalProperties": false
     },
     "ReasoningLoopConfig": {
-      "description": "Configuration for reasoning loop detection.\n\nCatches a model that is stuck inside its own THINKING and keeps paying\nfor it — measured: one run spent 65.535 reasoning tokens over 20 minutes\nrepeating a single sentence. The run loop aborts such a call and retries\nthe same model once.\n\nOnly the two knobs worth turning live here. The measurement geometry\n(window size, check interval, compared piece length) stays in\n``servers/agent/reasoning_loop.py``: those three were calibrated TOGETHER\nwith the threshold, so changing one here would quietly make the threshold\nmean something else.",
+      "additionalProperties": false,
+      "description": "A model that repeats itself inside its own thinking: the run loop aborts the call and asks the same model once\nmore.\n\nThe measurement itself (window, interval, compared length) is no setting: it is calibrated together with the\nthreshold (servers/agent/reasoning_loop.py).",
       "properties": {
         "enabled": {
           "default": true,
@@ -2746,8 +2749,7 @@
         }
       },
       "title": "ReasoningLoopConfig",
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
     "RegistrationConfig": {
       "additionalProperties": false,
@@ -2818,21 +2820,6 @@
           ],
           "default": null,
           "title": "Initialization Options"
-        },
-        "features": {
-          "anyOf": [
-            {
-              "additionalProperties": {
-                "type": "boolean"
-              },
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Features"
         },
         "tools": {
           "anyOf": [
@@ -2930,7 +2917,7 @@
       "additionalProperties": false
     },
     "SessionArchiveConfig": {
-      "description": "Old conversations move out of data/sessions into zips (services/session_archive.py).\n\nThe unit is a whole tree -- a root session and its sub-agent sessions -- and\nit moves only when every session in it is older than ``retention_days`` and\nnone of them is running. Changing these values needs a restart.",
+      "description": "Old conversations move out of data/sessions into zips (services/session_archive.py): whole trees, a root session\nwith its sub-agents' sessions, once every session in it is older than ``retention_days`` and none is running.",
       "properties": {
         "enabled": {
           "default": true,
@@ -3003,7 +2990,8 @@
       "additionalProperties": false
     },
     "SkillsConfig": {
-      "description": "Which packaged skills an agent gets.\n\n``always`` skills are appended to the system prompt at render time — the\nagent HAS the knowledge, it does not have to ask for it. Deterministic and\ncache-friendly (part of the stable prefix).\n\nAccepts a bare list as shorthand, so both forms work::\n\n    skills: [\"house-style\"]              # == always: [\"house-style\"]\n    skills:\n      always: [\"house-style\"]\n\n``on_demand`` skills are NOT put in the prompt — only a one-line index of\nthem is, so the agent knows they exist and can pull the body (and any\nbundled ``reference/`` files) with the ``skills`` plugin's tools. Use it for\nmaterial that is large and only occasionally needed; anything the agent\nneeds most of the time belongs in ``always``, where it cannot be forgotten.",
+      "additionalProperties": false,
+      "description": "Which packaged skills an agent gets.\n\n``always``: appended to the system prompt, part of its stable prefix. A bare list means this.\n``on_demand``: only a one-line index is in the prompt; the agent reads the body, and bundled ``reference/`` files,\nwith the ``skills`` plugin's tools. For what is large and seldom needed.",
       "properties": {
         "always": {
           "items": {
@@ -3021,11 +3009,10 @@
         }
       },
       "title": "SkillsConfig",
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
     "SkillsSystemConfig": {
-      "description": "Where packaged skills are discovered (matches the ``skills:`` block).\n\nMirrors ``plugins.plugin_dirs``: several roots, each of whose immediate\nsubdirectories may be a skill. Relative paths resolve like plugin dirs\n(config-folder first, then repo root). The first root defining a name wins.\n\nEmpty means \"use the defaults\" (``skills/`` and ``.claude/skills/``, or\n``$AGENT_SKILL_DIRS``), so an existing config without this block keeps\nworking. Note the inverse: a config that DOES list roots replaces the\ndefaults entirely — listing only ``skills`` hides ``.claude/skills``.",
+      "description": "Where packaged skills are found; which of them an agent gets is AgentConfig.skills.",
       "properties": {
         "skill_dirs": {
           "items": {
@@ -3040,17 +3027,12 @@
       "additionalProperties": false
     },
     "StatusConfig": {
-      "description": "Status message system configuration",
+      "description": "The events of a run (tools/status.py).",
       "properties": {
         "queue_maxsize": {
           "default": 1000,
           "title": "Queue Maxsize",
           "type": "integer"
-        },
-        "drop_oldest_when_full": {
-          "default": true,
-          "title": "Drop Oldest When Full",
-          "type": "boolean"
         },
         "sse_keepalive_interval": {
           "default": 15.0,
@@ -3068,7 +3050,7 @@
       "additionalProperties": false
     },
     "TTSModelConfig": {
-      "description": "Individual TTS model configuration.\n\nDefines a TTS backend (e.g. Gemini TTS) with its connection and\ngeneration parameters.",
+      "description": "One entry of ``llm_system.tts_models``.",
       "properties": {
         "provider": {
           "default": "gemini_tts",
@@ -3148,7 +3130,7 @@
       "additionalProperties": false
     },
     "TTSProfile": {
-      "description": "Named TTS profile that references a TTS model.\n\nNo voice here: the default voice lives on the MODEL entry\n(TTSModelConfig.voice) — a profile-level default_voice existed once,\nwas read by nobody, and only looked like configuration.",
+      "description": "A name for a TTS model entry, which also holds the default voice.",
       "properties": {
         "model_ref": {
           "title": "Model Ref",
@@ -3175,13 +3157,9 @@
       "additionalProperties": false
     },
     "TimeoutConfig": {
-      "description": "Timeout configuration for agent execution to prevent deadlocks.",
+      "additionalProperties": false,
+      "description": "Safety limits of a run against a hang; none of them is a run timeout.",
       "properties": {
-        "status_queue_put_timeout": {
-          "default": 5.0,
-          "title": "Status Queue Put Timeout",
-          "type": "number"
-        },
         "llm_task_max_iterations": {
           "default": 864000,
           "title": "Llm Task Max Iterations",
@@ -3199,11 +3177,11 @@
         }
       },
       "title": "TimeoutConfig",
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
     "ToolConfig": {
-      "description": "Tool access control configuration",
+      "additionalProperties": false,
+      "description": "Which tools an agent may use. Patterns like ``file_ops/*``; ``*`` allows all.",
       "properties": {
         "allowed": {
           "anyOf": [
@@ -3249,12 +3227,11 @@
         }
       },
       "title": "ToolConfig",
-      "type": "object",
-      "additionalProperties": false
+      "type": "object"
     },
     "ToolServerConfig": {
       "additionalProperties": true,
-      "description": "tool server configuration (matches type comment in mcp.yaml for default_config)",
+      "description": "One entry of ``plugins.servers``, and ``plugins.default_config``: a tool server or an agent.",
       "properties": {
         "type": {
           "default": "basic_agent",
@@ -3332,31 +3309,6 @@
       "required": [
         "type"
       ]
-    },
-    "VisionConfig": {
-      "description": "Vision/image processing configuration",
-      "properties": {
-        "image_warn_size_mb": {
-          "default": 10.0,
-          "title": "Image Warn Size Mb",
-          "type": "number"
-        },
-        "image_max_size_mb": {
-          "anyOf": [
-            {
-              "type": "number"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Image Max Size Mb"
-        }
-      },
-      "title": "VisionConfig",
-      "type": "object",
-      "additionalProperties": false
     }
   }
 }

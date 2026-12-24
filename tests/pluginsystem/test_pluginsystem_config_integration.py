@@ -256,32 +256,18 @@ class TestPluginConfigIntegration:
         assert server.max_wait_seconds == 1800.0  # Converted to float
         assert server.default_update_interval == 2.5  # Converted to float
 
-    @pytest.mark.asyncio
-    async def test_register_from_config_uses_correct_servers_section(self, sample_config, mock_parent_config):
-        """Test that register_from_config reads from the correct servers section."""
+    def test_the_plugin_registry_keeps_the_first_instance_of_a_name(self, sample_config):
+        """A second one would leave the first with its started tasks and nobody to stop it."""
+        from agent_system.config.models import AgentSystemConfig, ToolServerConfig
+
         registry = PluginToolRegistry()
+        entry = ToolServerConfig(**sample_config["servers"]["basic_operations"])
+        first, second = (PLUGIN_FACTORY("basic_operations", AgentSystemConfig(), entry) for _ in range(2))
 
-        # Discover plugins
-        plugin_dirs = ["src/plugins"]
-        registry.discover_plugins(plugin_dirs)
+        registry.register_existing_plugin_instance("basic_operations", first, AgentSystemConfig(), entry)
+        registry.register_existing_plugin_instance("basic_operations", second, AgentSystemConfig(), entry)
 
-        # Simulate what tool integration does: extract enabled servers and servers config
-        enabled_servers = ["basic_operations"]
-        servers_config = sample_config["servers"]  # This should contain the custom config
-
-        # Register plugins from config (mimics tool integration behavior)
-        await registry.register_from_config(enabled_servers, servers_config, mock_parent_config)
-
-        # Verify plugin was registered with correct config
-        tool_adapter = registry.get_server("basic_operations")
-        assert tool_adapter is not None
-
-        plugin_server = tool_adapter.plugin_server
-        assert plugin_server.__class__.__name__ == "BasicOperationsServer"
-
-        # Verify the custom configuration from servers section was used
-        assert plugin_server.max_wait_seconds == 1800, f"Expected 1800, got {plugin_server.max_wait_seconds}"
-        assert plugin_server.default_update_interval == 2.5, f"Expected 2.5, got {plugin_server.default_update_interval}"
+        assert registry.get_plugin("basic_operations") is first
 
     def test_plugin_factory_logs_configuration(self, sample_config, caplog):
         """Test that plugin factory logs the configuration it receives for debugging."""

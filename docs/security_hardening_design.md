@@ -89,7 +89,6 @@ auth:
   # LLM Request Security
   llm_security:
     require_valid_user: true        # LLM calls require authenticated user
-    validate_session_ownership: true # Users can only use their own sessions
 ```
 
 ### 3. Endpoint Security Matrix
@@ -173,7 +172,6 @@ class EndpointSecurityConfig(BaseModel):
 class LLMSecurityConfig(BaseModel):
     """Security configuration for LLM requests."""
     require_valid_user: bool = True
-    validate_session_ownership: bool = True
 
 
 class AuthConfig(BaseModel):
@@ -269,7 +267,7 @@ async def execute(
             raise PermissionError("LLM requests require authenticated user")
     
     # Validate session ownership
-    if session_id and self._config.llm_security.validate_session_ownership:
+    if session_id:
         session_owner = self._session_tracker.get_session_owner(session_id)
         if session_owner and session_owner != user_context.user_id:
             raise PermissionError(f"Session {session_id} belongs to another user")
@@ -436,7 +434,6 @@ auth:
   # LLM security - prevent cost abuse
   llm_security:
     require_valid_user: true
-    validate_session_ownership: true
     max_requests_per_hour_anonymous: 0  # Block anonymous LLM requests
 
   # Plugin endpoint security - centralized control

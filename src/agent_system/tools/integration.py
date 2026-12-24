@@ -34,7 +34,7 @@ class ToolServerIntegration:
 
         self.plugin_registry = plugin_tool_registry
         self.initialized = False
-        self.servers_bootstrapped = False  # Track if bootstrap_servers() was called
+        self.servers_bootstrapped = False
 
         # Tool caching with config-aware invalidation
         cache_enabled = config.external_servers.cache.enabled if (
@@ -79,8 +79,7 @@ class ToolServerIntegration:
 
         # Again after a shutdown, which removed it. Idempotent.
         capabilities.on_tool_catalog_changed(self._tool_cache.invalidate)
-        await self._bootstrap_servers(config)  # Bootstrap agents BEFORE plugin discovery
-        await self._discover_and_register_plugins(config)
+        await self._bootstrap_servers(config)
         await self._register_plugin_hooks(config)
         # Sweep: the synchronous bootstrap path cannot await a lifecycle hook,
         # so anything it registered gets started here. Idempotent.
@@ -90,80 +89,18 @@ class ToolServerIntegration:
         logger.info("tool integration initialized successfully")
 
     async def _bootstrap_servers(self, config: AgentSystemConfig) -> None:
-        """Bootstrap tool servers and agents using bootstrap_servers().
-        
-        This is called once during initialization. If bootstrap_servers()
-        was already called externally (e.g., by InitializationService), skip it.
-        """
+        """Start the configured servers, unless a Runtime has started in this process already (InitializationService:
+        the API, agent-cli run and chat, agent-run). Asked of the Runtime, not of the registry: an empty one also
+        means that every server failed, and what a start left out stays out."""
         if self.servers_bootstrapped:
-            logger.debug("Servers already bootstrapped (flag set), skipping")
             return
-        
-        # Check if plugin_registry already has servers (bootstrapped elsewhere)
-        if self.plugin_registry.plugin_servers:
-            logger.debug(
-                f"Servers already bootstrapped externally "
-                f"({len(self.plugin_registry.plugin_servers)} servers in plugin_registry), skipping"
-            )
-            self.servers_bootstrapped = True
-            return
-        
-        from ..tools.base import ToolServerRegistry
+        from ..runtime import Runtime
         from ..servers.bootstrap import bootstrap_servers
-        
-        # Create temporary registry for bootstrap (agents will be auto-registered in plugin_registry)
-        temp_registry = ToolServerRegistry()
-        bootstrap_servers(config, temp_registry)
+        from ..tools.base import ToolServerRegistry
+
+        if Runtime.last_started is None:
+            bootstrap_servers(config, ToolServerRegistry())
         self.servers_bootstrapped = True
-        
-        logger.debug(
-            f"Bootstrap complete - {len(temp_registry.list())} servers in temp registry, "
-            f"{len(self.plugin_registry.list_servers())} servers in plugin_registry"
-        )
-
-    async def _discover_and_register_plugins(self, config: AgentSystemConfig) -> None:
-        """Discover and register enabled plugins."""
-        # Use plugin_dirs from config, fallback to default
-        plugin_dirs = config.plugins.plugin_dirs if config.plugins and config.plugins.plugin_dirs else ['src/plugins']
-        
-        # Check if plugins are already discovered (singleton registry)
-        if not self.plugin_registry.plugin_factories:
-            logger.debug(f"Discovering plugins for the first time from dirs: {plugin_dirs}")
-            self.plugin_registry.discover_plugins(plugin_dirs)
-        else:
-            logger.debug(
-                f"Plugins already discovered "
-                f"({len(self.plugin_registry.plugin_factories)} factories available)"
-            )
-
-        # Get enabled servers from config
-        servers_config = config.plugins.servers if config.plugins and config.plugins.servers else {}
-        enabled_servers = [
-            name for name, server_cfg in servers_config.items() 
-            if server_cfg.enabled
-        ]
-        
-        logger.debug(f"tool integration - enabled servers: {enabled_servers}")
-        logger.debug(
-            f"tool integration - already registered servers: "
-            f"{list(self.plugin_registry.plugin_servers.keys())}"
-        )
-
-        # Only register plugins that are not already registered
-        servers_to_register = [
-            name for name in enabled_servers 
-            if name not in self.plugin_registry.plugin_servers
-        ]
-        
-        if servers_to_register:
-            logger.debug(f"Registering new servers: {servers_to_register}")
-            await self.plugin_registry.register_from_config(
-                servers_to_register, 
-                servers_config, 
-                config
-            )
-        else:
-            logger.debug("All enabled servers already registered, skipping re-registration")
 
     async def _register_plugin_hooks(self, config: AgentSystemConfig) -> None:
         """Register hooks from plugins, on the hook settings of *config*."""
@@ -321,12 +258,6 @@ class ToolServerIntegration:
             return await provider.call_external_tool(server_name, tool_name, arguments)
         else:
             raise Exception(f"Invalid server type: {server_type}")
-
-    # NOTE: the former register_plugin()/unregister_plugin() wrappers were
-    # removed: no caller repo-wide, and the register wrapper handed a
-    # Pydantic model to the registry's dict-typed parent_config ("key in
-    # model" is always False), silently dropping the parent LLM config.
-    # The live path is register_plugin_simple() / plugin_registry directly.
 
     def _require_pool(self) -> Any:
         provider = self.external_provider

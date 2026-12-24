@@ -2,6 +2,7 @@
 that opens its API for a webhook need different networks from one tracked config.yaml, and an installation's own
 keys and signing key must never land in a tracked file -- so the local layer is read after every include, sets any
 section (auth and paths too, which an include cannot), and its secrets file is read before config/secrets.env."""
+import fnmatch
 import logging
 import os
 import subprocess
@@ -101,6 +102,17 @@ def test_a_local_layer_that_does_not_load_fails_the_start(config_dir, data):
     assert master_data_dir(str(config_dir / "config.yaml")) is None  # a process without settings: no crash either
 
 
+@pytest.mark.parametrize("broken, found", [("local.yaml", "of-the-master"), ("config.yaml", None)])
+def test_a_process_without_settings_finds_the_data_directory_beside_a_broken_file(config_dir, caplog, broken, found):
+    """`agent-run --list-sessions` reads no settings, so that a config that does not load hides no session: with the
+    local layer broken, the master still says where they are."""
+    write(config_dir / "config.yaml", {"paths": {"data_dir": "of-the-master"}})
+    (config_dir / broken).write_text("paths: [unclosed\n", encoding="utf-8")
+
+    assert master_data_dir(str(config_dir / "config.yaml")) == found
+    assert broken in caplog.text
+
+
 def test_an_empty_hooks_key_in_the_local_layer_sets_nothing(config_dir):
     """As in an include: `max_hooks:` with its value commented out must not overwrite the master's with null."""
     write(config_dir / "config.yaml", {"includes": ["plugins.yaml"], "hooks": {"enabled": True, "default_timeout": 7}})
@@ -161,7 +173,11 @@ def test_the_real_config_leaves_the_local_layer_to_the_loader():
     assert "local.yaml" not in _expand_includes(yaml.safe_load(master.read_text(encoding="utf-8")), master)
 
 
-@pytest.mark.parametrize("name", ["config/local.yaml", "config/local.env"])
+#: What a write into config/ leaves when its process is killed: the file under a name of its own (utils/io.py).
+LEFT_OVER = ["config/.local.env.0a1b2c3d.tmp", "config/.local.yaml.0a1b2c3d.tmp"]
+
+
+@pytest.mark.parametrize("name", ["config/local.yaml", "config/local.env", *LEFT_OVER])
 def test_the_repository_never_takes_it(name):
     assert subprocess.run(["git", "check-ignore", "-q", name], cwd=REPO).returncode == 0
 
@@ -171,6 +187,13 @@ def test_no_image_takes_it(name):
     """The Dockerfile copies the build context (COPY . /app): the keys would sit in an image layer."""
     lines = {line.strip() for line in (REPO / ".dockerignore").read_text(encoding="utf-8").splitlines()}
     assert name in lines, f"{name} is not in .dockerignore"
+
+
+@pytest.mark.parametrize("name", LEFT_OVER)
+def test_no_image_takes_what_an_interrupted_write_left(name):
+    lines = (REPO / ".dockerignore").read_text(encoding="utf-8").splitlines()
+    patterns = [line.strip() for line in lines if line.strip().startswith("config/") and "*" in line]
+    assert any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns), patterns
 
 
 def test_one_secrets_file_under_two_spellings_is_read_once(config_dir, own_process, monkeypatch, caplog):

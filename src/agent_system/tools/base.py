@@ -359,10 +359,10 @@ class ToolServerRegistry:
         self._servers[name] = server
 
     def get(self, name: str) -> ToolServer:
-        # Deliberately NOT materializing yet: the lazy build belongs to the
-        # stage that stops building at start (B5). Until then every declared
-        # server is built, and `resolve_longest_prefix` probes names that do
-        # not exist and relies on the KeyError.
+        # Deliberately NOT building one that is only declared: a start builds
+        # every declared server (one that leaves the lazy ones for later is
+        # planned), and `resolve_longest_prefix` probes names that do not exist
+        # and relies on the KeyError.
         return self._servers[name]
 
     def describe(self, name: str) -> Any:

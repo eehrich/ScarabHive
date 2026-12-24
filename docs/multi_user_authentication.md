@@ -214,7 +214,9 @@ visitor without an account with 403 even when an entry such as `"GET /plugins/*"
 (`auth.enforcement.anonymous_meets_role`).
 
 The route rules are in `config/security.yaml`, which `config/config.yaml` includes. Edit them there: rules
-written into `config.yaml` are replaced by that file's.
+written into `config.yaml` are replaced by that file's. The whole `auth:` section is read strictly: a key it does
+not know, a role other than `guest`, `user` and `admin`, or an unknown policy stops the start and is named, since a
+misspelt rule would ask for less than was written.
 
 ```yaml
 auth:
@@ -239,7 +241,6 @@ auth:
   # ============================================================
   llm_security:
     require_valid_user: true          # LLM calls require authenticated user
-    validate_session_ownership: true  # Users can only access their own sessions
     max_requests_per_hour_anonymous: 0  # 0 = anonymous users cannot make LLM requests
 ```
 
@@ -281,8 +282,8 @@ public), so the caller chooses nothing about its own privileges: `role` and
 creates the account inactive -- it cannot log in (403) until an admin activates
 it (user management panel, `POST /admin/users/{id}/activate`,
 `agent-cli users update NAME --activate`); `default_role` is `user` or `guest`.
-The setting is read on every request, so `agent-cli reload`
-(`POST /admin/reload-config`) applies it without a restart.
+Like the rest of `auth`, a change on disk takes effect on a restart: a config
+reload leaves the section as the server started with it.
 
 **Request:**
 ```json

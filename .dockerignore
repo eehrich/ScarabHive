@@ -9,6 +9,8 @@ config/secrets.env
 **/secrets.env
 config/local.env
 config/local.yaml
+config/.*.tmp
+config/.*.lock
 !config/secrets.env.example
 **/.env
 .envrc

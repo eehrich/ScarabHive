@@ -165,7 +165,7 @@ class TestPluginWebRegistry:
 def test_plugin_route_security_takes_only_access_tokens_of_the_account_they_were_issued_for(tmp_path, monkeypatch):
     from agent_system.auth import database, security
     from agent_system.auth.models import UserCreate, UserRole
-    from agent_system.config.models import AuthConfig
+    from agent_system.config.models import AuthConfig, PluginOverride
 
     users = database.UserDatabase(tmp_path / "users.db")
     monkeypatch.setattr(database, "_db", users)
@@ -175,7 +175,7 @@ def test_plugin_route_security_takes_only_access_tokens_of_the_account_they_were
     auth = AuthConfig(enabled=True)
     auth.endpoint_security.audit_enabled = False
     auth.plugin_security.endpoint_rules = []
-    auth.plugin_security.plugin_overrides = {"probe": {"policy": "require_auth", "min_role": "admin"}}
+    auth.plugin_security.plugin_overrides = {"probe": PluginOverride(policy="require_auth", min_role="admin")}
     registry = PluginWebRegistry()
     registry.register_web_plugin("probe", MockWebPlugin("probe", has_static=False))
     app = FastAPI()

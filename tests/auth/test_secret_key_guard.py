@@ -69,7 +69,7 @@ def test_a_random_key_passes_without_a_word(caplog):
 def _auth_config(tmp_path, auth_lines: str) -> Path:
     config = tmp_path / "config.yaml"
     config.write_text(
-        'name: "probe-hive"\nnetwork:\n  ssl_verify: true\nlogging:\n  enabled: false\n'
+        'name: "probe-hive"\nlogging:\n  enabled: false\n'
         f"auth:\n  enabled: true\n  database_path: {tmp_path / 'users.db'}\n{auth_lines}",
         encoding="utf-8")
     return config

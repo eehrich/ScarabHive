@@ -796,27 +796,28 @@ Per-agent hook configuration with overrides:
 
 ```yaml
 # config/plugins.yaml
-agents:
-  meta_agent:
-    agent_config:
-      hooks:
-        enabled: true   # false disables all hooks for this agent
-        overrides:
-          # Enable globally disabled hook for this agent
-          todo.inject_todo_tasks:
-            enabled: true
-            # Any other key arrives as context.hook_config; it only has an
-            # effect if the hook reads it (todo does not)
+plugins:
+  servers:
+    meta_agent:
+      agent_config:
+        hooks:
+          enabled: true   # false disables all hooks for this agent
+          overrides:
+            # Enable globally disabled hook for this agent
+            todo.inject_todo_tasks:
+              enabled: true
+              # Any other key arrives as context.hook_config; it only has an
+              # effect if the hook reads it (todo does not)
 
-          # Disable globally enabled hook for this agent
-          context_engineer.engineer_context:
-            enabled: false
+            # Disable globally enabled hook for this agent
+            context_engineer.engineer_context:
+              enabled: false
 
-  simple_agent:
-    agent_config:
-      hooks:
-        enabled: true
-        overrides: {}  # Uses all global defaults
+    simple_agent:
+      agent_config:
+        hooks:
+          enabled: true
+          overrides: {}  # Uses all global defaults
 ```
 
 **Override Logic:**
@@ -839,16 +840,18 @@ hooks:
   - name: inject_todo_tasks
     enabled: false  # Disabled by default
 
-# config/plugins.yaml
+# config/plugins.yaml, under plugins: servers:
 meta_agent:
-  hooks:
-    overrides:
-      todo.inject_todo_tasks:
-        enabled: true  # Enabled ONLY for meta_agent
+  agent_config:
+    hooks:
+      overrides:
+        todo.inject_todo_tasks:
+          enabled: true  # Enabled ONLY for meta_agent
 
 sysadmin_agent:
-  hooks:
-    overrides: {}  # No override, uses global (disabled)
+  agent_config:
+    hooks:
+      overrides: {}  # No override, uses global (disabled)
 ```
 
 **Result:**

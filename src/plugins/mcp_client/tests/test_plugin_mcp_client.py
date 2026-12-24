@@ -791,9 +791,9 @@ class TestPool:
         extras) -- so the documented transport was unreachable from any real
         config, however correctly it was written.
         """
-        from agent_system.config.models import ExternalServersConfig
+        from agent_system.config.models import MCPServersConfig
 
-        parsed = ExternalServersConfig.model_validate({
+        parsed = MCPServersConfig.model_validate({
             "remote_servers": {
                 "local": {
                     "enabled": True, "transport": "stdio",

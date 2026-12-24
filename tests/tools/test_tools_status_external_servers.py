@@ -49,8 +49,6 @@ def mock_plugin_registry():
     registry = Mock()
     registry.plugin_factories = {}
     registry.plugin_servers = {}
-    registry.discover_plugins = Mock()
-    registry.register_from_config = AsyncMock()
     registry.list_servers = Mock(return_value=[])
     registry.get_all_tools = AsyncMock(return_value={})
     registry.start_all = AsyncMock()

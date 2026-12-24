@@ -113,17 +113,15 @@ def test_vscode_yaml_mappings_point_at_real_files():
                 f"mapping target {target!r} matches no file")
 
 
-def test_every_config_part_the_editor_maps_validates():
-    """The agent files are where config is actually typed, and the editor now
-    validates all hundred of them. A schema that flags a VALID one is worse
-    than no schema: the squiggle gets ignored, and with it the real ones."""
+def test_every_file_the_editor_maps_validates():
+    """A schema that flags a valid file is worse than no schema: the squiggle gets ignored, and with it the
+    real ones."""
     settings = json.loads(
         (REPO_ROOT / ".vscode" / "settings.json").read_text(encoding="utf-8"))
-    targets = settings["yaml.schemas"]["./schemas/config-part.schema.json"]
-    validator = Draft202012Validator(_schema_from_file("config-part.schema.json"))
     checked, errors = 0, []
-    for target in targets:
-        for path in REPO_ROOT.glob(target):
+    for schema, targets in settings["yaml.schemas"].items():
+        validator = Draft202012Validator(_schema_from_file(Path(schema).name))
+        for path in (path for target in targets for path in REPO_ROOT.glob(target)):
             data = yaml.safe_load(path.read_text(encoding="utf-8"))
             if not data:
                 continue
@@ -133,7 +131,7 @@ def test_every_config_part_the_editor_maps_validates():
                        for e in validator.iter_errors(data)]
     # Far more than 50 part files with further plugin roots, ~38 with src/plugins alone.
     least = 50 if any(d.is_dir() and d.name.isidentifier() for d in (REPO_ROOT / "src").glob("plugins_*")) else 25
-    assert checked > least, f"fixture assertion: only {checked} part files found"
+    assert checked > least, f"fixture assertion: only {checked} files found"
     assert errors == [], "\n".join(errors[:10])
 
 

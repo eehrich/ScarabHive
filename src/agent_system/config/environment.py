@@ -2,9 +2,8 @@
 config read into it, which of its values came from such a file, and ``${VAR}`` expansion from it.
 
 Its own module because this is the process's state, not one load's: what a secrets file put into
-the environment is remembered -- and handed on to the processes this one starts -- for as long as
-the process runs, whichever config it loads next. The Setup panel, the terminal plugin and
-local_layer.py ask it what a restart would see.
+the environment is remembered, and handed on to the processes this one starts, whichever config is
+loaded next.
 """
 from __future__ import annotations
 
@@ -17,19 +16,16 @@ from typing import Any, Mapping, Optional
 from agent_system.utils.id import short_hash
 from agent_system.utils.text_decoding import text_encoding
 
-# The loader's one logger, the name it reported under before it was split into modules: a filter
-# on load_settings.__module__ (the agent editor's quiet_loader) must keep catching all of it.
+# The loader's one logger: a filter on load_settings.__module__ (the agent editor's quiet_loader) catches all of it.
 logger = logging.getLogger("agent_system.config.settings")
 
 
-#: Loaded at most once per process — the file is read on every load_settings()
-#: call otherwise (config reload, tests, every CLI subcommand).
+#: The files read already: each at most once per process.
 _secrets_loaded: set[str] = set()
 
-#: What this process took from a secrets file: name -> a fingerprint of the value. The rest of its environment
-#: is the real one, which a process started now would get again (environment_at_restart). Handed on to the
-#: processes it starts in the environment, which carries the values on as well (a woken run, spawn_wake): theirs
-#: are no real ones either -- unless the starter set the name itself, to another value (a terminal's env_vars).
+#: What this process took from a secrets file: name -> a fingerprint of the value. The rest of its environment is the
+#: real one, which a restart gets again (environment_at_restart). Handed on in the environment to the processes it
+#: starts: their values are the file's too, unless the starter set another one.
 SECRETS_FROM_FILE_ENV = "HIVE_SECRETS_FROM_FILE"
 
 
@@ -51,37 +47,44 @@ def _handed_on() -> dict[str, str]:
 _secrets_from_file: dict[str, str] = _handed_on()
 
 
+_EXPORT = re.compile(r"^export\s+")
+
+
+def line_name(line: str) -> str:
+    """The variable a ``KEY=value`` line of a secrets file sets, also one written for a shell (``export KEY=value``)."""
+    return _EXPORT.sub("", line.partition("=")[0].strip())
+
+
 def _secrets_file_entries(path: Path, skipped: Optional[list[str]] = None) -> list[tuple[str, str]]:
     """Every ``KEY=value`` line of a secrets file, in order -- a name may come twice. Raises OSError.
 
     UTF-8, with a BOM or without, or UTF-16 with one (PowerShell 5.1's `>`). A line that does not decode, holds
-    no KEY=value, or a NUL no environment takes, is left out and named in *skipped* -- never its value. One
-    umlaut saved in another encoding, or a line appended in another, must not take every key with it: a signing
-    key given by ${VAR} would be "" then.
-
-    Quotes are stripped so `KEY="v"` and `KEY=v` behave the same; values are used verbatim otherwise (no escape
-    processing -- an API key is an opaque string).
+    no KEY=value, a name with a space or a NUL is left out and named in *skipped*, never its value: one bad line
+    must not take every key with it. Quotes around a value are stripped, otherwise it is taken verbatim.
     """
-    data = path.read_bytes()
+    from .layers import read_config_bytes  # imported here: the layers' module imports this one
+
+    data = read_config_bytes(path)
     encoding = text_encoding(data)
     utf16 = encoding == "utf-16"
     try:
         lines, broken = data.decode(encoding).splitlines(), False
     except UnicodeDecodeError:
-        # Split as the text would be: the lines that decode keep their numbers and ends. UTF-8 keeps a byte that
-        # does not decode as a lone surrogate, so a U+FFFD in a value is not taken for one; UTF-16 has no such way.
+        # The lines that decode keep their numbers. UTF-8 marks a bad byte with a lone surrogate; UTF-16 has only
+        # U+FFFD, which a value may hold itself.
         lines, broken = data.decode(encoding, "replace" if utf16 else "surrogateescape").splitlines(), True
     entries: list[tuple[str, str]] = []
     for number, raw in enumerate(lines, 1):
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        name, sep, value = line.partition("=")
-        name = name.strip()
+        name, (_, sep, value) = line_name(line), line.partition("=")
         if broken and _undecoded(line, utf16):
             reason = f"not {'UTF-16' if utf16 else 'UTF-8'} text"
         elif not (sep and name):
             reason = "no KEY=value"
+        elif any(char.isspace() for char in name):
+            reason = "a space in the name"
         elif "\0" in line:
             reason = "a NUL character"
         else:
@@ -118,7 +121,6 @@ _named_files: dict[str, None] = {}
 #: ``auth.database_path`` of the configuration this process loaded last: private also where nothing opened it
 #: (path_sandbox.private_places).
 user_store: str = ""
-
 
 #: ``session_archive.archive_path`` of the same configuration, private likewise.
 session_archive: str = ""
@@ -171,32 +173,34 @@ def _named_secrets_file(cfg_path: Path) -> Optional[Path]:
     return path if path.is_absolute() else cfg_path.parent / path
 
 
-def secrets_files(cfg_path: Path) -> list[Path]:
+def secrets_files(cfg_path: Path, *, remember: bool = True) -> list[Path]:
     """The credential files of the config at *cfg_path*, in the order a start reads them: the first to name a
-    variable wins. ``paths.secrets_file`` first -- the installation's own, outside the checkout (a service
-    manager's environment file used to set these, and the real environment wins) -- then those beside it."""
+    variable wins. ``paths.secrets_file`` first -- the installation's own, outside the checkout -- then those beside
+    it. *remember* counts them among this process's private files; not for a config that is only being judged."""
     named = _named_secrets_file(cfg_path)
-    if named is not None:
+    if named is not None and remember:
         _named_files.setdefault(str(named))
     beside = [cfg_path.parent / LOCAL_SECRETS, cfg_path.parent / "secrets.env"]
-    for path in beside:
-        _note_where_it_lies(path)
+    if remember:
+        for path in beside:
+            _note_where_it_lies(path)
     return [*([named] if named is not None else []), *beside]
 
 
-def environment_at_restart(config_path: str) -> dict[str, str]:
+def environment_at_restart(config_path: str, *, remember: bool = True, strict: bool = False) -> dict[str, str]:
     """The environment a process started now would expand *config_path* with.
 
-    This one's, less what it took from the secrets files beside the config, and
-    those files as they read now -- where the real environment still wins, as in
-    _load_secrets_file. The real environment is taken as the next start gets it
-    again.
+    This one's, less what it took from the secrets files, and those files as they read now; the real environment
+    wins, as at a start. A file that cannot be read counts as empty; with *strict* it raises OSError. *remember*:
+    as in secrets_files.
     """
     env = {name: value for name, value in os.environ.items() if not _came_from_a_file(name, value)}
-    for path in secrets_files(Path(config_path)):
+    for path in secrets_files(Path(config_path), remember=remember):
         try:
             found = _read_secrets_file(path) if path.is_file() else {}
-        except OSError:  # a start goes on without it (_load_secrets_file), and says so then
+        except OSError:
+            if strict:
+                raise
             found = {}
         for name, value in found.items():
             if environment_takes(name, value):
@@ -232,11 +236,10 @@ def set_before_local_env(name: str) -> Optional[str]:
 
 
 def without_file_secrets(env: Optional[Mapping[str, str]] = None) -> dict[str, str]:
-    """*env* -- this process's environment when not given -- less the variables a start took from the secrets
-    files and less the list naming them (a 12-hex fingerprint of each value: enough to confirm a guessed short
-    secret). The environment of a process that runs code an agent wrote or chose. Only the secrets files'
-    variables go: one set where the process was started (the shell, a service manager's EnvironmentFile) passes. Not
-    a boundary on its own: the files stay readable to a process whose reads are not confined."""
+    """*env* (default: this process's environment) less the variables from the secrets files and the list naming them,
+    whose fingerprints would confirm a guessed secret: for a process that runs code an agent wrote or chose. A
+    variable of the real environment passes. No boundary on its own: the files stay readable to a process whose
+    reads are not confined."""
     source = os.environ if env is None else env
     hidden = _env_name(SECRETS_FROM_FILE_ENV)
     return {name: value for name, value in source.items()
@@ -262,23 +265,14 @@ def _hand_on(source: str) -> None:
 
 
 def environment_takes(name: str, value: str) -> bool:
-    """What a start can put into its environment: Windows takes `name=value` up to 32767 UTF-16 units (os.putenv
-    raises past it, measured 28.09.2026; a character past U+FFFF is two), POSIX any length."""
+    """What a start can put into its environment: Windows takes `name=value` up to 32767 UTF-16 units, POSIX any
+    length."""
     return os.name != "nt" or len(f"{name}={value}".encode("utf-16-le", "surrogatepass")) // 2 <= 32767
 
 
 def _load_secrets_file(path: Path) -> None:
-    """Read ``KEY=value`` lines into the environment, without overriding it.
-
-    The real environment WINS on purpose: the server sets its credentials
-    through systemd/CI, and a stale developer file on the same machine must
-    not quietly replace them. That also makes the file optional — a deployment
-    that has no secrets.env is fully configured through the environment.
-
-    Never raises: an unreadable or malformed credentials file must degrade to
-    "no credentials from here" (and say so), not stop the process from
-    starting.
-    """
+    """Read ``KEY=value`` lines into the environment, without overriding it: what a service manager or CI set wins
+    over a file on the same machine. Never raises: a file that cannot be read is logged and gives no credentials."""
     key = str(path.resolve())  # one file under two spellings (relative, absolute) is read once
     if key in _secrets_loaded:
         return
@@ -326,9 +320,8 @@ _ENV_PLACEHOLDER = ENV_PLACEHOLDER  # the name settings re-exports and its calle
 def expand_env(value: Any, missing: Optional[set[str]] = None, environ: Optional[dict[str, str]] = None) -> Any:
     """`value` with every ${VAR} replaced from the environment, as the loader reads the YAML.
 
-    An unset variable becomes "" and its name goes into `missing` -- collected, not silently blanked: an unset key
-    used to surface hours later as an opaque 401 from a provider; the operator needs the VARIABLE NAME.
-    `environ` stands in for this process's environment (environment_at_restart).
+    An unset variable becomes "" and its name goes into `missing`, for the caller to report. `environ` stands in
+    for this process's environment.
     """
     env = os.environ if environ is None else environ
     if isinstance(value, str):

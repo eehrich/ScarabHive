@@ -582,17 +582,19 @@ class TestStaleLlmParamKeysAreDroppedLoudly:
         the file the operator reads. setup_logging replays it."""
         import agent_system.config.llm_checks as llm_checks
         import agent_system.config.settings as settings_mod
+        from agent_system.config import loader_log
         from agent_system.utils.logging import setup_logging
 
         root = logging.getLogger()
         saved = root.handlers[:]
         for handler in saved:
             root.removeHandler(handler)
-        llm_checks._deferred_config_errors.clear()
+        loader_log._early.clear()
         llm_checks._reported_stale_llm_params.clear()
         log_file = tmp_path / "agent.log"
         try:
             (tmp_path / "config.yaml").write_text(
+                "includes: ['agents/*.yaml']\n"
                 "plugins:\n"
                 "  servers:\n"
                 "    late_agent:\n"
@@ -604,8 +606,10 @@ class TestStaleLlmParamKeysAreDroppedLoudly:
                 "          \"gone\":\n"
                 "            thinking_level: high\n",
                 encoding="utf-8")
+            (tmp_path / "agents").mkdir()
+            (tmp_path / "agents" / "typo.yaml").write_text("plugins: [", encoding="utf-8")
             settings_mod.load_settings(str(tmp_path / "config.yaml"))
-            assert llm_checks._deferred_config_errors, \
+            assert loader_log._early, \
                 "nothing was kept for replay — the error is lost with the handlers"
             setup_logging(enabled=True, level="INFO", file_path=str(log_file),
                           rotation_enabled=False)
@@ -616,5 +620,8 @@ class TestStaleLlmParamKeysAreDroppedLoudly:
             for handler in saved:
                 root.addHandler(handler)
 
-        assert "late_agent" in log_file.read_text(encoding="utf-8"), \
-            "the error never made it into the logfile"
+        logged = log_file.read_text(encoding="utf-8")
+        assert "late_agent" in logged, "the error never made it into the logfile"
+        assert "typo.yaml" in logged, "the file the start left out is named in no logfile"
+        assert logged.count("typo.yaml") == 1
+        assert not loader_log._early

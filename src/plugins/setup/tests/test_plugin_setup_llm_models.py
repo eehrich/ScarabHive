@@ -1,6 +1,8 @@
 """LLM models and profiles in the Setup plugin: listed with where they are defined, written into the config file that
 defines them or into config/local.yaml -- with the file's comments kept, only what differs in the local layer, and a
 write that would not load refused before a file is touched. A configuration tree of each test's own; the shipped one only for the curator."""
+import os
+import threading
 from pathlib import Path
 
 import pytest
@@ -8,12 +10,13 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from agent_system.api.debug_endpoints import require_admin_viewer
+from agent_system.config.local_layer import writing
 from agent_system.config.models import ToolServerConfig
 from agent_system.config.settings import get_tool_server_config, load_settings
 from agent_system.plugins.web_adapter import PluginWebRegistry
 from agent_system.runtime import ServerView
 from plugins.agent_editor.errors import StoreError
-from plugins.setup import llm_models
+from plugins.setup import config_edit, llm_models
 from plugins.setup import server as module
 from plugins.setup.server import SetupServer
 
@@ -421,10 +424,55 @@ def test_a_file_that_cannot_be_put_back_is_named(tree, monkeypatch):
     assert "llm.yaml was changed and could not be put back" in str(refused.value), str(refused.value)
 
 
-def test_local_writes_share_the_lock_of_the_other_local_yaml_writers():
-    from agent_system.config import local_layer
+@pytest.mark.parametrize("save", [
+    lambda tree: llm_models.write(tree, "models", "child-a", {"extends": "base-a", "max_tokens": 300}, "local",
+                                  dry_run=False),
+    lambda tree: config_edit.write(tree, ["network", "port"], 8123, "local", dry_run=False),
+], ids=["a model", "a value"])
+def test_a_write_waits_for_another_writer_of_local_yaml(tree, save):
+    """Each reads the file first: side by side, the later write drops what the other put in."""
+    local = tree.parent / "local.yaml"
+    thread = threading.Thread(target=save, args=(tree,))
+    with writing(tree):
+        thread.start()
+        thread.join(2)
+        assert local.read_text(encoding="utf-8") == LOCAL, "it wrote beside the other writer"
+    thread.join(60)
+    assert local.read_text(encoding="utf-8") != LOCAL
 
-    assert llm_models.WRITING is local_layer.WRITING
+
+def test_a_variable_the_loader_does_not_expand_is_refused(tree):
+    """`${lower}` stays as written in a config file: the client would send those characters as its key."""
+    with pytest.raises(StoreError, match="api_key must name a variable"):
+        llm_models.write(tree, "models", "base-a", {"api_key": "${some_key}"}, "local")
+
+
+def test_judging_a_change_leaves_no_trace_in_the_process(tree, monkeypatch):
+    """The configuration a dry run judges names a secrets file and a user store of its own: neither its credentials
+    nor its paths are this process's."""
+    from agent_system.config import environment
+
+    foreign = tree.parent / "elsewhere" / "foreign.env"
+    foreign.parent.mkdir()
+    foreign.write_text("FOREIGN_TEST_KEY=foreign-value\n", encoding="utf-8")
+    monkeypatch.setattr(environment, "user_store", "the-running-one.db")
+    monkeypatch.setattr(environment, "_named_files", {})
+    monkeypatch.setenv("FOREIGN_TEST_KEY", "")
+    monkeypatch.delenv("FOREIGN_TEST_KEY")
+    (tree.parent / "local.yaml").write_text(
+        LOCAL + "paths:\n  secrets_file: elsewhere/foreign.env\nauth:\n  database_path: other.db\n", encoding="utf-8")
+
+    shown = llm_models.write(tree, "models", "child-a", {"max_tokens": 200}, "local", dry_run=True)
+
+    assert "max_tokens: 200" in shown["diff"], shown
+    assert "FOREIGN_TEST_KEY" not in os.environ
+    assert environment.user_store == "the-running-one.db"
+
+    named = {"secrets_file": "elsewhere/foreign.env"}
+    config_edit.write(tree, ["paths"], named, "local", dry_run=True)
+    with pytest.raises(StoreError, match="does not load"):
+        config_edit.write(tree, ["paths"], named | {"data_dir": [1]}, "local", dry_run=True)
+    assert environment.named_secrets_files() == (), "set_before_local_env would judge keys by a file nothing names"
 
 
 def test_a_key_is_never_written_only_a_variable(tree):

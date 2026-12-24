@@ -42,7 +42,6 @@ class TestSecurityEnforcerIntegration:
             ),
             llm_security=LLMSecurityConfig(
                 require_valid_user=True,
-                validate_session_ownership=True,
             ),
         )
         

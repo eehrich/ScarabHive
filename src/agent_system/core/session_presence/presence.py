@@ -335,10 +335,10 @@ class SessionPresence:
             return ""
         from ...auth.agent_access import agent_run_denial
         from ...cli_utils.session_defaults import choose_agent_name, usable_session_defaults
-        from ...config.settings import get_tool_server_config
+        from ...config.settings import default_agent_name, get_tool_server_config
         # A session file that is missing or unreadable names no agent: the config's default one is run, and judged.
         usable, _ = usable_session_defaults((stored or {}).get("agent") or None, None, config)
-        agent_name = choose_agent_name(None, usable, getattr(config, "default_agent", None))
+        agent_name = choose_agent_name(None, usable, default_agent_name(config))
         if not agent_name:
             return ""
         try:

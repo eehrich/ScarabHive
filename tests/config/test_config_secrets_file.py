@@ -1,6 +1,7 @@
 """config/secrets.env as the loader reads it: whatever an editor or a shell wrote, a start never fails on it."""
 import logging
 import os
+from pathlib import Path
 
 import pytest
 
@@ -137,3 +138,33 @@ def test_a_variable_of_undecodable_bytes_does_not_stop_the_prediction(tmp_path, 
     (tmp_path / "config.yaml").write_text("", encoding="utf-8")
 
     assert environment.environment_at_restart(str(tmp_path / "config.yaml"))["SECRETS_TEST_ODD"] == "\udcfc"
+
+
+@pytest.mark.parametrize("first", ["export SECRETS_TEST_FIRST=first-value", "export\tSECRETS_TEST_FIRST='first-value'"])
+def test_a_line_written_for_a_shell_sets_the_variable(load, first):
+    assert load(f"{first}\nSECRETS_TEST_SECOND=second-value\n".encode()) == {
+        "SECRETS_TEST_FIRST": "first-value", "SECRETS_TEST_SECOND": "second-value"}
+
+
+def test_a_name_with_a_space_is_left_out_and_named(load, caplog):
+    """No config can refer to it, and the log would count it among the loaded ones."""
+    caplog.set_level(logging.INFO, logger=environment.logger.name)
+
+    assert load(b"SECRETS_TEST FIRST=secret-value\nSECRETS_TEST_SECOND=second-value\n")["SECRETS_TEST_SECOND"] == "second-value"
+    assert "line 1: a space in the name" in caplog.text and "Loaded 1 credential" in caplog.text, caplog.text
+    assert "secret-value" not in caplog.text
+
+
+def test_a_file_another_process_is_replacing_is_read_again(load, monkeypatch):
+    """Windows refuses the read for that moment: the process would run without any key for the rest of its life."""
+    read, refused = Path.read_bytes, []
+
+    def once_refused(path):
+        if path.name == "secrets.env" and not refused:
+            refused.append(path)
+            raise PermissionError(13, "Permission denied")
+        return read(path)
+    monkeypatch.setattr(Path, "read_bytes", once_refused)
+
+    assert load(LINES.encode()) == {"SECRETS_TEST_FIRST": "first-value", "SECRETS_TEST_SECOND": "second-value"}
+    assert refused

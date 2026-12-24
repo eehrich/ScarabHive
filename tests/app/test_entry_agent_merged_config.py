@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pytest
 
-from agent_system.app import _build_entry_agent
+from agent_system.app import _build_entry_agent, build_app
 from agent_system.config.models import (
     AgentConfig, AgentSystemConfig, LLMModelConfig, LLMProfile, LLMSystemConfig,
     ToolServerConfig, PluginsConfig,
@@ -88,3 +88,25 @@ def test_an_unknown_name_falls_back_to_default_config(servers):
     agent = _build_entry_agent("nowhere", config, ToolServerRegistry(), None)
 
     assert agent.agent_config.max_steps == 42
+
+
+BASIC = "plugins:\n  servers:\n    basic_agent: {type: agent, enabled: true, agent_config: {max_steps: 9}}\n"
+
+
+@pytest.mark.parametrize("plugins, name, steps", [
+    (BASIC, "basic_agent", 9), (BASIC.replace("true", "false"), "agent", AgentConfig().max_steps),
+    ("", "agent", AgentConfig().max_steps)], ids=["a basic_agent", "one that is switched off", "no plugins"])
+def test_the_api_starts_without_a_default_agent(tmp_path, monkeypatch, capsys, plugins, name, steps):
+    """default_agent is no required key: the server basic_agent is the one meant, and without any agent the API runs a
+    generic one and says which key names the agent to run."""
+    monkeypatch.chdir(tmp_path)
+    config = tmp_path / "config.yaml"
+    config.write_text("logging: {level: INFO}\n" + plugins, encoding="utf-8")
+
+    agent = build_app(str(config)).state.agent
+
+    assert (agent.name, agent.agent_config.max_steps) == (name, steps)
+    log = capsys.readouterr().out  # build_app sets the logging up: caplog's handler is gone
+    assert "Bootstrapping tool servers" in log, log
+    assert ("set default_agent" in log) is (name == "agent"), log
+    assert "not found in configuration" not in log

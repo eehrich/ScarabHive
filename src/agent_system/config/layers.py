@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import copy
 import glob as glob_module
-import logging
 import os
 import time
 from contextlib import contextmanager
@@ -21,15 +20,14 @@ from typing import Any, Iterator, Optional
 
 import yaml
 
+from agent_system.paths import PROJECT_ROOT
 from agent_system.utils import yaml_io
 
 from .environment import text_encoding
-from .merging import deep_merge, overlay_section
+from .loader_log import logger
+from .merging import overlay_section
 from .models import strip_empty_yaml_keys
 
-# The loader's one logger, the name it reported under before it was split into modules: a filter
-# on load_settings.__module__ (the agent editor's quiet_loader) must keep catching all of it.
-logger = logging.getLogger("agent_system.config.settings")
 
 
 def master_path(config_path: Optional[str] = None) -> Path:
@@ -38,26 +36,33 @@ def master_path(config_path: Optional[str] = None) -> Path:
     return Path(config_path or os.environ.get("AGENT_CONFIG_PATH") or "config/config.yaml")
 
 
-def read_master(cfg_path: Path) -> Any:
-    """The master config as parsed, {} where it is empty. Raises where it does not read or parse."""
-    return yaml_io.safe_load(read_config_text(cfg_path)) or {}
+def is_default_master(cfg_path: Path) -> bool:
+    """Whether *cfg_path* is the config a start takes unnamed -- the only one that may be missing (an installed package
+    has no project folder). A named one that is not there is a mistyped path."""
+    return cfg_path.absolute() in (Path("config/config.yaml").absolute(), PROJECT_ROOT / "config" / "config.yaml")
+
+
+def read_master(cfg_path: Path) -> dict:
+    """The master config as parsed, {} where it is empty. Raises where it does not read or parse, or is no mapping."""
+    master = yaml_io.safe_load(read_config_text(cfg_path)) or {}
+    if not isinstance(master, dict):
+        raise ValueError(f"{cfg_path} is not a mapping")
+    return master
 
 
 def _include_entries(master: dict) -> list:
-    """The master's `includes` (or `files`) as written; a single string is a list of one."""
+    """The master's `includes` (or `files`) as written, without its empty items; a single name is a list of one."""
     includes = master.get("includes") or master.get("files") or []
-    return [includes] if isinstance(includes, str) else includes
+    return [entry for entry in (includes if isinstance(includes, list) else [includes]) if entry is not None]
+
+
+def _is_pattern(entry: str) -> bool:
+    return any(char in entry for char in "*?[")
 
 
 def _resolve_relative_paths(data: dict, base_dir: Path) -> dict:
-    """Resolve relative paths (starting with ./) in agent config values.
-
-    Walks the config tree and resolves ``system_template`` values that
-    start with ``./`` relative to *base_dir* (the directory of the YAML
-    file that declared them).  This allows agent configs co-located with
-    plugins to use ``system_template: ./prompts/foo.md`` instead of
-    hard-coding a project-relative path.
-    """
+    """Every ``system_template`` in *data* that starts with ``./`` or ``../`` made absolute, in place: such a path is
+    relative to *base_dir*, the folder of the file that names it (a plugin's agents beside its prompts)."""
     PATH_KEYS = {"system_template"}
 
     def _walk(obj: object) -> object:
@@ -77,31 +82,21 @@ def _resolve_relative_paths(data: dict, base_dir: Path) -> dict:
 
 
 def _expand_includes(master: dict, cfg_path: Path) -> list[str]:
-    """The master config's `includes` (or `files`), globs expanded, relative to the config directory.
-
-    A pattern that matches nothing stays in the list, for the error report of the loader.
-    """
+    """The master config's `includes` (or `files`), globs expanded, relative to the config directory; the matches of
+    an absolute pattern stay absolute. A pattern that matches nothing stays in the list. ValueError for an entry that
+    is no file name."""
     expanded: list[str] = []
     for inc in _include_entries(master):
-        if '*' in inc or '?' in inc or '[' in inc:
-            pattern = inc if Path(inc).is_absolute() else str(cfg_path.parent / inc)
-            matched_files = sorted(glob_module.glob(pattern))
-            if Path(inc).is_absolute():
-                # Absolute pattern: its matches stay absolute (they need not lie under the config directory)
-                expanded.extend(matched_files or [inc])
-            elif matched_files:
-                expanded.extend(str(Path(matched).relative_to(cfg_path.parent)) for matched in matched_files)
-            else:
-                expanded.append(inc)
-        else:
-            expanded.append(inc)
+        if not isinstance(inc, str):
+            raise ValueError(f"{cfg_path}: {inc!r} under includes is no file name")
+        # root_dir, not joined onto the pattern: a bracket in the folder's own name would be read as a pattern
+        matches = sorted(str(Path(m)) for m in glob_module.glob(inc, root_dir=cfg_path.parent)) if _is_pattern(inc) else []
+        expanded.extend(matches or [inc])
     return expanded
 
 
-#: What an include cannot set: a process reads its data directory from the
-#: master and the local layer alone (master_data_dir), the setup panel the
-#: signing key a restart applies (plugins/setup/status.py), and an include's
-#: includes are not followed.
+#: What an include cannot set: the data directory and the signing key are read from the master and the local layer
+#: alone (master_data_dir, plugins/setup/status.py), and an include's includes are not followed.
 MASTER_ONLY_SECTIONS = ("paths", "auth", "includes", "files")
 
 #: What of auth an include may set after all: the route rules (config/security.yaml). Only an include the master
@@ -127,14 +122,33 @@ def local_layer(cfg_path: Path) -> dict:
     if not path.is_file() and path.resolve() not in _PENDING.get():
         return {}
     try:
-        part = yaml_io.safe_load(local_text(path)) or {}
-    except (OSError, ValueError, yaml.YAMLError) as error:  # ValueError: no text
+        return _sections(yaml_io.safe_load(local_text(path)) or {})
+    except (OSError, ValueError, yaml.YAMLError) as error:  # ValueError: no text, or a wrong shape
         raise ValueError(f"Config file {path} does not load: {error}") from error
+
+
+#: The maps of named entries that several files fill together, per section.
+ENTRY_MAPS = {"plugins": ("servers",), "llm_system": ("models", "profiles"), "external_servers": ("remote_servers",)}
+
+
+def _sections(part: Any) -> dict:
+    """What a file under or over others sets. A section, an entry map or a key in hooks with every line commented out
+    -- a null -- sets nothing: taken as a value, it deleted what the files before it hold. ValueError for a file or an
+    entry map that is no mapping."""
     if not isinstance(part, dict):
-        raise ValueError(f"Config file {path} does not load: not a mapping")
-    # A section with every line commented out sets nothing; in hooks, an empty key neither (as in an include).
-    return {key: strip_empty_yaml_keys(value) if key == "hooks" and isinstance(value, dict) else value
-            for key, value in part.items() if value is not None}
+        raise ValueError("not a mapping")
+    sections = {key: value for key, value in part.items() if value is not None}
+    if isinstance(sections.get("hooks"), dict):
+        sections["hooks"] = strip_empty_yaml_keys(sections["hooks"])
+    for section, maps in ENTRY_MAPS.items():
+        block = sections.get(section)
+        if not isinstance(block, dict):
+            continue
+        for name in maps:
+            if not isinstance(block.get(name), (dict, type(None))):
+                raise ValueError(f"{section}.{name} is no mapping")
+        sections[section] = {key: value for key, value in block.items() if value is not None or key not in maps}
+    return sections
 
 
 def read_config_text(path: Path) -> str:
@@ -187,8 +201,6 @@ def master_section(cfg_path: Path, name: str, default: Any = None) -> Any:
     neither names it. A null in the master stays null, which fails the start as it fails this caller. Raises where
     the master does not load or is no mapping."""
     master = read_master(cfg_path)
-    if not isinstance(master, dict):
-        raise ValueError(f"{cfg_path} is not a mapping")
     local = local_layer(cfg_path)  # a null section there sets nothing
     if name not in local:
         return master.get(name, default)
@@ -197,8 +209,7 @@ def master_section(cfg_path: Path, name: str, default: Any = None) -> Any:
 
 def _named_includes(master: dict) -> set[str]:
     """The includes the master names by their own path, not by a glob."""
-    return {inc for inc in _include_entries(master)
-            if isinstance(inc, str) and not any(char in inc for char in "*?[")}
+    return {inc for inc in _include_entries(master) if isinstance(inc, str) and not _is_pattern(inc)}
 
 
 def _merge_auth_rules(data: dict, section: dict, source: str, master_name: str) -> None:
@@ -234,10 +245,11 @@ def _is_local(path: Path, local: Path) -> bool:
     return path.resolve() == local.resolve()
 
 
-def read_layers(cfg_path: Path) -> dict:
+def read_layers(cfg_path: Path, skipped: Optional[dict[str, str]] = None) -> dict:
     """The master config at *cfg_path* (which exists), every include over it and the local layer over
     those, each section merged as the files stack: what load_settings goes on to expand and validate.
-    Raises where the master, a file it names by path, or the local layer does not load."""
+    Raises where the master, a file it names by path, or the local layer does not load. A file a glob
+    matched is left out then, logged, and put into *skipped* with the reason."""
     try:
         master = read_master(cfg_path)
     except yaml.YAMLError as e:
@@ -247,52 +259,35 @@ def read_layers(cfg_path: Path) -> dict:
         logger.error(f"Failed to read config file '{cfg_path}': {e}")
         raise
 
-    # Start with the master config as base. Its ./ paths are relative to it, as an include's are to the include:
-    # left as written, they were read from wherever the process was started.
+    # Its ./ paths are relative to it, as an include's are to the include.
     data = dict(master)
+    if "includes" in data:
+        data["includes"] = _include_entries(master)
     _resolve_relative_paths(data, cfg_path.parent)
 
-    includes = _expand_includes(master, cfg_path)
-    logger.debug(f"Config includes {len(includes)} files from glob patterns")
     named = _named_includes(master)
-
     local_path = cfg_path.parent / LOCAL_CONFIG
-
-    # Load each included file and merge into specific sections
-    for inc in includes:
-        inc_path = Path(inc)
-        if not inc_path.is_absolute():
-            inc_path = cfg_path.parent.joinpath(inc_path)
-        if inc_path.exists() and _is_local(inc_path, local_path):
-            continue  # a master that still names the local layer: it comes last, below
-        if inc_path.exists():
-            try:
-                part = yaml_io.safe_load(read_config_text(inc_path)) or {}
-                if isinstance(part, dict):
-                    # A section with every line commented out sets nothing: a
-                    # null `plugins:` failed the whole file in deep_merge.
-                    part = {key: value for key, value in part.items() if value is not None}
-
-                # Resolve relative paths (./prompts/...) relative to include file dir
-                _resolve_relative_paths(part, inc_path.parent)
-
-                _merge_include(data, part, inc, inc_path, named, cfg_path.name)
-            except yaml.YAMLError as e:
-                if inc in named:
-                    raise ValueError(f"Failed to parse included configuration file '{inc_path}': {e}") from e
-                # Log YAML syntax errors and continue (allows other configs to load)
-                logger.error(f"YAML syntax error in included config '{inc_path}': {e}")
-                logger.warning(f"Skipping malformed config file: {inc_path}")
-            except Exception as e:
-                if inc in named:
-                    raise ValueError(f"Failed to load included configuration file '{inc_path}': {e}") from e
-                # Log other parsing errors but continue loading
-                logger.error(f"Failed to load included config '{inc_path}': {e}", exc_info=True)
-                logger.warning(f"Skipping problematic config file: {inc_path}")
-        elif inc in named and not _is_local(inc_path, local_path):  # the local layer is optional, named or not
-            # The master names this file by its path: the route rules (security.yaml) among them. Skipped, the
-            # start would go on with the models' defaults -- every plugin panel open to any user.
-            raise ValueError(f"Included configuration file '{inc_path}' is named in {cfg_path.name} but missing")
+    for inc in _expand_includes(master, cfg_path):
+        inc_path = cfg_path.parent / inc  # an absolute one stays as it is
+        if _is_local(inc_path, local_path):
+            continue  # it comes last, below, and may be missing, whether the master names it or not
+        if not inc_path.exists():
+            if inc in named:
+                # The route rules (security.yaml) are such a file: without them every plugin panel is open to any user.
+                raise ValueError(f"Included configuration file '{inc_path}' is named in {cfg_path.name} but missing")
+            continue
+        try:
+            part = _sections(yaml_io.safe_load(read_config_text(inc_path)) or {})
+            _resolve_relative_paths(part, inc_path.parent)
+            data = _with_include(data, part, inc_path.name, inc in named, cfg_path.name)
+        except Exception as e:
+            kind = "YAML syntax error in" if isinstance(e, yaml.YAMLError) else "Failed to load"
+            problem = f"{kind} included config file '{inc_path}': {e}"
+            if inc in named:
+                raise ValueError(problem) from e
+            logger.error("%s -- the file is skipped", problem)
+            if skipped is not None:
+                skipped[str(inc_path)] = problem
 
     # This machine's own layer, over everything: every section but another include list.
     local = local_layer(cfg_path)
@@ -318,73 +313,26 @@ def _without_sandbox(section: Any, source: str, master_name: str) -> Any:
     return {k: v for k, v in section.items() if k != "sandbox"}
 
 
-def _merge_include(data: dict, part: Any, inc: str, inc_path: Path, named: set[str], master_name: str) -> None:
-    """One include's sections over *data*, in place: llm_system, plugins and hooks merge into what came
-    before, external_servers replaces it, the master's own sections are refused by name (auth's route
-    rules excepted, in a file the master names by path), and every other section goes over what came
-    before. Raises on a part that is no mapping; read_layers skips the file then, or fails the start."""
-    # Merge based on included file structure
-    # Deep merge llm_system to allow multiple files to contribute models/profiles
-    if "llm_system" in part:
-        if "llm_system" in data:
-            data["llm_system"] = deep_merge(data["llm_system"], part["llm_system"])
-        else:
-            data["llm_system"] = part["llm_system"]
-        # Log models being added
-        if "models" in part.get("llm_system", {}):
-            model_names = list(part["llm_system"]["models"].keys())
-            logger.debug(f"Added LLM models from {inc_path.name}: {model_names}")
-    elif inc.endswith("llm.yaml"):
-        # If llm.yaml contains the configuration directly (legacy format)
-        data["llm_system"] = part
-
-    # New split structure (Epic 0044)
-    # Deep merge plugins to allow multiple files to contribute agents/servers
-    if "plugins" in part:
-        if "plugins" in data:
-            data["plugins"] = deep_merge(data["plugins"], part["plugins"])
-        else:
-            data["plugins"] = part["plugins"]
-
-    if "external_servers" in part:
-        # mcp_servers.yaml uses "external_servers" key
-        data["external_servers"] = part["external_servers"]
-
-    # Global hook settings (plugins.yaml). Dropped here, they
-    # were re-read from config/plugins.yaml relative to the
-    # working directory -- ignoring --config.
-    if "hooks" in part:
-        section, current = part["hooks"], data.get("hooks")
-        if isinstance(section, dict):
-            # Before the merge: an empty key sets nothing, it
-            # must not overwrite an earlier file's value with
-            # null (which the model then turns into a default)
-            section = strip_empty_yaml_keys(section)
-        if section is None:
-            pass  # every line commented out: nothing set here
-        elif isinstance(section, dict) and isinstance(current, dict):
-            data["hooks"] = deep_merge(current, section)
-        elif current is None or isinstance(current, dict):
-            # The first section -- or a wrong shape (`hooks: []`),
-            # kept as it is so GlobalHooksConfig rejects it by
-            # name. deep_merge on it raised inside the per-file
-            # except and logged the whole file as skipped.
-            data["hooks"] = section
-
-    # Every other section too, over what came before.
+def _with_include(data: dict, part: dict, source: str, is_named: bool, master_name: str) -> dict:
+    """*data* with one include's sections over it, each merged into what came before. The master's own sections are
+    refused by name -- auth's route rules excepted, in a file the master names by its path. Raises on a section of the
+    wrong shape; *data* is untouched then."""
+    data = dict(data)
+    if stray := [key for key in ENTRY_MAPS["llm_system"] if key in part]:
+        logger.warning("%s: %s at the top level of the file is read by nothing: it belongs under llm_system:", source,
+                       " and ".join(stray))
     for key, value in part.items():
-        if key in ("llm_system", "plugins", "external_servers", "hooks"):
-            continue  # merged above
-        if key == "auth" and inc in named and isinstance(value, dict):
-            _merge_auth_rules(data, value, inc_path.name, master_name)
-            continue
-        if key in MASTER_ONLY_SECTIONS:
-            logger.warning("%s: '%s' is read from %s only -- ignored here", inc_path.name, key,
-                           master_name)
-            continue
-        if key == "processes":
-            value = _without_sandbox(value, inc_path.name, master_name)
-        data[key] = overlay_section(data.get(key), value)
+        if key == "auth" and is_named and isinstance(value, dict):
+            _merge_auth_rules(data, value, source, master_name)
+        elif key in MASTER_ONLY_SECTIONS:
+            logger.warning("%s: '%s' is read from %s only -- ignored here", source, key, master_name)
+        else:
+            if key == "processes":
+                value = _without_sandbox(value, source, master_name)
+            if isinstance(data.get(key), dict) and not isinstance(value, dict):
+                raise ValueError(f"{key} is no mapping")
+            data[key] = overlay_section(data.get(key), value)
+    return data
 
 
 def resolve_discovery_dirs(data: dict, cfg_path: Path) -> None:
@@ -402,83 +350,42 @@ def resolve_discovery_dirs(data: dict, cfg_path: Path) -> None:
         logger.warning("Resolving plugin_dirs/skill_dirs failed; kept as written", exc_info=True)
 
 
+def _rooted(entry: str, base_dir: Path, repo_root: Path) -> str:
+    """*entry* as an absolute path: below the config folder where it is there, else below the repository (`src/...`).
+    A pattern stays one, below the folder it matches in; the folder is resolved, not the pattern -- a relative one
+    would move with the working directory."""
+    if Path(entry).is_absolute():
+        return entry
+    if _is_pattern(entry):
+        base, repo = (str(root.resolve() / entry) for root in (base_dir, repo_root))
+        return base if glob_module.glob(base, recursive=True) else repo
+    base_path, repo_path = ((root / entry).resolve() for root in (base_dir, repo_root))
+    return str(base_path if base_path.exists() or not repo_path.exists() else repo_path)
+
+
+def _package_dirs(pattern: str, where: str) -> list[str]:
+    """The directories *pattern* matches whose name can be a package's, sorted."""
+    matches = [m for m in sorted(glob_module.glob(pattern)) if Path(m).is_dir() and Path(m).name.isidentifier()]
+    if not matches:
+        logger.warning(f"{where}: {pattern} matches no directory")
+    return matches
+
+
 def _resolve_dir_list(data: dict, block_key: str, list_key: str, base_dir: Path, repo_root: Path,
                       expand: bool = False) -> None:
-    """Resolve <block_key>.<list_key> entries to absolute paths in place.
-
-    Shared by plugin_dirs and skill_dirs so both behave identically —
-    the alternative was duplicating this resolution per discovery root.
-    With ``expand`` a wildcard entry becomes the directories it matches
-    (sorted, each a valid package name) instead of the pattern: every
-    reader of plugin_dirs takes its entries as package roots, and
-    ``src/plugins*`` then names roots a checkout may or may not carry.
-    """
-    block = data.get(block_key) if isinstance(data, dict) else None
-    if not isinstance(block, dict):
-        return
-    entries = block.get(list_key)
+    """The entries of <block_key>.<list_key> as absolute paths, in place. With ``expand`` a wildcard entry becomes the
+    directories it matches: every reader of plugin_dirs takes its entries as package roots, and ``src/plugins*`` then
+    names roots a checkout may or may not carry. Without, the pattern stays: skill discovery expands it."""
+    block = data.get(block_key)
+    entries = block.get(list_key) if isinstance(block, dict) else None
     if not isinstance(entries, list):
         return
-    def package_dirs(pattern: str) -> list[str]:
-        matches = [m for m in sorted(glob_module.glob(pattern))
-                   if Path(m).is_dir() and Path(m).name.isidentifier()]
-        if not matches:
-            logger.warning(f"{block_key}.{list_key}: {pattern} matches no directory")
-        return matches
-
-    resolved = []
-    for p in entries:
-        if isinstance(p, str) and p:
-            ppath = Path(p)
-            wildcard = any(ch in p for ch in "*?[")
-            if wildcard and ppath.is_absolute() and expand:
-                resolved.extend(package_dirs(p))
-                continue
-            if not ppath.is_absolute() and wildcard:
-                # A wildcard entry (e.g. "skills/*/") cannot be tested
-                # with exists() — the literal path never exists, so the
-                # plain branch below would silently root it at the
-                # config folder. Ask glob which base actually matches;
-                # expansion itself happens at discovery.
-                # Resolve the BASE, not the pattern: Path.resolve() on
-                # "skills/*" would keep the star as a literal component.
-                # Absolute matters here — a relative pattern would move
-                # with the working directory at discovery time.
-                base_pattern = str(base_dir.resolve().joinpath(ppath))
-                repo_pattern = str(repo_root.resolve().joinpath(ppath))
-                if glob_module.glob(base_pattern, recursive=True):
-                    p = base_pattern
-                elif glob_module.glob(repo_pattern, recursive=True):
-                    p = repo_pattern
-                else:
-                    # No match either way: keep it repo-rooted, which is
-                    # where a skills/... pattern is meant, so the
-                    # "matched nothing" warning names a sane path.
-                    p = repo_pattern
-                if expand:
-                    resolved.extend(package_dirs(p))
-                else:
-                    resolved.append(p)
-                continue
-            if not ppath.is_absolute():
-                # Try config-folder-relative first
-                try:
-                    candidate = (base_dir.joinpath(ppath)).resolve()
-                except Exception:
-                    candidate = base_dir.joinpath(ppath)
-                # If that candidate doesn't exist but an equivalent
-                # path exists relative to the repo root, prefer the
-                # repo-root-relative path (handles `src/...`).
-                if not candidate.exists():
-                    try:
-                        repo_candidate = (repo_root.joinpath(ppath)).resolve()
-                    except Exception:
-                        repo_candidate = repo_root.joinpath(ppath)
-                    if repo_candidate.exists():
-                        p = str(repo_candidate)
-                    else:
-                        p = str(candidate)
-                else:
-                    p = str(candidate)
-        resolved.append(p)
-    data[block_key][list_key] = resolved
+    resolved: list = []
+    for entry in entries:
+        if not (isinstance(entry, str) and entry):
+            resolved.append(entry)
+        elif expand and _is_pattern(entry):
+            resolved.extend(_package_dirs(_rooted(entry, base_dir, repo_root), f"{block_key}.{list_key}"))
+        else:
+            resolved.append(_rooted(entry, base_dir, repo_root))
+    block[list_key] = resolved

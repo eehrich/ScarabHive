@@ -13,6 +13,9 @@ ScarabHive uses a hierarchical YAML configuration system in the `config/` direct
 ```
 config/
 ├── config.yaml              # Main config with includes
+├── local.yaml               # This machine's own settings over all the others (optional, not in the repository)
+├── local.env                # This machine's own API keys (optional, not in the repository)
+├── security.yaml            # Which routes, models and plugins which role may use
 ├── llm.yaml                 # LLM provider settings
 ├── llm_openrouter.yaml      # OpenRouter models and profiles
 ├── plugins.yaml             # Plugin configuration
@@ -132,6 +135,9 @@ OpenAI (`gpt-luna`), Gemini (`gemini-3-flash-nostream`), DeepSeek (`deepseek-cha
 (`ollama-gemma-4`, profile `local`, at `http://localhost:11434`), or add your own as above.
 
 **API keys**: `${ENV_VAR}` placeholders (upper-case names: `[A-Z0-9_]`; `${lower}` stays as written) are expanded in every config file, `llm.yaml` included (`api_key: ${OPENAI_API_KEY}`); an unset variable becomes empty and is named in a startup warning. Variables can also be put in `config/secrets.env` (template: `config/secrets.env.example`), which is loaded at startup without overriding the real environment. Omitting `api_key` falls back to the provider's environment variable as described above.
+
+**TLS**: `network.ssl_verify` (true or false) is for the clients of this system. Another program it
+starts takes its CA from its own variables (`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `GIT_SSL_CAINFO` ...).
 
 ### Plugin Configuration
 

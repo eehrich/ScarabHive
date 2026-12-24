@@ -915,6 +915,12 @@ def _reset_all_global_state():
     except (ImportError, AttributeError):
         pass
     
+    # The tool integration starts the servers only where no Runtime has started: with the registry emptied above,
+    # the next test's has to.
+    runtime_module = sys.modules.get("agent_system.runtime")
+    if runtime_module is not None:
+        runtime_module.Runtime.last_started = None
+
     # The web registry likewise: tool_adapter registers into its import-time
     # alias, the UI catalogue reads web_adapter's -- clear in place so both
     # stay one object.
@@ -947,16 +953,6 @@ def _reset_all_global_state():
     try:
         from agent_system.tools import integration as tool_integration_module
         tool_integration_module.tool_integration = None
-    except ImportError:
-        pass
-    
-    # Reset config service singleton
-    try:
-        from agent_system.services import config_service as config_service_module
-        if hasattr(config_service_module, '_config_service'):
-            config_service_module._config_service = None
-        if hasattr(config_service_module, '_cached_config'):
-            config_service_module._cached_config = None
     except ImportError:
         pass
     

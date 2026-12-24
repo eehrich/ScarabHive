@@ -11,6 +11,8 @@ The AgentSystem configuration supports splitting configuration across multiple Y
 - **Nested dictionaries**: Recursively merged (overlay values override base values)
 - **Lists and primitives**: Replaced entirely by overlay value
 - **Missing keys**: Added from overlay
+- **An empty map of entries** (`servers:`, `models:`, `profiles:` ... with nothing below it): sets nothing, the
+  entries of the other files stay. A list in such a place is refused, naming the file and the key
 
 ## Example: Agent Configuration Files
 
@@ -136,7 +138,8 @@ the modules beside it:
   file may set what
 - `merging.py`: the `deep_merge()` function handles recursive dictionary merging
 - Wildcard expansion using Python's `glob` module (`layers._expand_includes()`)
-- Applied to every top-level section an include sets (`plugins`, `llm_system`, `hooks`, ...), except `external_servers`, which the last include replaces; `paths`, `auth` (apart from route rules), `includes` and `files` are read from the master config only
+- Applied to every top-level section an include sets (`plugins`, `llm_system`, `external_servers`, `hooks`, ...); `paths` and `auth` (apart from route rules) are read from the master config and `config/local.yaml` only, `includes` and `files` from the master config only
+- `loader_log.py` holds back what is logged before the log handlers stand, so a skipped file is named in the log file too
 
 ## Testing
 

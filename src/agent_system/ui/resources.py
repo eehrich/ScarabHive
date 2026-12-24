@@ -9,6 +9,8 @@ from starlette.requests import Request
 from starlette.templating import Jinja2Templates
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from agent_system.paths import PROJECT_ROOT
+
 THEMES = ("dark", "light", "system")
 THEME_COOKIE = "ui_theme"
 STYLES = ("classic", "apple", "petrol")
@@ -25,7 +27,7 @@ def find_resource_dir(name: str) -> Path:
     except Exception:
         pass
 
-    dev_path = Path(__file__).parents[3] / name
+    dev_path = PROJECT_ROOT / name
     if dev_path.exists():
         return dev_path
 

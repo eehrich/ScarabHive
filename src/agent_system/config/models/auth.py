@@ -6,83 +6,78 @@ path may set the route rules alone (config/layers.py: MASTER_ONLY_SECTIONS, AUTH
 """
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field
-from typing import Literal, Optional, Dict, List, Any
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+from typing import Annotated, Any, Dict, List, Literal, Optional
+
+from .retired import without_retired_keys
 
 
-# ===========================
-# Security Configuration Models
-# ===========================
+def _role_name(value: Any) -> Any:
+    """ "Admin" and " user" name a role to every check that ranks one (auth/enforcement.role_rank)."""
+    return value.strip().lower() if isinstance(value, str) else value
+
+
+#: The role a rule asks for. Closed: a name that is no role ranks 0, which would ask for nothing.
+Role = Annotated[Literal["guest", "user", "admin"], BeforeValidator(_role_name)]
+
+
+# Every model here refuses a key it does not know: a misspelt one would leave the rule asking for less
+# than was written.
 
 class AnonymousAccessConfig(BaseModel):
-    """Configuration for anonymous (unauthenticated) access.
-    
-    When auth.enabled=true but anonymous_access.enabled=true,
-    unauthenticated users can access certain endpoints with
-    a limited guest role.
-    """
-    enabled: bool = False  # Allow unauthenticated access to certain endpoints
-    role: str = "guest"  # Role assigned to anonymous users
+    """What a request without a login may do while auth is enabled."""
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    role: str = "guest"
     allowed_endpoints: List[str] = Field(default_factory=lambda: [
         "GET /health",
         "GET /static/*",
         "GET /login",
         "POST /auth/login",
-        "POST /auth/register",  # Allow self-registration when enabled
+        "POST /auth/register",
     ])
-    rate_limit_multiplier: float = 0.5  # Stricter rate limit for anonymous (50% of normal)
+    rate_limit_multiplier: float = 0.5  # of the general limit (auth.requests_per_minute)
 
 
 class EndpointSecurityRule(BaseModel):
-    """Security rule for an endpoint pattern.
-    
-    Patterns support:
-    - Exact match: "GET /agents"
-    - Wildcard: "/admin/*", "* /sessions/*"
-    - Method prefix: "POST /run", "GET /events"
-    """
-    pattern: str  # e.g., "POST /run", "/admin/*", "GET /sessions/*"
+    """What a route asks for."""
+    model_config = ConfigDict(extra="forbid")
+
+    pattern: str  # "POST /run", "* /sessions/*"; without a method ("/admin/*") it holds for all of them
     policy: Literal["require_auth", "allow_anonymous"] = "require_auth"
-    min_role: Optional[str] = None  # "admin", "user", "guest"
-    description: Optional[str] = None  # Human-readable description
+    min_role: Optional[Role] = None  # None: any signed-in account
+    description: Optional[str] = None
 
 
 class EndpointSecurityConfig(BaseModel):
-    """Endpoint-level security configuration.
-    
-    When auth.enabled=true, this config controls which endpoints
-    require authentication and what role is needed.
-    """
-    # Default policy when no specific rule matches
-    default_policy: Literal["require_auth", "allow_anonymous"] = "require_auth"
-    
-    # Audit logging for all endpoint access (logs to security.log)
-    audit_enabled: bool = True
-    
-    # Custom rules (processed in order, first match wins)
+    """Which routes ask for a login, and for which role, while auth is enabled."""
+    model_config = ConfigDict(extra="forbid")
+
+    default_policy: Literal["require_auth", "allow_anonymous"] = "require_auth"  # where no rule matches
+
+    audit_enabled: bool = True  # every access goes to security.log
+
+    # In order, the first match wins.
     rules: List[EndpointSecurityRule] = Field(default_factory=lambda: [
-        # Admin endpoints always require admin role
         EndpointSecurityRule(
             pattern="/admin/*",
             policy="require_auth",
             min_role="admin",
             description="Admin endpoints require admin role"
         ),
-        # Agent execution requires user role
         EndpointSecurityRule(
             pattern="POST /run",
             policy="require_auth",
             min_role="user",
             description="Agent execution requires authentication"
         ),
-        # Events stream requires user role
         EndpointSecurityRule(
             pattern="GET /events",
             policy="require_auth",
             min_role="user",
             description="Event stream requires authentication"
         ),
-        # Session management requires user role
         EndpointSecurityRule(
             pattern="* /sessions/*",
             policy="require_auth",
@@ -93,35 +88,39 @@ class EndpointSecurityConfig(BaseModel):
 
 
 class LLMSecurityConfig(BaseModel):
-    """Security configuration for LLM API calls.
-    
-    These settings ensure that LLM requests (which cost money)
-    are properly authorized and audited.
-    """
-    require_valid_user: bool = True  # LLM calls require authenticated user context
-    validate_session_ownership: bool = True  # Users can only access their own sessions
-    max_tokens_per_request_anonymous: Optional[int] = None  # Token limit for anonymous (None = blocked)
-    max_requests_per_hour_anonymous: int = 0  # Hourly limit for anonymous users (0 = blocked)
+    """Who may start an LLM call, which costs money."""
+    model_config = ConfigDict(extra="forbid")
+
+    require_valid_user: bool = True
+    max_requests_per_hour_anonymous: int = 0  # 0: no LLM call without a login
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_retired_keys(cls, data: Any) -> Any:
+        return without_retired_keys(data, "auth.llm_security", "validate_session_ownership",
+                                    "max_tokens_per_request_anonymous", "audit_llm_requests")
+
+
+class PluginOverride(BaseModel):
+    """What one plugin's routes ask for; what it leaves out keeps the default of the section."""
+    model_config = ConfigDict(extra="forbid")
+
+    policy: Optional[Literal["require_auth", "allow_anonymous"]] = None
+    min_role: Optional[Role] = None
 
 
 class PluginSecurityConfig(BaseModel):
-    """Security configuration for plugin web endpoints.
-    
-    Controls how plugin-provided HTTP endpoints are secured.
-    By default, all plugin endpoints require authentication.
-    """
-    # Global default for all plugin endpoints
+    """What the routes of plugins ask for."""
+    model_config = ConfigDict(extra="forbid")
+
     default_policy: Literal["require_auth", "allow_anonymous"] = "require_auth"
-    default_min_role: str = "user"  # Default minimum role for plugin endpoints
-    
-    # Plugin-specific overrides (plugin_name -> config)
-    # Example: {"todo": {"policy": "allow_anonymous"}, "admin_tools": {"min_role": "admin"}}
-    plugin_overrides: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
-    
-    # Endpoint pattern overrides (same format as endpoint_security.rules)
-    # These take precedence over plugin_overrides
+    default_min_role: Role = "user"
+
+    # plugin name -> what its routes ask for instead
+    plugin_overrides: Dict[str, PluginOverride] = Field(default_factory=dict)
+
+    # Over plugin_overrides.
     endpoint_rules: List[EndpointSecurityRule] = Field(default_factory=lambda: [
-        # Example: Block all plugin admin endpoints for non-admins
         EndpointSecurityRule(
             pattern="/plugins/*/admin/*",
             policy="require_auth",
@@ -172,29 +171,21 @@ class PasswordResetConfig(BaseModel):
 
 
 class AuthConfig(BaseModel):
-    """Authentication and authorization configuration.
-    
-    Multi-layered security configuration for the AgentSystem.
-    
-    Security Layers:
-    1. Transport: HTTPS (handled externally by reverse proxy)
-    2. Rate Limiting: Per-IP request limiting
-    3. Authentication: JWT tokens / API keys
-    4. Authorization: Role-based access control
-    5. Request Context: User context in agent execution
-    """
-    enabled: bool = False  # Master switch for authentication system; in the container it cannot be off
+    """The ``auth:`` section. HTTPS is the reverse proxy's part."""
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False  # in the container it cannot be off
     secret_key: str = "CHANGE_THIS_SECRET_KEY_IN_PRODUCTION"  # noqa: S105 -- the published placeholder; reject_default_secret_key refuses it
-    # A published signing key (this default, the development key the repository ships) stops the start.
-    # false only logs an error -- for a development checkout that knows what it does. Empty and short
-    # keys are always refused, and so is a published one in the container.
+    # A published signing key (this default, the development key the repository ships) stops the start. false only
+    # logs an error, for a development checkout. Empty and short keys are always refused, a published one in the
+    # container as well.
     reject_default_secret_key: bool = True
     registration: RegistrationConfig = Field(default_factory=RegistrationConfig)
     algorithm: str = "HS256"
-    # An access token's lifetime. A browser's login is renewed while it is used (the cookie gets a fresh
-    # token), so this is how long a login lasts after its last request -- an open tab polls and keeps it.
+    # A browser's login is renewed while it is used (an open tab polls), so this is how long it lasts after its last
+    # request.
     access_token_expire_minutes: int = 720
-    refresh_token_expire_days: int = 30  # Refresh token valid for 30 days
+    refresh_token_expire_days: int = 30
     # However much it is used, a login ends this many days after the password was entered: renewal
     # stops there, and a token valid for longer than this is refused (one issued before the limit was set).
     session_max_days: int = Field(default=30, ge=1)
@@ -205,47 +196,35 @@ class AuthConfig(BaseModel):
     # then the next try waits, longer the more fail (up to 15 minutes). 0 turns the check off.
     login_attempts_per_minute: int = Field(default=10, ge=0)
 
-    # Database settings
     database_path: str = "data/users.db"
 
-    # Security settings. The general limit counts every request of an address -- scripts, icons, the
-    # panels' refresh -- and behind a reverse proxy all users share one address: off by default. Failed
-    # sign-ins have a check of their own (login_attempts_per_minute).
+    # Off by default: it counts every request of an address, scripts and icons and the panels' refresh included, and
+    # behind a reverse proxy all users share one. Failed sign-ins have their own check above.
     rate_limit_enabled: bool = False
     requests_per_minute: int = 60
     security_headers_enabled: bool = True
 
-    # CORS settings
-    # No foreign origin by default: the bundled UI is served from the same origin and
-    # never needs CORS, and API clients (CLI, scripts) are not browsers. A cross-origin
-    # frontend names its origin here; cors_credentials goes with an explicit list only
-    # (with the wildcard configure_cors drops credentials and warns).
+    # For a frontend of another origin, which is named here; the bundled UI and API clients need none. cors_credentials
+    # goes with an explicit list only (with the wildcard configure_cors drops credentials and warns).
     cors_enabled: bool = True
     cors_origins: List[str] = Field(default_factory=list)
     cors_credentials: bool = False
     cors_methods: List[str] = Field(default_factory=lambda: ["*"])
     cors_headers: List[str] = Field(default_factory=lambda: ["*"])
 
-    # Trusted hosts (optional)
-    trusted_hosts: Optional[List[str]] = None
+    trusted_hosts: Optional[List[str]] = None  # Host headers answered; None: any
 
-    # Default admin user (created on first startup if no users exist)
+    # The account the first start creates, where there is none.
     default_admin_username: str = "admin"
-    default_admin_password: Optional[str] = None  # Generated randomly if not set
-    default_admin_email: str = "admin@example.com"  # an EmailStr: "admin@localhost" failed it, and no admin was created
-    
-    # NEW: Anonymous access configuration
+    default_admin_password: Optional[str] = None  # None: a random one
+    default_admin_email: str = "admin@example.com"  # validated as an address: "admin@localhost" is refused
+
     anonymous_access: AnonymousAccessConfig = Field(default_factory=AnonymousAccessConfig)
-    
-    # NEW: Endpoint-level security rules
+
+    # The route rules: what config/security.yaml may set (config/layers.py: AUTH_RULE_SECTIONS).
     endpoint_security: EndpointSecurityConfig = Field(default_factory=EndpointSecurityConfig)
-    
-    # NEW: LLM request security
     llm_security: LLMSecurityConfig = Field(default_factory=LLMSecurityConfig)
-    
-    # NEW: Plugin endpoint security
     plugin_security: PluginSecurityConfig = Field(default_factory=PluginSecurityConfig)
 
-    # The mail server and the reset link for "Forgot password"
     mail: MailConfig = Field(default_factory=MailConfig)
     password_reset: PasswordResetConfig = Field(default_factory=PasswordResetConfig)

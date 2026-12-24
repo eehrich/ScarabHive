@@ -16,13 +16,13 @@ import logging
 import os
 import time
 from datetime import datetime
-from pathlib import Path
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import FileResponse, HTMLResponse
 
 from agent_system import app_state
 from agent_system.api.app_context import AppContext, app_context
+from agent_system.paths import PROJECT_ROOT
 from agent_system.tools.status import get_status_metrics
 from agent_system.ui.resources import ui_templates
 from agent_system.utils import yaml_io
@@ -170,7 +170,7 @@ async def status_meta(request: Request):
 
 @favicon_router.get("/favicon.ico")
 async def favicon():
-    favicon_path = Path(__file__).parents[3] / "static" / "favicon.ico"
+    favicon_path = PROJECT_ROOT / "static" / "favicon.ico"
     if favicon_path.exists():
         return FileResponse(favicon_path)
     else:
