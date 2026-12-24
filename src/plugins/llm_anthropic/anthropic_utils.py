@@ -8,119 +8,55 @@ Anthropic Messages API accepts:
 - {"type": "image", "source": {"type": "base64", "media_type": "...", "data": "..."}}
 - {"type": "image", "source": {"type": "url", "url": "..."}}
 
-Audio and video content types are not supported.
+It takes no audio and no video: a note stands in their place.
 """
 
 from __future__ import annotations
 
-import logging
 from typing import Any, Dict, List, Optional
 
+from agent_system.llm.models import ContentPart, leave_out, read_part
+from agent_system.utils.multimodal_media import CLAUDE_IMAGES, fit_part
 from plugins.llm_common.refusal import refusal_reason
 
-logger = logging.getLogger(__name__)
+
+#: Blocks of the API that ``read_part`` has no kind for: they pass as they are.
+_NATIVE = frozenset({"document", "search_result", "tool_use", "tool_result", "thinking", "redacted_thinking"})
 
 
-def normalize_content_item(item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Normalize a single content item for Anthropic API.
-    
-    Args:
-        item: Content item dict
-        
-    Returns:
-        Normalized item dict for Anthropic, or None if should be skipped
-    """
-    item_type = item.get("type", "")
-    
-    # Skip audio/video - Anthropic doesn't support them
-    if item_type in ("audio", "input_audio", "video"):
-        logger.debug(f"Filtering {item_type} content - not supported by Anthropic")
+def _blocks(item: Any) -> List[Dict[str, Any]]:
+    """One part of a message as content blocks: none for a text without words, two for an image made smaller."""
+    if isinstance(item, dict) and item.get("type") in _NATIVE:
+        return [item]
+    part = read_part(item)
+    if part.kind in ("text", "text_file"):
+        text = part.as_text()
+        return [{"type": "text", "text": text}] if text.strip() else []
+    reason = "unknown kind of content" if not part.kind else f"the Messages API takes no {part.kind}"
+    if part.kind == "image":
+        fitted, note = fit_part(part, CLAUDE_IMAGES)
+        block = _convert_image_content(fitted) if fitted else None
+        if block:
+            return [block, {"type": "text", "text": note}] if note else [block]
+        reason = note or "it holds neither data nor an address"
+    return [{"type": "text", "text": leave_out(part, reason)}]
+
+
+def normalize_content_item(item: Any) -> Optional[Dict[str, Any]]:
+    """One part of a message as a content block; None for a text without words, which the API refuses."""
+    return next(iter(_blocks(item)), None)
+
+
+def _convert_image_content(item: Any) -> Optional[Dict[str, Any]]:
+    """An image part as an image block, or None when it holds neither data nor an address."""
+    part = item if isinstance(item, ContentPart) else read_part(item)
+    if part.data:
+        source = {"type": "base64", "media_type": part.mime or "image/jpeg", "data": part.data}
+    elif part.url:
+        source = {"type": "url", "url": part.url}
+    else:
         return None
-    
-    # Convert text_file to text
-    if item_type == "text_file":
-        name = item.get("name") or "file"
-        content = item.get("content", "")
-        return {"type": "text", "text": f"[File: {name}]\n{content}"}
-    
-    # Text content - pass through
-    if item_type == "text":
-        return {"type": "text", "text": item.get("text", "")}
-    
-    # Image content - convert to Anthropic format
-    if item_type in ("image", "image_url"):
-        return _convert_image_content(item)
-    
-    # Pass through unknown types
-    return item
-
-
-def _convert_image_content(item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Convert image content to Anthropic format.
-    
-    Args:
-        item: Image content item (OpenAI or Anthropic format)
-        
-    Returns:
-        Anthropic-formatted image dict, or None if conversion fails
-    """
-    item_type = item.get("type", "")
-    
-    # Handle image_url format (OpenAI style)
-    if item_type == "image_url" or item.get("image_url"):
-        image_url = item.get("image_url", {})
-        url = image_url if isinstance(image_url, str) else image_url.get("url", "")
-        
-        if url.startswith("data:"):
-            # Parse data URL: data:image/jpeg;base64,/9j/4AAQ...
-            try:
-                header, data = url.split(",", 1)
-                media_type = header.split(":")[1].split(";")[0]
-                return {
-                    "type": "image",
-                    "source": {
-                        "type": "base64",
-                        "media_type": media_type,
-                        "data": data
-                    }
-                }
-            except (ValueError, IndexError):
-                logger.warning(f"Failed to parse data URL: {url[:50]}...")
-                return None
-        elif url:
-            # External URL
-            return {
-                "type": "image",
-                "source": {
-                    "type": "url",
-                    "url": url
-                }
-            }
-    
-    # Handle source format (already Anthropic style)
-    if item_type == "image":
-        source = item.get("source", {})
-        source_type = source.get("type", "")
-        
-        if source_type == "base64":
-            return {
-                "type": "image",
-                "source": {
-                    "type": "base64",
-                    "media_type": source.get("media_type", "image/jpeg"),
-                    "data": source.get("data", "")
-                }
-            }
-        elif source_type == "url":
-            return {
-                "type": "image",
-                "source": {
-                    "type": "url",
-                    "url": source.get("url", "")
-                }
-            }
-    
-    return None
+    return {"type": "image", "source": source}
 
 
 # Anthropic's stop_reason in the words the agent loop reads (OpenAI's finish_reason).
@@ -194,22 +130,5 @@ def usage_to_openai(usage: Any) -> Dict[str, Any]:
 
 
 def normalize_content_list(content: List[Any]) -> List[Dict[str, Any]]:
-    """Normalize a list of content items for Anthropic API.
-    
-    Args:
-        content: List of content items
-        
-    Returns:
-        List of normalized content items for Anthropic
-    """
-    result = []
-    for item in content:
-        if hasattr(item, "model_dump"):  # a part of a ChatMessage
-            item = item.model_dump(exclude_none=True)
-        if isinstance(item, str):
-            result.append({"type": "text", "text": item})
-        elif isinstance(item, dict):
-            normalized = normalize_content_item(item)
-            if normalized is not None:
-                result.append(normalized)
-    return result
+    """The parts of a message -- models, dicts or strings -- as content blocks, an image within what the API takes."""
+    return [block for item in content for block in _blocks(item)]

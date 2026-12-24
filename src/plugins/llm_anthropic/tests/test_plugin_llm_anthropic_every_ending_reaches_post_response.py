@@ -6,6 +6,7 @@ mocks of the client or of the SDK.
 """
 import asyncio
 import json
+import threading
 
 import httpx
 import pytest
@@ -527,6 +528,19 @@ async def test_a_refused_binding_strips_the_named_block_and_every_later_one_and_
     assert _signatures(upstream.bodies[1]) == ["S1"]
     assert [bool(m.thinking_blocks) for m in history if m.role == "assistant"] == [True, False, False]
     assert history[3].reasoning_content == "S2", "the thinking text went with the blocks"
+
+
+@pytest.mark.parametrize("call", ["chat_tools", "chat"])
+async def test_the_retry_converts_off_the_event_loop_too(call):
+    """The attachments of the whole history are encoded once more there."""
+    async with Upstream(_binding_refusal(3), api_error(400, "invalid_request_error")) as upstream:
+        client = client_for(upstream.url, retries=1)
+        convert, threads = client._convert_messages, []
+        client._convert_messages = lambda messages: threads.append(threading.get_ident()) or convert(messages)
+        with pytest.raises(Exception):
+            await (client.chat_tools(_thinking_history(), []) if call == "chat_tools"
+                   else client.chat(_thinking_history()))
+    assert len(threads) == 2 and threading.get_ident() not in threads
 
 
 async def test_a_second_refusal_is_no_endless_strip():

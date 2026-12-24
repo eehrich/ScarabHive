@@ -17,6 +17,7 @@ from typing import Any
 # The index stores paths as written (data/context_engineer/...): read back,
 # they land in the data directory, wherever it is configured now.
 from agent_system.paths import resolve_data_path
+from agent_system.utils.media_types import extension_of
 
 logger = logging.getLogger(__name__)
 
@@ -87,24 +88,7 @@ class MediaStore:
     
     def _get_extension(self, media_type: str) -> str:
         """Get file extension from media type."""
-        extensions = {
-            "audio/mpeg": ".mp3",
-            "audio/mp3": ".mp3",
-            "audio/wav": ".wav",
-            "audio/x-wav": ".wav",
-            "audio/flac": ".flac",
-            "audio/x-flac": ".flac",
-            "audio/ogg": ".ogg",
-            "audio/webm": ".webm",
-            "image/png": ".png",
-            "image/jpeg": ".jpg",
-            "image/jpg": ".jpg",
-            "image/gif": ".gif",
-            "image/webp": ".webp",
-            "video/mp4": ".mp4",
-            "video/webm": ".webm",
-        }
-        return extensions.get(media_type, ".bin")
+        return extension_of(media_type) or ".bin"
     
     def store(
         self,

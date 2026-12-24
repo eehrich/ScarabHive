@@ -1,13 +1,20 @@
 """Tests for multimodal message support."""
 
+import pytest
+
 from agent_system.llm.models import (
     ChatMessage,
+    ContentPart,
     ImageDetail,
     ImageSource,
     ImageContent,
     TextContent,
+    TextFileContent,
     AudioContent,
     VideoContent,
+    content_as_text,
+    leave_out,
+    read_part,
 )
 
 
@@ -256,3 +263,97 @@ class TestMessageSerialization:
         msg = ChatMessage(**data)
         assert msg.role == "user"
         assert isinstance(msg.content, list)
+
+
+PNG = "data:image/png;base64,QUJD"
+WAV = "data:audio/wav;base64,QUJD"
+
+
+class TestReadPart:
+    """Every shape a part arrives in, as model and as dict, reads as the same neutral part."""
+
+    @pytest.mark.parametrize("model, plain, part", [
+        (TextContent(text="hi"), {"type": "text", "text": "hi"}, ContentPart("text", text="hi")),
+        (TextFileContent(name="n.md", content="hi"), {"type": "text_file", "name": "n.md", "content": "hi"},
+         ContentPart("text_file", text="hi", name="n.md")),
+        (ImageContent(type="image_url", image_url={"url": PNG}, name="p.png"),
+         {"type": "image_url", "image_url": {"url": PNG}, "name": "p.png"},
+         ContentPart("image", data="QUJD", mime="image/png", name="p.png")),
+        (ImageContent(type="image_url", image_url=PNG), {"type": "image_url", "image_url": PNG},
+         ContentPart("image", data="QUJD", mime="image/png")),
+        (ImageContent(source=ImageSource(media_type="image/png", data="QUJD")),
+         {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "QUJD"}},
+         ContentPart("image", data="QUJD", mime="image/png")),
+        (ImageContent(source=ImageSource(type="url", url="https://h.example/i.png")),
+         {"type": "image", "source": {"type": "url", "url": "https://h.example/i.png"}},
+         ContentPart("image", url="https://h.example/i.png")),
+        (ImageContent(type="image_url", image_url="https://h.example/i.png"),
+         {"type": "image_url", "image_url": {"url": "https://h.example/i.png"}},
+         ContentPart("image", url="https://h.example/i.png")),
+        (ImageContent(type="image_url", image_url=PNG, detail="low"),
+         {"type": "image_url", "image_url": {"url": PNG, "detail": "low"}},
+         ContentPart("image", data="QUJD", mime="image/png", detail="low")),
+        (AudioContent(audio_url=WAV, name="a.wav"), {"type": "audio", "audio_url": WAV, "name": "a.wav"},
+         ContentPart("audio", data="QUJD", mime="audio/wav", name="a.wav")),
+        (AudioContent(source=ImageSource(media_type="audio/wav", data="QUJD")),
+         {"type": "audio", "source": {"type": "base64", "media_type": "audio/wav", "data": "QUJD"}},
+         ContentPart("audio", data="QUJD", mime="audio/wav")),
+        (VideoContent(video_url="data:video/mp4;base64,QUJD"), {"type": "video", "video_url": "data:video/mp4;base64,QUJD"},
+         ContentPart("video", data="QUJD", mime="video/mp4")),
+        (ImageContent(), {"type": "image"}, ContentPart("image")),
+    ])
+    def test_a_model_and_its_dict_read_alike(self, model, plain, part):
+        assert read_part(model) == read_part(plain) == part
+
+    @pytest.mark.parametrize("item, part", [
+        ("hi", ContentPart("text", text="hi")),
+        ({"type": "input_audio", "input_audio": {"data": "QUJD", "format": "mp3"}},
+         ContentPart("audio", data="QUJD", mime="audio/mpeg")),
+        ({"inline_data": {"mime_type": "image/png", "data": b"ABC"}}, ContentPart("image", data="QUJD", mime="image/png")),
+        ({"type": "video_url", "video_url": {"url": "data:video/mp4;base64,QUJD"}},
+         ContentPart("video", data="QUJD", mime="video/mp4")),
+        ({"type": "audio", "audio_url": "data:audio/webm;codecs=opus;base64,QUJD"},
+         ContentPart("audio", data="QUJD", mime="audio/webm")),
+        ({"type": "image", "data": "QUJD", "mime_type": "image/png"}, ContentPart("image", data="QUJD", mime="image/png")),
+        ({"type": "image_url", "image_url": {"url": "data:image/png;base64,"}}, ContentPart("image")),
+        ({"type": "hologram", "beam": 1}, ContentPart("")),
+        ({"type": "hologram", "text": "hi"}, ContentPart("", text="hi")),
+        ({"text": "hi"}, ContentPart("text", text="hi")),  # Gemini's parts have no type
+        # another type where a text belongs counts as missing: the request would not build
+        ({"type": "image", "source": {"data": 7, "media_type": 5}, "name": 3, "detail": 1}, ContentPart("image")),
+        ({"type": "input_audio", "input_audio": {"data": "QUJD", "format": 5}}, ContentPart("audio", data="QUJD", mime="audio/wav")),
+        ({"type": "image_url", "image_url": {"url": 5}, "data": ["QUJD"]}, ContentPart("image")),
+        ({"type": "text", "text": 5}, ContentPart("text")),
+        (object(), ContentPart("")),
+    ])
+    def test_a_shape_only_a_wire_knows(self, item, part):
+        assert read_part(item) == part
+
+    def test_a_dict_set_behind_the_validation_is_text_as_well(self):
+        """A hook that assigns ``content`` leaves dicts in it: their text is the message's text."""
+        message = ChatMessage(role="user", content=[TextContent(text="a")])
+        message.content = [{"type": "text", "text": "b"}, {"type": "text_file", "name": "n.md", "content": "c"}]
+        assert not any(isinstance(item, TextContent) for item in message.content), "models: the test proves nothing"
+
+        assert message.get_text_content() == "b [File: n.md]\nc"
+
+    def test_content_as_text_keeps_attached_files_and_names_media(self):
+        content = [TextContent(text="look"), {"type": "text_file", "name": "n.md", "content": "hi"}, "", {"type": "text", "text": ""},
+                   ImageContent(type="image_url", image_url=PNG), {"type": "hologram", "beam": 1}]
+
+        assert content_as_text(content) == "look\n[File: n.md]\nhi\n[image]\n[part]"
+        assert content_as_text("plain") == "plain"
+        assert content_as_text(None) == ""
+
+    def test_a_part_left_out_is_named_to_the_model_and_in_the_log(self, caplog):
+        note = leave_out(ContentPart("audio", name="call.ogg"), "no audio input")
+
+        assert note == "[audio input omitted: no audio input (call.ogg)]"
+        assert [record.levelname for record in caplog.records] == ["WARNING"]
+        assert "call.ogg" in caplog.text
+
+    @pytest.mark.parametrize("name, shown", [(None, ""), ("  ", ""), ("two\nlines\t.png", " (two lines .png)"),
+                                             ("x" * 100, f" ({'x' * 100})"), ("x" * 101, f" ({'x' * 99}…)")])
+    def test_the_name_of_an_attachment_is_one_short_line_in_a_note(self, name, shown):
+        """A user gave it: it must not write lines of its own into the request."""
+        assert leave_out(ContentPart("image", name=name), "why") == f"[image input omitted: why{shown}]"

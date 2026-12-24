@@ -517,7 +517,14 @@ async def test_selected_only_as_the_string_true_in_any_case_is_honoured(server, 
     assert "'export_selected_objects': True" in code, code
 
 
-@pytest.mark.parametrize("value", [1, "1", "yes", 0])
+@pytest.mark.parametrize("value", ["yes", 1])
+async def test_selected_only_is_read_like_every_other_flag(server, addon, value):
+    await run_tool(server, "blender_export", {"format": "obj", "filename": "t.obj", "selected_only": value})
+    code = [p["code"] for c, p in addon.calls if c == "execute_code"][-1]
+    assert "'export_selected_objects': True" in code, code
+
+
+@pytest.mark.parametrize("value", ["maybe", 2, [True]])
 async def test_selected_only_that_is_no_boolean_is_refused(server, addon, value):
     """Guessing turns a garbled flag into a silent whole-scene export."""
     result, line = await run_tool(server, "blender_export",

@@ -9,19 +9,17 @@ before it that issued its id.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Mapping, Sequence
+from typing import Any, Dict, Sequence
+
+from agent_system.utils.fields import field_of
 
 __all__ = ["tool_call_owners", "tool_call_units"]
 
 
-def _get(msg: Any, name: str) -> Any:
-    return msg.get(name) if isinstance(msg, Mapping) else getattr(msg, name, None)
-
-
 def _call_ids(msg: Any) -> list[str]:
     ids = []
-    for tc in _get(msg, "tool_calls") or []:
-        tc_id = tc.get("id") if isinstance(tc, Mapping) else getattr(tc, "id", None)
+    for tc in field_of(msg, "tool_calls") or []:
+        tc_id = field_of(tc, "id")
         if tc_id:
             ids.append(tc_id)
     return ids
@@ -39,16 +37,16 @@ def tool_call_owners(messages: Sequence[Any]) -> Dict[int, int]:
     issued_by: Dict[str, int] = {}
     idless: int | None = None
     for i, msg in enumerate(messages):
-        role = _get(msg, "role")
+        role = field_of(msg, "role")
         if role == "tool":
-            owner = issued_by.get(_get(msg, "tool_call_id") or "")
+            owner = issued_by.get(field_of(msg, "tool_call_id") or "")
             if owner is None:
                 owner = idless
             if owner is not None:
                 owners[i] = owner
             continue
         idless = None
-        if role != "assistant" or not _get(msg, "tool_calls"):
+        if role != "assistant" or not field_of(msg, "tool_calls"):
             continue
         ids = _call_ids(msg)
         for tc_id in ids:
@@ -71,7 +69,7 @@ def tool_call_units(messages: Sequence[Any]) -> Dict[int, frozenset[int]]:
     """
     units: Dict[int, set[int]] = {}
     for i, msg in enumerate(messages):
-        if _get(msg, "role") == "assistant" and _get(msg, "tool_calls"):
+        if field_of(msg, "role") == "assistant" and field_of(msg, "tool_calls"):
             units[i] = {i}
     for tool_index, owner in tool_call_owners(messages).items():
         units[owner].add(tool_index)

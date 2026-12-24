@@ -1,7 +1,9 @@
 """What tools answer and the images of a message in Gemini's shape: a functionResponse holds an object."""
 import base64
+import io
 
 import pytest
+from PIL import Image
 
 from agent_system.config.models import LLMModelConfig
 from agent_system.llm.models import ChatMessage
@@ -17,6 +19,10 @@ from plugins.llm_gemini.provider import build_gemini_sdk
     ("[Tool:x ref:y]", {"result": "[Tool:x ref:y]"}),
     ([{"type": "text", "text": "hi"}], {"result": "hi"}),
     (None, {}),
+    # what Python reads and no request can carry
+    ('{"loss": NaN}', {"result": '{"loss": NaN}'}),
+    ('{"text": "\\ud83d"}', {"result": '{"text": "\\ud83d"}'}),
+    pytest.param("[" * 30_000, {"result": "[" * 30_000}, id="nested too deeply"),
 ])
 def test_function_response_body_is_always_an_object(content, expected):
     assert function_response_body(content) == expected
@@ -38,21 +44,27 @@ def test_a_tools_list_is_wrapped():
     assert contents[2].parts[0].function_response.response == {"result": [1, 2]}
 
 
+def _picture(kind: str) -> bytes:
+    out = io.BytesIO()
+    Image.new("RGB", (2, 2)).save(out, kind)
+    return out.getvalue()
+
+
 def test_an_image_given_as_its_source_is_sent():
-    png = base64.b64encode(b"\x89PNG fake").decode()
+    picture = _picture("PNG")
     contents = _contents([{"role": "user", "content": [
         {"type": "text", "text": "look"},
         {"type": "image", "image_url": None,
-         "source": {"type": "base64", "media_type": "image/png", "data": png}},
+         "source": {"type": "base64", "media_type": "image/png", "data": base64.b64encode(picture).decode()}},
     ]}])
     blob = contents[0].parts[1].inline_data
-    assert blob.mime_type == "image/png" and blob.data == b"\x89PNG fake"
+    assert blob.mime_type == "image/png" and blob.data == picture
 
 
 def test_an_image_given_as_a_data_url_is_sent():
-    png = base64.b64encode(b"img").decode()
+    picture = base64.b64encode(_picture("JPEG")).decode()
     contents = _contents([{"role": "user", "content": [
-        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{png}"}}]}])
+        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{picture}"}}]}])
     assert contents[0].parts[0].inline_data.mime_type == "image/jpeg"
 
 

@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from agent_system.llm.models import read_part
+
 logger = logging.getLogger(__name__)
 
 
@@ -31,16 +33,7 @@ def _message_text(message: dict[str, Any]) -> str:
     """
     content = message.get("content")
     if isinstance(content, list):
-        parts = []
-        for part in content:
-            if isinstance(part, str):
-                parts.append(part)
-            elif isinstance(part, dict):
-                if part.get("type") == "text_file":
-                    parts.append(f"[File: {part.get('name') or 'file'}]\n{part.get('content') or ''}")
-                elif isinstance(part.get("text"), str):
-                    parts.append(part["text"])
-        text = " ".join(parts)
+        text = " ".join(filter(None, (read_part(part).as_text() for part in content)))
     else:
         text = content if isinstance(content, str) else ""
     calls = []

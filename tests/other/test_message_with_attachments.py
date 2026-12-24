@@ -43,8 +43,10 @@ def test_a_file_that_cannot_be_read_is_rejected_not_raised_raw(tmp_path):
     broken = tmp_path / "broken.png"
     broken.write_bytes(b"not an image")
 
-    with pytest.raises(AttachmentRejected, match="Cannot open image"):
+    with pytest.raises(AttachmentRejected, match="Cannot open image") as refused:
         message_with_attachments("look", {"image": [str(broken)]}, None, SimpleNamespace(llm=None))
+
+    assert str(tmp_path) not in str(refused.value), "the folder of the server reaches the user"
 
 
 def test_every_kind_reaches_the_message(tmp_path):

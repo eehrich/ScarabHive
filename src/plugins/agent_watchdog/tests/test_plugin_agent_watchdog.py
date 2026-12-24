@@ -116,6 +116,17 @@ class TestExcerpt:
         assert excerpt["user_messages"][-1] == "the current question"
         assert sum(len(m) for m in excerpt["user_messages"]) <= 25
 
+    def test_the_task_includes_what_was_attached_to_it(self):
+        from agent_system.llm.models import ChatMessage
+        task = ChatMessage(role="user", content=[
+            {"type": "text", "text": "do what the file says"},
+            {"type": "text_file", "name": "order.md", "content": "rename every module"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}}])
+        excerpt = build_excerpt([task], None, task_chars=4000, spec_chars=10,
+                                reasoning_chars=10, max_tool_calls=5)
+        [shown] = excerpt["user_messages"]
+        assert "do what the file says" in shown and "rename every module" in shown and "[image]" in shown
+
     def test_the_current_answer_is_not_counted_twice(self):
         messages = _messages()
         current = {"role": "assistant", "content": "unique thought"}
@@ -164,8 +175,10 @@ class TestVerdict:
         verdict, fail_open = parse_verdict(self._raw(evidence=quote), self.excerpt)
         assert (verdict["verdict"], fail_open) == ("steer", None)
 
-    def test_fenced_json_is_read(self):
-        verdict, fail_open = parse_verdict("```json\n" + self._raw() + "\n```", self.excerpt)
+    @pytest.mark.parametrize("wrapper", ["```json\n{}\n```", "My verdict:\n```json\n{}\n```", "```\n{}\n```\nI am sure."])
+    def test_fenced_json_is_read(self, wrapper):
+        """A sentence beside the block must not turn "steer" into "continue"."""
+        verdict, fail_open = parse_verdict(wrapper.replace("{}", self._raw()), self.excerpt)
         assert (verdict["verdict"], fail_open) == ("steer", None)
 
     @pytest.mark.parametrize("raw,reason", [

@@ -5,7 +5,9 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from .models import SessionState, ThoughtArgs, _as_flag, _as_whole, _read_thought_args, _tell
+from agent_system.utils.params import as_bool
+
+from .models import SessionState, ThoughtArgs, _as_whole, _read_thought_args, _tell
 from .thoughts import ThoughtOps
 
 logger = logging.getLogger(__name__)
@@ -377,7 +379,7 @@ class ThinkingTools(ThoughtOps):
                 return {"status": "error", "error": "session_id is required"}
             max_thoughts = _as_whole(params.get("max_thoughts"), "max_thoughts",
                                      self.max_summary_thoughts)
-            include_branches = _as_flag(params.get("include_branches"), True, "include_branches")
+            include_branches = as_bool(params.get("include_branches"), True, strict=True, name="include_branches")
 
             if session_id not in self._sessions:
                 await safe_status_call("error", f"Session {session_id} not found")

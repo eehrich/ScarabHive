@@ -149,8 +149,9 @@ class GeminiClient(LLMClient):
         # Filter unavailable tool calls and convert messages to Gemini format
         # This prevents UNEXPECTED_TOOL_CALL when switching agents
         # enforce_byte_limit=True enables fallback compaction if Context Engineer didn't run
-        system_instruction, contents = prepare_messages_for_gemini(
-            messages, tools, enforce_byte_limit=True,
+        # Attachments are read, converted and encoded here: not on the event loop.
+        system_instruction, contents = await asyncio.to_thread(
+            prepare_messages_for_gemini, messages, tools, enforce_byte_limit=True,
             developer_role=getattr(self.capabilities, 'developer_role', None), model=self.model)
         function_declarations = convert_openai_tools_to_gemini(tools)
 
@@ -666,8 +667,9 @@ class GeminiClient(LLMClient):
         # Filter unavailable tool calls and convert messages to Gemini format
         # This prevents UNEXPECTED_TOOL_CALL when switching agents
         # enforce_byte_limit=True enables fallback compaction if Context Engineer didn't run
-        system_instruction, contents = prepare_messages_for_gemini(
-            messages, tools, enforce_byte_limit=True,
+        # Attachments are read, converted and encoded here: not on the event loop.
+        system_instruction, contents = await asyncio.to_thread(
+            prepare_messages_for_gemini, messages, tools, enforce_byte_limit=True,
             developer_role=getattr(self.capabilities, 'developer_role', None), model=self.model)
         function_declarations = convert_openai_tools_to_gemini(tools)
 

@@ -230,6 +230,16 @@ def test_the_transcript_names_tool_calls_cuts_long_messages_and_keeps_the_newest
     assert capped.startswith(f"[... {600 - shown} earlier leaving messages omitted]")
 
 
+def test_the_transcript_holds_an_attached_file_and_names_an_image():
+    text, _ = checkpoint_module.transcript([ChatMessage(role="user", content=[
+        {"type": "text", "text": "compare them"},
+        {"type": "text_file", "name": "prices.csv", "content": "bolt;3"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}},
+    ]).model_dump()])
+    assert "compare them" in text and "prices.csv" in text and "bolt;3" in text
+    assert "[image]" in text and "QUJD" not in text
+
+
 def test_the_transcript_masks_credentials():
     text, _ = checkpoint_module.transcript([
         {"role": "assistant", "content": None, "tool_calls": [

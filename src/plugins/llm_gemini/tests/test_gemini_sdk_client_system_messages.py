@@ -2,6 +2,7 @@
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from PIL import Image
 
 from agent_system.llm.models import ChatMessage, LLMConnectionError
 from plugins.llm_gemini.gemini_sdk_client import GeminiSDKClient
@@ -309,7 +310,7 @@ class TestGeminiSDKClientMultimodalMessages:
                     {
                         "type": "image_url",
                         "image_url": {
-                            "url": "data:image/jpeg;base64,/9j/4AAQSkZJRg=="
+                            "url": "data:image/webp;base64,UklGRjAAAABXRUJQVlA4ICQAAABwAQCdASoBAAEADMDOJaACdAFAAAD+2iYRho1+LuxHGSQAAAA="
                         }
                     }
                 ]
@@ -330,7 +331,7 @@ class TestGeminiSDKClientMultimodalMessages:
         # Check image part (converted to SDK Blob format)
         image_part = contents[0].parts[1]
         assert hasattr(image_part, 'inline_data')
-        assert image_part.inline_data.mime_type == "image/jpeg"
+        assert image_part.inline_data.mime_type == "image/webp"
         # SDK expects bytes, not base64 string
         assert isinstance(image_part.inline_data.data, bytes)
 
@@ -345,7 +346,7 @@ class TestGeminiSDKClientMultimodalMessages:
                     TextContent(type="text", text="Analyze this chart"),
                     ImageContent(
                         type="image_url",
-                        image_url={"url": "data:image/png;base64,iVBORw0KGgo="}
+                        image_url={"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"}
                     )
                 ]
             )
@@ -377,7 +378,7 @@ class TestGeminiSDKClientMultimodalMessages:
                         "source": {
                             "type": "base64",
                             "media_type": "image/webp",
-                            "data": "UklGRiQAAABXRUJQ"
+                            "data": "UklGRjAAAABXRUJQVlA4ICQAAABwAQCdASoBAAEADMDOJaACdAFAAAD+2iYRho1+LuxHGSQAAAA="
                         }
                     }
                 ]
@@ -405,12 +406,12 @@ class TestGeminiSDKClientMultimodalMessages:
                     {"type": "text", "text": "Compare these images"},
                     {
                         "type": "image_url",
-                        "image_url": {"url": "data:image/jpeg;base64,/9j/4AAQSkZJRg=="}
+                        "image_url": {"url": "data:image/webp;base64,UklGRjAAAABXRUJQVlA4ICQAAABwAQCdASoBAAEADMDOJaACdAFAAAD+2iYRho1+LuxHGSQAAAA="}
                     },
                     {"type": "text", "text": "and"},
                     {
                         "type": "image_url",
-                        "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}
+                        "image_url": {"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"}
                     }
                 ]
             )
@@ -611,7 +612,7 @@ class TestGeminiSDKClientMultimodalToolResponse:
         
         # Create test image
         image_path = tmp_path / "test.png"
-        image_path.write_bytes(b"\x89PNG\r\n\x1a\nfake image data")
+        Image.new("RGB", (2, 2)).save(image_path)
         
         messages = [
             ChatMessage(role="user", content="Generate an image"),

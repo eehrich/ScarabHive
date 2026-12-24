@@ -112,9 +112,8 @@ def as_float(value: Any, default: _D, *, low: Optional[float] = None,
 def bool_param(params: Dict[str, Any], key: str) -> bool:
     """A yes/no parameter, or a ValueError that says which and how.
 
-    Models send booleans as text too, and `"false"` is a true value in Python:
-    `recursive: "false"` deleted a whole directory tree, `overwrite: "false"`
-    replaced the file it was meant to protect.
+    Models send booleans as text too, and ``"false"`` is a true value in Python: read as such, ``recursive: "false"``
+    deletes a directory tree.
     """
     return as_bool(params.get(key), False, name=key, strict=True)
 

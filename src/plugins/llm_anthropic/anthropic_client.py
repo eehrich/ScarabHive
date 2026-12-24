@@ -195,7 +195,8 @@ class AnthropicAsyncClient(AnthropicPayloadMixin, AnthropicStreamingMixin, LLMCl
                    response_format: Optional[ResponseFormat] = None) -> str:
         """Simple chat without tools - returns text response."""
         self._require_response_format(response_format)
-        system_prompt, converted_messages = self._convert_messages(messages)
+        # Attachments are read, converted and encoded here: not on the event loop.
+        system_prompt, converted_messages = await asyncio.to_thread(self._convert_messages, messages)
         self._cap_anthropic_cache(system_prompt, converted_messages)
 
         request_kwargs: Dict[str, Any] = {
@@ -247,7 +248,7 @@ class AnthropicAsyncClient(AnthropicPayloadMixin, AnthropicStreamingMixin, LLMCl
                     # A refused thinking binding heals once, as in chat_tools_streaming.
                     if healing and BINDING_REFUSAL in str(e).lower():
                         thinking_layout.strip_from_refused(messages, request_kwargs["messages"], str(e))
-                        system_prompt, converted_messages = self._convert_messages(messages)
+                        system_prompt, converted_messages = await asyncio.to_thread(self._convert_messages, messages)
                         self._cap_anthropic_cache(system_prompt, converted_messages)
                         request_kwargs["messages"] = converted_messages
                         continue

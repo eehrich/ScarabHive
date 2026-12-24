@@ -35,6 +35,7 @@ from fastapi.background import BackgroundTasks
 from agent_system.paths import data_path, resolve_data_path
 from agent_system.plugins.web_base import SchemaBasedPluginWebInterface
 from agent_system.services.user_data import register_user_data_holder
+from agent_system.utils.params import as_bool
 
 from agent_system.llm.structured_output import STRUCTURED_OUTPUT_INVALID, STRUCTURED_OUTPUT_UNAVAILABLE
 
@@ -173,8 +174,7 @@ class OpenAIApiPlugin(SchemaBasedPluginWebInterface):
             getattr(server_config, "responses_db", None) or data_path("openai_api", "responses.db")))
         # Clients with function calling on (Open WebUI's native mode, n8n, LibreChat) send their own tools with every
         # request: the agent calls its own, so they are passed over; false refuses such a request (400) instead.
-        ignore = getattr(server_config, "ignore_client_tools", True)
-        self.ignore_client_tools = str(ignore).strip().lower() not in ("false", "0", "no", "off")
+        self.ignore_client_tools = as_bool(getattr(server_config, "ignore_client_tools", None), True)
         self._store: Optional[ResponseStore] = None
         self._busy: set[str] = set()  # sessions with a turn in flight: a conversation takes one turn at a time
         self._turns: set[AgentTurn] = set()  # the turns not settled yet (stop_plugin waits for them)

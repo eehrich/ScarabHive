@@ -12,6 +12,7 @@ from agent_system.llm.message_roles import (
 )
 from agent_system.llm.models import ChatMessage
 from agent_system.llm.structured_output import ResponseFormat
+from agent_system.utils.multimodal_media import MediaLimits
 from agent_system.utils.reasoning_artifacts import own_tool_call_signatures_only
 from plugins.llm_common import openai_utils
 from plugins.llm_common.api_keys import targets_openai
@@ -43,10 +44,14 @@ class OpenAIRequestMixin:
     def _wire_messages(self: "OpenAIAsyncClient", messages: list[ChatMessage]) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         injections = openai_utils.ToolRunInjections()
+        takes = {"allow_audio": self._takes_audio, "limits": self._media_limits}
         for message in messages:
-            wire = message.model_dump(exclude_none=True, mode="json")
+            wire, shown = message.model_dump(exclude_none=True, mode="json"), None
             if isinstance(wire.get("content"), list):
-                wire["content"] = openai_utils.normalize_content_list(wire["content"]) or ""
+                if message.role == "tool":
+                    wire["content"], shown = openai_utils.tool_result_content(wire["content"], message.name, **takes)
+                else:
+                    wire["content"] = openai_utils.normalize_content_list(wire["content"], **takes) or ""
             if isinstance(wire.get("content"), str):
                 wire["content"] = strip_cache_breakpoints(wire["content"])
             for part in wire["content"] if isinstance(wire.get("content"), list) else ():
@@ -54,6 +59,8 @@ class OpenAIRequestMixin:
                     part["text"] = strip_cache_breakpoints(part["text"])
             injections.add(out, wire)
             # A tool message takes no image: it follows the run of tool messages as a user message.
+            if shown:
+                injections.hold(shown)
             if message.role == "tool" and message.multimodal_content and (
                     injection := self._create_multimodal_injection(message)):
                 injections.hold(injection)
@@ -83,15 +90,22 @@ class OpenAIRequestMixin:
                     "type": "text", "text": NOTE_CLOSE}] if isinstance(content, list) else as_note(content or "")
         return messages
 
+    @property
+    def _takes_audio(self: "OpenAIAsyncClient") -> bool:
+        return bool(getattr(self.capabilities, "audio_input", False))
+
+    @property
+    def _media_limits(self: "OpenAIAsyncClient") -> MediaLimits:
+        return openai_utils.media_limits(self.model, self._base_url)
+
     def _create_multimodal_injection(self: "OpenAIAsyncClient", tool_msg: ChatMessage,
                                      supports_audio: Optional[bool] = None) -> Optional[dict]:
         """The user message for what a tool returned beside its text; *supports_audio* overrides the capability."""
         from agent_system.utils.multimodal_tool_content import check_vision_support, create_multimodal_injection
 
-        if supports_audio is None:
-            supports_audio = bool(getattr(self.capabilities, "audio_input", False))
-        return create_multimodal_injection(tool_msg=tool_msg, supports_vision=check_vision_support(self.capabilities),
-                                           model_name=self.model, supports_audio=supports_audio)
+        return create_multimodal_injection(
+            tool_msg=tool_msg, supports_vision=check_vision_support(self.capabilities), model_name=self.model,
+            supports_audio=self._takes_audio if supports_audio is None else supports_audio, limits=self._media_limits)
 
 
 def _function_tool(tool: Any) -> Optional[dict[str, Any]]:

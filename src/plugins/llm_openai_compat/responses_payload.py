@@ -16,6 +16,7 @@ from agent_system.llm.cache_key import (
     plan_cache_blocks,
     strip_cache_breakpoints,
 )
+from agent_system.utils.fields import field_of
 from plugins.llm_common.model_dialects import (
     tool_schema_sanitizer,
 )
@@ -23,7 +24,6 @@ from plugins.llm_common.model_dialects import (
 from .openrouter_routing import (
     routing_on_the_wire,
 )
-from .responses_input import _get
 
 if TYPE_CHECKING:
     from .openai_responses_client import OpenAIResponsesClient
@@ -152,12 +152,13 @@ class ResponsesPayloadMixin:
                             and isinstance(part.get("text"), str)
                             and CACHE_BP_SENTINEL in part["text"]):
                         part["text"] = strip_cache_breakpoints(part["text"])
-        has_history = any(_get(m, "role") in ("assistant", "tool") for m in messages)
+        has_history = any(field_of(m, "role") in ("assistant", "tool") for m in messages)
         if anthropic_cache_conversation(self.prompt_cache_mode, has_history):
             payload["cache_control"] = {"type": "ephemeral"}
 
     def _build_payload(self: "OpenAIResponsesClient", messages: list, tools: Optional[list],
-                       model: Optional[str] = None) -> dict:
+                       model: Optional[str] = None, items: Optional[list] = None) -> dict:
+        """The request body; *items* is the ``input`` a caller has built already."""
         # No `instructions` field. It used to carry the newest volatile note
         # (a developer message with `injected_by`), lifted out of `input` --
         # the one place a text can sit without joining the conversation, since
@@ -171,7 +172,7 @@ class ResponsesPayloadMixin:
         # reads -- was the most likely one to be carried off to the head.
         payload: dict = {
             "model": model or self.model,
-            "input": self._messages_to_input(messages, model),
+            "input": self._messages_to_input(messages, model) if items is None else items,
             "store": False,
         }
         if not self._is_openrouter:

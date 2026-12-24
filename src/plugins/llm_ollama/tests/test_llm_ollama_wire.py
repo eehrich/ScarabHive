@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from PIL import Image
 
 from agent_system.config.models import LLMModelConfig
 from agent_system.llm.models import ChatMessage, LLMServerError, MultimodalToolContent
@@ -272,7 +273,7 @@ class TestTheHooksSeeEveryCall:
 
 def test_a_tools_image_reaches_the_model(tmp_path):
     png = tmp_path / "shot.png"
-    png.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+    Image.new("RGB", (2, 2)).save(png)
     client = OllamaNativeAsyncClient(
         model="m", capabilities=SimpleNamespace(image_input=True, audio_input=False,
                                                 default_api_type=None, developer_role=None))
@@ -298,7 +299,7 @@ def test_openai_compat_mode_warns_about_an_unwired_key_once(caplog):
 
 def test_a_tools_image_follows_the_whole_run_of_results(tmp_path):
     png = tmp_path / "shot.png"
-    png.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+    Image.new("RGB", (2, 2)).save(png)
     client = OllamaNativeAsyncClient(
         model="m", capabilities=SimpleNamespace(image_input=True, audio_input=False,
                                                 default_api_type=None, developer_role=None))

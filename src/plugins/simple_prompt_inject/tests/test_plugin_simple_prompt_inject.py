@@ -660,6 +660,22 @@ class TestTemplateRendering:
         assert injected[0].content == "Bad syntax {% if %}"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("text", ["{{ 1 / 0 }}", "{% include 'rules.md' %}", "{{ 'a' + 1 }}",
+                                      "{{ cycler.__init__.__globals__.os.getcwd() }}"])
+    async def test_a_text_that_does_not_render_goes_in_as_it_is(self, plugin_dir, make_context, mock_agent, text):
+        """Also one that reaches for the interpreter: a prompt text is no code of the server."""
+        from plugins.simple_prompt_inject.hooks import SimplePromptInjectPlugin
+
+        server_config = MagicMock()
+        server_config.config = {"prompt_text": f"Rules: {text}"}
+        plugin = SimplePromptInjectPlugin(plugin_dir, server_config)
+
+        result = await plugin.inject_prompt(make_context(agent=mock_agent))
+
+        injected = [m for m in result.context.messages if m.injected_by == "simple_prompt_inject"]
+        assert [m.content for m in injected] == [f"Rules: {text}"]
+
+    @pytest.mark.asyncio
     async def test_a_text_without_template_syntax_is_the_same_with_and_without_vars(
             self, make_plugin, make_context, mock_agent_with_session):
         """Without session vars the text skips Jinja; with them it is rendered.

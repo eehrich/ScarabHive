@@ -387,8 +387,8 @@ def parse_json_value(text: str) -> Any:
     """Parse the JSON value (object or array) out of a sub-agent's text.
 
     Order: the sub-agent's own failure → fences stripped → strict
-    ``json.loads`` → HTML-escaped guard → first ``{…}`` span → ``repair_json``.
-    Raises ``ValueError`` when nothing yields a dict or list.
+    ``json.loads`` → HTML-escaped guard → first ``{…}`` span → a dict of ``repair_json``
+    → a value that begins a line → a list of ``repair_json``. Raises ``ValueError`` when nothing yields a dict or list.
     """
     # FIRST, before any parsing: the sub-agent's own failure, handed back AS
     # its answer. Callers that come through ``AgentCaller`` no longer reach
@@ -468,6 +468,8 @@ def parse_json_value(text: str) -> Any:
     # fast path above.
     if isinstance(repaired, dict) and repaired:
         return repaired
+    if value := _value_on_its_own_line(text):
+        return value
     if isinstance(repaired, list) and any(isinstance(v, dict) for v in repaired):
         return repaired
 
@@ -478,6 +480,22 @@ def parse_json_value(text: str) -> Any:
         len(text), head, f" | tail={tail!r}" if tail else "",
     )
     raise ValueError(f"Could not parse JSON from sub-agent output ({len(text)} chars)")
+
+
+#: A JSON value of more than numbers that begins in the first column.
+_VALUE_ON_A_LINE = re.compile(r'^(?=\{\s*"|\[\s*[\[{"])', re.MULTILINE)
+
+
+def _value_on_its_own_line(text: str) -> Any:
+    """The JSON value that begins a line, for prose whose brackets (``{x}``, ``[note]``) misled the steps before; else None.
+
+    Only the first such line: behind a broken one it would be one item of a list that ``repair_json`` reads whole.
+    """
+    start = _VALUE_ON_A_LINE.search(text)
+    try:
+        return json.JSONDecoder().raw_decode(text, start.start())[0] if start else None
+    except (ValueError, RecursionError):
+        return None
 
 
 def parse_json_object(text: str) -> dict[str, Any]:

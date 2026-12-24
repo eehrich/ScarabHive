@@ -33,6 +33,7 @@ from datetime import datetime, timezone
 from typing import Any, Iterable, List, Optional, Sequence, Tuple
 
 from agent_system.chat_actions import message_role, message_text, one_line, starts_a_turn
+from agent_system.utils.fields import field_of
 
 #: Length of a turn key in hex digits (64 bits).
 KEY_LENGTH = 16
@@ -40,12 +41,6 @@ KEY_LENGTH = 16
 QUESTION_CHARS = 120
 #: Position of a turn none of whose ancestors is in the conversation any more.
 BEFORE_EVERYTHING = -0.5
-
-
-def _field(message: Any, name: str) -> Any:
-    if isinstance(message, dict):
-        return message.get(name)
-    return getattr(message, name, None)
 
 
 def _timestamp_text(value: Any) -> str:
@@ -73,8 +68,8 @@ def head_key(message: Any) -> str:
     a head is not re-worded, but a key that depended on the words would break
     on the one that is.
     """
-    request_id = _field(message, "request_id") or ""
-    stamp = _timestamp_text(_field(message, "timestamp"))
+    request_id = field_of(message, "request_id") or ""
+    stamp = _timestamp_text(field_of(message, "timestamp"))
     text = "" if (request_id or stamp) else message_text(message)
     raw = "\x00".join((message_role(message), str(request_id), stamp, text))
     return hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()[:KEY_LENGTH]

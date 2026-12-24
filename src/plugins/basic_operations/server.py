@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 from agent_system.core.session_presence import presence_for, wake_blocked, wake_session, woken_process
 from agent_system.tools.schema_based import SchemaBasedToolServer
 from agent_system.tools.status import current_request_id
+from agent_system.utils.params import flag_param
 
 if TYPE_CHECKING:
     from agent_system.config import AgentSystemConfig, ToolServerConfig
@@ -28,13 +29,6 @@ WAKE_MIN_SECONDS = 60.0
 # The schema's maxLength, which nothing enforces: the message is echoed in the
 # answer and repeated in every status line.
 MESSAGE_MAX_CHARS = 100
-
-
-def _flag(value: Any) -> bool:
-    """A boolean argument; the text "false" is false, not a non-empty string."""
-    if isinstance(value, str):
-        return value.strip().lower() in ("true", "1", "yes", "on")
-    return bool(value)
 
 
 class BasicOperationsServer(SchemaBasedToolServer):
@@ -126,7 +120,7 @@ class BasicOperationsServer(SchemaBasedToolServer):
             # Always use server-configured default_update_interval. Ignore caller-supplied update_interval.
             update_interval = float(self.default_update_interval)
             message = str(params.get("message") or "Waiting")[:MESSAGE_MAX_CHARS]
-            wake = _flag(params.get("wake"))
+            wake = flag_param(params, "wake")
 
             # Get status context for updates (mandatory from framework)
             status = params["_status"]
@@ -297,7 +291,7 @@ class BasicOperationsServer(SchemaBasedToolServer):
         Method name matches tool name in schema.yaml.
         """
         try:
-            include_details = _flag(params.get("include_details"))
+            include_details = flag_param(params, "include_details")
             
             timestamp = datetime.now().astimezone().isoformat(timespec="milliseconds")
             

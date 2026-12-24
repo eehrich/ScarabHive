@@ -242,7 +242,7 @@ class TestStoredPaths:
     def test_a_stored_media_path_is_found_in_the_data_directory(self, monkeypatch, tmp_path):
         from PIL import Image
 
-        from agent_system.utils.multimodal_media import encode_multimodal_item
+        from agent_system.utils.multimodal_media import EncodedMultimodalContent, encode_media
 
         configure(monkeypatch, tmp_path / "agentdata")
         image = tmp_path / "agentdata" / "media" / "x.png"
@@ -250,10 +250,10 @@ class TestStoredPaths:
         Image.new("RGB", (4, 4)).save(image)
         monkeypatch.chdir(tmp_path)  # no old data/ next to the process
 
-        encoded = encode_multimodal_item(
+        encoded = encode_media(
             {"type": "image", "path": "data/media/x.png", "mime_type": "image/png"})
 
-        assert encoded is not None
+        assert isinstance(encoded, EncodedMultimodalContent)
 
     @pytest.fixture
     def moved_image(self, monkeypatch, tmp_path):

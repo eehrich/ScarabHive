@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import pytest
 from pathlib import Path
@@ -9,6 +10,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from plugins.comfyui.comfyui_client import ComfyUIClient
 from plugins.comfyui.job_tracker import ComfyUIJobTracker
+
+ONE_PIXEL_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC")
 
 
 # =============================================================================
@@ -865,7 +869,7 @@ class TestComfyUIServer:
         })
         
         # Mock file download for image
-        server.client.get_file = AsyncMock(return_value=b"\x89PNG\r\n\x1a\nfake image data")
+        server.client.get_file = AsyncMock(return_value=ONE_PIXEL_PNG)
         
         result = await server.workflow({
             "operation": "result",
@@ -1068,7 +1072,20 @@ class TestComfyUIServer:
         assert server._get_content_type_from_path(Path("test.png")) == "image"
         assert server._get_content_type_from_path(Path("test.mp3")) == "audio"
         assert server._get_content_type_from_path(Path("test.mp4")) == "video"
+        assert server._get_content_type_from_path(Path("test.mkv")) == "video"
         assert server._get_content_type_from_path(Path("test.bin")) == "other"
+
+    @pytest.mark.parametrize("name, kind, mime", [
+        ("a.m4a", "audio", "audio/mp4"), ("a.AAC", "audio", "audio/aac"), ("a.webm", "audio", "audio/webm"),
+        ("a.webm", "video", "video/webm"), ("a.mov", "video", "video/quicktime"), ("a.tiff", "image", "image/tiff"),
+        ("a.png", "image", "image/png"), ("a.mkv", "video", "video/mp4"), ("a", "audio", "audio/wav"),
+        ("a.safetensors", "other", "application/octet-stream"),
+    ])
+    def test_a_file_is_attached_under_its_own_type(self, mock_system_config, mock_server_config, name, kind, mime):
+        from plugins.comfyui.server import ComfyUIServer
+
+        server = ComfyUIServer("comfyui", mock_system_config, mock_server_config)
+        assert server._guess_mime_type(name, kind) == mime
     
     @pytest.mark.asyncio
     async def test_build_multimodal_content_with_text(
@@ -1088,7 +1105,7 @@ class TestComfyUIServer:
         text_path.write_text("Test content")
         
         image_path = tmp_path / "test.png"
-        image_path.write_bytes(b"\x89PNG\r\n\x1a\nfake png")
+        image_path.write_bytes(ONE_PIXEL_PNG)
         
         outputs = {
             "images": [{

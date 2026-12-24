@@ -8,6 +8,8 @@ import re
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 from typing import Optional, Dict, List, Any, Literal, Union
 
+from agent_system.utils.suggest import suggest_path
+
 from .agent import PluginsConfig
 from .auth import AuthConfig
 from .external_servers import MCPServersConfig
@@ -105,6 +107,24 @@ class ContextConfig(BaseModel):
     auto_datetime: bool = True
     timezone: str = "Europe/Berlin"
     location: str = "Germany"
+
+    @field_validator("timezone")
+    @classmethod
+    def _known_timezone(cls, name: str) -> str:
+        """Refused here, not replaced later: every prompt would state the time of another place."""
+        import pytz
+        try:
+            return str(pytz.timezone(name))
+        except pytz.UnknownTimeZoneError:
+            hint = ""
+            if re.search(r"[+-]\d", name):  # an offset: the names closest to it are of other offsets
+                offset = re.fullmatch(r"(?:Etc/)?(?:UTC|GMT)?\s*([+-])0?(\d{1,2})(?::?00)?", name.strip(), re.IGNORECASE)
+                zone = f"Etc/GMT{'-' if offset[1] == '+' else '+'}{offset[2]}" if offset else ""
+                if zone in pytz.all_timezones:
+                    hint = f" -- did you mean {zone!r}? The sign in these names is the other way round"
+            elif near := suggest_path(name, pytz.all_timezones):
+                hint = f" -- did you mean {near!r}?"
+            raise ValueError(f"{name!r} is no time zone name like 'Europe/Berlin' or 'UTC'{hint}") from None
 
 
 class StatusConfig(BaseModel):

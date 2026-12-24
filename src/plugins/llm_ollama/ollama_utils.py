@@ -12,92 +12,33 @@ Format:
     "images": ["<base64-encoded-data>"]
 }
 """
-from typing import Any, Optional
+from typing import Any
 
-
-def extract_base64_from_data_url(data_url: str) -> Optional[str]:
-    """Extract base64 data from a data URL.
-    
-    Args:
-        data_url: Data URL like "data:image/jpeg;base64,/9j/4AAQ..."
-        
-    Returns:
-        Base64 data string or None if invalid
-    """
-    if not data_url.startswith("data:"):
-        return None
-    
-    try:
-        # Format: data:image/jpeg;base64,<data>
-        _, data_part = data_url.split(",", 1)
-        return data_part
-    except (ValueError, IndexError):
-        return None
+from agent_system.llm.models import leave_out, read_part
+from agent_system.utils.multimodal_media import MediaLimits, fit_part
 
 
 def extract_images_from_content(content: Any) -> tuple[str, list[str]]:
-    """Extract images and text from multimodal content.
-    
-    Ollama expects images in a separate 'images' field as base64 strings.
-    
-    Args:
-        content: Message content - string or list of content items
-        
-    Returns:
-        Tuple of (text_content, list_of_base64_images)
+    """The text of a message and its images as base64.
+
+    Audio, video and an image that is only an address leave a note in the text: Ollama takes none of them.
     """
-    if isinstance(content, str):
-        return content, []
-    
     if not isinstance(content, list):
         return str(content) if content else "", []
-    
-    text_parts = []
-    images = []
-    
-    for item in content:
-        if isinstance(item, str):
-            text_parts.append(item)
-            continue
-            
-        if not isinstance(item, dict):
-            continue
-            
-        item_type = item.get("type", "")
-        
-        if item_type == "text":
-            text = item.get("text", "")
-            if text:
-                text_parts.append(text)
-                
-        elif item_type == "text_file":
-            # Convert text_file to text with filename header
-            name = item.get("name") or "file"
-            file_content = item.get("content", "")
-            text_parts.append(f"[File: {name}]\n{file_content}")
-            
-        elif item_type == "image_url":
-            # Extract base64 from data URL or skip regular URLs
-            image_url = item.get("image_url", {})
-            url = image_url.get("url", "") if isinstance(image_url, dict) else str(image_url)
-            
-            if url.startswith("data:"):
-                base64_data = extract_base64_from_data_url(url)
-                if base64_data:
-                    images.append(base64_data)
-            # Note: Ollama doesn't support URL images, only base64
-            
-        elif item_type == "image":
-            # Anthropic-style base64 image
-            source = item.get("source", {})
-            if source.get("type") == "base64":
-                data = source.get("data", "")
-                if data:
-                    images.append(data)
-                    
-        # Skip audio/video - not supported by Ollama
-    
-    return "\n".join(text_parts) if text_parts else "", images
+
+    texts, images = [], []
+    for part in map(read_part, content):
+        image, reason = None, f"Ollama takes text and images, no {part.kind or 'such part'}"
+        if part.kind == "image":
+            image, reason = fit_part(part, MediaLimits()) if part.data else (
+                None, "Ollama takes the data, not an address" if part.url else "it holds no data")
+        if image and image.data:
+            images.append(image.data)
+        elif part.kind in ("text", "text_file"):
+            texts.append(part.as_text())
+        else:
+            texts.append(leave_out(part, reason or ""))
+    return "\n".join(text for text in texts if text), images
 
 
 def normalize_message(message: dict[str, Any]) -> dict[str, Any]:

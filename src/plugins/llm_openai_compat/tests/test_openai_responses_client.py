@@ -41,6 +41,10 @@ def _client(**kw):
     return OpenAIResponsesClient(**defaults)
 
 
+#: A picture of one pixel.
+PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+
+
 def _multimodal_client(**kw):
     """Client for a model that can actually take image+audio input
     (config shorthand ``capabilities.multimodal: true``, e.g. the
@@ -340,7 +344,7 @@ class TestMessagesToInput:
         c = _multimodal_client()
         chat_parts = [
             {"type": "text", "text": "beschreibe"},
-            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}},
+            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{PNG}"}},
         ]
         items = c._messages_to_input([
             ChatMessage(role="system", content="sys"),
@@ -349,7 +353,7 @@ class TestMessagesToInput:
         assert items[0] == {"type": "message", "role": "system", "content": "sys"}
         parts = items[1]["content"]
         assert parts[0] == {"type": "input_text", "text": "beschreibe"}
-        assert parts[1] == {"type": "input_image", "image_url": "data:image/png;base64,AAA"}
+        assert parts[1] == {"type": "input_image", "image_url": f"data:image/png;base64,{PNG}"}
 
     def test_tool_dict_output_serialized(self):
         c = _client()
@@ -409,25 +413,25 @@ class TestMediaParts:
         c = _multimodal_client()
         parts = self._parts(c, ImageContent(
             type="image",
-            source=ImageSource(type="base64", media_type="image/png", data="AAA"),
+            source=ImageSource(type="base64", media_type="image/png", data=PNG),
             name="cover.png"))
-        assert parts[0] == {"type": "input_image", "image_url": "data:image/png;base64,AAA"}
+        assert parts[0] == {"type": "input_image", "image_url": f"data:image/png;base64,{PNG}"}
 
     def test_image_url_shapes_become_input_image(self):
         c = _multimodal_client()
         parts = self._parts(
             c,
             {"type": "image_url", "image_url": {"url": "https://x/y.png"}},
-            {"type": "image_url", "image_url": "data:image/jpeg;base64,BBB"},
+            {"type": "image_url", "image_url": f"data:image/png;base64,{PNG}"},
         )
         assert parts[0] == {"type": "input_image", "image_url": "https://x/y.png"}
-        assert parts[1] == {"type": "input_image", "image_url": "data:image/jpeg;base64,BBB"}
+        assert parts[1] == {"type": "input_image", "image_url": f"data:image/png;base64,{PNG}"}
 
-    def test_unknown_part_still_degrades_to_truncated_text(self):
+    def test_unknown_part_leaves_a_note(self):
         c = _multimodal_client()
-        parts = self._parts(c, {"type": "sensor_reading", "payload": "Z" * 5000})
-        assert parts[0]["type"] == "input_text"
-        assert len(parts[0]["text"]) == 2000
+        [part] = self._parts(c, {"type": "sensor_reading", "payload": "Z" * 5000})
+        assert part["type"] == "input_text"
+        assert "unknown kind of content" in part["text"] and "ZZZ" not in part["text"]
 
     def test_capability_guard_drops_audio_for_text_only_model(self, caplog):
         """No audio_input capability => audio is DROPPED with a visible note and

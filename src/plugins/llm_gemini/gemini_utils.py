@@ -17,8 +17,10 @@ import logging
 from typing import Any, Dict, List, Optional, Tuple
 
 from agent_system.llm.message_roles import DEVELOPER, USER, developer_turn, resolve_rung
+from agent_system.llm.models import content_as_text, leave_out, read_part
 from agent_system.llm.token_utils import extract_text_from_content
-from agent_system.utils.json_utils import repair_json
+from agent_system.utils.json_utils import json_problem, repair_json
+from agent_system.utils.multimodal_media import MediaLimits, MultimodalError, encode_media, fit_part
 from agent_system.utils.reasoning_artifacts import produced_by_another_model
 from plugins.llm_common.schema_sanitize import sanitize_schema_for_gemini
 from plugins.llm_gemini.gemini_signatures import (
@@ -47,10 +49,12 @@ def function_response_body(content: Any) -> Dict[str, Any]:
     if isinstance(content, str):
         try:
             data: Any = json.loads(content)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
+            return {"result": content}
+        if json_problem(data):  # Python reads it (NaN), the request cannot carry it
             return {"result": content}
     elif isinstance(content, list):
-        data = extract_text_from_content(content)
+        data = content_as_text(content)
     else:
         data = content
     return data if isinstance(data, dict) else {"result": data}
@@ -142,7 +146,7 @@ def convert_openai_messages_to_gemini(
     for position, msg in enumerate(messages):
         if msg.role == "system":
             # Gemini uses systemInstruction separately - collect ALL system messages
-            content = msg.content if isinstance(msg.content, str) else ""
+            content = msg.get_text_content()
             if content:
                 system_instructions.append(content)
                 logger.debug(f"Collected system instruction: {len(content)} chars")
@@ -197,21 +201,16 @@ def convert_openai_messages_to_gemini(
             }]
             
             # Add multimodal content as inlineData parts (Gemini native support!)
-            if msg.multimodal_content:
-                from agent_system.utils.multimodal_media import encode_multimodal_item
-                for item in msg.multimodal_content:
-                    encoded = encode_multimodal_item(item)
-                    if encoded:
-                        parts.append({
-                            "inlineData": {
-                                "mimeType": encoded.mime_type,
-                                "data": encoded.data
-                            }
-                        })
-                        logger.debug(
-                            "[Gemini] Added native multimodal content: %s (%s)",
-                            encoded.type, encoded.mime_type
-                        )
+            not_shown = []
+            for item in msg.multimodal_content or []:
+                encoded = encode_media(item, GEMINI_MEDIA)
+                if isinstance(encoded, MultimodalError):
+                    not_shown.append(encoded.as_text())
+                    continue
+                parts.append({"inlineData": {"mimeType": encoded.mime_type, "data": encoded.data}})
+            if not_shown:
+                # In the response itself: a free-form object, so no model can refuse the note.
+                parts[0]["functionResponse"]["response"] = {**result_data, "media_not_shown": not_shown}
             
             tool_content: dict[str, Any] = {
                 "role": "tool",
@@ -479,163 +478,31 @@ def _merge_consecutive_same_role_messages(
     return merged
 
 
+#: The type of data that came without one.
+_DEFAULT_MIME = {"image": "image/jpeg", "audio": "audio/wav", "video": "video/mp4"}
+#: What Gemini documents beyond the common formats: these go as they are, others are converted.
+GEMINI_MEDIA = MediaLimits(audio_formats=frozenset({"wav", "mp3", "aiff", "aac", "ogg", "flac"}),
+                           image_types=frozenset({"image/heic", "image/heif"}))
+
+
 def _convert_multimodal_content(content_list: List[Any]) -> List[Dict[str, Any]]:
-    """Convert multimodal content (text + images) to Gemini parts format.
-    
-    Args:
-        content_list: List of content items (dicts or Pydantic models)
-    
-    Returns:
-        List of Gemini part dicts
-    """
+    """The parts of a message -- models, dicts or strings -- as Gemini parts; a note for what cannot be sent."""
     parts: List[Dict[str, Any]] = []
-    
     for item in content_list:
-        # Handle dict format (direct JSON)
-        if isinstance(item, dict):
-            content_type = item.get("type")
-            
-            if content_type == "text":
-                text_val = item.get("text", "")
-                if text_val:
-                    parts.append({"text": text_val})
-            
-            elif content_type in ("image", "image_url"):
-                # Extract image data
-                image_url = item.get("image_url")
-                image_source = item.get("source")
-                
-                # Handle OpenAI format: image_url can be string or dict with "url" key
-                data_url = None
-                if isinstance(image_url, str):
-                    data_url = image_url
-                elif isinstance(image_url, dict):
-                    data_url = image_url.get("url")
-                
-                # Handle Anthropic format: source with base64 data
-                if not data_url and image_source:
-                    if isinstance(image_source, dict):
-                        source_type = image_source.get("type")
-                        if source_type == "base64":
-                            media_type = image_source.get("media_type", "image/jpeg")
-                            data = image_source.get("data", "")
-                            if data:
-                                data_url = f"data:{media_type};base64,{data}"
-                        elif source_type == "url":
-                            data_url = image_source.get("url")
-                
-                # Convert data URL to Gemini inlineData format
-                if data_url:
-                    if data_url.startswith("data:"):
-                        # Parse data URL: data:image/png;base64,iVBORw0KG...
-                        try:
-                            header, base64_data = data_url.split(",", 1)
-                            mime_type = header.split(":")[1].split(";")[0]
-                            parts.append({
-                                "inlineData": {
-                                    "mimeType": mime_type,
-                                    "data": base64_data
-                                }
-                            })
-                        except (ValueError, IndexError) as e:
-                            logger.warning(f"[Gemini] Failed to parse data URL: {e}")
-                    else:
-                        # External URL - Gemini doesn't support external URLs directly
-                        # Would need to download and convert to base64
-                        logger.warning(f"[Gemini] External image URLs not yet supported: {data_url[:100]}")
-            
-            elif content_type == "audio":
-                # Extract audio data - same format as image but with audio_url
-                audio_url = item.get("audio_url")
-                media_type = item.get("media_type", "audio/wav")
-                
-                if audio_url and audio_url.startswith("data:"):
-                    try:
-                        header, base64_data = audio_url.split(",", 1)
-                        # Use media_type from header or fallback to provided
-                        parsed_mime = header.split(":")[1].split(";")[0]
-                        parts.append({
-                            "inlineData": {
-                                "mimeType": parsed_mime or media_type,
-                                "data": base64_data
-                            }
-                        })
-                    except (ValueError, IndexError) as e:
-                        logger.warning(f"[Gemini] Failed to parse audio data URL: {e}")
-                elif audio_url:
-                    logger.warning(f"[Gemini] External audio URLs not supported: {audio_url[:100]}")
-        
-        # Handle Pydantic model objects (TextContent, ImageContent, etc.)
-        elif hasattr(item, "type"):
-            if item.type == "text" and hasattr(item, "text"):
-                if item.text:
-                    parts.append({"text": item.text})
-            
-            elif item.type in ("image", "image_url"):
-                # Extract from Pydantic ImageContent model
-                image_url = getattr(item, "image_url", None)
-                image_source = getattr(item, "source", None)
-                
-                data_url = None
-                if isinstance(image_url, str):
-                    data_url = image_url
-                elif isinstance(image_url, dict):
-                    data_url = image_url.get("url")
-                
-                if not data_url and image_source:
-                    if hasattr(image_source, "type"):
-                        if image_source.type == "base64":
-                            media_type = getattr(image_source, "media_type", "image/jpeg")
-                            data = getattr(image_source, "data", "")
-                            if data:
-                                data_url = f"data:{media_type};base64,{data}"
-                        elif image_source.type == "url":
-                            data_url = getattr(image_source, "url", None)
-                
-                # Convert to Gemini format
-                if data_url:
-                    if data_url.startswith("data:"):
-                        try:
-                            header, base64_data = data_url.split(",", 1)
-                            mime_type = header.split(":")[1].split(";")[0]
-                            parts.append({
-                                "inlineData": {
-                                    "mimeType": mime_type,
-                                    "data": base64_data
-                                }
-                            })
-                        except (ValueError, IndexError) as e:
-                            logger.warning(f"[Gemini] Failed to parse data URL from Pydantic model: {e}")
-                    else:
-                        logger.warning(f"[Gemini] External image URLs not yet supported: {data_url[:100]}")
-            
-            elif item.type == "audio":
-                # Extract from Pydantic AudioContent model
-                audio_url = getattr(item, "audio_url", None)
-                media_type = getattr(item, "media_type", "audio/wav")
-                
-                if audio_url and audio_url.startswith("data:"):
-                    try:
-                        header, base64_data = audio_url.split(",", 1)
-                        parsed_mime = header.split(":")[1].split(";")[0]
-                        parts.append({
-                            "inlineData": {
-                                "mimeType": parsed_mime or media_type,
-                                "data": base64_data
-                            }
-                        })
-                    except (ValueError, IndexError) as e:
-                        logger.warning(f"[Gemini] Failed to parse audio data URL from Pydantic model: {e}")
-                elif audio_url:
-                    logger.warning(f"[Gemini] External audio URLs not supported: {audio_url[:100]}")
-            
-            elif item.type == "text_file":
-                # Extract from Pydantic TextFileContent model - convert to text
-                content = getattr(item, "content", "")
-                name = getattr(item, "name", None) or "file"
-                if content:
-                    parts.append({"text": f"[File: {name}]\n{content}"})
-    
+        given = read_part(item)
+        part, problem = fit_part(given, GEMINI_MEDIA) if given.data else (given, None)
+        if part is None:
+            parts.append({"text": leave_out(given, problem or "")})
+            continue
+        mime = part.mime or _DEFAULT_MIME.get(part.kind)
+        if part.kind in ("text", "text_file"):
+            if part.as_text():  # Gemini refuses a part without text
+                parts.append({"text": part.as_text()})
+        elif part.data and mime:
+            parts.append({"inlineData": {"mimeType": mime, "data": part.data}})
+        else:
+            parts.append({"text": leave_out(part, "Gemini takes the data, not an address" if part.url
+                                            else "it holds no data of a known type")})
     return parts
 
 

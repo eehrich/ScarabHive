@@ -128,9 +128,7 @@ class OllamaNativeAsyncClient(LLMClient):
                     check_vision_support, create_multimodal_injection,
                 )
                 injection = create_multimodal_injection(
-                    tool_msg=m, supports_vision=check_vision_support(self.capabilities),
-                    model_name=self.model,
-                    supports_audio=bool(getattr(self.capabilities, "audio_input", False)))
+                    tool_msg=m, supports_vision=check_vision_support(self.capabilities), model_name=self.model)
                 if injection:
                     injections.hold(ollama_utils.normalize_message(injection))
         injections.flush(out)

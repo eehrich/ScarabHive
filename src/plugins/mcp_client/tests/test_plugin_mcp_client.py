@@ -172,6 +172,22 @@ class TestImageResults:
         saved = Path(items[0]["path"])
         assert saved.suffix == ".wav" and saved.read_bytes() == b"RIFFxxxxWAVE"
 
+    @pytest.mark.parametrize("kind, data, declared, mime, suffix", [
+        ("audio", b"\0\0\0\x20ftypM4A ", "audio/x-m4a", "audio/mp4", ".m4a"),
+        ("audio", b"OggS", "application/octet-stream", "audio/ogg", ".ogg"),
+        ("audio", b"\xff\xf1....", "audio/aac", "audio/aac", ".aac"),
+        ("image", b"\xff\xd8\xff\xe0", "image/png", "image/jpeg", ".jpg"),
+        ("image", b"II*\0", "image/tiff", "image/tiff", ".tiff"),
+        ("audio", b"?", "audio/x-unheard-of", "audio/x-unheard-of", ".bin"),
+    ])
+    async def test_a_file_gets_the_type_of_its_bytes(self, kind, data, declared, mime, suffix):
+        """Under a name the encoder does not know the recording went out as something it is not."""
+        import base64
+        from plugins.mcp_client import connection as conn_mod
+        block = types.SimpleNamespace(type=kind, data=base64.b64encode(data).decode(), mime_type=declared)
+        [item] = conn_mod._persist_media_blocks(types.SimpleNamespace(content=[block]), "probe", "speak")
+        assert (item["mime_type"], Path(item["path"]).suffix) == (mime, suffix)
+
     async def test_a_foreign_tool_name_cannot_leave_the_media_directory(self):
         """The file name carries the tool name, which the foreign server picks."""
         import base64

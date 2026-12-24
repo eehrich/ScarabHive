@@ -299,8 +299,9 @@ class RunRequest:
         gateway, mode, eager, prior, configured_gateway = ask.gateway, ask.mode, ask.eager, ask.prior, \
             ask.configured_gateway
         media_id = secrets.token_hex(6) if (self.agy and params.get("_media")) else ""
-        task, agy_files, claude_images = _prepare_media(ask.task, params.get("_media"), agy=self.agy,
-                                                        media_id=media_id)
+        # Images are decoded and made smaller here: not on the event loop.
+        task, agy_files, claude_images = await asyncio.to_thread(
+            _prepare_media, ask.task, params.get("_media"), agy=self.agy, media_id=media_id)
         media_dir = f"{cli_agy.AGY_MEDIA_DIR}/{media_id}" if agy_files else ""
         inline_task = task
         run_parts: Optional[task_parts.TaskParts] = None

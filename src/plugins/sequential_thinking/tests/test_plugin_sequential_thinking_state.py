@@ -283,7 +283,7 @@ async def test_flags_sent_as_text_are_parsed():
     assert result["status"] == "success", result
     assert result["current_thought_number"] == 2
     assert result["next_thought_needed"] is False
-    summary = await server.get_summary({"session_id": sid, "include_branches": "false"})
+    summary = await server.get_summary({"session_id": sid, "include_branches": "no"})
     assert "branches" not in summary
     bad = await server.execute({**BASE, "thought": "c", "session_id": sid, "is_revision": "maybe"})
     assert bad["status"] == "error"

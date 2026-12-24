@@ -15,6 +15,7 @@ from fastapi import APIRouter
 from agent_system.paths import data_path
 from agent_system.services.user_data import register_user_data_holder
 from agent_system.tools.schema_based import SchemaBasedToolServer
+from agent_system.utils.media_types import MEDIA_TYPES, audio_mime
 
 from .comfyui_client import ComfyUIClient
 from .job_tracker import ComfyUIJobTracker
@@ -375,57 +376,22 @@ class ComfyUIBase(SchemaBasedToolServer):
             return False
 
     def _guess_mime_type(self, filename: str, content_type: str) -> str:
-        """Guess MIME type from filename extension."""
-        filename_lower = filename.lower()
-        
-        # Image types
-        if filename_lower.endswith(".jpg") or filename_lower.endswith(".jpeg"):
-            return "image/jpeg"
-        elif filename_lower.endswith(".png"):
-            return "image/png"
-        elif filename_lower.endswith(".gif"):
-            return "image/gif"
-        elif filename_lower.endswith(".webp"):
-            return "image/webp"
-        # Audio types
-        elif filename_lower.endswith(".mp3"):
-            return "audio/mpeg"
-        elif filename_lower.endswith(".wav"):
-            return "audio/wav"
-        elif filename_lower.endswith(".flac"):
-            return "audio/flac"
-        elif filename_lower.endswith(".ogg"):
-            return "audio/ogg"
-        # Video types
-        elif filename_lower.endswith(".mp4"):
-            return "video/mp4"
-        elif filename_lower.endswith(".webm"):
-            return "video/webm"
-        elif filename_lower.endswith(".avi"):
-            return "video/x-msvideo"
-        
-        # Default fallbacks
-        defaults = {
-            "image": "image/png",
-            "audio": "audio/wav",
-            "video": "video/mp4",
-        }
-        return defaults.get(content_type, "application/octet-stream")
+        """The MIME type by extension, else a common one of what the file is."""
+        suffix = Path(filename).suffix.lower()
+        if content_type == "audio" and suffix:
+            return audio_mime(suffix)  # .webm is a recording here
+        common = {"image": "image/png", "audio": "audio/wav", "video": "video/mp4"}.get(content_type, "application/octet-stream")
+        return MEDIA_TYPES.get(suffix, ("", common))[1]
 
     def _get_content_type_from_path(self, path: Path) -> str:
         """Determine content type from file extension."""
         suffix = path.suffix.lower()
         
-        image_exts = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tiff"}
-        audio_exts = {".mp3", ".wav", ".flac", ".ogg", ".m4a", ".aac"}
-        video_exts = {".mp4", ".webm", ".avi", ".mov", ".mkv"}
         text_exts = {".txt", ".md", ".json", ".yaml", ".yml", ".xml", ".csv", ".log", ".html", ".htm"}
         
-        if suffix in image_exts:
-            return "image"
-        elif suffix in audio_exts:
-            return "audio"
-        elif suffix in video_exts:
+        if suffix in MEDIA_TYPES:
+            return MEDIA_TYPES[suffix][0]
+        elif suffix == ".mkv":
             return "video"
         elif suffix in text_exts:
             return "text"

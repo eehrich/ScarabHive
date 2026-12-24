@@ -33,6 +33,11 @@ def gemini_client():
     )
 
 
+#: A picture of one pixel.
+PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+WEBP = "UklGRjAAAABXRUJQVlA4ICQAAABwAQCdASoBAAEADMDOJaACdAFAAAD+2iYRho1+LuxHGSQAAAA="
+
+
 class TestGeminiClientMessageConversion:
     """Test message format conversion from ChatMessage to Gemini format."""
 
@@ -378,7 +383,7 @@ class TestGeminiClientMessageConversion:
                     {
                         "type": "image_url",
                         "image_url": {
-                            "url": "data:image/jpeg;base64,/9j/4AAQSkZJRg=="
+                            "url": f"data:image/webp;base64,{WEBP}"
                         }
                     }
                 ]
@@ -399,8 +404,8 @@ class TestGeminiClientMessageConversion:
         # Check image part (converted to Gemini inlineData format)
         image_part = contents[0]["parts"][1]
         assert "inlineData" in image_part
-        assert image_part["inlineData"]["mimeType"] == "image/jpeg"
-        assert image_part["inlineData"]["data"] == "/9j/4AAQSkZJRg=="
+        assert image_part["inlineData"]["mimeType"] == "image/webp"
+        assert image_part["inlineData"]["data"] == WEBP
 
     def test_convert_multimodal_message_with_image_pydantic(self, gemini_client):
         """Test conversion of multimodal message with Pydantic ImageContent model."""
@@ -413,7 +418,7 @@ class TestGeminiClientMessageConversion:
                     TextContent(type="text", text="Analyze this chart"),
                     ImageContent(
                         type="image_url",
-                        image_url={"url": "data:image/png;base64,iVBORw0KGgo="}
+                        image_url={"url": f"data:image/png;base64,{PNG}"}
                     )
                 ]
             )
@@ -431,7 +436,7 @@ class TestGeminiClientMessageConversion:
         image_part = contents[0]["parts"][1]
         assert "inlineData" in image_part
         assert image_part["inlineData"]["mimeType"] == "image/png"
-        assert image_part["inlineData"]["data"] == "iVBORw0KGgo="
+        assert image_part["inlineData"]["data"] == PNG
 
     def test_convert_multimodal_message_anthropic_format(self, gemini_client):
         """Test conversion of Anthropic-style image format."""
@@ -445,7 +450,7 @@ class TestGeminiClientMessageConversion:
                         "source": {
                             "type": "base64",
                             "media_type": "image/webp",
-                            "data": "UklGRiQAAABXRUJQ"
+                            "data": WEBP
                         }
                     }
                 ]
@@ -462,7 +467,7 @@ class TestGeminiClientMessageConversion:
         image_part = parts[1]
         assert "inlineData" in image_part
         assert image_part["inlineData"]["mimeType"] == "image/webp"
-        assert image_part["inlineData"]["data"] == "UklGRiQAAABXRUJQ"
+        assert image_part["inlineData"]["data"] == WEBP
 
     def test_convert_tool_calls_without_thought_signature(self, gemini_client):
         """A step of an earlier turn without a signature gets no dummy.

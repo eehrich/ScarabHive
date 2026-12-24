@@ -16,6 +16,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from PIL import Image, PngImagePlugin
 
 from agent_system.hooks import HookContext, HookType
 from agent_system.llm.models import ChatMessage
@@ -56,7 +57,9 @@ def _run(tmp_path, images: int, size: int = 1000) -> list[dict]:
     messages = [{"role": "user", "content": "Render the cover."}]
     for n in range(images):
         path = tmp_path / f"render_{n}.png"
-        path.write_bytes(b"\x89PNG\r\n\x1a\n" + bytes([n]) * (size - 8))
+        padding = PngImagePlugin.PngInfo()
+        padding.add_text("padding", "x" * size)
+        Image.new("RGB", (8, 8), (n, 0, 0)).save(path, pnginfo=padding)
         messages += _image_step(n, str(path))
     return messages
 
@@ -246,12 +249,12 @@ class TestFrozenMediaCountsTowardTheByteLimit:
         for i in _with_media(messages):
             item = messages[i]["multimodal_content"][0]
             item["sha256"] = multimodal_media.content_sha256(item["path"], "image")
-            assert multimodal_media.encode_multimodal_item(item) is not None
+            assert not isinstance(multimodal_media.encode_media(item), multimodal_media.MultimodalError)
             keys.append((str(Path(item["path"])), item["sha256"]))
         try:
             oldest = messages[_with_media(messages)[0]]["multimodal_content"][0]
             Path(oldest["path"]).rename(tmp_path / "moved.png")
-            assert multimodal_media.encode_multimodal_item(oldest) is not None, "the request no longer sends it"
+            assert not isinstance(multimodal_media.encode_media(oldest), multimodal_media.MultimodalError), "the request no longer sends it"
 
             strategy = _strategy(tmp_path, max_request_bytes=1_000_000,
                                  target_request_bytes=600_000)

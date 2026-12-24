@@ -11,47 +11,30 @@ import logging
 from typing import Any, Callable, Optional
 
 from agent_system.llm.message_roles import DEVELOPER, SYSTEM
-from agent_system.llm.models import ChatMessage
+from agent_system.llm.models import ChatMessage, content_as_text, leave_out, read_part
 from plugins.llm_common import openai_utils
 
 logger = logging.getLogger(__name__)
 
-#: Stands in for an audio part: this path sends no audio input.
-AUDIO_NOTE = "[Audio attachment - audio input not supported by this model]"
-
 
 def _content_parts(content: Any) -> list[dict[str, Any]]:
-    """Chat Completions content parts ({type: text | image_url})."""
-    if content is None:
+    """Chat Completions content parts ({type: text | image_url}); this path sends no audio, a note stands for it."""
+    if not content:
         return []
-    if isinstance(content, str):
-        return [{"type": "text", "text": content}] if content else []
-    items = [c.model_dump(mode="json", exclude_none=True) if hasattr(c, "model_dump") else c
-             for c in content]
-    parts = openai_utils.normalize_content_list(items)
-    if any(isinstance(i, dict) and i.get("type") in ("audio", "input_audio") for i in items):
-        # normalize_content_list drops it; the model is told, instead of
-        # answering as if nothing had been attached.
-        logger.warning("Realtime: audio input is not sent, the model gets a note")
-        parts.append({"type": "text", "text": AUDIO_NOTE})
-    return parts
-
-
-def _text(content: Any) -> str:
-    return "\n".join(p.get("text", "") for p in _content_parts(content) if p.get("type") == "text")
+    return openai_utils.normalize_content_list([content] if isinstance(content, str) else content)
 
 
 def _message_item(role: str, content: Any) -> dict[str, Any] | None:
     parts = []
+    text_type = "output_text" if role == "assistant" else "input_text"
     for part in _content_parts(content):
         if part.get("type") == "text":
-            parts.append({"type": "output_text" if role == "assistant" else "input_text",
-                          "text": part.get("text", "")})
+            parts.append({"type": text_type, "text": part.get("text", "")})
         elif part.get("type") == "image_url" and role == "user":
-            url = part.get("image_url")
-            parts.append({"type": "input_image", "image_url": url.get("url") if isinstance(url, dict) else url})
+            parts.append({"type": "input_image", "image_url": part["image_url"]["url"]})
         else:
-            logger.warning("Realtime: %s content part %r is not sent", role, part.get("type"))
+            parts.append({"type": text_type, "text": leave_out(
+                read_part(part), f"the Realtime API takes no {part.get('type')} in a {role} message")})
     if not parts:
         return None
     return {"type": "message", "role": role, "content": parts}
@@ -72,11 +55,11 @@ def to_request_input(
     items: list[dict[str, Any]] = []
     for msg in messages:
         if msg.role == "system" and instructions is None and not items:
-            instructions = _text(msg.content) or None
+            instructions = content_as_text(msg.content) or None
             continue
         if msg.role == "tool":
-            output = msg.content if isinstance(msg.content, str) else _text(msg.content)
-            items.append({"type": "function_call_output", "call_id": msg.tool_call_id, "output": output or ""})
+            items.append({"type": "function_call_output", "call_id": msg.tool_call_id,
+                          "output": content_as_text(msg.content)})
             injection = attachment(msg) if attachment and msg.multimodal_content else None
             item = _message_item("user", injection.get("content")) if injection else None
             if item:

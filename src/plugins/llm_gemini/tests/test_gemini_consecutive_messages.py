@@ -251,7 +251,7 @@ class TestConvertOpenAIMessagesToGeminiConsecutiveUsers:
                 role="user",
                 content=[
                     {"type": "text", "text": "Look at this:"},
-                    {"type": "image_url", "image_url": {"url": "data:image/png;base64,abc123"}}
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"}}
                 ]
             ),
             ChatMessage(role="user", content="What do you see?"),

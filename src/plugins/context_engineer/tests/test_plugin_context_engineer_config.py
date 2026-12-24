@@ -26,6 +26,7 @@ import yaml
 from plugins.context_engineer.compaction import (
     PLUGIN_LEVEL_KEYS,
     CompactionConfig,
+    compaction_config_from,
     unknown_config_keys,
 )
 from plugins.context_engineer.server import ContextEngineerServer
@@ -113,6 +114,13 @@ class TestShippedConfigArrives:
         assert unknown_config_keys({"semantic_search": True}) == ["semantic_search"]
         assert unknown_config_keys({"enable_semantic_search": True}) == []
         assert unknown_config_keys({"max_request_bytes": 1}) == []
+
+    @pytest.mark.parametrize("given, used", [("off", False), ("yes", True), ("treu", True), ("", True)])
+    def test_a_switch_that_cannot_be_read_keeps_its_default(self, given, used):
+        """Read as "off", a typo would have switched a protection off."""
+        config = compaction_config_from({"keep_system_messages": given})
+        assert config.keep_system_messages is used
+        assert _server({"keep_system_messages": given})._hooks_impl.keep_system_messages is used
 
     def test_agent_overrides_have_no_dead_keys(self):
         """The same for every agent's hooks.overrides block: mapped by field

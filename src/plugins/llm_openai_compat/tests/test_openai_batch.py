@@ -1,6 +1,7 @@
 """Batches at OpenAI against a local server: what goes out for a job, and what its files are read as."""
 from __future__ import annotations
 
+import base64
 import json
 
 import httpx
@@ -23,8 +24,7 @@ TOOL = {"type": "function", "function": {"name": "f", "description": "d",
                                          "parameters": {"type": "object", "properties": {}}}}
 CALL = {"id": "c1", "type": "function", "function": {"name": "f", "arguments": "{}"}}
 UPLOADED, CREATED = status(200, '{"id": "file_1"}'), status(200, '{"id": "batch_1"}')
-PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000"
-                    "1f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082")
+PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGBgAAAABQABpfZFQAAAAABJRU5ErkJggg=="
 
 
 @pytest.fixture(autouse=True)
@@ -105,7 +105,7 @@ async def test_a_chat_request_names_its_limits_as_openai_does():
 
 
 async def test_a_responses_request_takes_that_apis_shape_and_the_entrys_settings():
-    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}
+    image = {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{PNG}"}}
     [body] = await sent(asked(messages=[{"role": "user", "content": [{"type": "text", "text": "look"}, image]}],
                               tools=[TOOL], max_tokens=100, entry={
                                   "thinking_level": "high", "service_tier": "flex",
@@ -145,7 +145,7 @@ async def test_another_models_signatures_stay_home(producer, kept):
 @pytest.mark.parametrize("sees", [True, False])
 async def test_a_tools_images_follow_the_run_of_results_where_the_model_sees(tmp_path, sees):
     shot = tmp_path / "shot.png"
-    shot.write_bytes(PNG)
+    shot.write_bytes(base64.b64decode(PNG))
     image = {"type": "image", "path": str(shot), "mime_type": "image/png"}
     [body] = await sent(asked(entry={"capabilities": {"image_input": sees}}, messages=[
         *HI, {"role": "assistant", "content": None, "tool_calls": [CALL, {**CALL, "id": "c2"}]},

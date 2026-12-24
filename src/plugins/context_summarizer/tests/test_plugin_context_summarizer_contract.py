@@ -288,6 +288,23 @@ def test_the_summarizer_is_told_which_tools_were_called(plugin):
     assert 'file_ops_read({"path": "notes.md"})' in text
 
 
+def test_an_attached_file_is_part_of_what_is_summarized(plugin):
+    """Read by their ``text`` alone, the parts of a message lost the files: nothing of them was left after the summary."""
+    message = ChatMessage(role="user", content=[
+        {"type": "text", "text": "compare them"},
+        {"type": "text_file", "name": "prices.csv", "content": "bolt;3"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}},
+    ])
+    hooks = plugin.server._hooks_impl
+
+    prompt = hooks._format_messages_for_summary([message.model_dump()])
+    assert "compare them" in prompt and "prices.csv" in prompt and "bolt;3" in prompt
+    assert "[image]" in prompt and "QUJD" not in prompt
+
+    kept = [hooks._serialize_message(form)["content"] for form in (message, message.model_dump())]
+    assert kept[0] == kept[1] and "bolt;3" in kept[0]
+
+
 def tool_chain(pairs: int, start: int = 0) -> list[ChatMessage]:
     chain = []
     for i in range(start, start + pairs):

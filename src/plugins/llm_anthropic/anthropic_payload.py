@@ -30,6 +30,7 @@ from agent_system.llm.message_roles import (
 )
 from agent_system.llm.models import (
     ChatMessage,
+    content_as_text,
 )
 from agent_system.llm.structured_output import ResponseFormat
 from agent_system.utils.json_utils import repair_json
@@ -178,7 +179,7 @@ class AnthropicPayloadMixin:
                 tool_result_content = {
                     "type": "tool_result",
                     "tool_use_id": msg.tool_call_id or "",
-                    "content": msg.content if isinstance(msg.content, str) else msg.get_text_content()
+                    "content": content_as_text(msg.content),
                 }
                 converted_messages.append({
                     "role": "user",

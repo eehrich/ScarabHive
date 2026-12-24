@@ -8,7 +8,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Any, Dict, List, Optional
 
-from agent_system.utils.json_utils import repair_json
+from agent_system.utils.json_utils import repair_json, strip_markdown_fences
 
 from .base import MAX_CONTENT, MAX_TITLE, _priority, _reason, _tags
 from .models import (
@@ -404,14 +404,7 @@ class LessonConsolidation(LessonRepository):
             finally:
                 await close_client(llm)
 
-            # Parse response with repair_json for robustness
-            text = response.strip()
-            if text.startswith("```"):
-                lines = text.split("\n")
-                text = "\n".join(lines[1:])
-                if text.endswith("```"):
-                    text = text[:-3]
-                text = text.strip()
+            text = strip_markdown_fences(response)
 
             # Try standard JSON first, fall back to repair
             try:

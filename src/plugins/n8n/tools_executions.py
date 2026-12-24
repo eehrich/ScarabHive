@@ -14,12 +14,13 @@ from agent_system.core.session_presence import (
     woken_process,
 )
 
+from agent_system.utils.params import as_int
+
 from .base import (
     CAP_EXECUTION,
     CAP_WEBHOOK_ANSWER,
     MAX_PAYLOAD_CHARS,
     MAX_QUERY_CHARS,
-    _as_int,
     _bounded,
     _cap,
     _flag,
@@ -131,7 +132,7 @@ class ExecutionTools(WorkflowChecks, ExecutionWatch):
                 if len(urlencode(payload)) > MAX_QUERY_CHARS:
                     return await self._fail(status, f"a {method} webhook takes at most {MAX_QUERY_CHARS} characters "
                                                     f"of query parameters; more needs a POST webhook")
-            before = max((_as_int(e.get("id")) for e in await self._executions_now(workflow_id)), default=0)
+            before = max((as_int(e.get("id"), -1) for e in await self._executions_now(workflow_id)), default=0)
             response, note = None, ""
             try:
                 response = await self._n8n().webhook(method, hook["path"], payload, timeout=timeout_s)
@@ -213,7 +214,7 @@ class ExecutionTools(WorkflowChecks, ExecutionWatch):
             page = await self._n8n().api_get("/executions", {"workflowId": workflow_id, "limit": limit, **query})
             for item in _items(page):
                 seen[str(item.get("id"))] = item
-        return sorted(seen.values(), key=lambda e: _as_int(e.get("id")), reverse=True)[:limit]
+        return sorted(seen.values(), key=lambda e: as_int(e.get("id"), -1), reverse=True)[:limit]
 
     async def _executions_now(self, workflow_id: str) -> list[dict]:
         return await self._executions(workflow_id, 20)
@@ -241,7 +242,7 @@ class ExecutionTools(WorkflowChecks, ExecutionWatch):
             # A production webhook call starts a run in mode webhook (M-MCP-67);
             # schedule, sub-workflow and test runs are someone else's.
             fresh = sorted(str(e.get("id")) for e in await self._executions_now(workflow_id)
-                           if _as_int(e.get("id")) > before and e.get("mode") == "webhook")
+                           if as_int(e.get("id"), -1) > before and e.get("mode") == "webhook")
             if len(fresh) == 1:
                 return fresh[0], "heuristic", []
             if fresh:

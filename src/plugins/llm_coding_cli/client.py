@@ -11,7 +11,6 @@ an error the chain moves on at: the next link answers instead.
 from __future__ import annotations
 
 import asyncio
-import base64
 import contextlib
 import errno
 import hashlib
@@ -28,7 +27,8 @@ from pathlib import Path
 from typing import Any, Optional, Sequence
 
 from agent_system.llm import room_waits
-from agent_system.llm.models import LLMClient, LLMConnectionError, LLMQuotaExhaustedError, LLMServerError
+from agent_system.llm.models import LLMClient, LLMConnectionError, LLMQuotaExhaustedError, LLMServerError, in_brackets, read_part
+from agent_system.utils.fields import field_of
 
 logger = logging.getLogger(__name__)
 
@@ -74,39 +74,6 @@ UNREAD_NOTE = ("You answered without reading outsourced task part(s) {parts} (of
 _login_lost_until: dict[tuple[str, str], float] = {}
 
 
-def _field(message: Any, name: str) -> Any:
-    return message.get(name) if isinstance(message, dict) else getattr(message, name, None)
-
-
-def _extract_media_part(part: Any) -> tuple[str, bytes, str, str] | None:
-    """Extract ``(kind, raw_bytes, mime_type, name)`` from an inline image/audio content part, or None."""
-    from agent_system.utils.multimodal_media import extract_inline_media
-
-    kind = str(_field(part, "type") or "").lower()
-    if kind == "input_audio":
-        ia = _field(part, "input_audio")
-        if isinstance(ia, dict) and isinstance(ia.get("data"), str) and ia["data"]:
-            fmt = str(ia.get("format") or "wav").lower().lstrip(".")
-            mime = {"wav": "audio/wav", "mp3": "audio/mpeg", "ogg": "audio/ogg",
-                    "flac": "audio/flac", "m4a": "audio/mp4"}.get(fmt, f"audio/{fmt}")
-            try:
-                return "audio", base64.b64decode(ia["data"]), mime, str(_field(part, "name") or "")
-            except ValueError:
-                return None
-    try:
-        raw, mime, name = extract_inline_media(part)
-    except ValueError:
-        return None
-    if raw is None:
-        return None
-    mime_low = (mime or "").lower()
-    if mime_low.startswith("image/") or kind in ("image", "image_url"):
-        return "image", raw, mime_low or "image/png", str(name or "")
-    if mime_low.startswith("audio/") or kind in ("audio", "audio_url", "input_audio"):
-        return "audio", raw, mime_low or "audio/wav", str(name or "")
-    return None
-
-
 def _text(content: Any) -> str:
     """A message's content as text; parts that are not text are named, not dropped without a word."""
     return _text_with_media(content, [], allow_images=False, allow_audio=False)
@@ -115,72 +82,64 @@ def _text(content: Any) -> str:
 def _text_with_media(content: Any, media: list[dict[str, Any]], *,
                      allow_images: bool, allow_audio: bool) -> str:
     """Render message content to text, collecting supported inline media into ``media`` with placeholders."""
-    if content is None:
-        return ""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts = []
-        for part in content:
-            kind = _field(part, "type")
-            if kind == "text":
-                parts.append(str(_field(part, "text") or ""))
-                continue
-            extracted = _extract_media_part(part) if (allow_images or allow_audio) else None
-            if extracted is not None:
-                media_kind, raw, mime_type, name = extracted
-                if (media_kind == "image" and allow_images) or (media_kind == "audio" and allow_audio):
-                    item_id = str(len(media) + 1)
-                    media.append({
-                        "id": item_id,
-                        "kind": media_kind,
-                        "mime_type": mime_type,
-                        "data": base64.b64encode(raw).decode("ascii"),
-                        "name": name,
-                    })
-                    parts.append(f"<<MEDIA:{item_id}>>")
-                    continue
-            parts.append(f"[{kind or 'part'} not passed on]")
-        return "\n".join(p for p in parts if p)
-    return str(content)
+    if not isinstance(content, list):
+        return "" if content is None else str(content)
+    lines = []
+    for item in content:
+        part = read_part(item)
+        if part.kind in ("text", "text_file"):
+            lines.append(part.as_text())
+        elif part.data and (allow_images if part.kind == "image" else allow_audio and part.kind == "audio"):
+            media.append({
+                "id": str(len(media) + 1),
+                "kind": part.kind,
+                "mime_type": part.mime or ("image/png" if part.kind == "image" else "audio/wav"),
+                "data": part.data,
+                "name": part.name or "",
+            })
+            lines.append(f"<<MEDIA:{len(media)}>>")
+        else:
+            lines.append(f"[{field_of(item, 'type') or 'part'} not passed on{in_brackets(part.name)}]")
+    return "\n".join(line for line in lines if line)
 
 
 def render_with_media(messages: list[Any], *, allow_images: bool = False,
                       allow_audio: bool = False) -> tuple[str, list[dict[str, Any]]]:
     """Render messages as one task text plus a list of extracted media items for coding_cli's ``_media``."""
-    from agent_system.utils.multimodal_media import EncodedMultimodalContent, encode_multimodal_item
+    from agent_system.utils.multimodal_media import MultimodalError, encode_media
 
     blocks: list[str] = []
     media: list[dict[str, Any]] = []
     for message in messages:
-        role = str(_field(message, "role") or "user")
-        text = _text_with_media(_field(message, "content"), media, allow_images=allow_images, allow_audio=allow_audio)
+        role = str(field_of(message, "role") or "user")
+        text = _text_with_media(field_of(message, "content"), media, allow_images=allow_images, allow_audio=allow_audio)
         if role == "system":
             blocks.append(f"# Instructions\n\n{text}")
             continue
-        calls = _field(message, "tool_calls") or []
+        calls = field_of(message, "tool_calls") or []
         for call in calls:
-            function = _field(call, "function") or {}
-            text += f"\n[called {_field(function, 'name')} with {_field(function, 'arguments')}]"
-        mm_items = _field(message, "multimodal_content") or []
+            function = field_of(call, "function") or {}
+            text += f"\n[called {field_of(function, 'name')} with {field_of(function, 'arguments')}]"
+        mm_items = field_of(message, "multimodal_content") or []
         for item in mm_items:
-            item_type = str(_field(item, "type") or "").lower()
+            item_type = str(field_of(item, "type") or "").lower()
             if (item_type == "image" and allow_images) or (item_type == "audio" and allow_audio):
-                encoded = encode_multimodal_item(item)
-                if isinstance(encoded, EncodedMultimodalContent):
-                    item_id = str(len(media) + 1)
-                    path_str = str(_field(item, "path") or "")
-                    media.append({
-                        "id": item_id,
-                        "kind": item_type,
-                        "mime_type": encoded.mime_type,
-                        "data": encoded.data,
-                        "name": Path(path_str).name if path_str else "",
-                    })
-                    desc = f" ({encoded.description})" if encoded.description else ""
-                    text += f"\n<<MEDIA:{item_id}>>{desc}"
+                encoded = encode_media(item)
+                if isinstance(encoded, MultimodalError):
+                    text += f"\n[{encoded.as_text()}]"
                     continue
-            if item_type:
+                item_id = str(len(media) + 1)
+                path_str = str(field_of(item, "path") or "")
+                media.append({
+                    "id": item_id,
+                    "kind": item_type,
+                    "mime_type": encoded.mime_type,
+                    "data": encoded.data,
+                    "name": Path(path_str).name if path_str else "",
+                })
+                desc = f" ({encoded.description})" if encoded.description else ""
+                text += f"\n<<MEDIA:{item_id}>>{desc}"
+            elif item_type:
                 text += f"\n[{item_type} not passed on]"
         if text.strip():
             blocks.append(f"## {role}\n\n{text.strip()}")
@@ -228,9 +187,9 @@ def _fingerprint(messages: list[Any]) -> str:
     a call must not read every image of the history anew."""
     h = hashlib.sha256(render(messages).encode("utf-8", "replace"))
     for message in messages:
-        content = _field(message, "content")
-        parts = [p for p in content if _field(p, "type") != "text"] if isinstance(content, list) else []
-        for part in [*parts, *(_field(message, "multimodal_content") or [])]:
+        content = field_of(message, "content")
+        parts = [p for p in content if field_of(p, "type") != "text"] if isinstance(content, list) else []
+        for part in [*parts, *(field_of(message, "multimodal_content") or [])]:
             plain = part.model_dump() if hasattr(part, "model_dump") else part
             h.update(b"\0" + json.dumps(plain, sort_keys=True, default=str).encode("utf-8", "replace"))
     return h.hexdigest()
@@ -323,8 +282,8 @@ def _tool_names(tools: Any) -> list[str]:
     """The names of a model call's tools (the schemas the agent sends), in their order."""
     names = []
     for tool in tools or ():
-        function = _field(tool, "function")
-        name = _field(function, "name") if function is not None else _field(tool, "name")
+        function = field_of(tool, "function")
+        name = field_of(function, "name") if function is not None else field_of(tool, "name")
         if isinstance(name, str) and name:
             names.append(name)
     return names
@@ -402,12 +361,14 @@ class CodingCliClient(LLMClient):
             raise self._fail("no agent run around the call (request, user and session are needed)")
         server = self._server()
         allow_images, allow_audio = MEDIA_OF.get(self.provider, (False, False))
-        fresh_task, fresh_media = render_with_media(messages, allow_images=allow_images, allow_audio=allow_audio)
+        # In a worker thread, as every client does it: attachments are read, converted and encoded here.
+        fresh_task, fresh_media = await asyncio.to_thread(
+            render_with_media, messages, allow_images=allow_images, allow_audio=allow_audio)
         fresh: dict[str, Any] = {"task": fresh_task}
         if fresh_media:
             fresh["_media"] = fresh_media
         key = (self.instance, self.cli_model, self.effort or "", user, session)
-        args = self._going_on(messages, key, allow_images=allow_images, allow_audio=allow_audio) or fresh
+        args = await self._going_on(messages, key, allow_images=allow_images, allow_audio=allow_audio) or fresh
         # The tools of this call, by name: a workdir that hands its caller's tools on (gateway caller) gives the
         # run exactly these -- what the agent would have sent an API model. Another workdir passes them over.
         args["_tools"] = _in_scope(_tool_names(tools), current_tool_scope.get(), current_run_agent.get())
@@ -622,7 +583,7 @@ class CodingCliClient(LLMClient):
             "routing": {"selected": f"{self.provider}:{self.instance}"}})
 
     @staticmethod
-    def _going_on(messages: list[Any], key: tuple[str, ...], *,
+    async def _going_on(messages: list[Any], key: tuple[str, ...], *,
                   allow_images: bool = False, allow_audio: bool = False) -> dict | None:
         """The task that resumes a run of this session which these messages go on from -- the one reaching furthest
         into them, the newest of equals (a stopped turn asked again) --, or None: a history compacted
@@ -642,10 +603,11 @@ class CodingCliClient(LLMClient):
         end, run_id, answered = best
         added = messages[end:]
         # Its own answer, as the agent keeps it, is the CLI's last turn already.
-        if (_field(added[0], "role") == "assistant" and not _field(added[0], "tool_calls")
-                and _answer_digest(_text(_field(added[0], "content"))) == answered):
+        if (field_of(added[0], "role") == "assistant" and not field_of(added[0], "tool_calls")
+                and _answer_digest(_text(field_of(added[0], "content"))) == answered):
             added = added[1:]
-        task, added_media = render_with_media(added, allow_images=allow_images, allow_audio=allow_audio)
+        task, added_media = await asyncio.to_thread(
+            render_with_media, added, allow_images=allow_images, allow_audio=allow_audio)
         if not task.strip():
             return None
         out: dict[str, Any] = {"task": task, "resume": run_id}

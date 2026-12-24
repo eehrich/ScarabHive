@@ -8,6 +8,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 from plugins.context_engineer.core_memory import CoreMemory
 from plugins.context_engineer.tool_result_store import ToolResultStore
@@ -2004,7 +2005,8 @@ class TestBoundedReadOfStoredResults:
         from agent_system.llm.token_utils import TOKENS_PER_IMAGE
 
         cover = tmp_path / "cover.png"
-        cover.write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(200_000))
+        Image.effect_noise((500, 500), 100).save(cover)
+        assert cover.stat().st_size > 200_000, "fixture: a small picture"
         page = await hooks_impl._handle_context_read(ref=str(cover), session_id="media-ref")
 
         assert page["kind"] == "media" and page["status"] == "success", page

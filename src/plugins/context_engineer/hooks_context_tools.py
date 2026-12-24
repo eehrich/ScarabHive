@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from agent_system.paths import data_path, resolve_data_path
 from agent_system.servers.agent.components.data_notice import OUTSIDE_MARK, is_outside_content, outside_content_in
+from agent_system.utils.media_types import MEDIA_TYPES
 
 from .archival_memory import ArchivalMemory
 from .core_memory import CoreMemory
@@ -28,6 +29,10 @@ if TYPE_CHECKING:
     from .hooks import ContextEngineerPlugin
 
 logger = logging.getLogger(__name__)
+
+#: The media files the load tool takes.
+_LOADABLE = (".wav", ".mp3", ".ogg", ".flac", ".m4a", ".aac", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp",
+             ".mp4", ".webm", ".avi", ".mov")
 
 
 #: What the list tool can browse. Named sections, not guessed ones — the whole
@@ -284,34 +289,8 @@ class ContextTools:
 
         # Determine type from extension
         suffix = file_path.suffix.lower()
-        if suffix in ('.wav', '.mp3', '.ogg', '.flac', '.m4a', '.aac'):
-            content_type = "audio"
-            mime_type = {
-                '.wav': 'audio/wav',
-                '.mp3': 'audio/mpeg',
-                '.ogg': 'audio/ogg',
-                '.flac': 'audio/flac',
-                '.m4a': 'audio/mp4',
-                '.aac': 'audio/aac'
-            }.get(suffix, 'audio/wav')
-        elif suffix in ('.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp'):
-            content_type = "image"
-            mime_type = {
-                '.png': 'image/png',
-                '.jpg': 'image/jpeg',
-                '.jpeg': 'image/jpeg',
-                '.gif': 'image/gif',
-                '.webp': 'image/webp',
-                '.bmp': 'image/bmp'
-            }.get(suffix, 'image/png')
-        elif suffix in ('.mp4', '.webm', '.avi', '.mov'):
-            content_type = "video"
-            mime_type = {
-                '.mp4': 'video/mp4',
-                '.webm': 'video/webm',
-                '.avi': 'video/avi',
-                '.mov': 'video/quicktime'
-            }.get(suffix, 'video/mp4')
+        if suffix in _LOADABLE:
+            content_type, mime_type = MEDIA_TYPES[suffix]
         else:
             return {
                 "status": "error",

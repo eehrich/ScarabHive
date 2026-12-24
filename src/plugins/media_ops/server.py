@@ -30,8 +30,10 @@ import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
+from agent_system.llm.models import MEDIA_KINDS, read_part
 from agent_system.paths import data_path, resolve_data_path
 from agent_system.tools.schema_based import SchemaBasedToolServer
+from agent_system.utils.fields import field_of
 from agent_system.utils.multimodal_media import (
     DEFAULT_MAX_AUDIO_SIZE_MB,
     DEFAULT_MAX_IMAGE_SIZE_MB,
@@ -68,9 +70,6 @@ MEDIA_TYPES: Dict[str, tuple[str, str]] = {
     ".avi": ("video", "video/avi"),
     ".mov": ("video", "video/quicktime"),
 }
-
-# Content-item types that count as media in a conversation.
-CONTEXT_MEDIA_TYPES = frozenset({"image", "image_url", "audio", "video"})
 
 
 class MediaOpsServer(SchemaBasedToolServer):
@@ -491,11 +490,6 @@ class MediaOpsServer(SchemaBasedToolServer):
         }
 
 
-def _field(obj: Any, key: str) -> Any:
-    """Read `key` from a dict OR a pydantic message/content object."""
-    return obj.get(key) if isinstance(obj, dict) else getattr(obj, key, None)
-
-
 def _media_id(payload: bytes | str) -> str:
     """Stable handle for a media item — same bytes (or same path) = same id.
 
@@ -512,18 +506,18 @@ def _entry(item: Any, msg_index: int, origin: str) -> Optional[Dict[str, Any]]:
     Inline entries keep the decoded bytes under ``_data`` for save(); the
     listing strips that.
     """
-    kind = _field(item, "type")
-    if kind not in CONTEXT_MEDIA_TYPES:
+    kind = read_part(item).kind
+    if kind not in MEDIA_KINDS:
         return None
 
     entry: Dict[str, Any] = {
-        "type": "image" if kind == "image_url" else kind,
+        "type": kind,
         "message_index": msg_index,
         "origin": origin,
     }
 
     # Already on disk (MultimodalToolContent) — nothing to write later.
-    path = _field(item, "path")
+    path = field_of(item, "path")
     if path:
         p = Path(str(path))
         # Stat where the request reads it from (a stored data/... path lands in
@@ -535,7 +529,7 @@ def _entry(item: Any, msg_index: int, origin: str) -> Optional[Dict[str, Any]]:
             size = on_disk.stat().st_size
         entry.update(
             id=_media_id(str(p)), path=str(p), inline=False,
-            mime_type=_field(item, "mime_type"), size_bytes=size,
+            mime_type=field_of(item, "mime_type"), size_bytes=size,
         )
         return entry
 
@@ -562,11 +556,11 @@ def _context_media(messages: Any) -> List[Dict[str, Any]]:
     entries: List[Dict[str, Any]] = []
     seen: set[str] = set()
     for idx, msg in enumerate(messages or []):
-        content = _field(msg, "content")
+        content = field_of(msg, "content")
         candidates = list(content) if isinstance(content, list) else []
         items = [(c, "content") for c in candidates]
         items += [(m, "multimodal_content")
-                  for m in (_field(msg, "multimodal_content") or [])]
+                  for m in (field_of(msg, "multimodal_content") or [])]
         for item, origin in items:
             entry = _entry(item, idx, origin)
             if entry is None:

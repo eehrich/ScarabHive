@@ -934,6 +934,19 @@ class TestExtractionParsing:
 class TestClusterTokenLimit:
 
     @pytest.mark.asyncio
+    async def test_a_merged_lesson_that_quotes_a_code_block_is_read_whole(self, server, monkeypatch):
+        decision = {"groups": [{"merge_ids": ["a", "b"], "merged_content": "Run ```bash\npytest\n``` first"}],
+                    "keep_separate": [], "reason": "same"}
+
+        class Model:
+            async def chat(self, messages):
+                return f"Lessons [a] and [b] say the same.\n```json\n{json.dumps(decision)}\n```\nKeep [a]."
+
+        monkeypatch.setattr("agent_system.llm.factory.create_llm_from_profile", lambda **_: Model())
+        monkeypatch.setattr(server, "_system_config", object(), raising=False)
+        assert await server._llm_evaluate_cluster_single([]) == decision
+
+    @pytest.mark.asyncio
     async def test_large_cluster_splits(self, server: LessonsLearnedServer):
         """Clusters exceeding MAX_CLUSTER_CHARS are split into sub-clusters."""
         # Create lessons large enough to exceed the limit

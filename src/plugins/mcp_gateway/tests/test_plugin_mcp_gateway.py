@@ -8,7 +8,9 @@ import asyncio
 import contextlib
 import copy
 import json
+import threading
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 import httpx2
@@ -1362,7 +1364,10 @@ async def test_tool_multimodal_images_are_forwarded_as_mcp_image_content(gateway
     """A tool result carrying ``_multimodal_content`` emits MCP ImageContent for images, taken out of the JSON text
     without mutating the tool's dict; a non-image item is no ImageContent and stays described in the text."""
     import base64
+    import io
+
     from mcp import types
+    from PIL import Image
 
     app, _ = gateway
     img = tmp_path / "pixel.png"
@@ -1400,10 +1405,47 @@ async def test_tool_multimodal_images_are_forwarded_as_mcp_image_content(gateway
     assert res.content[1].mime_type == "image/png"
     assert base64.b64decode(res.content[1].data) == png_bytes
     assert "_multimodal_content" in raw_result, "the tool's own dict must not be mutated"
-    # over the largest image the Anthropic API takes it stays described: a Claude Code run would fail on it
-    from plugins.mcp_gateway import gateway as gateway_module
+    # over the largest image the Anthropic API takes it is made smaller, and the CLI told so
+    from agent_system.utils import multimodal_media
 
-    monkeypatch.setattr(gateway_module, "MAX_IMAGE_BYTES", len(png_bytes) - 1)
+    Image.new("RGB", (900, 30), (200, 30, 30)).save(img)
+    monkeypatch.setattr(multimodal_media, "CLAUDE_IMAGES", multimodal_media.MediaLimits(image_side=300))
+    async with session_of(app, token) as session:
+        res = await session.call_tool("store_echo", {"project_id": 1, "text": "pic"})
+    assert [block.type for block in res.content] == ["text", "image", "text"], res.content
+    assert Image.open(io.BytesIO(base64.b64decode(res.content[1].data))).size == (300, 10)
+    assert "900x30 pixels sent as 300x10" in res.content[2].text
+    # and one that cannot be shown stays described, with the reason: a Claude Code run would fail on it
+    img.write_bytes(b"no picture")
     async with session_of(app, token) as session:
         res = await session.call_tool("store_echo", {"project_id": 1, "text": "pic"})
     assert len(res.content) == 1 and "red pixel" in res.content[0].text, res.content
+    assert "no image a model can view" in res.content[0].text
+
+
+async def test_the_loop_turns_while_a_tools_picture_is_read(gateway, tmp_path, monkeypatch):
+    """Read on it, a large picture stops every session of the server."""
+    from PIL import Image
+
+    app, _ = gateway
+    shot = tmp_path / "shot.png"
+    Image.new("RGB", (8, 8)).save(shot)
+
+    async def fake_dispatch(name, arguments, **kwargs):
+        return {"_multimodal_content": [{"type": "image", "path": str(shot), "mime_type": "image/png"}]}
+
+    loop, turned, in_time = asyncio.get_running_loop(), threading.Event(), []
+    read_bytes = Path.read_bytes
+
+    def slow_disk(path):
+        if path == shot:
+            loop.call_soon_threadsafe(turned.set)
+            in_time.append(turned.wait(2))
+        return read_bytes(path)
+
+    monkeypatch.setattr(app_state.registry.get("mcp_gateway_runner"), "dispatch_tool_call", fake_dispatch)
+    monkeypatch.setattr(Path, "read_bytes", slow_disk)
+    async with session_of(app, issue(tools=["store_echo"])) as session:
+        res = await session.call_tool("store_echo", {"project_id": 1, "text": "pic"})
+    assert [block.type for block in res.content][1:] == ["image"], res.content
+    assert in_time == [True]

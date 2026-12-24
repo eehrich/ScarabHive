@@ -78,6 +78,7 @@ from agent_system.llm.models import (
 )
 from agent_system.llm.structured_output import JSON_OBJECT, JSON_SCHEMA, ResponseFormat
 from agent_system.llm.tls import httpx_verify
+from agent_system.utils.fields import field_of
 from agent_system.utils.reasoning_artifacts import (
     RESPONSES_ITEMS_FORMAT,
     last_served_by,
@@ -107,7 +108,7 @@ from .openrouter_routing import (
     release_provider_pin,
     routing_on_the_wire,
 )
-from .responses_input import ResponsesInputMixin, _get
+from .responses_input import ResponsesInputMixin
 from .responses_output import ResponsesOutputMixin
 from .responses_payload import ResponsesPayloadMixin
 
@@ -299,7 +300,7 @@ class OpenAIResponsesClient(
         if not (self._is_openrouter and self.model.startswith("~")):
             return self.model, False
         for msg in reversed(messages):
-            for block in reversed(_get(msg, "reasoning_details") or []):
+            for block in reversed(field_of(msg, "reasoning_details") or []):
                 if (isinstance(block, dict) and block.get("format") == RESPONSES_ITEMS_FORMAT
                         and block.get("model") == self.model):
                     newest = block.get("run_model")
@@ -403,8 +404,11 @@ class OpenAIResponsesClient(
         # Whether preferred_max_price still travels: dropped once no endpoint is under it.
         price_wish = True
 
-        def build_payload() -> dict:
-            payload = self._build_payload(messages, tools, model)
+        async def build_payload() -> dict:
+            # Attachments are read, converted and encoded in _messages_to_input: not on the event loop.
+            # The rest stays on it, the cache registry holds no lock.
+            items = await asyncio.to_thread(self._messages_to_input, messages, model)
+            payload = self._build_payload(messages, tools, model, items)
             if provider:
                 payload["provider"] = routing_on_the_wire(provider, price_wish)
             # Here, beside the pin, and not in _build_payload: the heals below rebuild the
@@ -413,7 +417,7 @@ class OpenAIResponsesClient(
                 payload["text"] = {"format": responses_text_format(response_format)}
             return payload
 
-        payload = build_payload()
+        payload = await build_payload()
 
         # The backend a released pin pointed at: what it signed, the retry's
         # backend cannot verify. A heal strips that first, not the whole chain.
@@ -663,7 +667,7 @@ class OpenAIResponsesClient(
                         if (response.status_code in (400, 404) and not _enc_retried
                                 and self._is_reasoning_artifact_rejection(body_text)):
                             n = heal_reasoning()
-                            payload = build_payload()
+                            payload = await build_payload()
                             if _tier_dropped:
                                 payload.pop("service_tier", None)
                             logger.warning(
@@ -780,7 +784,7 @@ class OpenAIResponsesClient(
                     if body_err and not _enc_retried and \
                             self._is_reasoning_artifact_rejection(json.dumps(body_err, ensure_ascii=False)):
                         n = heal_reasoning()
-                        payload = build_payload()
+                        payload = await build_payload()
                         if _tier_dropped:
                             payload.pop("service_tier", None)
                         logger.warning(

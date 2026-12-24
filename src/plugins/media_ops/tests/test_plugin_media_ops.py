@@ -33,7 +33,7 @@ from agent_system.llm.models import (
     MultimodalToolContent,
     TextContent,
 )
-from agent_system.utils.multimodal_media import encode_multimodal_item
+from agent_system.utils.multimodal_media import MultimodalError, encode_media
 from plugins.media_ops.server import MEDIA_TYPES, MediaOpsServer
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -296,7 +296,7 @@ class TestRefusedInput:
         with big.open("wb") as f:
             f.truncate(21 * 1024 * 1024)
         item = MultimodalToolContent(type="image", path=str(big), mime_type="image/png")
-        assert encode_multimodal_item(item) is None, "encoder takes 21 MB now: test is vacuous"
+        assert isinstance(encode_media(item), MultimodalError), "encoder takes 21 MB now: test is vacuous"
 
         res = await server.call("media_ops_load", {"path": str(big)})
 
@@ -327,6 +327,15 @@ class TestListContext:
         assert on_disk[0]["path"] == str(audio_file)
         assert on_disk[0]["type"] == "audio"
         assert on_disk[0]["size_bytes"] == audio_file.stat().st_size
+
+    async def test_a_recording_in_the_form_of_the_wire_is_found_as_well(self, server):
+        agent = _Agent("s1", [ChatMessage(role="user", content=[
+            {"type": "input_audio", "input_audio": {"data": "SUQzBA==", "format": "mp3"}}])])
+
+        res = await server.call("media_ops_list_context", {"_agent": agent, "_session_id": "s1"})
+
+        [found] = res["media"]
+        assert (found["type"], found["mime_type"], found["size_bytes"]) == ("audio", "audio/mpeg", 4)
 
     async def test_ids_are_stable_across_calls(self, server, context_media):
         first = await server.call("media_ops_list_context", _params(context_media))

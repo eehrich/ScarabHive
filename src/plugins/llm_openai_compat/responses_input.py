@@ -24,6 +24,9 @@ from agent_system.llm.message_roles import (
     resolve_rung,
     rung_for_position,
 )
+from agent_system.llm.models import ContentPart, content_as_text, leave_out, read_part
+from agent_system.utils.fields import field_of
+from agent_system.utils.multimodal_media import MediaLimits, fit_part
 from agent_system.utils.reasoning_artifacts import (
     RESPONSES_ITEMS_FORMAT,
     carries_proof,
@@ -31,7 +34,7 @@ from agent_system.utils.reasoning_artifacts import (
 from plugins.llm_common.model_dialects import (
     reasoning_replay_flags,
 )
-from plugins.llm_common.openai_utils import convert_audio_to_input_audio
+from plugins.llm_common.openai_utils import input_audio_item, media_address, media_limits
 
 if TYPE_CHECKING:
     from .openai_responses_client import OpenAIResponsesClient
@@ -47,77 +50,6 @@ logger = logging.getLogger("plugins.llm_openai_compat.openai_responses_client")
 #: silently dropping the audio.
 RESPONSES_AUDIO_FORMATS = ("mp3", "wav")
 
-def _get(msg: Any, key: str, default: Any = None) -> Any:
-    """Field access for both dict messages and ChatMessage objects."""
-    if isinstance(msg, dict):
-        return msg.get(key, default)
-    return getattr(msg, key, default)
-
-def _part_to_dict(part: Any) -> Any:
-    """Normalize one content part to a plain dict.
-
-    The agent loop hands ChatMessage OBJECTS to the client, so a multimodal
-    ``content`` list still holds the pydantic models from llm/models.py
-    (TextContent, ImageContent, AudioContent, ...) — unlike the Chat
-    Completions route, which runs ``model_dump()`` on every message before
-    normalizing. Without this step an AudioContent fell through to
-    ``str(part)`` and the ENTIRE base64 payload travelled as TEXT (live find
-    2026-07-25: a 1.9 MB ``input_text`` part, rejected with "[invalid_prompt]
-    The input token count exceeds the maximum ... 1048576").
-    """
-    if isinstance(part, dict):
-        return part
-    if hasattr(part, "model_dump"):
-        return part.model_dump(exclude_none=True, mode="json")
-    return part
-
-def _image_to_input_image(part: dict) -> Optional[dict]:
-    """Internal image part -> Responses ``input_image`` (or None if unusable).
-
-    Accepts both house shapes: OpenAI-style (``image_url`` as string or
-    ``{"url": ...}``) and Anthropic-style (``source={"type": "base64",
-    "media_type": ..., "data": ...}``). The Responses item always carries the
-    picture in ``image_url`` — base64 goes in as a ``data:`` URL.
-    """
-    url = part.get("image_url")
-    if isinstance(url, dict):
-        url = url.get("url")
-    if not url:
-        source = part.get("source")
-        if isinstance(source, dict):
-            if source.get("data"):
-                media_type = (source.get("media_type")
-                              or part.get("media_type") or "image/png")
-                url = f"data:{media_type};base64,{source['data']}"
-            else:
-                url = source.get("url")
-    if not isinstance(url, str) or not url:
-        return None
-    converted: dict = {"type": "input_image", "image_url": url}
-    detail = part.get("detail")
-    if detail:
-        converted["detail"] = detail
-    return converted
-
-def _audio_to_input_audio(part: dict) -> Optional[dict]:
-    """Internal audio part -> Responses ``input_audio`` (or None if unusable).
-
-    Same item shape as on the Chat Completions route (proven there: the
-    OpenRouter -> Gemini bridge consumes ``input_audio``), so the converter is
-    reused from openai_utils — no second audio dialect.
-    """
-    converted = convert_audio_to_input_audio(part)
-    if not isinstance(converted, dict) or converted.get("type") != "input_audio":
-        return None  # converter could not read the payload
-    fmt = (converted.get("input_audio") or {}).get("format")
-    if fmt not in RESPONSES_AUDIO_FORMATS:
-        logger.warning(
-            "Responses input_audio: format %r is outside the officially "
-            "supported set %s — passing through to the provider.",
-            fmt, RESPONSES_AUDIO_FORMATS,
-        )
-    return converted
-
 
 class ResponsesInputMixin:
     """ChatMessage list -> Responses ``input`` items."""
@@ -131,83 +63,59 @@ class ResponsesInputMixin:
         from agent_system.utils.multimodal_tool_content import check_vision_support
         return check_vision_support(self.capabilities)
 
-    def _drop_media(self: "OpenAIResponsesClient", kind: str, reason: str, part: dict) -> dict:
-        """Replace an un-sendable media part with a VISIBLE text note.
+    @property
+    def _media_limits(self: "OpenAIResponsesClient") -> MediaLimits:
+        return media_limits(self.model, self.base_url, self.prompt_cache_marker_style)
 
-        Never a serialized blob of the payload: that is what let the model
-        judge audio against a truncated JSON string and answer confidently
-        anyway (live find 2026-07-25). The note tells the model the media is
-        missing, the WARNING tells the operator, and ``dropped_media_parts``
-        gives the caller a countable signal.
+    def _drop_media(self: "OpenAIResponsesClient", part: ContentPart, reason: str) -> dict:
+        """A visible note in the place of media that cannot be sent, counted in ``dropped_media_parts``.
+
+        Never the payload as text: the model would judge a cut-off base64 string and answer with confidence.
         """
         self.dropped_media_parts += 1
-        name = part.get("name")
-        logger.warning(
-            "Responses input: dropped %s part%s — %s (model=%s). The model "
-            "answers WITHOUT this media.",
-            kind, f" {name!r}" if name else "", reason, self.model,
-        )
-        return {"type": "input_text",
-                "text": f"[{kind} input omitted: {reason}]"}
+        return {"type": "input_text", "text": leave_out(part, reason, model=self.model)}
 
     def _content_to_parts(self: "OpenAIResponsesClient", content: Any, role: str) -> Any:
-        """Convert message content to Responses format.
-
-        Plain strings pass through (accepted for message items). Content arrays
-        — chat-format parts from the multimodal injection AS WELL AS the
-        pydantic content models a caller puts on ChatMessage — are converted to
-        the Responses items input_text / input_image / input_audio.
-
-        Media is capability-gated: if the model has no audio/vision input the
-        part is DROPPED and replaced by a visible note (see ``_drop_media``).
-        The generic ``[:2000]`` degradation stays as the last resort for
-        genuinely unknown part types, and can no longer swallow media.
-        """
+        """Message content in Responses form: a string as it is, a list as input_text / input_image / input_audio."""
         if not isinstance(content, list):
             return content if content is not None else ""
-        parts = []
-        for raw_part in content:
-            part = _part_to_dict(raw_part)
-            if not isinstance(part, dict):
-                parts.append({"type": "input_text", "text": str(part)})
-                continue
-            ptype = part.get("type")
-            if ptype == "text":
-                parts.append({"type": "input_text",
-                              "text": strip_cache_breakpoints(part.get("text", ""))})
-            elif ptype == "text_file":
-                # parity with openai_utils.normalize_content_item
-                parts.append({"type": "input_text",
-                              "text": f"[File: {part.get('name') or 'file'}]\n"
-                                      f"{part.get('content', '')}"})
-            elif ptype in ("image", "image_url", "input_image"):
-                if not self._supports_vision:
-                    parts.append(self._drop_media(
-                        "image", "model has no image_input capability", part))
-                    continue
-                converted = _image_to_input_image(part)
-                parts.append(converted if converted else self._drop_media(
-                    "image", "no usable image data (neither image_url nor source)", part))
-            elif ptype in ("audio", "input_audio"):
-                if not self._supports_audio_input:
-                    parts.append(self._drop_media(
-                        "audio", "model has no audio_input capability", part))
-                    continue
-                converted = _audio_to_input_audio(part)
-                parts.append(converted if converted else self._drop_media(
-                    "audio", "no usable audio data (neither audio_url nor base64 source)", part))
-            elif ptype == "video":
-                # The Responses API has no video input item (openai SDK
-                # ResponseInputContentParam = text | image | file).
-                parts.append(self._drop_media(
-                    "video", "the Responses API has no video input item", part))
-            elif ptype in ("input_text", "input_file"):
-                parts.append(part)  # already Responses format
-            else:
-                # Unknown part type: degrade to text so the request stays valid
-                # instead of 400ing. Media never reaches this branch.
-                parts.append({"type": "input_text", "text": json.dumps(part, ensure_ascii=False)[:2000]})
-        return parts
+        return [wire for item in content for wire in self._input_items(item)]
+
+    def _input_items(self: "OpenAIResponsesClient", item: Any) -> list[dict]:
+        """One part in Responses form; behind an image made smaller for the provider, a line that says so."""
+        if isinstance(item, dict) and item.get("type") == "input_file":
+            return [item]  # the one part of this wire that read_part has no kind for
+        given = read_part(item)
+        sent = (given.kind == "image" and self._supports_vision) or (given.kind == "audio" and self._supports_audio_input)
+        part, note = fit_part(given, self._media_limits) if sent else (given, None)
+        if part is None:
+            return [self._drop_media(given, note or "")]
+        wire = [self._input_item(part)]
+        return [*wire, {"type": "input_text", "text": note}] if note else wire
+
+    def _input_item(self: "OpenAIResponsesClient", part: ContentPart) -> dict:
+        if part.kind in ("text", "text_file"):
+            return {"type": "input_text", "text": strip_cache_breakpoints(part.as_text())}
+        if part.kind == "image":
+            if not self._supports_vision:
+                return self._drop_media(part, "model has no image_input capability")
+            url = media_address(part)
+            if not url:
+                return self._drop_media(part, "no usable image data (neither image_url nor source)")
+            return {"type": "input_image", "image_url": url, **({"detail": part.detail} if part.detail else {})}
+        if part.kind == "audio":
+            if not self._supports_audio_input:
+                return self._drop_media(part, "model has no audio_input capability")
+            audio = input_audio_item(part)
+            if not audio:
+                return self._drop_media(part, "no usable audio data (neither audio_url nor base64 source)")
+            if (fmt := audio["input_audio"]["format"]) not in RESPONSES_AUDIO_FORMATS:
+                logger.warning("Responses input_audio: format %r is outside the officially supported set %s -- "
+                               "passing through to the provider.", fmt, RESPONSES_AUDIO_FORMATS)
+            return audio
+        if part.kind == "video":
+            return self._drop_media(part, "the Responses API has no video input item")
+        return self._drop_media(part, "unknown kind of content")
 
     @property
     def _developer_rung(self: "OpenAIResponsesClient") -> str:
@@ -288,7 +196,7 @@ class ResponsesInputMixin:
         later request of the run.
         """
         collected: list = []
-        for block in (_get(msg, "reasoning_details") or []):
+        for block in (field_of(msg, "reasoning_details") or []):
             if isinstance(block, dict) and block.get("format") == RESPONSES_ITEMS_FORMAT:
                 if block.get("model") != self.model:
                     return None
@@ -303,7 +211,7 @@ class ResponsesInputMixin:
         # A merged message whose other half came from another route has no block for that half:
         # its calls would be missing while their outputs stay.
         replayed = {i.get("call_id") for i in collected if isinstance(i, dict) and i.get("type") == "function_call"}
-        if any(_get(call, "id") not in replayed for call in (_get(msg, "tool_calls") or [])):
+        if any(field_of(call, "id") not in replayed for call in (field_of(msg, "tool_calls") or [])):
             return None
         return collected
 
@@ -326,8 +234,8 @@ class ResponsesInputMixin:
         may_replay = reasoning_replay_flags(messages, self.reasoning_details_mode)
         items: list = []
         for index, msg in enumerate(messages):
-            role = _get(msg, "role")
-            content = _get(msg, "content")
+            role = field_of(msg, "role")
+            content = field_of(msg, "content")
 
             # A developer item stays `developer` through this whole function,
             # even when the rung is lowered: the cache markers run after it and
@@ -342,9 +250,9 @@ class ResponsesInputMixin:
                     "role": role,
                     "content": self._content_to_parts(content, role),
                 }
-                if role == DEVELOPER and _get(msg, "injected_by"):
+                if role == DEVELOPER and field_of(msg, "injected_by"):
                     # read and dropped by _lower_developer_items: it tells a wake from a note
-                    item["injected_by"] = _get(msg, "injected_by")
+                    item["injected_by"] = field_of(msg, "injected_by")
                 items.append(item)
 
             elif role == ASSISTANT:
@@ -353,7 +261,7 @@ class ResponsesInputMixin:
                 # stripped — replaying its reasoning items verbatim would send
                 # a PARTIAL chain, which fails verification. Reconstruct from
                 # content/tool_calls instead (clean chain restart).
-                verbatim = None if (_get(msg, "rd_orphaned") or not may_replay[index]) \
+                verbatim = None if (field_of(msg, "rd_orphaned") or not may_replay[index]) \
                     else self._extract_verbatim_items(msg, model)
                 if verbatim is not None:
                     # The block keeps the model's RAW arguments string, while
@@ -365,7 +273,7 @@ class ResponsesInputMixin:
                     # heals sessions persisted before this fix.
                     safe_args = {
                         tc.get("id"): tc["function"]["arguments"]
-                        for tc in (_get(msg, "tool_calls") or [])
+                        for tc in (field_of(msg, "tool_calls") or [])
                         if isinstance(tc, dict)
                         and isinstance((tc.get("function") or {}).get("arguments"), str)
                     }
@@ -391,7 +299,7 @@ class ResponsesInputMixin:
                         "role": "assistant",
                         "content": content if isinstance(content, str) else self._content_to_parts(content, role),
                     })
-                for tc in (_get(msg, "tool_calls") or []):
+                for tc in (field_of(msg, "tool_calls") or []):
                     fn = tc.get("function", {}) if isinstance(tc, dict) else {}
                     items.append({
                         "type": "function_call",
@@ -402,11 +310,13 @@ class ResponsesInputMixin:
 
             elif role == TOOL:
                 out = content
-                if not isinstance(out, str):
+                if isinstance(out, list):  # parts are models: json.dumps would raise
+                    out = content_as_text(out)
+                elif not isinstance(out, str):
                     out = json.dumps(out, ensure_ascii=False) if out is not None else ""
                 items.append({
                     "type": "function_call_output",
-                    "call_id": _get(msg, "tool_call_id"),
+                    "call_id": field_of(msg, "tool_call_id"),
                     "output": out,
                 })
                 # Multimodal tool content (images from comfyui etc.): inject as
@@ -414,7 +324,7 @@ class ResponsesInputMixin:
                 # parallel outputs too, unlike Chat Completions (which refuses
                 # that): measured 2026-11-08, OpenAI's Responses API and
                 # OpenRouter's (GPT, Gemini) take it and the model sees the image.
-                if _get(msg, "multimodal_content"):
+                if field_of(msg, "multimodal_content"):
                     injection = self._create_multimodal_injection(msg)
                     if injection:
                         items.append({
@@ -445,4 +355,5 @@ class ResponsesInputMixin:
             supports_vision=self._supports_vision,
             model_name=self.model,
             supports_audio=self._supports_audio_input,
+            limits=self._media_limits,
         )

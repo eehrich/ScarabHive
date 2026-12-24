@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import base64
+import logging
 from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Optional, Any, List, Dict, Union, Literal
 from weakref import WeakKeyDictionary
 from pydantic import BaseModel, ConfigDict
@@ -8,6 +11,7 @@ from datetime import datetime
 from enum import Enum
 
 from agent_system.utils.fields import field_of
+from agent_system.utils.media_types import audio_mime
 from .hook_notify import report_failure
 
 
@@ -145,6 +149,111 @@ class MultimodalToolContent(BaseModel):
 ContentItem = Union[TextContent, ImageContent, AudioContent, VideoContent, TextFileContent, str, Dict[str, Any]]
 
 
+@dataclass(frozen=True)
+class ContentPart:
+    """A content part in the one form every converter maps from, whatever shape it came in (``read_part``)."""
+    kind: str                     # "text", "text_file", "image", "audio", "video"; "" for a part nobody knows
+    text: str = ""                # the words of a text, the content of a text file
+    data: Optional[str] = None    # the media itself, base64
+    url: Optional[str] = None     # where it lies instead, when the part carries only an address
+    mime: Optional[str] = None
+    name: Optional[str] = None
+    detail: Optional[str] = None  # how closely the model shall look at an image
+
+    def as_text(self) -> str:
+        """The text a request carries for a text or a text file; "" for media."""
+        return f"[File: {self.name or 'file'}]\n{self.text}" if self.kind == "text_file" else self.text
+
+
+#: What a part is, by the ``type`` it has in our models or on a provider's wire.
+_PART_KINDS = {
+    "text": "text", "input_text": "text", "output_text": "text", "text_file": "text_file",
+    "image": "image", "image_url": "image", "input_image": "image",
+    "audio": "audio", "audio_url": "audio", "input_audio": "audio",
+    "video": "video", "video_url": "video",
+}
+MEDIA_KINDS = ("image", "audio", "video")
+
+
+def read_part(item: Any) -> ContentPart:
+    """One item of a message's ``content`` -- model, dict or plain string -- as a ``ContentPart``.
+
+    The one place that knows the shapes: ``source`` (Anthropic), ``image_url`` / ``audio_url`` / ``video_url`` as string
+    or dict (OpenAI), ``input_audio``, ``inline_data`` (Gemini), ``data`` on the item itself. A new shape or part type
+    is added here, and every client, archive and summary reads it.
+    """
+    if isinstance(item, str):
+        return ContentPart("text", text=item)
+    given = field_of(item, "type")
+    kind = _PART_KINDS.get(given, "") if isinstance(given, str) else ""
+    name = _string(item, "name")
+    words = _string(item, "content" if kind == "text_file" else "text") or ""
+    if kind in ("text", "text_file") or (words and not given):  # a part of Gemini's has no type
+        return ContentPart(kind or "text", text=words, name=name)
+    data, url, mime = _media_of(item)
+    if not kind and mime and mime.split("/")[0] in MEDIA_KINDS:
+        kind = mime.split("/")[0]
+    detail = _string(item, "detail") or _string(field_of(item, "image_url"), "detail")
+    return ContentPart(kind, text="" if kind else words, data=data, url=url, mime=mime, name=name, detail=detail)
+
+
+def _string(item: Any, name: str) -> Optional[str]:
+    """A field a part should have as text; None for anything else a caller put there."""
+    value = field_of(item, name)
+    return value if isinstance(value, str) else None
+
+
+def _media_of(item: Any) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    """(base64 data, address, MIME type) of a media item; data or address, or neither when nothing usable is there."""
+    mime = _string(item, "media_type") or _string(item, "mime_type")
+    source, inline, spoken = (field_of(item, key) for key in ("source", "inline_data", "input_audio"))
+    for box, box_mime in ((source, _string(source, "media_type")), (inline, _string(inline, "mime_type")),
+                          (spoken, audio_mime(_string(spoken, "format") or "wav"))):
+        data = _as_base64(field_of(box, "data"))
+        if data and field_of(box, "type") != "text":  # a document given as plain text: no base64
+            return data, None, box_mime or mime
+    for holder in (*(field_of(item, key) for key in ("image_url", "audio_url", "video_url", "video")), source):
+        url = holder if isinstance(holder, str) else _string(holder, "url")
+        if not url:
+            continue
+        head, _, payload = url.partition(";base64,")
+        if payload:
+            return payload, None, (head[len("data:"):].split(";")[0] if head.startswith("data:") else "") or mime
+        if not url.startswith("data:"):
+            return None, url, mime
+    return _as_base64(field_of(item, "data")), None, mime
+
+
+def _as_base64(data: Any) -> Optional[str]:
+    if isinstance(data, (bytes, bytearray)):
+        data = base64.b64encode(data).decode("ascii")
+    return data if data and isinstance(data, str) else None
+
+
+def content_as_text(content: Any) -> str:
+    """A message's content for a reader of text (a summary, a judge): attached text files in full, media only named."""
+    if not isinstance(content, list):
+        return "" if content is None else str(content)
+    texts = (part.as_text() or ("" if part.kind == "text" else f"[{part.kind or 'part'}]") for part in map(read_part, content))
+    return "\n".join(text for text in texts if text)
+
+
+def in_brackets(name: Optional[str]) -> str:
+    """" (name)" for a note about one of several attachments, "" without a name: a user's text, so one short line."""
+    words = " ".join((name or "").split())
+    return f" ({words if len(words) <= 100 else words[:99] + '…'})" if words else ""
+
+
+def leave_out(part: ContentPart, reason: str, model: str = "") -> str:
+    """The text that stands in a request for a part its route cannot carry; the log says so too.
+
+    Never nothing: a model that is not told answers as if nothing had been attached.
+    """
+    logging.getLogger(__name__).warning("%s part%s left out of the request%s: %s", part.kind or "unknown",
+                                        f" {part.name!r}" if part.name else "", f" to {model}" if model else "", reason)
+    return f"[{part.kind or 'content'} input omitted: {reason}{in_brackets(part.name)}]"
+
+
 #: Fields of a ChatMessage that are ours, not the conversation's: never sent to a provider. A client builds its request
 #: from the fields it knows, or takes these out of the serialised message.
 PRIVATE_MESSAGE_FIELDS = frozenset({"injected_by", "prefixed_by", "rd_orphaned", "served_by", "reasoning_model", "request_id",
@@ -221,30 +330,14 @@ class ChatMessage(BaseModel):
     # (StatusEventForwarder.keep_line). A session read back shows by them how its calls ended. Never sent.
     status_lines: Optional[List[Dict[str, Any]]] = None
 
+    def _parts(self) -> List[ContentPart]:
+        return [read_part(item) for item in self.content] if isinstance(self.content, list) else []
+
     def get_text_content(self) -> str:
-        """Extract text content from message (including text file content)."""
+        """The message's text, attached text files included."""
         if isinstance(self.content, str):
             return self.content
-        if isinstance(self.content, list):
-            texts = []
-            for item in self.content:
-                if isinstance(item, str):
-                    texts.append(item)
-                elif isinstance(item, TextContent):
-                    texts.append(item.text)
-                elif isinstance(item, TextFileContent):
-                    filename = item.name or "file"
-                    texts.append(f"[File: {filename}]\n{item.content}")
-                elif hasattr(item, "type"):
-                    item_type = getattr(item, "type", "")
-                    if item_type == "text":
-                        texts.append(getattr(item, "text", ""))
-                    elif item_type == "text_file":
-                        filename = getattr(item, "name", None) or "file"
-                        content = getattr(item, "content", "")
-                        texts.append(f"[File: {filename}]\n{content}")
-            return " ".join(texts)
-        return ""
+        return " ".join(part.as_text() for part in self._parts() if part.kind in ("text", "text_file"))
 
 
 def task_text(task: Union[str, ChatMessage]) -> str:
@@ -255,12 +348,8 @@ def task_text(task: Union[str, ChatMessage]) -> str:
         return task
     if isinstance(task.content, str):
         return task.content
-    if isinstance(task.content, list):
-        parts = [getattr(item, "text", "") for item in task.content
-                 if hasattr(item, "type") and getattr(item, "type") == "text"]
-        if parts:
-            return " ".join(parts)
-    return "[multimodal input]"
+    texts = [part.text for part in task._parts() if part.kind == "text"]
+    return " ".join(texts) if texts else "[multimodal input]"
 
 
 #: What the caller knows about why it abandons a streaming call: {"fields": {...}, "reported": False}. Set just before it

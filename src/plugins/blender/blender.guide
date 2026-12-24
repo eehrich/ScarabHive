@@ -184,7 +184,7 @@ success.
 Parameter | Meaning
 format | required; glb, gltf, fbx, obj, stl, ply, usd, abc or blend (upper case is taken)
 filename | file name or path below the output directory; default export.<format>
-selected_only | true: only the selected objects; default false. Select them first with execute. Anything but true or false (also as text) is refused
+selected_only | true: only the selected objects; default false. Select them first with execute. Also taken as text or number (true/false, yes/no, on/off, 1/0); anything else is refused
 @{body}
 
 @{table}
@@ -340,7 +340,7 @@ Blender accepted the connection but closed it without answering — the addon is
 'name' is required
 'code' is required
 format 'dae' is not supported
-'selected_only' must be true or false
+selected_only: true or false, got 'maybe'
 '../x.glb' resolves outside the output directory (<folder>); pass a plain name or a path below it
 '//host/share/x.glb' is a network or device path outside the output directory; pass a plain name or a path below it
 Blender reported success but did not write <path>

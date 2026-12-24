@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import io
 import logging
 from typing import Any
 
 import pytest
+from PIL import Image
 
 from agent_system import app_state
 from agent_system.config.models import AgentSystemConfig, LLMModelConfig, ToolServerConfig
@@ -97,6 +99,12 @@ def instance(monkeypatch):
     current_request_id.reset(tokens[0])
     current_run_user.reset(tokens[1])
     current_run_session.reset(tokens[2])
+
+
+def _png(colour) -> bytes:
+    out = io.BytesIO()
+    Image.new("RGB", (2, 2), colour).save(out, "PNG")
+    return out.getvalue()
 
 
 def client(provider="claude_code"):
@@ -293,7 +301,7 @@ class TestCalls:
         """The fingerprint takes a tool result's file by its description, not read again: a screenshot removed
         since would otherwise start the whole conversation afresh."""
         shot = tmp_path / "shot.png"
-        shot.write_bytes(b"\x89PNG\r\n\x1a\nnot really")
+        shot.write_bytes(_png("red"))
         first = MESSAGES + [{"role": "tool", "content": "captured", "tool_call_id": "c1", "multimodal_content": [
             {"type": "image", "path": str(shot), "mime_type": "image/png", "description": "the screen"}]}]
         server = instance(done("first"), done("second"))
@@ -1271,11 +1279,12 @@ class TestUsage:
 
 def test_render_keeps_order_roles_and_says_what_it_cannot_pass_on():
     text = render([{"role": "system", "content": "Rules."},
-                   {"role": "user", "content": [{"type": "text", "text": "Look"}, {"type": "image_url"}]},
+                   {"role": "user", "content": [{"type": "text", "text": "Look"},
+                                                {"type": "image_url", "name": "shot.png"}]},
                    {"role": "assistant", "content": None, "tool_calls": [
                        {"function": {"name": "store_read", "arguments": "{\"id\": 1}"}}]},
                    {"role": "tool", "content": "{\"ok\": true}"}])
-    assert text == ("# Instructions\n\nRules.\n\n## user\n\nLook\n[image_url not passed on]\n\n"
+    assert text == ("# Instructions\n\nRules.\n\n## user\n\nLook\n[image_url not passed on (shot.png)]\n\n"
                     "## assistant\n\n[called store_read with {\"id\": 1}]\n\n## tool\n\n{\"ok\": true}")
 
 
@@ -1344,11 +1353,11 @@ def test_render_with_media_extracts_images_audio_and_tool_multimodal_and_fingerp
     import base64
     from plugins.llm_coding_cli.client import _fingerprint, render_with_media
 
-    png1 = base64.b64encode(b"\x89PNG\r\n\x1a\n1").decode("ascii")
-    png2 = base64.b64encode(b"\x89PNG\r\n\x1a\n2").decode("ascii")
+    png1 = base64.b64encode(_png("red")).decode("ascii")
+    png2 = base64.b64encode(_png("blue")).decode("ascii")
     wav1 = base64.b64encode(b"RIFF\x24\x00\x00\x00WAVEfmt ").decode("ascii")
     tool_img = tmp_path / "snap.png"
-    tool_img.write_bytes(b"\x89PNG\r\n\x1a\nT")
+    tool_img.write_bytes(_png("green"))
 
     msgs = [
         {"role": "user", "content": [
@@ -1383,7 +1392,7 @@ def test_render_with_media_extracts_images_audio_and_tool_multimodal_and_fingerp
 async def test_client_passes_media_and_sanitizes_pre_request_notice(instance):
     import base64
 
-    png_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\nIMG").decode("ascii")
+    png_b64 = base64.b64encode(_png("red")).decode("ascii")
     wav_b64 = base64.b64encode(b"RIFF\x24\x00\x00\x00WAVEfmt ").decode("ascii")
     server = instance(done("red and beep"), cli="antigravity")
     seen_pre = []

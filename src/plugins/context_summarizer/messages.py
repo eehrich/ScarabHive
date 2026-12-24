@@ -5,8 +5,9 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List
 
-from agent_system.llm.models import ChatMessage
+from agent_system.llm.models import ChatMessage, content_as_text
 from agent_system.llm.tool_pairs import tool_call_owners
+from agent_system.utils.fields import field_of
 
 from .base import SummarizerBase
 
@@ -252,21 +253,13 @@ class MessagePrep(SummarizerBase):
         formatted = []
         for i, msg in enumerate(messages, 1):
             role = msg.get('role', 'unknown')
-            content = msg.get('content', '')
-
-            # Handle multimodal content
-            if isinstance(content, list):
-                text_parts = []
-                for item in content:
-                    if isinstance(item, dict) and item.get('type') == 'text':
-                        text_parts.append(item.get('text', ''))
-                content = ' '.join(text_parts)
+            content = content_as_text(msg.get('content'))
 
             # A call's name and arguments are only in tool_calls: without them an assistant turn that only calls a
             # tool reached the summarizer as an empty line, and the results below it answered nothing it could see.
             for call in msg.get('tool_calls') or []:
                 function = (call.get('function') if isinstance(call, dict) else None) or {}
-                content = f"{content or ''}\n[calls {function.get('name', 'a tool')}({function.get('arguments', '')})]".strip()
+                content = f"{content}\n[calls {function.get('name', 'a tool')}({function.get('arguments', '')})]".strip()
 
             timestamp = msg.get('timestamp', '')
             ts_str = f" ({timestamp})" if timestamp else ""
@@ -284,24 +277,8 @@ class MessagePrep(SummarizerBase):
         Returns:
             Serialized message dict
         """
-        if isinstance(msg, ChatMessage):
-            return {
-                'role': msg.role,
-                'content': msg.content[:self.max_preview_length] if msg.content else '',
-                'name': msg.name
-            }
-        else:
-            content = msg.get('content', '')
-            # Handle multimodal content
-            if isinstance(content, list):
-                text_parts = []
-                for item in content:
-                    if isinstance(item, dict) and item.get('type') == 'text':
-                        text_parts.append(item.get('text', ''))
-                content = ' '.join(text_parts)
-
-            return {
-                'role': msg.get('role', 'unknown'),
-                'content': str(content)[:self.max_preview_length],
-                'name': msg.get('name')
-            }
+        return {
+            'role': field_of(msg, 'role', 'unknown'),
+            'content': content_as_text(field_of(msg, 'content'))[:self.max_preview_length],
+            'name': field_of(msg, 'name')
+        }

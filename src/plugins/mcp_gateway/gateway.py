@@ -275,7 +275,8 @@ class Gateway:
         extra: list[types.ContentBlock] = []
         if isinstance(result, dict) and "_multimodal_content" in result:
             result = dict(result)
-            extra = _mcp_image_blocks(result, name, seen["media"] if seen is not None else None)
+            # Files are read, images made smaller: not on the event loop.
+            extra = await asyncio.to_thread(_mcp_image_blocks, result, name, seen["media"] if seen is not None else None)
         # The model's copy, as the agent's own loop gives it (data_notice), counted for the issuing run.
         text = context.run(model_copy, result, name, name if runner.tool_untrusted_output(name) else None,
                            read_before, str)
@@ -346,40 +347,37 @@ class Gateway:
                 tracker.clear_session_template_vars(holder[1])
 
 
-#: The largest image handed on as an ImageContent block.
-MAX_IMAGE_BYTES = 5 * 1024 * 1024
-
-
 def _mcp_image_blocks(result: dict[str, Any], tool_name: str,
                       sent: Optional[list[Any]] = None) -> list[types.ContentBlock]:
     """Take the image items of a tool result's ``_multimodal_content`` out as MCP ``ImageContent`` blocks.
 
     Both Claude Code and Antigravity consume MCP ``ImageContent`` from tool results (measured on agy:
     MCP ``AudioContent`` is ignored). What does not go as a block -- audio, an image that cannot be read --
-    stays described in the JSON result, as it was before: taken out, the CLI would not learn it was there.
+    stays described in the JSON result, an image with the reason: taken out, the CLI would not learn it was there.
     """
     from agent_system.servers.agent.components.tool_call_contract import pop_multimodal_content
-    from agent_system.utils.multimodal_media import EncodedMultimodalContent, encode_multimodal_item
+    from agent_system.utils.multimodal_media import CLAUDE_IMAGES, EncodedMultimodalContent, encode_media
 
     raw = result.get("_multimodal_content")
     raw_items = raw if isinstance(raw, list) else [raw]
     items = pop_multimodal_content(result, tool_name) or []
     blocks: list[types.ContentBlock] = []
-    kept = []
+    kept: dict[str, dict[str, str]] = {}  # path -> what the result says about it beside the tool's own words
     for item in items:
-        encoded = encode_multimodal_item(item) if getattr(item, "type", None) == "image" else None
-        # Over the largest image the Anthropic API takes (a Claude Code run would fail on it): described instead.
-        if isinstance(encoded, EncodedMultimodalContent) and len(encoded.data) * 3 // 4 <= MAX_IMAGE_BYTES:
+        # Claude's limits for both CLIs: a Claude Code run would fail on a larger image.
+        encoded = encode_media(item, CLAUDE_IMAGES) if getattr(item, "type", None) == "image" else None
+        if isinstance(encoded, EncodedMultimodalContent):
             blocks.append(types.ImageContent(type="image", data=encoded.data, mime_type=encoded.mime_type))
+            if encoded.note:
+                blocks.append(types.TextContent(type="text", text=encoded.note))
             if sent is not None:
                 sent.append(item)
         else:
-            kept.append(item)
+            kept[str(getattr(item, "path", ""))] = {"not_shown": encoded.error} if encoded else {}
     if kept:
         # as the tool gave them, for the paths and descriptions it wrote
-        kept_paths = {str(getattr(item, "path", "")) for item in kept}
-        result["_multimodal_content"] = [item for item in raw_items
-                                         if isinstance(item, dict) and str(item.get("path", "")) in kept_paths]
+        result["_multimodal_content"] = [{**item, **kept[path]} for item in raw_items
+                                         if isinstance(item, dict) and (path := str(item.get("path", ""))) in kept]
     return blocks
 
 

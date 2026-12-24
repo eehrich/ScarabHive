@@ -27,6 +27,7 @@ import base64
 import binascii
 from typing import Any, List, Optional
 
+from agent_system.utils.fields import field_of
 from agent_system.utils.reasoning_artifacts import produced_by_another_model
 
 #: Google's documented dummy for a step that has no signature of its own.
@@ -34,10 +35,6 @@ BYPASS = "skip_thought_signature_validator"
 
 #: The block a text signature is kept in.
 TEXT_SIGNATURE_FORMAT = "google-gemini-v1"
-
-
-def _get(msg: Any, key: str) -> Any:
-    return msg.get(key) if isinstance(msg, dict) else getattr(msg, key, None)
 
 
 def signature_b64(part: Any) -> Optional[str]:
@@ -96,7 +93,7 @@ def text_signature(msg: Any, model: Optional[str] = None) -> Optional[str]:
     """
     if produced_by_another_model(msg, model):
         return None
-    for block in _get(msg, "reasoning_details") or []:
+    for block in field_of(msg, "reasoning_details") or []:
         if (isinstance(block, dict) and block.get("format") == TEXT_SIGNATURE_FORMAT
                 and block.get("type") == "reasoning.encrypted" and block.get("data")
                 and not block.get("id")):
@@ -110,7 +107,7 @@ def current_turn_start(messages: List[Any]) -> int:
     A developer note rides a user turn on this route, so it starts one too.
     """
     for i in range(len(messages) - 1, -1, -1):
-        if _get(messages[i], "role") in ("user", "developer"):
+        if field_of(messages[i], "role") in ("user", "developer"):
             return i + 1
     return 0
 

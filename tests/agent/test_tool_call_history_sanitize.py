@@ -39,7 +39,7 @@ from agent_system.config.models import (
 from agent_system.llm.models import ChatMessage
 from agent_system.tools.base import ToolServerRegistry
 from agent_system.servers.agent.server import Agent
-from agent_system.utils.json_utils import history_safe_tool_calls, repair_json
+from agent_system.utils.json_utils import history_safe_tool_calls, parse_tool_arguments, repair_json
 
 
 def _tc(arguments, call_id="t1"):
@@ -59,6 +59,21 @@ class TestSanitizer:
             json.loads(raw)  # fixture assurance: really malformed
         out = history_safe_tool_calls([_tc(raw)])
         json.loads(out[0]["function"]["arguments"])  # must not raise
+
+    @pytest.mark.parametrize("raw", [
+        '{"limit": Infinity}', '{"limit": NaN}', '{"limit": -Infinity}', '{"limit": NaN, "note": "a\nb"}',
+        '{"n": ' + "9" * 5000 + "}", '{"a": ' + "[" * 200_000, '{"limit": 1e999}', '{"text": "caf\\ud83d"}',
+        {"limit": float("inf")}, {"text": "caf\ud83d"},
+    ], ids=["Infinity", "NaN", "-Infinity", "NaN beside a raw line break", "a number too long", "a token loop",
+            "infinite once read", "half a character", "infinite in an object", "half a character in an object"])
+    def test_what_only_python_reads_or_fails_on_is_rejected_not_raised(self, raw):
+        """An exception here would end the run; a constant JSON does not know would poison every later request."""
+        arguments, problem = parse_tool_arguments(raw)
+        assert arguments is None and problem
+        assert history_safe_tool_calls([_tc(raw)])[0]["function"]["arguments"] == "{}"
+
+    def test_a_character_written_as_two_halves_is_whole(self):
+        assert parse_tool_arguments('{"text": "\\ud83d\\ude00"}') == ({"text": "\U0001f600"}, "")
 
     @pytest.mark.parametrize("raw", [
         '{"doc": "synopsis", "data": {"background": "und erkenn"idas Schuld", "age": 3}}',
@@ -189,6 +204,18 @@ class TestWiring:
 
         assert len(seen) >= 2, "loop must have reached the second LLM call"
         _assert_calls_sanitized(seen[1])
+
+    async def test_a_call_given_as_an_object_runs_only_on_what_history_can_store(self):
+        """Gemini and Ollama hand over an object: stored as {} while it ran on Infinity, the two would disagree."""
+        seen: list = []
+        agent = _agent()
+        agent.llm = _capturing_llm([
+            {"assistant": {"role": "assistant", "content": "", "tool_calls": [_tc({"limit": float("inf")})]}},
+            {"assistant": {"role": "assistant", "content": "done"}}], seen)
+        [ev async for ev in agent.run_events("do it", session_id="s1")]
+
+        _assert_calls_sanitized(seen[1])
+        assert "infinite or too large. The call was NOT executed" in seen[1][-1].content
 
     @pytest.mark.asyncio
     async def test_poisoned_persisted_session_is_clean_on_resume(self):

@@ -169,7 +169,7 @@ class ContextEngineerPlugin(
             # field was saved from MISSING only by schema.yaml happening to
             # carry `default: []`.)
             fallback = f.default_factory() if f.default_factory is not MISSING else f.default
-            setattr(self, f.name, _coerce(merged[f.name], f.type, f.name)
+            setattr(self, f.name, _coerce(merged[f.name], f.type, f.name, fallback)
                     if f.name in merged else fallback)
 
         # Plugin-level settings — the ones with no CompactionConfig field.

@@ -1,4 +1,6 @@
 """Tests for anthropic_utils content normalization."""
+import pytest
+
 from plugins.llm_anthropic import anthropic_utils
 
 
@@ -108,24 +110,31 @@ class TestNormalizeContentItem:
         assert result["type"] == "image"
         assert result["source"]["type"] == "url"
 
-    def test_audio_returns_none(self):
-        """Audio items return None (filtered out)."""
-        item = {"type": "audio", "audio": {"data": "base64"}}
-        result = anthropic_utils.normalize_content_item(item)
-        assert result is None
+    @pytest.mark.parametrize("kind", ["audio", "video"])
+    def test_what_the_api_does_not_take_leaves_a_note(self, kind, caplog):
+        """The model is told that something was attached; so is the log."""
+        result = anthropic_utils.normalize_content_item({"type": kind, "source": {"data": "AAAA"}})
+        assert result["type"] == "text" and f"{kind} input omitted" in result["text"]
+        assert f"{kind} part left out" in caplog.text
 
-    def test_video_returns_none(self):
-        """Video items return None (filtered out)."""
-        item = {"type": "video", "video": {}}
+    def test_an_image_without_data_or_address_leaves_a_note(self):
+        result = anthropic_utils.normalize_content_item({"type": "image", "source": {}})
+        assert result["type"] == "text" and "image input omitted" in result["text"]
+
+    def test_a_block_of_the_api_passes_as_it_came(self):
+        block = {"type": "document", "source": {"type": "url", "url": "https://example.com/a.pdf"}}
+        assert anthropic_utils.normalize_content_item(block) == block
+
+    @pytest.mark.parametrize("item", [{"no": "type"}, 7, None])
+    def test_a_part_nobody_knows_leaves_a_note(self, item):
         result = anthropic_utils.normalize_content_item(item)
-        assert result is None
+        assert result["type"] == "text" and "content input omitted" in result["text"]
 
 
 class TestNormalizeContentList:
     """Test normalize_content_list function."""
 
-    def test_filters_audio_and_video(self):
-        """Audio and video items are filtered out."""
+    def test_audio_and_video_leave_notes_in_their_place(self):
         content = [
             {"type": "text", "text": "Hello"},
             {"type": "audio", "audio": {"data": "base64"}},
@@ -134,9 +143,9 @@ class TestNormalizeContentList:
         ]
         result = anthropic_utils.normalize_content_list(content)
         
-        assert len(result) == 2
-        assert result[0]["text"] == "Hello"
-        assert result[1]["text"] == "World"
+        assert [block["type"] for block in result] == ["text"] * 4
+        assert result[0]["text"] == "Hello" and result[2]["text"] == "World"
+        assert "audio input omitted" in result[1]["text"] and "video input omitted" in result[3]["text"]
 
     def test_converts_strings_to_text_blocks(self):
         """String items become text blocks."""
@@ -179,26 +188,18 @@ class TestNormalizeContentList:
             {"type": "text", "text": "Text dict"},
             {"type": "text_file", "name": "f.txt", "content": "file content"},
             {"type": "image_url", "image_url": {"url": "https://img.png"}},
-            {"type": "audio", "audio": {}}  # Should be filtered
+            {"type": "audio", "audio": {}},
         ]
         result = anthropic_utils.normalize_content_list(content)
         
-        assert len(result) == 4
+        assert len(result) == 5
         assert result[0] == {"type": "text", "text": "Plain string"}
         assert result[1] == {"type": "text", "text": "Text dict"}
         assert "[File: f.txt]" in result[2]["text"]
         assert result[3]["type"] == "image"
+        assert "audio input omitted" in result[4]["text"]
 
     def test_empty_list(self):
         """Empty list returns empty list."""
         result = anthropic_utils.normalize_content_list([])
-        assert result == []
-
-    def test_all_filtered_returns_empty(self):
-        """If all items are filtered, returns empty list."""
-        content = [
-            {"type": "audio", "audio": {}},
-            {"type": "video", "video": {}}
-        ]
-        result = anthropic_utils.normalize_content_list(content)
         assert result == []

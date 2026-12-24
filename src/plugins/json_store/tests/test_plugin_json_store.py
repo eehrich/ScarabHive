@@ -60,6 +60,13 @@ class TestWrite:
         assert "stripped_code_fence" in res["repairs"]
 
     @pytest.mark.asyncio
+    async def test_a_document_with_a_code_block_in_a_string_is_stored_whole(self, server):
+        document = {"title": "Ports", "body": "Use:\n```json\n{\"port\": 8000}\n```\nand restart."}
+        res = await server.write({**SID, "doc": "syn", "json_text": json.dumps(document)})
+        assert res["status"] == "ok" and not res.get("repairs")
+        assert json.loads((await server.read({**SID, "doc": "syn"}))["json"]) == document
+
+    @pytest.mark.asyncio
     async def test_write_repairs_raw_newline_in_string(self, server):
         # The classic LLM mistake: real newline inside a string value.
         broken = '{"synopsis": "Zeile eins\nZeile zwei"}'

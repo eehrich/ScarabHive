@@ -13,13 +13,12 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from jinja2 import Environment, BaseLoader, TemplateSyntaxError, UndefinedError
 
 from agent_system.hooks import SchemaBasedPluginHook, HookContext, HookResult
 from agent_system.llm.message_roles import DEVELOPER, SYSTEM, USER, is_input, opens_a_turn, role_of
 from agent_system.llm.models import ChatMessage
 from agent_system.servers.agent.components.hook_integration import is_compaction_system_message
-from agent_system.utils.prompt_renderer import strip_prompt_comments
+from agent_system.utils.prompt_renderer import PromptSandbox, compiled, strip_prompt_comments
 
 logger = logging.getLogger(__name__)
 
@@ -114,8 +113,7 @@ class SimplePromptInjectPlugin(SchemaBasedPluginHook):
         # below skips Jinja while there is none -- changed at the call where
         # the first variable appeared: `prompt_text: |` ends in a newline,
         # and the head behind the system prompt moved for nothing.
-        self._jinja_env = Environment(loader=BaseLoader(), autoescape=False,  # noqa: S701 -- prompt text, not HTML
-                                      keep_trailing_newline=True)
+        self._jinja_env = PromptSandbox(autoescape=False, keep_trailing_newline=True)
 
     # ------------------------------------------------------------------
     # File loading
@@ -362,9 +360,8 @@ class SimplePromptInjectPlugin(SchemaBasedPluginHook):
             return template_str
 
         try:
-            template = self._jinja_env.from_string(template_str)
-            return template.render(**template_vars)
-        except (TemplateSyntaxError, UndefinedError) as exc:
+            return compiled(self._jinja_env, template_str).render(**template_vars)
+        except Exception as exc:  # a template may fail in any way: no include, a division by zero, a refused access
             logger.warning(
                 "simple_prompt_inject: Jinja2 render error: %s – using raw template",
                 exc,

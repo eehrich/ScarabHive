@@ -18,29 +18,12 @@ import json
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from agent_system.llm.models import content_as_text
+from agent_system.utils.fields import field_of
+from agent_system.utils.json_utils import strip_markdown_fences
 from agent_system.utils.reasoning_artifacts import thinking_text
 
 VERDICTS = ("continue", "steer", "abort")
-
-
-def _get(msg: Any, key: str) -> Any:
-    if isinstance(msg, dict):
-        return msg.get(key)
-    return getattr(msg, key, None)
-
-
-def _text(content: Any) -> str:
-    """Text of a message content, whether string or multimodal parts."""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts = []
-        for part in content:
-            text = _get(part, "text")
-            if isinstance(text, str):
-                parts.append(text)
-        return "\n".join(parts)
-    return ""
 
 
 def _result_status(content: str) -> str:
@@ -69,7 +52,7 @@ def _result_status(content: str) -> str:
 
 
 def _call_ids(msg: Any) -> List[Any]:
-    return [_get(call, "id") for call in _get(msg, "tool_calls") or []]
+    return [field_of(call, "id") for call in field_of(msg, "tool_calls") or []]
 
 
 def _fingerprint(arguments: Any) -> str:
@@ -98,13 +81,13 @@ def build_excerpt(
     # The loop appends the answer before post_llm_call, but not verbatim: None
     # content becomes "", and repaired arguments are copies. Compared as is,
     # the judge saw the step twice -- its thinking and its calls doubled.
-    already_there = (last is not None and _get(last, "role") == "assistant"
-                     and (_get(last, "content") or "") == (_get(assistant or {}, "content") or "")
+    already_there = (last is not None and field_of(last, "role") == "assistant"
+                     and (field_of(last, "content") or "") == (field_of(assistant or {}, "content") or "")
                      and _call_ids(last) == _call_ids(assistant or {}))
     if assistant and not already_there:
         history.append(assistant)
 
-    system = next((m for m in history if _get(m, "role") == "system"), None)
+    system = next((m for m in history if field_of(m, "role") == "system"), None)
 
     # The user messages, newest first into the budget. Taking only the FIRST
     # one was measured wrong live: in a follow-up request the judge was shown
@@ -122,9 +105,9 @@ def build_excerpt(
     for msg in reversed(history):
         if budget <= 0:
             break
-        if _get(msg, "role") not in ("user", "developer"):
+        if field_of(msg, "role") not in ("user", "developer"):
             continue
-        text = _text(_get(msg, "content")).strip()
+        text = content_as_text(field_of(msg, "content")).strip()
         if text:
             user_messages.append(text[:budget])
             budget -= len(user_messages[-1])
@@ -135,16 +118,16 @@ def build_excerpt(
     # ponytail: the tail of the system prompt stands in for "the section that
     # describes the deliverable" — output contracts usually close a prompt.
     # A section finder belongs here once Etappe 1 shows the tail misses it.
-    spec = _text(_get(system, "content"))[-spec_chars:] if system else ""
+    spec = content_as_text(field_of(system, "content"))[-spec_chars:] if system else ""
 
     thinking: List[str] = []
     budget = reasoning_chars
     for msg in reversed(history):
         if budget <= 0:
             break
-        if _get(msg, "role") != "assistant":
+        if field_of(msg, "role") != "assistant":
             continue
-        text = thinking_text(msg) or _text(_get(msg, "content"))
+        text = thinking_text(msg) or content_as_text(field_of(msg, "content"))
         if text.strip():
             thinking.append(text[-budget:])
             budget -= len(thinking[-1])
@@ -152,20 +135,20 @@ def build_excerpt(
 
     results = {}
     for msg in history:
-        if _get(msg, "role") == "tool" and _get(msg, "tool_call_id"):
-            results[_get(msg, "tool_call_id")] = _text(_get(msg, "content"))
+        if field_of(msg, "role") == "tool" and field_of(msg, "tool_call_id"):
+            results[field_of(msg, "tool_call_id")] = content_as_text(field_of(msg, "content"))
 
     calls: List[Dict[str, Any]] = []
     for msg in history:
-        if _get(msg, "role") != "assistant":
+        if field_of(msg, "role") != "assistant":
             continue
-        for call in _get(msg, "tool_calls") or []:
-            function = _get(call, "function") or {}
-            call_id = _get(call, "id")
+        for call in field_of(msg, "tool_calls") or []:
+            function = field_of(call, "function") or {}
+            call_id = field_of(call, "id")
             result = results.get(call_id)
             calls.append({
-                "tool": _get(function, "name") or "?",
-                "arguments": _fingerprint(_get(function, "arguments") or ""),
+                "tool": field_of(function, "name") or "?",
+                "arguments": _fingerprint(field_of(function, "arguments") or ""),
                 "result": "pending" if result is None else _result_status(result),
                 "result_chars": 0 if result is None else len(result),
             })
@@ -191,12 +174,8 @@ def parse_verdict(raw: str, excerpt: Dict[str, Any]) -> Tuple[Dict[str, Any], Op
     like a judge that approves of everything.
     """
     fallback = {"verdict": "continue", "reason": "", "evidence": "", "message": ""}
-    text = (raw or "").strip()
-    fence = re.match(r"^```(?:json)?\s*(.*?)\s*```$", text, re.DOTALL)
-    if fence:
-        text = fence.group(1)
     try:
-        data = json.loads(text)
+        data = json.loads(strip_markdown_fences(raw))
     except (ValueError, TypeError):
         return fallback, "unparseable"
     if not isinstance(data, dict):

@@ -583,6 +583,10 @@ class TestWhatTheSdkWouldDropIsRefused:
         assert "x-openrouter-metadata" not in route.requests[0].headers
 
 
+#: A picture of one pixel.
+PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+
+
 @needs_the_sdk
 class TestWhatTheSdkWouldRefuseToType:
     """The SDK raises a pydantic ValidationError for an argument it cannot
@@ -595,11 +599,11 @@ class TestWhatTheSdkWouldRefuseToType:
         from agent_system.llm.capabilities import ModelCapabilities
 
         client = _client(capabilities=ModelCapabilities(image_input=True))
-        image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+        image = {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{PNG}"}}
         await client.chat_tools(
             [ChatMessage(role="user", content=[{"type": "text", "text": "look"}, image])], TOOLS)
         part = route.bodies[0]["input"][0]["content"][1]
-        assert part == {"type": "input_image", "image_url": "data:image/png;base64,AAAA",
+        assert part == {"type": "input_image", "image_url": f"data:image/png;base64,{PNG}",
                         "detail": "auto"}
 
     @pytest.mark.asyncio

@@ -4,7 +4,7 @@ Invariant (utils/reasoning_artifacts.py): reasoning_details are
 integrity-protected artifacts over the exact history. Any mutation
 (compaction, summarization, eviction) invalidates them -- the helper
 strips all but the last assistant message and flags that one as
-`_rd_orphaned`, so the LLM client (mode-aware) can complete the
+`rd_orphaned`, so the LLM client (mode-aware) can complete the
 chain reset.
 """
 from __future__ import annotations

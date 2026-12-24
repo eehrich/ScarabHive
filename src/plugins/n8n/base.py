@@ -187,13 +187,6 @@ def _not_run(response) -> str:
     return ""
 
 
-def _as_int(value: Any) -> int:
-    try:
-        return int(str(value))
-    except ValueError:
-        return -1
-
-
 def _webhooks(nodes: Any) -> list[dict]:
     """The enabled Webhook triggers among nodes: name, path, methods, authentication.
     httpMethod defaults to GET, with multipleMethods to GET and POST (F-NOD12)."""

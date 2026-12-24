@@ -7,6 +7,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, fields, replace
 from typing import Any, NamedTuple
 
+from agent_system.utils.params import as_bool
+
 logger = logging.getLogger(__name__)
 
 
@@ -247,7 +249,7 @@ PROFILE_KEY = "profile"
 MATCHES_NO_TOOL = ""
 
 
-def _coerce(value: Any, type_name: str, field_name: str) -> Any:
+def _coerce(value: Any, type_name: str, field_name: str, default: Any = None) -> Any:
     """YAML already yields ints and bools; this only catches the odd string.
 
     A value that cannot be coerced is passed through UNCHANGED rather than
@@ -263,10 +265,13 @@ def _coerce(value: Any, type_name: str, field_name: str) -> Any:
     the key left blank, and it yields the empty list the default already is.
     """
     try:
-        if type_name == "bool":
-            if isinstance(value, bool):
-                return value
-            return str(value).strip().lower() in ("1", "true", "yes", "on")
+        if type_name == "bool":  # not passed through: any text is true where it is asked
+            try:
+                return as_bool(value, default, strict=True)
+            except ValueError:
+                logger.warning("[ContextEngineer] config '%s' = %r is neither true nor false; using %r",
+                               field_name, value, default)
+                return default
         if type_name == "int":
             return int(value)
         if type_name == "float":
@@ -313,10 +318,9 @@ def compaction_config_from(values: dict[str, Any]) -> CompactionConfig:
     them a request-size guard an operator had deliberately lowered to 29 MB
     to stay under a provider cap, running at 90 MB.
     """
-    typed = {f.name: str(f.type) for f in fields(CompactionConfig)}
     return CompactionConfig(**{
-        name: _coerce(values[name], typed[name], name)
-        for name in typed if name in values
+        f.name: _coerce(values[f.name], str(f.type), f.name, f.default)
+        for f in fields(CompactionConfig) if f.name in values
     })
 
 

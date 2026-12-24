@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from agent_system.llm.models import content_as_text
 from agent_system.utils.redact import mask_url_credentials, redact_secrets
 
 #: The most of the leaving messages the checkpoint model is shown. Over it, every message is cut shorter first
@@ -74,21 +75,6 @@ CLOSING = ("Return only the checkpoint in the format above: no preamble, no comm
            "continue the task.")
 
 
-def _text(content: Any) -> str:
-    """A message's content as text: a string, or the text parts of a list (media is named, not inlined)."""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts = []
-        for part in content:
-            if isinstance(part, dict) and part.get("type") == "text":
-                parts.append(str(part.get("text") or ""))
-            elif isinstance(part, dict):
-                parts.append(f"[{part.get('type') or 'part'}]")
-        return "\n".join(parts)
-    return "" if content is None else str(content)
-
-
 def _cut(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit] + " [...]"
 
@@ -108,7 +94,7 @@ def _blocks(messages: list[dict[str, Any]]) -> list[tuple[str, str]]:
     blocks = []
     for message in messages:
         role = str(message.get("role") or "?")
-        body = _text(message.get("content")).strip()
+        body = content_as_text(message.get("content")).strip()
         if role == "assistant":
             for call in message.get("tool_calls") or []:
                 function = (call.get("function") or {}) if isinstance(call, dict) else {}

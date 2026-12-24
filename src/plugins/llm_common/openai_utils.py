@@ -1,195 +1,97 @@
-"""Shared utilities for OpenAI API conversion.
+"""Content parts as the Chat Completions API takes them, for the SDK, the HTTPX and the batch client.
 
-Provides common conversion logic used by OpenAIClient, HTTPXClient,
-and OpenAIBatchClient to normalize message content for OpenAI format.
-
-OpenAI Chat Completions API only accepts specific content types:
-- {"type": "text", "text": "..."}
-- {"type": "image_url", "image_url": {"url": "...", "detail": "..."}}
-
-Extra fields (like 'name' from ImageContent) will cause API errors.
-Audio and video content types are not supported by standard OpenAI,
-but may be supported when routing to other providers (e.g., OpenRouter -> Gemini).
+The API refuses fields it does not know (the ``name`` beside an image), and a model without audio or video input
+refuses such a part: a note stands in its place (``llm.models.leave_out``).
 """
 
 from __future__ import annotations
 
-import logging
 from typing import Any, Dict, List, Optional
 
-logger = logging.getLogger(__name__)
+from agent_system.llm.cache_key import MARKER_STYLE_ANTHROPIC
+from agent_system.llm.models import MEDIA_KINDS, ContentPart, content_as_text, leave_out, read_part
+from agent_system.utils.media_types import audio_format
+from agent_system.utils.multimodal_media import CLAUDE_IMAGES, MediaLimits, fit_part
+from plugins.llm_common.api_keys import targets_openai
+
+#: Parts of the wire that ``read_part`` has no kind for: they pass as they are.
+_NATIVE = frozenset({"file", "refusal"})
 
 
-def convert_audio_to_input_audio(item: Dict[str, Any]) -> Dict[str, Any]:
-    """Convert audio content to OpenRouter input_audio format.
+def media_limits(model: str, base_url: Optional[str], marker_style: Optional[str] = None) -> MediaLimits:
+    """What an OpenAI-shaped route takes of an image and a recording.
 
-    OpenRouter/Gemini expects:
-        {"type": "input_audio", "input_audio": {"data": "base64...", "format": "mp3"}}
-
-    Our AudioContent has either:
-        a) {"type": "audio", "audio_url": "data:audio/mp3;base64,XXXXX", ...}
-        b) {"type": "audio", "source": {"type": "base64", "data": "...", "media_type": "audio/flac"}, ...}
-
-    The Responses API uses the SAME item shape (openai SDK
-    ResponseInputAudioParam), so the Responses client (``responses_input``) reuses this
-    converter instead of introducing a second audio dialect.
-
-    Args:
-        item: Audio content item with audio_url or source
-
-    Returns:
-        Converted input_audio format item, or the original item when neither
-        shape carries usable data (callers must check ``type``).
+    Claude behind a router refuses the images it refuses on its own API. OpenAI itself takes WAV and MP3 only, a router
+    may know more.
     """
-    # If already in input_audio format, return as-is
-    if item.get("type") == "input_audio":
-        return item
-
-    audio_url = item.get("audio_url", "")
-    
-    # Handle data URL format: data:audio/mp3;base64,XXXXX
-    if audio_url and audio_url.startswith("data:"):
-        try:
-            # Parse: data:audio/mp3;base64,XXXXX
-            header, base64_data = audio_url.split(",", 1)
-            # Extract mime type: audio/mp3 from data:audio/mp3;base64
-            mime_part = header.replace("data:", "").split(";")[0]
-            # Get format: mp3 from audio/mp3
-            audio_format = mime_part.split("/")[-1] if "/" in mime_part else "wav"
-            
-            # Normalize format names
-            format_map = {"mpeg": "mp3", "x-wav": "wav", "wave": "wav"}
-            audio_format = format_map.get(audio_format, audio_format)
-            
-            logger.debug(f"Converted audio to input_audio format: {audio_format}")
-            return {
-                "type": "input_audio",
-                "input_audio": {
-                    "data": base64_data,
-                    "format": audio_format
-                }
-            }
-        except (ValueError, IndexError) as e:
-            logger.warning(f"Failed to parse audio_url: {e}")
-            # Fall through to try source path
-
-    # Handle source-based format: {"source": {"type": "base64", "data": "...", "media_type": "audio/flac"}}
-    source = item.get("source")
-    if isinstance(source, dict) and source.get("type") == "base64" and source.get("data"):
-        media_type = source.get("media_type", item.get("media_type", "audio/wav"))
-        audio_format = media_type.split("/")[-1] if "/" in media_type else "wav"
-        format_map = {"mpeg": "mp3", "x-wav": "wav", "wave": "wav"}
-        audio_format = format_map.get(audio_format, audio_format)
-        
-        logger.debug(f"Converted audio (source) to input_audio format: {audio_format}")
-        return {
-            "type": "input_audio",
-            "input_audio": {
-                "data": source["data"],
-                "format": audio_format
-            }
-        }
-    
-    # Fallback: return original (may not work)
-    logger.warning("Could not convert audio content, returning as-is")
-    return item
+    if marker_style == MARKER_STYLE_ANTHROPIC or "claude" in model.lower():
+        return CLAUDE_IMAGES
+    return MediaLimits(other_audio=not targets_openai(base_url))
 
 
-def normalize_content_item(
-    item: Dict[str, Any],
-    allow_audio: bool = False,
-    allow_video: bool = False
-) -> Optional[Dict[str, Any]]:
-    """Normalize a single content item for OpenAI API.
-    
-    Args:
-        item: Content item dict with 'type' field
-        allow_audio: If True, keep audio content (for Gemini via OpenRouter)
-        allow_video: If True, keep video content (for Gemini via OpenRouter)
-        
-    Returns:
-        Normalized item dict, or None if item should be skipped
+def input_audio_item(part: ContentPart) -> Optional[Dict[str, Any]]:
+    """An audio part as ``input_audio``, the form of Chat Completions and of the Responses API; None without data.
+
+    The wire names a format instead of a MIME type and takes no address.
     """
-    item_type = item.get("type", "")
-    
-    # Handle audio content based on capability
-    if item_type in ("audio", "input_audio"):
-        if allow_audio:
-            # Convert to input_audio format for OpenRouter/Gemini
-            logger.debug(f"Converting {item_type} content to input_audio format")
-            return convert_audio_to_input_audio(item)
-        else:
-            logger.debug(f"Filtering {item_type} content - not supported by OpenAI Chat Completions API")
-            return None
-    
-    # Handle video content based on capability
-    if item_type == "video":
-        if allow_video:
-            logger.debug(f"Keeping {item_type} content - model supports video input")
-            return item
-        else:
-            logger.debug(f"Filtering {item_type} content - not supported by OpenAI Chat Completions API")
-            return None
-    
-    # Convert text_file to regular text with filename header
-    if item_type == "text_file":
-        name = item.get("name") or "file"
-        content = item.get("content", "")
-        return {"type": "text", "text": f"[File: {name}]\n{content}"}
-    
-    # Normalize image content - only keep accepted keys
-    if item_type in ("image", "image_url"):
-        image_url = item.get("image_url")
-        if image_url:
-            if isinstance(image_url, str):
-                image_url = {"url": image_url}
-            elif isinstance(image_url, dict):
-                # Only keep 'url' and 'detail' keys - remove 'name' etc.
-                image_url = {k: v for k, v in image_url.items() if k in ("url", "detail")}
-            return {"type": "image_url", "image_url": image_url}
+    if not part.data:
         return None
-    
-    # Normalize text content
-    if item_type == "text":
-        return {"type": "text", "text": item.get("text", "")}
-    
-    # Pass through unknown types as-is (may cause API error)
-    return item
+    return {"type": "input_audio",
+            "input_audio": {"data": part.data, "format": audio_format(part.mime or "audio/wav")}}
 
 
-def normalize_content_list(
-    content: List[Any],
-    allow_audio: bool = False,
-    allow_video: bool = False
-) -> List[Dict[str, Any]]:
-    """Normalize a list of content items for OpenAI API.
-    
-    Args:
-        content: List of content items (dicts or strings)
-        allow_audio: If True, keep audio content
-        allow_video: If True, keep video content
-        
-    Returns:
-        List of normalized content items
+def media_address(part: ContentPart) -> Optional[str]:
+    """Where an image or a video lies, its data as a ``data:`` URL; None when the part holds neither."""
+    mime = part.mime or ("video/mp4" if part.kind == "video" else "image/png")
+    return f"data:{mime};base64,{part.data}" if part.data else part.url
+
+
+def _wire_parts(item: Any, allow_audio: bool, allow_video: bool, limits: MediaLimits) -> List[Dict[str, Any]]:
+    """One content part as the API takes it, or a note in its place; behind an image made smaller, a line that says so."""
+    if isinstance(item, dict) and item.get("type") in _NATIVE:
+        return [item]
+    given = read_part(item)
+    if given.kind in ("text", "text_file"):
+        return [{"type": "text", "text": given.as_text()}]
+    if not given.kind:
+        return [{"type": "text", "text": leave_out(given, "unknown kind of content")}]
+    if not {"image": True, "audio": allow_audio, "video": allow_video}[given.kind]:
+        return [{"type": "text", "text": leave_out(given, f"no {given.kind} input for this model on this route")}]
+    part, note = fit_part(given, limits)
+    if part is None:
+        return [{"type": "text", "text": leave_out(given, note or "")}]
+    converted, reason = None, "it holds neither data nor an address"
+    if part.kind == "audio":
+        converted, reason = input_audio_item(part), "it holds no audio data"
+    elif url := media_address(part):
+        detail = {"detail": part.detail} if part.detail else {}
+        converted = {"type": f"{part.kind}_url", f"{part.kind}_url": {"url": url, **detail}}
+    wire = [converted or {"type": "text", "text": leave_out(part, reason)}]
+    return [*wire, {"type": "text", "text": note}] if note else wire
+
+
+def normalize_content_item(item: Any, allow_audio: bool = False, allow_video: bool = False) -> Dict[str, Any]:
+    """One content part as the API takes it, or a note in the place of one that cannot be sent.
+
+    ``allow_audio`` / ``allow_video``: the model behind the route takes it (Gemini through OpenRouter does).
     """
-    result = []
-    for item in content:
-        if isinstance(item, dict):
-            normalized = normalize_content_item(item, allow_audio=allow_audio, allow_video=allow_video)
-            if normalized is not None:
-                result.append(normalized)
-        elif isinstance(item, str):
-            result.append({"type": "text", "text": item})
-        else:
-            # Try to convert to string
-            result.append({"type": "text", "text": str(item)})
-    return result
+    return _wire_parts(item, allow_audio, allow_video, MediaLimits())[0]
+
+
+def normalize_content_list(content: List[Any], allow_audio: bool = False, allow_video: bool = False,
+                           limits: MediaLimits = MediaLimits()) -> List[Dict[str, Any]]:
+    """The parts of a message -- models, dicts or strings -- as the API takes them (``normalize_content_item``).
+
+    ``limits``: what the provider behind the route takes of an image and a recording (``media_limits``).
+    """
+    return [wire for item in content for wire in _wire_parts(item, allow_audio, allow_video, limits)]
 
 
 def normalize_message_content(
     content: Any,
     allow_audio: bool = False,
-    allow_video: bool = False
+    allow_video: bool = False,
+    limits: MediaLimits = MediaLimits(),
 ) -> Any:
     """Normalize message content for OpenAI API.
     
@@ -199,6 +101,7 @@ def normalize_message_content(
         content: Message content (str, list, or other)
         allow_audio: If True, keep audio content (for Gemini via OpenRouter)
         allow_video: If True, keep video content (for Gemini via OpenRouter)
+        limits: What the provider behind the route takes of one image
         
     Returns:
         Normalized content - string, list of dicts, or empty string
@@ -207,7 +110,7 @@ def normalize_message_content(
         return content
     
     if isinstance(content, list):
-        normalized = normalize_content_list(content, allow_audio=allow_audio, allow_video=allow_video)
+        normalized = normalize_content_list(content, allow_audio=allow_audio, allow_video=allow_video, limits=limits)
         if not normalized:
             return ""
         # If only one text item, simplify to string
@@ -221,37 +124,21 @@ def normalize_message_content(
     return ""
 
 
+def tool_result_content(content: List[Any], name: Optional[str] = None, **takes: Any,
+                        ) -> tuple[str, Optional[Dict[str, Any]]]:
+    """A tool result given as parts: its text, and the user message that shows its media, or None without any.
+
+    A tool message of the wire is text only; hold the user message in ``ToolRunInjections``. ``takes``: the keywords of
+    ``normalize_content_list``.
+    """
+    media = [part for part in content if read_part(part).kind in MEDIA_KINDS]
+    shown = {"role": "user", "content": [{"type": "text", "text": f"📎 [TOOL OUTPUT: {name or 'tool'}]"},
+                                         *normalize_content_list(media, **takes)]}
+    return content_as_text(content), shown if media else None
+
+
 #: Message fields of the Chat Completions API.
 CHAT_MESSAGE_FIELDS = frozenset({"role", "content", "name", "tool_calls", "tool_call_id"})
-
-
-def normalize_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Normalize a list of messages for OpenAI API.
-    
-    This is the main entry point for batch processing.
-    
-    Args:
-        messages: List of message dicts
-        
-    Returns:
-        List of messages with API fields only and normalized content
-    """
-    result = []
-    for msg in messages:
-        # API fields only: batch_client dumps the whole ChatMessage, so
-        # bookkeeping (timestamp, served_by, thinking_blocks, ...) and unset
-        # fields (None) would otherwise go into the request body.
-        msg_copy = {k: v for k, v in msg.items()
-                    if k in CHAT_MESSAGE_FIELDS and v is not None}
-        content = msg_copy.get("content")
-        
-        if isinstance(content, list):
-            normalized = normalize_content_list(content)
-            msg_copy["content"] = normalized if normalized else ""
-        
-        result.append(msg_copy)
-    
-    return result
 
 
 class ToolRunInjections:

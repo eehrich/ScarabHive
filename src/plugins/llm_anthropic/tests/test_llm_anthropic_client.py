@@ -144,6 +144,48 @@ class TestAnthropicClientMessageConversion:
         assert content_blocks[1]["input"] == {"location": "Paris"}
 
 
+#: A picture of one pixel.
+PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+
+
+class TestAnthropicContentParts:
+    """A ChatMessage holds its content parts as models, not as dicts: what the API gets is built from those."""
+
+    def test_the_parts_of_a_message_with_attachments_reach_the_wire(self, anthropic_client):
+        message = ChatMessage(role="user", content=[
+            {"type": "text", "text": "What does the file say?"},
+            {"type": "text_file", "name": "notes.txt", "content": "the port is 8123"},
+            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{PNG}"}},
+        ])
+        assert not any(isinstance(part, dict) for part in message.content), "dict parts: the test proves nothing"
+
+        _, converted = anthropic_client._convert_messages([message])
+
+        assert converted == [{"role": "user", "content": [
+            {"type": "text", "text": "What does the file say?"},
+            {"type": "text", "text": "[File: notes.txt]\nthe port is 8123"},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": PNG}},
+        ]}]
+
+    def test_a_developer_note_given_as_parts_keeps_its_text(self, anthropic_client):
+        note = ChatMessage(role="developer", content=[{"type": "text", "text": "the budget is spent"}])
+
+        _, converted = anthropic_client._convert_messages([ChatMessage(role="user", content="go"), note])
+
+        assert "the budget is spent" in str(converted[-1]["content"])
+
+    def test_an_upload_without_words_sends_no_empty_text_block(self, anthropic_client):
+        """The Messages API refuses a text block without text."""
+        message = ChatMessage(role="user", content=[
+            {"type": "text", "text": ""},
+            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{PNG}"}},
+        ])
+
+        _, converted = anthropic_client._convert_messages([message])
+
+        assert [block["type"] for block in converted[0]["content"]] == ["image"]
+
+
 class TestAnthropicClientToolConversion:
     """Test tool schema conversion to Anthropic format."""
 

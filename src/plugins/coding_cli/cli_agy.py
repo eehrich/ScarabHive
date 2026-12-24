@@ -14,6 +14,8 @@ import time
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
+from agent_system.utils.media_types import extension_of, plain_mime
+
 from .cli_claude import GATEWAY_SERVER
 
 
@@ -78,25 +80,6 @@ CLAUDE_ONLY_ENV = frozenset({"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN"})
 
 # Temporary directory inside an agy worktree for attached images/audio; removed before commit.
 AGY_MEDIA_DIR = ".coding_cli_media"
-_MEDIA_EXTENSIONS = {
-    "image/png": ".png",
-    "image/jpeg": ".jpg",
-    "image/jpg": ".jpg",
-    "image/gif": ".gif",
-    "image/webp": ".webp",
-    "image/bmp": ".bmp",
-    "image/tiff": ".tiff",
-    "audio/wav": ".wav",
-    "audio/x-wav": ".wav",
-    "audio/mpeg": ".mp3",
-    "audio/mp3": ".mp3",
-    "audio/ogg": ".ogg",
-    "audio/flac": ".flac",
-    "audio/mp4": ".m4a",
-    "audio/x-m4a": ".m4a",
-    "audio/aac": ".aac",
-    "audio/webm": ".webm",
-}
 
 
 def agy_home(root: Path, env: dict) -> None:
@@ -228,10 +211,9 @@ def agy_note(tools: Optional[Iterable[str]] = None, eager: Sequence[str] = (), t
 
 def agy_media_filename(index: int, mime_type: str, name: str = "") -> str:
     """Safe filename for a media attachment staged inside an agy worktree."""
-    base_mime = mime_type.lower().split(";", 1)[0].strip()
-    ext = _MEDIA_EXTENSIONS.get(base_mime)
+    ext = extension_of(mime_type)
     if not ext:
-        guessed = mimetypes.guess_extension(base_mime) or ""
+        guessed = mimetypes.guess_extension(plain_mime(mime_type)) or ""
         ext = guessed if re.fullmatch(r"\.[A-Za-z0-9]{1,8}", guessed) else ".bin"
     raw_stem = Path(name).stem if name else ""
     stem = re.sub(r"[^A-Za-z0-9_-]+", "_", raw_stem).strip("_")[:40] or "media"

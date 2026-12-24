@@ -380,6 +380,29 @@ cache instead of reading it. Measured on `book_launcher` (43 calls): 19 times
 a fall back to 25,878 tokens read, never more. `openrouter-claude` therefore
 sets it.
 
+### When the history changes behind a reasoning chain
+
+Encrypted reasoning items and signatures are bound to the history that produced
+them; plain reasoning text (DeepSeek, Kimi) is bound to nothing. What is checked:
+
+| Provider | Check on replay |
+|---|---|
+| OpenAI | Every encrypted item against all items before it. One dropped or altered earlier part is a 400: "The encrypted content for item rs_… could not be verified". |
+| Gemini | The thought signature of the open tool round trip. Without it the next request risks `MALFORMED_FUNCTION_CALL`. |
+| Claude (Opus, Sonnet, Haiku 5.5, Fable 5.1) | The system prompt, the tool list and every earlier message. After an edit before a block its replay is a 400 where Anthropic enforces the check. A tool turn without its thinking is accepted; blocks may be missing at the end, not in the middle. |
+
+So whatever changes persisted history (compaction, eviction of media or tool
+results, a summary in place of a span) calls `invalidate_reasoning_artifacts`
+(`utils/reasoning_artifacts.py`) afterwards. It strips the bound artifacts from
+every assistant message behind the change except the latest one, which may belong
+to an open tool round trip, and marks that one `rd_orphaned`. The client decides
+what the mark means for its request:
+
+- `keep_all`: the marked message goes out without its artifacts too. The model
+  reasons once more, and everything after that forms a new chain.
+- `keep_last` on the chat route: the latest signature stays, the mark is ignored.
+- The native Anthropic route leaves a marked turn's blocks out in every mode.
+
 ## `openrouter_sdk`: the same route via the official SDK
 
 Since 2026-09-01 there is a second way to the same `/responses` endpoint:

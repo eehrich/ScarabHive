@@ -3,16 +3,18 @@
 Real are the server, the git worktree, the detached process and the files it streams into; only the CLI is
 replaced (fake_agy.py). Shared fixtures come from the server tests.
 """
+import asyncio
 import json
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
 import pytest
 
 from agent_system.config.models import AgentSystemConfig, ToolServerConfig
-from plugins.coding_cli import cli_agy, cli_claude, cli_quota, cli_stream
+from plugins.coding_cli import cli_agy, cli_quota, cli_stream
 from plugins.coding_cli.server import CodingCliServer
 
 from test_plugin_coding_cli_server import (TEST_SESSION_MARKER, call, data_root, fresh_repo, git, log,  # noqa: F401
@@ -680,18 +682,108 @@ async def test_claude_code_sends_media_images_as_stream_json_blocks_and_skips_au
     sent = log()
     assert "--input-format" in sent["argv"] and sent["argv"][sent["argv"].index("--input-format") + 1] == "stream-json"
     assert "[Attached image #1 (pic.png)]" in sent["task"]
-    assert "[audio not passed on]" in sent["task"]
+    assert "[audio not passed on (snd.wav)]" in sent["task"]
     assert len(sent["images"]) == 1
     assert sent["images"][0]["source"] == {"type": "base64", "media_type": "image/png", "data": png_b64}
 
 
-async def test_an_image_over_the_api_limit_is_named_not_sent_to_claude_code(repo, log):
-    """The Anthropic API refuses an image over 5 MB: sent, it would fail the whole run."""
+@pytest.mark.parametrize("made_as, named, sent_as", [
+    ("JPEG", "image/png", "image/jpeg"), ("TIFF", "image/tiff", "image/png"), ("BMP", "image/png", "image/png")])
+async def test_an_image_goes_to_claude_code_as_what_its_bytes_are(repo, log, made_as, named, sent_as):
+    """The API refuses data that is not of the type beside it, and every type but four."""
+    import base64
+    import io
+    from PIL import Image
+    from test_plugin_coding_cli_server import make_server
+
+    picture = io.BytesIO()
+    Image.new("RGB", (30, 20), (1, 2, 3)).save(picture, made_as)
+    result, _ = await call(make_server(repo), "run_task", task="WRITE out.txt ok\n<<MEDIA:1>>", _media=[
+        {"id": "1", "kind": "image", "mime_type": named, "data": base64.b64encode(picture.getvalue()).decode()}])
+    assert result["state"] == "done", result
+    [sent] = log()["images"]
+    image = Image.open(io.BytesIO(base64.b64decode(sent["source"]["data"])))
+    assert (sent["source"]["media_type"], Image.MIME[image.format], image.size) == (sent_as, sent_as, (30, 20))
+
+
+async def test_an_image_over_the_api_limit_goes_smaller_to_claude_code(repo, log):
+    """The Anthropic API refuses it with the whole run."""
+    import base64
+    import io
+    from PIL import Image
+    from test_plugin_coding_cli_server import make_server
+
+    wide = io.BytesIO()
+    Image.new("RGB", (4000, 400), (1, 2, 3)).save(wide, "PNG")
+    result, _ = await call(make_server(repo), "run_task", task="WRITE out.txt ok\n<<MEDIA:1>>", _media=[
+        {"id": "1", "kind": "image", "mime_type": "image/png", "data": base64.b64encode(wide.getvalue()).decode()}])
+    assert result["state"] == "done", result
+    [sent] = log()["images"]
+    assert Image.open(io.BytesIO(base64.b64decode(sent["source"]["data"]))).size == (3000, 300)
+    assert sent["source"]["media_type"] == "image/jpeg"
+    assert "[Attached image #1] [image reduced" in log()["task"] and "4000x400" in log()["task"]
+
+
+async def test_the_loop_turns_while_an_image_is_prepared(repo, monkeypatch):
+    """Decoded on it, a large picture stops every session of the server."""
+    import base64
+    import io
+    from PIL import Image
+    from agent_system.utils import multimodal_media
+    from test_plugin_coding_cli_server import make_server
+
+    loop, turned, in_time = asyncio.get_running_loop(), threading.Event(), []
+    fit_part = multimodal_media.fit_part
+
+    def slow_decoder(part, limits):
+        loop.call_soon_threadsafe(turned.set)
+        in_time.append(turned.wait(2))
+        return fit_part(part, limits)
+
+    monkeypatch.setattr(multimodal_media, "fit_part", slow_decoder)
+    picture = io.BytesIO()
+    Image.new("RGB", (30, 20)).save(picture, "PNG")
+    result, _ = await call(make_server(repo), "run_task", task="WRITE out.txt ok\n<<MEDIA:1>>", _media=[
+        {"id": "1", "kind": "image", "mime_type": "image/png", "data": base64.b64encode(picture.getvalue()).decode()}])
+    assert result["state"] == "done", result
+    assert in_time == [True]
+
+
+def _cut_jpeg() -> bytes:
+    """4000 pixels wide, so it has to be made smaller, and cut off, so it cannot be."""
+    import io
+    from PIL import Image
+
+    whole = io.BytesIO()
+    Image.effect_noise((4000, 100), 60).save(whole, "JPEG")
+    return whole.getvalue()[:len(whole.getvalue()) // 2]
+
+
+@pytest.mark.parametrize("data, reason", [
+    (_cut_jpeg(), "could not be made smaller"), (b"<html>Not Found</html>", "no image a model can view")], ids=["jpeg", "html"])
+async def test_an_image_the_api_refuses_is_named_not_sent_to_claude_code(repo, log, data, reason):
+    """Sent, it would fail the whole run."""
     import base64
     from test_plugin_coding_cli_server import make_server
 
-    big = base64.b64encode(b"\0" * (cli_claude.CLAUDE_IMAGE_MAX_BYTES + 1)).decode("ascii")
-    result, _ = await call(make_server(repo), "run_task", task="WRITE out.txt ok\n<<MEDIA:1>>",
-                           _media=[{"id": "1", "kind": "image", "mime_type": "image/png", "data": big}])
+    result, _ = await call(make_server(repo), "run_task", task="WRITE out.txt ok\n<<MEDIA:1>>", _media=[
+        {"id": "1", "kind": "image", "mime_type": "image/png", "data": base64.b64encode(data).decode("ascii")}])
     assert result["state"] == "done", result
-    assert "[image exceeds size limit]" in log()["task"] and not log()["images"]
+    assert "[image not passed on: " in log()["task"] and reason in log()["task"] and not log()["images"]
+
+
+async def test_agy_gets_an_image_under_the_name_of_what_it_is(repo, log):
+    """It reads a file by its name; one that is no image is named with the reason."""
+    import base64
+    import io
+    from PIL import Image
+
+    bitmap = io.BytesIO()
+    Image.new("RGB", (30, 20), (1, 2, 3)).save(bitmap, "BMP")
+    result, _ = await call(make_agy(repo), "run_task", task="WRITE out.txt ok\n<<MEDIA:1>>\n<<MEDIA:2>>", _media=[
+        {"id": str(number), "kind": "image", "mime_type": "image/bmp", "name": "shot.bmp",
+         "data": base64.b64encode(data).decode("ascii")} for number, data in ((1, bitmap.getvalue()), (2, b"<html>"))])
+    assert result["state"] == "done", result
+    [(path, data)] = log()["media"].items()
+    assert path.endswith("01_shot.png") and bytes.fromhex(data).startswith(b"\x89PNG")
+    assert "[image not passed on: its content is no image a model can view (shot.bmp)]" in log()["task"]

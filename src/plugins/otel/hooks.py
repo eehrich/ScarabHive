@@ -47,6 +47,7 @@ from urllib.parse import urlsplit
 
 from agent_system.hooks import HookContext, HookResult, SchemaBasedPluginHook
 from agent_system.servers.agent.components.session_tracking import callers_session
+from agent_system.utils.fields import field_of
 
 from .settings import TelemetrySettings
 
@@ -164,13 +165,6 @@ def _text_of(content: Any) -> str:
         if isinstance(text, str):
             parts.append(text)
     return "\n".join(parts)
-
-
-def _field(message: Any, name: str) -> Any:
-    """A message field, from a ChatMessage or a plain dict alike."""
-    if isinstance(message, dict):
-        return message.get(name)
-    return getattr(message, name, None)
 
 
 def _is_identifier(value: Any) -> bool:
@@ -717,7 +711,7 @@ class OtelHooks(SchemaBasedPluginHook):
             # client reports no calls, or it reused the id of a run that ended.
             # Timed from its opening message.
             opening = run_messages[0] if run_messages else None
-            start_ns = _stamp_ns(_field(opening, "timestamp")) or time.time_ns()
+            start_ns = _stamp_ns(field_of(opening, "timestamp")) or time.time_ns()
             parent, parent_id = self._ancestor(request_id)
             span = self._start_run_span(pipeline, ctx, start_ns, parent)
             run = _Run(request_id=request_id, span=span,
@@ -751,7 +745,7 @@ class OtelHooks(SchemaBasedPluginHook):
         run's request id) to the end -- the last such one, should an id have
         been used again in this session. Empty if it is not there."""
         for index in range(len(messages) - 1, -1, -1):
-            if _field(messages[index], "request_id") == request_id:
+            if field_of(messages[index], "request_id") == request_id:
                 return messages[index:]
         return []
 
@@ -763,7 +757,7 @@ class OtelHooks(SchemaBasedPluginHook):
         mine = [seq for seq, call in self._pending.items() if call.run_id == request_id]
         if not mine:
             return
-        results = {_field(m, "tool_call_id"): m for m in run_messages if _field(m, "role") == "tool"}
+        results = {field_of(m, "tool_call_id"): m for m in run_messages if field_of(m, "role") == "tool"}
         for seq in mine:
             call = self._drop_pending(seq)
             outcome = self._outcome_of_message(results.get(call.call_id)) if call.call_id else None
@@ -778,7 +772,7 @@ class OtelHooks(SchemaBasedPluginHook):
 
     @staticmethod
     def _outcome_of_message(message: Any) -> Optional[str]:
-        content = _field(message, "content")
+        content = field_of(message, "content")
         if not isinstance(content, str):
             return None
         try:
@@ -804,18 +798,18 @@ class OtelHooks(SchemaBasedPluginHook):
             return
         names: Dict[str, str] = {}
         for message in run_messages:
-            role = _field(message, "role")
+            role = field_of(message, "role")
             if role == "assistant":
-                for tool_call in _field(message, "tool_calls") or ():
+                for tool_call in field_of(message, "tool_calls") or ():
                     if isinstance(tool_call, dict) and tool_call.get("id"):
                         names[tool_call["id"]] = str((tool_call.get("function") or {}).get("name") or "")
             elif role == "tool":
-                call_id = _field(message, "tool_call_id")
+                call_id = field_of(message, "tool_call_id")
                 if not call_id or call_id not in names or call_id in run.reported_calls:
                     continue
                 if self._outcome_of_message(message) != "blocked":
                     continue
-                at_ns = _stamp_ns(_field(message, "timestamp")) or time.time_ns()
+                at_ns = _stamp_ns(field_of(message, "timestamp")) or time.time_ns()
                 call = _PendingCall(
                     key=(run.request_id, None, call_id, names[call_id]), run_id=run.request_id,
                     parent=run.context, call_id=call_id, name=names[call_id], server="",
@@ -829,14 +823,14 @@ class OtelHooks(SchemaBasedPluginHook):
         if not run_messages:
             return
         opening = run_messages[0]
-        text = _text_of(_field(opening, "content"))
+        text = _text_of(field_of(opening, "content"))
         if text:
             span.set_attribute(INPUT_MESSAGES, self._content(
-                [{"role": _field(opening, "role") or "user", "parts": [{"type": "text", "content": text}]}]))
+                [{"role": field_of(opening, "role") or "user", "parts": [{"type": "text", "content": text}]}]))
         for message in reversed(run_messages[1:]):
-            if _field(message, "role") != "assistant":
+            if field_of(message, "role") != "assistant":
                 continue
-            answer = _text_of(_field(message, "content"))
+            answer = _text_of(field_of(message, "content"))
             if answer:
                 span.set_attribute(OUTPUT_MESSAGES, self._content(
                     [{"role": "assistant", "parts": [{"type": "text", "content": answer}]}]))

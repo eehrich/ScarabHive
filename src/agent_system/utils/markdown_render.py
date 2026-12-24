@@ -226,7 +226,6 @@ def _escape_text(text: str, in_code: bool = False) -> str:
     # Close to the markdown library: '"' stays raw in prose and becomes
     # &quot; inside <code>. The library itself writes &quot; only in fenced
     # blocks and leaves inline code raw -- both render the same.
-    # SubAgentMixin._parse_json_result reads either form.
     escaped = html_escape(text, quote=False)
     return escaped.replace('"', "&quot;") if in_code else escaped
 

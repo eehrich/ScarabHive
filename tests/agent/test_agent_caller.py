@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from typing import Any
 
@@ -188,6 +189,12 @@ def test_parse_json_in_prose_and_fences() -> None:
     assert parse_json_object('Here you go:\n```json\n{"a": 1}\n```\nDone.') == {"a": 1}
 
 
+@pytest.mark.parametrize("wrapper", ["{}", "Here you go:\n```json\n{}\n```\nDone."])
+def test_a_valid_answer_that_quotes_a_code_block_is_read(wrapper) -> None:
+    answer = {"summary": "Run ```bash\npytest -q\n``` first", "score": 7}
+    assert parse_json_object(wrapper.replace("{}", json.dumps(answer))) == answer
+
+
 def test_parse_array_first_object_or_error() -> None:
     assert parse_json_object('[{"a": 1}, {"a": 2}]') == {"a": 1}
     assert parse_json_value('[1, 2]') == [1, 2]
@@ -289,6 +296,15 @@ class TestParseJsonValueRepairGuard:
 
     def test_bare_dict_free_array_still_valid_via_fast_path(self):
         assert parse_json_value("[1, 2, 3]") == [1, 2, 3]
+
+    @pytest.mark.parametrize("answer, value", [
+        ('Done.\n{"issues": [1]}\nSee {x} and [note].', {"issues": [1]}),
+        ('The files of [note]:\n["a.py", "b.py"]\nThat is all.', ["a.py", "b.py"])], ids=["object", "names"])
+    def test_a_value_on_its_own_line_wins_over_the_brackets_of_the_prose(self, answer, value):
+        assert parse_json_value(answer) == value
+
+    def test_of_a_list_with_one_broken_item_no_other_is_lost(self):
+        assert parse_json_value('[\n{"id": 1},\n{"id": 2,}\n]') == [{"id": 1}, {"id": 2}]
 
 
 class TestAFailureIsNeverAResult:

@@ -121,12 +121,6 @@ def build_command(exe: list[str], *, mode: str, mcp_config: Path, allowed_comman
 GATEWAY_SERVER = "gateway"
 
 
-# Image MIME types accepted natively by Claude Code's stream-json Anthropic image blocks.
-CLAUDE_IMAGE_MIMES = frozenset({"image/jpeg", "image/png", "image/gif", "image/webp"})
-# The largest image the Anthropic API takes: a larger one would fail the whole run, so it is named instead.
-CLAUDE_IMAGE_MAX_BYTES = 5 * 1024 * 1024
-
-
 def claude_login_unwritable(env: Mapping[str, str]) -> list[str]:
     """Where Claude Code keeps its login and could not write it under *env* -- its config folder (CLAUDE_CONFIG_DIR,
     else ~/.claude) and, without that variable, ~/.claude.json, which it keeps writing as it runs. The renewed access

@@ -36,6 +36,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional
 from agent_system.paths import data_path
 from agent_system.tools.base import ToolDef
 from agent_system.tools.status import StatusPhase, publish_status
+from agent_system.utils.media_types import extension_of, sniff_audio, sniff_image
 
 logger = logging.getLogger(__name__)
 
@@ -862,10 +863,6 @@ def _describe(error: BaseException) -> str:
 #: save them. Tests point this at a tmp_path.
 _MEDIA_DIR: Path | None = None
 
-_MIME_EXT = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp",
-             "image/gif": ".gif", "audio/wav": ".wav", "audio/mpeg": ".mp3",
-             "audio/ogg": ".ogg", "audio/flac": ".flac"}
-
 #: MCP content block types that carry inline base64 media. Video has NO
 #: standard MCP content block -- a server shipping video does it as a blob
 #: resource, which this path does not unpack (named gap, not an oversight).
@@ -891,6 +888,8 @@ def _persist_media_blocks(result: Any, server: str, tool: str) -> List[Dict[str,
             continue
         try:
             raw = base64.b64decode(data)
+            # The bytes first: a foreign server names the type as it likes.
+            mime = (sniff_image if btype == "image" else sniff_audio)(raw) or mime
             target_dir = (_MEDIA_DIR or data_path("media", "external_mcp")) / server
             target_dir.mkdir(parents=True, exist_ok=True)
             # The tool name is the foreign server's: "../../x" wrote outside
@@ -899,7 +898,7 @@ def _persist_media_blocks(result: Any, server: str, tool: str) -> List[Dict[str,
             # The random part: 'a/b' and 'a_b', or one tool twice in the same
             # millisecond, wrote to one path and the later file replaced the first.
             filename = (f"{safe_tool}-{int(time.time() * 1000)}-{index}-{uuid.uuid4().hex[:8]}"
-                        f"{_MIME_EXT.get(mime, '.bin')}")
+                        f"{extension_of(mime) or '.bin'}")
             target = target_dir / filename
             target.write_bytes(raw)
         except Exception:

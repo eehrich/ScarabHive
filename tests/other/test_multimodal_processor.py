@@ -6,11 +6,11 @@ from io import BytesIO
 
 import pytest
 from PIL import Image as PILImage
+from PIL.PngImagePlugin import PngInfo
 
 from agent_system.utils.multimodal_processor import (
     validate_image_file,
     encode_image_to_data_url,
-    create_multimodal_message,
     ImageProcessingError,
     # New audio/text functions
     validate_audio_file,
@@ -87,6 +87,17 @@ class TestEncodeImageToDataUrl:
         assert metadata["size_mb"] < 1.0
         assert "path" in metadata
     
+    def test_a_png_with_a_large_text_is_taken(self, tmp_path):
+        """An image tool keeps its whole workflow in there."""
+        info = PngInfo()
+        info.add_text("workflow", "x" * 1_200_000, zip=True)
+        PILImage.new("RGB", (100, 50)).save(tmp_path / "render.png", pnginfo=info)
+
+        data_url, metadata = encode_image_to_data_url(tmp_path / "render.png")
+
+        assert metadata["dimensions"] == (100, 50)
+        assert base64.b64decode(data_url.partition(",")[2]) == (tmp_path / "render.png").read_bytes()
+
     def test_encode_with_max_size(self, tmp_path):
         """Test encoding with maximum size limit."""
         # Create small image
@@ -146,13 +157,12 @@ class TestEncodeImageToDataUrl:
         assert img.size == (100, 100)
 
 
-class TestCreateMultimodalMessage:
-    """Tests for create_multimodal_message function."""
+class TestAMessageWithImages:
     
     def test_create_message_single_image(self, temp_image):
         """Test creating a multimodal message with one image."""
         text = "What's in this image?"
-        message = create_multimodal_message(text, [temp_image])
+        message = create_multimodal_message_extended(text, [temp_image])
         
         assert isinstance(message, ChatMessage)
         assert message.role == "user"
@@ -183,7 +193,7 @@ class TestCreateMultimodalMessage:
         PILImage.new("RGB", (60, 60), color="blue").save(img2_path, "JPEG")
         
         text = "Compare these images"
-        message = create_multimodal_message(text, [img1_path, img2_path])
+        message = create_multimodal_message_extended(text, [img1_path, img2_path])
         
         assert isinstance(message.content, list)
         assert len(message.content) == 3  # text + 2 images
@@ -198,7 +208,7 @@ class TestCreateMultimodalMessage:
         text_file.write_text("invalid")
         
         with pytest.raises(ImageProcessingError):
-            create_multimodal_message("Test", [text_file])
+            create_multimodal_message_extended("Test", [text_file])
     
     def test_create_message_with_size_limit(self, tmp_path):
         """Test creating message with size limit."""
@@ -208,12 +218,12 @@ class TestCreateMultimodalMessage:
         
         # Should fail with very restrictive size limit
         with pytest.raises(ImageProcessingError, match="exceeds maximum"):
-            create_multimodal_message("Test", [img_path], max_size_mb=0.0001)
+            create_multimodal_message_extended("Test", [img_path], max_image_size_mb=0.0001)
     
     def test_create_message_empty_image_list(self):
         """Test creating message with no images."""
         text = "Just text, no images"
-        message = create_multimodal_message(text, [])
+        message = create_multimodal_message_extended(text, [])
         
         assert isinstance(message.content, list)
         assert len(message.content) == 1  # only text
@@ -243,7 +253,7 @@ class TestImageProcessingIntegration:
         assert metadata["format"] == "png"
         
         # Create message
-        message = create_multimodal_message("Analyze this", [img_path])
+        message = create_multimodal_message_extended("Analyze this", [img_path])
         assert len(message.content) == 2
         
         # Verify the image in the message matches the encoded data URL
@@ -341,6 +351,20 @@ class TestEncodeAudioToDataUrl:
         assert metadata["size_mb"] < 1.0
         assert "mime_type" in metadata
     
+    @pytest.mark.parametrize("name, data, mime", [
+        ("talk.mp3", b"fLaC\x00\x00\x00\x22" + b"\0" * 34, "audio/flac"),
+        ("talk.wav", b"OggS" + b"\0" * 40, "audio/ogg"),
+        ("talk.flac", b"no known head" * 4, "audio/flac"),
+        ("talk.m4a", b"no known head" * 4, "audio/mp4"),
+        ("talk.webm", b"no known head" * 4, "audio/webm"),
+    ])
+    def test_the_type_comes_from_the_bytes_and_else_from_our_table(self, tmp_path, name, data, mime):
+        """Never from the machine: Windows calls FLAC audio/x-flac and WebM video/webm."""
+        path = tmp_path / name
+        path.write_bytes(data)
+        data_url, metadata = encode_audio_to_data_url(path)
+        assert data_url.startswith(f"data:{mime};base64,") and metadata["mime_type"] == mime
+
     def test_encode_with_max_size(self, temp_audio_wav):
         """Test encoding with maximum size limit."""
         # Set an impossibly small limit
@@ -441,6 +465,28 @@ class TestReadTextFile:
         
         assert '"key"' in content
         assert metadata["extension"] == ".json"
+
+    @pytest.mark.parametrize("data, encoding", [
+        ("\ufeffFehler: \u00e4\u20ac\r\nEnde\r\n".encode("utf-16-le"), "utf-16"),
+        ("\ufeffFehler: \u00e4\u20ac\r\nEnde\r\n".encode("utf-16-be"), "utf-16"),
+        ("\ufeffFehler: \u00e4\u20ac\r\nEnde\r\n".encode("utf-8"), "utf-8-sig"),
+        ("Fehler: \u00e4\u20ac\nEnde\n".encode("utf-8"), "utf-8-sig"),
+        ("Fehler: \u00e4\u20ac\r\nEnde\r\n".encode("cp1252"), "cp1252"),
+    ], ids=["UTF-16 LE", "UTF-16 BE", "UTF-8 with a BOM", "UTF-8", "ANSI"])
+    def test_the_model_reads_the_words_whatever_wrote_the_file(self, tmp_path, data, encoding):
+        """What PowerShell 5.1 redirects into a file is UTF-16."""
+        path = tmp_path / "out.log"
+        path.write_bytes(data)
+        content, metadata = read_text_file(path)
+        assert content == "Fehler: \u00e4\u20ac\nEnde\n"
+        assert metadata["encoding"] == encoding
+
+    @pytest.mark.parametrize("data, text", [(b"\x81\xe4", "\x81\u00e4"), ("\ufeffab".encode("utf-16-le")[:-1], "a\ufffd")],
+                             ids=["no ANSI either", "UTF-16 cut off inside a character"])
+    def test_no_bytes_make_the_attachment_fail(self, tmp_path, data, text):
+        path = tmp_path / "out.log"
+        path.write_bytes(data)
+        assert read_text_file(path)[0] == text
     
     def test_read_with_size_limit(self, tmp_path):
         """Test reading with maximum size limit."""

@@ -38,6 +38,7 @@ from typing import Any, TYPE_CHECKING
 from agent_system.utils.clip import clip_value, file_fingerprint, middle_cut
 from agent_system.paths import data_path
 from agent_system.tools.schema_based import SchemaBasedToolServer
+from agent_system.utils.params import bool_param
 from agent_system.utils.path_sandbox import remote_outside
 
 if TYPE_CHECKING:
@@ -373,17 +374,11 @@ class BlenderServer(SchemaBasedToolServer):
                     "supported": sorted(_EXPORTERS), "error_type": "ValueError"}
 
         name = params.get("filename") or f"export.{fmt}"
-        # Not bool(): the arguments are not validated, and bool("false") is True.
-        # Anything but a boolean is refused: guessing would export the wrong scope.
-        selected_only = params.get("selected_only")
-        if selected_only is None:
-            selected_only = False
-        elif isinstance(selected_only, str) and selected_only.lower() in ("true", "false"):
-            selected_only = selected_only.lower() == "true"
-        if not isinstance(selected_only, bool):
-            await status.error(self._short(f"selected_only {selected_only!r} is not a boolean"))
-            return {"status": "error", "error": "'selected_only' must be true or false",
-                    "error_type": "ValueError"}
+        try:
+            selected_only = bool_param(params, "selected_only")
+        except ValueError as exc:  # guessing would export the wrong scope
+            await status.error(self._short(str(exc)))
+            return {"status": "error", "error": str(exc), "error_type": "ValueError"}
         try:
             target = self._resolve_output(name)
             kwargs: dict[str, Any] = {"filepath": str(target), **spec["extra"]}

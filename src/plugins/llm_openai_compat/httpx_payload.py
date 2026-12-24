@@ -42,6 +42,7 @@ from agent_system.llm.message_roles import (
     rung_for_position,
 )
 from agent_system.llm.structured_output import ResponseFormat
+from agent_system.utils.multimodal_media import MediaLimits
 from agent_system.utils.reasoning_artifacts import (
     RESPONSES_ITEMS_FORMAT,
     own_tool_call_signatures_only,
@@ -272,6 +273,9 @@ class HTTPXPayloadMixin:
                 marker_budget -= sum(1 for _, m in plan if m)
             msg["content"] = parts
 
+    def _media_limits(self: HTTPXOpenAIClient) -> MediaLimits:
+        return openai_utils.media_limits(self.model, self.base_url, self._marker_style())
+
     def _create_multimodal_injection(self: HTTPXOpenAIClient, tool_msg) -> Optional[dict]:
         """Create injected user message for multimodal tool content.
 
@@ -288,7 +292,8 @@ class HTTPXPayloadMixin:
             tool_msg=tool_msg,
             supports_vision=check_vision_support(self.capabilities),
             model_name=self.model,
-            supports_audio=supports_audio
+            supports_audio=supports_audio,
+            limits=self._media_limits(),
         )
 
     # Fields accepted by the OpenAI Chat Completions API
@@ -649,18 +654,23 @@ class HTTPXPayloadMixin:
         Returns:
             Normalized content for OpenAI API
         """
-        # Check capabilities to determine what to allow
-        allow_audio = False
-        allow_video = False
-        if self.capabilities:
-            allow_audio = getattr(self.capabilities, 'audio_input', False)
-            allow_video = getattr(self.capabilities, 'video_input', False)
+        return openai_utils.normalize_message_content(content, **self._takes())
 
-        return openai_utils.normalize_message_content(
-            content,
-            allow_audio=allow_audio,
-            allow_video=allow_video
-        )
+    def _takes(self: HTTPXOpenAIClient) -> dict[str, Any]:
+        """What the model and the provider behind the route take, as the converters' keywords."""
+        return {"allow_audio": bool(getattr(self.capabilities, "audio_input", False)),
+                "allow_video": bool(getattr(self.capabilities, "video_input", False)),
+                "limits": self._media_limits()}
+
+    def _wire_content(self: HTTPXOpenAIClient, message: dict[str, Any]) -> Optional[dict[str, Any]]:
+        """Put the message's content into the form of the API; for a tool result with media in it, their user message."""
+        content = message.get("content")
+        if message.get("role") == "tool" and isinstance(content, list):
+            message["content"], shown = openai_utils.tool_result_content(content, message.get("name"), **self._takes())
+            return shown
+        if "content" in message:
+            message["content"] = self._filter_audio_from_content(content)
+        return None
 
     def _serialize_messages(self: HTTPXOpenAIClient, messages: list) -> list[dict[str, Any]]:
         """Serialize ChatMessage/dict history into API-ready message dicts (runs in worker thread)."""
@@ -671,14 +681,14 @@ class HTTPXPayloadMixin:
                 d = msg.model_dump(exclude_none=True, mode="json")
                 # Remove multimodal_content from serialized dict - it's processed separately
                 d.pop("multimodal_content", None)
-                # Filter out audio/video content - not supported by Chat Completions API
-                if "content" in d:
-                    d["content"] = self._filter_audio_from_content(d["content"])
+                shown = self._wire_content(d)
                 # Whitelist only API-accepted fields, sanitize tool_calls
                 d = self._sanitize_message_for_api(d)
                 self._own_reasoning_only(d, msg)
                 own_tool_call_signatures_only(d, msg, self.model)
                 injections.add(result, d)
+                if shown:
+                    injections.hold(shown)
 
                 # A tool result's images follow the run of tool messages as a user message
                 if getattr(msg, "role", None) == "tool" and getattr(msg, "multimodal_content", None):
@@ -687,12 +697,13 @@ class HTTPXPayloadMixin:
                         injections.hold(injection)
             elif isinstance(msg, dict):
                 d = dict(msg)
-                if "content" in d:
-                    d["content"] = self._filter_audio_from_content(d["content"])
+                shown = self._wire_content(d)
                 d = self._sanitize_message_for_api(d)
                 self._own_reasoning_only(d, msg)
                 own_tool_call_signatures_only(d, msg, self.model)
                 injections.add(result, d)
+                if shown:
+                    injections.hold(shown)
             else:
                 injections.add(result, dict(msg))
         injections.flush(result)

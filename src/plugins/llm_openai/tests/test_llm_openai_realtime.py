@@ -232,17 +232,34 @@ async def test_attachments_are_encoded_off_the_event_loop(monkeypatch):
     assert threads and threads[0] != threading.get_ident()
 
 
+#: A picture of one pixel.
+PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+
+
 def test_what_a_user_attaches():
     _, [item] = realtime_adapter.to_request_input([ChatMessage(role="user", content=[
         {"type": "text", "text": "What is this?"},
-        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64," + PNG}},
         {"type": "audio", "source": {"type": "base64", "media_type": "audio/wav", "data": "AAAA"}}])])
 
-    assert item == {"type": "message", "role": "user", "content": [
-        {"type": "input_text", "text": "What is this?"},
-        {"type": "input_image", "image_url": "data:image/png;base64,AAAA"},
-        {"type": "input_text", "text": realtime_adapter.AUDIO_NOTE}]}
+    *shown, note = item["content"]
+    assert (item["type"], item["role"]) == ("message", "user")
+    assert shown == [{"type": "input_text", "text": "What is this?"},
+                     {"type": "input_image", "image_url": "data:image/png;base64," + PNG}]
+    assert note["type"] == "input_text" and "audio input omitted" in note["text"] and "AAAA" not in note["text"]
 
+
+
+def test_an_image_in_an_assistant_message_becomes_a_note():
+    """The API takes images from the user only."""
+    _, items = realtime_adapter.to_request_input([ChatMessage(role="assistant", content=[
+        {"type": "text", "text": "here"},
+        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{PNG}"}},
+    ])])
+
+    [message] = items
+    assert [part["type"] for part in message["content"]] == ["output_text", "output_text"]
+    assert "image input omitted" in message["content"][1]["text"]
 
 def test_the_text_parts_of_a_tool_result_stay_apart():
     _, items = realtime_adapter.to_request_input([ChatMessage(role="tool", tool_call_id="c1", content=[

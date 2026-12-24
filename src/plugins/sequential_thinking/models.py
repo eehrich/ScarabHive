@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, overload
 
-from agent_system.utils.params import as_int
+from agent_system.utils.params import as_bool, as_int
 
 logger = logging.getLogger(__name__)
 
@@ -24,19 +24,6 @@ def _as_whole(value: Any, name: str, default: int | None = None) -> int | None:
     if number is None:
         raise ValueError(f"{name} must be a whole number, got {value!r}")
     return number
-
-
-def _as_flag(value: Any, default: bool, name: str) -> bool:
-    """A bool from a bool, 0/1 or the text true/false; else ValueError."""
-    if value is None:
-        return default
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, int) and value in (0, 1):
-        return bool(value)
-    if isinstance(value, str) and value.strip().lower() in ("true", "false"):
-        return value.strip().lower() == "true"
-    raise ValueError(f"{name} must be true or false, got {value!r}")
 
 
 @dataclass
@@ -120,18 +107,18 @@ def _read_thought_args(params: dict[str, Any]) -> ThoughtArgs:
 
     return ThoughtArgs(
         thought=params.get("thought", ""),
-        next_thought_needed=_as_flag(arg("next_thought_needed", "nextThoughtNeeded"), True,
-                                     "next_thought_needed"),
+        next_thought_needed=as_bool(arg("next_thought_needed", "nextThoughtNeeded"), True, strict=True,
+                                    name="next_thought_needed"),
         thought_number=_as_whole(arg("thought_number", "thoughtNumber"), "thought_number", 1),
         total_thoughts=_as_whole(arg("total_thoughts", "totalThoughts"), "total_thoughts", 5),
         session_id=arg("session_id", "sessionId"),
-        is_revision=_as_flag(arg("is_revision", "isRevision"), False, "is_revision"),
+        is_revision=as_bool(arg("is_revision", "isRevision"), strict=True, name="is_revision"),
         revises_thought=_as_whole(arg("revises_thought", "revisesThought"), "revises_thought"),
         branch_from_thought=_as_whole(arg("branch_from_thought", "branchFromThought"),
                                       "branch_from_thought"),
         branch_id=arg("branch_id", "branchId"),
-        needs_more_thoughts=_as_flag(arg("needs_more_thoughts", "needsMoreThoughts"), False,
-                                     "needs_more_thoughts"),
+        needs_more_thoughts=as_bool(arg("needs_more_thoughts", "needsMoreThoughts"), strict=True,
+                                    name="needs_more_thoughts"),
         idempotency_key=arg("idempotency_key", "idempotencyKey"),
     )
 

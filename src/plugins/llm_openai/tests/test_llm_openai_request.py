@@ -14,7 +14,8 @@ from plugins.llm_openai.provider import build_openai
 ANSWER = status(200, json.dumps({"id": "x", "object": "chat.completion", "created": 0, "model": "m", "choices": [
     {"index": 0, "message": {"role": "assistant", "content": "da"}, "finish_reason": "stop"}]}))
 HI = [ChatMessage(role="user", content="hi")]
-PIXEL = "data:image/png;base64,iVBORw0KGgo="
+PIXEL = ("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSu"
+         "QmCC")
 
 
 async def sent(messages, tools=(), streaming=False, **options) -> dict:
@@ -57,19 +58,46 @@ async def test_the_mark_of_a_cache_breakpoint_is_not_sent(content, expected):
     assert system["content"] == expected
 
 
-async def test_images_go_and_what_the_api_does_not_take_stays_here():
+async def test_images_go_and_a_note_stands_for_what_the_api_does_not_take():
     content = [{"type": "text", "text": "What is it?"}, {"type": "image_url", "image_url": {"url": PIXEL}},
                {"type": "video", "video_url": "data:video/mp4;base64,AAAA"}]
     [message] = (await sent([ChatMessage(role="user", content=content)]))["messages"]
 
-    assert message["content"] == content[:2]
+    *shown, note = message["content"]
+    assert shown == content[:2]
+    assert note["type"] == "text" and "video input omitted" in note["text"] and "AAAA" not in note["text"]
 
 
-async def test_a_message_of_which_nothing_can_be_sent_is_an_empty_text():
+async def test_a_message_without_parts_is_an_empty_text():
     """The API refuses an empty list of parts."""
-    [message, _] = (await sent([ChatMessage(role="user", content=[{"type": "video", "video_url": "x"}]), *HI]))["messages"]
+    [message, _] = (await sent([ChatMessage(role="user", content=[]), *HI]))["messages"]
 
     assert message["content"] == ""
+
+
+@pytest.mark.parametrize("hears", [True, False], ids=["hears", "does not hear"])
+async def test_a_recording_goes_to_a_model_that_hears(hears):
+    recording = {"type": "audio", "audio_url": "data:audio/mpeg;base64,SUQz", "media_type": "audio/mpeg"}
+    [message] = (await sent([ChatMessage(role="user", content=[recording])],
+                            capabilities=ModelCapabilitiesConfig(audio_input=hears)))["messages"]
+
+    [part] = message["content"]
+    if hears:
+        assert part == {"type": "input_audio", "input_audio": {"data": "SUQz", "format": "mp3"}}
+    else:
+        assert part["type"] == "text" and "audio input omitted" in part["text"]
+
+
+async def test_an_image_in_a_tool_s_answer_follows_it_as_a_user_message():
+    calls = [{"id": "a", "type": "function", "function": {"name": "render", "arguments": "{}"}}]
+    answer = [{"type": "text", "text": "done"}, {"type": "image_url", "image_url": {"url": PIXEL}}]
+    messages = (await sent([*HI, ChatMessage(role="assistant", content="", tool_calls=calls),
+                            ChatMessage(role="tool", name="render", tool_call_id="a", content=answer)],
+                           capabilities=ModelCapabilitiesConfig(image_input=True)))["messages"]
+
+    assert [message["role"] for message in messages] == ["user", "assistant", "tool", "user"]
+    assert isinstance(messages[2]["content"], str) and "done" in messages[2]["content"]
+    assert {"type": "image_url", "image_url": {"url": PIXEL}} in messages[3]["content"]
 
 
 async def test_the_name_of_a_speaker_goes_out():

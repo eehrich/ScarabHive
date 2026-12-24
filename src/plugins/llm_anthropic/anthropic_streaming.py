@@ -82,7 +82,8 @@ class AnthropicStreamingMixin:
                 logger.debug(f"Failed to report LLM status: {e}")
         
         self._require_response_format(response_format)
-        system_prompt, converted_messages = self._convert_messages(messages)
+        # Attachments are read, converted and encoded here: not on the event loop.
+        system_prompt, converted_messages = await asyncio.to_thread(self._convert_messages, messages)
         anthropic_tools = self._convert_tools(tools) if tools else []
         self._cap_anthropic_cache(system_prompt, converted_messages, anthropic_tools)
 
@@ -327,7 +328,7 @@ class AnthropicStreamingMixin:
                             and BINDING_REFUSAL in error_str.lower()):
                         binding_healed = True
                         n = thinking_layout.strip_from_refused(messages, request_kwargs["messages"], error_str)
-                        system_prompt, converted_messages = self._convert_messages(messages)
+                        system_prompt, converted_messages = await asyncio.to_thread(self._convert_messages, messages)
                         self._cap_anthropic_cache(system_prompt, converted_messages, anthropic_tools)
                         request_kwargs["messages"] = converted_messages
                         logger.warning("[Anthropic] Thinking bound to an edited history refused: "

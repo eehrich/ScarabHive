@@ -189,24 +189,33 @@ The image shows a bar chart with quarterly sales data...
 
 ### Image Encoding
 
-Images are automatically:
-1. **Validated** for format and size
-2. **Encoded** to base64 for transmission to LLM APIs
-3. **Included** in message content alongside text
+An image is read by its bytes, not by its extension, and on its way to the model:
+1. **Converted** if it is no PNG, JPEG or WebP: those three are what every vision API takes, so GIF (first frame),
+   BMP, TIFF and other formats become PNG. One with more than 89 megapixels is not decoded (a JPEG may have more).
+   Gemini also takes HEIC and HEIF: such a picture goes there as it is, on the other routes it cannot be shown
+2. **Made smaller** if the provider refuses its size: for Claude, on its own API or behind a router, an image over
+   5 MB (base64) or over 3000 pixels a side goes out as a smaller JPEG (WebP if it is transparent). One line behind the
+   image tells the model, with both sizes
+3. **Encoded** to base64 and sent in the message, beside the text
+
+An image that cannot be shown -- the file is gone, is no image, cannot be made to fit, or the model takes none -- is
+never left out silently: a line in its place names the file and the reason. So does one for audio and video:
+- **Audio** goes out if the model takes it (`audio_input`): as WAV or MP3, another format is converted, which needs
+  ffmpeg (not for Gemini, which takes more formats). Where that fails, a router gets the recording as it is; for
+  OpenAI's own API the line goes in its place
+- **Video** in a message goes to Gemini, and to a router if the model declares `video_input`. On the other routes, and
+  for a video a tool returned everywhere but on Gemini, the model reads the line
 
 ### Supported Formats
 
-Standard web image formats are supported:
-- **JPEG** (.jpg, .jpeg)
-- **PNG** (.png)
-- **GIF** (.gif) - first frame used for static analysis
-- **WebP** (.webp)
-
-**Note:** TIFF, BMP, and other formats are NOT supported by most vision APIs.
+- **JPEG** (.jpg, .jpeg, .jfif, .jpe), **PNG** (.png) and **WebP** (.webp) are sent as they are
+- **GIF** (.gif, first frame), **BMP** (.bmp) and **TIFF** (.tif, .tiff) are sent as PNG
+- **HEIC** and **HEIF** reach Gemini only, as a data URL in a message; an upload of a .heic file is refused
 
 ### Size Limits
 
-Size limits vary by model and are enforced by the provider, not by `/run` (`capabilities.max_image_size` only describes them):
+Size limits vary by model and are enforced by the provider, not by `/run` (`capabilities.max_image_size` only describes
+them); only for Claude the server scales an image down by itself (see above):
 - **GPT-5**: 20 MB per image
 - **GPT-5-mini**: 5 MB per image
 - **Custom models**: Check config
@@ -320,9 +329,7 @@ my-custom-vision-model:
 **Cause:** Neither the file's MIME type nor its extension is one of the image, audio or text types
 the WebUI knows
 
-**Solution:** 
-- Convert image to JPEG or PNG
-- Verify file extension matches actual format
+**Solution:** give the file the extension of its format, or convert it to JPEG or PNG
 
 ### Error: "Image too large"
 
@@ -369,7 +376,6 @@ the WebUI knows
 - **Resize** large images to 2000px max dimension
 - **Compress** JPEGs to 80-90% quality
 - **Use PNG** only for screenshots/text-heavy images
-- **Convert** non-web formats (TIFF, BMP) to JPEG/PNG
 
 ### 2. Clear Prompts
 
@@ -447,21 +453,19 @@ except requests.HTTPError as e:
 
 ## Advanced Usage
 
-### Audio/Video Support (Future)
-
-The message structure supports audio and video content types:
+### Audio and Video
 
 ```python
 from agent_system.llm.models import AudioContent, VideoContent
 
-# Audio message (when models support it)
-AudioContent(audio_url="...")
-
-# Video message (when models support it)
-VideoContent(video_url="...")
+AudioContent(audio_url="data:audio/mpeg;base64,...")
+VideoContent(video_url="data:video/mp4;base64,...")
 ```
 
-These are prepared for future model capabilities but not yet functional.
+Audio goes to a model that declares `capabilities.audio_input`. OpenAI's formats take WAV and MP3; another recording is
+converted to MP3 for them, which needs `pydub` and `ffmpeg` -- without them it is sent as what it is, and the provider may
+refuse it. Gemini takes FLAC, OGG, AAC and AIFF as well. Video goes to Gemini and through OpenRouter; every other route
+puts a line in its place.
 
 ## See Also
 

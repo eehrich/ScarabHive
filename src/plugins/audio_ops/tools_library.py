@@ -7,6 +7,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from agent_system.utils.media_types import MEDIA_TYPES
 from agent_system.utils.multimodal_media import DEFAULT_MAX_AUDIO_SIZE_MB
 
 from .base import AudioOpsBase
@@ -300,13 +301,5 @@ class LibraryTools(AudioOpsBase):
 
     def _get_mime_type(self, filepath: Path) -> str:
         """Get MIME type for audio file."""
-        ext = filepath.suffix.lower()
-        mime_map = {
-            ".wav": "audio/wav",
-            ".mp3": "audio/mpeg",
-            ".flac": "audio/flac",
-            ".ogg": "audio/ogg",
-            ".m4a": "audio/mp4",
-            ".aac": "audio/aac",
-        }
-        return mime_map.get(ext, "audio/unknown")
+        kind, mime = MEDIA_TYPES.get(filepath.suffix.lower(), ("", ""))
+        return mime if kind == "audio" else "audio/unknown"

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional
 
 from agent_system.utils.id import short_hash
+from agent_system.utils.text_decoding import text_encoding
 
 # The loader's one logger, the name it reported under before it was split into modules: a filter
 # on load_settings.__module__ (the agent editor's quiet_loader) must keep catching all of it.
@@ -48,12 +49,6 @@ def _handed_on() -> dict[str, str]:
 
 
 _secrets_from_file: dict[str, str] = _handed_on()
-
-
-def text_encoding(data: bytes) -> str:
-    """How a file written by hand is decoded: UTF-16 where it starts with that BOM -- what PowerShell 5.1's `>`
-    writes -- else UTF-8, with a BOM or without (utf-8-sig drops one). Secrets files and the local layer alike."""
-    return "utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
 
 
 def _secrets_file_entries(path: Path, skipped: Optional[list[str]] = None) -> list[tuple[str, str]]:

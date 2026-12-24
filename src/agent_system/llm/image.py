@@ -19,6 +19,7 @@ from agent_system.llm import hook_notify
 from agent_system.llm.factory import profile_model
 from agent_system.llm.tls import network_ssl_verify
 from agent_system.utils.io import atomic_write_bytes
+from agent_system.utils.media_types import sniff_image
 
 #: Supported raster image formats (MIME -> canonical file extension).
 IMAGE_EXTENSIONS: dict[str, str] = {
@@ -45,17 +46,12 @@ def detect_image_mime(data: bytes) -> str:
     input fails cryptically at the provider, and an untrusted response payload
     must not be written under an image MIME without matching bytes.
     """
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
-    if data.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg"
-    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        return "image/webp"
-    if data.startswith((b"GIF87a", b"GIF89a")):
-        return "image/gif"
-    raise ValueError(
-        f"Unrecognised image container (starts with {data[:8]!r}); "
-        "expected PNG, JPEG, WEBP or GIF")
+    mime = sniff_image(data)
+    if mime is None:
+        raise ValueError(
+            f"Unrecognised image container (starts with {data[:8]!r}); "
+            "expected PNG, JPEG, WEBP or GIF")
+    return mime
 
 
 def image_dimensions(data: bytes) -> tuple[Optional[int], Optional[int]]:

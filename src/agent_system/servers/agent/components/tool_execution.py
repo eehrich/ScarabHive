@@ -282,7 +282,7 @@ class ToolExecutionManager:
             # rejected, not repaired, and the model sends the call again.
             params: Dict[str, Any] = {}
             parse_problem = ""
-            if isinstance(raw_args, str) and raw_args:
+            if raw_args and isinstance(raw_args, (str, dict)):
                 parsed, parse_problem = parse_tool_arguments(raw_args)
                 if parsed is None:
                     logger.warning(
@@ -291,8 +291,6 @@ class ToolExecutionManager:
                     )
                 else:
                     params = parsed
-            elif isinstance(raw_args, dict):
-                params = raw_args
             json_parse_failed = bool(parse_problem)
 
             # SECURITY: runtime params (_session_id, _agent, _request_id, ...) are

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import sys
+import threading
 from pathlib import Path
 
 import httpx
@@ -265,6 +266,19 @@ class TestTheHealDoesNotUndoTheTierDrop:
                        httpx.Response(200, json=OK_BODY)])
         await _client(max_retries=2, service_tier=None).chat_tools(MESSAGES, [])
         assert t.calls == 4
+
+    @pytest.mark.parametrize("refusal", [
+        httpx.Response(400, text=ENC_400), httpx.Response(200, json={"error": {"message": ENC_400}})],
+        ids=["status", "body"])
+    async def test_the_healed_history_is_converted_off_the_event_loop_too(self, transport, refusal):
+        t = transport([refusal, httpx.Response(200, json=OK_BODY)])
+        client = _client(service_tier=None)
+        convert, threads = client._messages_to_input, []
+        client._messages_to_input = lambda *args: threads.append(threading.get_ident()) or convert(*args)
+        await client.chat_tools(MESSAGES, [])
+
+        assert t.calls == 2
+        assert len(threads) == 2 and threading.get_ident() not in threads
 
     async def test_the_heal_happens_only_once(self, transport):
         """A second identical 400 must become a real error, not an endless

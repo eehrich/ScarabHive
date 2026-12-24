@@ -1,5 +1,11 @@
 """Tests for openai_utils content normalization."""
+import pytest
+
 from plugins.llm_common import openai_utils
+
+
+#: A picture of one pixel.
+PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
 
 
 class TestNormalizeContentItem:
@@ -58,52 +64,68 @@ class TestNormalizeContentItem:
         """image_url without detail key."""
         item = {
             "type": "image_url",
-            "image_url": {"url": "data:image/png;base64,abc123"}
+            "image_url": {"url": f"data:image/png;base64,{PNG}"}
         }
         result = openai_utils.normalize_content_item(item)
         
         assert result["type"] == "image_url"
-        assert result["image_url"] == {"url": "data:image/png;base64,abc123"}
+        assert result["image_url"] == {"url": f"data:image/png;base64,{PNG}"}
 
-    def test_audio_returns_none(self):
-        """Audio items return None (filtered out) by default."""
-        item = {"type": "audio", "audio": {"data": "base64data"}}
+    @pytest.mark.parametrize("item", [
+        {"type": "audio", "source": {"data": "base64data"}},
+        {"type": "input_audio", "input_audio": {"data": "base64data", "format": "mp3"}},
+        {"type": "video", "video_url": "data:video/mp4;base64,base64data"},
+    ])
+    def test_what_the_model_does_not_take_leaves_a_note(self, item, caplog):
+        """The model is told that something was attached; so is the log. The payload never travels as text."""
         result = openai_utils.normalize_content_item(item)
-        assert result is None
+        assert result["type"] == "text"
+        assert "input omitted" in result["text"] and "base64data" not in result["text"]
+        assert "left out of the request" in caplog.text
 
-    def test_video_returns_none(self):
-        """Video items return None (filtered out) by default."""
-        item = {"type": "video", "video": {"url": "http://example.com/v.mp4"}}
-        result = openai_utils.normalize_content_item(item)
-        assert result is None
+    def test_an_image_given_as_source_becomes_a_data_url(self):
+        item = {"type": "image", "source": {"type": "base64", "media_type": "image/webp", "data": PNG}, "name": "x.webp"}
+        assert openai_utils.normalize_content_item(item) == {
+            "type": "image_url", "image_url": {"url": f"data:image/png;base64,{PNG}"}}
+
+    def test_audio_without_data_leaves_a_note_instead_of_an_unknown_part(self):
+        result = openai_utils.normalize_content_item({"type": "audio", "audio_url": "https://h.example/a.mp3"}, allow_audio=True)
+        assert result["type"] == "text" and "audio input omitted" in result["text"]
+
+    @pytest.mark.parametrize("mime, short", [("audio/mp4", "m4a"), ("audio/x-flac", "flac"), ("audio/ogg", "ogg")])
+    def test_the_wire_gets_the_short_name_of_the_format(self, mime, short):
+        """The part after the slash is no format name: an API knows m4a and flac, not mp4 or x-flac."""
+        item = {"type": "audio", "source": {"type": "base64", "media_type": mime, "data": "QUJD"}}
+        result = openai_utils.normalize_content_item(item, allow_audio=True)
+        assert result == {"type": "input_audio", "input_audio": {"data": "QUJD", "format": short}}
 
     def test_audio_allowed_when_flag_set(self):
         """Audio items are converted to input_audio format when allow_audio=True."""
-        item = {"type": "audio", "audio_url": "data:audio/mp3;base64,base64data"}
+        item = {"type": "audio", "audio_url": "data:audio/mp3;base64,QUJD"}
         result = openai_utils.normalize_content_item(item, allow_audio=True)
         # Should be converted to input_audio format
         assert result["type"] == "input_audio"
-        assert result["input_audio"]["data"] == "base64data"
+        assert result["input_audio"]["data"] == "QUJD"
         assert result["input_audio"]["format"] == "mp3"
 
     def test_video_allowed_when_flag_set(self):
-        """Video items are kept when allow_video=True."""
+        """Whatever shape it came in, it goes out in the one routers document."""
         item = {"type": "video", "video": {"url": "http://example.com/v.mp4"}}
         result = openai_utils.normalize_content_item(item, allow_video=True)
-        assert result == item
+        assert result == {"type": "video_url", "video_url": {"url": "http://example.com/v.mp4"}}
 
     def test_input_audio_allowed_when_flag_set(self):
         """input_audio type is also kept when allow_audio=True (already correct format)."""
-        item = {"type": "input_audio", "input_audio": {"data": "base64data", "format": "mp3"}}
+        item = {"type": "input_audio", "input_audio": {"data": "QUJD", "format": "mp3"}}
         result = openai_utils.normalize_content_item(item, allow_audio=True)
         assert result == item
 
     def test_audio_conversion_wav_format(self):
         """Audio items with wav format are converted correctly."""
-        item = {"type": "audio", "audio_url": "data:audio/wav;base64,wavdata123"}
+        item = {"type": "audio", "audio_url": "data:audio/wav;base64,QUJD"}
         result = openai_utils.normalize_content_item(item, allow_audio=True)
         assert result["type"] == "input_audio"
-        assert result["input_audio"]["data"] == "wavdata123"
+        assert result["input_audio"]["data"] == "QUJD"
         assert result["input_audio"]["format"] == "wav"
 
     def test_audio_conversion_mpeg_to_mp3(self):
@@ -113,18 +135,16 @@ class TestNormalizeContentItem:
         assert result["type"] == "input_audio"
         assert result["input_audio"]["format"] == "mp3"
 
-    def test_unknown_type_passthrough(self):
-        """Unknown types pass through unchanged."""
-        item = {"type": "custom", "data": "value"}
-        result = openai_utils.normalize_content_item(item)
-        assert result == item
+    def test_an_unknown_type_leaves_a_note(self):
+        """The API refuses the whole request over it."""
+        result = openai_utils.normalize_content_item({"type": "custom", "data": "value"})
+        assert result["type"] == "text" and "unknown kind of content" in result["text"] and "value" not in result["text"]
 
 
 class TestNormalizeContentList:
     """Test normalize_content_list function."""
 
-    def test_filters_audio_and_video(self):
-        """Audio and video items are filtered out by default."""
+    def test_audio_and_video_leave_notes_in_their_place(self):
         content = [
             {"type": "text", "text": "Hello"},
             {"type": "audio", "audio": {"data": "base64"}},
@@ -133,13 +153,14 @@ class TestNormalizeContentList:
         ]
         result = openai_utils.normalize_content_list(content)
         
-        assert len(result) == 2
+        assert [part["text"].split(":")[0] for part in result] == [
+            "Hello", "[audio input omitted", "World", "[video input omitted"]
 
     def test_keeps_audio_when_allowed(self):
         """Audio items are converted to input_audio format when allow_audio=True."""
         content = [
             {"type": "text", "text": "Hello"},
-            {"type": "audio", "audio_url": "data:audio/mp3;base64,audiodata"},
+            {"type": "audio", "audio_url": "data:audio/mp3;base64,QUJD"},
             {"type": "text", "text": "World"},
         ]
         result = openai_utils.normalize_content_list(content, allow_audio=True)
@@ -147,7 +168,7 @@ class TestNormalizeContentList:
         assert len(result) == 3
         # Audio should be converted to input_audio format
         assert result[1]["type"] == "input_audio"
-        assert result[1]["input_audio"]["data"] == "audiodata"
+        assert result[1]["input_audio"]["data"] == "QUJD"
         assert result[1]["input_audio"]["format"] == "mp3"
 
     def test_keeps_video_when_allowed(self):
@@ -161,7 +182,7 @@ class TestNormalizeContentList:
         assert len(result) == 2
         assert result[0]["type"] == "text"
         assert result[0]["text"] == "Hello"
-        assert result[1]["type"] == "video"
+        assert result[1]["type"] == "video_url"
 
     def test_converts_text_files(self):
         """text_file items are converted."""
@@ -208,15 +229,15 @@ class TestNormalizeMessageContent:
         # Single text item gets simplified to string
         assert result == "Hello"
 
-    def test_list_content_filters_audio(self):
-        """List content filters audio, single text item becomes string."""
+    def test_a_note_stays_beside_the_text(self):
+        """Not simplified to the text alone: the note would be lost."""
         content = [
             {"type": "text", "text": "Hello"},
             {"type": "audio", "audio": {"data": "base64"}}
         ]
         result = openai_utils.normalize_message_content(content)
-        # After filtering audio, only one text item remains -> string
-        assert result == "Hello"
+        assert result[0] == {"type": "text", "text": "Hello"}
+        assert "audio input omitted" in result[1]["text"]
 
     def test_list_content_multiple_items_stays_list(self):
         """List with multiple non-audio items stays as list."""
@@ -237,45 +258,3 @@ class TestNormalizeMessageContent:
         """Empty list becomes empty string."""
         result = openai_utils.normalize_message_content([])
         assert result == ""
-
-
-class TestNormalizeMessages:
-    """Test normalize_messages function."""
-
-    def test_normalizes_all_message_contents(self):
-        """All message contents are normalized."""
-        messages = [
-            {"role": "user", "content": [
-                {"type": "text", "text": "Hello"},
-                {"type": "audio", "audio": {"data": "base64"}}
-            ]},
-            {"role": "assistant", "content": "Response"}
-        ]
-        result = openai_utils.normalize_messages(messages)
-        
-        assert len(result) == 2
-        assert len(result[0]["content"]) == 1
-        assert result[1]["content"] == "Response"
-
-    def test_preserves_other_message_fields(self):
-        """Other message fields like role, name, tool_calls are preserved."""
-        messages = [
-            {
-                "role": "assistant",
-                "content": "Response",
-                "tool_calls": [{"id": "123", "type": "function"}]
-            }
-        ]
-        result = openai_utils.normalize_messages(messages)
-        
-        assert result[0]["tool_calls"] == [{"id": "123", "type": "function"}]
-
-    def test_drops_bookkeeping_and_unset_fields(self):
-        """A dumped ChatMessage carries fields no API accepts."""
-        messages = [{"role": "assistant", "content": "Response", "tool_calls": None,
-                     "timestamp": "2026-09-11T00:00:00Z", "served_by": "DeepInfra"},
-                    {"role": "tool", "content": "result", "tool_call_id": "call_1",
-                     "name": "lookup", "served_by": None}]
-        assert openai_utils.normalize_messages(messages) == [
-            {"role": "assistant", "content": "Response"},
-            {"role": "tool", "content": "result", "tool_call_id": "call_1", "name": "lookup"}]
