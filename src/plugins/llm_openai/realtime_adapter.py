@@ -1,11 +1,7 @@
 """ChatMessage <-> OpenAI Realtime API (GA) conversion.
 
-A request is ONE ``response.create`` with ``conversation: "none"``: the whole
-history travels as ``input`` items, so no item has to be created and
-confirmed one by one, and nothing of an earlier call lingers on the server.
-The result is read from ``response.done`` -- its ``output`` holds every item
-complete (text, tool name, arguments); the streamed deltas are only for the
-live view.
+A request is one ``response.create`` with ``conversation: "none"`` and the whole history as ``input`` items. The
+result is read from ``response.done``, whose ``output`` holds every item complete; the deltas are for the live view.
 """
 from __future__ import annotations
 
@@ -165,13 +161,17 @@ def to_openai_usage(usage: dict[str, Any] | None) -> dict[str, Any] | None:
     return mapped
 
 
-def outcome(response: dict[str, Any]) -> tuple[str | None, dict[str, Any] | None]:
-    """(finish_reason, error) of a finished response.
+def refusal_text(response: dict[str, Any]) -> str:
+    """What a finished response says in place of an answer."""
+    return "".join(part.get("refusal") or "" for item in response.get("output") or []
+                   for part in item.get("content") or [] if part.get("type") == "refusal")
 
-    A response cut at ``max_output_tokens`` or by the content filter keeps
-    what it produced and says why, as Chat Completions does ("length",
-    "content_filter") -- the agent loop decides what that means. Anything
-    else that did not complete is an error in the shape the server reads.
+
+def outcome(response: dict[str, Any]) -> tuple[str | None, dict[str, Any] | None]:
+    """(finish_reason, error) of a finished response; both None for a complete one.
+
+    A response cut at ``max_output_tokens`` or by the content filter keeps what it produced and says why, as Chat
+    Completions does. Anything else that did not complete is an ``error`` object.
     """
     status = response.get("status")
     if status in (None, "completed"):
@@ -183,6 +183,6 @@ def outcome(response: dict[str, Any]) -> tuple[str | None, dict[str, Any] | None
     if status == "incomplete" and reason == "content_filter":
         return "content_filter", None
     error = details.get("error") or {}
-    return None, {"error": True,
-                  "type": error.get("type") or f"realtime_{status}",
-                  "message": f"realtime response {status}: {error.get('code') or reason or details}"}
+    why = error.get("message") or error.get("code") or reason or "no reason given"
+    return None, {**error, "type": error.get("type") or f"realtime_{status}",
+                  "message": f"realtime response {status}: {why}"}

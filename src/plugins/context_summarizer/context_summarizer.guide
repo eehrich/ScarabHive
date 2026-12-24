@@ -321,7 +321,8 @@ pays the rest of the (now much shorter) conversation in full once, and
 from then on the history grows append-only again until the next run. The
 summaries themselves cost one call of the summarizing model per chunk --
 at most 10 per run by default (more only when a turn's messages from a
-person split the older part into more pieces than that). The pause between automatic runs (500
+person split the older part into more pieces than that). A chunk whose call
+fails or brings an empty text keeps its messages. The pause between automatic runs (500
 seconds in the shipped setup) keeps a rejected run from repeating on
 every step. After an applied run the session's measured token figures
 are marked stale, so later hooks and check_stats go by the estimate until

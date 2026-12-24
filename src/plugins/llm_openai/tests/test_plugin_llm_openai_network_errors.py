@@ -1,38 +1,44 @@
-"""A raw ssl.SSLError mid-stream -- the SDK reads the body unwrapped -- is retried like a lost connection; a
-certificate that failed verification, which the SDK wraps in its APIConnectionError, is not, and still reaches the
-fallback chain typed."""
+"""A connection that breaks is asked again also when the SDK does not wrap the error; a refused certificate is not."""
 import ssl
 
 import httpx
 import openai
+import pytest
 
-from agent_system.llm.models import LLMConnectionError
+from agent_system.llm.models import ChatMessage, LLMConnectionError
+from plugins.llm_common.tests.llm_upstream import ask
 from plugins.llm_openai.openai_client import OpenAIAsyncClient
 
-
-def _client() -> OpenAIAsyncClient:
-    return OpenAIAsyncClient(model="gpt-4", api_key="test-key", base_url="https://api.openai.com/v1")
-
-
-def _sdk_wrapped_certificate_failure() -> openai.APIConnectionError:
-    request = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
-    cert = ssl.SSLCertVerificationError(1, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed")
-    try:
-        try:
-            raise httpx.ConnectError(str(cert)) from cert
-        except httpx.ConnectError as connect:
-            raise openai.APIConnectionError(request=request) from connect
-    except openai.APIConnectionError as wrapped:
-        return wrapped
+RECORD = ssl.SSLError(1, "[SSL: SSLV3_ALERT_BAD_RECORD_MAC] sslv3 alert bad record mac")
+CERTIFICATE = ssl.SSLCertVerificationError(1, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed")
 
 
-def test_a_bad_record_mac_mid_stream_is_retried():
-    error = ssl.SSLError(1, "[SSL: SSLV3_ALERT_BAD_RECORD_MAC] sslv3 alert bad record mac")
-    assert _client()._retry_wait(error, 1) is not None
-    assert isinstance(_client()._final_error(error, 3), LLMConnectionError)
+class BrokenBody(httpx.AsyncByteStream):
+    async def __aiter__(self):
+        yield b": connected\n\n"
+        raise RECORD
 
 
-def test_a_failed_certificate_is_not_retried_but_typed():
-    error = _sdk_wrapped_certificate_failure()
-    assert _client()._retry_wait(error, 1) is None
-    assert isinstance(_client()._final_error(error, 1), LLMConnectionError)
+def _refuse(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError(str(CERTIFICATE)) from CERTIFICATE
+
+
+@pytest.mark.parametrize("streaming", [True, False], ids=["stream", "whole"])
+@pytest.mark.parametrize("answer, hits, said", [
+    (lambda request: httpx.Response(200, stream=BrokenBody()), 3, "bad record mac"),
+    (_refuse, 1, "certificate verify failed"),
+], ids=["tls record", "certificate"])
+async def test_a_broken_connection(answer, hits, said, streaming):
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return answer(request)
+
+    client = OpenAIAsyncClient(model="m", api_key="k", max_attempts=3, base_backoff=0, min_backoff=0)
+    client._client = openai.AsyncOpenAI(api_key="k", max_retries=0,
+                                        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    with pytest.raises(LLMConnectionError, match=said):
+        await ask(client, streaming, [ChatMessage(role="user", content="hi")])
+
+    assert len(seen) == hits

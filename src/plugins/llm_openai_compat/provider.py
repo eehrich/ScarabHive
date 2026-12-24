@@ -26,14 +26,10 @@ OPENAI_URL = "https://api.openai.com/v1"
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
 
 
-def _timeout_config(cfg: "LLMModelConfig", default_read: float,
-                    default_write: float) -> HTTPXTimeoutConfig:
-    # exclude_unset: a key the entry does not set falls back below. A full
-    # dump carried the pydantic defaults instead, so request_timeout and the
-    # route's own read/write defaults never applied once any key was set.
+def timeout_config(cfg: "LLMModelConfig", default_read: float, default_write: float) -> HTTPXTimeoutConfig:
+    """The timeouts of a model entry, with the route's own defaults for what the entry does not set."""
+    # As set in the entry: both fields have model defaults, which would hide the route's.
     ht = cfg.httpx_timeouts.model_dump(exclude_unset=True) if cfg.httpx_timeouts else {}
-    # Set in the entry, not merely present: the field has a model default
-    # (120), and truthiness left the route's own default unreachable.
     read_default = (float(cfg.request_timeout)
                     if "request_timeout" in cfg.model_fields_set and cfg.request_timeout
                     else default_read)
@@ -74,7 +70,7 @@ def build_openai_httpx(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None)
         **temp_kw,
         api_key=api_key,
         base_url=base_url,
-        timeout_config=_timeout_config(cfg, default_read=180.0, default_write=10.0),
+        timeout_config=timeout_config(cfg, default_read=180.0, default_write=10.0),
         max_retries=1,  # 2 attempts total — faster fallback on 5xx (e.g. DeepSeek 504)
         retry_backoff=1.0,
         verify=ssl_verify,
@@ -135,7 +131,7 @@ def build_openai_responses(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = N
         context_window=cfg.context_window or 200000,
         request_timeout=cfg.request_timeout or 600,
         ssl_verify=ssl_verify if ssl_verify is not None else True,
-        timeout_config=_timeout_config(cfg, default_read=600.0, default_write=30.0),
+        timeout_config=timeout_config(cfg, default_read=600.0, default_write=30.0),
         capabilities=cfg.capabilities,
         parallel_tool_calls=cfg.parallel_tool_calls,
         thinking_level=cfg.thinking_level,

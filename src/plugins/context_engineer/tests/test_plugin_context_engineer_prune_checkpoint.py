@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from agent_system.hooks import HookContext, HookType
-from agent_system.llm.models import ChatMessage
+from agent_system.llm.models import ChatMessage, LLMServerError
 from plugins.context_engineer import checkpoint as checkpoint_module
 from plugins.context_engineer import compaction as compaction_module
 from plugins.context_engineer import compaction_config as compaction_config_module
@@ -258,17 +258,15 @@ class FakeLLM:
         if self.on_post_response:
             await self.on_post_response({"provider": "fake", "model": "cheap-model",
                                           "usage": {"prompt_tokens": 900, "completion_tokens": 120}})
+        if isinstance(self.answer, Exception):
+            raise self.answer
         return self.answer
-
-
-#: What llm_openai's chat() returns for a failed call: an error as the answer's text.
-LLM_ERROR = json.dumps({"_llm_error": {"error": True, "message": "quota exceeded"}})
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("answer, written", [
     ("## Objective\n- written by the profile", ["## Objective\n- written by the profile"]),
-    (LLM_ERROR, [None]),   # taken as text, the error replaced the work state and emptied the pending batch
+    (LLMServerError("no answer"), [None]),
 ])
 async def test_the_profile_set_for_an_agent_writes_the_checkpoint_through_the_hook(tmp_path, monkeypatch,
                                                                                    answer, written):

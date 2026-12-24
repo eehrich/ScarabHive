@@ -1,7 +1,3 @@
-# llm_router plugin manifest — metadata + Python requirements in one file.
-# Read by agent_system.plugins.plugin_manifest; pip requirements (if any)
-# go in a `dependencies = [...]` line and are aggregated into the build by
-# scripts/aggregate_plugin_deps.py.
 [plugin]
 name = "llm_router"
 version = "1.0.0"

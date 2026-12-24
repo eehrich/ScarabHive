@@ -2,7 +2,7 @@
 import pytest
 
 from agent_system.llm.models import LLMServerError
-from plugins.llm_common.answers import answer_text
+from plugins.llm_common.answers import answer_text, passing_failure
 
 
 @pytest.mark.parametrize("result, text", [
@@ -27,3 +27,21 @@ def test_what_is_no_answer_raises(result, said):
     with pytest.raises(LLMServerError, match=said) as raised:
         answer_text(result, provider="p", model="m")
     assert (raised.value.provider, raised.value.model) == ("p", "m")
+
+
+@pytest.mark.parametrize("error, status", [
+    ({"code": 429, "message": "m"}, 429), ({"code": 500, "message": "m"}, 500), ({"code": "server_error"}, 0),
+    ({"code": "x", "type": "server_error"}, 0), ("upstream timeout", 0), ({}, 0),
+])
+def test_an_upstream_error_that_passes(error, status):
+    failure = passing_failure(error, provider="p", model="m")
+    assert (failure.status_code, failure.provider, failure.model) == (status, "p", "m") and str(failure)
+
+
+@pytest.mark.parametrize("error", [
+    {"code": 400, "message": "server error in your schema"}, {"code": "context_length_exceeded", "message": "m"},
+    {"type": "invalid_request_error", "message": "the server says no"}, {"code": "content_filter"},
+    {"code": 10054, "message": "m"},
+])
+def test_an_upstream_error_that_every_attempt_would_get(error):
+    assert passing_failure(error) is None

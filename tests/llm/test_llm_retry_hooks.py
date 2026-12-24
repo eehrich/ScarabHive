@@ -12,7 +12,6 @@ Tests cover:
 3. GeminiClient retry hooks
 4. GeminiSDKClient retry hooks
 5. AnthropicAsyncClient retry hooks  
-6. OpenAIAsyncClient retry hooks
 """
 
 import pytest
@@ -196,70 +195,6 @@ class TestHTTPXRetryHooks:
         assert "[RETRY 1/" in retry_calls[0]["error"]
         assert "[RETRY 2/" in retry_calls[1]["error"]
         assert "429" in retry_calls[0]["error"] or "Rate limit" in retry_calls[0]["error"]
-
-
-# ─── OpenAI Client retry hooks ─────────────────────────────────────────────
-
-
-class TestOpenAIRetryHooks:
-    """Test that OpenAIAsyncClient fires hooks correctly."""
-
-    @pytest.mark.asyncio
-    async def test_pre_post_hooks_on_chat_tools(self):
-        """_chat_tools_chat_completions should fire pre and post hooks."""
-        try:
-            from plugins.llm_openai.openai_client import OpenAIAsyncClient
-        except ImportError:
-            pytest.skip("openai package not installed")
-
-        hook_calls = {"pre": [], "post": []}
-
-        async def pre_hook(info):
-            hook_calls["pre"].append(info)
-
-        async def post_hook(info):
-            hook_calls["post"].append(info)
-
-        # Create client
-        with patch("openai.AsyncOpenAI"):
-            client = OpenAIAsyncClient(
-                model="gpt-4",
-                api_key="test-key",
-                max_attempts=2,
-                base_backoff=0.01,
-            )
-            client.set_llm_hooks(on_pre_request=pre_hook, on_post_response=post_hook)
-
-        # Mock the OpenAI SDK response
-        mock_resp = MagicMock()
-        mock_resp.choices = [MagicMock()]
-        mock_resp.choices[0].message.content = "hello"
-        mock_resp.choices[0].message.tool_calls = None
-        mock_resp.choices[0].finish_reason = "stop"
-        mock_resp.usage = MagicMock()
-        mock_resp.usage.prompt_tokens = 10
-        mock_resp.usage.completion_tokens = 5
-        mock_resp.usage.total_tokens = 15
-        mock_resp.usage.prompt_tokens_details = None
-        mock_resp.usage.completion_tokens_details = None
-
-        with patch.object(client._client, "chat", create=True) as mock_chat:
-            mock_completions = MagicMock()
-            mock_completions.create = AsyncMock(return_value=mock_resp)
-            mock_chat.completions = mock_completions
-
-            from agent_system.llm.models import ChatMessage
-            msgs = [ChatMessage(role="user", content="hello")]
-            await client._chat_tools_chat_completions(msgs, [])
-
-        assert len(hook_calls["pre"]) == 1
-        assert hook_calls["pre"][0]["provider"] == "openai"
-        assert hook_calls["pre"][0]["is_streaming"] is False
-
-        assert len(hook_calls["post"]) == 1
-        assert hook_calls["post"][0]["provider"] == "openai"
-        assert "duration_ms" in hook_calls["post"][0]
-        assert hook_calls["post"][0]["finish_reason"] == "stop"
 
 
 # ─── GeminiClient retry hooks ──────────────────────────────────────────────

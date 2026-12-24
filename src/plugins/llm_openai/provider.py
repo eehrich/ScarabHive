@@ -1,7 +1,4 @@
-"""Provider factory for the official OpenAI SDK client.
-
-Body is the former ``make_llm`` branch, verbatim in semantics.
-"""
+"""Provider factory for the official OpenAI SDK client, and its batch backend."""
 from __future__ import annotations
 
 import logging
@@ -22,9 +19,7 @@ logger = logging.getLogger(__name__)
 
 def build_openai(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None) -> "LLMClient":
     warn_unwired(cfg, provider="openai", wired=(), logger=logger)
-    # The key follows the endpoint (llm_common.api_keys): this SDK client
-    # accepts any OpenAI-compatible base_url, so the env fallback must not
-    # send the OpenAI secret to a gateway named in the model entry.
+    # The key follows the endpoint: OpenAI's must not go to a gateway the entry names.
     api_key, base_url = resolve_api_key(
         cfg.api_key, cfg.base_url,
         default_base_url="https://api.openai.com/v1",
@@ -37,8 +32,6 @@ def build_openai(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None) -> "L
         default_extra["modalities"] = cfg.modalities
 
     if cfg.thinking_level or cfg.thinking_budget or cfg.include_thoughts:
-        # Visible instead of silently dropped: the SDK client has no
-        # thinking path at all.
         logger.warning(
             "thinking_level/thinking_budget/include_thoughts are not "
             "wired for provider=openai (SDK client) and will be "
@@ -48,9 +41,6 @@ def build_openai(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None) -> "L
         )
 
     if cfg.prompt_cache_key or cfg.prompt_cache_mode:
-        # Visible instead of silently dropped: the SDK client has no
-        # prompt_cache_key path — keyed caching needs openai_httpx or
-        # openai_responses.
         logger.warning(
             "prompt_cache_key/prompt_cache_mode are not wired for "
             "provider=openai (SDK client) and will be ignored (model=%s) "

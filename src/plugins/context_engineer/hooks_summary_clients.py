@@ -5,8 +5,6 @@ Split out of hooks.py as the ``SummaryClients`` mixin of ``ContextEngineerPlugin
 
 from __future__ import annotations
 
-import json
-import logging
 from typing import TYPE_CHECKING, Any
 
 from agent_system.hooks import HookContext
@@ -17,22 +15,6 @@ from plugins.llm_common.agentless import book_as_agentless
 
 if TYPE_CHECKING:
     from .hooks import ContextEngineerPlugin
-
-logger = logging.getLogger(__name__)
-
-
-def _answer_text(answer: Any) -> str | None:
-    """A summary or checkpoint model's answer as text; None for an error the client handed back as its answer
-    (llm_openai's chat() returns {"_llm_error": ...} as JSON text): taken as text it replaced the work state."""
-    text = answer if isinstance(answer, str) else str(answer)
-    try:
-        failed = "_llm_error" in json.loads(text) if text.lstrip().startswith("{") else False
-    except (ValueError, TypeError):
-        failed = False
-    if failed:
-        logger.warning("context_engineer: the model call failed: %s", text[:300])
-        return None
-    return text
 
 
 class SummaryClients:
@@ -67,10 +49,9 @@ class SummaryClients:
             # The time limit is the engine's, for the whole round: it knows how
             # many results share it. The token ends the call when the user
             # stops the turn.
-            answer = await llm.chat(
+            return await llm.chat(
                 messages=[ChatMessage(role="user", content=prompt, timestamp=_dt.now())],
                 cancellation_token=token)
-            return _answer_text(answer)
 
         return summarize
 
@@ -88,10 +69,9 @@ class SummaryClients:
         async def write(prompt: str) -> str | None:
             from datetime import datetime as _dt
             from agent_system.llm.models import ChatMessage
-            answer = await llm.chat(
+            return await llm.chat(
                 messages=[ChatMessage(role="user", content=prompt, timestamp=_dt.now())],
                 cancellation_token=token)
-            return _answer_text(answer)
 
         return write
 

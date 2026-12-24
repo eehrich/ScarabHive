@@ -12,9 +12,9 @@ from agent_system.llm.batch.initialization import _build_batch_client
 from agent_system.llm.batch.models import BatchJob, BatchRequest
 from agent_system.llm.cache_key import CACHE_BP_SENTINEL
 from agent_system.llm.models import LLMRateLimitError, LLMServerError
+from agent_system.llm.tls import httpx_verify
 from plugins.llm_common import batch_http
 from plugins.llm_common.tests.llm_upstream import Upstream, sse, status
-from plugins.llm_openai_compat import openai_batch
 from plugins.llm_openai_compat.openai_batch import CHAT_COMPLETIONS, RESPONSES, OpenAIBatchClient
 from plugins.llm_openai_compat.provider import make_batch_backend
 
@@ -335,8 +335,8 @@ async def test_a_file_that_cannot_be_read_is_no_result():
 
 @pytest.mark.parametrize("setting", [True, False])
 async def test_the_connection_checks_certificates_as_the_app_says(monkeypatch, setting):
-    asked_for = []
-    monkeypatch.setattr(openai_batch, "httpx_verify", lambda value: asked_for.append(value) or True)
+    used, build = [], httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: used.append(kwargs["verify"]) or build(**kwargs))
     client = make_batch_backend(LLMModelConfig(provider="batch", model="gpt-x", api_key="k"), ssl_verify=setting)
     await client.close()
-    assert asked_for == [setting] and client._http.is_closed
+    assert used == [httpx_verify(setting)] and client._http.is_closed

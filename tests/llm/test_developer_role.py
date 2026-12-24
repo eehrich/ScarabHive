@@ -118,34 +118,37 @@ def _chat_completions(caps=None) -> list[tuple[str, str]]:
     return [(d.get("role", "?"), _text_of(d.get("content"))) for d in dicts]
 
 
-def _openai(caps=None) -> list[tuple[str, str]]:
-    """Through the REAL chat() path, with only the SDK call replaced.
-
-    Calling _apply_developer_rung by hand would prove the method works and say
-    nothing about whether the three serialisers still call it -- removing one
-    of those calls would leave every assertion green.
-    """
+def _openai_sent(ask, caps=None) -> list[dict]:
+    """The messages the OpenAI SDK put on the wire when *ask* used the client."""
     import asyncio
-    from unittest.mock import AsyncMock, MagicMock, patch
+    import json
+
+    import httpx
+    import openai
 
     from plugins.llm_openai.openai_client import OpenAIAsyncClient
 
-    with patch("openai.AsyncOpenAI"):
+    bodies: list[dict] = []
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(400, text="the request is all this needs")
+
+    async def run():
         client = OpenAIAsyncClient(model="gpt-5.1", api_key="k", capabilities=caps)
+        client._client = openai.AsyncOpenAI(
+            api_key="k", max_retries=0, http_client=httpx.AsyncClient(transport=httpx.MockTransport(refuse)))
+        with pytest.raises(httpx.HTTPStatusError):
+            await ask(client)
 
-    sent: dict = {}
+    asyncio.run(run())
+    [body] = bodies
+    return body["messages"]
 
-    async def create(**opts):
-        sent["messages"] = opts["messages"]
-        answer = MagicMock()
-        answer.choices = [MagicMock(message=MagicMock(content="ok", tool_calls=None))]
-        answer.usage = None
-        return answer
 
-    client._client = MagicMock()
-    client._client.chat.completions.create = AsyncMock(side_effect=create)
-    asyncio.run(client.chat(history()))
-    return [(d.get("role", "?"), _text_of(d.get("content"))) for d in sent["messages"]]
+def _openai(caps=None) -> list[tuple[str, str]]:
+    sent = _openai_sent(lambda client: client.chat(history()), caps)
+    return [(d.get("role", "?"), _text_of(d.get("content"))) for d in sent]
 
 
 def _anthropic(caps=None) -> list[tuple[str, str]]:
@@ -893,7 +896,7 @@ def _sent_on(path: str) -> list | None:
     """What the request on ``path`` puts on the wire for ``_wake_between_notes``:
     the real request method, with only the transport replaced."""
     import asyncio
-    from unittest.mock import AsyncMock, MagicMock, patch as mock_patch
+    from unittest.mock import patch as mock_patch
 
     if path == "responses":
         from plugins.llm_openai_compat.openai_responses_client import OpenAIResponsesClient
@@ -963,29 +966,15 @@ def _sent_on(path: str) -> list | None:
             asyncio.run(request())
         return seen.get("payload", {}).get("messages")
 
-    from plugins.llm_openai.openai_client import OpenAIAsyncClient
-    sdk = MagicMock()
-    create = sdk.return_value.chat.completions.create = AsyncMock(side_effect=RuntimeError("stop after capture"))
     tools = [{"type": "function", "function": {"name": "f", "parameters": {}}}]
 
-    async def request():
-        client = OpenAIAsyncClient(model="gpt-5.1", api_key="k")
-        call = {"openai_chat": lambda: client.chat(_wake_between_notes()),
-                "openai_chat_tools": lambda: client.chat_tools(_wake_between_notes(), tools),
-                "openai_chat_tools_streaming": lambda: client.chat_tools_streaming(_wake_between_notes(), tools),
-                }[path]()
-        try:
-            if hasattr(call, "__anext__"):
-                async for _ in call:
-                    pass
-            else:
-                await call
-        except Exception:
-            pass  # the mock stops the call right after the request was built
+    async def stream(client):
+        async for _ in client.chat_tools_streaming(_wake_between_notes(), tools):
+            pass
 
-    with mock_patch("openai.AsyncOpenAI", sdk):
-        asyncio.run(request())
-    return create.call_args.kwargs["messages"] if create.call_args else None
+    return _openai_sent({"openai_chat": lambda client: client.chat(_wake_between_notes()),
+                         "openai_chat_tools": lambda client: client.chat_tools(_wake_between_notes(), tools),
+                         "openai_chat_tools_streaming": stream}[path])
 
 
 @pytest.mark.parametrize("path", ["httpx", "httpx_streaming", "openai_chat", "openai_chat_tools",
@@ -1043,34 +1032,6 @@ def test_an_ollama_note_with_parts_keeps_them_on_the_user_rung():
     assert wire[-1]["role"] == USER, "fixture is vacuous: the note is not on the user rung"
     assert NOTE in wire[-1]["content"], f"the note lost its parts: {wire[-1]!r}"
     assert NOTE_OPEN in wire[-1]["content"], f"the note lost its tags: {wire[-1]!r}"
-
-
-def test_the_openai_tool_path_does_not_send_hook_metadata():
-    """Three serialisers in llm_openai; two dropped ``injected_by``, the one
-    behind tool calling did not, so every note reached api.openai.com as a
-    field the API does not define."""
-    import asyncio
-    from unittest.mock import AsyncMock, MagicMock, patch
-
-    from plugins.llm_openai.openai_client import OpenAIAsyncClient
-
-    with patch("openai.AsyncOpenAI"):
-        client = OpenAIAsyncClient(model="gpt-5.1", api_key="k")
-    sent: dict = {}
-
-    async def create(**opts):
-        sent["messages"] = opts["messages"]
-        raise RuntimeError("stop here: the request is all this test needs")
-
-    client._client = MagicMock()
-    client._client.chat.completions.create = AsyncMock(side_effect=create)
-    try:
-        asyncio.run(client.chat_tools(history(), tools=[]))
-    except Exception:
-        pass
-    assert sent.get("messages"), "fixture is vacuous: the tool path never reached the SDK"
-    carrying = [m for m in sent["messages"] if "injected_by" in m]
-    assert not carrying, f"hook metadata went to the API: {carrying}"
 
 
 def _request_n():

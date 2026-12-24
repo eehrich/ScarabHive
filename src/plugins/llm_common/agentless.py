@@ -17,11 +17,10 @@ import httpx
 
 from agent_system.core.request_context import current_run_session
 from agent_system.llm import hook_notify
-from agent_system.llm.retry_utils import parse_retry_delay
+from agent_system.llm.retry_utils import asks_too_long, execute_with_cancellation, parse_retry_delay
 from agent_system.llm.tls import httpx_verify
 
 from .api_keys import shown_url
-from .cancellation import await_call
 from .http_status import RETRYABLE_STATUS, retry_after_seconds
 from .network_errors import NETWORK_ERRORS, is_permanent_network_error
 from .quota import quota_exhausted
@@ -29,9 +28,6 @@ from .quota import quota_exhausted
 __all__ = ["AgentlessRequest", "RequestFailed", "book_as_agentless", "json_object", "named", "refusal"]
 
 logger = logging.getLogger(__name__)
-
-#: The longest Retry-After slept through; a provider that asks for more has answered.
-MAX_RETRY_AFTER = 60.0
 
 
 def book_as_agentless(client: Any, session_id: str = "") -> None:
@@ -119,7 +115,7 @@ class AgentlessRequest:
                        self._names["provider"], attempt + 1, retries + 1, why, wait)
         await self._notify_response(**self._names, duration_ms=self.elapsed_ms, finish_reason="retry",
                                     error=f"[RETRY {attempt + 1}/{retries + 1}] {why}")
-        await await_call(asyncio.ensure_future(asyncio.sleep(wait)), cancellation_token)
+        await execute_with_cancellation(asyncio.sleep(wait), cancellation_token)
         self._started_at = time.monotonic()
 
     async def post(self, *, headers: Mapping[str, str], timeout: Any, ssl_verify: Any, retries: int,
@@ -137,9 +133,8 @@ class AgentlessRequest:
                     raise asyncio.CancelledError("Request cancelled by user")
                 asked = None
                 try:
-                    response = await await_call(
-                        asyncio.ensure_future(client.post(self._url, headers=dict(headers), **content)),
-                        cancellation_token)
+                    response = await execute_with_cancellation(
+                        client.post(self._url, headers=dict(headers), **content), cancellation_token)
                 except NETWORK_ERRORS as error:
                     if attempt == retries or not isinstance(error, errors) or is_permanent_network_error(error):
                         raise
@@ -150,7 +145,7 @@ class AgentlessRequest:
                     asked = retry_after_seconds(response.headers.get("retry-after"))
                     if asked is None:
                         asked = parse_retry_delay(response.text)  # Google names it in the body
-                    if (asked or 0) > MAX_RETRY_AFTER or (
+                    if asks_too_long(asked) or (
                             response.status_code == 429 and quota_exhausted(response.text, asked or None)):
                         return response
                     why = refusal(response)

@@ -179,8 +179,9 @@ tried again.
 
 @{tt}httpx@{utt} only. The plugin is kept apart from the OpenRouter chat
 plugin on purpose: that one pulls in the OpenRouter SDK, and this client
-must not depend on it. Certificates are always checked. Nothing is stored;
-a changed entry reaches a caller when it builds its client again.
+must not depend on it. Certificates are checked unless
+@{tt}network.ssl_verify@{utt} is false. Nothing is stored; a changed
+entry reaches a caller when it builds its client again.
 @endnode
 
 @node questions "Questions and answers"

@@ -1,11 +1,54 @@
-"""The text of an answer, for callers that see nothing else of it."""
+"""An answer that is none: what the request loops repeat, what the agent loop reads, what ``chat()`` raises."""
 from __future__ import annotations
 
-from typing import Any
+import re
+from typing import Any, Optional
 
 from agent_system.llm.models import LLMServerError
 
-__all__ = ["answer_text"]
+from .http_status import body_rate_limit
+
+__all__ = ["AnswerFailed", "answer_text", "error_answer", "passing_failure"]
+
+#: Upstream errors named by a word that pass; what is wrong with the request itself does not.
+_PASSES = re.compile(r"server|internal|overload|unavailable|time.?out|connection|network|malformed|^unknown$|^error$",
+                     re.IGNORECASE)
+
+
+class AnswerFailed(LLMServerError):
+    """A 200 without an answer that another attempt may better; ``status_code`` is the upstream's, if it is named."""
+
+
+def _read(error: Any) -> tuple[str, str]:
+    """Code and message of an ``error`` as gateways write it: an object, or only a text."""
+    if not isinstance(error, dict):
+        error = {"message": error}
+    code = str(error.get("code") or error.get("type") or "unknown")
+    return code, str(error.get("message") or code)
+
+
+def passing_failure(error: Any, *, provider: str = "", model: str = "") -> Optional[AnswerFailed]:
+    """The exception for an upstream *error* inside a 200 when it is one that passes: a rate limit, a 5xx."""
+    code, message = _read(error)
+    if limit := body_rate_limit(error):
+        return AnswerFailed(limit, provider=provider, model=model, status_code=429)
+    if code.isdigit():
+        return AnswerFailed(message, provider=provider, model=model, status_code=int(code)) if len(
+            code) == 3 and code >= "500" else None
+    kind = error.get("type") if isinstance(error, dict) else None
+    if not (_PASSES.search(code) or _PASSES.search(str(kind or ""))):
+        return None
+    return AnswerFailed(f"{code}: {message}", provider=provider, model=model)
+
+
+def error_answer(error: Any, retried: bool = False) -> dict[str, Any]:
+    """The assistant message for an upstream *error*: the agent loop asks once more, or, when that was *retried*
+    or the answer was filtered, moves on to the next profile."""
+    code, message = _read(error)
+    # Prefixed: the agent hands it on as its run's error type, which a type of the framework's own would misname.
+    kind = code if code.startswith("content_filter") else f"upstream_error_{code}"
+    return {"role": "assistant", "content": "",
+            "error": {"message": message, "type": kind, **({"retried": True} if retried else {})}}
 
 
 def answer_text(result: dict[str, Any], *, provider: str = "", model: str = "") -> str:

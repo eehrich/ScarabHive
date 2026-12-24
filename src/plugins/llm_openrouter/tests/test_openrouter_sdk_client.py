@@ -40,8 +40,7 @@ TOOLS = [{"type": "function",
 FLAT_TOOLS = [{"name": "search", "description": "d",
                "parameters": {"type": "object", "properties": {}}}]
 
-#: A complete /responses body, `usage` in the shape measured live on
-#: 2026-09-01 (deepseek-v4-flash via deepinfra, gemini-3.5-flash-lite).
+#: A complete /responses body.
 OK_BODY = {
     "id": "resp_1", "object": "response", "created_at": 1, "completed_at": 2,
     "error": None, "frequency_penalty": 0, "incomplete_details": None,
@@ -61,8 +60,7 @@ OK_BODY = {
                                "upstream_inference_output_cost": 0.0006}},
 }
 
-#: The same block MINUS the two fields the SDK's UsageCostDetails requires.
-#: Not a shape anyone has seen live — see the degeneration test below.
+#: Without the two fields the SDK's UsageCostDetails requires.
 THIN_COST_DETAILS = {"upstream_inference_cost": 0.001}
 
 
@@ -174,9 +172,40 @@ class TestTheRequestTravelsThroughTheSdk:
         assert body["safety_identifier"] == "user-42"
 
     @pytest.mark.asyncio
+    async def test_a_model_entry_reaches_the_request_as_on_the_httpx_route(self, route):
+        from agent_system.config.models import LLMModelConfig
+        from plugins.llm_openai_compat.provider import build_openai_responses
+        from plugins.llm_openrouter.provider import build_openrouter_sdk
+
+        entry = dict(model="openai/gpt-5.6", api_key="k", thinking_level="medium", include_thoughts=True,
+                     max_tokens=256, temperature=0.5)
+        for build, provider in ((build_openai_responses, "openai_responses"), (build_openrouter_sdk, "openrouter_sdk")):
+            client = build(LLMModelConfig(provider=provider, **entry))
+            client._STREAMS_SSE = False
+            await client.chat_tools(MESSAGES, TOOLS)
+        plain, typed = route.bodies
+        assert typed["reasoning"] == {"effort": "medium", "summary": "auto"}
+        assert {key: typed.get(key) for key in plain} == plain
+
+    @pytest.mark.asyncio
+    async def test_what_the_answer_shall_include_travels(self, route):
+        client = _client()
+        build = client._build_payload
+        client._build_payload = lambda *args: {**build(*args), "include": ["reasoning.encrypted_content"]}
+        await client.chat_tools(MESSAGES, TOOLS)
+        assert route.bodies[0]["include"] == ["reasoning.encrypted_content"]
+
+    @pytest.mark.asyncio
+    async def test_no_synchronous_client_is_built_for_a_request(self, route, monkeypatch):
+        built = []
+        real = httpx.Client.__init__
+        monkeypatch.setattr(httpx.Client, "__init__", lambda self, **kw: built.append(kw) or real(self, **kw))
+        await _client().chat_tools(MESSAGES, TOOLS)
+        assert route.requests and built == []
+
+    @pytest.mark.asyncio
     async def test_a_flat_tool_is_accepted_too(self, route):
-        """The typed request validator is what found the missing ``type`` on
-        the flat tool shape (union_tag_invalid). It must stay found."""
+        """The SDK refuses a tool without its ``type``."""
         await _client().chat_tools(MESSAGES, FLAT_TOOLS)
         assert route.bodies[0]["tools"][0]["type"] == "function"
 
@@ -258,14 +287,7 @@ class TestTheAnswerIsReadFromTheRawBody:
 
     @pytest.mark.asyncio
     async def test_usage_survives_a_cost_details_the_typed_model_refuses(self, route):
-        """Why the raw body is read instead of the typed result.
-
-        `UsageCostDetails` requires upstream_inference_input_cost/_output_cost.
-        Without them the sub-model fails, and because `usage` is
-        OptionalNullable the WHOLE block degrades to Unset() rather than
-        raising — measured against openrouter 1.1.108, though no live
-        response has shown that shape. Reading the body sidesteps it.
-        """
+        """Why the raw body is read: in the typed result the whole ``usage`` is Unset then."""
         body = json.loads(json.dumps(OK_BODY))
         body["usage"]["cost_details"] = THIN_COST_DETAILS
         route.script = [httpx.Response(200, json=body)]
@@ -274,12 +296,7 @@ class TestTheAnswerIsReadFromTheRawBody:
         assert result["usage"]["prompt_tokens"] == 100
 
     def test_the_typed_model_really_does_lose_it(self):
-        """The PREMISE of the decision above, pinned against the SDK itself.
-
-        If a future openrouter release makes `usage` survive a thin
-        `cost_details`, this goes red — and the docstring's reasoning has
-        expired. A justification nobody re-checks is how stale designs
-        survive."""
+        """The premise of the test above: red when an SDK release keeps the ``usage``, and the raw body can go."""
         from openrouter.components.openresponsesresult import OpenResponsesResult
 
         body = json.loads(json.dumps(OK_BODY))
@@ -389,10 +406,7 @@ async def _record(sink: list, info: dict) -> None:
 
 class TestConstructionHandlesWhatTheSdkCannotSend:
     def test_safety_settings_are_refused(self):
-        """The SDK has no such parameter, so the declared thresholds would not
-        apply — and a declared key that does nothing is the one state a model
-        entry must never be in. It used to warn and blank the field; the loud
-        refusal names the one-line fix (provider: openai_responses)."""
+        """The SDK has no such parameter: the declared thresholds would not apply."""
         with pytest.raises(ValueError, match="safety_settings"):
             build_openrouter_sdk_client(
                 model="m", api_key="k", base_url="https://openrouter.ai/api/v1",
@@ -410,9 +424,6 @@ class TestConstructionHandlesWhatTheSdkCannotSend:
     @needs_the_sdk
     @pytest.mark.asyncio
     async def test_anthropic_cache_markers_travel_as_the_top_level_field(self, route):
-        """The inherited builder sends one top-level ``cache_control`` on this
-        route, and the SDK has that parameter. The entry used to be refused
-        on the premise of per-part markers the route no longer sends."""
         client = build_openrouter_sdk_client(
             model="anthropic/claude-haiku-4.5", api_key="k",
             base_url="https://openrouter.ai/api/v1", safety_settings=None,
@@ -551,7 +562,7 @@ class TestWhatTheSdkWouldDropIsRefused:
         ends: list[dict] = []
         client = _client(provider_routing=routing)
         client.set_llm_hooks(on_post_response=lambda i: _record(ends, i))
-        with pytest.raises(ValueError, match=lost):
+        with pytest.raises(LLMServerError, match=lost):  # the next profile of the chain may answer
             await client.chat_tools(MESSAGES, TOOLS)
         assert route.requests == []
         assert len(ends) == 1 and lost in ends[0]["error"]
@@ -602,9 +613,8 @@ class TestWhatTheSdkWouldRefuseToType:
                     ChatMessage(role="assistant", content="",
                                 tool_calls=[{"type": "function",
                                              "function": {"name": "search", "arguments": "{}"}}])]
-        with pytest.raises(ValueError, match="refuses the request as built") as exc:
+        with pytest.raises(LLMServerError, match="refuses the request as built"):
             await client.chat_tools(messages, TOOLS)
-        assert type(exc.value) is ValueError
         assert route.requests == []
         assert len(ends) == 1 and "refuses the request as built" in ends[0]["error"]
 

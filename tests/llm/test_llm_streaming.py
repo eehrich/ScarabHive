@@ -3,7 +3,6 @@
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 from plugins.llm_openai_compat.httpx_client import HTTPXOpenAIClient, HTTPXTimeoutConfig
-from plugins.llm_openai.openai_client import OpenAIAsyncClient
 from agent_system.config.models import ModelCapabilitiesConfig
 from agent_system.llm.models import ChatMessage, LLMClient
 
@@ -17,16 +16,6 @@ def httpx_client():
         api_key="test-key",
         timeout_config=config,
         max_retries=1
-    )
-
-
-@pytest.fixture
-def openai_client():
-    """Create OpenAIAsyncClient for testing."""
-    return OpenAIAsyncClient(
-        model="gpt-4o-mini",
-        api_key="test-key",
-        timeout=60.0
     )
 
 
@@ -142,77 +131,6 @@ class TestHTTPXClientStreaming:
             assert len(chunks[3]["assistant"]["tool_calls"]) == 1
             assert chunks[3]["assistant"]["tool_calls"][0]["function"]["name"] == "get_weather"
             assert chunks[3]["assistant"]["tool_calls"][0]["function"]["arguments"] == '{"location":"Berlin"}'
-
-
-class TestOpenAIClientStreaming:
-    """Test OpenAIAsyncClient streaming functionality."""
-    
-    def test_supports_streaming(self, openai_client):
-        """OpenAIAsyncClient should support streaming."""
-        assert openai_client.supports_streaming() is True
-    
-    @pytest.mark.asyncio
-    async def test_streaming_content_only(self, openai_client):
-        """Test streaming with content-only response."""
-        messages = [ChatMessage(role="user", content="Hello")]
-        tools = []
-        
-        # Mock streaming chunks from OpenAI SDK
-        class MockDelta:
-            def __init__(self, content=None, tool_calls=None):
-                self.content = content
-                self.tool_calls = tool_calls
-        
-        class MockChoice:
-            def __init__(self, delta):
-                self.delta = delta
-        
-        class MockChunk:
-            def __init__(self, choices):
-                self.choices = choices
-        
-        async def mock_create(**kwargs):
-            """Async function that returns an async generator (like real SDK)."""
-            class AsyncStream:
-                def __init__(self):
-                    self._chunks = [
-                        MockChunk([MockChoice(MockDelta(content="Hello"))]),
-                        MockChunk([MockChoice(MockDelta(content=" world"))]),
-                        MockChunk([MockChoice(MockDelta(content="!"))]),
-                    ]
-                    self._index = 0
-                
-                def __aiter__(self):
-                    return self
-                
-                async def __anext__(self):
-                    if self._index >= len(self._chunks):
-                        raise StopAsyncIteration
-                    chunk = self._chunks[self._index]
-                    self._index += 1
-                    return chunk
-            
-            return AsyncStream()
-        
-        # Patch the create method to return our async function
-        with patch.object(openai_client._client.chat.completions, 'create', side_effect=mock_create):
-            chunks = []
-            async for chunk in openai_client.chat_tools_streaming(messages, tools):
-                chunks.append(chunk)
-            
-            # Should have content deltas + final
-            assert len(chunks) == 4
-            assert chunks[0]["type"] == "content_delta"
-            assert chunks[0]["delta"] == "Hello"
-            
-            assert chunks[1]["type"] == "content_delta"
-            assert chunks[1]["delta"] == " world"
-            
-            assert chunks[2]["type"] == "content_delta"
-            assert chunks[2]["delta"] == "!"
-            
-            assert chunks[3]["type"] == "final"
-            assert chunks[3]["assistant"]["content"] == "Hello world!"
 
 
 class TestBaseLLMClientFallback:

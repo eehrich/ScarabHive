@@ -100,7 +100,7 @@ def remote_key_var(base_url: Optional[str]) -> Optional[str]:
 
 
 def targets_openai(base_url: Optional[str]) -> bool:
-    """True when ``base_url`` is unset (the OpenAI default) or names api.openai.com.
+    """True when ``base_url`` is unset (the OpenAI default) or names api.openai.com or a region of it.
 
     For callers that always talk to OpenAI (the Batch API) and must decide
     whether a model entry's ``api_key`` -- a secret of the entry's endpoint --
@@ -109,7 +109,7 @@ def targets_openai(base_url: Optional[str]) -> bool:
     if not (base_url or "").strip():
         return True
     hostname = (urlparse(base_url).hostname or "").lower()
-    return hostname == "api.openai.com"
+    return f".{hostname}".endswith(".api.openai.com")
 
 
 def shown_url(url: str) -> str:

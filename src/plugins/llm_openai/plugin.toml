@@ -1,5 +1,4 @@
-# llm_openai — official OpenAI SDK provider for the LLM registry.
-# Also the delegation target of llm_ollama's openai_compat mode.
+# OpenAI's SDK as a chat client, which llm_ollama's openai_compat mode uses, too.
 [plugin]
 name = "llm_openai"
 version = "1.0.0"
@@ -7,10 +6,7 @@ description = "OpenAI LLM provider (official SDK client) and files/batch backend
 author = "AgentSystem"
 type = ["llm-provider"]
 provides = ["openai"]
-# Same name as the client it belongs to: `batch_provider: openai` pairs this
-# SDK client with this backend. The /v1/batches implementation itself lives
-# in llm_openai_compat (it is plain httpx, no SDK) and is reached through the
-# registry — see provider.make_batch_backend.
+# The implementation is llm_openai_compat's, reached through the registry (provider.make_batch_backend).
 provides_batch = ["openai"]
 default_base_url = { openai = "https://api.openai.com/v1" }
 requires = { agent_system = ">=0.6.0" }

@@ -376,6 +376,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   loads a model or the model thinks unseen, instead of waiting for the next line or the timeout. Requests that are not
   streamed are repeated after a 5xx or a dropped connection like the streamed ones, and a body that is no answer of
   Ollama's is an error. In `openai_compat` mode developer notes go as system turns, which every chat template knows.
+- `provider: openai` (the SDK client): a refusal and the parallel calls of a server that numbers them all 0 are read, an
+  error inside a 200 that may pass is asked again, and `chat()` raises for an answer that is none instead of returning
+  the error as JSON text. The output cap goes to OpenAI as `max_completion_tokens`, which its reasoning models ask for,
+  and `OPENAI_ORG_ID` and `OPENAI_PROJECT_ID` to OpenAI only. A stop ends the wait for a stream's next piece. The
+  Realtime path repeats a lost connection and a busy server like Chat Completions, and follows no redirect with the key.
+- `provider: openrouter_sdk`: `include_thoughts` works as on `openai_responses`. A request the SDK cannot carry goes to
+  the next profile of the chain instead of ending the run, and no request waits for a client the SDK built for nothing.
+- context_summarizer: an empty summary no longer replaces the messages it was asked for.
 - llm_decisions: an answer of another type than asked, a probability outside 0 to 1, a point outside the scale or an
   option that was not offered is an error instead of a decision.
 - The DeepSeek flash models over OpenRouter ask for answers of up to 131072 tokens. OpenRouter then leaves out the

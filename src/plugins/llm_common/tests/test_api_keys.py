@@ -7,7 +7,7 @@ from __future__ import annotations
 import pytest
 
 from plugins.llm_common import api_keys
-from plugins.llm_common.api_keys import key_var_for, resolve_api_key
+from plugins.llm_common.api_keys import key_var_for, resolve_api_key, targets_openai
 
 FAKE = {"OPENAI_API_KEY": "fake-openai", "OPENROUTER_API_KEY": "fake-openrouter",
         "TYPESAFE_API_KEY": "fake-typesafe"}
@@ -17,6 +17,14 @@ FAKE = {"OPENAI_API_KEY": "fake-openai", "OPENROUTER_API_KEY": "fake-openrouter"
 def fake_env(monkeypatch):
     for name, value in FAKE.items():
         monkeypatch.setenv(name, value)
+
+
+@pytest.mark.parametrize("url, openai", [
+    (None, True), ("", True), ("https://api.openai.com/v1", True), ("https://EU.api.openai.com/v1", True),
+    ("https://openrouter.ai/api/v1", False), ("https://notapi.openai.com/v1", False),
+    ("https://api.openai.com.example/v1", False), ("http://localhost:1234/v1", False)])
+def test_a_region_of_openai_is_openai(url, openai):
+    assert targets_openai(url) is openai
 
 
 def resolve(url, api_key=None, **kw):

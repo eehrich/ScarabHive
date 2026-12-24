@@ -169,8 +169,7 @@ the entry's @{tt}api_key@{utt} where the entry is for that host, else with
 OPENAI_API_KEY. An @{tt}openai_responses@{utt} entry without base_url is one
 for OpenRouter.
 
-TLS verification follows the app's setting (@{tt}network.ssl_verify@{utt}),
-except for openai_speech, which always checks certificates.
+TLS verification follows the app's setting (@{tt}network.ssl_verify@{utt}).
 @endnode
 
 @node timeouts "Timeouts and streaming"

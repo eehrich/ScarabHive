@@ -1,147 +1,142 @@
-"""The Realtime path against a scripted WebSocket in the shape of the GA API.
-
-The event shapes are the ones gpt-realtime-mini sent on 2026-09-16: the tool
-name arrives in ``response.output_item.added`` (never on the argument deltas),
-text as ``response.output_text.delta``, the complete result and the usage in
-``response.done``. The beta version of this code read other event names,
-sent a header the API no longer accepts, and could wait forever.
-"""
+"""The realtime path against a WebSocket server on 127.0.0.1 that plays the events of the GA API."""
 from __future__ import annotations
 
 import asyncio
 import json
 import ssl
 import threading
-from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+import wave
 
+import httpx
 import pytest
 import websockets
-import websockets.exceptions
+from PIL import Image
+from websockets.datastructures import Headers
+from websockets.http11 import Response
 
 from agent_system.config.models import ModelCapabilitiesConfig
-from agent_system.llm.models import ChatMessage, MultimodalToolContent
-from plugins.llm_openai import realtime_adapter
+from agent_system.core.cancellation import CancellationToken
+from agent_system.llm.models import (
+    ChatMessage, LLMConnectionError, LLMRateLimitError, LLMServerError, MultimodalToolContent,
+)
+from plugins.llm_common.tests.llm_upstream import Hooks, ask
+from plugins.llm_openai import openai_realtime, realtime_adapter
 from plugins.llm_openai.openai_client import OpenAIAsyncClient
 from plugins.llm_openai.realtime_session import realtime_url
 
+HI = [ChatMessage(role="user", content="hi")]
+STREAMING = pytest.mark.parametrize("streaming", [True, False], ids=["stream", "whole"])
 USAGE = {"total_tokens": 80, "input_tokens": 60, "output_tokens": 20,
          "input_token_details": {"text_tokens": 60, "audio_tokens": 0, "image_tokens": 0, "cached_tokens": 32},
          "output_token_details": {"text_tokens": 20, "audio_tokens": 0}}
+CHAT_USAGE = {"prompt_tokens": 60, "completion_tokens": 20, "total_tokens": 80,
+              "prompt_tokens_details": {"cached_tokens": 32}}
 
-TEXT_ANSWER = [
-    {"type": "response.created"},
-    {"type": "response.output_item.added", "item": {"id": "i1", "type": "message", "role": "assistant", "content": []}},
-    {"type": "response.output_text.delta", "delta": "Hel"},
-    {"type": "response.output_text.delta", "delta": "lo"},
-    {"type": "response.done", "response": {"status": "completed", "usage": USAGE, "output": [
-        {"id": "i1", "type": "message", "role": "assistant",
-         "content": [{"type": "output_text", "text": "Hello"}]}]}},
-]
 
+def message(*content) -> dict:
+    return {"id": "i1", "type": "message", "role": "assistant", "content": list(content)}
+
+
+def text(value: str) -> dict:
+    return {"type": "output_text", "text": value}
+
+
+def done(*output, status="completed", **details) -> dict:
+    return {"type": "response.done", "response": {"status": status, "usage": USAGE, "output": list(output),
+                                                  **({"status_details": details} if details else {})}}
+
+
+def error(**fields) -> dict:
+    return {"type": "error", "error": fields}
+
+
+HEL_LO = [{"type": "response.created"},
+          {"type": "response.output_text.delta", "delta": "Hel"}, {"type": "response.output_text.delta", "delta": "lo"}]
+TEXT_ANSWER = [*HEL_LO, done(message(text("Hello")))]
+
+ARGUMENTS = '{"city": "Paris"}'
+CALL = {"id": "i2", "type": "function_call", "name": "get_weather", "call_id": "call_1"}
 TOOL_CALL = [
-    {"type": "response.created"},
-    {"type": "response.output_item.added", "item": {"id": "i2", "type": "function_call",
-                                                     "name": "get_weather", "call_id": "call_1", "arguments": ""}},
-    {"type": "response.function_call_arguments.delta", "call_id": "call_1", "delta": "{\"city\": "},
-    {"type": "response.function_call_arguments.delta", "call_id": "call_1", "delta": "\"Paris\"}"},
-    {"type": "response.done", "response": {"status": "completed", "usage": USAGE, "output": [
-        {"id": "i2", "type": "function_call", "name": "get_weather", "call_id": "call_1",
-         "arguments": "{\"city\": \"Paris\"}"}]}},
+    {"type": "response.output_item.added", "item": {**CALL, "arguments": ""}},
+    {"type": "response.function_call_arguments.delta", "call_id": "call_1", "delta": ARGUMENTS[:8]},
+    {"type": "response.function_call_arguments.delta", "call_id": "call_1", "delta": ARGUMENTS[8:]},
+    done({**CALL, "arguments": ARGUMENTS}),
 ]
-
-TOOLS = [{"type": "function", "function": {"name": "get_weather", "description": "Weather",
-                                            "parameters": {"type": "object", "additionalProperties": False,
-                                                           "properties": {"city": {"type": "string"}}}}}]
+TOOLS = [{"type": "function", "function": {"name": "get_weather", "description": "Weather", "parameters": {
+    "type": "object", "additionalProperties": False, "properties": {"city": {"type": "string"}}}}}]
 
 
-class FakeSocket:
-    """Answers with ``session.created``, then the scripted events, then closes.
+class Server:
+    """Plays one script per connection, the last one repeated: a list of events after the request, or a refusal.
 
-    ``hang=True`` sends nothing after the script instead of closing.
+    *then* the connection is "close"d or left to "hang"; *greeting* is the first event.
     """
 
-    def __init__(self, script, *, first=None, hang=False):
-        self.events = [first or {"type": "session.created", "session": {"type": "realtime"}}] + list(script)
-        self.hang = hang
-        self.sent: list[dict] = []
-        self.closed = False
+    def __init__(self, *scripts, then="hang", greeting=None) -> None:
+        self.scripts = list(scripts)
+        self.then = then
+        self.greeting = greeting or {"type": "session.created", "session": {"type": "realtime"}}
+        self.hits = 0
+        self.paths: list[str] = []
+        self.headers: list = []
+        self.got: list[dict] = []
+        self.client_closed = asyncio.Event()
 
-    async def send(self, message):
-        self.sent.append(json.loads(message))
+    async def __aenter__(self) -> "Server":
+        self._server = await websockets.serve(self._play, "127.0.0.1", 0, process_request=self._handshake)
+        self.url = f"http://127.0.0.1:{self._server.sockets[0].getsockname()[1]}/v1"
+        return self
 
-    async def recv(self):
-        if self.events:
-            return json.dumps(self.events.pop(0))
-        if self.hang:
-            await asyncio.sleep(3600)
-        raise websockets.exceptions.ConnectionClosedOK(None, None)
+    async def __aexit__(self, *exc) -> None:
+        self._server.close()
 
-    async def close(self):
-        self.closed = True
+    @property
+    def request(self) -> dict:
+        [event] = [event for event in self.got if event["type"] == "response.create"]
+        return event["response"]
 
+    def _handshake(self, connection, request):
+        self.script = self.scripts[min(self.hits, len(self.scripts) - 1)]
+        self.hits += 1
+        self.paths.append(request.path)
+        self.headers.append(request.headers)
+        return self.script if isinstance(self.script, Response) else None
 
-@pytest.fixture
-def realtime(monkeypatch):
-    """A realtime client whose WebSocket plays the given script."""
-    connects = []
-
-    def make(script, *, timeout=5.0, max_tokens=None, default_extra=None, verify=None, **socket_kwargs):
-        socket = FakeSocket(script, **socket_kwargs)
-
-        async def connect(url, **kwargs):
-            connects.append((url, kwargs))
-            return socket
-
-        monkeypatch.setattr(websockets, "connect", connect)
-        with patch("openai.AsyncOpenAI", MagicMock()):
-            client = OpenAIAsyncClient(
-                model="gpt-realtime-mini", api_key="sk-test", base_url="https://api.openai.com/v1",
-                timeout=timeout, max_tokens=max_tokens, default_extra=default_extra, verify=verify,
-                capabilities=ModelCapabilitiesConfig(default_api_type="realtime", tools=True,
-                                                  image_input=True, audio_input=True))
-        return client, socket, connects
-
-    return make
-
-
-def _request(socket):
-    [event] = [e for e in socket.sent if e["type"] == "response.create"]
-    return event["response"]
-
-
-async def test_a_text_answer_comes_back_with_its_usage(realtime):
-    client, socket, connects = realtime(TEXT_ANSWER)
-    seen = []
-
-    async def post(info):
-        seen.append(info)
-
-    client.set_llm_hooks(on_post_response=post)
-    result = await client.chat_tools([ChatMessage(role="user", content="hi")], [])
-
-    assert result["assistant"] == {"role": "assistant", "content": "Hello"}
-    assert result["usage"] == {"prompt_tokens": 60, "completion_tokens": 20, "total_tokens": 80,
-                               "prompt_tokens_details": {"cached_tokens": 32}}
-    assert seen and seen[0]["usage"] == result["usage"], "the post-response hook never saw the usage"
-    url, kwargs = connects[0]
-    assert url == "wss://api.openai.com/v1/realtime?model=gpt-realtime-mini"
-    assert "OpenAI-Beta" not in kwargs["additional_headers"], "the beta API was removed on 2026-05-12"
-    assert "ssl" not in kwargs, "without ssl_verify the default verification applies"
-    assert socket.closed
+    async def _play(self, connection) -> None:
+        script = self.script
+        try:
+            await connection.send(json.dumps(self.greeting))
+            while self.greeting["type"] == "session.created":
+                self.got.append(json.loads(await connection.recv()))
+                if self.got[-1]["type"] == "response.create":
+                    break
+            for event in script:
+                await connection.send(event if isinstance(event, str) else json.dumps(event))
+            if self.then == "hang":
+                await connection.wait_closed()
+        except websockets.ConnectionClosed:
+            pass
+        finally:
+            if connection.close_code is not None:
+                self.client_closed.set()
 
 
-async def test_ssl_verify_reaches_the_websocket(realtime):
-    client, _, connects = realtime(TEXT_ANSWER, verify=False)
-
-    await client.chat_tools([ChatMessage(role="user", content="hi")], [])
-
-    assert connects[0][1]["ssl"].verify_mode == ssl.CERT_NONE
+def refused(status: int, body: str, **headers) -> Response:
+    return Response(status, "No", Headers({name.replace("_", "-"): value for name, value in headers.items()}),
+                    body.encode())
 
 
-async def test_the_request_is_one_response_with_the_whole_history(realtime):
-    client, socket, _ = realtime(TEXT_ANSWER, max_tokens=10_000, default_extra={"temperature": 0.3})
-    messages = [
+def client_for(server: Server, *, attempts: int = 1, timeout: float = 5.0, **options) -> OpenAIAsyncClient:
+    return OpenAIAsyncClient(
+        model="gpt-realtime-mini", api_key="sk-test", base_url=server.url, timeout=timeout, max_attempts=attempts,
+        base_backoff=0, min_backoff=0, capabilities=ModelCapabilitiesConfig(
+            default_api_type="realtime", tools=True, image_input=True, audio_input=True), **options)
+
+
+# ------------------------------------------------------------------ the request
+
+async def test_the_request_is_one_response_with_the_whole_history():
+    history = [
         ChatMessage(role="system", content="Be terse."),
         ChatMessage(role="user", content="weather?"),
         ChatMessage(role="assistant", content="Checking.", tool_calls=[
@@ -149,215 +144,80 @@ async def test_the_request_is_one_response_with_the_whole_history(realtime):
         ChatMessage(role="tool", tool_call_id="call_0", content="sunny"),
         ChatMessage(role="system", content="Answer in German."),
     ]
-    await client.chat_tools(messages, TOOLS)
-
-    # Text output on the session, not the response: there gpt-realtime-2.1
-    # reports input_tokens 0. The session default is audio.
-    assert socket.sent[0] == {"type": "session.update", "session": {"type": "realtime", "output_modalities": ["text"]}}
-    assert [e["type"] for e in socket.sent] == ["session.update", "response.create"], \
-        "items must not be created one by one"
-    request = _request(socket)
-    assert request["conversation"] == "none"
-    assert "output_modalities" not in request
-    assert request["instructions"] == "Be terse."
-    assert request["max_output_tokens"] == 10_000, "the model's ceiling is the entry's max_tokens"
-    assert "temperature" not in request
-    assert request["tools"] == [{"type": "function", "name": "get_weather", "description": "Weather",
-                                 "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}]
-    assert request["input"] == [
-        {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "weather?"}]},
-        {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Checking."}]},
-        {"type": "function_call", "call_id": "call_0", "name": "get_weather", "arguments": "{}"},
-        {"type": "function_call_output", "call_id": "call_0", "output": "sunny"},
-        {"type": "message", "role": "system", "content": [{"type": "input_text", "text": "Answer in German."}]},
-    ]
-
-
-async def test_a_tool_call_keeps_its_name(realtime):
-    client, _, _ = realtime(TOOL_CALL)
-    seen = []
-
-    async def post(info):
-        seen.append(info)
-
-    client.set_llm_hooks(on_post_response=post)
-    result = await client.chat_tools([ChatMessage(role="user", content="weather in Paris?")], TOOLS)
-
-    assert result["assistant"]["tool_calls"] == [
-        {"id": "call_1", "type": "function",
-         "function": {"name": "get_weather", "arguments": "{\"city\": \"Paris\"}"}}]
-    assert seen[0]["finish_reason"] == "tool_calls"
-    assert seen[0]["is_streaming"] is False
-
-
-async def test_streaming_names_the_tool_before_its_arguments_arrive(realtime):
-    client, _, _ = realtime(TOOL_CALL)
-
-    events = [e async for e in client.chat_tools_streaming([ChatMessage(role="user", content="?")], TOOLS)]
-
-    deltas = [e for e in events if e["type"] == "tool_call_delta"]
-    # The Chat Completions shape: id and name first, then argument pieces.
-    assert deltas[0]["delta"] == {"id": "call_1", "function": {"name": "get_weather", "arguments": ""}}
-    assert "".join(d["delta"]["function"]["arguments"] for d in deltas) == "{\"city\": \"Paris\"}"
-    assert {d["index"] for d in deltas} == {0}
-    assert deltas[-1]["accumulated"]["function"] == {"name": "get_weather", "arguments": "{\"city\": \"Paris\"}"}
-    assert events[-1]["type"] == "final" and events[-1]["usage"]["completion_tokens"] == 20
-
-
-def test_reasoning_tokens_are_kept():
-    """gpt-realtime-2.1-mini reports them under output_token_details."""
-    usage = realtime_adapter.to_openai_usage({**USAGE, "output_token_details": {
-        "text_tokens": 20, "audio_tokens": 0, "reasoning_tokens": 15}})
-
-    assert usage["completion_tokens_details"] == {"reasoning_tokens": 15}
-
-
-async def test_streaming_text_arrives_as_deltas(realtime):
-    client, _, _ = realtime(TEXT_ANSWER)
-
-    events = [e async for e in client.chat_tools_streaming([ChatMessage(role="user", content="hi")], [])]
-
-    assert [e["delta"] for e in events if e["type"] == "content_delta"] == ["Hel", "lo"]
-    assert events[-1]["assistant"]["content"] == "Hello"
-
-
-async def test_a_response_cut_at_the_output_cap_keeps_its_text(realtime):
-    """As Chat Completions: finish_reason "length", the agent loop decides."""
-    client, _, _ = realtime([{"type": "response.done", "response": {
-        "status": "incomplete", "status_details": {"type": "incomplete", "reason": "max_output_tokens"},
-        "usage": USAGE, "output": [{"type": "message", "role": "assistant",
-                                    "content": [{"type": "output_text", "text": "a long ans"}]}]}}])
-
-    result = await client.chat_tools([ChatMessage(role="user", content="hi")], [])
-
-    assert result["assistant"] == {"role": "assistant", "content": "a long ans"}
-    assert result["finish_reason"] == "length"
-    assert result["usage"]["prompt_tokens"] == 60
-
-
-async def test_a_response_the_content_filter_cut_keeps_its_text(realtime):
-    client, _, _ = realtime([{"type": "response.done", "response": {
-        "status": "incomplete", "status_details": {"type": "incomplete", "reason": "content_filter"},
-        "usage": USAGE, "output": [{"type": "message", "role": "assistant",
-                                    "content": [{"type": "output_text", "text": "partial"}]}]}}])
-
-    result = await client.chat_tools([ChatMessage(role="user", content="hi")], [])
-
-    assert result["assistant"] == {"role": "assistant", "content": "partial"}
-    assert result["finish_reason"] == "content_filter"
-
-
-async def test_a_failed_response_is_an_error_the_server_can_read(realtime):
-    client, _, _ = realtime([{"type": "response.done", "response": {
-        "status": "failed", "output": [], "usage": USAGE,
-        "status_details": {"type": "failed", "error": {"type": "server_error", "code": "overloaded"}}}}])
-
-    result = await client.chat_tools([ChatMessage(role="user", content="hi")], [])
-
-    # agent_system/servers/agent/mixins/llm_loop/fallback.py reads error.message and error.type
-    error = result["assistant"]["error"]
-    assert error["type"] == "upstream_error_server_error"
-    assert "failed" in error["message"] and "overloaded" in error["message"]
-    assert result["usage"]["prompt_tokens"] == 60, "a failed response is billed too"
-
-
-async def test_an_error_event_is_an_error(realtime):
-    client, _, _ = realtime([{"type": "error", "error": {"type": "invalid_request_error", "message": "bad item"}}])
-
-    result = await client.chat_tools([ChatMessage(role="user", content="hi")], [])
-
-    assert result["assistant"]["error"] == {"error": True, "type": "upstream_error_invalid_request_error",
-                                            "message": "bad item"}
-
-
-@pytest.mark.parametrize("kind", ["agent_role_gate", "foreign_session", "session_locked"])
-async def test_a_server_error_type_never_passes_for_one_of_the_frameworks_own(realtime, kind):
-    """The agent yields the LLM's error type as its run's error_type. Passed through as the server sent it, a
-    type that happens to be a refusal of the framework's (REFUSED_BEFORE_THE_RUN) made a run that did run
-    count as refused -- and its callers saved nothing of it."""
-    from agent_system.servers.agent.server import REFUSED_BEFORE_THE_RUN
-
-    client, _, _ = realtime([{"type": "error", "error": {"type": kind, "message": "odd"}}])
-
-    result = await client.chat_tools([ChatMessage(role="user", content="hi")], [])
-
-    assert result["assistant"]["error"]["type"] not in REFUSED_BEFORE_THE_RUN, result
-
-
-async def test_a_closed_socket_ends_the_call(realtime):
-    client, _, _ = realtime(TEXT_ANSWER[:3])
-
-    result = await asyncio.wait_for(
-        client.chat_tools([ChatMessage(role="user", content="hi")], []), timeout=5)
-
-    assert "closed" in result["assistant"]["error"]["message"]
-
-
-async def test_a_silent_socket_ends_the_call_after_the_timeout(realtime):
-    client, _, _ = realtime(TEXT_ANSWER[:3], hang=True, timeout=0.2)
-
-    result = await asyncio.wait_for(
-        client.chat_tools([ChatMessage(role="user", content="hi")], []), timeout=5)
-
-    assert "no event" in result["assistant"]["error"]["message"]
-
-
-@pytest.mark.parametrize("script", [
-    [{"type": "error", "error": {"type": "invalid_request_error", "message": "bad item"}}],
-    TEXT_ANSWER[:3],
-], ids=["error event", "closed socket"])
-async def test_a_failed_call_reaches_the_post_response_hook(realtime, script):
-    client, _, _ = realtime(script)
-    seen = []
-
-    async def post(info):
-        seen.append(info)
-
-    client.set_llm_hooks(on_post_response=post)
-    await client.chat_tools([ChatMessage(role="user", content="hi")], [])
-
-    assert len(seen) == 1 and seen[0]["error"], "the debugger kept a request without its response"
-
-
-class CancelAfter:
-    """A cancellation token that turns after ``checks`` looks."""
-
-    def __init__(self, checks):
-        self.checks = checks
-
-    @property
-    def is_cancelled(self):
-        self.checks -= 1
-        return self.checks < 0
-
-
-@pytest.mark.parametrize("checks, connected", [(0, 0), (1, 1)], ids=["before connecting", "while connecting"])
-async def test_a_cancelled_request_is_not_sent(realtime, checks, connected):
-    """CancelledError is what server.py reports as a cancel."""
-    client, socket, connects = realtime(TEXT_ANSWER)
-
-    with pytest.raises(asyncio.CancelledError):
-        await client.chat_tools([ChatMessage(role="user", content="hi")], [], CancelAfter(checks))
-
-    assert len(connects) == connected
-    assert socket.sent == [], "a cancelled request was still sent, and billed"
-    assert socket.closed or not connected
-
-
-async def test_a_cancel_ends_a_silent_wait(realtime):
-    client, socket, _ = realtime(TEXT_ANSWER[:3], hang=True, timeout=30)
-    token = SimpleNamespace(is_cancelled=False)
-    asyncio.get_running_loop().call_later(0.2, setattr, token, "is_cancelled", True)
-
-    with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(client.chat_tools([ChatMessage(role="user", content="hi")], [], token), timeout=5)
-
-    assert socket.closed
-
-
-async def test_attachments_are_encoded_off_the_event_loop(realtime, monkeypatch):
-    """A tool attachment is read from disk and encoded, up to 25 MB."""
-    client, _, _ = realtime(TEXT_ANSWER)
+    async with Server(TEXT_ANSWER) as server:
+        client = client_for(server, max_tokens=10_000, default_extra={"temperature": 0.3})
+        await client.chat_tools(history, TOOLS)
+
+    assert server.paths == ["/v1/realtime?model=gpt-realtime-mini"]
+    assert server.headers[0]["Authorization"] == "Bearer sk-test" and "OpenAI-Beta" not in server.headers[0]
+    assert server.got[0] == {"type": "session.update", "session": {"type": "realtime", "output_modalities": ["text"]}}
+    assert [event["type"] for event in server.got] == ["session.update", "response.create"]
+    assert server.request == {
+        "conversation": "none", "instructions": "Be terse.", "max_output_tokens": 10_000, "tool_choice": "auto",
+        "tools": [{"type": "function", "name": "get_weather", "description": "Weather",
+                   "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}],
+        "input": [
+            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "weather?"}]},
+            {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Checking."}]},
+            {"type": "function_call", "call_id": "call_0", "name": "get_weather", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "call_0", "output": "sunny"},
+            {"type": "message", "role": "system", "content": [{"type": "input_text", "text": "Answer in German."}]}]}
+
+
+async def test_the_tls_setting_of_the_app_reaches_the_connection(monkeypatch):
+    given = []
+
+    class Connect:
+        def __init__(self, url, **options):
+            given.append(options.get("ssl"))
+
+        def __await__(self):
+            raise OSError("not today")
+
+    monkeypatch.setattr(websockets, "connect", Connect)
+    for verify in (False, None):
+        client = OpenAIAsyncClient(model="m", api_key="k", verify=verify, max_attempts=1,
+                                   capabilities=ModelCapabilitiesConfig(default_api_type="realtime"))
+        with pytest.raises(LLMConnectionError, match="not today"):
+            await client.chat_tools(HI, [])
+
+    assert given[0].verify_mode == ssl.CERT_NONE and given[1] is None, "without the setting the default checks apply"
+
+
+async def test_an_image_a_tool_returned_is_sent_after_its_output(tmp_path):
+    image = tmp_path / "render.png"
+    Image.new("RGB", (4, 4), (255, 0, 0)).save(image)
+    async with Server(TEXT_ANSWER) as server:
+        await client_for(server).chat_tools(_tool_turn("image", image, "image/png"), [])
+
+    *_, output, shown = server.request["input"]
+    assert output == {"type": "function_call_output", "call_id": "c1", "output": "done"} and shown["role"] == "user"
+    assert any(part["type"] == "input_image" and part["image_url"].startswith("data:image/png;base64,")
+               for part in shown["content"])
+
+
+async def test_audio_a_tool_returned_is_named_since_this_path_sends_none(tmp_path):
+    take = tmp_path / "take.wav"
+    with wave.open(str(take), "wb") as file:
+        file.setnchannels(1)
+        file.setsampwidth(2)
+        file.setframerate(8000)
+        file.writeframes(bytes(2) * 80)
+    async with Server(TEXT_ANSWER) as server:
+        await client_for(server).chat_tools(_tool_turn("audio", take, "audio/wav"), [])
+
+    note = " ".join(part.get("text", "") for part in server.request["input"][-1]["content"])
+    assert "Audio file: the take - audio input not supported" in note
+
+
+def _tool_turn(kind, path, mime_type):
+    return [*HI, ChatMessage(role="assistant", content="", tool_calls=[
+                {"id": "c1", "type": "function", "function": {"name": "make", "arguments": "{}"}}]),
+            ChatMessage(role="tool", tool_call_id="c1", name="make", content="done", multimodal_content=[
+                MultimodalToolContent(type=kind, path=str(path), mime_type=mime_type, description="the take")])]
+
+
+async def test_attachments_are_encoded_off_the_event_loop(monkeypatch):
     threads = []
     convert = realtime_adapter.to_request_input
 
@@ -366,53 +226,22 @@ async def test_attachments_are_encoded_off_the_event_loop(realtime, monkeypatch)
         return convert(*args, **kwargs)
 
     monkeypatch.setattr(realtime_adapter, "to_request_input", spy)
-    await client.chat_tools([ChatMessage(role="user", content="hi")], [])
+    async with Server(TEXT_ANSWER) as server:
+        await client_for(server).chat_tools(HI, [])
 
     assert threads and threads[0] != threading.get_ident()
 
 
-def test_user_audio_becomes_a_note():
-    _, items = realtime_adapter.to_request_input([ChatMessage(role="user", content=[
-        {"type": "text", "text": "transcribe this"},
-        {"type": "audio", "source": {"type": "base64", "media_type": "audio/wav", "data": "AAAA"}},
-    ])])
-
-    assert items == [{"type": "message", "role": "user", "content": [
-        {"type": "input_text", "text": "transcribe this"},
-        {"type": "input_text", "text": realtime_adapter.AUDIO_NOTE}]}]
-
-
-async def test_a_refused_session_closes_the_socket(realtime):
-    client, socket, _ = realtime([], first={"type": "error", "error": {"message": "invalid model"}})
-
-    result = await client.chat_tools([ChatMessage(role="user", content="hi")], [])
-
-    assert "session.created" in result["assistant"]["error"]["message"]
-    assert socket.closed, "a failed connect left the socket open"
-
-
-async def test_chat_uses_the_realtime_path(realtime):
-    client, socket, _ = realtime(TEXT_ANSWER)
-
-    assert await client.chat([ChatMessage(role="user", content="hi")]) == "Hello"
-    assert socket.sent, "chat() went to /v1/chat/completions, which the Realtime models do not serve"
-
-
-def test_user_images_go_as_input_image():
-    _, items = realtime_adapter.to_request_input([ChatMessage(role="user", content=[
+def test_what_a_user_attaches():
+    _, [item] = realtime_adapter.to_request_input([ChatMessage(role="user", content=[
         {"type": "text", "text": "What is this?"},
         {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
-    ])])
+        {"type": "audio", "source": {"type": "base64", "media_type": "audio/wav", "data": "AAAA"}}])])
 
-    assert items == [{"type": "message", "role": "user", "content": [
+    assert item == {"type": "message", "role": "user", "content": [
         {"type": "input_text", "text": "What is this?"},
-        {"type": "input_image", "image_url": "data:image/png;base64,AAAA"}]}]
-
-
-def test_the_websocket_url_follows_the_base_url():
-    assert realtime_url(None) == "wss://api.openai.com/v1/realtime"
-    assert realtime_url("https://gateway.example/v1/") == "wss://gateway.example/v1/realtime"
-    assert realtime_url("http://localhost:8080/v1") == "ws://localhost:8080/v1/realtime"
+        {"type": "input_image", "image_url": "data:image/png;base64,AAAA"},
+        {"type": "input_text", "text": realtime_adapter.AUDIO_NOTE}]}
 
 
 def test_the_text_parts_of_a_tool_result_stay_apart():
@@ -422,116 +251,253 @@ def test_the_text_parts_of_a_tool_result_stay_apart():
     assert items == [{"type": "function_call_output", "call_id": "c1", "output": "first result\nsecond result"}]
 
 
-async def test_an_image_a_tool_returned_is_sent_after_its_output(realtime, tmp_path):
-    """The chat path injects it as a user message; so does this one."""
-    from PIL import Image
-
-    image = tmp_path / "render.png"
-    Image.new("RGB", (4, 4), (255, 0, 0)).save(image)
-    client, socket, _ = realtime(TEXT_ANSWER)
-    messages = [
-        ChatMessage(role="user", content="render it"),
-        ChatMessage(role="assistant", content="", tool_calls=[
-            {"id": "c1", "type": "function", "function": {"name": "render", "arguments": "{}"}}]),
-        ChatMessage(role="tool", tool_call_id="c1", name="render", content="rendered",
-                    multimodal_content=[MultimodalToolContent(type="image", path=str(image), mime_type="image/png")]),
-    ]
-
-    await client.chat_tools(messages, [])
-
-    items = _request(socket)["input"]
-    assert items[-2] == {"type": "function_call_output", "call_id": "c1", "output": "rendered"}
-    assert items[-1]["role"] == "user"
-    assert any(part["type"] == "input_image" and part["image_url"].startswith("data:image/png;base64,")
-               for part in items[-1]["content"]), items[-1]
+def test_the_websocket_url_follows_the_base_url():
+    assert realtime_url(None) == "wss://api.openai.com/v1/realtime"
+    assert realtime_url("https://gateway.example/v1/") == "wss://gateway.example/v1/realtime"
+    assert realtime_url("http://localhost:8080/v1") == "ws://localhost:8080/v1/realtime"
 
 
-async def test_chat_reports_an_error_with_its_message(realtime):
-    client, _, _ = realtime([{"type": "error", "error": {"type": "invalid_request_error", "message": "bad item"}}])
+# ------------------------------------------------------------------ answers
 
-    answer = json.loads(await client.chat([ChatMessage(role="user", content="hi")]))
+@STREAMING
+async def test_a_text_and_its_usage(streaming):
+    async with Server(TEXT_ANSWER) as server:
+        client = client_for(server)
+        hooks = Hooks(client)
+        result = await ask(client, streaming, HI)
+        await asyncio.wait_for(server.client_closed.wait(), 2)
 
-    assert answer == {"_llm_error": {"error": True, "message": "bad item"}}
-
-
-async def test_an_audio_attachment_becomes_a_note_not_a_silent_gap(realtime, tmp_path):
-    """The model reports audio_input, but this path sends none: it is told so."""
-    import wave
-
-    take = tmp_path / "take.wav"
-    with wave.open(str(take), "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(8000)
-        w.writeframes(bytes(2) * 80)
-    client, socket, _ = realtime(TEXT_ANSWER)
-    messages = [
-        ChatMessage(role="user", content="speak"),
-        ChatMessage(role="assistant", content="", tool_calls=[
-            {"id": "c1", "type": "function", "function": {"name": "tts", "arguments": "{}"}}]),
-        ChatMessage(role="tool", tool_call_id="c1", name="tts", content="the take",
-                    multimodal_content=[MultimodalToolContent(type="audio", path=str(take), mime_type="audio/wav",
-                                                              description="the take")]),
-    ]
-
-    await client.chat_tools(messages, [])
-
-    note = " ".join(part.get("text", "") for part in _request(socket)["input"][-1]["content"])
-    # The tool note names the attachment; the adapter's fallback note could not.
-    assert "Audio file: the take - audio input not supported" in note, _request(socket)["input"][-1]
+    assert result["assistant"] == {"role": "assistant", "content": "Hello"}
+    assert result["usage"] == CHAT_USAGE and result["finish_reason"] == "stop"
+    [end] = hooks.post
+    assert (end["usage"], end["finish_reason"], end["is_streaming"]) == (CHAT_USAGE, "stop", streaming)
 
 
-def _post_errors(client) -> list:
-    seen: list = []
-
-    async def post(info):
-        seen.append(info.get("error"))
-
-    client.set_llm_hooks(on_post_response=post)
-    return seen
+async def test_chat_is_the_text_and_raises_when_there_is_none():
+    async with Server(TEXT_ANSWER, [error(type="invalid_request_error", message="bad item")]) as server:
+        client = client_for(server)
+        assert await client.chat(HI) == "Hello"
+        with pytest.raises(LLMServerError, match="bad item"):
+            await client.chat(HI)
 
 
-async def test_a_cancel_mid_call_reaches_the_post_response_hook_once(realtime):
-    """The socket was open and the model generating: the call is billed, so it is reported."""
-    client, _, _ = realtime(TEXT_ANSWER[:3], hang=True, timeout=30)
-    seen = _post_errors(client)
-    token = SimpleNamespace(is_cancelled=False)
-    asyncio.get_running_loop().call_later(0.2, setattr, token, "is_cancelled", True)
+async def test_a_stream_brings_the_text_in_pieces():
+    async with Server(TEXT_ANSWER) as server:
+        events = [event async for event in client_for(server).chat_tools_streaming(HI, [])]
 
-    with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(client.chat_tools([ChatMessage(role="user", content="hi")], [], token), timeout=5)
+    assert [(event["type"], event.get("delta"), event.get("accumulated")) for event in events[:-1]] == [
+        ("content_delta", "Hel", "Hel"), ("content_delta", "lo", "Hello")]
 
-    assert seen == ["Request cancelled by user"]
 
+async def test_a_call_is_named_before_its_arguments_come():
+    async with Server(TOOL_CALL) as server:
+        events = [event async for event in client_for(server).chat_tools_streaming(HI, TOOLS)]
+
+    *deltas, final = events
+    assert deltas[0]["delta"] == {"id": "call_1", "function": {"name": "get_weather", "arguments": ""}}
+    assert {event["delta"]["id"] for event in deltas[1:]} == {None}, "a later piece reads as a new call"
+    assert "".join(event["delta"]["function"]["arguments"] for event in deltas) == ARGUMENTS
+    assert {event["index"] for event in deltas} == {0}
+    call = {"id": "call_1", "type": "function", "function": {"name": "get_weather", "arguments": ARGUMENTS}}
+    assert deltas[-1]["accumulated"] == call and final["assistant"]["tool_calls"] == [call]
+    assert final["finish_reason"] == "tool_calls"
+
+
+@pytest.mark.parametrize("event, expected, reason, refusal", [
+    (done(message(text("a long ans")), status="incomplete", reason="max_output_tokens"), "a long ans", "length", None),
+    (done(message(text("partial")), status="incomplete", reason="content_filter"), "partial", "content_filter", None),
+    (done(message({"type": "refusal", "refusal": "I can't help."})), "", "content_filter", "I can't help."),
+    (done(message(text("Hello"))), "Hello", "stop", None),
+], ids=["cut at the cap", "cut by the filter", "refused", "no delta before"])
+async def test_how_an_answer_ended(event, expected, reason, refusal):
+    async with Server([event]) as server:
+        result = await client_for(server).chat_tools(HI, [])
+
+    assert result["assistant"] == {"role": "assistant", "content": expected}
+    assert (result["finish_reason"], result.get("refusal"), result["usage"]) == (reason, refusal, CHAT_USAGE)
+
+
+def test_reasoning_tokens_are_kept():
+    usage = realtime_adapter.to_openai_usage({**USAGE, "output_token_details": {"text_tokens": 20,
+                                                                               "reasoning_tokens": 15}})
+
+    assert usage["completion_tokens_details"] == {"reasoning_tokens": 15}
+
+
+# ------------------------------------------------------------------ answers that are none
+
+@pytest.mark.parametrize("event, said", [
+    (error(type="invalid_request_error", message="bad item"),
+     {"type": "upstream_error_invalid_request_error", "message": "bad item"}),
+    (done(status="failed", error={"type": "invalid_request_error", "code": "odd", "message": "bad item"}),
+     {"type": "upstream_error_odd", "message": "realtime response failed: bad item"}),
+], ids=["error event", "failed response"])
+async def test_an_error_of_the_request_is_the_answer(event, said):
+    async with Server([event]) as server:
+        client = client_for(server, attempts=2)
+        hooks = Hooks(client)
+        result = await client.chat_tools(HI, [])
+        assert server.hits == 1
+
+    assert result["assistant"] == {"role": "assistant", "content": "", "error": said}
+    assert [info["error"] for info in hooks.post] == [said["message"]]
+    assert result.get("usage") == (CHAT_USAGE if event["type"] == "response.done" else None)
+
+
+async def test_a_session_the_server_does_not_open_is_its_error():
+    greeting = error(type="invalid_request_error", message="invalid model")
+    async with Server([], greeting=greeting) as server:
+        result = await client_for(server).chat_tools(HI, [])
+        await asyncio.wait_for(server.client_closed.wait(), 2)
+
+    assert result["assistant"]["error"]["message"] == "invalid model" and server.got == []
+
+
+@STREAMING
+async def test_a_failure_that_may_pass_is_asked_again_on_a_new_connection(streaming):
+    busy = done(status="failed", error={"type": "server_error", "code": "overloaded", "message": "busy"})
+    async with Server([*HEL_LO, busy], TEXT_ANSWER) as server:
+        client = client_for(server, attempts=2)
+        hooks = Hooks(client)
+        result = await ask(client, streaming, HI)
+        assert server.hits == 2
+
+    assert result["assistant"]["content"] == "Hello"
+    assert [info["finish_reason"] for info in hooks.post] == ["retry", "stop"] and "busy" in hooks.post[0]["error"]
+
+
+@pytest.mark.parametrize("kind", ["agent_role_gate", "foreign_session", "session_locked"])
+async def test_a_server_error_type_never_passes_for_one_of_the_frameworks_own(kind):
+    from agent_system.servers.agent.server import REFUSED_BEFORE_THE_RUN
+
+    async with Server([error(type=kind, message="odd")]) as server:
+        result = await client_for(server).chat_tools(HI, [])
+
+    assert kind in REFUSED_BEFORE_THE_RUN, "fixture: no type of the framework"
+    assert result["assistant"]["error"]["type"] not in REFUSED_BEFORE_THE_RUN
+
+
+@pytest.mark.parametrize("then, said, attempts", [("close", "closed", 2), ("hang", "no event", 1)])
+async def test_a_connection_that_ends_is_asked_again_a_silent_one_is_not_waited_out_twice(then, said, attempts):
+    async with Server(HEL_LO, then=then) as server:
+        client = client_for(server, attempts=2, timeout=0.4)
+        hooks = Hooks(client)
+        with pytest.raises(LLMConnectionError, match=said):
+            await asyncio.wait_for(client.chat_tools(HI, []), 10)
+        assert server.hits == attempts
+    assert [info.get("finish_reason") for info in hooks.post] == [*["retry"] * (attempts - 1), None]
+
+
+async def test_only_the_greeting_has_to_come_fast(monkeypatch):
+    monkeypatch.setattr(openai_realtime, "_GREETING_SECONDS", 0.3)
+
+    class Slow(Server):
+        async def _play(self, connection):
+            await connection.send(json.dumps(self.greeting))
+            await asyncio.sleep(1)
+            await connection.send(json.dumps(TEXT_ANSWER[-1]))
+
+    async with Slow([]) as server:
+        assert (await client_for(server).chat_tools(HI, []))["assistant"]["content"] == "Hello"
+
+    async with Server([], greeting={"type": "rate_limits.updated"}) as server:
+        with pytest.raises(LLMConnectionError, match="no event"):
+            await asyncio.wait_for(client_for(server).chat_tools(HI, []), 3)
+
+
+@pytest.mark.parametrize("event", ["no json", "[1]", '{"type": "response.done", "response": 5}'])
+async def test_an_event_nobody_can_read_lets_the_next_profile_answer(event):
+    async with Server([event]) as server:
+        with pytest.raises((LLMServerError, LLMConnectionError)):
+            await client_for(server).chat_tools(HI, [])
+
+
+# ------------------------------------------------------------------ the handshake
 
 @pytest.mark.parametrize("status", [401, 404])
-async def test_a_refused_handshake_is_the_status_error_the_server_blocks_on(realtime, monkeypatch, status):
-    """A dead key or model: as an error answer the server never blocked it and asked it again every step."""
-    import httpx
-    from websockets.datastructures import Headers
-    from websockets.exceptions import InvalidStatus
-    from websockets.http11 import Response
+async def test_a_refused_handshake_is_the_status_the_fallback_chain_blocks_on(status):
+    async with Server(refused(status, "invalid_api_key")) as server:
+        client = client_for(server, attempts=3)
+        hooks = Hooks(client)
+        with pytest.raises(httpx.HTTPStatusError) as failed:
+            await client.chat_tools(HI, [])
+        assert server.hits == 1
 
-    client, _, _ = realtime(TEXT_ANSWER)
-    seen = _post_errors(client)
-
-    async def refuse(url, **kwargs):
-        raise InvalidStatus(Response(status, "No", Headers(), b"invalid_api_key"))
-
-    monkeypatch.setattr(websockets, "connect", refuse)
-    with pytest.raises(httpx.HTTPStatusError) as refused:
-        await client.chat_tools([ChatMessage(role="user", content="hi")], [])
-
-    assert refused.value.response.status_code == status
-    assert seen == [f"HTTP {status}: invalid_api_key"]
+    assert failed.value.response.status_code == status
+    assert [info["error"] for info in hooks.post] == [f"HTTP {status}: invalid_api_key"]
 
 
-async def test_a_stream_the_caller_abandons_is_reported_at_once(realtime):
-    client, socket, _ = realtime(TEXT_ANSWER[:3], hang=True, timeout=30)
-    seen = _post_errors(client)
-    stream = client.chat_tools_streaming([ChatMessage(role="user", content="hi")], [])
+async def test_a_handshake_refused_for_the_rate_names_the_wait():
+    async with Server(refused(429, "slow down", Retry_After="400")) as server:
+        with pytest.raises(LLMRateLimitError) as limited:
+            await client_for(server, attempts=3).chat_tools(HI, [])
+        assert server.hits == 1
 
-    assert (await stream.__anext__())["type"] == "content_delta"
-    await stream.aclose()
+    assert limited.value.retry_after == 400
 
-    assert seen == ["stream abandoned by the caller"] and socket.closed
+
+async def test_a_busy_server_is_asked_again():
+    async with Server(refused(503, "busy"), TEXT_ANSWER) as server:
+        assert await client_for(server, attempts=2).chat(HI) == "Hello"
+
+
+async def test_a_redirect_is_not_followed_with_the_key():
+    async with Server(TEXT_ANSWER) as other, Server(refused(302, "", Location=other.url.replace("http", "ws"))) as server:
+        with pytest.raises(httpx.HTTPStatusError, match="HTTP 302"):
+            await client_for(server).chat_tools(HI, [])
+        assert other.hits == 0
+
+
+# ------------------------------------------------------------------ cancel
+
+async def test_a_token_that_was_cancelled_before_opens_nothing():
+    token = CancellationToken("run")
+    token.cancel()
+    async with Server(TEXT_ANSWER) as server:
+        with pytest.raises(asyncio.CancelledError):
+            await client_for(server).chat_tools(HI, [], token)
+        assert server.hits == 0
+
+
+async def test_a_cancel_before_the_greeting_sends_nothing():
+    class Late(Server):
+        async def _play(self, connection):
+            token.cancel()
+            await asyncio.sleep(0.2)
+            await super()._play(connection)
+
+    token = CancellationToken("run")
+    async with Late(TEXT_ANSWER) as server:
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(client_for(server).chat_tools(HI, [], token), 5)
+        await asyncio.wait_for(server.client_closed.wait(), 2)
+        assert server.hits == 1 and server.got == []
+
+
+@STREAMING
+@pytest.mark.parametrize("by", ["token", "task"])
+async def test_a_cancel_ends_a_silent_wait_and_the_connection(streaming, by):
+    async with Server(HEL_LO) as server:
+        client = client_for(server, timeout=30)
+        hooks = Hooks(client)
+        token = CancellationToken("run")
+        task = asyncio.create_task(ask(client, streaming, HI, cancellation_token=token))
+        while not any(event["type"] == "response.create" for event in server.got):
+            await asyncio.sleep(0.02)
+        (token if by == "token" else task).cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+        await asyncio.wait_for(server.client_closed.wait(), 2)
+
+    assert [info["error"] for info in hooks.post] == ["Request cancelled by user" if by == "token" else "cancelled"]
+
+
+async def test_a_stream_the_caller_abandons_is_reported_and_closed_at_once():
+    async with Server(HEL_LO) as server:
+        client = client_for(server, timeout=30)
+        hooks = Hooks(client)
+        stream = client.chat_tools_streaming(HI, [])
+        assert (await stream.__anext__())["type"] == "content_delta"
+        await stream.aclose()
+        assert [info["error"] for info in hooks.post] == ["stream abandoned by the caller"]
+        await asyncio.wait_for(server.client_closed.wait(), 2)

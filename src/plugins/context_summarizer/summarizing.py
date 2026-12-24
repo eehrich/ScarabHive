@@ -173,6 +173,8 @@ class Summarizing(MessagePrep):
             )
 
             summary_content = summary_response if isinstance(summary_response, str) else str(summary_response)
+            if not summary_content.strip():
+                raise ValueError("the model's summary is empty")  # put in their place, it would lose the messages
 
             # Create summary marker with message count -- and, when the chunk held outside content (a page, a
             # file, command output: data_notice), that the summary retells it: the summarizer writes the page's

@@ -116,7 +116,7 @@ llm_system:
 
 The SDK takes the request as typed parameters. Every field the payload
 builder produces is handed over under its own name: input, instructions,
-model, tools, tool_choice, parallel_tool_calls, reasoning, temperature,
+model, tools, tool_choice, parallel_tool_calls, reasoning, include, temperature,
 max_output_tokens, service_tier, provider, session_id, prompt_cache_key,
 prompt_cache_options, cache_control, plugins, safety_identifier, text
 (structured output) and the rest of the SDK's signature. Stored reasoning
@@ -154,12 +154,12 @@ the request: @{tt}openrouter_sdk: the SDK would not send '<field>' as given
 carried.
 @{bullet}@{b}A request the SDK refuses to type@{ub} -- for example a
 replayed tool call without an id -- is refused the same way:
-@{tt}openrouter_sdk: the SDK refuses the request as built ..., nothing was
-sent: <start of the refused value>@{utt}.
+@{tt}openrouter_sdk: the SDK refuses the request as built: <start of the
+refused value>, nothing was sent@{utt}.
 
 In the last two cases nothing goes over the wire, the refusal is reported
-to the post_llm_response hooks once, and the error reaches the agent as a
-@{tt}ValueError@{utt} (see @{" Errors " link errors}).
+to the post_llm_response hooks once, and the error reaches the agent as an
+@{tt}LLMServerError@{utt} (see @{" Errors " link errors}).
 @endnode
 
 @node errors "Errors"
@@ -176,13 +176,12 @@ The SDK | What the client does
 raises one of its errors with a response attached (an error status, or a 200 its typed model refuses) | hands that response to the loop, which judges it by status and body like any other
 raises one of its errors without a response | reported as @{tt}httpx.TransportError@{utt}, so it is retried like a dropped connection
 raises an httpx error | passed on unchanged: timeouts and network errors are retried
-would drop or change a field, or refuses to type the request (see @{" What the SDK carries " link sdk}) | ValueError before sending, not retried
+would drop or change a field, or refuses to type the request (see @{" What the SDK carries " link sdk}) | LLMServerError before sending, not retried
 @{body}
 
 The agent server's fallback chain takes over on the typed LLM errors and
-on httpx errors (@{" Writing an agent " link scarabhive/agentdev}). The
-ValueError of a refused field is not one of them: the run ends with its
-message, since every request of that entry would be refused the same way.
+on httpx errors (@{" Writing an agent " link scarabhive/agentdev}); after a
+refused request the next profile answers.
 
 At build time: ValueError for a missing key or an unknown dialect value (as
 on openai_responses), for safety_settings, and for provider_routing or

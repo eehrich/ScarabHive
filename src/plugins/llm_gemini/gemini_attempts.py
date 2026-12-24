@@ -8,8 +8,7 @@ from typing import Any, Optional
 import httpx
 
 from agent_system.llm.models import LLMConnectionError, LLMRateLimitError, LLMServerError
-from agent_system.llm.retry_utils import is_rate_limit_error, parse_retry_delay
-from plugins.llm_common.agentless import MAX_RETRY_AFTER
+from agent_system.llm.retry_utils import asks_too_long, is_rate_limit_error, parse_retry_delay
 from plugins.llm_common.errors import status_of, typed_error, with_cause
 from plugins.llm_common.network_errors import is_permanent_network_error
 from plugins.llm_common.quota import quota_exhausted
@@ -83,7 +82,7 @@ class Attempts:
     async def _after_rate_limit(self, error: Exception, text: str) -> None:
         asked = parse_retry_delay(text)
         retries = self._client.rate_limit_max_retries
-        if self.number >= retries or quota_exhausted(text, asked or None) or (asked or 0) > MAX_RETRY_AFTER:
+        if self.number >= retries or quota_exhausted(text, asked or None) or asks_too_long(asked):
             raise typed_error(error, provider=self._report.provider, model=self._client.model, status=429,
                               retry_after=asked, retried=self._slept_out_a_limit) from error
         wait = _RATE_LIMIT_WAIT if asked is None else asked + 2.0

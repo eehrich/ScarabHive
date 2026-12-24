@@ -9,8 +9,8 @@ from typing import Any, AsyncIterator, Callable, Optional
 import httpx
 
 from agent_system.llm.models import LLMConnectionError, LLMRateLimitError, LLMServerError
+from agent_system.llm.retry_utils import asks_too_long
 
-from .agentless import MAX_RETRY_AFTER
 from .errors import asked_wait, lost_connection, out_of_quota, status_of, typed_error, with_cause
 from .network_errors import is_permanent_network_error
 from .request_end import RequestReport
@@ -33,15 +33,14 @@ class Attempts:
 
     An answer has ``usage``, ``finish_reason`` and ``result(retried)``, the dict a client returns.
 
-    *retries* is how often a failed attempt is repeated, *rate_limit_retries* how often one after a 429;
-    *longest_wait* is the longest a 429 may ask for before the request gives up. Without *repeat_timeouts* one that
-    was as long as the model entry allows is not waited out again. *connection_errors* are an SDK's own classes for a
-    connection that failed.
+    *retries* is how often a failed attempt is repeated, *rate_limit_retries* how often one after a 429. Without
+    *repeat_timeouts* one that was as long as the model entry allows is not waited out again. *connection_errors* are
+    an SDK's own classes for a connection that failed.
     """
 
     def __init__(self, report: RequestReport, cancellation_token: Any, *, retries: int,
                  backoff: Callable[[int], float], rate_limit_retries: Optional[int] = None,
-                 rate_limit_wait: float = 0.0, longest_wait: float = MAX_RETRY_AFTER, repeat_timeouts: bool = True,
+                 rate_limit_wait: float = 0.0, repeat_timeouts: bool = True,
                  connection_errors: tuple[type[BaseException], ...] = ()) -> None:
         self.number = 0
         self.report = report
@@ -50,7 +49,6 @@ class Attempts:
         self.backoff = backoff
         self._rate_limit_retries = retries if rate_limit_retries is None else rate_limit_retries
         self._rate_limit_wait = rate_limit_wait
-        self._longest_wait = longest_wait
         self._repeat_timeouts = repeat_timeouts
         self._connection_errors = connection_errors
         self._slept_out_a_limit = False
@@ -120,7 +118,7 @@ class Attempts:
 
     async def _after_rate_limit(self, error: Exception) -> None:
         asked = asked_wait(error)
-        if self.number >= self._rate_limit_retries or (asked or 0) > self._longest_wait or out_of_quota(error):
+        if self.number >= self._rate_limit_retries or asks_too_long(asked) or out_of_quota(error):
             raise with_cause(self.typed(error), error)
         # spread: every agent on the model was refused in the same second
         wait = max(asked or self._rate_limit_wait, self.backoff(self.number)) * random.uniform(1.0, 1.25)  # noqa: S311

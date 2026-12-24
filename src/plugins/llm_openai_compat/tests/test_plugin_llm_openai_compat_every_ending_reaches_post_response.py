@@ -17,7 +17,7 @@ from agent_system.core.cancellation import CancellationToken
 from agent_system.llm.models import LLMConnectionError, LLMQuotaExhaustedError, LLMRateLimitError, LLMServerError
 from plugins.llm_openai_compat.httpx_client import HTTPXOpenAIClient, HTTPXTimeoutConfig
 from plugins.llm_openai_compat.openai_responses_client import OpenAIResponsesClient
-from plugins.llm_openai_compat.provider import _timeout_config
+from plugins.llm_openai_compat.provider import timeout_config
 
 MESSAGES = [{"role": "user", "content": "hi"}]
 USAGE = {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}
@@ -563,14 +563,14 @@ async def test_a_responses_body_that_is_no_json_is_reported_as_a_retry():
 def test_a_timeout_the_entry_does_not_set_falls_back_to_the_route_default():
     cfg = LLMModelConfig(provider="openai_responses", model="m", request_timeout=500,
                          httpx_timeouts={"connect": 3.0})
-    timeouts = _timeout_config(cfg, default_read=600.0, default_write=30.0)
+    timeouts = timeout_config(cfg, default_read=600.0, default_write=30.0)
     assert (timeouts.connect, timeouts.read, timeouts.write, timeouts.pool) == (3.0, 500.0, 30.0, 5.0)
 
 
 def test_a_timeout_the_entry_sets_wins():
     cfg = LLMModelConfig(provider="openai_httpx", model="m", request_timeout=500,
                          httpx_timeouts={"connect": 1.0, "read": 60.0, "write": 2.0, "pool": 4.0})
-    timeouts = _timeout_config(cfg, default_read=180.0, default_write=10.0)
+    timeouts = timeout_config(cfg, default_read=180.0, default_write=10.0)
     assert (timeouts.connect, timeouts.read, timeouts.write, timeouts.pool) == (1.0, 60.0, 2.0, 4.0)
 
 
@@ -578,7 +578,7 @@ def test_a_timeout_the_entry_sets_wins():
 def test_without_a_request_timeout_the_route_default_applies(timeouts):
     """request_timeout has a model default (120): only one the entry sets may replace the route's own."""
     cfg = LLMModelConfig(provider="openai_responses", model="m", httpx_timeouts=timeouts)
-    assert _timeout_config(cfg, default_read=600.0, default_write=30.0).read == 600.0
+    assert timeout_config(cfg, default_read=600.0, default_write=30.0).read == 600.0
 
 
 # ------------------------------------------------------------ stream restart

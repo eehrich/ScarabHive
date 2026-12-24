@@ -13,7 +13,7 @@ from typing import Any, AsyncIterator, Optional
 
 import httpx
 
-from .cancellation import await_call
+from agent_system.llm.retry_utils import execute_with_cancellation
 
 __all__ = ["StreamWatch", "open_stream", "read_events", "read_lines"]
 
@@ -64,8 +64,8 @@ class StreamWatch:
 async def open_stream(http: httpx.AsyncClient, method: str, url: str, cancellation_token: Any = None,
                       **request: Any) -> AsyncIterator[httpx.Response]:
     """``http.stream``, except that a cancel also ends the wait for the head of the answer."""
-    response = await await_call(asyncio.ensure_future(
-        http.send(http.build_request(method, url, **request), stream=True)), cancellation_token)
+    response = await execute_with_cancellation(
+        http.send(http.build_request(method, url, **request), stream=True), cancellation_token)
     try:
         yield response
     finally:

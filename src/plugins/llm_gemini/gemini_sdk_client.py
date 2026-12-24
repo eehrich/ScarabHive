@@ -14,9 +14,9 @@ from contextlib import aclosing
 from typing import Any, AsyncGenerator, Awaitable, Dict, List, Optional
 
 from agent_system.llm.models import ChatMessage, LLMClient
+from agent_system.llm.retry_utils import execute_with_cancellation
 from agent_system.llm.structured_output import JSON_OBJECT, JSON_SCHEMA, ResponseFormat
 from plugins.llm_common.answers import answer_text
-from plugins.llm_common.cancellation import await_call
 from plugins.llm_common.request_end import RequestReport
 from plugins.llm_common.streams import StreamWatch
 
@@ -188,8 +188,7 @@ class GeminiSDKClient(GeminiSDKConvertMixin, LLMClient):
     async def _cancellable_request(self, call: Awaitable[Any], cancellation_token) -> Any:
         """The result of an SDK *call*, for at most the read timeout; a cancel ends the wait at once."""
         try:
-            return await asyncio.wait_for(await_call(asyncio.ensure_future(call), cancellation_token),
-                                          self.read_timeout)
+            return await asyncio.wait_for(execute_with_cancellation(call, cancellation_token), self.read_timeout)
         except TimeoutError:
             raise TimeoutError(f"No answer within {self.read_timeout:g}s") from None
 
@@ -206,12 +205,6 @@ class GeminiSDKClient(GeminiSDKConvertMixin, LLMClient):
                     yield chunk
         finally:
             await _hang_up(chunks)
-
-    def supports_streaming(self) -> bool:
-        """Streaming unless the model's capabilities explicitly disable it."""
-        if isinstance(self.capabilities, dict):
-            return self.capabilities.get("streaming", True)
-        return getattr(self.capabilities, "streaming", True)
 
 
 async def _hang_up(chunks: Any) -> None:

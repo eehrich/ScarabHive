@@ -1,8 +1,6 @@
 """Provider factory for the OpenRouter SDK route.
 
-Same endpoint, same model entries, same defaults as ``openai_responses`` —
-switching a model over is a one-word change in its YAML. That is the point:
-whatever differs in a comparison must be the transport, not the timeouts.
+An entry moves here from ``openai_responses`` by its ``provider`` alone: every other key means the same.
 """
 from __future__ import annotations
 
@@ -11,10 +9,7 @@ from typing import Optional, TYPE_CHECKING
 
 from plugins.llm_common.api_keys import resolve_api_key
 from plugins.llm_common.model_dialects import affinity_minutes, warn_unwired
-# Deliberately the sibling's helper, not a copy: a second timeout default
-# would make an A/B measure the config instead of the SDK. The two plugins
-# are coupled anyway — the client subclasses the sibling's client.
-from plugins.llm_openai_compat.provider import _timeout_config
+from plugins.llm_openai_compat.provider import timeout_config
 
 if TYPE_CHECKING:
     from agent_system.config.models import LLMModelConfig
@@ -25,18 +20,13 @@ logger = logging.getLogger(__name__)
 
 def build_openrouter_sdk(cfg: "LLMModelConfig",
                          ssl_verify: Optional[bool] = None) -> "LLMClient":
-    # Key follows the endpoint, exactly as on the openai_responses factory:
-    # this client speaks to whatever host the model entry names, and an env
-    # fallback that ignores base_url would hand the OpenRouter secret to it.
+    # The key follows the endpoint: OpenRouter's must not go to another host the entry names.
     api_key, effective_url = resolve_api_key(
         cfg.api_key, cfg.base_url,
         default_base_url="https://openrouter.ai/api/v1",
         provider="openrouter_sdk")
 
     if cfg.thinking_budget:
-        # Visible instead of silently dropped — parity with the httpx
-        # Responses factory: only thinking_level (reasoning.effort) has a
-        # wire field on this route.
         logger.warning(
             "thinking_budget is not wired for provider=openrouter_sdk "
             "and will be ignored (model=%s) — use thinking_level instead.",
@@ -58,10 +48,11 @@ def build_openrouter_sdk(cfg: "LLMModelConfig",
         context_window=cfg.context_window or 200000,
         request_timeout=cfg.request_timeout or 600,
         ssl_verify=ssl_verify if ssl_verify is not None else True,
-        timeout_config=_timeout_config(cfg, default_read=600.0, default_write=30.0),
+        timeout_config=timeout_config(cfg, default_read=600.0, default_write=30.0),
         capabilities=cfg.capabilities,
         parallel_tool_calls=cfg.parallel_tool_calls,
         thinking_level=cfg.thinking_level,
+        include_thoughts=bool(cfg.include_thoughts),
         max_tokens=cfg.max_tokens,
         service_tier=cfg.service_tier,
         provider_routing=cfg.provider_routing,

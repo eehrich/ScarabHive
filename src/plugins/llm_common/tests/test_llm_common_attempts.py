@@ -151,7 +151,7 @@ async def test_a_rate_limit_waits_what_it_asks_for_and_a_little_more(headers, le
 async def test_a_wait_that_is_too_long_is_left_to_the_agent_loop():
     client = Client()
     with pytest.raises(LLMRateLimitError) as limited:
-        await run([status_error(429, {"retry-after": "120"})], ["never asked"], client=client, longest_wait=60)
+        await run([status_error(429, {"retry-after": "120"})], ["never asked"], client=client)
 
     assert client.waits == [] and limited.value.retry_after == 120 and limited.value.retried is False
 
@@ -164,6 +164,14 @@ async def test_a_rate_limit_has_its_own_number_of_retries():
 
     assert len(client.waits) == 1 and limited.value.retried is True
     assert hooks.post[0]["error"].startswith("[RETRY 1/2] Rate limited (429)")
+
+
+async def test_a_rate_limit_after_another_failure_was_not_waited_out():
+    """The agent loop may still wait for it once."""
+    with pytest.raises(LLMRateLimitError) as limited:
+        await run([status_error(503)], [status_error(429)], ["never asked"], rate_limit_retries=1)
+
+    assert limited.value.retried is False
 
 
 async def test_a_spent_quota_is_not_waited_on():

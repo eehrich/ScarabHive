@@ -289,7 +289,7 @@ and compared by hash. Every one turned the named tests red:
       -> test_agent_run_session_defaults.py::test_a_run_refused_before_it_ran_is_not_saved
 - llm_openai: Realtime: the server's error type passed through unprefixed (error event, response.done)
       -> test_llm_openai_realtime.py::test_a_server_error_type_never_passes_for_one_of_the_frameworks_own
-      -> test_llm_openai_realtime.py::test_a_failed_response_is_an_error_the_server_can_read
+      -> test_llm_openai_realtime.py::test_an_error_of_the_request_is_the_answer
 - plugin: get_model: a 404 text of its own
       -> test_a_gated_model_is_answered_exactly_as_an_unknown_one
 - server: Agent.call: the refusal without its error_type

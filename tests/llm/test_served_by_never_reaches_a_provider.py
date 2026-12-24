@@ -5,15 +5,16 @@ opened, the ids its calls' tools ran under and the loop step it came from.
 Strict providers reject unknown message keys (see
 HTTPXOpenAIClient._sanitize_message_for_api), and a fallback chain can carry an
 OpenRouter turn into any client. The paths differ: httpx and the OpenAI batch
-writer filter by whitelist, the Responses client and Ollama rebuild messages
-from named fields, the OpenAI SDK client pops private fields one by one. Each
-path is checked here.
+writer and the OpenAI SDK client filter by whitelist, the Responses client and
+Ollama rebuild messages from named fields. Each path is checked here.
 """
 from __future__ import annotations
 
 import json
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import patch
 
+import httpx
+import openai
 import pytest
 
 from agent_system.llm.models import ChatMessage
@@ -64,36 +65,23 @@ def test_openai_batch_body_drops_it():
     _assert_absent(line["body"]["messages"])
 
 
-@pytest.fixture
-def openai_sdk():
-    mock_class, mock_instance = MagicMock(), MagicMock()
-    mock_class.return_value = mock_instance
-    with patch("openai.AsyncOpenAI", mock_class):
-        client = OpenAIAsyncClient(model="gpt-4", api_key="k",
-                                   base_url="https://api.openai.com/v1")
-        create = AsyncMock(side_effect=RuntimeError("stop after capture"))
-        mock_instance.chat.completions.create = create
-        yield client, create
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("path", ["chat", "chat_tools", "chat_tools_streaming"])
-async def test_openai_sdk_drops_it(openai_sdk, path):
-    client, create = openai_sdk
-    tools = [{"type": "function", "function": {"name": "f", "parameters": {}}}]
-    call = {
-        "chat": lambda: client.chat(list(TURN)),
-        "chat_tools": lambda: client.chat_tools(list(TURN), tools),
-        "chat_tools_streaming": lambda: client.chat_tools_streaming(list(TURN), tools),
-    }[path]
-    try:
-        result = call()
-        if hasattr(result, "__anext__"):
-            async for _ in result:
+async def test_openai_sdk_drops_it(path):
+    bodies = []
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(400, text="the request is all this needs")
+
+    client = OpenAIAsyncClient(model="gpt-4", api_key="k")
+    client._client = openai.AsyncOpenAI(
+        api_key="k", max_retries=0, http_client=httpx.AsyncClient(transport=httpx.MockTransport(refuse)))
+    with pytest.raises(httpx.HTTPStatusError):
+        if path == "chat_tools_streaming":
+            async for _ in client.chat_tools_streaming(list(TURN), []):
                 pass
         else:
-            await result
-    except Exception:
-        pass  # the mock stops the call right after the request was built
-    assert create.call_args is not None, "create was never called -- vacuous test"
-    _assert_absent(create.call_args.kwargs["messages"])
+            await getattr(client, path)(list(TURN), *([] if path == "chat" else [[]]))
+
+    [body] = bodies
+    _assert_absent(body["messages"])

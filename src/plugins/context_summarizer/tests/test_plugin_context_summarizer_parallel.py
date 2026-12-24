@@ -201,6 +201,24 @@ class TestParallelChunkSummarization:
         assert 'LLM error' in result.get('error', '')
 
     @pytest.mark.asyncio
+    async def test_an_empty_summary_does_not_replace_the_messages(self, summarizer_plugin, mock_agent):
+        messages = create_test_messages(30)
+        summarizer_plugin.trigger_percentage = 0.001
+        summarizer_plugin.chunk_size = 10
+        summarizer_plugin.preserve_recent = 5
+        llm = AsyncMock(context_window=100000)
+        llm.chat = AsyncMock(return_value=" \n")
+        summarizer_plugin._summarizer_llm = llm
+
+        result = await summarizer_plugin.summarize_context(HookContext(
+            hook_type=HookType.PRE_LLM_CALL, request_id='test-empty', session_id='session-1', agent=mock_agent,
+            messages=messages, llm=llm))
+
+        assert llm.chat.await_count, "fixture: nothing was summarized"
+        after = result.context.messages if result.modified else messages
+        assert [message.content for message in after] == [message.content for message in messages]
+
+    @pytest.mark.asyncio
     async def test_parallel_execution_timing(self, summarizer_plugin, mock_agent, mock_llm):
         """Test that chunks are processed in parallel, not sequentially."""
         # Create enough messages to generate multiple chunks

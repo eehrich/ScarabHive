@@ -1,9 +1,5 @@
-# llm_openrouter — the official OpenRouter SDK as a second route to the same
-# /responses endpoint llm_openai_compat already serves. Built to be COMPARED
-# against it (same payload builder, same parser, same healing loop — only the
-# transport differs), not to replace it unmeasured. pip requirements live
-# HERE, not in core.txt; scripts/aggregate_plugin_deps.py folds them into
-# requirements/all.txt.
+# OpenRouter's own SDK as a second route to the /responses endpoint of llm_openai_compat: same request, same
+# reading of the answer, another transport.
 [plugin]
 name = "llm_openrouter"
 version = "0.1.0"
@@ -11,13 +7,9 @@ description = "OpenRouter SDK client for the Responses API (A/B candidate for op
 author = "AgentSystem"
 type = ["llm-provider"]
 provides = ["openrouter_sdk"]
-# Same endpoint as openai_responses — the resolver reads this to tell that a
-# base_url-less entry talks to OpenRouter (provider_routing,
-# key-follows-endpoint). Pinned by tests/llm/test_llm_openrouter_routing_default.py.
+# Where a model entry without base_url goes; a test compares it with the factory.
 default_base_url = { openrouter_sdk = "https://openrouter.ai/api/v1" }
 requires = { agent_system = ">=0.6.0" }
 plugins = ["llm_common", "llm_openai_compat"]
-# The SDK pins pydantic<2.13 — installing it caps the whole application one
-# minor below the current release. That cost is part of what this plugin
-# exists to weigh.
+# The SDK pins pydantic<2.13 for the whole application.
 dependencies = ["openrouter>=1.1.108"]
