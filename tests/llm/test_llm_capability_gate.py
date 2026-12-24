@@ -30,9 +30,6 @@ def registry(monkeypatch):
     """A registry with exactly what the test says — no config, no disk."""
     def install(**models):
         monkeypatch.setattr(caps_mod, "_capabilities_registry", dict(models))
-        # Without this the gate loads the real config on its first call and
-        # overwrites exactly the table the test has just set up.
-        monkeypatch.setattr(caps_mod, "_registry_loaded", True)
     return install
 
 
@@ -185,32 +182,14 @@ class TestAProviderStringWithTwoOwners:
         assert reg["gpt-5"].image_input is True, "the config keys stay usable"
 
 
-class TestTheConfigIsReadOncePerProcess:
-    def test_a_second_call_does_not_reload(self, monkeypatch):
-        calls = []
-
-        def counting_load(config_path=None):
-            calls.append(config_path)
-            return {"m": ModelCapabilities(image_input=True)}
-
-        monkeypatch.setattr(caps_mod, "load_capabilities_from_config", counting_load)
-        monkeypatch.setattr(caps_mod, "_capabilities_registry", {})
-        monkeypatch.setattr(caps_mod, "_registry_loaded", False)
-
-        ensure_model_supports("m", images=1)
-        ensure_model_supports("m", images=1)
-        ensure_model_supports("other", images=1)
-        assert len(calls) == 1, (
-            "load_settings() re-reads every YAML file and drops the plugin "
-            "cache — once per request is not acceptable")
-
-    def test_an_empty_registry_is_not_retried_forever(self, monkeypatch):
-        calls = []
-        monkeypatch.setattr(caps_mod, "load_capabilities_from_config",
-                            lambda config_path=None: calls.append(1) or {})
-        monkeypatch.setattr(caps_mod, "_capabilities_registry", {})
-        monkeypatch.setattr(caps_mod, "_registry_loaded", False)
-
-        ensure_model_supports("m", images=1)
-        ensure_model_supports("m", images=1)
-        assert len(calls) == 1, "a broken config must not be re-parsed per request"
+class TestTheGateReadsNoConfigOfItsOwn:
+    def test_a_process_without_a_bootstrap_refuses_nothing_and_loads_nothing(self, registry, monkeypatch, caplog):
+        """load_settings() puts config/*.env into the environment and drops the plugin caches: no side effect for
+        a question about an attachment. Whoever wants the answer calls init_capabilities_registry first."""
+        def load_settings(*args):
+            raise AssertionError("the gate loaded a configuration")
+        monkeypatch.setattr("agent_system.config.load_settings", load_settings)
+        registry()
+        assert ensure_model_supports("m", images=1) is None
+        assert "No capabilities known for 'm'" in caplog.text
+        assert "could not be loaded" not in caplog.text

@@ -1300,6 +1300,20 @@ class TestAnthropicViaOpenRouterCaching:
         assert payload["tools"][-1]["cache_control"] == {"type": "ephemeral"}
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("dialect", [None, "gemini_function_declarations"])
+    async def test_the_tools_of_the_caller_carry_no_marker_afterwards(self, dialect):
+        """One tool list serves every step and every model of a run. A marker left in it stays when a tool loaded
+        later becomes the last one, and goes to a fallback model whose provider knows no markers."""
+        client = HTTPXOpenAIClient(model="m", api_key="sk-or-test", base_url="https://openrouter.ai/api/v1",
+                                   max_retries=1, retry_backoff=0.01, prompt_cache_marker_style="anthropic",
+                                   prompt_cache_ttl="long", tool_schema_dialect=dialect)
+        tools = [*get_dialect_tools(), {"type": "web_search"}]
+        before = json.dumps(tools)
+        payload = await captured_payload(client, tools=tools, messages=[{"role": "user", "content": "hi"}])
+        assert payload["tools"][-1]["cache_control"], "nothing was marked: this test would prove nothing"
+        assert json.dumps(tools) == before
+
+    @pytest.mark.asyncio
     async def test_a_1h_ttl_reaches_every_marker_and_its_life_is_60_minutes(self):
         """An agent that waits minutes between calls says "long", Claude gets 1 h: every marker of the request carries it
         (Anthropic wants no 1 h breakpoint after a 5 min one), and the client says so -- build_client reads

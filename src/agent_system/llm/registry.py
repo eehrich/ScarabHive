@@ -1,31 +1,20 @@
-"""LLM provider registry — lazy dispatch to provider plugins.
+"""LLM provider registry: which plugin builds the client for a provider name, imported on first use.
 
-Providers live as plugins under ``src/plugins/``, beside the tool
-servers and told apart from them by ``type = ["llm-provider"]`` in the
-manifest — they had a root of their own until 2026-09-20, and nothing
-but the manifest says so now. Each one declares in its ``plugin.toml``
-which provider names it serves (``provides``, plus the
-optional ``provides_batch`` / ``provides_tts`` / ``provides_decisions``) and
-exports the matching factories from its entrypoint module (``PROVIDERS`` /
-``BATCH_BACKENDS`` / ``TTS_PROVIDERS`` / ``DECISION_PROVIDERS`` dicts). A
-plugin may serve only the non-chat seams: llm_decisions declares no
-``provides`` at all, and nothing there can be reached through ``chat()``.
+Providers are plugins under ``src/plugins/`` with ``type = ["llm-provider"]`` in their ``plugin.toml``. The manifest
+declares the names a plugin serves for each seam (SEAMS), its ``provider.py`` exports the factories. A plugin may serve
+only some seams: one without ``provides`` is not reachable through ``chat()``.
 
-The registry keeps the load order problem out of bootstrap entirely: the
-first call for a name scans only the manifests (cheap, no imports) and then
-imports exactly the plugin whose manifest declares that name — for the seam
-being asked for, not just ``provides``. Unused providers — and their SDK
-dependencies — are never imported.
+Looking up a name reads the manifests only and then imports the one plugin that declares it, so unused providers and
+their SDKs are never imported and the order in which plugins load does not matter.
 
-``build_client`` is the ONE construction seam. The root conftest.py replaces
-it with a fake so bootstrap never opens sockets; the original stays
-available as ``_orig_build_client``. Everything above this seam
-(``factory._build_client``) binds it late for exactly that reason.
+``build_client`` is the one place a chat client is constructed. The root conftest.py replaces it with a fake (the
+original stays available as ``_orig_build_client``), so whoever uses it imports it late.
 """
 from __future__ import annotations
 
 import importlib
 import importlib.util
+import inspect
 import logging
 import sys
 import threading
@@ -54,12 +43,8 @@ BatchBackendFactory = Callable[..., Optional["BatchProviderClient"]]
 
 PLUGIN_PACKAGE = "plugins"
 
-#: Every seam this registry dispatches: the manifest key a plugin declares it
-#: under, the dict its provider.py must export, and what a name collision is
-#: called in the log. The scan, the loader and the reset all read THIS -- a
-#: fifth seam is one row plus its own get_/build_/known_ trio, and no fourth
-#: place that can be forgotten. It used to be four places: the reset forgot the
-#: decisions seam for a day, and no test noticed.
+#: Every seam this registry dispatches: manifest key -> (the dict provider.py exports, its name in the log). The scan,
+#: the loader and the reset all read this; a new seam is one row plus its own get_/build_/known_ functions.
 SEAMS: Dict[str, tuple] = {
     "provides": ("PROVIDERS", "LLM provider"),
     "provides_batch": ("BATCH_BACKENDS", "Batch backend"),
@@ -69,14 +54,11 @@ SEAMS: Dict[str, tuple] = {
 }
 
 _lock = threading.RLock()
-#: manifest key -> {served name: plugin dir name}, and the same shape for the
-#: factories a loaded plugin exported. Both are filled IN PLACE and never
-#: rebound: whoever holds one of these dicts (the tests do, and a table of
-#: references would) must not end up reading a previous scan's state.
+#: manifest key -> {served name: plugin dir name}, and the same shape for the factories a loaded plugin exported.
+#: Filled in place and never rebound: whoever holds one of these dicts must not read a previous scan's state.
 _owners: Dict[str, Dict[str, str]] = {key: {} for key in SEAMS}
 _exports: Dict[str, Dict[str, Callable]] = {key: {} for key in SEAMS}
-#: Whether the scan has run. Was `_provider_dirs is not None` -- which tied
-#: "did we scan" to one particular seam's dict.
+#: Whether the scan has run.
 _scanned = False
 #: provider name -> endpoint its factory defaults to (manifest
 #: `default_base_url`). Only providers that HAVE a default appear.
@@ -88,24 +70,11 @@ class ProviderNotFoundError(ValueError):
 
 
 def _plugins_root() -> Path:
-    """Locate the plugins package directory.
-
-    Preferred: wherever the import system finds it (installed package, or
-    src/ already on sys.path). Fallbacks for running from a repo checkout
-    whose src/ is not on the path yet: next to the agent_system package
-    (editable install / checkout), then CWD-relative — the same convention
-    plugin_dirs in config/plugins.yaml uses. The fallback's parent goes on
-    sys.path so the later import_module resolves to the SAME module objects
-    tests import directly (no duplicate class identities).
-    """
-    # sys.modules first, and deliberately. plugins/discovery.py registers a
-    # hand-built types.ModuleType under this name when nothing has imported
-    # the package yet; such a module carries __spec__ = None, and find_spec
-    # on a module already in sys.modules reads exactly that attribute and
-    # raises ValueError instead of searching. Its __path__ is the directory
-    # we want anyway. Measured 2026-09-20 — until the providers moved out of
-    # their own root this asked for a package discovery never touches, so
-    # the collision could not happen.
+    """The plugins package directory: where the import system finds it, else beside the agent_system package or under
+    the working directory, for a checkout whose src/ is not on the path yet. That src/ then goes on sys.path, so that a
+    later import yields the same modules, not second copies with classes of their own."""
+    # sys.modules first: plugins/discovery.py registers a hand-built module under this name, and find_spec raises
+    # ValueError for one whose __spec__ is None instead of searching. Its __path__ is the directory wanted here.
     module = sys.modules.get(PLUGIN_PACKAGE)
     search = getattr(module, "__path__", None)
     if search is None:
@@ -129,45 +98,26 @@ def _plugins_root() -> Path:
 
 
 def _read_manifest(plugin_dir: Path) -> Dict:
-    """The [plugin] table of one plugin.toml; {} when absent/unreadable.
-
-    plugin_manifest is stdlib-only and the plugins package __init__ resolves
-    its exports lazily, so this import pulls no tool/Web runtime (fastapi,
-    starlette, ...) -- config validation calls into this scan, so it must
-    stay light. A seam of its own so the tests can replace it.
-    """
+    """The [plugin] table of one plugin.toml; {} when absent/unreadable. A function of its own, so that a test can
+    replace it. Config validation gets here: nothing on this way may import a tool or web runtime."""
     return read_manifest_table(plugin_dir)
 
 
 def _scan_manifests() -> None:
-    """Read every plugins/*/plugin.toml once; imports nothing.
-
-    Every plugin's, not just the providers': the manifest is what says
-    which is which. 63 directories, 15 ms, once per process (measured
-    2026-09-20) — and no import, which is the part that has to stay
-    true, because config validation calls in here.
-    """
+    """Read every plugins/*/plugin.toml once per process (the type in the manifest says which are providers); imports
+    nothing, because config validation calls this."""
     global _scanned
     if _scanned:
         return
 
-    # Filled here, published at the end. The scan has to be ATOMIC: before
-    # this table existed the loop filled locals and rebound the globals in one
-    # step, so a manifest that threw mid-loop left nothing behind. Mutating the
-    # published dicts directly would keep half a scan — and the next attempt
-    # would then re-claim what the first one already claimed, warning about a
-    # plugin colliding with ITSELF for every manifest read before the failure.
+    # Published at the end only: after a manifest that raises, a half-filled table would make the next attempt report
+    # plugins as colliding with themselves.
     owners: Dict[str, Dict[str, str]] = {key: {} for key in SEAMS}
     base_urls: Dict[str, str] = {}
 
     def claim(seam: Dict[str, str], names, kind: str, plugin: str) -> None:
-        """First manifest wins a name — and says so.
-
-        Silent first-wins on a collision makes the winner depend on directory
-        order: whoever is alphabetically first owns the provider, and the
-        loser looks like a plugin that simply does nothing. Warned for every
-        kind, not just `provides` (batch/tts used to lose quietly).
-        """
+        """The first manifest wins a name, and the log says so: the order is the alphabet's, and the other plugin would
+        just seem to do nothing."""
         for name in names or []:
             if name in seam:
                 logger.warning(
@@ -191,9 +141,6 @@ def _scan_manifests() -> None:
             logger.warning(
                 "%s: default_base_url must be a table, got %s — ignored",
                 plugin_dir.name, type(mapping).__name__)
-    # Published in place, never rebound: a holder of one of these dicts (the
-    # tests hold them, and a table of references would) must not end up
-    # reading a previous scan's state.
     for key in SEAMS:
         _owners[key].clear()
         _owners[key].update(owners[key])
@@ -206,12 +153,9 @@ def _scan_manifests() -> None:
 def _load_plugin(dir_name: str) -> None:
     """Import one plugin's entrypoint module and take over its factories.
 
-    Only names this plugin's MANIFEST declares are taken over. Without that
-    filter an undeclared export could claim a name another plugin owns by
-    manifest, and which one wins would depend on load order — the manifest
-    is the vocabulary (it is what config validation reads), so it decides
-    here too. An export the manifest never declared is dead weight, and the
-    manifest-agreement test names it.
+    Only names its manifest declares are taken over: an undeclared export
+    could claim a name another plugin owns, and the load order would decide
+    which one wins.
     """
     module = importlib.import_module(f"{PLUGIN_PACKAGE}.{dir_name}.provider")
     for key, (attr, _label) in SEAMS.items():
@@ -225,8 +169,7 @@ def _factory(key: str, name: str, noun: str,
              unknown: Optional[str]) -> Optional[Callable]:
     """The factory one seam's plugin exports for ``name``, importing that plugin on first use.
 
-    The one lookup behind ``get_provider`` and its batch/TTS/decisions
-    siblings, which were four copies of it. ``key`` is the seam's manifest
+    The one lookup behind the ``get_...`` functions. ``key`` is the seam's manifest
     key; ``noun`` names the seam in the import and export errors ("TTS
     provider"); ``unknown`` starts the error for a name no manifest declares
     ("Unknown TTS provider") -- or is None, and such a name returns None,
@@ -253,10 +196,8 @@ def _factory(key: str, name: str, noun: str,
                 f"dependencies installed? ({e})") from e
         factory = _exports[key].get(name)
         if factory is None:
-            # For the batch seam None means "nobody declares this" — but here
-            # somebody DID and then failed to export it. Returning None made
-            # the caller report "Unknown batch provider", which sends the
-            # operator looking for a config typo that isn't there.
+            # Not None, also on the batch seam: there it means that nobody declares the name, and the operator would
+            # look for a typo in the config.
             raise ProviderNotFoundError(
                 f"Plugin '{dir_name}' declares {noun} '{name}' in its "
                 f"manifest but its {SEAMS[key][0]} dict does not export it")
@@ -264,21 +205,12 @@ def _factory(key: str, name: str, noun: str,
 
 
 def _construct(factory: Callable, cfg, key: str, noun: str, **kwargs):
-    """``factory(cfg, **kwargs)``; an ImportError on the way names the plugin.
-
-    The construction step ``build_client``, ``build_tts_client`` and
-    ``build_decisions_client`` share. ``key`` and ``noun`` as for _factory.
-    """
+    """``factory(cfg, **kwargs)``; an ImportError on the way names the plugin. ``key`` and ``noun`` as for _factory."""
     try:
         return factory(cfg, **kwargs)
     except ImportError as e:
-        # The SDK imports are LAZY inside the client constructors, so a
-        # missing dependency surfaces here — at the factory call, not at
-        # plugin import. Name the plugin, or the operator only sees a bare
-        # "No module named 'anthropic'". ImportError, not just its
-        # ModuleNotFoundError subclass: a broken compiled extension or a DLL
-        # that won't load raises the parent, and that is the case where
-        # knowing which plugin was being built matters most.
+        # The clients import their SDK in the constructor, so a missing one shows here and not at the plugin's import.
+        # ImportError, not only ModuleNotFoundError: a compiled extension that does not load raises the parent.
         dir_name = _owners[key].get(cfg.provider, "?")
         raise ImportError(
             f"LLM provider plugin '{dir_name}' failed while building "
@@ -303,13 +235,18 @@ def get_tts_provider(tts_provider: str) -> Callable:
         "provides_tts", tts_provider, "TTS provider", unknown="Unknown TTS provider"))
 
 
-def build_tts_client(cfg) -> "TTSClient":
-    """Build the TTS client for a TTSModelConfig — the TTS construction seam.
+def ssl_option(factory: Callable, ssl_verify: Optional[bool]) -> dict:
+    """``ssl_verify`` for a speech, decisions or batch factory that takes it. A plugin's ``factory(cfg)`` is a valid
+    one; its client then keeps its own default, the check."""
+    parameters = inspect.signature(factory).parameters.values()
+    takes = any(p.name == "ssl_verify" or p.kind is p.VAR_KEYWORD for p in parameters)
+    return {"ssl_verify": ssl_verify} if takes else {}
 
-    Same lazy-SDK caveat as build_client: a missing dependency surfaces at
-    the factory call, so it gets the plugin-naming wrapper here too.
-    """
-    client = _construct(get_tts_provider(cfg.provider), cfg, "provides_tts", "TTS provider")
+
+def build_tts_client(cfg, ssl_verify: Optional[bool] = None) -> "TTSClient":
+    """Build the TTS client for a TTSModelConfig; ValueError for voice settings its provider would ignore."""
+    factory = get_tts_provider(cfg.provider)
+    client = _construct(factory, cfg, "provides_tts", "TTS provider", **ssl_option(factory, ssl_verify))
     if getattr(cfg, "voice_settings", None) and not client.supports_voice_settings:
         raise ValueError(f"TTS provider {cfg.provider!r} has no voice settings -- "
                          f"voice_settings={cfg.voice_settings} would not be applied")
@@ -330,15 +267,10 @@ def get_decisions_provider(decisions_provider: str) -> Callable:
         unknown="Unknown decisions provider"))
 
 
-def build_decisions_client(cfg):
-    """Build the client for a DecisionModelConfig — the decisions seam.
-
-    Same lazy-dependency caveat as build_client: a missing dependency
-    surfaces at the factory call, so it gets the plugin-naming wrapper here
-    too.
-    """
-    return _construct(get_decisions_provider(cfg.provider), cfg,
-                      "provides_decisions", "decisions provider")
+def build_decisions_client(cfg, ssl_verify: Optional[bool] = None):
+    """Build the client for a DecisionModelConfig."""
+    factory = get_decisions_provider(cfg.provider)
+    return _construct(factory, cfg, "provides_decisions", "decisions provider", **ssl_option(factory, ssl_verify))
 
 
 def known_decisions_providers() -> frozenset:
@@ -356,7 +288,7 @@ def get_image_provider(image_provider: str) -> Callable:
 
 
 def build_image_client(cfg, ssl_verify: Optional[bool] = None) -> "ImageClient":
-    """Build the client for an ImageModelConfig — the image construction seam."""
+    """Build the client for an ImageModelConfig."""
     return _construct(get_image_provider(cfg.provider), cfg,
                       "provides_image", "image provider", ssl_verify=ssl_verify)
 
@@ -382,11 +314,8 @@ def default_base_url(provider: str) -> Optional[str]:
 
         default_base_url = { openai_responses = "https://openrouter.ai/api/v1" }
 
-    The resolver needs it to answer "does this model actually talk to
-    OpenRouter?" for entries without a base_url — previously answered by
-    naming the one provider that defaults there, in core code. The factory
-    still applies its own default; the agreement between the two is pinned by
-    tests/llm/test_llm_openrouter_routing_default.py.
+    For the question whether a model without a base_url talks to OpenRouter. The
+    factory applies its own default; the two have to agree.
     """
     with _lock:
         _scan_manifests()
@@ -394,17 +323,8 @@ def default_base_url(provider: str) -> Optional[str]:
 
 
 def batch_client_provider(batch_provider: str) -> str:
-    """Which PROVIDER builds the client for ``provider: batch`` models.
-
-    Every LLM client brings its OWN batch backend under its own name, so the
-    answer is always the name itself — ``batch_provider: openai_httpx`` pairs
-    the httpx client with the httpx batch backend, ``batch_provider: gemini``
-    pairs the Gemini client with the Gemini one. This function exists to
-    VALIDATE the name and to keep the rule in one place; the core used to
-    carry an if-chain over gemini/openai/anthropic that mapped one name onto
-    another (openai -> openai_httpx), which is exactly the hardcoded provider
-    list the plugin seam exists to avoid.
-    """
+    """The provider that builds the client of a ``provider: batch`` model: the batch provider's own name, since every
+    client plugin brings its batch backend under it. ProviderNotFoundError for a name no manifest declares."""
     with _lock:
         _scan_manifests()
         if batch_provider not in _owners["provides_batch"]:
@@ -419,9 +339,8 @@ def batch_client_provider(batch_provider: str) -> str:
 def known_providers() -> frozenset:
     """Provider names any plugin manifest declares — no imports happen.
 
-    This is the vocabulary check config validation uses
-    (LLMSystemConfig._providers_must_exist_as_plugins); the manifests are
-    the single source of truth for what `provider:` may say.
+    What `provider:` in a model entry may say
+    (LLMSystemConfig._providers_must_exist_as_plugins).
     """
     with _lock:
         _scan_manifests()
@@ -437,9 +356,8 @@ def build_client(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None) -> "L
                         ssl_verify=ssl_verify)
     # Read by the agent loop, not by the client: set here, once for every provider
     client.rate_limit_retry_seconds = cfg.rate_limit_retry_seconds
-    # Read by whoever judges whether a paused session's prefix is still cached (context_engineer).
-    # A client whose cache markers carry a ttl (prompt_cache_ttl long on Claude) keeps the prefix that
-    # long: judged by the entry's 5 min, a warm 1 h prefix was compacted as cold.
+    # Read by whoever judges whether a paused session's prefix is still cached (context_engineer). Markers that ask
+    # for a longer ttl (prompt_cache_ttl: long) count, or a warm prefix would be compacted as cold.
     client.prompt_cache_ttl_minutes = cache_life_minutes(
         cfg, sends_anthropic_markers=getattr(client, "sends_anthropic_markers", False) is True)
     return client

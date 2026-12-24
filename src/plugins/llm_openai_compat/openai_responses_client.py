@@ -84,7 +84,7 @@ from agent_system.utils.reasoning_artifacts import (
     strip_all_reasoning_artifacts,
     strip_reasoning_artifacts_served_by,
 )
-from plugins.llm_common.http_status import retry_after_seconds
+from plugins.llm_common.http_status import body_rate_limit, retry_after_seconds
 from plugins.llm_common.model_dialects import (
     resolve_reasoning_details_mode,
     resolve_tool_schema_dialect,
@@ -481,6 +481,23 @@ class OpenAIResponsesClient(
         # prior 429 otherwise ran into an UnboundLocalError (found live
         # 2026-07-25: "cannot access local variable '_tier_dropped'").
         _tier_dropped = False
+        rate_limit_waits = 0  # the 429 waits this call slept itself: LLMRateLimitError.retried
+
+        async def asks_elsewhere(refusal: str, attempt: int) -> bool:
+            """A 429 changes the request once each: the standard tier instead of the flex tier, whose queue may be the
+            full one, then any backend instead of the pinned one. No wait and no retry slot: another one answers."""
+            nonlocal _tier_dropped
+            if payload.pop("service_tier", None) is not None:
+                _tier_dropped = True
+                change = "service_tier dropped"
+            elif release_pin_after_refusal():
+                change = "pin released"
+            else:
+                return False
+            logger.warning(f"{refusal}, {change}, asking again: {self.model}")
+            await self._notify_retry(self._PROVIDER, self.model, url, stream,
+                                     f"{refusal}, {change}", attempt, self.max_retries + 1)
+            return True
 
         # One end report per request, as in the Chat Completions client: set by
         # every terminal report below, read by the guard around the loop.
@@ -582,28 +599,7 @@ class OpenAIResponsesClient(
                     duration_ms = (_time.time() - _request_start) * 1000
 
                     if response.status_code == 429:
-                        # Flex-tier fallback (parity with the httpx route): flex
-                        # queues saturate with 429s while the standard tier is
-                        # fine. Drop service_tier ONCE and retry immediately —
-                        # does not consume a retry slot (the request changes
-                        # substantially). Only after that: typed raise so the
-                        # agent-level fallback chain takes over.
-                        if payload.pop("service_tier", None) is not None:
-                            _tier_dropped = True
-                            logger.warning(
-                                f"HTTP 429 on flex tier — dropping service_tier and "
-                                f"retrying at standard tier: {self.model}")
-                            await self._notify_retry(
-                                self._PROVIDER, self.model, url, stream,
-                                "429 flex->standard tier drop", attempt, self.max_retries + 1)
-                            continue
-                        if release_pin_after_refusal():
-                            # Like the tier drop above: the request changes
-                            # substantially (another backend may answer), so this
-                            # costs no retry slot.
-                            await self._notify_retry(
-                                self._PROVIDER, self.model, url, stream,
-                                "429, pin released", attempt, self.max_retries + 1)
+                        if await asks_elsewhere("HTTP 429", attempt):
                             continue
                         retry_after = retry_after_seconds(response.headers.get("retry-after"))
                         await report_error(url, duration_ms, f"HTTP 429: {body_text[:200]}", stream)
@@ -613,7 +609,8 @@ class OpenAIResponsesClient(
                                 provider=self._PROVIDER, model=self.model, retry_after=retry_after)
                         raise LLMRateLimitError(
                             f"Rate limit exceeded: {body_text[:200]}",
-                            provider=self._PROVIDER, model=self.model, retry_after=retry_after)
+                            provider=self._PROVIDER, model=self.model, retry_after=retry_after,
+                            retried=rate_limit_waits > 0)
 
                     if response.status_code >= 500:
                         if attempt < self.max_retries:
@@ -754,34 +751,28 @@ class OpenAIResponsesClient(
                     #    "rate_limit_exceeded ... too many requests" as a body
                     #    error). Backoff and retry like the httpx client does for
                     #    body-429s — the condition clears within seconds.
-                    if body_err and attempt < self.max_retries:
-                        err_code = str(body_err.get("code", "")) if isinstance(body_err, dict) else ""
-                        err_msg = str(body_err.get("message", "")) if isinstance(body_err, dict) else str(body_err)
-                        if ("rate_limit" in err_code or err_code == "429"
-                                or "too many requests" in err_msg.lower()):
-                            # First 429: drop the flex tier (saturated flex queue,
-                            # standard is usually fine) and retry without consuming
-                            # a slot — ported from the httpx route's body-429 heal.
-                            if payload.pop("service_tier", None) is not None:
-                                _tier_dropped = True
-                                logger.warning(
-                                    f"Body rate-limit on flex tier — dropping "
-                                    f"service_tier, retrying at standard: {self.model}")
-                                await self._notify_retry(
-                                    self._PROVIDER, self.model, url, stream,
-                                    "body-429 flex->standard tier drop",
-                                    attempt, self.max_retries + 1)
-                                continue
-                            backoff = self.retry_backoff * (2 ** attempt)
-                            logger.warning(
-                                f"Responses body rate-limit, retry {attempt + 1}/"
-                                f"{self.max_retries} in {backoff:.0f}s: {self.model}")
-                            await self._notify_retry(
-                                self._PROVIDER, self.model, url, stream,
-                                "body rate-limit", attempt, self.max_retries + 1)
-                            await self._cancellable_sleep(backoff, cancellation_token)
-                            attempt += 1
+                    rate_limit = body_rate_limit(body_err)
+                    if rate_limit:
+                        if await asks_elsewhere("body 429", attempt):
                             continue
+                        if quota_exhausted(rate_limit):
+                            raise LLMQuotaExhaustedError(
+                                f"Quota exhausted: {rate_limit[:200]}", provider=self._PROVIDER, model=self.model)
+                        if attempt >= self.max_retries:
+                            raise LLMRateLimitError(
+                                f"Upstream 429 body-error after retries: {rate_limit[:200]}",
+                                provider=self._PROVIDER, model=self.model, retried=rate_limit_waits > 0)
+                        backoff = self.retry_backoff * (2 ** attempt)
+                        logger.warning(
+                            f"Responses body rate-limit, retry {attempt + 1}/"
+                            f"{self.max_retries} in {backoff:.0f}s: {self.model}")
+                        await self._notify_retry(
+                            self._PROVIDER, self.model, url, stream,
+                            "body rate-limit", attempt, self.max_retries + 1)
+                        rate_limit_waits += 1
+                        await self._cancellable_sleep(backoff, cancellation_token)
+                        attempt += 1
+                        continue
 
                     # 2) Defective encrypted reasoning item reported body-level.
                     if body_err and not _enc_retried and \

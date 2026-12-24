@@ -7,7 +7,7 @@ import logging
 import asyncio
 import json
 import time as _time
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, AsyncIterator, Optional
 
 import httpx
 
@@ -302,8 +302,14 @@ class ResponsesOutputMixin:
         # whole answer. The sibling client reads bytes for the same reason.
         # Splitting on b"\n" can never cut a multi-byte character in half, so
         # every line decodes on its own.
+        async def ending_the_last_line() -> AsyncIterator[bytes]:
+            """The last event may come without its line end, an error among them."""
+            async for chunk in response.aiter_bytes():
+                yield chunk
+            yield b"\n"
+
         try:
-            async for raw in response.aiter_bytes():
+            async for raw in ending_the_last_line():
                 if cancellation_token and cancellation_token.is_cancelled:
                     raise asyncio.CancelledError("Request cancelled by user")
                 buffer += raw

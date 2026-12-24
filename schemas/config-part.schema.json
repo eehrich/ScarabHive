@@ -2549,7 +2549,7 @@
       "description": "Network configuration for the application",
       "properties": {
         "ssl_verify": {
-          "default": false,
+          "default": true,
           "title": "Ssl Verify",
           "type": "boolean"
         },

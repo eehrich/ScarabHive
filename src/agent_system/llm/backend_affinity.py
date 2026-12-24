@@ -1,40 +1,24 @@
-"""The backend the gateway last chose for an agent type, per model.
+"""The backend a gateway last chose for an agent type, per model.
 
-A gateway such as OpenRouter serves one model from several backends, and a
-prompt cache lives on one of them. Within a run the history says which one
-holds it (``served_by`` on the assistant turns). A run's FIRST call has no
-such history, yet its instructions and tools are those of every other run of
-the same agent type, so the backend that served that type lately holds them.
+A gateway such as OpenRouter serves one model from several backends, and a prompt cache lives on one of them. Within a
+run the history names it (``served_by`` on the assistant turns). A run's first call has no history, yet its
+instructions and tools are those of every other run of its agent type: the backend that lately served that type holds
+them.
 
-Only the gateway's own choices are remembered (LLMClient._notify_post_response):
-an answer from a backend WE pinned -- by the run's history or by this very
-affinity -- is no news, and remembering it let one failover to an ordered
-entry's second, dearer backend hold every later run of the type there for 17 h
-(03.11.2026). So the window counts from the last free choice, not from the last
-call; a busy type held on one backend starts its next run unpinned once the
-window is over, which costs the first calls of one window their pin.
+Only the gateway's own choices are remembered (LLMClient._notify_post_response). An answer from a backend we pinned is
+no news: remembered, one failover to a dearer backend would hold every later run of the type there. So the window
+counts from the last free choice, and a busy type starts one run without a pin when it is over.
 
-Measured on the server on 22.09.2026, first calls of pipeline runs (72 h):
-
-    gap to the type's previous call  same backend    another backend
-    < 5 min                           57.8 % cached   27.8 %
-    5-30 min                          22.5 %           9.0 %
-    30-60 min                          1.1 %           8.3 %
-
-Past about half an hour the cache is cold either way, and the gateway may
-choose as configured again — hence the default window.
-
-Process-wide on purpose: one client is built per agent, escalation and
-fallback, and parallel sub-agents of one type use clients of their own. The
-key is the agent type, not a client. Nothing is persisted: after a restart
-the first call of each type follows the configured order, as it did before.
+Process-wide and keyed by the agent type, because parallel sub-agents of one type use clients of their own. Nothing is
+persisted: after a restart the first call of each type follows the configured order. docs/caching_systems.md, "Which
+backend holds the prefix".
 """
 from __future__ import annotations
 
 import time
 from typing import Optional
 
-#: Window in minutes when a model entry sets none (see the table above).
+#: Window in minutes when a model entry sets none: after about half an hour the cache is cold on every backend.
 DEFAULT_WINDOW_MINUTES = 30.0
 
 _last: dict[tuple[str, str], tuple[str, float]] = {}

@@ -15,6 +15,7 @@ from agent_system.llm.models import (
     LLMRateLimitError,
     LLMServerError,
 )
+from agent_system.llm.retry_utils import asks_too_long
 from agent_system.utils.reasoning_artifacts import (
     BINDING_REFUSAL,
     strip_all_reasoning_artifacts,
@@ -24,8 +25,6 @@ from agent_system.utils.reasoning_artifacts import (
 from plugins.llm_common.http_status import retry_after_seconds
 from plugins.llm_common.model_dialects import DIALECT_GEMINI_FUNCTION_DECLARATIONS
 from plugins.llm_common.quota import quota_exhausted
-
-from .httpx_config import MAX_RETRY_AFTER_SECONDS
 
 if TYPE_CHECKING:
     from .httpx_client import HTTPXOpenAIClient
@@ -128,39 +127,6 @@ class HTTPXRecoveryMixin:
             return False
 
         return bool(self._GEMINI_INTERNAL_CALL_RE.match(content))
-
-    @staticmethod
-    def _detect_body_429(response_data: Any) -> Optional[str]:
-        """Detect upstream-429 returned as body-error in an HTTP 200 response.
-
-        OpenRouter (and similar proxies) frequently wrap upstream provider
-        rate-limits in a normal-looking HTTP 200 response with payload shape:
-            {"error": {"code": 429, "message": "...too many requests..."}}
-
-        Returns the upstream error message when detected (truthy for callers),
-        or None otherwise. Treated separately from HTTP-status 429 because
-        httpx's status-based retry path doesn't see body-level errors.
-        """
-        if not isinstance(response_data, dict):
-            return None
-        err = response_data.get("error")
-        if not isinstance(err, dict):
-            return None
-        code = str(err.get("code", ""))
-        msg = str(err.get("message", ""))
-        lowered = msg.lower()
-        is_429 = (
-            code == "429"
-            or "429" in code
-            # Concrete rate-limit markers only. A bare "rate" substring also
-            # matched "generate"/"moderate" and sent deterministic upstream
-            # errors into minutes of pointless 429 backoff.
-            or "rate limit" in lowered
-            or "rate_limit" in lowered
-            or "rate-limit" in lowered
-            or "too many requests" in lowered
-        )
-        return msg if is_429 else None
 
     @staticmethod
     def _detect_body_400_signature_issue(response_data: Any) -> Optional[str]:
@@ -374,6 +340,42 @@ class HTTPXRecoveryMixin:
                 return f"full strip (payload={n_payload}, session={n_session} msgs)"
         return None
 
+    async def _handle_body_429(
+        self: HTTPXOpenAIClient, text: str, req: _PreparedRequest, *, attempt: int, is_streaming: bool,
+        cancellation_token: Optional[CancellationToken], status_scope: Any,
+    ) -> None:
+        """A rate limit inside a 200 body, for both paths: waits and returns when the caller is to ask again,
+        else raises. The flex tier goes with the first one, out of this request only: the client serves others.
+        """
+        # As for the status 429: a pinned backend's refusal, a cap too, is asked once more without the pin.
+        free = attempt < self.rate_limit_max_retries and req.release_pin(self)
+        if quota_exhausted(text) and not free:
+            raise LLMQuotaExhaustedError(f"Quota exhausted: {text[:200]}", provider="openai_httpx", model=self.model)
+        if attempt >= self.rate_limit_max_retries:
+            raise LLMRateLimitError(
+                f"Upstream 429 body-error after retries: {text[:200]}",
+                provider="openai_httpx", model=self.model, retried=req.rate_limit_waits > 0,
+            )
+        base = self.rate_limit_backoff * (1.5 ** attempt)
+        jitter = base * random.uniform(0.0, 0.5)  # noqa: S311 -- jitter, order or load spread, not a secret
+        backoff_time = 0.0 if free else base + jitter
+        dropped = req.payload.pop("service_tier", None)
+        tier_note = f", dropping service_tier={dropped!r}" if dropped else ""
+        logger.warning(
+            f"Upstream 429 in a 200 body ({text[:80]}), retrying in {backoff_time:.0f}s "
+            f"(attempt {attempt + 1}/{self.rate_limit_max_retries}){tier_note}"
+        )
+        await self._report_status(
+            status_scope,
+            f"Upstream 429, retry {attempt + 1}/{self.rate_limit_max_retries}: {self.model} (wait {backoff_time:.0f}s)"
+        )
+        await self._notify_retry(
+            "openai_httpx", self.model, req.url, is_streaming, f"Upstream 429 body-error{tier_note}",
+            attempt, self.rate_limit_max_retries + 1,
+        )
+        req.rate_limit_waits += 1
+        await self._cancellable_sleep(backoff_time, cancellation_token)
+
     async def _handle_http_status_error(
         self: HTTPXOpenAIClient,
         response: httpx.Response,
@@ -405,13 +407,11 @@ class HTTPXRecoveryMixin:
                 full_error_text = response.text or ""
             # No wait helps a spent quota: straight to the fallback chain (as llm_openai does). Google words
             # its per-minute limit like a cap ("exceeded your current quota"); a short Retry-After says throttle.
-            spent = quota_exhausted(full_error_text) and not (
-                retry_after is not None and retry_after <= MAX_RETRY_AFTER_SECONDS)
+            spent = quota_exhausted(full_error_text) and (retry_after is None or asks_too_long(retry_after))
             # A longer ask is not slept: while this call sleeps, the fallback chain cannot run. A pinned
             # backend's refusal -- a cap too, often that one backend's -- is asked once more without the pin.
             free = attempt < self.rate_limit_max_retries and req.release_pin(self)
-            if attempt < self.rate_limit_max_retries and (free or not spent and (
-                    retry_after is None or retry_after <= MAX_RETRY_AFTER_SECONDS)):
+            if attempt < self.rate_limit_max_retries and (free or not spent and not asks_too_long(retry_after)):
                 base = retry_after or (self.rate_limit_backoff * (1.5 ** attempt))
                 jitter = base * random.uniform(0.0, 0.5)  # noqa: S311 -- jitter, order or load spread, not a secret
                 # No waiting out a pinned backend's 429: the retry is

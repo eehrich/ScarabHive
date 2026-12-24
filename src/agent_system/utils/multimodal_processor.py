@@ -15,6 +15,7 @@ from typing import List, Optional, Union
 from PIL import Image as PILImage
 
 from ..llm.models import ChatMessage, TextContent, ImageContent, AudioContent, TextFileContent
+from .media_duration import AUDIO_BYTES_PER_SECOND, audio_duration_seconds
 from .multimodal_media import viewable_image
 
 
@@ -291,17 +292,10 @@ def encode_audio_to_data_url(
             f"Audio {file_path} is {size_mb:.1f} MB, may exceed model limits"
         )
     
-    # Get audio duration BEFORE encoding (for accurate token estimation)
-    duration_seconds: float | None = None
-    try:
-        from pydub import AudioSegment
-        audio = AudioSegment.from_file(str(file_path))
-        duration_seconds = len(audio) / 1000.0  # pydub returns milliseconds
-        logger.debug(f"Audio duration: {duration_seconds:.1f}s for {file_path}")
-    except Exception as e:
-        logger.debug(f"Could not get audio duration for {file_path}: {e}")
-        # Fallback: estimate from file size (~16KB per second for typical audio)
-        duration_seconds = size_bytes / (16 * 1024)
+    # What the token estimate of this file counts, by its size where the duration cannot be read.
+    duration_seconds = audio_duration_seconds(file_path)
+    if duration_seconds is None:
+        duration_seconds = size_bytes / AUDIO_BYTES_PER_SECOND
     
     # Read and encode
     try:

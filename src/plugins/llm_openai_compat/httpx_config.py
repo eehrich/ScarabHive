@@ -4,8 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-#: The longest Retry-After one retry sleeps. A longer ask raises at once, for the fallback chain.
-MAX_RETRY_AFTER_SECONDS = 60.0
+from agent_system.llm.retry_utils import MAX_RETRY_AFTER_SECONDS  # noqa: F401 -- imported from here
 
 #: Self-heals one request may take on top of its attempts: one provider pin
 #: released, one price wish dropped, two encrypted-reasoning strips, one

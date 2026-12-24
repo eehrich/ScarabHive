@@ -19,10 +19,11 @@ from agent_system.llm.models import (
 from agent_system.llm.structured_output import ResponseFormat
 from agent_system.utils.id import short_id
 from plugins.llm_common import cancellation
+from plugins.llm_common.http_status import body_rate_limit
 from plugins.llm_common.refusal import refusal_reason
 from plugins.llm_common.request_end import ending_error as _ending_error
 
-from .openai_api import _status_of, _usage_dict
+from .openai_api import _error_in, _sdk_error, _status_of, _usage_dict
 
 if TYPE_CHECKING:
     from .openai_client import OpenAIAsyncClient
@@ -84,6 +85,10 @@ class OpenAICompletionsMixin:
                             resp = await cancellation.await_call(llm_task, cancellation_token)
                         else:
                             resp = await client_any.chat.completions.create(**opts)
+                        # A gateway's error in the body. A rate limit among them takes the road of a status 429.
+                        body_error = _error_in(resp)
+                        if body_rate_limit(body_error):
+                            raise _sdk_error(body_error, self._base_url)
                     except Exception as e:
                         retry = self._retry_wait(e, attempt)
                         if retry is not None and attempt < max_attempts:
@@ -101,19 +106,16 @@ class OpenAICompletionsMixin:
                     # A 200 without choices carries no answer at all -- not an
                     # empty one the model gave. It used to become content "",
                     # which the loop finally took as the final answer.
-                    if getattr(resp, "choices", None):
+                    if getattr(resp, "choices", None) and not body_error:
                         break
-                    # A gateway's error in the body (OpenRouter's shape) is an
-                    # answer: the upstream error, as the httpx route reports it.
-                    body_error = (getattr(resp, "model_extra", None) or {}).get("error")
+                    # Any other body error is an answer: the upstream error, as the httpx route reports it.
                     if body_error:
                         text = (body_error.get("message") if isinstance(body_error, dict) else None) \
                             or str(body_error)
                         code = body_error.get("code", "unknown") if isinstance(body_error, dict) else "unknown"
-                        # A rate limit or a server error in the envelope passes, as on the httpx route:
-                        # retried first. A refusal (content filter, bad request) is final at once.
-                        transient = str(code) == "429" or str(code).startswith("5") or "rate_limit" in str(code)
-                        if transient and attempt < max_attempts:
+                        # A server error in the envelope passes, as on the httpx route: retried first.
+                        # A refusal (content filter, bad request) is final at once.
+                        if str(code).startswith("5") and attempt < max_attempts:
                             wait = max(self._retry_min_backoff, min(
                                 self._retry_backoff_cap, self._retry_base_backoff * (2 ** (attempt - 1))))
                             logger.warning("OpenAI body error %s, retrying in %.1f sec (attempt %d/%d)",

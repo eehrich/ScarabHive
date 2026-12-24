@@ -36,9 +36,6 @@ class TestMultimodalValidation:
             ]
         )
         
-        assert msg.is_multimodal()
-        assert msg.has_images()
-        assert msg.count_images() == 1
         assert "What's in this image?" in msg.get_text_content()
 
 

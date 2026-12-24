@@ -1,6 +1,13 @@
 """Tests for LLM token estimation utilities."""
 
+import os
+import subprocess
+import sys
+import types
+
 import pytest
+from agent_system.llm import token_utils
+from agent_system.utils import media_duration
 from agent_system.llm.token_utils import (
     CHARS_PER_TOKEN,
     JSON_CHARS_PER_TOKEN,
@@ -485,12 +492,16 @@ class TestMultimodalTokenEstimation:
         assert estimate_media_tokens("plain string") == 0
 
     def test_a_type_that_is_no_plain_string_is_still_read(self):
-        """``type`` is not promised to be a str: a ContentType member names the
-        medium, an unhashable value names none and must not raise."""
-        from agent_system.llm.models import ContentType
+        """``type`` is not promised to be a str: the member of a caller's enum names
+        the medium, an unhashable value names none and must not raise."""
+        from enum import Enum
+
         from agent_system.llm.token_utils import TOKENS_PER_IMAGE, estimate_media_tokens
 
-        assert estimate_media_tokens({"type": ContentType.IMAGE_URL,
+        class Kind(str, Enum):
+            IMAGE_URL = "image_url"
+
+        assert estimate_media_tokens({"type": Kind.IMAGE_URL,
                                       "image_url": "https://example.com/a.png"}) == TOKENS_PER_IMAGE
         assert estimate_media_tokens({"type": ["image"], "image_url": "https://example.com/a.png"}) == 0
 
@@ -600,115 +611,127 @@ class TestMultimodalTokenEstimation:
         assert tokens < 700
 
 
+#: ffprobe: the whole report repeats the file's tags, here one that a console's code page does not know; a question for
+#: one entry is answered with its line alone.
+_FFPROBE = """
+import sys
+report = b'{{"format": {{"duration": "%s", "tags": {{"title": "\\x9d\\xff"}}}}}}'
+sys.stdout.buffer.write((report if "-show_format" in sys.argv else b"%s\\n") % {says!r}.encode())
+"""
+
+
+@pytest.fixture
+def ffprobe(monkeypatch):
+    """``ffprobe(says)`` puts a stand-in in front of every file, ``ffprobe(None)`` a machine that has none.
+    The returned list grows with every question."""
+    monkeypatch.setattr(media_duration, "_cache", media_duration._MediaDurationCache())
+    real_run, asked = subprocess.run, []
+
+    def install(says):
+        def run(command, **kwargs):
+            assert command[0] == "ffprobe"
+            asked.append(command[-1])
+            if says is None:
+                raise FileNotFoundError("ffprobe")
+            # Text as Windows reads it; the root conftest would decode it as UTF-8, with replacements.
+            kwargs.setdefault("encoding", "cp1252")
+            return real_run([sys.executable, "-c", _FFPROBE.format(says=says), *command[1:]], **kwargs)
+        monkeypatch.setattr(subprocess, "run", run)
+        return asked
+    return install
+
+
+@pytest.fixture
+def decoded(monkeypatch):
+    """pydub reads every file as five seconds; the files it decoded."""
+    files = []
+
+    class AudioSegment:
+        @staticmethod
+        def from_file(path):
+            files.append(path)
+            return range(5000)
+    monkeypatch.setitem(sys.modules, "pydub", types.SimpleNamespace(AudioSegment=AudioSegment))
+    return files
+
+
+class TestMediaDurationComesFromTheHeader:
+    def _file(self, tmp_path, name):
+        path = tmp_path / name
+        path.write_bytes(b"x" * 1024)
+        return path
+
+    def test_a_video_has_its_duration_whatever_its_tags_say(self, tmp_path, ffprobe):
+        ffprobe("12.5")
+        film = self._file(tmp_path, "clip.mp4")
+        assert token_utils.estimate_file_tokens(film) == int(12.5 * TOKENS_PER_VIDEO_SECOND)
+
+    @pytest.mark.parametrize("says", ["N/A", "0.000000", "-1", "inf", ""])
+    def test_a_video_whose_header_names_no_duration_is_counted_by_its_size(self, tmp_path, ffprobe, says):
+        ffprobe(says)
+        film = self._file(tmp_path, "clip.mp4")
+        assert token_utils.estimate_file_tokens(film) == int(1024 / token_utils.VIDEO_BYTES_PER_SECOND
+                                                             * TOKENS_PER_VIDEO_SECOND)
+
+    def test_an_audio_file_is_not_decoded_for_its_duration(self, tmp_path, ffprobe, decoded):
+        ffprobe("8.0")
+        assert token_utils.estimate_file_tokens(self._file(tmp_path, "speech.mp3")) == 8 * TOKENS_PER_AUDIO_SECOND
+        assert decoded == []
+
+    @pytest.mark.parametrize("says", ["N/A", None], ids=["a browser's recording", "no ffprobe"])
+    def test_an_audio_file_the_header_does_not_answer_for_is_decoded(self, tmp_path, ffprobe, decoded, says):
+        ffprobe(says)
+        speech = self._file(tmp_path, "speech.webm")
+        assert token_utils.estimate_file_tokens(speech, "audio") == 5 * TOKENS_PER_AUDIO_SECOND
+        assert decoded == [str(speech)]
+
+
 class TestMediaDurationCache:
-    """Tests for the media duration cache."""
-    
-    def test_cache_hit_returns_cached_value(self, tmp_path):
-        """Test that cache returns cached duration on hit."""
-        from agent_system.llm.token_utils import _duration_cache, _CacheEntry
-        
-        # Clear cache first
-        _duration_cache.clear()
-        
-        test_file = tmp_path / "test.wav"
-        test_file.write_bytes(b"x" * 1000)
-        mtime = test_file.stat().st_mtime
-        
-        # Cache miss initially
-        result = _duration_cache.get(str(test_file), mtime)
-        assert result is _CacheEntry  # Sentinel for cache miss
-        
-        # Set value
-        _duration_cache.set(str(test_file), mtime, 10.5)
-        
-        # Cache hit
-        result = _duration_cache.get(str(test_file), mtime)
-        assert result == 10.5
-    
-    def test_cache_invalidates_on_mtime_change(self, tmp_path):
-        """Test that cache invalidates when file modification time changes."""
-        from agent_system.llm.token_utils import _duration_cache, _CacheEntry
-        
-        _duration_cache.clear()
-        
-        test_file = tmp_path / "test.wav"
-        test_file.write_bytes(b"x" * 1000)
-        old_mtime = test_file.stat().st_mtime
-        
-        # Cache a value
-        _duration_cache.set(str(test_file), old_mtime, 10.5)
-        
-        # Should hit with same mtime
-        assert _duration_cache.get(str(test_file), old_mtime) == 10.5
-        
-        # Should miss with different mtime (file changed)
-        new_mtime = old_mtime + 1.0
-        assert _duration_cache.get(str(test_file), new_mtime) is _CacheEntry
-    
-    def test_cache_evicts_oldest_on_capacity(self):
-        """Test that cache evicts oldest entries when at capacity."""
-        from agent_system.llm.token_utils import _MediaDurationCache, _CacheEntry
-        
-        # Create small cache
-        cache = _MediaDurationCache(max_size=3, ttl_seconds=3600)
-        
-        # Fill cache
-        cache.set("/file1", 1.0, 10.0)
-        cache.set("/file2", 1.0, 20.0)
-        cache.set("/file3", 1.0, 30.0)
-        
-        assert cache.stats()["size"] == 3
-        
-        # Add one more - should evict oldest (file1)
-        cache.set("/file4", 1.0, 40.0)
-        
-        assert cache.stats()["size"] == 3
-        assert cache.get("/file1", 1.0) is _CacheEntry  # Evicted
-        assert cache.get("/file4", 1.0) == 40.0  # New entry present
-    
-    def test_cache_caches_none_values(self, tmp_path):
-        """Test that cache stores None values (for files that can't be read)."""
-        from agent_system.llm.token_utils import _duration_cache
-        
-        _duration_cache.clear()
-        
-        # Cache a None value (simulates failed read)
-        _duration_cache.set("/nonexistent/file.wav", 0.0, None)
-        
-        # Should return None (not miss)
-        result = _duration_cache.get("/nonexistent/file.wav", 0.0)
-        assert result is None  # None is a valid cached value
-    
-    def test_estimate_file_tokens_uses_cache(self, tmp_path):
-        """Test that estimate_file_tokens uses the cache for repeated calls."""
-        from agent_system.llm.token_utils import (
-            _duration_cache, estimate_file_tokens
-        )
-        import time
-        
-        _duration_cache.clear()
-        
-        # Create a fake audio file (pydub can't read it, falls back)
-        audio_file = tmp_path / "test.wav"
-        audio_file.write_bytes(b"x" * 163840)  # 10s at 16KB/s fallback
-        
-        # First call - populates cache
-        t1 = time.perf_counter()
-        tokens1 = estimate_file_tokens(audio_file, file_type='audio')
-        t2 = time.perf_counter()
-        t2 - t1
-        
-        # Second call - should use cache
-        t3 = time.perf_counter()
-        tokens2 = estimate_file_tokens(audio_file, file_type='audio')
-        t4 = time.perf_counter()
-        t4 - t3
-        
-        # Same result
-        assert tokens1 == tokens2 == 410
-        
-        # Cache should have entry
-        assert _duration_cache.stats()["size"] >= 1
+    """The duration of a file that did not change is measured once."""
+
+    def test_a_file_is_measured_again_only_after_it_changed(self, tmp_path, ffprobe):
+        asked = ffprobe("2.0")
+        film = tmp_path / "clip.mp4"
+        film.write_bytes(b"x")
+        for _ in range(2):
+            token_utils.estimate_file_tokens(film)
+        assert len(asked) == 1
+        os.utime(film, (1, 1))
+        token_utils.estimate_file_tokens(film)
+        assert len(asked) == 2
+
+    def test_a_file_nobody_can_read_is_not_asked_about_again(self, tmp_path, ffprobe):
+        asked = ffprobe(None)
+        film = tmp_path / "clip.mp4"
+        film.write_bytes(b"x")
+        for _ in range(2):
+            token_utils.estimate_file_tokens(film)
+        assert len(asked) == 1
+
+    def test_a_file_asked_about_as_a_video_is_still_decoded_as_audio(self, tmp_path, ffprobe, decoded):
+        """A recording may be either; no duration in its header is no answer for the reader that can decode it."""
+        ffprobe("N/A")
+        recording = tmp_path / "speech.webm"
+        recording.write_bytes(b"x" * 1024)
+        assert media_duration.video_duration_seconds(recording) is None
+        assert media_duration.audio_duration_seconds(recording) == 5.0
+        assert media_duration.video_duration_seconds(recording) is None
+
+    def test_the_oldest_entry_goes_when_the_cache_is_full(self):
+        cache = media_duration._MediaDurationCache(max_size=3)
+        for number in range(4):
+            cache.set(f"/file{number}", 1.0, float(number))
+        assert cache.get("/file0", 1.0) is media_duration._CacheEntry
+        assert [cache.get(f"/file{n}", 1.0) for n in (1, 2, 3)] == [1.0, 2.0, 3.0]
+        cache.get("/file1", 1.0)
+        cache.set("/file4", 1.0, 4.0)
+        assert cache.get("/file1", 1.0) == 1.0, "asked for last, and gone first"
+        assert cache.get("/file2", 1.0) is media_duration._CacheEntry
+
+    def test_an_entry_ends_with_its_time(self):
+        cache = media_duration._MediaDurationCache(ttl_seconds=-1)
+        cache.set("/file", 1.0, 2.0)
+        assert cache.get("/file", 1.0) is media_duration._CacheEntry
 
 
 class TestEstimateTokenCountDictSupport:

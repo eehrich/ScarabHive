@@ -26,8 +26,7 @@ from agent_system import own_console
 
 def _config(tmp_path, extra=""):
     config = tmp_path / "config.yaml"
-    # ssl_verify: true -- the model's default (false) makes build_app write
-    # PYTHONHTTPSVERIFY and friends into os.environ, where nothing restores them
+    # false would make build_app write PYTHONHTTPSVERIFY and friends into os.environ, where nothing restores them
     config.write_text('name: "probe-hive"\nversion: "9.9.9"\nnetwork:\n  ssl_verify: true\n' + extra,
                       encoding="utf-8")
     return config

@@ -329,11 +329,11 @@ tokens and revokes on reuse may then withdraw the authorization, and
 decides which account the server acts as -- for every user of the
 process. The link is handed to whoever ran @{tt}/mcp-authorize@{utt}
 (and to the model when an agent calls the tool): it is the start of a
-login, not a secret, but only the first answer to it counts. HTTPS certificates are checked when
-@{tt}network.ssl_verify@{utt} is true, as the shipped
-@{tt}config/config.yaml@{utt} sets it. A configuration without that key
-checks NO certificates -- the setting's default is false. Redirects are
-followed within the server's origin only (the SDK's rule).
+login, not a secret, but only the first answer to it counts. HTTPS certificates are checked unless
+@{tt}config/config.yaml@{utt} sets @{tt}network.ssl_verify@{utt} to
+false. A server with a self-signed certificate connects once the
+certificate is in the system's store, or with the setting at false.
+Redirects are followed within the server's origin only (the SDK's rule).
 
 @{h2}What a server can put in front of the model
 
@@ -559,7 +559,7 @@ connection.timeout | 5 | seconds, for servers without their own timeout
 connection.parallel_connect | true | not read: servers always connect at the same time
 cache.tool_list_ttl | 30 (shipped file: 3600) | seconds the plugin keeps the tool lists
 cache.enabled, cache.max_size | true, none | the runtime's catalogue of all tools, which is kept until a connect, disconnect or configuration change
-network.ssl_verify | false (shipped config: true) | check HTTPS certificates
+network.ssl_verify | true | check HTTPS certificates
 @{body}
 
 Image and audio results are written to @{tt}media/external_mcp/@{utt}

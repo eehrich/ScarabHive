@@ -1,13 +1,7 @@
-"""Shared access to the central LLM pricing table (config/llm_pricing.yaml).
+"""What a model call costs: the provider's own figure, else an estimate from config/llm_pricing.yaml.
 
-Single source of truth for per-model rates (per 1M tokens). Used as a
-FALLBACK to estimate call costs when the provider response carries no billed
-cost field — direct APIs (DeepSeek, Gemini SDK, native Anthropic/OpenAI) send
-none; OpenRouter sends ``cost`` and needs no estimate.
-
-The formula mirrors scripts/session_costs.compute_cost: uncached input at the
-``input`` rate, cached input at ``cached_input`` (falls back to ``input``),
-output at ``output``, optional ``batch_discount`` multiplier.
+The table holds rates per million tokens. OpenRouter sends a ``cost`` with its answers; the direct APIs (DeepSeek,
+Gemini, Anthropic, OpenAI) send none. ``resolve_call_cost`` is the rule every consumer goes through.
 """
 from __future__ import annotations
 
@@ -21,9 +15,8 @@ from agent_system.utils import yaml_io
 
 logger = logging.getLogger(__name__)
 
-# Resolved against the repo root, not the process CWD: a relative default made
-# the whole estimate silently disappear (load_pricing returns {} on OSError)
-# whenever a tool ran from another directory.
+# Against the repo root: relative to the working directory, a tool started elsewhere would find no table and
+# estimate nothing.
 DEFAULT_PRICING_PATH = PROJECT_ROOT / "config" / "llm_pricing.yaml"
 
 #: mtime-based cache — the table is read at most once per file change.
@@ -32,8 +25,6 @@ _cache: dict = {"path": None, "mtime": None, "table": {}}
 
 def load_pricing(path: Optional[Path] = None) -> Dict[str, Dict[str, float]]:
     """Per-model rates from the pricing yaml; ``{}`` if missing/unreadable."""
-    # Resolved at CALL time: a default bound at def time could be
-    # neither reconfigured nor monkeypatched in a test.
     path = path or DEFAULT_PRICING_PATH
     try:
         mtime = path.stat().st_mtime
@@ -69,14 +60,14 @@ def estimate_cost(
 ) -> Optional[float]:
     """Estimated USD cost for one call; ``None`` when the model has no entry.
 
-    Callers should mark such costs as ESTIMATES in any display — they come
-    from the maintained table, not from provider billing.
+    A display has to mark such a cost as an estimate: it comes from the
+    maintained table, not from the provider's bill.
 
-    ``cached_tokens`` (cache READS) and ``cache_write_tokens`` (cache WRITES)
+    ``cached_tokens`` (cache reads) and ``cache_write_tokens`` (cache writes)
     are both part of ``prompt_tokens`` for every client — the native Anthropic
     client converts its separate counts into that shape. Writes are therefore
     already billed at ``input`` through ``prompt_tokens``; the ``cache_write``
-    rate is only the PREMIUM on top (0.25× input for Anthropic's 5-minute
+    rate is only the premium on top (0.25× input for Anthropic's 5-minute
     ephemeral cache), and without a rate in the table they cost nothing extra.
     ``cache_write_1h_tokens`` is the part of the writes made for one hour
     (Anthropic's 1 h ttl, billed 2x input): its premium is the ``input`` rate.
@@ -103,19 +94,12 @@ def estimate_cost(
 
 @dataclass(frozen=True)
 class CallUsage:
-    """One LLM call's token counts in ONE canonical shape.
-
-    Every client reports usage slightly differently (OpenAI names, Anthropic
-    names, Gemini camelCase, Responses-API names). Normalising once here is
-    what stops each consumer from re-deriving it -- and getting it subtly
-    different, which is how the same call ended up with different amounts in
-    different tools.
-    """
+    """One call's token counts in the shape every consumer reads; clients report them under different names."""
 
     prompt_tokens: int = 0
     completion_tokens: int = 0
-    cached_tokens: int = 0        # cache READS
-    cache_write_tokens: int = 0   # cache WRITES (billed extra)
+    cached_tokens: int = 0        # cache reads
+    cache_write_tokens: int = 0   # cache writes (billed extra)
     cache_write_1h_tokens: int = 0  # the part of the writes made for 1 h (billed more)
     provider_cost: Optional[float] = None  # billed figure, when the API sends one
 
@@ -138,8 +122,8 @@ def normalize_usage(usage: Any) -> CallUsage:
     Handles the shapes actually produced in this repo: OpenAI/httpx
     (prompt_tokens + prompt_tokens_details.cached_tokens), the Responses API
     (input_tokens/output_tokens + input_tokens_details), Anthropic
-    (cache_read_input_tokens / cache_creation_input_tokens), Gemini in both
-    snake_case and camelCase, and OpenRouter's extra ``cost``.
+    (cache_read_input_tokens / cache_creation_input_tokens), Gemini's
+    camelCase, and OpenRouter's extra ``cost``.
     """
     if not isinstance(usage, dict):
         return CallUsage()
@@ -193,11 +177,8 @@ def resolve_call_cost(
 ) -> Tuple[Optional[float], bool]:
     """USD cost of one call as ``(cost, is_estimate)``; ``(None, False)`` if unknown.
 
-    The house rule, in one place: a figure billed by the provider always wins;
-    otherwise the central table estimates it, and the caller must mark that as
-    an estimate. Every consumer re-implemented this rule, and they disagreed --
-    on whether ``cost == 0.0`` counts, on whether cache writes are priced, and
-    on what happens for an unknown model.
+    A figure billed by the provider wins, 0.0 included; otherwise the central table estimates, and the caller must
+    mark that as an estimate.
     """
     call = normalize_usage(usage)
     if call.provider_cost is not None:

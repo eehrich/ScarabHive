@@ -182,3 +182,24 @@ async def test_a_streaming_caller_gets_the_batch_answer():
     assert chunks[-1]["type"] == "final"
     assert client.last_was_batch is True
     assert len(ends(events, "batch_openai")) == 1
+
+
+@pytest.mark.asyncio
+async def test_closing_the_wrapper_closes_the_client_behind_it():
+    """The client behind it answers the sync fallback, so it may hold an SDK's connection pool."""
+    client, _ = make_client(None)
+    closed = []
+
+    async def close():
+        closed.append(True)
+
+    client.underlying_client.close = close
+    await client.close()
+    assert closed == [True]
+
+
+@pytest.mark.asyncio
+async def test_the_one_chunk_of_a_batch_answer_carries_its_usage_and_ending():
+    answer = {"assistant": {"content": "cut"}, "usage": USAGE, "finish_reason": "length"}
+    client, _ = make_client(answer, fallback=False)
+    assert [chunk async for chunk in client.chat_tools_streaming(MESSAGES, [])] == [{"type": "final", **answer}]

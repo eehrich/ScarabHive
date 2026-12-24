@@ -19,7 +19,7 @@ def run_reload_command(args: Any, config: Any) -> None:
     """Post the reload and print the server's report; exit 1 when it failed."""
     try:
         import httpx
-        from ...llm.tls import httpx_verify
+        from ...llm.tls import httpx_verify, network_ssl_verify
     except ImportError:
         print(json.dumps({"error": "httpx library not installed",
                           "message": "Install with: pip install httpx"}, indent=2))
@@ -35,7 +35,7 @@ def run_reload_command(args: Any, config: Any) -> None:
     headers = {"X-API-Key": api_key} if api_key else {}
 
     async def _do_reload():
-        async with httpx.AsyncClient(timeout=timeout, verify=httpx_verify()) as client:
+        async with httpx.AsyncClient(timeout=timeout, verify=httpx_verify(network_ssl_verify(config))) as client:
             return await client.post(url, headers=headers)
 
     try:

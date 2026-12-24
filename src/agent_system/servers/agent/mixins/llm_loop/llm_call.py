@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Iterable, List
 from .....core.cancellation import CancellationToken
 from .....core.request_context import current_model_steps
 from .....llm.caller_llm import context_for_tool
-from .....llm.models import ChatMessage, LLMClient, abandon_report
+from .....llm.models import ChatMessage, LLMClient, abandon_report, new_call_facts
 from .....llm.structured_output import ResponseFormat
 from .....tools.status import StatusScope
 from ... import reply_suggestion
@@ -445,6 +445,7 @@ class LLMCallMixin:
             - {"type": "thinking_complete", "assistant": {...}}
         """
         wire_format = {"response_format": response_format} if response_format is not None else {}
+        new_call_facts()    # before a path copies this context for the task its client runs in
         if llm.supports_streaming():
             # Streaming LLM: zero-overhead real-time tokens
             call = _streamed_call(

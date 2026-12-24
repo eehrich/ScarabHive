@@ -1,8 +1,4 @@
-"""LLM Status Mixin - Provides status reporting for LLM clients.
-
-This mixin adds status reporting capabilities to LLM clients,
-allowing them to report progress to the agent's status system.
-"""
+"""Status reporting for LLM clients: progress lines for the status system of the agent that calls them."""
 
 from __future__ import annotations
 
@@ -26,7 +22,7 @@ class LLMStatusMixin:
                 await self.report_status(status_scope, f"Response from {self.model}")
     """
     
-    # Track last status message to avoid duplicate updates
+    #: A message is not sent twice in a row.
     _last_status_message: Optional[str] = None
     
     async def report_status(
@@ -35,17 +31,10 @@ class LLMStatusMixin:
         message: str,
         force: bool = False
     ) -> None:
-        """Report a status update if scope is available and message changed.
-        
-        Args:
-            status_scope: Optional StatusScope for reporting progress
-            message: Status message to report
-            force: If True, send even if message hasn't changed
-        """
+        """Send *message* unless there is no scope or it is the last one again (*force* sends it anyway)."""
         if status_scope is None:
             return
             
-        # Skip duplicate messages unless forced
         if not force and message == self._last_status_message:
             return
             

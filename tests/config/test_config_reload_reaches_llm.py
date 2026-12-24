@@ -20,6 +20,8 @@ import pytest
 from agent_system.config.models import (
     AgentConfig,
     AgentSystemConfig,
+    DecisionModelConfig,
+    DecisionProfile,
     LLMModelConfig,
     LLMProfile,
     LLMSystemConfig,
@@ -28,6 +30,7 @@ from agent_system.config.models import (
 )
 from agent_system.config.models.agent import HooksConfig
 from agent_system.llm import factory
+from agent_system.llm.decisions import decision_fingerprint
 from agent_system.llm.factory import ProfileClients, chat_fingerprint, config_reloaded
 from agent_system.runtime import Runtime, ServerDecl
 from agent_system.servers.agent.server import Agent
@@ -248,6 +251,31 @@ class TestProfileClients:
         config_reloaded()
         assert clients.get(system, "big") is not unnamed, "goes on with the key from before"
         assert clients.get(system, "normal") is named, "its key is in its spec, which did not change"
+
+    @pytest.mark.parametrize("key, kept", [(None, False), ("sk-in-the-config", True)])
+    def test_a_decisions_client_follows_a_reload_like_a_chat_client(self, key, kept):
+        """Its key was revoked and replaced in the Setup panel: the judge went on with the old one until a restart."""
+        system = _system()
+        system.llm_system.decision_models["judge"] = DecisionModelConfig(
+            provider="openrouter_decisions", model="m", api_key=key)
+        system.llm_system.decision_profiles["judge"] = DecisionProfile(model_ref="judge")
+        clients = ProfileClients(build=lambda *_: object(), fingerprint=decision_fingerprint)
+        before = clients.get(system, "judge")
+        assert clients.get(system, "judge") is before, "built anew without a reload"
+        config_reloaded()
+        assert (clients.get(system, "judge") is before) is kept
+
+    @pytest.mark.parametrize("fingerprint, profile", [(chat_fingerprint, "normal"), (decision_fingerprint, "judge")])
+    def test_the_certificate_check_is_part_of_what_a_client_is_built_from(self, fingerprint, profile):
+        def system(ssl_verify):
+            config = _system()
+            config.network.ssl_verify = ssl_verify
+            config.llm_system.decision_models["judge"] = DecisionModelConfig(
+                provider="openrouter_decisions", model="m", api_key="k")
+            config.llm_system.decision_profiles["judge"] = DecisionProfile(model_ref="judge")
+            return config
+
+        assert fingerprint(system(True), profile) != fingerprint(system(False), profile)
 
     def test_a_failure_is_built_once_until_a_reload(self):
         builds = []

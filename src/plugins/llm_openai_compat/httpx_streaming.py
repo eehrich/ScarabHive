@@ -1,4 +1,4 @@
-"""Streaming HTTPX SSE request execution, delta accumulators, salvage, and keep-alive transport mixin."""
+"""Streaming HTTPX SSE request execution, delta accumulators, and keep-alive transport mixin."""
 
 from __future__ import annotations
 
@@ -7,20 +7,19 @@ import codecs
 from dataclasses import dataclass, field
 import json
 import logging
-import random
 import socket
 import time
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, AsyncIterator, Optional
 
 import httpx
 
 from agent_system.core.cancellation import CancellationToken
 from agent_system.llm.models import (
     LLMConnectionError,
-    LLMRateLimitError,
     LLMServerError,
 )
 from agent_system.llm.structured_output import ResponseFormat
+from plugins.llm_common.http_status import body_error, body_rate_limit
 from plugins.llm_common.network_errors import (
     NETWORK_ERRORS, failed_after, is_transient_network_error)
 from plugins.llm_common.refusal import refusal_reason
@@ -116,10 +115,8 @@ class HTTPXStreamingMixin:
         """Merge one streamed ``reasoning_details`` fragment into the accumulator.
 
         Keyed by the fragment's ``index``; later fragments for the same index
-        append ``data`` and overwrite the remaining keys. Shared by the main
-        chunk loop and the tail-buffer parser so a fragment arriving only in
-        the unterminated rest buffer is not lost (a dropped Gemini signature
-        means MALFORMED_FUNCTION_CALL on the next turn).
+        append ``data`` and overwrite the remaining keys (a dropped Gemini
+        signature means MALFORMED_FUNCTION_CALL on the next turn).
 
         ``index`` is optional on the wire. A fragment without one continues
         the last block when it has the same type and no signature yet, and
@@ -159,11 +156,8 @@ class HTTPXStreamingMixin:
     def _accumulate_tool_call_delta(accumulated: dict[int, dict], tc_delta: dict) -> int:
         """Merge one streamed tool-call delta into the accumulator (by index).
 
-        Returns the tool-call index the delta belongs to. Shared by the main
-        chunk loop and the tail-buffer parser — an argument fragment arriving
-        only in the rest buffer would otherwise leave truncated JSON args.
-        Keys beyond id/type/function (Gemini's ``extra_content`` with the
-        thought signature) are kept as they come, as on the non-streaming path.
+        Returns the tool-call index the delta belongs to. Keys beyond id/type/function (Gemini's ``extra_content``
+        with the thought signature) are kept as they come, as on the non-streaming path.
         """
         index = tc_delta.get("index", 0)
         if index not in accumulated:
@@ -227,59 +221,23 @@ class HTTPXStreamingMixin:
                 final_result["refusal"] = why
         return final_result
 
-    def _salvage_rest_buffer(
-        self: HTTPXOpenAIClient, line_buffer: str, acc: _StreamAccumulator,
-    ) -> bool:
-        """Process remaining buffered SSE lines after stream EOF; returns True if [DONE] was seen."""
-        if not line_buffer.strip():
-            return False
-        for line in line_buffer.split("\n"):
-            line = line.strip()
-            if not line or not line.startswith("data: "):
-                continue
-            data = line[6:]
-            if data == "[DONE]":
-                return True
-            try:
-                chunk_data = json.loads(data)
-                if "usage" in chunk_data:
-                    acc.usage = chunk_data["usage"]
-                routing = openrouter_routing_info(chunk_data)
-                if routing and (acc.routing is None or "available" in routing):
-                    acc.routing = routing
-                choices = chunk_data.get("choices", [])
-                if choices:
-                    delta = choices[0].get("delta", {})
-                    reasoning_delta = (
-                        delta.get("reasoning_content") or delta.get("reasoning")
-                    )
-                    if reasoning_delta:
-                        acc.reasoning.append(reasoning_delta)
-                    if "content" in delta and delta["content"]:
-                        acc.content.append(delta["content"])
-                    # Same accumulation as the main loop — fragments that only
-                    # arrive in the unterminated rest buffer must not be dropped
-                    # (lost signature / broken tool-call args otherwise).
-                    if "reasoning_details" in delta and delta["reasoning_details"]:
-                        for rd in delta["reasoning_details"]:
-                            self._accumulate_reasoning_detail(acc.reasoning_details, rd)
-                    if "tool_calls" in delta:
-                        for tc_delta in delta["tool_calls"]:
-                            self._accumulate_tool_call_delta(acc.tool_calls, tc_delta)
-            except json.JSONDecodeError:
-                # EXPECTED here: this is the salvage pass over an unterminated
-                # buffer, so a partial JSON tail is the normal case. Narrow on
-                # purpose — a TypeError/KeyError from the accumulators would be
-                # a real bug, and `except Exception` used to bury it in a path
-                # that is already degraded.
-                pass
-            except Exception as salvage_error:
-                logger.warning(
-                    "Rest-buffer salvage failed on a well-formed chunk (%s): %s",
-                    type(salvage_error).__name__,
-                    salvage_error,
-                )
-        return False
+    @staticmethod
+    async def _event_bytes(response: httpx.Response) -> AsyncIterator[bytes]:
+        """The bytes of an event stream; one JSON body instead of events is given as the one event it is: a gateway
+        answers that way with its upstream's error, an endpoint that does not stream with the whole answer."""
+        body: Optional[list[bytes]] = None
+        begun = False
+        async for chunk in response.aiter_bytes():
+            if not begun and chunk.strip():
+                begun = True
+                if chunk.lstrip().startswith(b"{"):  # no line of an event stream begins so
+                    body = [b"data: "]
+            if body is None:
+                yield chunk
+            else:
+                body.append(chunk)
+        if body:
+            yield b"".join(body).replace(b"\n", b" ")
 
     async def _handle_stream_body_errors(
         self: HTTPXOpenAIClient,
@@ -350,42 +308,14 @@ class HTTPXStreamingMixin:
                 req.heals += 1  # a self-heal retries the same attempt
                 return True
 
-        # Body-level upstream 429 retry for streaming (mirrors the
-        # non-streaming path). Drop service_tier from the *local* payload
-        # (flex -> standard) on the first 429 without mutating self.
-        if acc.body_429_msg and attempt < self.rate_limit_max_retries:
-            base = self.rate_limit_backoff * (1.5 ** attempt)
-            jitter = base * random.uniform(0.0, 0.5)  # noqa: S311 -- jitter, order or load spread, not a secret
-            backoff_time = 0.0 if req.release_pin(self) else base + jitter
-            tier_note = ""
-            if payload.get("service_tier"):
-                dropped = payload.pop("service_tier")
-                tier_note = f", dropping service_tier={dropped!r}"
-            logger.warning(
-                f"Upstream 429 in stream chunk ({acc.body_429_msg[:80]}), "
-                f"retrying in {backoff_time:.0f}s "
-                f"(attempt {attempt + 1}/{self.rate_limit_max_retries}){tier_note}"
-            )
-            await self._report_status(
-                status_scope,
-                f"Upstream 429, retry {attempt + 1}/{self.rate_limit_max_retries}: {self.model} (wait {backoff_time:.0f}s)"
-            )
-            await self._notify_retry(
-                "openai_httpx", self.model, url, True,
-                f"Upstream 429 body-error{tier_note}",
-                attempt, self.rate_limit_max_retries + 1,
-            )
-            req.rate_limit_waits += 1
-            await self._cancellable_sleep(backoff_time, cancellation_token)
+        if acc.body_429_msg:
+            await self._handle_body_429(
+                acc.body_429_msg, req, attempt=attempt, is_streaming=True,
+                cancellation_token=cancellation_token, status_scope=status_scope)
             return True
 
         # Retries exhausted (or one-shot recovery already spent):
         # raise instead of silently starting another attempt.
-        if acc.body_429_msg:
-            raise LLMRateLimitError(
-                f"Upstream 429 body-error after retries: {acc.body_429_msg[:200]}",
-                provider="openai_httpx", model=self.model, retried=req.rate_limit_waits > 0,
-            )
         if acc.body_400_sig_msg or acc.body_400_enc_msg:
             detail = acc.body_400_sig_msg or acc.body_400_enc_msg or ""
             msg = f"Unrecoverable body-400 in stream: {detail[:300]}"
@@ -498,7 +428,7 @@ class HTTPXStreamingMixin:
                             # open but stops sending data.
                             chunk_timeout = self.timeout_config.read
                             line_buffer = ""
-                            byte_stream = response.aiter_bytes()
+                            byte_stream = self._event_bytes(response)
                             # Keep-alive comments reset the per-chunk timeout, so
                             # only events count as progress.
                             silence_limit = self.stream_silence_timeout
@@ -506,8 +436,9 @@ class HTTPXStreamingMixin:
                             # The network cuts where it likes: a character split
                             # across two chunks must not decode as two U+FFFD.
                             decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+                            at_end = False
 
-                            while True:
+                            while not at_end:
                                 if cancellation_token and cancellation_token.is_cancelled:
                                     raise asyncio.CancelledError("Request cancelled during streaming")
 
@@ -517,28 +448,30 @@ class HTTPXStreamingMixin:
                                     )
                                     line_buffer += decoder.decode(chunk_bytes)
                                 except StopAsyncIteration:
-                                    break
+                                    at_end = True
                                 except (asyncio.TimeoutError, *NETWORK_ERRORS) as error:
                                     # the answer is complete; only [DONE] is missing -- whether the
                                     # stream then stalled or the connection dropped
-                                    if acc.finish_reason:
-                                        logger.warning("HTTPX stream: finish arrived, then %r: %s", error, self.model)
-                                        break
-                                    if isinstance(error, NETWORK_ERRORS):
-                                        raise
-                                    logger.warning(f"HTTPX stream chunk timeout after {chunk_timeout}s")
-                                    raise httpx.RemoteProtocolError(f"Stream stalled - no data for {chunk_timeout}s")
+                                    if not acc.finish_reason:
+                                        if isinstance(error, NETWORK_ERRORS):
+                                            raise
+                                        logger.warning(f"HTTPX stream chunk timeout after {chunk_timeout}s")
+                                        raise httpx.RemoteProtocolError(f"Stream stalled - no data for {chunk_timeout}s")
+                                    logger.warning("HTTPX stream: finish arrived, then %r: %s", error, self.model)
+                                    at_end = True
+                                if at_end:
+                                    line_buffer += "\n"  # the last event may lack its line end, an error among them
 
                                 # Process complete lines from buffer
                                 while "\n" in line_buffer:
                                     line, line_buffer = line_buffer.split("\n", 1)
                                     line = line.strip()
 
-                                    if not line or not line.startswith("data: "):
+                                    if not line.startswith("data:"):
                                         continue
                                     last_event = time.monotonic()
 
-                                    data = line[6:]  # Remove "data: " prefix
+                                    data = line[5:].strip()  # the blank after the colon is optional
 
                                     if data == "[DONE]":
                                         final_result = self._assemble_stream_final_result(acc)
@@ -558,7 +491,8 @@ class HTTPXStreamingMixin:
 
                                     # Upstream-error chunk (e.g. OpenRouter wrapping a
                                     # provider 429 as a body-error inside SSE).
-                                    body_err_msg = self._detect_body_429(chunk_data)
+                                    upstream_err = body_error(chunk_data)
+                                    body_err_msg = body_rate_limit(upstream_err)
                                     if body_err_msg:
                                         acc.body_429_msg = body_err_msg
                                         break
@@ -580,7 +514,6 @@ class HTTPXStreamingMixin:
                                     # Any other upstream failure mid-stream (OpenRouter
                                     # sends {"error": ...} with finish_reason "error"):
                                     # retried like a dropped stream, then LLMConnectionError.
-                                    upstream_err = chunk_data.get("error")
                                     if upstream_err or any(
                                             isinstance(c, dict) and c.get("finish_reason") == "error"
                                             for c in chunk_data.get("choices") or []):
@@ -601,6 +534,14 @@ class HTTPXStreamingMixin:
                                         continue
 
                                     choice = choices[0]
+                                    if "delta" not in choice and choice.get("message") and not yielded_delta:
+                                        # The endpoint does not stream: the whole answer came as one body.
+                                        await _report_end(
+                                            response_data=chunk_data, usage=acc.usage, routing=acc.routing,
+                                            finish_reason=choice.get("finish_reason"),
+                                        )
+                                        yield {"type": "final", **self._format_response(chunk_data)}
+                                        return
                                     delta = choice.get("delta", {})
 
                                     fr = choice.get("finish_reason")
@@ -655,7 +596,7 @@ class HTTPXStreamingMixin:
 
                                 if acc.has_body_retry:
                                     break
-                                if silence_limit and time.monotonic() - last_event > silence_limit:
+                                if not at_end and silence_limit and time.monotonic() - last_event > silence_limit:
                                     if acc.finish_reason:
                                         break  # the answer is complete; only [DONE] is missing
                                     logger.warning(f"HTTPX stream: only keep-alives for {silence_limit:g}s: {self.model}")
@@ -665,14 +606,12 @@ class HTTPXStreamingMixin:
                             # A body-level retry was signaled from the chunk parser.
                             # Skip the finalization tail so the handlers after `finally` run.
                             if not acc.has_body_retry:
-                                saw_done = self._salvage_rest_buffer(line_buffer, acc)
-                                if not saw_done:
-                                    # Stream ended without [DONE] - yield final result anyway
-                                    logger.warning("Stream ended without [DONE] marker, yielding accumulated content")
-                                    # Without a marker we cannot tell a complete answer from one
-                                    # cut off mid-generation.
-                                    if not acc.finish_reason:
-                                        acc.finish_reason = "incomplete_stream"
+                                # Stream ended without [DONE] - yield final result anyway
+                                logger.warning("Stream ended without [DONE] marker, yielding accumulated content")
+                                # Without a marker we cannot tell a complete answer from one
+                                # cut off mid-generation.
+                                if not acc.finish_reason:
+                                    acc.finish_reason = "incomplete_stream"
                                 final_result = self._assemble_stream_final_result(acc)
                                 await _report_end(
                                     usage=acc.usage,

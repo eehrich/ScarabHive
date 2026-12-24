@@ -12,7 +12,6 @@ Every entry point (API server, agent-cli, agent-run) does the same:
 from __future__ import annotations
 
 import functools
-import inspect
 import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
@@ -127,20 +126,15 @@ async def init_batch_system(
         return None
 
 
-def _ssl_option(factory: Any, ssl_verify: Optional[bool]) -> Dict[str, Any]:
-    """``ssl_verify`` for a factory that takes it: a plugin's ``factory(cfg)`` is a valid one."""
-    parameters = inspect.signature(factory).parameters.values()
-    takes = any(p.name == "ssl_verify" or p.kind is p.VAR_KEYWORD for p in parameters)
-    return {"ssl_verify": ssl_verify} if takes else {}
-
-
 def _build_batch_client(backend_factory: Any, model_configs: list, ssl_verify: Optional[bool] = None) -> Any:
     """The backend, built from the first of its models' entries, knowing all of them.
 
     One backend serves every model with its batch_provider, and the line it writes for a request
     takes that model's settings (whether it takes images, its reasoning setup).
     """
-    client = backend_factory(model_configs[0], **_ssl_option(backend_factory, ssl_verify))
+    from agent_system.llm.registry import ssl_option
+
+    client = backend_factory(model_configs[0], **ssl_option(backend_factory, ssl_verify))
     if client is not None:
         # By the API model id a request carries; the first entry naming one wins.
         client.model_configs = {}

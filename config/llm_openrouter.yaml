@@ -203,9 +203,10 @@ llm_system:
 
     openrouter-claude:
       extends: openrouter-base
-      # Anthropic's default cache ttl, what our cache_control sends; every hit
-      # renews it. 1 h (2x input per write) is not wired -- and on the Responses
-      # route OpenRouter drops a cache_control that carries a ttl.
+      # Anthropic's default cache ttl; every hit renews it. An agent whose calls are
+      # minutes apart asks for 1 h with prompt_cache_ttl: long in its llm_params
+      # (2x input per write). Not on the Responses route: OpenRouter drops a
+      # cache_control that carries a ttl there.
       prompt_cache_ttl_minutes: 5
       # Claude uses cache_control, not OpenAI-style breakpoints. Chat Completions
       # takes it per block (system prefix, tools, a ttl); the base's Responses

@@ -17,25 +17,23 @@ and each refuses a different set:
                             supported. Please use a valid role: MODEL, USER")
     Ollama /api/chat        system, user, assistant, tool
 
-So there is no single wire form. What every route DOES have is a rung of this
-ladder, and the whole point is that the note keeps its PLACE in the history:
-hoisting it into the system prompt would make a fact that started to hold at
-turn nine read as if it had held from the start.
+So there is no single wire form, but every route has a rung of this ladder,
+and on each of them the note keeps its place in the history: hoisted into the
+system prompt, a fact that began to hold at turn nine would read as if it had
+held from the start.
 
     developer  the role itself
-    system     a system turn in the message list -- still an instruction, and
-               told apart from the conversation by its role
-    user       a user turn, wrapped in <developer_note> tags, because here the
-               role no longer says what the text is. The tags are the only
-               thing left that distinguishes it from something a person typed.
+    system     a system turn in the message list: still an instruction, told
+               apart from the conversation by its role
+    user       a user turn wrapped in <developer_note> tags, the only thing
+               left that tells it from what a person typed
 
-A client names two rungs: the highest its WIRE FORMAT permits (a fact about
-the API, not about the model), and the one to use when nothing is declared.
-Those differ where the endpoint speaks a format richer than the backend
-behind it -- an OpenAI-compatible host may be llama.cpp, whose chat template
-renders an unknown role as nothing at all. Declaring
-``capabilities.developer_role`` on the model entry lifts it to what that
-backend really takes.
+A client names two rungs: the highest its wire format permits (a fact about
+the API, not the model) and the one to use when nothing is declared. They
+differ where the backend behind an endpoint takes less than the format: an
+OpenAI-compatible host may be llama.cpp, whose chat template renders an
+unknown role as nothing at all. ``capabilities.developer_role`` on the model
+entry says what that backend really takes.
 """
 from __future__ import annotations
 
@@ -57,17 +55,10 @@ TOOL = "tool"
 #: conversation: what stands at the head of a history, and what the sequence
 #: rules must not mistake for the first thing a person said.
 #:
-#: NOT a promise that these survive everything. Compaction's
-#: keep_system_messages and the summariser deliberately do NOT read this set:
-#: a developer note is bound to a moment, and one that is old enough to be
-#: compacted away SHOULD go. Whatever must outlive that belongs in the system
-#: prompt, or in a hook that puts it back on every call.
+#: No promise that they survive: compaction and the summariser do not read
+#: this set, and an old developer note may go. What must outlive that belongs
+#: in the system prompt, or in a hook that puts it back on every call.
 INSTRUCTION_ROLES = frozenset({SYSTEM, DEVELOPER})
-
-#: Every role this system produces. Nothing validates against it (ChatMessage
-#: keeps role as a plain str, and a provider may invent one), but a reader
-#: asking "what can arrive here" has one place to look.
-KNOWN_ROLES = (SYSTEM, DEVELOPER, USER, ASSISTANT, TOOL)
 
 #: The rungs, best first.
 RUNGS = (DEVELOPER, SYSTEM, USER)
@@ -85,81 +76,58 @@ def role_of(msg: object) -> str:
     return str(_field(msg, "role") or "")
 
 
-#: Roles a note can wear once it is in the message list. `system` is left out
-#: on purpose: the blocks plugins insert with that role stand at the HEAD, in
-#: front of everything the searches below walk back through.
+#: Roles a note can wear in the message list. Not `system`: the blocks plugins
+#: insert with that role stand at the head, in front of all these searches.
 _NOTE_ROLES = frozenset({USER, DEVELOPER})
 
 
 def is_injected_note(msg: object) -> bool:
     """Something the run or a hook put in front of the model, not a turn taken.
 
-    Two searches walk back from the end of the history to find the last thing a
-    PERSON wrote: tool_preload (act once per turn) and context_engineer (does a
-    user message trigger media compaction). Both used to skip ``user`` messages
-    carrying ``injected_by``, which was every note there was. The loop's notes
-    are ``developer`` now: on the role alone the walk stops at the first note
-    and finds nothing behind it.
-
-    agent_continuation asks the same question the other way round -- it counts
-    the follow-ups it already sent by their marker and anchors on a user
-    message without one -- so it reads the fields itself.
+    For the searches that walk back to the last thing a person wrote
+    (tool_preload, context_engineer): on the role alone they would stop at the
+    first note and find nothing behind it.
     """
     return role_of(msg) in _NOTE_ROLES and bool(_field(msg, "injected_by"))
 
 
 def opens_a_turn(msg: object) -> bool:
-    """Whether this message is the HEAD of a turn -- what a request stands on.
+    """Whether this message is the head of a turn: what a request stands on.
 
-    Two kinds qualify: what a person (or a pipeline) sent, and the wake of a
-    woken run. A woken run's task is a ``developer`` message
-    (``cli_utils/agent_runner.wake_message``), and it opens its turn exactly as
-    a typed line does -- it just is not a person talking.
+    That is what a person or a pipeline sent, and the wake of a woken run: its
+    task is a ``developer`` message (``cli_utils/agent_runner.wake_message``)
+    and opens a turn as a typed line does, though no person is talking.
 
-    NOT the notes the loop and the hooks add mid-turn (the step budget, a loop
-    intervention, a scripted follow-up, a debate post). Those carry
-    ``injected_by`` and belong to the request in FRONT of them; counting them
-    as turns aged that request and had compaction archive the very task still
-    being worked on.
+    Not the notes added in the middle of a turn (the step budget, a loop
+    intervention, a scripted follow-up, a debate post). They carry
+    ``injected_by`` and belong to the request in front of them: counted as
+    turns they would age it, and compaction would archive the task still being
+    worked on.
 
-    The other question -- "what did a PERSON write" -- is not this one, and a
-    wake is not an answer to it: ``is_injected_note`` serves the searches that
-    ask it. The two are exact opposites over the same set of roles, which is
-    why they live next to each other.
+    The opposite of ``is_injected_note`` over the same roles. "What did a
+    person write" is that question, and a wake is no answer to it.
     """
     return role_of(msg) in _NOTE_ROLES and not _field(msg, "injected_by")
 
 
 def is_input(msg: object) -> bool:
-    """Whether the model is being asked to act on this message.
+    """Whether the model is being asked to act on this message: any ``user``
+    turn, whoever put it there, and the wake of a woken run.
 
-    Any ``user`` turn, whoever put it there -- a person, a scripted follow-up,
-    a debate post, a direct message delivered mid-run -- and the wake of a
-    woken run.
-
-    This is the TAIL question: what stands last in front of the answer. A
-    reminder placed "before the last user message", a forum post delivered into
-    the current turn, and the check "is there anything here for the model at
-    all" all ask it. Anchoring any of them on ``opens_a_turn`` instead buries
-    them in front of the whole answered exchange, which is the one thing they
-    are placed to avoid.
-
-    ``opens_a_turn`` is the HEAD question. The two differ exactly on the
-    messages the run added INSIDE a turn, and every caller has to know which of
-    the two it wants.
+    The question about the tail, what stands last in front of the answer: for a
+    reminder placed before the last input, a post delivered into the current
+    turn, or "is there anything here for the model at all". Asked with
+    ``opens_a_turn``, the question about the head, they would end up in front
+    of the whole answered exchange. The two differ on the messages the run
+    added inside a turn.
     """
     return role_of(msg) == USER or opens_a_turn(msg)
 
 
 def leading_instructions(messages: list) -> list:
-    """The instruction block at the head of a history.
-
-    Everything standing before the conversation starts: the system prompt, and
-    any developer note placed with it. Both history rebuilds in the agent
-    server used to take system messages only -- one of them only
-    ``messages[0]`` -- so a second system message, or a note beside it, fell
-    out of the rebuilt history without a word.
-    """
+    """The instruction block at the head of a history: the system prompt, further
+    system messages and any developer note placed with them. A history that is
+    rebuilt has to keep all of it, not only ``messages[0]``."""
     block = []
     for msg in messages:
         if role_of(msg) not in INSTRUCTION_ROLES:
@@ -168,13 +136,12 @@ def leading_instructions(messages: list) -> list:
     return block
 
 
-#: System messages that are compacted CONVERSATION, not prompt. The agent's own
-#: system prompt is rebuilt from config on every turn and must not be persisted;
+#: System messages that are compacted conversation, not prompt. The agent's own
+#: system prompt is rebuilt from config on every turn and is not persisted;
 #: these carry conversation state and would be lost for good.
 #:   archived_ref  - stands where a message moved into the archive
-#:   pruned_notice - the single breadcrumb naming how much left the view. It
-#:                   keeps a running total, so dropping it resets the count
-#:                   every turn and reports only the last round's share.
+#:   pruned_notice - says how much left the view, as a running total: dropped,
+#:                   it would report the last round's share only
 _COMPACTION_SYSTEM_TYPES = ("archived_ref", "pruned_notice")
 
 
@@ -182,19 +149,14 @@ def is_compaction_system_message(message: Any) -> bool:
     """Whether a system message carries compacted conversation and must persist.
 
     One definition for every place that filters system messages out of the
-    conversation (conversation_messages). Two hand-kept copies of a rule like this drift, and the drift is silent: the
-    message simply stops coming back.
+    conversation: a message one of them misses does not come back.
     """
-    # Both shapes reach this: ChatMessage on the agent paths, plain dicts from
-    # the compaction plugin's own tool path.
     content = (message.get("content") if isinstance(message, dict)
                else getattr(message, "content", None))
     if not isinstance(content, str):
         return False
-    # Cheap reject before the parse — almost every message is ordinary text.
-    # Deliberately NOT windowed to the first N characters: that would couple
-    # correctness to JSON key order, and a single `sort_keys=True` somewhere
-    # would push "type" past the window and silently drop every breadcrumb.
+    # A cheap reject before the parse. Over the whole text: in the first N
+    # characters alone, "type" is found or not by the order of the JSON keys.
     if "_ref" not in content and "_notice" not in content:
         return False
     try:
@@ -218,9 +180,8 @@ def as_note(text: str) -> str:
     return f"{NOTE_OPEN}\n{text}\n{NOTE_CLOSE}"
 
 
-#: Config mistakes already reported. Two of the six routes resolve the rung
-#: per MESSAGE, so an unchanged config line would otherwise be logged a couple
-#: of hundred times in one run and bury everything else in the file.
+#: Config mistakes already reported: some routes resolve the rung per message,
+#: and one config line would fill the log.
 _reported: set[tuple[str, str, str]] = set()
 
 
@@ -255,57 +216,25 @@ def resolve_rung(declared: Optional[str], *, ceiling: str, default: str, route: 
 
 
 def rung_for_position(rung: str, *, last: bool, opens: bool = False) -> str:
-    """Which rung a developer message rides, given WHERE it sits.
+    """Which rung a developer message rides, given where it stands.
 
-    ``last``: the note asks (``notes_that_ask``) -- it ends the request, or it
-    did when the model answered it. Every route passes that, not "is the last
-    item", or the note changes its role in the next request.
+    *last*: the note asks (``notes_that_ask``). It ends the request, or did
+    when the model answered it: every route passes that and not "is the last
+    item", or the note would change its role in the next request.
 
-    A developer message is read but demands no answer -- that is its definition
-    and what the notes the loop adds mid-turn are for. The last message is a
-    different job: it is what the model is being asked, and a woken run's whole
-    task arrives that way (``cli_utils/agent_runner.wake_message``).
+    A developer message is read but demands no answer. The last message is what
+    the model is being asked, and a woken run's whole task arrives as one: left
+    on its rung behind an answer, some models continue that answer or return
+    nothing, and Google refuses the request because it ends with a model turn.
 
-    Measured 21.09.2026 through the production clients, on a real wake history
-    (an answer, then the task -- the shape every wake has, because a wake
-    follows an answer):
+    *opens*: no user turn stands where the conversation has to begin
+    (``conversation_opener``). On a route that hoists system messages out, the
+    request would then open on the model's own tool call, which Gemini refuses.
 
-        ~deepseek/deepseek-v4-flash-latest   7/15 empty answers  ->  0/10
-        google/gemini-3.5-flash-lite         10/10 HTTP 400      ->  0/3
-
-    Google says it outright -- "Requests ending with a model turn are not
-    supported" -- because it does not count a developer item as a turn. DeepSeek
-    does not refuse; it continues the previous text instead of answering. One
-    cause, two symptoms. Removing the developer messages does NOT heal it
-    (5/6 still empty): what heals is a last message that ASKS.
-
-    Here rather than in the clients, and not where such a message is built: the
-    stored transcript has to keep saying who spoke (``developer`` with
-    ``injected_by``, held by tests/agent/test_agent_step_budget_note.py), more
-    than one place appends one, and six routes would otherwise each have to
-    learn this separately -- which is how the Responses route had it for an hour
-    and the Chat-Completions route did not.
-
-    The same holds where a user turn is MISSING at the start (``opens``, see
-    ``conversation_opener`` -- which leaves a leading note in front of a user
-    turn alone). A woken run's request need not carry a user turn at all --
-    compaction may have trimmed it, and fd110ba9 made compaction and
-    the message validator keep the wake as a valid opener instead of deleting
-    the run's work to find one. On a route that hoists system messages out, a
-    wake left on the system rung then leaves the conversation opening on the
-    model's own tool call, which Gemini refuses. Not measured on the wire:
-    derived from that rule, and the reason is the same as at the tail -- the
-    message that stands where a turn must be has to be one.
-
-    Not a route here: the Realtime session (llm_openai/realtime_adapter) gives
-    every developer message to the conversation as a ``system`` item, the last
-    one included. ``response.create`` asks for a response explicitly there, so
-    the "gets nothing" failure measured above has no obvious way in -- also not
-    measured, and named so nobody reads the six routes as all of them.
-
-    What each route still owns is the REWRITING: the tags that say who is
-    speaking once the role no longer does, and the content-part shape they go
-    in (``input_text`` on the Responses API, ``text`` on Chat Completions).
+    Decided here and not where such a message is built: the stored transcript
+    keeps saying who spoke. A route still does the rewriting, the tags and the
+    shape of the content part. The Realtime session (llm_openai) does not ask:
+    it requests each response explicitly.
     """
     return USER if last or opens else rung
 
@@ -313,23 +242,19 @@ def rung_for_position(rung: str, *, last: bool, opens: bool = False) -> str:
 def conversation_opener(messages: list) -> object | None:
     """The developer message that has to open the conversation as a turn, or None.
 
-    Only where NO user turn stands in front of the model's first message -- a
-    woken run whose request lost its user turn. Then the first developer message
-    that opens a turn (``opens_a_turn``: the wake -- the first input, as
-    compaction and the message validator take it) is the one standing where a
-    turn must be, and it is returned; where none does, the last developer
-    message in front of that first message. Otherwise None, and nothing moves:
-    a developer note ahead of a user turn is the leading block
-    (``leading_instructions``), which stays exactly as it is.
+    Only where no user turn stands in front of the model's first message: a
+    woken run whose user turn was compacted away. Then it is the first
+    developer message that opens a turn (the wake), and where none does, the
+    last one in front of that first message. A developer note ahead of a user
+    turn is the leading block (``leading_instructions``) and stays as it is.
 
-    The wake and not a note behind it: a hook appends its note (the sub-agent
-    list, the step budget) behind the wake, and taken as the last developer
-    message the note played the user while the run's task stayed on the
-    instruction rung -- in the system prompt on a route that hoists them.
+    The wake and not a note a hook put behind it: with the note as the opener,
+    the run's task would stay on the instruction rung, in the system prompt on
+    a route that hoists it.
 
-    Compared by identity (``msg is opener``), so each route passes the list it
-    actually sends -- with ``injected_by`` still on it: a route that strips it
-    before asking cannot tell the wake from a note.
+    Compared by identity (``msg is opener``), so a route passes the list it
+    sends, with ``injected_by`` still on it: without it the wake is not to be
+    told from a note.
     """
     wake = note = None
     for msg in messages:
@@ -346,11 +271,10 @@ def conversation_opener(messages: list) -> object | None:
     return wake if wake is not None else note
 
 
-#: What stops a note from asking: something that asks after it. Everything
-#: else is the model's own output -- ``assistant``, and on the Responses route
-#: role-less items such as ``function_call``, ``reasoning`` or a server tool's
-#: call. Listing the asking side keeps an output type nobody listed from
-#: turning an answered note back.
+#: What stops a note from asking: something that asks after it. Everything else
+#: is the model's own output, on the Responses route also items without a role
+#: (``function_call``, ``reasoning``, a server tool's call): the asking side is
+#: the one that can be listed in full.
 _ASKING_ROLES = frozenset({USER, SYSTEM, "tool"})
 _ASKING_TYPES = frozenset({"function_call_output"})
 
@@ -359,20 +283,14 @@ def notes_that_ask(messages: list) -> set[int]:
     """``id()`` of the developer notes that ride the user rung: those the model answered.
 
     A note asks when nothing but other notes and the model's own output follow
-    it. That holds for the note ending a request (the ``last`` of
-    ``rung_for_position``), and it STAYS true once the model has answered it.
-    Asking by position alone sent the note as user + tags in request N and on
-    the route's rung without tags in N+1: an already-sent message rewritten
-    behind which the answer's reasoning is replayed (Claude 5.x binds its
-    thinking to that prefix), and the cache read stopping there (measured:
-    30 of 39 follow-ups of a Claude chat agent differed exactly at that note).
-    A note followed by a user or tool message keeps the route's rung; that
-    never changes either, the history is append-only.
+    it. That holds for the note at the end of a request (*last* in
+    ``rung_for_position``) and stays true once the model has answered it. By
+    position alone the note would go out as a user turn in one request and on
+    the route's rung in the next: a message already sent is rewritten, the
+    cache read ends there, and Claude binds its thinking to that prefix.
 
-    Measured 06.11.2026 that the route's rung is no problem after a tool
-    result: DeepSeek and Gemini flash, chat (system) and Responses (developer),
-    12 of 12 ordinary answers. Only the shape of 21.09. (an answer, then the
-    note) needs the user rung, and that note asks here.
+    A note followed by a user or tool message keeps the route's rung for good:
+    the history is append-only.
     """
     asking: set[int] = set()
     answered = True  # the end of the request counts as "the model answers next"

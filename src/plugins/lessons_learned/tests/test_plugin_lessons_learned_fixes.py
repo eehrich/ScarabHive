@@ -1,6 +1,7 @@
 """Bugs found while writing the plugin's guide, each with the test that goes red without its fix."""
 from __future__ import annotations
 
+import contextlib
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -737,3 +738,28 @@ async def test_only_a_set_pin_reaches_a_list(tmp_path):
 
     assert listed["One"]["inactive_by_person"] == 1
     assert "inactive_by_person" not in listed["Two"]
+
+
+@pytest.mark.parametrize("answer", ['{"lessons": []}', RuntimeError("HTTP 503")], ids=["answer", "error"])
+@pytest.mark.parametrize("job", ["extraction", "consolidation"])
+async def test_a_job_closes_the_client_it_built(tmp_path, monkeypatch, job, answer):
+    """An SDK's client holds a connection pool, and each session that ends builds one."""
+    from agent_system.llm import factory
+
+    server = make_server(tmp_path)
+    llm = MagicMock()
+    llm.chat = AsyncMock(side_effect=[answer])
+    llm.close = AsyncMock()
+    monkeypatch.setattr(factory, "create_llm_from_profile", lambda **kwargs: llm)
+
+    if job == "extraction":
+        messages = [{"role": "user", "content": "x" * 200}, {"role": "assistant", "content": "y" * 200}]
+        with contextlib.suppress(RuntimeError):
+            await extract_lessons_from_conversation(messages, "a", "s-1", server)
+    else:
+        server._system_config = object()
+        first = (await server.store_lesson("a", "One", "C"))["lesson_id"]
+        await server._llm_evaluate_cluster_single([await server.get_lesson(first)])
+
+    llm.chat.assert_awaited_once()
+    llm.close.assert_awaited_once()

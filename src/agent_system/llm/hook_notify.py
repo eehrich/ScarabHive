@@ -1,19 +1,11 @@
 """Hook dispatch for the clients the agent loop does not wire.
 
-A chat client gets its hooks from the agent that owns it (``wire_llm_hooks``).
-A TTS or decisions client is called directly — from a plugin, a job, a script
-— so there is no agent around it and it must tell the global registry itself.
-Without that, the message debugger and every other hook consumer go blind to a
-whole class of calls, which is not hypothetical: after the TTS client moved
-into a plugin its relative hook imports resolved to the wrong package, every
-dispatch raised ImportError, and nothing above DEBUG said so.
+A chat client gets its hooks from the agent that owns it (``wire_llm_hooks``). A speech, image or decisions client is
+called directly, from a plugin, a job or a script, so it tells the global registry itself: without that the message
+debugger and every other hook consumer do not see these calls.
 
-Two functions, one per phase. Both take what the CALLER has — a TTS call
-brings audio seconds, a decision brings tokens and a cost — and nothing here
-branches on which kind of client is calling. That is the whole reason this is
-one module and not two: the clients differ in what they fill in, not in how
-the dispatch works. A caller's own vocabulary travels in ``metadata``, so
-nothing here has to know what a served model is.
+One function per phase. The clients differ in what they fill in (audio seconds, tokens, a cost), not in how it is
+dispatched; what only one kind knows travels in ``metadata``.
 """
 from __future__ import annotations
 
@@ -23,27 +15,13 @@ from typing import Any, Dict, Optional
 
 logger = logging.getLogger(__name__)
 
-#: ``provider:phase`` markers whose dispatch already failed: warn once, then
-#: stay quiet for the rest of the process — nothing clears this.
-#:
-#: What it was built for IS permanent (a wrong import path: every call fails
-#: the same way, and one warning per provider and phase says everything). It
-#: does not only catch that, though. A consumer that raises once — a locked
-#: database, a full disk — comes through the same except, so the FIRST such
-#: failure is the only one at WARNING and every later one is a DEBUG line.
-#: That is the price of not flooding the log, and it is worth naming: a
-#: repeated hiccup here looks quieter than it is.
+#: ``provider:phase:error type`` of the failures already reported at WARNING. Nothing clears this, so a consumer that
+#: fails now and then the same way (a locked database) looks quieter than it is: the price of not flooding the log.
 _reported_failures: set = set()
 
 
 def current_request_id() -> str:
-    """The run this call belongs to, empty outside one.
-
-    ``or ""`` is the guard: the contextvar is declared with ``default=None``,
-    so a call made outside a run reads None rather than raising — and None in
-    a field typed ``str`` reaches a consumer's table as NULL instead of
-    "belongs to no run".
-    """
+    """The run this call belongs to, "" outside one: a None would reach a consumer's table as NULL."""
     try:
         from agent_system.tools.status import current_request_id as _var
         return _var.get() or ""
@@ -51,9 +29,10 @@ def current_request_id() -> str:
         return ""
 
 
-def _report_failure(provider: str, phase: str, error: Exception) -> None:
-    """A dead hook dispatch must not be findable only at DEBUG level."""
-    marker = f"{provider}:{phase}"
+def report_failure(provider: str, phase: str, error: Exception) -> None:
+    """A hook consumer or the dispatch raised, and the call goes on without it: say so once at WARNING. At DEBUG alone
+    nobody notices that the message debugger and the cost and latency consumers see nothing any more."""
+    marker = f"{provider}:{phase}:{type(error).__name__}"
     if marker in _reported_failures:
         logger.debug("%s hook error (%s): %s", phase, provider, error)
         return
@@ -61,7 +40,7 @@ def _report_failure(provider: str, phase: str, error: Exception) -> None:
     logger.warning(
         "%s hooks are NOT being dispatched for provider=%s (%s: %s) — "
         "message_debugger and every other hook consumer are blind to these "
-        "calls. Reported once per provider and phase.",
+        "calls. Reported once per provider, phase and error type.",
         phase, provider, type(error).__name__, error)
 
 
@@ -97,9 +76,8 @@ async def notify_response(
 ) -> None:
     """Fire POST_LLM_RESPONSE with a result or an error.
 
-    Called on EVERY way a call can end, including the ways that failed: a
-    request the debugger never sees an answer to is how a whole class of calls
-    went missing once before.
+    Call it for every way a call can end, the failed ones included: a request
+    without an answer looks to a consumer like a call that still runs.
 
     A ``usage`` sent together with an ``error`` is booked as spend by
     context_usage_tracker: pass one only when the call was billed (an answer
@@ -121,11 +99,7 @@ async def _dispatch(
     hook_name: str, *, provider: str, model: str, url: str, session_id: str,
     metadata: Optional[Dict[str, Any]], **fields: Any,
 ) -> None:
-    """Tell the global registry; never fail the call because of it.
-
-    A blind debugger is bad; a TTS synthesis or a decision that fails because
-    a hook consumer raised is worse. The failure is reported instead — once.
-    """
+    """Tell the global registry; a hook consumer that raises must not fail the call (``report_failure``)."""
     try:
         from agent_system.core.request_context import current_run_user, get_request_user
         from agent_system.hooks import HookContext, HookType, get_hook_registry
@@ -153,4 +127,4 @@ async def _dispatch(
         )
         await get_hook_registry().execute_hooks(hook_type, context)
     except Exception as e:
-        _report_failure(provider, hook_name.lower(), e)
+        report_failure(provider, hook_name.lower(), e)

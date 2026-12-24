@@ -221,7 +221,7 @@ class OpenAIAsyncClient(
                       min(self._retry_backoff_cap, self._retry_base_backoff * (2 ** (attempt - 1))))
         if status == 429:
             hint = _rate_limit_hint(error)
-            if _is_quota(str(error)) or (hint and hint > self._retry_backoff_cap):
+            if _is_quota(error) or (hint and hint > self._retry_backoff_cap):
                 # No wait helps a spent quota, and one past the cap is not slept
                 # here: the server blocks the model for it and falls back.
                 return None
@@ -249,7 +249,7 @@ class OpenAIAsyncClient(
         if status == 429:
             retry = self._retry_wait(error, attempt)
             wait = retry[1] if retry else _rate_limit_hint(error)
-            if _is_quota(text):
+            if _is_quota(error):
                 return LLMQuotaExhaustedError(f"Quota exhausted: {text}", provider="openai",
                                               model=self.model, retry_after=wait)
             return LLMRateLimitError(f"Rate limit exceeded: {text}", provider="openai",

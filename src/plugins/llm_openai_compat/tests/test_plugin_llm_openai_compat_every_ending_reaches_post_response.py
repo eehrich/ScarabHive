@@ -317,15 +317,143 @@ async def test_a_429_says_whether_the_client_already_waited_and_asked_again(stre
     assert limited.value.retried is bool(own_retries)
 
 
+def _client_of(route: str, url: str, own_retries: int):
+    """The Chat Completions or the Responses client, streaming or not, that asks again *own_retries* times."""
+    streaming = route.endswith("stream")
+    if route.startswith("responses"):
+        return _responses_client(url, streaming=streaming, max_retries=own_retries)
+    return chat_client(url, streaming=streaming, rate_limit_max_retries=own_retries, rate_limit_backoff=0)
+
+
 @pytest.mark.parametrize("own_retries", [0, 1])
-async def test_a_body_429_says_whether_the_client_already_waited_and_asked_again(own_retries):
-    async with Upstream(sse(_body_error(429, "too many requests"), then="end")) as upstream:
-        client = chat_client(upstream.url, rate_limit_max_retries=own_retries, rate_limit_backoff=0)
+@pytest.mark.parametrize("error", [
+    {"code": 429, "message": "too many requests"}, {"code": 429},
+    {"code": "rate_limit_exceeded", "message": "slow down"}, {"code": "upstream", "message": "Rate limit reached"},
+], ids=["both", "code only", "named code", "text only"])
+@pytest.mark.parametrize("route", ["chat stream", "chat", "responses stream", "responses"])
+async def test_a_body_429_says_whether_the_client_already_waited_and_asked_again(route, error, own_retries):
+    """A gateway wraps its upstream's rate limit into a 200. As an error of the answer it only moved this run to
+    another model for good; as the typed error it blocks the model for every agent, for as long as it lasts."""
+    body = {"error": error}
+    refusal = sse(_chunk(body)) if route.endswith("stream") else status(200, json.dumps(body))
+    async with Upstream(refusal) as upstream:
+        client = _client_of(route, upstream.url, own_retries)
+        hooks = Hooks(client)
         with pytest.raises(LLMRateLimitError) as limited:
-            await client.chat_tools(MESSAGES, [])
+            if route.endswith("stream"):
+                await _drain(client.chat_tools_streaming(MESSAGES, []))
+            else:
+                await client.chat_tools(MESSAGES, [])
         hits = upstream.hits
     assert hits == own_retries + 1, "fixture: the client did not retry as configured"
     assert limited.value.retried is bool(own_retries)
+    assert len([info for info in hooks.post if info.get("finish_reason") != "retry"]) == 1
+
+
+async def _ask(client, route: str) -> dict:
+    """The final result of one question over *route*."""
+    if not route.endswith("stream"):
+        return await client.chat_tools(MESSAGES, [])
+    return [chunk async for chunk in client.chat_tools_streaming(MESSAGES, [])][-1]
+
+
+ROUTES = pytest.mark.parametrize("route", ["chat stream", "chat", "responses stream", "responses"])
+
+
+@ROUTES
+@pytest.mark.parametrize("error", [
+    {"code": 429, "message": "You exceeded your current quota, please check your plan and billing details."},
+    {"code": "insufficient_quota", "message": "Check your plan."},
+    {"code": 429, "message": "Provider returned error",
+     "metadata": {"raw": '{"error": {"code": "insufficient_quota"}}'}},
+], ids=["429", "named", "upstream's own text"])
+async def test_a_spent_quota_in_a_200_body_is_not_waited_on(route, error):
+    """No wait helps it, as for the status 429: at once to the fallback chain."""
+    body = {"error": error}
+    refusal = sse(_chunk(body)) if route.endswith("stream") else status(200, json.dumps(body))
+    async with Upstream(refusal) as upstream:
+        with pytest.raises(LLMQuotaExhaustedError):
+            await _ask(_client_of(route, upstream.url, 1), route)
+        assert upstream.hits == 1
+
+
+LIMITED = {"error": {"code": 429, "message": "busy"}}
+CHOICE = {"index": 0, "finish_reason": "error", **LIMITED}
+
+
+@pytest.mark.parametrize("route, refusal", [
+    ("chat stream", status(200, json.dumps(LIMITED))), ("responses stream", status(200, json.dumps(LIMITED))),
+    ("chat stream", status(200, "\n  \n" + json.dumps(LIMITED, indent=2))),
+    ("chat stream", sse(_chunk(LIMITED).rstrip())), ("responses stream", sse(_chunk(LIMITED).rstrip())),
+    ("chat stream", sse(_chunk(LIMITED).replace(b"data: ", b"data:"))),
+    ("chat stream", sse(_chunk({"choices": [{**CHOICE, "delta": {"content": ""}}]}))),
+    ("chat", status(200, json.dumps({"choices": [{**CHOICE, "message": {"role": "assistant", "content": ""}}]}))),
+], ids=["one body, chat", "one body, responses", "one body, indented", "no last line end, chat",
+        "no last line end, responses", "no blank after data:", "on the choice, stream", "on the choice"])
+async def test_a_rate_limit_is_found_in_every_shape_a_200_gives_it(route, refusal):
+    """Missed, it was an empty answer: the run went on with nothing, or ended."""
+    async with Upstream(refusal) as upstream:
+        client = _client_of(route, upstream.url, 1)
+        hooks = Hooks(client)
+        with pytest.raises(LLMRateLimitError):
+            await _ask(client, route)
+        assert upstream.hits == 2
+    assert len([info for info in hooks.post if info.get("finish_reason") != "retry"]) == 1
+
+
+async def test_another_error_in_the_last_unfinished_line_is_no_answer_either():
+    async with Upstream(sse(_content("Hal"), _UPSTREAM_ERROR.rstrip())) as upstream:
+        with pytest.raises(LLMConnectionError, match="Provider disconnected"):
+            await chat_client(upstream.url).chat_tools(MESSAGES, [])
+
+
+async def test_an_endpoint_that_does_not_stream_still_answers():
+    """It ignores ``stream`` and sends the whole answer as one body, which was read as an empty stream."""
+    call = {"id": "c1", "type": "function", "function": {"name": "f", "arguments": "{}"}}
+    answer = {"choices": [{"index": 0, "finish_reason": "tool_calls", "message": {
+        "role": "assistant", "content": "da", "tool_calls": [call, {**call, "id": "c2"}]}}], "usage": USAGE}
+    async with Upstream(status(200, json.dumps(answer, indent=1))) as upstream:
+        client = chat_client(upstream.url)
+        hooks = Hooks(client)
+        result = await client.chat_tools(MESSAGES, [])
+    assert result["assistant"]["content"] == "da" and result["usage"] == USAGE
+    assert [made["id"] for made in result["assistant"]["tool_calls"]] == ["c1", "c2"]
+    assert [(info.get("error"), info["finish_reason"], info["usage"]) for info in hooks.post] == [
+        (None, "tool_calls", USAGE)]
+
+
+async def test_the_last_event_counts_without_its_line_end():
+    """The finish and the text of it: without the finish the answer counted as cut off."""
+    last = _chunk({"choices": [{"index": 0, "delta": {"content": "llo"}, "finish_reason": "stop"}], "usage": USAGE})
+    async with Upstream(sse(_content("Ha"), last.rstrip())) as upstream:
+        result = await chat_client(upstream.url).chat_tools(MESSAGES, [])
+    assert result["assistant"]["content"] == "Hallo"
+    assert result["finish_reason"] == "stop" and result["usage"] == USAGE
+
+
+async def test_a_stream_that_ends_after_a_long_silence_has_ended():
+    """Its text is there: asked again only while it still sends keep-alives."""
+    async def script(writer):
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n" + _content("Hal"))
+        await writer.drain()
+        await asyncio.sleep(0.4)
+
+    async with Upstream(script) as upstream:
+        result = await chat_client(upstream.url, stream_silence_timeout=0.1).chat_tools(MESSAGES, [])
+    assert result["assistant"]["content"] == "Hal" and result["finish_reason"] == "incomplete_stream"
+
+
+@pytest.mark.parametrize("extra, error", [
+    ({"error": {"code": 502, "message": "Provider disconnected"}, "finish_reason": "error"},
+     {"message": "Provider disconnected", "type": "upstream_error_502"}),
+    ({"finish_reason": "stop"}, None),
+], ids=["the choice failed", "error: null beside an answer"])
+async def test_the_answer_of_a_choice_that_failed_is_its_error(extra, error):
+    body = {"error": None, "choices": [{"index": 0, "message": {"role": "assistant", "content": "Hal"}, **extra}]}
+    async with Upstream(status(200, json.dumps(body))) as upstream:
+        result = await chat_client(upstream.url, streaming=False).chat_tools(MESSAGES, [])
+    assert result["assistant"].get("error") == error
+    assert result["assistant"]["content"] == ("" if error else "Hal")
 
 
 @pytest.mark.parametrize("streaming, refusal", [
@@ -344,11 +472,12 @@ async def test_a_429_after_a_5xx_retry_was_not_waited_on(streaming, refusal):
     assert limited.value.retried is False
 
 
-async def test_a_429_after_a_body_429_wait_was_waited_on():
+@pytest.mark.parametrize("route", ["chat", "responses"])
+async def test_a_429_after_a_body_429_wait_was_waited_on(route):
     """The non-streaming body-429 retry sleeps too: the 429 after it is one the client waited on."""
     body = json.dumps({"error": {"code": 429, "message": "too many requests"}})
     async with Upstream(status(200, body), status(429, "slow down")) as upstream:
-        client = chat_client(upstream.url, streaming=False, rate_limit_max_retries=1, rate_limit_backoff=0)
+        client = _client_of(route, upstream.url, 1)
         with pytest.raises(LLMRateLimitError) as limited:
             await client.chat_tools(MESSAGES, [])
         hits = upstream.hits
@@ -378,9 +507,9 @@ async def test_a_non_streaming_request_that_never_got_through_is_reported():
 
 # ---------------------------------------------------------- Responses route
 
-def _responses_client(url: str, streaming: bool) -> OpenAIResponsesClient:
+def _responses_client(url: str, streaming: bool, max_retries: int = 1) -> OpenAIResponsesClient:
     return OpenAIResponsesClient(
-        model="m", api_key="k", base_url=url, max_retries=1, retry_backoff=0,
+        model="m", api_key="k", base_url=url, max_retries=max_retries, retry_backoff=0,
         capabilities={"streaming": streaming},
         timeout_config=HTTPXTimeoutConfig(connect=2.0, read=5.0, write=2.0, pool=2.0))
 

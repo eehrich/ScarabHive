@@ -4,7 +4,8 @@ import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 from plugins.llm_openai_compat.httpx_client import HTTPXOpenAIClient, HTTPXTimeoutConfig
 from plugins.llm_openai.openai_client import OpenAIAsyncClient
-from agent_system.llm.models import ChatMessage
+from agent_system.config.models import ModelCapabilitiesConfig
+from agent_system.llm.models import ChatMessage, LLMClient
 
 
 @pytest.fixture
@@ -246,3 +247,43 @@ class TestBaseLLMClientFallback:
         assert len(chunks) == 1
         assert chunks[0]["type"] == "final"
         assert chunks[0]["assistant"]["content"] == "Test response"
+
+
+class _Blocking(LLMClient):
+    """A provider's client that writes only ``chat_tools``."""
+
+    async def chat_tools(self, messages, tools, cancellation_token=None, status_scope=None):
+        return {"assistant": {"role": "assistant", "content": "partial"}, "usage": {"total_tokens": 9},
+                "finish_reason": "content_filter", "refusal": "a reason"}
+
+
+class _Streaming(_Blocking):
+    """One that streams itself, with whatever capabilities its model entry has."""
+
+    def __init__(self, capabilities=None):
+        self.capabilities = capabilities
+
+    async def chat_tools_streaming(self, messages, tools, cancellation_token=None, status_scope=None):
+        yield {"type": "final", **await self.chat_tools(messages, tools)}
+
+
+class TestWhatTheBaseDoesForAProvider:
+    async def test_the_default_stream_ends_with_the_whole_result(self):
+        """Without its usage a call costs nothing, without its finish_reason a cut or filtered answer counts as whole."""
+        chunks = [chunk async for chunk in _Blocking().chat_tools_streaming([], [])]
+        assert chunks == [{"type": "final", **await _Blocking().chat_tools([], [])}]
+
+    @pytest.mark.parametrize("capabilities, streams", [
+        (None, True), ({}, True), ({"streaming": True}, True), ({"streaming": False}, False),
+        (ModelCapabilitiesConfig(), True), (ModelCapabilitiesConfig(streaming=False), False),
+    ], ids=str)
+    def test_a_client_with_a_stream_of_its_own_streams_unless_its_model_entry_says_no(self, capabilities, streams):
+        assert _Streaming(capabilities).supports_streaming() is streams
+
+    def test_a_client_without_one_does_not_stream(self):
+        client = _Blocking()
+        client.capabilities = ModelCapabilitiesConfig(streaming=True)
+        assert client.supports_streaming() is False
+
+    async def test_closing_a_client_that_holds_nothing_is_no_error(self):
+        assert await _Blocking().close() is None

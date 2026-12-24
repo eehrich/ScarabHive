@@ -331,7 +331,7 @@ class LessonConsolidation(LessonRepository):
     ) -> Optional[Dict[str, Any]]:
         """Use LLM to evaluate a single cluster of similar lessons."""
         try:
-            from agent_system.llm.factory import create_llm_from_profile
+            from agent_system.llm.factory import close_client, create_llm_from_profile
             from agent_system.llm.models import ChatMessage as CM
 
             system_config = getattr(self, "_system_config", None)
@@ -399,7 +399,10 @@ class LessonConsolidation(LessonRepository):
                 CM(role="user", content=user_prompt, timestamp=datetime.now(UTC)),
             ]
 
-            response = await llm.chat(messages=messages)
+            try:
+                response = await llm.chat(messages=messages)
+            finally:
+                await close_client(llm)
 
             # Parse response with repair_json for robustness
             text = response.strip()

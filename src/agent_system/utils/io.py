@@ -4,7 +4,7 @@ import logging
 import os
 import time
 from pathlib import Path
-from typing import IO, Any, Callable, Dict, Union
+from typing import Any, Callable, Dict, TextIO, Union
 from uuid import uuid4
 
 
@@ -50,6 +50,12 @@ def atomic_write_text(
                     encoding=encoding, mode=0o600, mkdir=mkdir, retries=retries)
 
 
+def atomic_write_bytes(filepath: Union[str, Path], content: bytes) -> None:
+    """``atomic_write_text`` for bytes, with the permissions any new file gets. Creates the missing parents."""
+    _atomic_replace(Path(filepath), lambda handle: handle.buffer.write(content),
+                    encoding="utf-8", mode=0o666, mkdir=True, retries=_WRITE_RETRIES)
+
+
 def atomic_write_json(
     path: Union[str, Path],
     data: Any,
@@ -77,7 +83,7 @@ def atomic_write_json(
                            encoding="utf-8", mode=0o666, mkdir=False, retries=retries)
 
 
-def _atomic_replace(path: Path, write: Callable[[IO[str]], Any], *, encoding: str, mode: int,
+def _atomic_replace(path: Path, write: Callable[[TextIO], Any], *, encoding: str, mode: int,
                     mkdir: bool, retries: int) -> os.stat_result:
     """``write`` into a temp file of this write's own beside *path*, then ``os.replace`` it onto *path*. Returns the
     temp file's stat, taken after it is closed and before it is renamed.

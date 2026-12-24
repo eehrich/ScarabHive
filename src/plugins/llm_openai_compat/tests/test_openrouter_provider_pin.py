@@ -574,7 +574,9 @@ class TestARefusalReleasesThePin:
         httpx.Response(503, text="upstream unavailable"),
         httpx.Response(200, json={"error": {"code": "server_error", "message": "upstream"},
                                   "output": [{"type": "message", "content": [{"type": "output_text", "text": "x"}]}]}),
-    ], ids=["http-429", "http-5xx", "body-error"])
+        httpx.Response(200, json={"error": {"code": 429, "message": "rate-limited upstream"}}),
+        httpx.Response(200, json={"error": {"code": 429, "message": "You exceeded your current quota"}}),
+    ], ids=["http-429", "http-5xx", "body-error", "body-429", "body-quota"])
     async def test_the_responses_route_retries_without_the_pin(self, refusal):
         client, sent = self._responses(
             dict(VERTEX_FIRST), [refusal, httpx.Response(200, json={"output": [{"type": "message", "content": [{"type": "output_text", "text": "x"}]}]})])
@@ -582,6 +584,19 @@ class TestARefusalReleasesThePin:
         assert sent == [self.PINNED, VERTEX_FIRST]
         # And the type stops starting there until something answers again.
         assert client.recent_backend() is None
+
+    @pytest.mark.parametrize("refusal", [
+        httpx.Response(429, text="rate limited"),
+        httpx.Response(200, json={"error": {"code": 429, "message": "rate-limited upstream"}}),
+    ], ids=["http-429", "body-429"])
+    async def test_the_responses_route_leaves_a_limited_backend_without_spending_a_retry(self, refusal):
+        """Else a client without retries reports the one backend's limit as the model's, and every agent is
+        kept off a model that other backends still answer for."""
+        client, sent = self._responses(
+            dict(VERTEX_FIRST), [refusal, httpx.Response(200, json={"output": [{"type": "message", "content": [{"type": "output_text", "text": "x"}]}]})])
+        client.max_retries = 0
+        await client.chat_tools(list(self.FIRST_TURN), [])
+        assert sent == [self.PINNED, VERTEX_FIRST]
 
     async def test_an_entry_without_an_order_retries_with_no_provider_at_all(self):
         client, sent = self._responses(
@@ -673,7 +688,8 @@ class TestARefusalReleasesThePin:
         {"status": 429, "text": "rate limited"},
         {"status": 503, "text": "upstream unavailable"},
         {"status": 200, "json": {"error": {"code": 429, "message": "rate-limited upstream"}}},
-    ], ids=["http-429", "http-5xx", "body-429"])
+        {"status": 200, "json": {"error": {"code": 429, "message": "You exceeded your current quota"}}},
+    ], ids=["http-429", "http-5xx", "body-429", "body-quota"])
     async def test_the_chat_route_retries_without_the_pin(self, refusal):
         client = _httpx()
         client.set_app_title("draft_generator")

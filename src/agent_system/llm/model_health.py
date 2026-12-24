@@ -28,11 +28,10 @@ from agent_system.utils.id import short_hash
 
 logger = logging.getLogger(__name__)
 
-# The first rate-limit block: long enough for a provider's per-minute window,
-# short enough that a blip costs a minute on the fallback, not an hour. Every
-# further failure without an answer in between doubles it, up to max_pause.
 #: The longest pause a provider's Retry-After can ask: a date far ahead must not block a model for good.
 MAX_RETRY_AFTER_BELIEVED = 86400.0
+#: The first rate-limit block: a provider's per-minute window, and a blip costs a minute on the fallback, not an hour.
+#: Every further failure without an answer in between doubles it, up to max_pause.
 FIRST_RATE_LIMIT_PAUSE = 60.0
 
 # How long a probe holds a run-out block for its request. A probe that never
@@ -54,12 +53,8 @@ def model_key(client: Any) -> Optional[ModelKey]:
     key, never the key: a refused or exhausted key says nothing about another.
     None for a client without a model name -- nothing to block it by.
 
-    ponytail: the key has no provider routing, so a 429 from one OpenRouter
-    backend blocks the model for profiles routed to another backend too. Add the
-    routing to the key if that ever costs more than a minute on the fallback.
-    Likewise a client without a URL of its own (the SDK and batch clients) is
-    one endpoint per class: two such clients of the same model with the same
-    key share a block whatever server they reach.
+    What the key does not tell apart: OpenRouter backends (a 429 from one blocks the model for profiles routed to
+    another too) and the servers behind clients without a URL of their own (one endpoint per class).
     """
     model = getattr(client, "model", None)
     if not isinstance(model, str) or not model:
@@ -83,9 +78,7 @@ class _Block:
 class ModelHealth:
     """The blocks of one process. Use the module's ``model_health``.
 
-    ponytail: per process. A job queue's workers run their own; a block
-    seen by the API does not reach them. Share it (a table in a database both
-    open) if cross-process 429s show up in the logs.
+    Per process: a block seen by the API does not reach a job queue's workers.
     """
 
     def __init__(self, clock: Callable[[], float] = time.monotonic):
@@ -146,10 +139,9 @@ class ModelHealth:
 
         *asked_at* is when the failed call went out (:meth:`now`). A rate limit
         on a call that went out before the running block was set belongs to
-        the burst that block already answers: seven requests in flight when a
-        window closes are one failure, not six doublings to the cap. And no
-        block shortens a longer one still running -- an agent with a short
-        cap does not cut another agent's quota block to its own.
+        the burst that block already answers: many requests in flight when a
+        window closes are one failure, not a doubling each. And no block
+        shortens a longer one still running, whatever cap the agent has.
         """
         key = model_key(client)
         if key is None:

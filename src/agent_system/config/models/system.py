@@ -20,7 +20,7 @@ from .llm import LLMSystemConfig
 
 class NetworkConfig(BaseModel):
     """Network configuration for the application"""
-    ssl_verify: bool = False
+    ssl_verify: bool = True
     host: str = "127.0.0.1"
     port: int = 8000
     # Paths a client other than this machine may reach (auth/remote_paths.py);

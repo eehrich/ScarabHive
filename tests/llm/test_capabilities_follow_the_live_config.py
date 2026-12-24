@@ -38,7 +38,6 @@ def _write_config(directory: Path, image_input: bool) -> Path:
 def fresh_registry(monkeypatch):
     """No registry yet; restored after the test."""
     monkeypatch.setattr(caps_mod, "_capabilities_registry", {})
-    monkeypatch.setattr(caps_mod, "_registry_loaded", False)
 
 
 def test_bootstrap_fills_the_gate_from_the_given_config(tmp_path, fresh_registry, monkeypatch):

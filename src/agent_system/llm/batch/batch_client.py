@@ -8,7 +8,7 @@ import time
 from typing import Any, Dict, List, Optional, TYPE_CHECKING
 
 from ..models import (
-    CONVERTER_FIELDS, PRIVATE_MESSAGE_FIELDS, ChatMessage, LLMClient, LLMConnectionError, LLMRateLimitError,
+    CONVERTER_FIELDS, PRIVATE_MESSAGE_FIELDS, ChatMessage, LLMClient, LLMConnectionError, LLMRateLimitError, _CallFact,
 )
 from ..status_mixin import LLMStatusMixin
 from .base import LOOP_ERRORS
@@ -27,7 +27,12 @@ class BatchLLMClient(LLMClient, LLMStatusMixin):
     To its caller it is a client like any other whose answers take up to hours. It does not
     stream. With ``fallback_to_sync`` the sync client answers what the batch could not.
     """
-    
+
+    #: Whether the last answer came from the batch attempt (False after the
+    #: sync fallback answered): what prices the call at the batch discount.
+    #: batch_provider only says what this client is, not who answered.
+    last_was_batch: Any = _CallFact(True)
+
     def __init__(
         self,
         underlying_client: LLMClient,
@@ -57,11 +62,6 @@ class BatchLLMClient(LLMClient, LLMStatusMixin):
         
         self.reset_status_tracking()
 
-        # Whether the last answer came from the batch attempt (False after the
-        # sync fallback answered): what prices the call at the batch discount.
-        # batch_provider only says what this client is, not who answered.
-        self.last_was_batch = True
-        
         # What others read off the client of a call
         if hasattr(underlying_client, 'context_window'):
             self.context_window = underlying_client.context_window
@@ -155,6 +155,10 @@ class BatchLLMClient(LLMClient, LLMStatusMixin):
         """Never, also with ``fallback_to_sync``: the agent then calls chat_tools."""
         return False
     
+    async def close(self) -> None:
+        """Close the client behind it, which answers the sync fallback."""
+        await self.underlying_client.close()
+
     def _take_sync_latency(self) -> None:
         """The sync client's latency for the answer it served, where the
         agent-level readers look for it (this client)."""

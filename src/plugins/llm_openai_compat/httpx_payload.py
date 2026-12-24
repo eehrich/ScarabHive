@@ -151,6 +151,8 @@ class HTTPXPayloadMixin:
         """
         if not tools:
             return
+        # The cache marker goes into the last one, and the caller's list serves every step and model of its run.
+        tools = [dict(tool) for tool in tools]
         sanitize = tool_schema_sanitizer(self.tool_schema_dialect)
         if sanitize is not None:
             payload["tools"] = self._sanitize_tools_for_dialect(tools, sanitize)

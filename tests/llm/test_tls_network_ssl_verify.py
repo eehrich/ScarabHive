@@ -1,12 +1,15 @@
-"""Plugins read network.ssl_verify through one helper.
-
-web_scraper and weather read ``system_config.ssl_verify`` -- a key that does
-not exist -- so ``network.ssl_verify: false`` behind a TLS proxy did nothing.
-"""
+"""``network.ssl_verify`` is read through one helper, by the LLM clients and by the plugins that make HTTP calls."""
+import asyncio
+import ssl
 from types import SimpleNamespace
 
-from agent_system.config.models import AgentSystemConfig
-from agent_system.llm.tls import network_ssl_verify
+import httpx
+import pytest
+
+from agent_system.config.models import AgentSystemConfig, NetworkConfig
+from agent_system.llm import registry
+from agent_system.llm.factory import create_llm_from_profile
+from agent_system.llm.tls import httpx_verify, network_ssl_verify
 
 
 def test_the_network_setting_is_read():
@@ -35,8 +38,40 @@ def test_the_plugins_follow_it():
     assert WebScraperServer("web", config, server_config).ssl_verify is False
 
 
-def test_a_config_that_does_not_name_it_keeps_the_default():
-    """The model's own default is False and its network section always exists: read as a setting, a config without
-    the key turned verification off in plugins that had always verified."""
+def test_a_config_that_does_not_name_it_verifies():
     assert network_ssl_verify(AgentSystemConfig()) is True
+    assert network_ssl_verify(AgentSystemConfig(network={"port": 9000})) is True
     assert network_ssl_verify(AgentSystemConfig(network={"ssl_verify": False})) is False
+
+
+@pytest.mark.parametrize("network, checked", [
+    ({}, True), ({"network": {"port": 9000}}, True), ({"network": {"ssl_verify": False}}, False),
+], ids=["no section", "section without the key", "switched off"])
+def test_a_chat_client_checks_certificates_unless_the_config_says_no(monkeypatch, network, checked):
+    """These clients carry the provider keys: only a config that asks for it may send them unchecked."""
+    monkeypatch.setattr(registry, "build_client", registry._orig_build_client)
+    config = AgentSystemConfig(**network, llm_system={
+        "models": {"m": {"provider": "openai_httpx", "model": "x/y", "api_key": "sk-test"}},
+        "profiles": {"p": {"model_ref": "m"}}})
+
+    client = create_llm_from_profile(config, "p")
+
+    context = httpx_verify(client.verify)
+    assert (context.verify_mode is ssl.CERT_REQUIRED, context.check_hostname) == (checked, checked)
+
+
+@pytest.mark.parametrize("ssl_verify, mode", [(True, ssl.CERT_REQUIRED), (False, ssl.CERT_NONE)])
+def test_the_reload_command_checks_its_server_as_the_config_says(monkeypatch, ssl_verify, mode):
+    """The owner's own server behind a certificate of its own: the switch that lets everything else in counts here."""
+    from agent_system.cli_utils.commands import reload
+
+    real_client, contexts = httpx.AsyncClient, []
+
+    def client(*, verify, timeout):
+        contexts.append(verify)
+        return real_client(transport=httpx.MockTransport(lambda request: httpx.Response(200, json={"report": {}})))
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+    monkeypatch.setattr(reload, "run_async", asyncio.run)
+    args = SimpleNamespace(reload_url="https://server.example", reload_api_key=None, timeout=1, out_format="json")
+    reload.run_reload_command(args, SimpleNamespace(network=NetworkConfig(ssl_verify=ssl_verify)))
+    assert [context.verify_mode for context in contexts] == [mode]

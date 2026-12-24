@@ -10,7 +10,7 @@ import tempfile
 import time
 import wave
 from pathlib import Path
-from typing import Any, Awaitable, Dict, Optional, TypeVar, TYPE_CHECKING
+from typing import Any, Dict, Optional, TYPE_CHECKING
 
 from agent_system.llm.retry_utils import execute_with_cancellation
 from agent_system.llm.tts import (
@@ -29,8 +29,6 @@ if TYPE_CHECKING:
     from agent_system.config import AgentSystemConfig, ToolServerConfig
 
 logger = logging.getLogger(__name__)
-
-_T = TypeVar("_T")
 
 MAX_STATUS_LINE = 140
 DEFAULT_MAX_TEXT_CHARS = 5000
@@ -111,28 +109,6 @@ def _positive_float(raw: Any, default: float) -> float:
         return val if math.isfinite(val) and val > 0 else default
     except (TypeError, ValueError):
         return default
-
-
-async def _await_with_cancellation(coro: Awaitable[_T], cancellation_token: Any) -> _T:
-    """Await ``coro``, translating a cancelled token into ``asyncio.CancelledError``."""
-    if not cancellation_token:
-        return await coro
-    if cancellation_token.is_cancelled:
-        if hasattr(coro, "close"):
-            coro.close()  # type: ignore[union-attr]
-        raise asyncio.CancelledError("Request cancelled by user")
-    task: asyncio.Task[_T] = asyncio.create_task(coro)  # type: ignore[arg-type]
-    try:
-        return await execute_with_cancellation(task, cancellation_token)
-    except Exception as exc:
-        if cancellation_token.is_cancelled:
-            raise asyncio.CancelledError("Request cancelled by user") from exc
-        raise
-    finally:
-        if not task.done():
-            task.cancel()
-            with contextlib.suppress(BaseException):
-                await task
 
 
 async def _check_cancelled(cancellation_token: Any, status: Any, filename: str) -> None:
@@ -510,7 +486,7 @@ class SpeechGenServer(SchemaBasedToolServer):
                     system_instruction=system_instruction,
                     seed=seed,
                 )
-            result = await _await_with_cancellation(coro, cancellation_token)
+            result = await execute_with_cancellation(coro, cancellation_token)
         except asyncio.CancelledError:
             if status:
                 await status.error(_status_line(f"Cancelled synthesis of {resolved_out.name}"))

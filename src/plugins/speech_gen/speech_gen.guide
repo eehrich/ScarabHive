@@ -85,8 +85,6 @@ the path later does not invalidate earlier turns in the prompt cache.
 
 @{h2}Known gaps
 
-@{bullet}@{tt}create_tts_from_profile@{utt} does not yet forward
-@{tt}network.ssl_verify@{utt} to TTS provider clients.
 @{bullet}@{tt}file_checkpoints@{utt} counts @{tt}speech_gen/synthesize@{utt} as
 an untracked write rather than snapshotting previous bytes at @{tt}output_path@{utt}.
 @{bullet}Output is always 16-bit PCM WAV; use @{" Audio operations " link audio_ops/main}

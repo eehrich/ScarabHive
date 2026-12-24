@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import os
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -162,3 +163,20 @@ def test_generated_image_save_converts_non_rgb_modes_to_jpeg_and_respects_flag(t
     img = GeneratedImage(data=raw_png, mime_type="image/png", width=8, height=6)
     target, mime, _ = img.save(tmp_path / "raw.jpg", convert_to_extension=False)
     assert mime == "image/png" and detect_image_mime(target.read_bytes()) == "image/png"
+
+
+def test_an_image_file_somebody_reads_right_now_is_replaced_a_moment_later(tmp_path, monkeypatch):
+    """Windows refuses the replace for as long as another process holds the file."""
+    real_replace, refused = os.replace, []
+
+    def busy_once(source, target):
+        if not refused:
+            refused.append(source)
+            raise PermissionError("being read")
+        real_replace(source, target)
+
+    monkeypatch.setattr(os, "replace", busy_once)
+    data = _img_bytes()
+    target, _, size = GeneratedImage(data=data, mime_type="image/png").save(tmp_path / "new" / "out.png")
+    assert refused and target.read_bytes() == data and size == len(data)
+    assert [path.name for path in target.parent.iterdir()] == ["out.png"]

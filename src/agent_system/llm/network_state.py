@@ -1,27 +1,21 @@
 """Is the network gone, as the agent loops of this process see it?
 
-Every agent loop already learns the answer the hard way: a call that could not even reach its
-provider (connect timed out, no route, a name that does not resolve) is the evidence of an outage,
-an answer from any LLM is the evidence against it. This module keeps that evidence for the whole
-process, so that what one run has seen helps another:
+A call that could not even reach its provider (connect timed out, no route, a name that does not resolve) is evidence of
+an outage, an answer from any LLM is evidence against it. Kept for the whole process, what one run has seen helps another:
 
-- a run whose chain cannot tell (a coding CLI that fails without saying why) waits for the network
-  when other runs have just found it gone;
-- a run waiting out an outage does not spend its network_outage_seconds while other runs find the
-  network gone too -- the budget is for providers that are down while the network is up;
+- a run whose chain cannot tell (a coding CLI that fails without saying why) waits when others found the network gone;
+- a run waiting out an outage does not spend its network_outage_seconds meanwhile: that budget is for providers that are
+  down while the network is up;
 - a sub-agent wait does not time out on a sub-agent that is only waiting for the network.
 
-The network counts as gone when, since the last answer, at least two different hosts could not be
-reached and the latest of those failures is recent. One host is not enough: a base_url with a typo,
-or one provider's name gone, is not the network. And a run asks with ``exclude`` = itself: its own
-failures are not evidence for its own wait, or a chain of two hosts behind a firewall would keep
-its outage alive and wait forever. A process with a single run, or with no traffic that can tell
-(only coding CLIs), therefore behaves as before. Even with the network gone a run's budget stands
-still for at most LONGEST_OUTAGE_S, then runs again: the evidence ends with the runs that give it.
+The network counts as gone when, since the last answer, at least two different hosts could not be reached and the latest
+of those failures is recent: one host may be a typo in a base_url or one provider's name. A run asks with ``exclude`` =
+itself, or a chain of two hosts behind a firewall would keep its own outage alive and wait forever. A single run gets no
+evidence that way, only its budget. That budget stands still for at most LONGEST_OUTAGE_S, because the evidence ends with
+the runs that give it.
 
-No probe of its own: nothing is sent anywhere, so a proxy or a captive portal cannot fool it. An
-answer of a local model clears the evidence like any other: a process that runs local models
-during an internet outage falls back to the per-run budget.
+Nothing is probed, so a proxy or a captive portal cannot fool it. A local model's answer clears the evidence like any
+other: a process that runs local models during an outage has only the budget per run.
 """
 from __future__ import annotations
 

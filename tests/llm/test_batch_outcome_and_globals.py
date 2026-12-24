@@ -37,7 +37,7 @@ from agent_system.llm.batch.job_tracker import BatchJobTracker, set_job_tracker
 from agent_system.llm.batch.models import BatchJob, BatchRequest, BatchStatus
 from agent_system.llm.batch.queue_manager import BatchQueueManager
 from agent_system.llm.models import ChatMessage
-from agent_system.llm.retry_utils import is_rate_limit_error
+from agent_system.llm.retry_utils import is_rate_limit_error, parse_retry_delay
 
 
 @pytest.fixture
@@ -344,6 +344,11 @@ class _StatusError(Exception):
         self.status_code = status_code
 
 
+class _GrpcError(Exception):
+    """gRPC numbers its codes from 0 to 16: 8 is RESOURCE_EXHAUSTED, and no HTTP status."""
+    code = 8
+
+
 @pytest.mark.parametrize("error, expected", [
     (Exception("HTTP 429 Too Many Requests"), True),
     (Exception("Error code: 429"), True),
@@ -353,6 +358,26 @@ class _StatusError(Exception):
     (_StatusError("invalid argument for id 429", 400), False),
     (Exception("RESOURCE_EXHAUSTED"), True),
     (Exception("Quota exceeded for metric"), True),
+    (Exception("rate_limit_exceeded"), True),
+    # A status settles it: these words stand in refusals that waiting does not change.
+    (_StatusError("The API requires a quota project, which is not set by default", 403), False),
+    (_StatusError("unknown field rate limit", 400), False),
+    (_GrpcError("RESOURCE_EXHAUSTED"), True),
 ])
 def test_429_is_a_status_or_a_word(error, expected):
     assert is_rate_limit_error(error) is expected
+
+
+@pytest.mark.parametrize("text, seconds", [
+    ("Please retry in 32.487019579s.", 32.487019579),
+    ('"retryDelay": "32s"', 32.0),
+    ("429 RESOURCE_EXHAUSTED. {'error': {'details': [{'retryDelay': '32s'}]}}", 32.0),
+    ("{'retryDelay': '0.5s'}", 0.5),
+    ("You exceeded your current quota. Please retry in 10h20m12.5s.", 37212.5),
+    ("'retryDelay': '1m30s'", 90.0),
+    ("retry in 1.2.3s", None),
+    ("retry in ...s", None),
+    ("no delay named", None),
+])
+def test_the_wait_a_provider_names_is_read_from_its_text(text, seconds):
+    assert parse_retry_delay(text) == seconds

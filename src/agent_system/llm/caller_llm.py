@@ -1,36 +1,17 @@
 """The LLM profile a run was switched to, as the sub-agents it starts see it.
 
-A run can be put on another LLM than its agent's own: the API's llm_profile,
-the CLI's --llm, the chat's /model, use_advanced_model. A sub-agent runs its
-own configuration -- usually the point of having one. Some are better off on
-whatever their caller runs: a skills or coding helper doing the caller's work
-should not be the one part of the job left on a weaker model. Those say so
-with ``agent_config.inherit_parent_llm`` (opt-in).
+A run can be put on another LLM than its agent's own (the API's llm_profile, --llm, /model, use_advanced_model). A
+sub-agent runs its own configuration unless it asks for its caller's: ``agent_config.inherit_parent_llm``.
 
-The profile travels in a ContextVar, not through the spawner. Sub-agents are
-started by plugins (sub_agent_manager today, maybe another tomorrow), and a
-contract every spawner has to honour is one the next spawner forgets. The
-agent loop runs each tool call as its own task, in a context holding the
-run's profile (``context_for_tool``): whatever a tool starts inside it --
-awaited, as a task of its own, through ``asyncio.to_thread`` -- sees that
-profile, without the tool knowing there is one. ``loop.run_in_executor`` and a
-bare ``threading.Thread`` copy no context: a run started there sees nothing.
-Nor do tools a hook or a command dispatches outside the loop's tool calls
-(tool_preload): they see whatever the surrounding run was started with.
+The profile travels in a ContextVar and not through the spawner, which any plugin can be. The loop runs each tool call
+as a task whose context holds it (``context_for_tool``), so whatever the tool awaits, starts as a task or sends through
+``asyncio.to_thread`` sees it. ``loop.run_in_executor`` and a bare ``threading.Thread`` copy no context and see nothing;
+tools dispatched outside the loop (a hook, a command) see what the run around them was started with.
 
-Set per tool task, never in the run itself: ``Agent.run_events`` is an async
-generator, and a value set there lives in the context of whoever iterates it.
-A spawner that stops reading a sub-run early would leave the sub-run's value
-behind in its caller's context, and the next sibling would inherit the wrong
-model. A task's own context copy cannot leak.
-
-Each run hands ITS OWN profile to its tools: its switch, or None when it runs
-its own configuration (an override on its own primary profile is none, unless
-it followed its caller onto it). A grandchild inherits from its parent, not
-from a grandparent two levels up.
-
-Not across a process: a run woken later in a new process (a wake, a job
-worker) starts with nothing here and runs its own configuration.
+Set per tool task, never in the run itself: ``Agent.run_events`` is an async generator, and a value set there would
+stay in the context of a caller that stops iterating, for the next sibling to inherit. Each run hands on its own
+profile, None when it runs its own configuration, so a grandchild follows its parent and not a run above it. It does
+not cross processes: a run woken in a new one starts without it.
 """
 from __future__ import annotations
 

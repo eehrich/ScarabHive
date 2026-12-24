@@ -236,6 +236,41 @@ async def test_resource_exhausted_is_a_throttle_not_a_spent_quota(route, streami
     assert not isinstance(limited.value, LLMQuotaExhaustedError), limited.value
 
 
+def _google_asks(text: str, delay: str = "") -> str:
+    details = [{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": delay}] if delay else []
+    return json.dumps({"error": {"code": 429, "message": text, "status": "RESOURCE_EXHAUSTED", "details": details}})
+
+
+@CLIENTS
+@pytest.mark.parametrize("streaming", [True, False], ids=["stream", "no stream"])
+@pytest.mark.parametrize("asks, seconds, raised, slept", [
+    (_google_asks("You exceeded your current quota.", "37212s"), 37212.0, LLMQuotaExhaustedError, 0),
+    (_google_asks("You exceeded your current quota. Please retry in 10h20m12s."), 37212.0, LLMQuotaExhaustedError, 0),
+    (_google_asks("Resource has been exhausted.", "61s"), 61.0, LLMRateLimitError, 0),
+    (_google_asks("Resource has been exhausted.", "12s"), 12.0, LLMRateLimitError, 1),
+], ids=["a day's quota", "in the text alone", "just too long", "short"])
+async def test_a_wait_google_asks_for_is_slept_only_when_it_is_short(
+        make, streaming, asks, seconds, raised, slept, monkeypatch):
+    """A client asleep for hours holds its run, and the fallback chain cannot take over; the model's block gets the
+    wait instead."""
+    waits = []
+
+    async def sleep(self, seconds, token):
+        waits.append(seconds)
+
+    monkeypatch.setattr(GeminiClient, "_cancellable_sleep", sleep)
+    monkeypatch.setattr(GeminiSDKClient, "_cancellable_sleep", sleep)
+    monkeypatch.setattr("random.uniform", lambda low, high: low)
+    async with Upstream(status(429, asks)) as upstream:
+        retries = {"rate_limit_max_retries": 1} if make is sdk_client else {"max_retries": 1}
+        with pytest.raises(LLMRateLimitError) as limited:
+            await asyncio.wait_for(_ask(make(upstream.port, streaming=streaming, **retries), streaming), 10)
+        assert upstream.hits == slept + 1
+    assert type(limited.value) is raised
+    assert seconds <= limited.value.retry_after <= seconds + 2  # a client may add its own margin
+    assert len(waits) == slept
+
+
 @pytest.mark.parametrize("streaming", [True, False], ids=["stream", "no stream"])
 @pytest.mark.parametrize("retries", [0, 1])
 @pytest.mark.parametrize("route", ["rest", "sdk"])

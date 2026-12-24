@@ -1,9 +1,5 @@
-"""Image generation client abstraction layer — service definition only.
-
-Provides the provider-agnostic interface for image generation and editing.
-Concrete clients live in LLM provider plugins under ``src/plugins/`` (their
-manifests declare ``provides_image``; dispatch goes through
-``agent_system.llm.registry``, the same seam as LLM, TTS and decision clients).
+"""What an image generation client is, for every provider. The clients live in provider plugins whose manifests declare
+``provides_image``; ``agent_system.llm.registry`` builds them.
 
 Usage:
     from agent_system.llm.image import create_image_from_profile, ImageInput
@@ -15,14 +11,14 @@ Usage:
 from __future__ import annotations
 
 import io
-import os
-import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
 from agent_system.llm import hook_notify
+from agent_system.llm.factory import profile_model
 from agent_system.llm.tls import network_ssl_verify
+from agent_system.utils.io import atomic_write_bytes
 
 #: Supported raster image formats (MIME -> canonical file extension).
 IMAGE_EXTENSIONS: dict[str, str] = {
@@ -73,10 +69,6 @@ def image_dimensions(data: bytes) -> tuple[Optional[int], Optional[int]]:
         return None, None
 
 
-# ---------------------------------------------------------------------------
-# Data models
-# ---------------------------------------------------------------------------
-
 @dataclass
 class ImageInput:
     """Reference image passed into an image generation or editing request.
@@ -112,18 +104,12 @@ class GeneratedImage:
     height: Optional[int] = None
 
     def save(self, path: str | Path, *, convert_to_extension: bool = True) -> tuple[Path, str, int]:
-        """Atomically write the image to ``path``.
+        """Write the image to ``path`` in one step; returns ``(path, mime type written, bytes)``.
 
-        When ``convert_to_extension`` is True and ``path`` has a known raster
-        extension (``.png``, ``.jpg``, ``.jpeg``, ``.webp``, ``.gif``) that
-        differs from ``self.mime_type``, Pillow converts the image to match the
-        requested extension (converting RGBA/LA/P to RGB for JPEG).
-
-        Returns:
-            ``(resolved_path, actual_mime_type, byte_count)``
+        With ``convert_to_extension`` Pillow converts it to the raster format the file's extension names, where that is
+        another one (without transparency for JPEG).
         """
         target = Path(path)
-        target.parent.mkdir(parents=True, exist_ok=True)
         out_bytes = self.data
         out_mime = self.mime_type
 
@@ -145,18 +131,7 @@ class GeneratedImage:
                     img.save(buf, format=pil_format)
                 out_bytes = buf.getvalue()
 
-        fd, tmp_name = tempfile.mkstemp(
-            prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
-        try:
-            with os.fdopen(fd, "wb") as fh:
-                fh.write(out_bytes)
-            os.replace(tmp_name, target)
-        except BaseException:
-            try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
-            raise
+        atomic_write_bytes(target, out_bytes)
         return target, out_mime, len(out_bytes)
 
 
@@ -169,10 +144,6 @@ class ImageResult:
     usage: Optional[dict[str, Any]] = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
-
-# ---------------------------------------------------------------------------
-# Hook dispatch (shared by every image client)
-# ---------------------------------------------------------------------------
 
 async def notify_image_request(
     *,
@@ -219,10 +190,6 @@ async def notify_image_response(
         finish_reason=finish_reason)
 
 
-# ---------------------------------------------------------------------------
-# Base client
-# ---------------------------------------------------------------------------
-
 class ImageClient:
     """Base class for image generation clients.
 
@@ -236,17 +203,6 @@ class ImageClient:
     supports_image_size: bool = False
     supports_seed: bool = False
     supports_n: bool = False
-
-    def capabilities_dict(self) -> dict[str, Any]:
-        """Structured capability summary for tool discovery / diagnostics."""
-        return {
-            "reference_images": self.supports_reference_images,
-            "max_reference_images": self.max_reference_images,
-            "aspect_ratio": self.supports_aspect_ratio,
-            "image_size": self.supports_image_size,
-            "seed": self.supports_seed,
-            "multiple_images": self.supports_n,
-        }
 
     def check_request(
         self,
@@ -310,35 +266,13 @@ class ImageClient:
         raise NotImplementedError
 
 
-# ---------------------------------------------------------------------------
-# Factory
-# ---------------------------------------------------------------------------
-
 def create_image_from_profile(
     config: Any,
     image_profile: str,
 ) -> ImageClient:
     """Create an ImageClient from a named profile in ``config.llm_system.image_profiles``."""
-    llm_cfg = getattr(config, "llm_system", None)
-    if not llm_cfg:
-        raise ValueError("No llm_system configuration found in config.")
-
-    profiles = llm_cfg.image_profiles
-    if image_profile not in profiles:
-        raise ValueError(
-            f"Image profile {image_profile!r} not found. "
-            f"Available: {sorted(profiles.keys())}")
-
-    model_ref = profiles[image_profile].model_ref
-    models = llm_cfg.image_models
-    if model_ref not in models:
-        raise ValueError(
-            f"Image model {model_ref!r} (from profile {image_profile!r}) not found. "
-            f"Available: {sorted(models.keys())}")
-
-    model_cfg = models[model_ref]
-
     # Late import keeps the registry seam patchable and loads provider plugins lazily.
     from agent_system.llm import registry
 
-    return registry.build_image_client(model_cfg, ssl_verify=network_ssl_verify(config))
+    return registry.build_image_client(profile_model(config, "Image", image_profile),
+                                       ssl_verify=network_ssl_verify(config))

@@ -176,5 +176,3 @@ hook integration's auto-sync to the session tracker. `utils/__init__.py` and `pl
 - `run_events._cut` (strips trailing spaces before the ellipsis) vs `shorten`.
 - `services/agent_service.py` (unused stub), `agent_injection.inject_dependencies_into_agents`,
   `enforcement.UserContext`: unused in production, still referenced by tests.
-- The lazy capability fallback (processes without bootstrap) still goes
-  through `load_settings()` and its side effects.

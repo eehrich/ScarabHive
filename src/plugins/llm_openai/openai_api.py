@@ -2,21 +2,59 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Mapping
 from typing import Any, Optional
 
 import httpx
 
+from plugins.llm_common.http_status import body_rate_limit
 from plugins.llm_common.quota import quota_exhausted
 
 
 def _status_of(error: BaseException) -> Optional[int]:
-    """The HTTP status of an SDK or httpx status error, else None."""
+    """The HTTP status of an SDK or httpx status error, 429 for a rate limit inside a 200 body, else None."""
     if isinstance(error, httpx.HTTPStatusError):
         return error.response.status_code
     status = getattr(error, "status_code", None)
-    return status if isinstance(status, int) else None
+    if isinstance(status, int):
+        return status
+    return 429 if body_rate_limit(getattr(error, "body", None)) else None
+
+
+def _error_in(body: Any) -> Any:
+    """The ``error`` a gateway put into a 200 body or a chunk, beside the choices or on the first one, else None. A
+    choice that still has tool calls is an answer (``llm_common.http_status.body_error``)."""
+    choice = (getattr(body, "choices", None) or [None])[0]
+    usable = getattr(getattr(choice, "message", None), "tool_calls", None)
+    for holder in (body,) if usable else (body, choice):
+        error = (getattr(holder, "model_extra", None) or {}).get("error")
+        if error and isinstance(error, (dict, str)):
+            return error
+    return None
+
+
+async def _error_body(stream: Any) -> Any:
+    """The error that came as one JSON body where events were asked for, else None. The SDK reads only events: it would
+    end without a chunk, as an empty answer."""
+    response = getattr(stream, "response", None)
+    if not isinstance(response, httpx.Response) or "json" not in response.headers.get("content-type", ""):
+        return None
+    try:
+        body = json.loads(await response.aread())
+    except ValueError:
+        return None
+    return body.get("error") if isinstance(body, dict) else None
+
+
+def _sdk_error(error: Any, url: Optional[str]) -> Exception:
+    """*error* of a 200 body as the SDK raises an error event of a stream: a rate limit takes the road of a status 429
+    from there (``_status_of``)."""
+    from openai import APIError
+
+    text = error.get("message") if isinstance(error, dict) else None
+    return APIError(body_rate_limit(error) or str(text or error), httpx.Request("POST", url or ""), body=error)
 
 
 def _seconds(value: Any) -> Optional[float]:
@@ -28,11 +66,10 @@ def _seconds(value: Any) -> Optional[float]:
         return float(v)
     except ValueError:
         pass
-    parts = re.findall(r"(\d+(?:\.\d+)?)(ms|h|m|s)", v)
-    if not parts or "".join(number + unit for number, unit in parts) != v:
+    if not re.fullmatch(r"(?:\d+(?:\.\d+)?(?:ms|h|m|s))+", v):
         return None
     unit_seconds = {"h": 3600.0, "m": 60.0, "s": 1.0, "ms": 0.001}
-    return sum(float(number) * unit_seconds[unit] for number, unit in parts)
+    return sum(float(number) * unit_seconds[unit] for number, unit in re.findall(r"([\d.]+)(ms|h|m|s)", v))
 
 
 def _rate_limit_hint(error: BaseException) -> Optional[float]:
@@ -60,9 +97,10 @@ def _handshake_refusal(error: BaseException, url: str) -> Optional[httpx.HTTPSta
                                  response=httpx.Response(status, text=body, request=request))
 
 
-def _is_quota(text: str) -> bool:
-    """An exhausted quota (OpenAI: insufficient_quota, "exceeded your current quota"): no wait helps."""
-    return quota_exhausted(text)
+def _is_quota(error: BaseException) -> bool:
+    """An exhausted quota (OpenAI: insufficient_quota, "exceeded your current quota"): no wait helps. The SDK's text of
+    an error event leaves out its code and what a gateway quotes beside the message."""
+    return quota_exhausted(f"{error}\n{body_rate_limit(getattr(error, 'body', None)) or ''}")
 
 
 def _usage_dict(usage: Any) -> Optional[dict]:

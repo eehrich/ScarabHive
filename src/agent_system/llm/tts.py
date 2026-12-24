@@ -1,10 +1,5 @@
-"""
-Text-to-Speech (TTS) client abstraction layer — service definition only.
-
-Provides the provider-agnostic interface for TTS generation. Concrete
-clients live in TTS provider plugins under src/plugins/ (their
-manifests declare `provides_tts`; dispatch goes through
-agent_system.llm.registry, same seam as the LLM providers).
+"""What a text-to-speech client is, for every provider. The clients live in provider plugins whose manifests declare
+``provides_tts``; ``agent_system.llm.registry`` builds them.
 
 Usage:
     from agent_system.llm.tts import create_tts_from_profile, TTSVoice, TTSSpeaker
@@ -22,24 +17,17 @@ Usage:
             TTSSpeaker(name="Jane", voice=TTSVoice(name="Puck")),
         ],
     )
-    
-    # Save to WAV file
-    result.save_wav("output.wav")
 """
 
 from __future__ import annotations
 
-import wave
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any, Optional
 
 from agent_system.llm import hook_notify
+from agent_system.llm.factory import profile_model
+from agent_system.llm.tls import network_ssl_verify
 
-
-# ---------------------------------------------------------------------------
-# Data models
-# ---------------------------------------------------------------------------
 
 @dataclass
 class TTSVoice:
@@ -76,19 +64,7 @@ class TTSSpeaker:
 
 @dataclass
 class TTSResult:
-    """Result from TTS generation.
-    
-    Contains raw PCM audio data and metadata needed to write a WAV file.
-    
-    Attributes:
-        audio_data: Raw PCM audio bytes.
-        sample_rate: Sample rate in Hz (default 24000 for Gemini).
-        sample_width: Sample width in bytes (default 2 = 16-bit).
-        channels: Number of audio channels (default 1 = mono).
-        model: Model used for generation.
-        voice_name: Primary voice name used.
-        metadata: Additional provider-specific metadata.
-    """
+    """Raw PCM audio and what a WAV header needs: ``sample_rate`` in Hz, ``sample_width`` in bytes, ``channels``."""
     audio_data: bytes
     sample_rate: int = 24000
     sample_width: int = 2
@@ -107,44 +83,11 @@ class TTSResult:
             return 0.0
         return len(self.audio_data) / (self.sample_rate * bytes_per_sample)
 
-    def save_wav(self, path: str | Path) -> Path:
-        """Save audio data as a WAV file.
-        
-        Args:
-            path: Output file path.
-            
-        Returns:
-            The resolved Path object.
-        """
-        path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with wave.open(str(path), "wb") as wf:
-            wf.setnchannels(self.channels)
-            wf.setsampwidth(self.sample_width)
-            wf.setframerate(self.sample_rate)
-            wf.writeframes(self.audio_data)
-        return path
-
-
-# ---------------------------------------------------------------------------
-# Hook dispatch (shared by every TTS client)
-# ---------------------------------------------------------------------------
-# The dispatch itself lives in llm/hook_notify.py, shared with the other
-# clients that run without an agent around them. What stays here is the TTS
-# vocabulary: audio seconds and bytes, and a token usage only where the
-# provider reports one -- Gemini does, OpenAI's /audio/speech does not.
-
 
 async def notify_tts_request(
     *, provider: str, model: str, url: str, payload: dict,
 ) -> None:
-    """Fire PRE_LLM_REQUEST for a TTS call.
-
-    TTS clients are invoked directly, not through Agent, so they bypass the
-    per-agent ``wire_llm_hooks`` path and must tell the global registry
-    themselves — the debugger must not go blind just because a profile
-    switched provider.
-    """
+    """Fire PRE_LLM_REQUEST for a TTS call (hook_notify.py: no agent wires these clients)."""
     await hook_notify.notify_request(
         provider=provider, model=model, url=url, payload=payload)
 
@@ -159,14 +102,8 @@ async def notify_tts_response(
 ) -> None:
     """Fire POST_LLM_RESPONSE with the TTS result or error.
 
-    ``usage`` only when the provider actually reports one, and the two
-    providers here differ: Gemini answers a synthesis with the same
-    ``usage_metadata`` its chat calls carry, so those tokens are real and
-    measured; OpenAI's ``/audio/speech`` returns audio and nothing else, and
-    is billed per character. Passing a guess for the second would be worse
-    than passing nothing — context_usage_tracker skips a call with no usage,
-    so a provider that cannot say stays out of the live cost table instead of
-    entering it with an invented number.
+    ``usage`` only where the provider reports one. OpenAI's ``/audio/speech`` answers with audio alone and is billed by
+    the character: a guess would enter the cost table as if it were measured. A call without usage stays out of it.
     """
     response_data: dict[str, Any] = {}
     if audio_seconds is not None:
@@ -178,10 +115,6 @@ async def notify_tts_response(
         response_data=response_data or None, usage=usage, error=error,
         finish_reason=finish_reason)
 
-
-# ---------------------------------------------------------------------------
-# Base client
-# ---------------------------------------------------------------------------
 
 class TTSClient:
     """Base class for Text-to-Speech clients.
@@ -197,7 +130,7 @@ class TTSClient:
 
     #: Whether ``system_instruction``/``language``/``seed`` reach the model.
     #: False on wire formats that have no field for them (the speech API):
-    #: a caller must then know its narrator direction is NOT applied, rather
+    #: a caller must then know its narrator direction is not applied, rather
     #: than record it as if it were.
     supports_style_prompt: bool = True
 
@@ -278,60 +211,20 @@ class TTSClient:
         raise NotImplementedError
 
 
-# ---------------------------------------------------------------------------
-# Factory
-# ---------------------------------------------------------------------------
-
 def create_tts_from_profile(
     config: Any,
     tts_profile: str,
     overrides: Optional[dict[str, Any]] = None,
 ) -> TTSClient:
-    """Create a TTS client from a named profile in the system config.
+    """Build the TTS client of a profile in ``config.llm_system.tts_profiles``; ValueError for an unknown one.
 
-    Looks up the profile in ``config.llm_system.tts_profiles``, resolves the
-    model reference from ``config.llm_system.tts_models``, and returns a
-    configured client via the provider registry.
-    
-    Args:
-        config: AgentSystemConfig instance.
-        tts_profile: Profile name (e.g. "gemini-tts-flash").
-        overrides: TTSModelConfig fields replaced for this client only
-            (e.g. ``{"voice_settings": {...}}``).
-        
-    Returns:
-        Configured TTSClient.
-        
-    Raises:
-        ValueError: If profile or model not found.
+    *overrides*: TTSModelConfig fields replaced for this client only (``{"voice_settings": {...}}``).
     """
-    llm_cfg = config.llm_system
-    if not llm_cfg:
-        raise ValueError("No llm_system configuration found in config.")
-
-    profiles = llm_cfg.tts_profiles
-    if tts_profile not in profiles:
-        raise ValueError(
-            f"TTS profile {tts_profile!r} not found. "
-            f"Available: {list(profiles.keys())}"
-        )
-
-    profile = profiles[tts_profile]
-    model_ref = profile.model_ref
-
-    models = llm_cfg.tts_models
-    if model_ref not in models:
-        raise ValueError(
-            f"TTS model {model_ref!r} (from profile {tts_profile!r}) not found. "
-            f"Available: {list(models.keys())}"
-        )
-
-    model_cfg = models[model_ref]
+    model_cfg = profile_model(config, "TTS", tts_profile)
     if overrides:
         model_cfg = model_cfg.model_copy(update=overrides)
 
-    # Late import for the same reason as factory._build_client: the seam
-    # stays patchable, and TTS provider plugins load lazily on first use.
+    # Imported here, as in factory._build_client: the tests replace the registry's functions.
     from agent_system.llm import registry
 
-    return registry.build_tts_client(model_cfg)
+    return registry.build_tts_client(model_cfg, ssl_verify=network_ssl_verify(config))

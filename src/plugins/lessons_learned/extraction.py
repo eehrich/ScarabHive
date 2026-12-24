@@ -265,7 +265,7 @@ async def extract_lessons_from_conversation(
             return result
 
         # Create LLM client
-        from agent_system.llm.factory import create_llm_from_profile
+        from agent_system.llm.factory import close_client, create_llm_from_profile
 
         system_config = None
         if agent and hasattr(agent, "system_config"):
@@ -300,7 +300,10 @@ async def extract_lessons_from_conversation(
         ]
 
         # Call LLM
-        response = await llm.chat(messages=extraction_messages)
+        try:
+            response = await llm.chat(messages=extraction_messages)
+        finally:
+            await close_client(llm)
         candidates, whole = _parse(response)
         if candidates is None:  # not judged: read again next time, nothing logged
             return result

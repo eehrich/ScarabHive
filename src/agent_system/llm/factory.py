@@ -1,9 +1,7 @@
-"""
-LLM factory helpers.
+"""From a profile name to a ready LLM client: resolution, overrides, the batch wrapper.
 
-Provides a factory that creates LLM clients from AgentSystemConfig and AgentConfig.
-This keeps LLM creation explicit and testable (dependency injection).
-Uses the new profile-based configuration system.
+``resolve_llm_config_for_agent`` applies everything a configuration says about a model to one spec, ``_build_client``
+hands that spec to the provider registry, and ``ProfileClients`` keeps clients until what they are built from changes.
 """
 from __future__ import annotations
 
@@ -14,12 +12,14 @@ import logging
 import typing
 from dataclasses import dataclass
 from typing import Any, Dict, Optional, TYPE_CHECKING
+from urllib.parse import urlparse
 
 from ..config.models import (
     AgentSystemConfig, AgentConfig, LLMModelConfig, LLMSystemConfig,
     resolve_llm_params,
 )
 from .models import LLMClient
+from .tls import network_ssl_verify
 
 if TYPE_CHECKING:
     from .batch.queue_manager import BatchQueueManager
@@ -27,8 +27,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-# The batch queue manager is ONE global, kept in batch.initialization; these
-# delegate to it (imported late: the batch package is loaded only when used).
+# The batch queue manager is one global, kept in batch.initialization. Imported late: the batch package is loaded only
+# when it is used.
 
 def set_batch_queue_manager(manager: Optional["BatchQueueManager"]) -> None:
     """Set the global batch queue manager."""
@@ -50,15 +50,10 @@ def get_batch_queue_manager() -> Optional["BatchQueueManager"]:
 
 def agent_params_for_profile(agent_config: Any, llm_profile: str,
                             extra: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
-    """The llm_params an override of *llm_profile* runs with, caller's last.
+    """The llm_params a run switched to *llm_profile* takes, the caller's (*extra*) last.
 
-    An override picks another MODEL, not another agent: what the agent says
-    about every model it runs on ("*" or flat) has to reach the override the
-    same way _create_fallback_llm carries it into a fallback. Dropped, the
-    agent's own settings were silently gone for that run -- measured on the
-    coder, whose context_window 200000 and prompt_cache_mode never reached a
-    profile picked in the panel, and whose calls were then counted against
-    the model's 272000 instead.
+    A switch picks another model, not another agent: what the agent says about every model it runs on ("*" or the
+    flat form) has to reach this one as it reaches a fallback (_create_fallback_llm).
     """
     own = resolve_llm_params(getattr(agent_config, "llm_params", None), llm_profile) or {}
     merged = {**own, **(extra or {})}
@@ -71,27 +66,13 @@ def create_llm_from_profile(
     ssl_verify: Optional[bool] = None,
     llm_params: Optional[dict] = None,
 ) -> LLMClient:
-    """Create an LLM client from a profile name.
+    """Build an LLM client from a profile name, wrapped for the batch queue where its model says so.
 
-    This is the recommended way to create LLM clients when you need to
-    override the default profile. It properly handles batch mode wrapping.
-
-    Args:
-        config: The system configuration
-        llm_profile: Name of the LLM profile to use
-        ssl_verify: Optional SSL verification override
-        llm_params: Optional per-agent LLM parameter overrides
-            (agent_config.llm_params, flat ODER profil-gekeyt) — applied over
-            the resolved model config, see resolve_llm_config_for_agent().
-
-    Returns:
-        LLMClient (possibly wrapped with BatchLLMClient if batch mode enabled)
+    *ssl_verify* None: as ``network.ssl_verify`` says. *llm_params*: an agent's ``agent_config.llm_params``, flat or
+    keyed by profile, laid over the model entry (resolve_llm_config_for_agent).
     """
-    # Create temporary agent config with override profile (+ optional per-agent
-    # llm_params so callers with agent context propagate their overrides).
-    # Profile-keyed params are resolved to the target profile HERE — the
-    # temp config does not know the original agent's chains and would
-    # otherwise (rightly) reject foreign profile keys.
+    # Params keyed by profile are resolved here: the temporary config does not know the agent's own chains and would
+    # refuse their keys as unknown.
     temp_agent_config = AgentConfig(
         llm_profile=llm_profile,
         llm_params=resolve_llm_params(llm_params, llm_profile),
@@ -159,13 +140,10 @@ def override_for_profile(
 ) -> tuple[LLMClient, str]:
     """(client, label) for a run of an agent switched to LLM *profile*.
 
-    The one way every entry point builds a switch -- the API's llm_profile,
-    the CLI's --llm, the chat's /model, use_advanced_model, a caller's switch
-    a sub-agent follows. The switch picks another MODEL, not another agent:
-    the agent's own llm_params for the profile apply, *params* (typed for this
-    run) over them. The label is what status lines and the session show,
-    ``profile:provider/model``, plus ``+params(...)`` for what was typed; the
-    agent's own params are not the switch and stay out of it.
+    The one way every entry point builds a switch: the API's llm_profile, the CLI's --llm, the chat's /model,
+    use_advanced_model, a caller's switch a sub-agent follows. The agent's own llm_params for the profile apply,
+    *params* (typed for this run) over them. The label is what status lines and the session show,
+    ``profile:provider/model`` plus ``+params(...)`` for what was typed.
 
     Raises UnknownLLMProfile for a profile the configuration does not have;
     the caller turns that into its own answer (an HTTP status, an exit code).
@@ -183,16 +161,35 @@ def override_for_profile(
     return client, label
 
 
+async def close_client(client: Any) -> None:
+    """Close a client that was built for one call (``create_llm_from_profile``). Never raises: the answer is there."""
+    try:
+        await client.close()
+    except Exception as e:
+        logger.debug("Closing %s failed: %s", type(client).__name__, e)
+
+
+def profile_model(config: Any, kind: str, profile: str) -> Any:
+    """The model entry that a *kind* profile ("TTS", "Image", "Decision") names in the ``llm_system`` section.
+    ValueError for a profile or a model that is not configured, with the names that are."""
+    llm_system = getattr(config, "llm_system", None)
+    if not llm_system:
+        raise ValueError("No llm_system configuration found in config.")
+    profiles = getattr(llm_system, f"{kind.lower()}_profiles")
+    if profile not in profiles:
+        raise ValueError(f"{kind} profile {profile!r} not found. Available: {sorted(profiles)}")
+    models, model_ref = getattr(llm_system, f"{kind.lower()}_models"), profiles[profile].model_ref
+    if model_ref not in models:
+        raise ValueError(f"{kind} model {model_ref!r} (from profile {profile!r}) not found. Available: {sorted(models)}")
+    return models[model_ref]
+
 
 @dataclass
 class ResolvedLLM:
-    """Result of profile resolution: the ONE vocabulary handed to providers.
+    """What a profile resolves to.
 
-    ``spec`` is the model config with everything already applied that used
-    to be re-assembled downstream: per-agent llm_params overlay, the system
-    httpx_timeouts default, the merged OpenRouter provider_routing, and —
-    for batch models — the underlying provider. Provider factories read it
-    directly; there is no flattened kwargs dict anymore.
+    ``spec`` is the model entry with everything applied: the agent's llm_params, the system's httpx_timeouts default,
+    the merged OpenRouter routing and, for a batch model, the provider underneath. Provider factories read it directly.
     """
     spec: LLMModelConfig
     profile_name: str
@@ -218,20 +215,15 @@ def _build_client(
     agent_config: AgentConfig,
     ssl_verify: Optional[bool],
 ) -> LLMClient:
-    """Resolve, build, and batch-wrap — the ONE construction path.
-
-    Everything after profile resolution is identical for every caller, so it
-    lives exactly once.
-    """
-    # Imported HERE, not at module level: late binding is what lets
-    # conftest/tests swap registry.build_client for a fake (a module-level
-    # `from .registry import build_client` would freeze the original).
+    """Resolve, build and wrap for the batch queue: the one way a client is constructed."""
+    # Imported here: the root conftest replaces registry.build_client, and a name bound at module level would keep the
+    # real one.
     from . import registry
 
     resolved = resolve_llm_config_for_agent(config, agent_config)
 
     if ssl_verify is None:
-        ssl_verify = getattr(config.network, "ssl_verify", None) if config.network else None
+        ssl_verify = network_ssl_verify(config)
 
     underlying_client = registry.build_client(resolved.spec, ssl_verify=ssl_verify)
     _stamp_profile(underlying_client, resolved.profile_name)
@@ -266,56 +258,35 @@ def _build_client(
     return underlying_client
 
 
-def _targets_openrouter(model_config: LLMModelConfig) -> bool:
-    """Does this model talk to OpenRouter?
+def is_openrouter(base_url: Optional[str]) -> bool:
+    """Whether *base_url* leads to OpenRouter, by its host: the name may stand in any URL (a proxy's path), and what
+    only OpenRouter understands is an unknown field everywhere else."""
+    host = urlparse(base_url or "").hostname or ""
+    return host == "openrouter.ai" or host.endswith(".openrouter.ai")
 
-    The EFFECTIVE base_url decides, not the configured one: a provider whose
-    factory defaults to OpenRouter lands there with an empty base_url, so
-    looking only at the config field would let those entries slip through.
-    WHICH provider does that is plugin knowledge — the manifests declare it
-    as `default_base_url`; this used to be a provider name spelled out here.
-    Guarded against drift by tests/llm/test_llm_openrouter_routing_default.py,
-    which builds a real client and asserts its default base_url matches.
-    """
+
+def _targets_openrouter(model_config: LLMModelConfig) -> bool:
+    """Does this model talk to OpenRouter? The effective base_url decides: a provider whose factory defaults to
+    OpenRouter lands there without one in its entry (``default_base_url`` in the plugin's manifest)."""
     from . import registry as _registry
 
     base_url = model_config.base_url or _registry.default_base_url(
         model_config.provider)
-    return "openrouter.ai" in (base_url or "").lower()
+    return is_openrouter(base_url)
 
 
 def _resolve_provider_routing(
     llm_system: LLMSystemConfig, model_config: LLMModelConfig
 ) -> Optional[Dict[str, Any]]:
-    """Merge the system default and the model entry into the OpenRouter "provider" object.
+    """The OpenRouter ``provider`` object of a model: ``llm_system.openrouter_routing``, the entry's own keys over it.
 
-    The system default (``llm_system.openrouter_routing``, e.g. ``{sort: price}``
-    for the cheapest provider in each case) only applies at OpenRouter endpoints:
-    ``provider`` is an OpenRouter body field, a foreign endpoint would get an
-    unknown key.
-
-    The merge is FLAT and only at the top level: a key that the model entry
-    sets replaces the default value **entirely**. For nested values this
-    means that sub-keys of the default vanish —
-    ``max_price: {prompt: 1, completion: 2}`` + model ``max_price: {prompt: 5}``
-    yields ``{prompt: 5}``, the completion cap is gone. Deliberate: a
-    deep merge on a free ``Dict[str, Any]`` would be the bigger
-    surprise.
-
-    The model entry can override the default per key, but cannot switch it
-    off — ``provider_routing: {}`` means "nothing of its own", not
-    "no routing". Whoever wants to take a single model out sets a
-    counter-value there (e.g. ``sort: throughput``).
-
-    Mind the semantics, not just the keys: a model with
-    ``order`` keeps its ``order``, but from now on sends ``{order: [...],
-    sort: ...}`` — that is a different routing than before.
+    The default applies at OpenRouter endpoints only: anywhere else ``provider`` is an unknown field. The merge is flat,
+    a key the entry sets replaces the default's value entirely, nested keys included. An entry cannot switch the default
+    off (``provider_routing: {}`` says "nothing of its own"), only set a counter-value, and one with ``order`` still
+    sends the default's ``sort`` beside it.
     """
     per_model = model_config.provider_routing
-    # getattr, not attribute access: callers hand in partial config objects
-    # and test doubles, and an absent optional field means "no system
-    # default" — not a crash that takes the client build with it. Two
-    # basic_agent tests died on exactly that when the field was added.
+    # getattr: callers hand in partial config objects, and an absent optional field means "no default".
     defaults = getattr(llm_system, "openrouter_routing", None)
     if not defaults or not _targets_openrouter(model_config):
         return per_model
@@ -325,24 +296,13 @@ def _resolve_provider_routing(
 def resolve_llm_config_for_agent(
     config: AgentSystemConfig, agent_config: AgentConfig
 ) -> ResolvedLLM:
-    """
-    Resolve LLM configuration for a specific agent using the profile system.
-
-    Args:
-        config: The main system configuration containing LLM system
-        agent_config: The agent-specific configuration
-
-    Returns:
-        ResolvedLLM: fully resolved model config plus batch metadata,
-        ready for registry.build_client()
-    """
+    """The model entry of the agent's default profile, with everything applied (ResolvedLLM). ValueError for a profile
+    or a model that is not configured."""
     if not config.llm_system:
         raise ValueError("LLM system configuration is missing from AgentSystemConfig")
 
-    # Get the default profile name from agent config
     profile_name = agent_config.default_llm_profile
 
-    # Resolve profile to model config
     if profile_name not in config.llm_system.profiles:
         raise ValueError(f"Profile '{profile_name}' not found in LLM system profiles")
 
@@ -354,16 +314,9 @@ def resolve_llm_config_for_agent(
 
     model_config = config.llm_system.models[model_ref]
 
-    # Per-agent LLM parameter overrides (agent_config.llm_params): laid over the
-    # referenced model config entry, instead of creating a separate models entry
-    # in llm.yaml for every combination (model × thinking_level × max_tokens …).
-    # Re-validation via LLMModelConfig keeps the type guarantees; identity
-    # fields are blocked by the AgentConfig validator. Applies to ALL profiles
-    # resolved through this agent_config (default/advanced/escalation); a
-    # fallback or override profile gets the same through
-    # agent_params_for_profile.
-    # The profile-keyed form is reduced to the profile resolved here
-    # (merge("*", params[profile])); the flat form applies unchanged.
+    # The agent's llm_params over the model entry, so that not every combination of model, thinking level and limit
+    # needs an entry of its own; keyed by profile, those of "*" and of this profile. Validated again as a model config;
+    # AgentConfig refuses the identity fields.
     llm_params = resolve_llm_params(
         getattr(agent_config, "llm_params", None), profile_name
     )
@@ -375,7 +328,6 @@ def resolve_llm_config_for_agent(
         )
         logger.debug("Applied agent llm_params on model_ref=%s: %s", model_ref, llm_params)
 
-    # If provider is "batch", batch_provider names the underlying provider
     provider = model_config.provider
     batch_provider = model_config.batch_provider
     is_batch_model = provider == "batch"
@@ -383,15 +335,10 @@ def resolve_llm_config_for_agent(
     if is_batch_model:
         if not batch_provider:
             raise ValueError(f"Model '{model_ref}' has provider='batch' but no batch_provider specified")
-        # Which client a batch model uses is declared by the plugin that
-        # serves that batch provider, not listed here.
         from . import registry as _registry
         provider = _registry.batch_client_provider(batch_provider)
         logger.debug("Batch model detected: %s (batch_provider=%s)", model_ref, batch_provider)
 
-    # Stamp resolved values into the spec so provider factories read ONE
-    # object: the mapped provider, the system httpx_timeouts default, and
-    # the merged OpenRouter routing.
     updates: Dict[str, Any] = {}
     if provider != model_config.provider:
         updates["provider"] = provider
@@ -399,26 +346,17 @@ def resolve_llm_config_for_agent(
         # The spec is fully resolved; the batch origin lives on ResolvedLLM.
         updates["batch_provider"] = None
     if not model_config.httpx_timeouts and config.llm_system.httpx_timeouts:
-        # A copy, not the shared instance: LLMModelConfig is not frozen, so a
-        # factory mutating spec.httpx_timeouts must not edit the system config.
-        # (model_copy(update=...) applies update values AS-IS, so the deep
-        # copy below does not cover this one.)
+        # A copy: a factory that changes spec.httpx_timeouts must not edit the system config, and model_copy(update=...)
+        # takes these values as they are, so the deep copy below does not cover them.
         updates["httpx_timeouts"] = config.llm_system.httpx_timeouts.model_copy()
         if "request_timeout" in model_config.model_fields_set:
-            # The model's own request_timeout is its read timeout; the system
-            # default must not override it (deepseek-pro: 480 s ran with 180).
+            # The entry's own request_timeout is its read timeout; the system default must not override it.
             updates["httpx_timeouts"].read = float(model_config.request_timeout)
     provider_routing = _resolve_provider_routing(config.llm_system, model_config)
     if provider_routing != model_config.provider_routing:
-        # deepcopy for the same reason as httpx_timeouts above: update values
-        # are applied AS-IS, and the merged dict is only shallow-fresh — its
-        # nested values (`order: [...]`) are still the system config's own
-        # objects, so an in-place edit would travel back into it.
+        # Deep for the same reason: the merged dict is new, its nested values are still the system config's.
         updates["provider_routing"] = copy.deepcopy(provider_routing)
-    # ALWAYS a deep copy, updates or not: without it the spec aliases the
-    # shared registry entry (config.llm_system.models[...]) including its
-    # capabilities/provider_routing objects, and any factory that ever
-    # normalizes a field in place would edit the system config process-wide.
+    # Deep even without updates: a factory that changes a field in place would edit the entry for the whole process.
     spec = model_config.model_copy(update=updates, deep=True)
 
     logger.debug("Resolved LLM config: profile=%s, model_ref=%s, provider=%s, model=%s",
@@ -445,33 +383,34 @@ def config_reloaded() -> None:
     _reload_generation += 1
 
 
-def _digest(*parts: str) -> str:
-    """A hash, never the parts themselves: a resolved spec carries the API key in clear text."""
+def client_fingerprint(config: AgentSystemConfig, entry: Any, *parts: str) -> str:
+    """What a client of the model *entry* is built from: the entry, ssl_verify and whatever else in *parts*. A hash,
+    never the parts themselves: the entry carries its API key in clear text.
+    An entry without api_key leaves the key to its client, which reads a variable of the environment: that value is
+    in no entry, so such a client is built anew after every config reload (a key replaced in the Setup panel)."""
+    parts = (entry.model_dump_json(), str(network_ssl_verify(config)),
+             "" if entry.api_key else str(_reload_generation), *parts)
     return hashlib.sha256("\x00".join(parts).encode("utf-8")).hexdigest()
 
 
 def chat_fingerprint(config: AgentSystemConfig, profile: str, llm_params: Optional[dict] = None) -> str:
-    """What a chat client of *profile* is built from: the resolved spec, its batch wiring and ssl_verify.
-    An entry without api_key leaves the key to its client, which reads a variable of the environment: that value is
-    in no spec, so such a client is built anew after every config reload (a key replaced in the Setup panel)."""
+    """The fingerprint of a chat client of *profile*: its resolved spec and its batch wiring."""
     resolved = resolve_llm_config_for_agent(
         config, AgentConfig(llm_profile=profile, llm_params=resolve_llm_params(llm_params, profile)))
     batch = ""
     if resolved.is_batch and config.llm_system and config.llm_system.batch:
         provider = config.llm_system.batch.providers.get(resolved.batch_provider)
         batch = provider.model_dump_json() if provider else ""
-    ssl_verify = getattr(config.network, "ssl_verify", None) if config.network else None
-    return _digest(resolved.spec.model_dump_json(), str(resolved.is_batch), str(resolved.batch_provider),
-                   batch, str(ssl_verify), "" if resolved.spec.api_key else str(_reload_generation))
+    return client_fingerprint(config, resolved.spec, str(resolved.is_batch), str(resolved.batch_provider), batch)
 
 
 class ProfileClients:
     """Clients by (profile, params), each kept until what it is built from changes.
 
-    Holding a client from start-up made a config reload half a reload: the run took the new prompt, the old
-    model. ``get`` resolves the profile against the config it is handed -- 0.04 ms, measured -- and builds anew
-    only when that resolves differently than the client it holds (8 ms); unchanged, it is the same object, its
-    connection pool included. A client already handed out stays the caller's: a running run keeps its model.
+    A client held from start-up would make a config reload half a reload: the new prompt on the old model. ``get``
+    resolves the profile against the config it is handed (cheap) and builds anew only when the fingerprint changed;
+    otherwise it is the same object, its connection pool included. A client already handed out stays the caller's: a
+    running run keeps its model.
 
     A failed build is kept as well (None) until the fingerprint changes or a reload runs (config_reloaded), so
     a profile that does not build costs one build and one ``on_error``, not one per call.
@@ -508,28 +447,14 @@ class ProfileClients:
 
 
 class LLMFactory:
-    """Create LLM clients from configuration objects.
-
-    This wrapper centralizes the logic for creating an LLM client so that
-    callers (for example bootstrap code) can explicitly create an LLM
-    without relying on import-time side effects.
-    
-    When provider='batch' is set in the model config, the factory wraps
-    the underlying LLM client with a BatchLLMClient that routes requests
-    through the global BatchQueueManager for 50% cost reduction.
-    """
+    """An LLM client from two configuration objects, for bootstrap code that holds both."""
 
     def __init__(self, config: Optional[AgentSystemConfig] = None, agent_config: Optional[AgentConfig] = None):
         self.config = config
         self.agent_config = agent_config
 
     def create(self) -> Optional[LLMClient]:
-        """Create an LLM client from the provided configurations.
-
-        Delegates to the same construction path as create_llm_from_profile —
-        this method used to carry its own copy of the forwarding list, and the
-        two had already drifted once.
-        """
+        """The client, or None while one of the two configurations is missing."""
         if not self.config or not self.agent_config:
             return None
 

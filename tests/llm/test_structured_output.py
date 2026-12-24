@@ -159,7 +159,14 @@ def test_the_refusal_is_typed_and_says_what_is_missing():
     ({"type": "string", "pattern": "(?>a+)b"}, "'(?>a'"),
     ({"type": "string", "pattern": "(?i)abc"}, "'(?i)'"),
     ({"type": "nope"}, "#/type must be one of"),
+    ({"type": ["string", "string"]}, "#/type must be one of"),
     ({"type": "array", "minItems": -1}, "non-negative integer"),
+    ({"type": "array", "minItems": True}, "non-negative integer"),
+    ({"type": "number", "minimum": True}, "#/minimum must be a number"),
+    ({"type": "number", "multipleOf": 0}, "#/multipleOf must be a positive number"),
+    ({"type": "object", "required": ["a", 1]}, "#/required must be a list of strings"),
+    ({"type": "string", "title": 1}, "#/title must be a string"),
+    ({"enum": []}, "#/enum must be a non-empty list"),
     ({"enum": list(range(schema_worker.MAX_ENUM_VALUES + 1))}, "enum and const values"),
     ({"type": "object", "properties": {f"p{i}": {} for i in range(schema_worker.MAX_PROPERTIES + 1)}},
      "properties; at most"),
@@ -276,7 +283,7 @@ def test_zod_to_json_schema_output_is_taken():
 
 
 def test_the_ecma_group_forms_pass():
-    for pattern in ("^(?:ab)+$", "a(?=b)", "a(?!b)", "(?<=a)b", "(?<!a)b", "(?P<y>\\d{4})", "[(?#]x", "\\(?#"):
+    for pattern in ("^(?:ab)+$", "a(?=b)", "a(?!b)", "(?<=a)b", "(?<!a)b", "(?<y>\\d{4})", "(?P<y>\\d{4})", "[(?#]x", "\\(?#"):
         normalize_schema({"type": "string", "pattern": pattern})
 
 
@@ -351,6 +358,24 @@ def test_prose_around_json_nan_and_json_mode():
         assert check_value(text, JSON_OBJECT, None)["errors"], text
     assert check_value('{"any": ["thing"]}', JSON_OBJECT, None)["errors"] == []
     assert check_value("[1, 2]", JSON_OBJECT, None)["errors"]
+
+
+@pytest.mark.parametrize("rule", [{}, {"multipleOf": 0.5}], ids=["any number", "multipleOf"])
+@pytest.mark.parametrize("number", ["1e400", "-1e400"])
+def test_a_number_no_float_holds_is_an_error_of_the_answer(number, rule):
+    """json reads it as infinity, which the caller could not write back as JSON; and a schema_failed here
+    would mean that asking the model again is pointless."""
+    schema = normalize_schema({"type": "object", "properties": {"a": {"type": "number", **rule}}})
+    result = check_value(f'{{"a": {number}}}', "json_schema", schema)
+    assert result["errors"] and number in result["errors"][0]
+    assert result["schema_failed"] is False
+
+
+def test_an_endless_number_is_not_repeated_to_the_model():
+    """The repair prompt carries the error."""
+    schema = normalize_schema({"type": "object", "properties": {"a": {"type": "number"}}})
+    [error] = check_value('{"a": ' + "9" * 100_000 + ".5}", "json_schema", schema)["errors"]
+    assert "too large a number" in error and len(error) < 2 * schema_worker.MAX_ERROR_CHARS
 
 
 def test_the_answer_is_bounded_and_the_errors_reported_too():

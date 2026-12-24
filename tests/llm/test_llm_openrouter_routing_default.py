@@ -93,6 +93,19 @@ class TestSystemDefaultReachesOpenRouterModels:
             "sort": "price"}
 
 
+    @pytest.mark.parametrize("url", ["https://proxy.example/openrouter.ai/v1", "https://openrouter.ai.example.com/v1",
+                                     "https://notopenrouter.ai/v1", "https://proxy.example/v1?to=openrouter.ai"])
+    def test_a_url_that_only_contains_the_name_is_another_host(self, url):
+        model = _openrouter_model()
+        model.base_url = url
+        assert _resolve(model, {"sort": "price"}).provider_routing is None
+
+    def test_a_subdomain_is_openrouter_too(self):
+        model = _openrouter_model()
+        model.base_url = "https://eu.openrouter.ai/api/v1"
+        assert _resolve(model, {"sort": "price"}).provider_routing == {"sort": "price"}
+
+
 class TestEffectiveBaseUrlDecides:
     """Every provider factory fills in its own default base_url.
 

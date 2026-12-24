@@ -1,5 +1,4 @@
 """Tests for the TTS (Text-to-Speech) client abstraction layer."""
-import wave
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -28,31 +27,6 @@ class TestTTSResult:
     def test_duration_empty(self):
         result = TTSResult(audio_data=b"")
         assert result.duration_seconds == 0.0
-
-    def test_save_wav(self, tmp_path):
-        # Minimal valid PCM: 100 samples of silence (24kHz mono 16-bit)
-        pcm = b"\x00\x00" * 100
-        result = TTSResult(audio_data=pcm, sample_rate=24000, sample_width=2, channels=1)
-
-        out = tmp_path / "out.wav"
-        returned = result.save_wav(out)
-
-        assert returned == out
-        assert out.exists()
-
-        # Verify WAV metadata
-        with wave.open(str(out), "rb") as wf:
-            assert wf.getnchannels() == 1
-            assert wf.getsampwidth() == 2
-            assert wf.getframerate() == 24000
-            assert wf.getnframes() == 100
-
-    def test_save_wav_creates_dirs(self, tmp_path):
-        pcm = b"\x00\x00" * 10
-        result = TTSResult(audio_data=pcm)
-        nested = tmp_path / "a" / "b" / "c" / "out.wav"
-        result.save_wav(nested)
-        assert nested.exists()
 
 
 # ---------------------------------------------------------------------------

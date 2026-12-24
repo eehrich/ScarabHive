@@ -105,3 +105,24 @@ async def test_a_batch_profile_is_refused_before_anything_is_queued(config, monk
     result = await probe.probe_chat(config, batch)
 
     assert result["ok"] is False and "batch" in result["error"] and built == [], result
+
+
+@pytest.mark.parametrize("client, ok", [
+    (Refusing(answer="OK"), True),
+    (Refusing(error=RuntimeError("HTTP 503")), False),
+    (Refusing(answer="OK", delay=5), False),
+], ids=["answer", "error", "silence"])
+async def test_the_probe_closes_the_client_it_built(config, monkeypatch, client, ok):
+    """An SDK's client holds a connection pool, and each press of the button builds one."""
+    closed = []
+
+    async def close():
+        closed.append(client)
+        raise RuntimeError("the pool was gone already")    # closing changes nothing about the finding
+
+    client.close = close
+    monkeypatch.setattr(probe, "create_llm_from_profile", lambda cfg, profile: client)
+
+    result = await probe.probe_chat(config, timeout=0.05)
+
+    assert result["ok"] is ok and closed == [client], (result, closed)

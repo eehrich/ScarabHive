@@ -26,7 +26,7 @@ import pytest
 REPO_ROOT = Path(__file__).parents[2]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from agent_system.config.models import LLMModelConfig
+from agent_system.config.models import AgentSystemConfig, LLMModelConfig
 from agent_system.llm import registry
 
 
@@ -397,6 +397,38 @@ class TestDispatch:
 
     def test_unknown_batch_backend_is_none_not_an_error(self):
         assert registry.get_batch_backend("no_such") is None
+
+    @pytest.mark.parametrize("ssl_verify", [True, False])
+    @pytest.mark.parametrize("seam", ["tts", "decisions"])
+    def test_network_ssl_verify_reaches_the_factories_that_take_it(self, seam, ssl_verify, monkeypatch):
+        """Behind a proxy that inspects TLS only the chat models worked. A factory written before the seam had the
+        keyword is still called without it."""
+        from agent_system.llm.decisions import create_decisions_from_profile
+        from agent_system.llm.tts import create_tts_from_profile
+
+        built = []
+
+        def named(cfg, ssl_verify=None):
+            built.append(ssl_verify)
+            return object()
+
+        def anything(cfg, **options):
+            built.append(options["ssl_verify"])
+            return object()
+
+        def older(cfg):
+            built.append("not asked")
+            return object()
+
+        config = AgentSystemConfig(network={"ssl_verify": ssl_verify}, llm_system={
+            "tts_models": {"m": {"provider": "openai_speech", "model": "m"}}, "tts_profiles": {"p": {"model_ref": "m"}},
+            "decision_models": {"m": {"provider": "openrouter_decisions", "model": "m"}},
+            "decision_profiles": {"p": {"model_ref": "m"}}})
+        create = {"tts": create_tts_from_profile, "decisions": create_decisions_from_profile}[seam]
+        for factory in (named, anything, older):
+            monkeypatch.setattr(registry, f"get_{seam}_provider", lambda name, factory=factory: factory)
+            create(config, "p")
+        assert built == [ssl_verify, ssl_verify, "not asked"]
 
 
 class TestBatchRegistration:

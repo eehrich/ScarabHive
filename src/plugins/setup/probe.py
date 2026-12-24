@@ -13,7 +13,7 @@ from typing import Any, Optional
 
 from agent_system.config.environment import ENV_PLACEHOLDER
 from agent_system.config.settings import get_tool_server_config
-from agent_system.llm.factory import create_llm_from_profile
+from agent_system.llm.factory import close_client, create_llm_from_profile
 from agent_system.llm.models import ChatMessage
 from agent_system.llm.retry_utils import _status_code
 from plugins.llm_common.api_keys import remote_key_var
@@ -108,6 +108,7 @@ async def probe_chat(config: Any, profile: Optional[str] = None,
         # the batch client queues the request as a real batch job and waits for the batch
         return {**result, "ok": False,
                 "error": f"profile {profile!r} runs through the batch queue: a probe would queue a batch job"}
+    client = None
     try:
         client = create_llm_from_profile(config, profile)
         result["model"] = getattr(client, "model", None)
@@ -118,6 +119,9 @@ async def probe_chat(config: Any, profile: Optional[str] = None,
     except Exception as error:  # the provider's refusal is the finding, not a crash
         return {**result, "ok": False, "key_refused": _status_code(error) == 401,
                 "error": f"{type(error).__name__}: {str(error)[:300]}"}
+    finally:
+        if client is not None:
+            await close_client(client)
     if not (answer or "").strip():
         return {**result, "ok": False, "error": "the model answered with nothing"}
     return {**result, "ok": True}

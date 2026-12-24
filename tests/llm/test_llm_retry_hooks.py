@@ -18,7 +18,30 @@ Tests cover:
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from agent_system.llm import hook_notify
 from agent_system.llm.models import LLMClient
+
+
+@pytest.mark.parametrize("chat", [True, False], ids=["chat client", "speech or decision client"])
+async def test_a_broken_hook_consumer_is_reported_once_per_provider_phase_and_error(chat, caplog, monkeypatch):
+    """Loud once: at DEBUG alone nobody notices that the message debugger is blind. And only once each: a run
+    makes many calls. Another provider or another error is another cause."""
+    monkeypatch.setattr(hook_notify, "_reported_failures", set())
+    broken = [ValueError("locked"), ValueError("locked"), OSError("disk full"), ValueError("locked")]
+    providers = ["one", "one", "one", "two"]
+
+    async def fail(*args):
+        raise broken[calls]
+    monkeypatch.setattr("agent_system.hooks.get_hook_registry", lambda: MagicMock(execute_hooks=fail))
+    for calls, provider in enumerate(providers):
+        if chat:
+            client = LLMClient()
+            client.set_llm_hooks(on_post_response=fail)
+            await client._notify_post_response({"provider": provider, "model": "m"})
+        else:
+            await hook_notify.notify_response(provider=provider, model="m", url="")
+    loud = [(r.args[1], r.args[2]) for r in caplog.records if "hooks are NOT being dispatched" in r.msg]
+    assert loud == [("one", "ValueError"), ("one", "OSError"), ("two", "ValueError")]
 
 
 # ─── Base class _notify_retry tests ─────────────────────────────────────────

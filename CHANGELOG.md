@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Certificates are checked by default:** `network.ssl_verify` is true when a configuration does not name it. Without
+  the key nothing was checked until now: LLM clients, external MCP servers, the log viewer, the LLM router and the
+  programs the server starts. An installation without the key that uses a self-signed MCP server or sits behind a
+  TLS-inspecting proxy puts the certificate into the system's store, or sets `network.ssl_verify: false`. The setting
+  also reaches speech and decision models and `agent-cli reload`.
+- A wait of more than 60 seconds that Google asks for is not slept: the call ends at once and the fallback takes over.
+- OpenRouter is recognised by its host. A proxy whose URL only contains the name no longer gets OpenRouter's routing
+  fields.
+- **Plugin authors:** LLM clients. `LLMClient.close()` exists on every client; one with a `chat_tools_streaming` of its own
+  streams without a `supports_streaming`; `chat()` has no `status_scope`. Gone: `ChatMessage.is_multimodal`,
+  `has_images` and `count_images`, `models.ContentType`, `ImageClient.capabilities_dict`, `TTSResult.save_wav`.
 - **Plugin authors:** batch provider plugins. `BatchProviderClient` cancels the tracked jobs itself: an override of
   `cancel_all_pending_batches` without `job_ids` has to go. `list_batches` and `describe_listed_batch` are no longer
   asked for, a 404 for a batch is a `BatchNotFoundError`, `config_for(request)` gives the model entry of a request, and
@@ -285,6 +296,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unguarded. It is refused now, in every terminal, until the folder has its rights back.
 - Setup panel: the Terminal sandbox card judges as a terminal does, so it no longer says "On" for a server that runs as
   root in another user's folder.
+- Text and tool results reach the model as they are spelled: no Unicode normalization, and joiners stay beside a letter
+  or an emoji that is not ASCII (Persian, Hindi, Malayalam). An edit or a file name copied from a tool result matches
+  again.
+- OpenAI-compatible providers:
+  - A rate limit that a gateway wraps into a 200 answer is one on every route: beside the choices, on the first of them, in
+    an event or as one JSON body. A spent quota goes to the fallback at once, a pinned OpenRouter backend is left at
+    once, and a 4xx that only quotes a rate limit is a refusal.
+  - An endpoint that ignores `stream` and answers with one JSON body gives its answer; it was empty. `"error": null`
+    beside an answer is no error.
+  - A `Retry-After` header with thousands of digits no longer holds up the server.
+- Google's retry delay is honoured in every form it is sent. A 400 or 403 that mentions a quota is no longer retried as
+  a rate limit.
+- A decisions client takes a key replaced in the Setup panel without a restart.
+- When runs share a client, latency and batch discount in the usage records belong to the run's own call.
+- An answer from a client that cannot stream keeps its usage and its finish reason.
+- A model's cache markers no longer stay in the run's tool list, where the next model could be sent them.
+- Structured output: a number too large for a float is an error the model is asked to repair, and a `pattern` may use
+  named groups (`(?<name>...)`).
+- A video whose name or tags hold certain characters has its duration on Windows. Durations are read from the header;
+  audio is decoded only when the header names none.
+- A generated image is written although another program holds the file for a moment, with normal permissions on Linux
+  and macOS.
+- A failing hook consumer is reported once per provider, phase and error type, for every kind of client.
 - Batch system:
   - A second process on the same data directory (a command-line run beside the server) no longer cancels the first
     one's batch jobs when it starts. Each process keeps its jobs in a tracker file of its own; those of processes that

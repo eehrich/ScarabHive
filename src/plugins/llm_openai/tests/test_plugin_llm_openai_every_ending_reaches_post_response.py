@@ -273,6 +273,88 @@ async def test_a_429_after_the_clients_own_retries_says_so(streaming):
 
 
 @both
+@pytest.mark.parametrize("attempts", [1, 2])
+@pytest.mark.parametrize("error", [{"code": 429, "message": "busy"}, {"code": "rate_limit_exceeded", "message": "busy"}],
+                         ids=["status code", "named code"])
+async def test_a_429_inside_a_200_is_the_same_rate_limit(streaming, error, attempts):
+    """A gateway wraps its upstream's rate limit into a 200. As an error of the answer it only moved this run to
+    another model for good; as the typed error it blocks the model for every agent, for as long as it lasts."""
+    body = {"error": error}
+    async with Upstream(sse(chunk(body)) if streaming else status(200, json.dumps(body))) as upstream:
+        client = make_client(upstream.url, attempts=attempts)
+        hooks = Hooks(client)
+        with pytest.raises(LLMRateLimitError) as limited:
+            await asyncio.wait_for(call(client, streaming), 10)
+        hits = upstream.hits
+    assert hits == attempts, "fixture: the client did not retry as configured"
+    assert limited.value.retried is (attempts > 1)
+    assert len([info for info in hooks.post if info.get("finish_reason") != "retry"]) == 1
+
+
+@pytest.mark.parametrize("streaming, script", [
+    (True, status(200, '{"error": {"code": 429, "message": "busy"}}')),
+    (True, sse(chunk({"choices": [{"index": 0, "delta": {}, "finish_reason": "error",
+                                   "error": {"code": 429, "message": "busy"}}]}))),
+    (False, status(200, json.dumps({"choices": [{"index": 0, "message": {"role": "assistant", "content": ""},
+                                                 "finish_reason": "error", "error": {"code": 429, "message": "busy"}}]}))),
+], ids=["one body for a stream", "on the choice, stream", "on the choice"])
+async def test_a_rate_limit_is_found_in_every_shape_a_200_gives_it(streaming, script):
+    """The SDK raises only an error event of a stream; the others were an empty answer."""
+    async with Upstream(script) as upstream:
+        client = make_client(upstream.url, attempts=2)
+        hooks = Hooks(client)
+        with pytest.raises(LLMRateLimitError):
+            await asyncio.wait_for(call(client, streaming), 10)
+        assert upstream.hits == 2
+    assert len([info for info in hooks.post if info.get("finish_reason") != "retry"]) == 1
+
+
+async def test_another_error_as_one_body_for_a_stream_keeps_its_text():
+    """As an error event inside the stream does."""
+    async with Upstream(status(200, '{"error": {"code": 400, "message": "content filter"}}')) as upstream:
+        result = await call(make_client(upstream.url, attempts=2), True)
+        assert upstream.hits == 1
+    assert "content filter" in result["assistant"]["error"]["message"]
+
+
+def _choice(streaming: bool, **more) -> dict:
+    message = {"role": "assistant", "content": "Hal", **more}
+    return {"index": 0, "delta" if streaming else "message": message, "finish_reason": "error",
+            "error": {"code": 400, "message": "content filter"}}
+
+
+@both
+async def test_the_answer_of_a_choice_that_failed_is_its_error(streaming):
+    """Half a text beside an error is no answer."""
+    body = {"choices": [_choice(streaming)]}
+    async with Upstream(sse(chunk(body)) if streaming else status(200, json.dumps(body))) as upstream:
+        result = await call(make_client(upstream.url, attempts=2), streaming)
+        assert upstream.hits == 1
+    assert "content filter" in result["assistant"]["error"]["message"] and result["assistant"]["content"] == ""
+
+
+async def test_the_calls_of_a_choice_that_failed_are_kept():
+    """Gemini marks a malformed call beside usable ones as a failed choice."""
+    made = {"id": "c1", "type": "function", "function": {"name": "f", "arguments": "{}"}}
+    async with Upstream(status(200, json.dumps({"choices": [_choice(False, tool_calls=[made])]}))) as upstream:
+        result = await call(make_client(upstream.url), False)
+    assert result["assistant"]["tool_calls"] == [made] and "error" not in result["assistant"]
+
+
+@both
+@pytest.mark.parametrize("error", [
+    {"code": 429, "message": "You exceeded your current quota"}, {"code": "insufficient_quota", "message": "Check your plan."},
+    {"code": 429, "message": "Provider returned error", "metadata": {"raw": '{"code": "insufficient_quota"}'}},
+], ids=["429", "named", "upstream's own text"])
+async def test_a_spent_quota_in_a_200_body_is_not_waited_on(streaming, error):
+    body = {"error": error}
+    async with Upstream(sse(chunk(body)) if streaming else status(200, json.dumps(body))) as upstream:
+        with pytest.raises(LLMQuotaExhaustedError):
+            await call(make_client(upstream.url, attempts=2), streaming)
+        assert upstream.hits == 1
+
+
+@both
 async def test_a_429_after_a_5xx_retry_was_not_waited_on(streaming):
     """A 5xx retry before the 429 is no 429 wait: the agent loop's short retry is still due."""
     async with Upstream(status(500), _rate_limited("")) as upstream:

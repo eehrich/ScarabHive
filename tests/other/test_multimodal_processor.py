@@ -22,6 +22,8 @@ from agent_system.utils.multimodal_processor import (
     create_multimodal_message_extended,
     detect_file_type
 )
+from agent_system.llm import token_utils
+from agent_system.utils import media_duration
 from agent_system.llm.models import ChatMessage
 
 
@@ -344,6 +346,18 @@ class TestEncodeAudioToDataUrl:
         # Set an impossibly small limit
         with pytest.raises(AudioProcessingError, match="exceeds maximum"):
             encode_audio_to_data_url(temp_audio_wav, max_size_mb=0.00001)
+
+    @pytest.mark.parametrize("measured, stated", [(8.0, 8.0), (None, 3.0)], ids=["measured", "by its size"])
+    def test_the_duration_is_the_one_the_token_estimate_counts(self, tmp_path, monkeypatch, measured, stated):
+        def measure(path):
+            return measured
+
+        monkeypatch.setattr(media_duration, "_probed_or_decoded", measure)
+        speech = tmp_path / "speech.mp3"
+        speech.write_bytes(b"x" * 3 * token_utils.AUDIO_BYTES_PER_SECOND)
+        _, metadata = encode_audio_to_data_url(speech)
+        assert metadata["duration_seconds"] == stated
+        assert token_utils.estimate_file_tokens(speech) == int(stated * token_utils.TOKENS_PER_AUDIO_SECOND)
 
 
 # =============================================================================

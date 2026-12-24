@@ -269,16 +269,8 @@ msg3 = ChatMessage(
 ```python
 message = ChatMessage(role="user", content=[...])
 
-# Check if message contains images
-if message.is_multimodal():
-    print(f"Message has {message.count_images()} images")
-
 # Extract text content
 text = message.get_text_content()
-
-# Check for images
-if message.has_images():
-    print("Processing vision request...")
 ```
 
 ## Configuration Reference

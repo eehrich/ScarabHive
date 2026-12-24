@@ -8,6 +8,9 @@ trigger, context_usage_tracker's percentage) measured a model the call never
 went to: a fallback with a smaller window was sized by the original's.
 """
 
+import asyncio
+from types import SimpleNamespace
+
 import httpx
 import pytest
 
@@ -19,10 +22,12 @@ from agent_system.config.models import (
     LLMSystemConfig,
     ToolServerConfig,
 )
+from agent_system.llm.batch.batch_client import BatchLLMClient
 from agent_system.llm.model_health import model_health
-from agent_system.llm.models import LLMRateLimitError, LLMServerError
+from agent_system.llm.models import ChatMessage, LLMRateLimitError, LLMServerError
 from agent_system.tools.base import ToolServerRegistry
 from agent_system.servers.agent.escalation import StuckEscalator
+from agent_system.servers.agent.mixins.llm_loop.llm_call import LLMCallMixin
 from agent_system.servers.agent.server import Agent
 from agent_system.utils.reasoning_artifacts import produced_by_another_model
 
@@ -779,3 +784,52 @@ async def test_a_signed_tool_call_names_the_model_that_signed_it(system_config):
     assert answered, "fixture: the tool turn is not in the history"
     assert answered[0].tool_calls[0]["extra_content"], "fixture: the signature was not kept"
     assert answered[0].reasoning_model == "m-gemini"
+
+
+class _SharedClient(BatchLLMClient):
+    """The one client of a profile; a call takes, and reports, the time its last message names."""
+
+    model = "shared"
+
+    def __init__(self, streams):
+        self.supports_streaming = lambda: streams
+
+    async def chat_tools(self, messages, tools, cancellation_token=None, status_scope=None):
+        await self._notify_pre_request({})
+        seconds = float(messages[-1].content)
+        await asyncio.sleep(seconds)
+        await self._notify_post_response({"duration_ms": seconds * 1000})
+        self.last_was_batch = seconds > 0.1
+        return {"assistant": {"role": "assistant", "content": "answer"}}
+
+    async def chat_tools_streaming(self, messages, tools, cancellation_token=None, status_scope=None):
+        yield {"type": "final", **await self.chat_tools(messages, tools)}
+
+
+@pytest.mark.parametrize("streams", [True, False], ids=["streaming", "polled"])
+async def test_runs_on_one_client_read_the_facts_of_their_own_call(streams):
+    """Agents of one type share their client: the latency and the batch discount of whichever call ended last went to
+    both runs. A run's tools and hooks work in tasks of their own, so they are asked from one as well."""
+    client = _SharedClient(streams)
+    loop = SimpleNamespace(name="a", _reasoning_loop_config={"enabled": False, "repetition_threshold": 1},
+                           timeouts=None, system_config=SimpleNamespace(status=SimpleNamespace(llm_heartbeat_interval=0)))
+
+    def facts():
+        return client._last_response_duration_ms, client.last_was_batch
+
+    async def run(seconds, start):
+        await asyncio.sleep(start)
+        async for _ in LLMCallMixin._call_llm_with_streaming(
+                loop, client, [ChatMessage(role="user", content=str(seconds))], [], None, 0, list):
+            pass
+        await asyncio.sleep(0.3)        # the other run's call ends meanwhile
+
+        async def hook():
+            return facts()
+
+        return facts(), await asyncio.create_task(hook())
+
+    slow, fast = await asyncio.gather(run(0.2, 0), run(0.05, 0.05))
+    assert slow == ((200.0, True), (200.0, True))
+    assert fast == ((50.0, False), (50.0, False))
+    assert facts() == (200.0, True), "asked from outside any run it is the last call that ended"

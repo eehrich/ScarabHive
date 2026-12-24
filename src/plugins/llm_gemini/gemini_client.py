@@ -18,7 +18,7 @@ from agent_system.llm.tls import httpx_verify
 
 from agent_system.llm.models import ChatMessage, LLMClient, LLMRateLimitError, LLMQuotaExhaustedError
 from agent_system.llm.structured_output import JSON_OBJECT, JSON_SCHEMA, ResponseFormat
-from agent_system.llm.retry_utils import parse_retry_delay, is_rate_limit_error
+from agent_system.llm.retry_utils import asks_too_long, is_rate_limit_error, parse_retry_delay
 from plugins.llm_common.quota import quota_exhausted
 from .gemini_signatures import signature_b64, signed_call, text_signature_details
 from .gemini_request_end import RequestEnd, is_refusal, raise_after_retries
@@ -568,8 +568,11 @@ class GeminiClient(LLMClient):
                     if parsed_delay:
                         wait_time = parsed_delay + 2.0
                     
+                    # Not slept here: while this call sleeps, the fallback chain cannot run.
+                    if asks_too_long(parsed_delay):
+                        wait_time = parsed_delay
                     # Check if we have retries left
-                    if attempt < self.max_retries:
+                    elif attempt < self.max_retries:
                         await report_status(f"Rate limit, waiting {wait_time:.0f}s, retry {attempt + 1}/{self.max_retries}: {self.model}")
                         logger.warning(
                             f"Gemini rate limit hit (429). Waiting {wait_time:.1f}s before retry "
@@ -916,8 +919,11 @@ class GeminiClient(LLMClient):
                     if parsed_delay:
                         wait_time = parsed_delay + 2.0
                     
+                    # Not slept here: while this call sleeps, the fallback chain cannot run.
+                    if asks_too_long(parsed_delay):
+                        wait_time = parsed_delay
                     # Check if we have retries left
-                    if attempt < self.max_retries:
+                    elif attempt < self.max_retries:
                         await report_status(f"Rate limit, waiting {wait_time:.0f}s, retry {attempt + 1}/{self.max_retries}: {self.model}")
                         logger.warning(
                             f"Gemini rate limit hit (429). Waiting {wait_time:.1f}s before retry "

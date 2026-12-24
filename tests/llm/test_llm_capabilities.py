@@ -60,7 +60,6 @@ class TestTheRegistryComesFromTheMergedConfig:
         table comes into existence at all -- and is reachable under both names,
         the config key and the provider string. The gate hits exactly here."""
         monkeypatch.setattr(caps_mod, "_capabilities_registry", {})
-        monkeypatch.setattr(caps_mod, "_registry_loaded", False)
         init_capabilities_registry()
         registry = caps_mod._capabilities_registry
         assert registry, "registry empty — the merged configuration did not load"

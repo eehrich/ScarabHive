@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import random
 import time
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -18,6 +17,7 @@ from agent_system.llm.models import (
     LLMServerError,
 )
 from agent_system.llm.structured_output import ResponseFormat
+from plugins.llm_common.http_status import body_error, body_rate_limit
 from plugins.llm_common.network_errors import (
     NETWORK_ERRORS, failed_after, is_permanent_network_error)
 from plugins.llm_common.refusal import refusal_reason
@@ -166,37 +166,11 @@ class HTTPXNonStreamingMixin:
                             await _report_end(error=error_msg)
                             raise LLMServerError(error_msg, provider="httpx", model=self.model)
 
-                        # Body-level upstream 429 (e.g. OpenRouter proxying upstream
-                        # rate-limit from OpenAI/Gemini Flex). Same backoff schedule
-                        # as HTTP-status 429. Drop service_tier from the *local*
-                        # payload (flex -> standard) on the first 429 so the retry
-                        # tries the standard tier - without mutating self, which
-                        # keeps the singleton clean for parallel requests.
-                        _body_429_msg = self._detect_body_429(response_data)
-                        if _body_429_msg and attempt < self.rate_limit_max_retries:
-                            base = self.rate_limit_backoff * (1.5 ** attempt)
-                            jitter = base * random.uniform(0.0, 0.5)  # noqa: S311 -- jitter, order or load spread, not a secret
-                            backoff_time = 0.0 if req.release_pin(self) else base + jitter
-                            tier_note = ""
-                            if payload.get("service_tier"):
-                                dropped = payload.pop("service_tier")
-                                tier_note = f", dropping service_tier={dropped!r}"
-                            logger.warning(
-                                f"Upstream 429 in response body ({_body_429_msg[:80]}), "
-                                f"retrying in {backoff_time:.0f}s "
-                                f"(attempt {attempt + 1}/{self.rate_limit_max_retries}){tier_note}"
-                            )
-                            await self._report_status(
-                                status_scope,
-                                f"Upstream 429, retry {attempt + 1}/{self.rate_limit_max_retries}: {self.model} (wait {backoff_time:.0f}s)"
-                            )
-                            await self._notify_retry(
-                                "openai_httpx", self.model, url, False,
-                                f"Upstream 429 body-error{tier_note}",
-                                attempt, self.rate_limit_max_retries + 1,
-                            )
-                            req.rate_limit_waits += 1
-                            await self._cancellable_sleep(backoff_time, cancellation_token)
+                        rate_limit = body_rate_limit(body_error(response_data))
+                        if rate_limit:
+                            await self._handle_body_429(
+                                rate_limit, req, attempt=attempt, is_streaming=False,
+                                cancellation_token=cancellation_token, status_scope=status_scope)
                             continue
 
                         # Body-level 400: OpenAI encrypted-reasoning mismatch (rs_*
@@ -384,8 +358,8 @@ class HTTPXNonStreamingMixin:
 
             # Check for provider-level errors returned inside a 200 response body
             # (e.g. OpenRouter proxying upstream errors from Qwen/Alibaba, Gemini, etc.)
-            if "error" in response_data:
-                error_info = response_data["error"]
+            error_info = body_error(response_data)
+            if error_info:
                 error_msg = error_info.get("message", "Unknown upstream error") if isinstance(error_info, dict) else str(error_info)
                 error_code = error_info.get("code", "unknown") if isinstance(error_info, dict) else "unknown"
                 logger.warning(f"Provider returned error in response body: [{error_code}] {error_msg}")

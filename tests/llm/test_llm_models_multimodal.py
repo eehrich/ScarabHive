@@ -2,7 +2,6 @@
 
 from agent_system.llm.models import (
     ChatMessage,
-    ContentType,
     ImageDetail,
     ImageSource,
     ImageContent,
@@ -14,14 +13,6 @@ from agent_system.llm.models import (
 
 class TestContentTypes:
     """Test content type definitions."""
-    
-    def test_content_type_enum(self):
-        """Test ContentType enum values."""
-        assert ContentType.TEXT == "text"
-        assert ContentType.IMAGE == "image"
-        assert ContentType.IMAGE_URL == "image_url"
-        assert ContentType.AUDIO == "audio"
-        assert ContentType.VIDEO == "video"
     
     def test_image_detail_enum(self):
         """Test ImageDetail enum values."""
@@ -126,7 +117,6 @@ class TestChatMessageBackwardCompatibility:
         msg = ChatMessage(role="user", content="Hello")
         assert msg.role == "user"
         assert msg.content == "Hello"
-        assert not msg.is_multimodal()
         assert msg.get_text_content() == "Hello"
     
     def test_tool_call_message(self):
@@ -178,46 +168,7 @@ class TestMultimodalMessages:
             ]
         )
         assert msg.role == "user"
-        assert msg.is_multimodal()
-        assert msg.has_images()
-        assert msg.count_images() == 1
         assert msg.get_text_content() == "What's in this image?"
-    
-    def test_multiple_images_message(self):
-        """Test message with multiple images."""
-        msg = ChatMessage(
-            role="user",
-            content=[
-                {"type": "text", "text": "Compare these images"},
-                {
-                    "type": "image_url",
-                    "image_url": "https://example.com/image1.jpg"
-                },
-                {
-                    "type": "image_url",
-                    "image_url": "https://example.com/image2.jpg"
-                }
-            ]
-        )
-        assert msg.is_multimodal()
-        assert msg.has_images()
-        assert msg.count_images() == 2
-    
-    def test_openai_format_image(self):
-        """Test OpenAI format image message."""
-        msg = ChatMessage(
-            role="user",
-            content=[
-                TextContent(type="text", text="Describe this image"),
-                ImageContent(
-                    type="image_url",
-                    image_url={"url": "https://example.com/image.jpg", "detail": "high"}
-                )
-            ]
-        )
-        assert msg.is_multimodal()
-        assert msg.has_images()
-        assert msg.count_images() == 1
     
     def test_anthropic_format_image(self):
         """Test Anthropic format image message."""
@@ -235,51 +186,8 @@ class TestMultimodalMessages:
                 {"type": "text", "text": "What animal is this?"}
             ]
         )
-        assert msg.is_multimodal()
-        assert msg.has_images()
-        assert msg.count_images() == 1
         assert msg.get_text_content() == "What animal is this?"
     
-    def test_audio_message(self):
-        """Test message with audio content."""
-        msg = ChatMessage(
-            role="user",
-            content=[
-                {"type": "text", "text": "Transcribe this audio"},
-                {
-                    "type": "audio",
-                    "source": {
-                        "type": "base64",
-                        "media_type": "audio/wav",
-                        "data": "audiodata"
-                    }
-                }
-            ]
-        )
-        assert msg.is_multimodal()
-        assert not msg.has_images()
-        assert msg.count_images() == 0
-    
-    def test_video_message(self):
-        """Test message with video content."""
-        msg = ChatMessage(
-            role="user",
-            content=[
-                {"type": "text", "text": "Analyze this video"},
-                {
-                    "type": "video",
-                    "source": {
-                        "type": "base64",
-                        "media_type": "video/mp4",
-                        "data": "videodata"
-                    }
-                }
-            ]
-        )
-        assert msg.is_multimodal()
-        assert not msg.has_images()
-
-
 class TestMessageUtilityMethods:
     """Test utility methods on ChatMessage."""
     
@@ -305,56 +213,6 @@ class TestMessageUtilityMethods:
         msg = ChatMessage(role="assistant", content=None)
         assert msg.get_text_content() == ""
     
-    def test_is_multimodal_text_only(self):
-        """Test is_multimodal returns False for text-only."""
-        msg = ChatMessage(role="user", content="Just text")
-        assert not msg.is_multimodal()
-    
-    def test_is_multimodal_with_image(self):
-        """Test is_multimodal returns True with image."""
-        msg = ChatMessage(
-            role="user",
-            content=[
-                {"type": "text", "text": "Text"},
-                {"type": "image_url", "image_url": "url"}
-            ]
-        )
-        assert msg.is_multimodal()
-    
-    def test_has_images_false(self):
-        """Test has_images returns False when no images."""
-        msg = ChatMessage(role="user", content="No images here")
-        assert not msg.has_images()
-    
-    def test_has_images_true(self):
-        """Test has_images returns True with images."""
-        msg = ChatMessage(
-            role="user",
-            content=[
-                {"type": "image_url", "image_url": "url"}
-            ]
-        )
-        assert msg.has_images()
-    
-    def test_count_images_zero(self):
-        """Test count_images with no images."""
-        msg = ChatMessage(role="user", content="Text only")
-        assert msg.count_images() == 0
-    
-    def test_count_images_multiple(self):
-        """Test count_images with multiple images."""
-        msg = ChatMessage(
-            role="user",
-            content=[
-                {"type": "image_url", "image_url": "url1"},
-                {"type": "text", "text": "Between"},
-                {"type": "image", "source": {"type": "base64", "data": "data"}},
-                {"type": "image_url", "image_url": "url2"}
-            ]
-        )
-        assert msg.count_images() == 3
-
-
 class TestMessageSerialization:
     """Test message serialization/deserialization."""
     
@@ -398,4 +256,3 @@ class TestMessageSerialization:
         msg = ChatMessage(**data)
         assert msg.role == "user"
         assert isinstance(msg.content, list)
-        assert msg.is_multimodal()

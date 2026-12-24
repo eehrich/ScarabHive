@@ -173,28 +173,6 @@ class TestOpenAIVisionMessageFormatting:
 class TestOpenAIVisionIntegration:
     """Integration tests for OpenAI vision support."""
     
-    def test_vision_message_is_multimodal(self):
-        """Test that vision messages are detected as multimodal."""
-        msg = ChatMessage(
-            role="user",
-            content=[
-                {"type": "text", "text": "What's this?"},
-                {"type": "image_url", "image_url": "url"}
-            ]
-        )
-        
-        assert msg.is_multimodal()
-        assert msg.has_images()
-        assert msg.count_images() == 1
-    
-    def test_text_message_not_multimodal(self):
-        """Test that text-only messages are not multimodal."""
-        msg = ChatMessage(role="user", content="Hello")
-        
-        assert not msg.is_multimodal()
-        assert not msg.has_images()
-        assert msg.count_images() == 0
-    
     def test_extract_text_from_vision_message(self):
         """Test extracting text from vision message."""
         msg = ChatMessage(

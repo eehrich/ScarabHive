@@ -2,9 +2,9 @@
 
 The capability table is built from the merged configuration; nothing here is
 hardcoded per model. Bootstrap (InitializationService) builds it from the
-process's LIVE config and a config reload rebuilds it; only a process that
-never bootstrapped (a test, a tool script) falls back to loading the default
-config on first use.
+process's LIVE config and a config reload rebuilds it. A process that never
+bootstrapped (a test, a tool script) has no table: nothing is refused there
+unless it calls ``init_capabilities_registry`` itself.
 """
 from __future__ import annotations
 
@@ -21,10 +21,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _capabilities_registry: dict[str, "ModelCapabilities"] = {}
-_registry_loaded = False
 
-#: What ensure_model_supports() actually reads. Two config entries may share a
-#: provider model string; only a disagreement in THESE fields is ambiguous.
+#: What ensure_model_supports reads. Two config entries may share a provider's model string; they are ambiguous only
+#: where they differ in one of these.
 _INPUT_FLAGS = ("image_input", "audio_input", "video_input")
 
 
@@ -41,12 +40,7 @@ class ModelCapability(str, Enum):
 
 
 class ModelCapabilities(ModelCapabilitiesConfig):
-    """The capability set of a model — the config class plus its one query.
-
-    It used to be a second, field-for-field copy of ModelCapabilitiesConfig
-    (22 identical fields, some with differing defaults). A new capability had
-    to be added twice, and only one of them reached the registry.
-    """
+    """The capability set of a model: the config class plus its one query."""
 
     def has_capability(self, capability: "ModelCapability | str") -> bool:
         if isinstance(capability, str):
@@ -60,13 +54,8 @@ def load_capabilities_from_config(
 ) -> dict[str, ModelCapabilities]:
     """Build the registry from the merged configuration.
 
-    ``config`` is the already loaded configuration -- the one the process
-    runs on; nothing is read then. Without it the configuration at
-    ``config_path`` (default: the default config path) is loaded: config.yaml
-    is the only file read directly; its includes bring llm.yaml,
-    llm_openrouter.yaml and the per-plugin tables — resolved, with `extends`
-    already folded in. Reading a single file would miss the other models AND
-    every unresolved inheritance.
+    ``config`` is the configuration the process runs on; nothing is read then. Without it the one at ``config_path``
+    (None: the default path) is loaded with its includes, since models and what they inherit are spread over them.
     """
     if config is None:
         try:
@@ -89,9 +78,8 @@ def load_capabilities_from_config(
         if actual and actual != name:
             aliases.append((actual, name, caps))
 
-    # A model is also reachable by its provider string — callers know either.
-    # Second pass, because an entry name always outranks somebody else's alias:
-    # 'claude-sonnet-5' was an entry AND the model string of two others.
+    # A model is also reachable by its provider's model string. In a second pass, because an entry of that name
+    # outranks another entry's model string.
     alias_owner: dict[str, str] = {}
     ambiguous: set[str] = set()
     for actual, name, caps in aliases:
@@ -102,8 +90,7 @@ def load_capabilities_from_config(
             alias_owner[actual] = name
             out[actual] = caps
         elif _inputs_of(out[actual]) != _inputs_of(caps):
-            # Dict order would decide which answer the gate gives. Say nothing
-            # rather than flip a coin about what a model can take.
+            # The order in the config would decide the gate's answer, so there is none.
             ambiguous.add(actual)
             logger.warning("'%s' is claimed by '%s' and '%s' with different "
                            "input capabilities — attachments to it stay "
@@ -122,24 +109,17 @@ def init_capabilities_registry(
     config_path: Optional[str | Path] = None, *,
     config: Optional["AgentSystemConfig"] = None,
 ) -> None:
-    """(Re)build the process-wide registry.
-
-    Bootstrap and config reload pass the live ``config``. Loading by path
-    is what a process that never bootstrapped gets: the default path is not
-    necessarily the ``--config`` the process was started with, and
-    load_settings() drops the plugin caches on the way.
+    """(Re)build the process-wide registry, from the live ``config`` where the process has one: a load by path
+    puts config/*.env into the environment and drops the plugin caches.
     """
-    global _capabilities_registry, _registry_loaded
+    global _capabilities_registry
     _capabilities_registry = (load_capabilities_from_config(config=config)
                               if config is not None
                               else load_capabilities_from_config(config_path))
-    _registry_loaded = True
 
 
 def capability_model_name(llm_override: object, agent: object) -> Optional[str]:
-    """The model the attachments will actually reach: the per-request override
-    wins over the agent's default. One rule for the HTTP API, the chat and
-    both command-line entry points."""
+    """The model the attachments will reach, for every entry point: the override of this request, else the agent's."""
     model = getattr(llm_override, "model", None)
     return model or getattr(getattr(agent, "llm", None), "model", None)
 
@@ -149,20 +129,14 @@ def ensure_model_supports(model_name: Optional[str], *, images: int = 0,
     """Check a model against the attachments it is about to receive.
 
     Returns an error message, or None when the model can take them. Every
-    entry point that attaches media must ask — until 2026-08-22 only the HTTP
-    API did, so `agent-cli --audio` handed a recording to text-only models and
-    the error came back from the provider, late and unspecific.
+    entry point that attaches media asks; without it the refusal comes from the
+    provider, late and unspecific.
 
     An unknown model name yields None: the registry is not complete enough to
-    veto a request over a name it has never seen.
+    veto a request over a name it has never seen, and empty without a bootstrap.
     """
     if not model_name:
         return None
-    # Bootstrap filled it from the live config. Without a bootstrap (tests,
-    # tools): once per process, not once per request -- load_settings()
-    # re-reads every YAML file and drops the plugin and inheritance caches.
-    if not _registry_loaded:
-        init_capabilities_registry()
     caps = _capabilities_registry.get(model_name)
     if caps is None:
         logger.warning("No capabilities known for '%s' — attachments pass "

@@ -1,36 +1,20 @@
-"""Structured output: the final answer as JSON that matches a schema (F11).
+"""Structured output: the final answer as JSON that matches a schema.
 
-One provider-neutral request, ``ResponseFormat``, which every client that can
-maps to the field its API has for it -- ``response_format`` (Chat Completions),
-``text.format`` (Responses), ``output_config.format`` (Anthropic),
-``generationConfig.responseJsonSchema`` (Gemini), ``format`` (Ollama).
+One provider-neutral request, ``ResponseFormat``, which every client that can maps to the field its API has for it. The
+wire shapes live with the clients (the OpenAI family's in ``plugins/llm_common/structured_output.py``), not here.
 
 Two statements have to say yes before a client puts that field on the wire:
 
-- the ROUTE: ``LLMClient.response_format_kinds``, the kinds its API has a
-  field for -- a fact about the wire format, the same for every model on it;
-- the MODEL: ``capabilities.structured_output``, declared on the model entry
-  (for a schema AND for plain JSON mode: ``json_mode`` is not read -- its
-  values in the catalogue were never verified), because one route reaches
-  models that differ here (an OpenAI-compatible endpoint may be llama.cpp,
-  OpenRouter has it per model).
+- the route: ``LLMClient.response_format_kinds``, the kinds its API has a field for, the same for every model on it;
+- the model: ``capabilities.structured_output`` on the model entry, because one route reaches models that differ here
+  (an OpenAI-compatible endpoint may be llama.cpp).
 
-Neither is a table of provider names. What neither covers is never dropped
-silently: ``require_response_format`` raises ``StructuredOutputUnsupported``,
-and a caller that asked for ``prompt_fallback`` gets the schema as an
-instruction instead (``instruction_text``). The answer is checked either way
--- a provider's guarantee is not taken on trust, and the fallback has no other.
+What they do not cover is never dropped silently: ``require_response_format`` raises ``StructuredOutputUnsupported``, or
+the caller asked for ``prompt_fallback`` and the model gets the format as an instruction (``instruction_text``). The
+answer is checked either way: a provider's guarantee is not taken on trust, and the fallback has none.
 
-The checks of a schema and of an answer against it run in a process of their
-own (``schema_worker``, started and bounded by ``SchemaWorkerPool``): the
-schema is a client's input, and jsonschema and regex are not built to be
-bounded. This process never runs them on it. ``prepare_response_format`` turns
-a format into one whose schema passed the strict subset; ``check_answer``
-checks an answer.
-
-The core stays free of provider knowledge: the wire shapes of the OpenAI
-family live in ``plugins/llm_common/structured_output.py``, the others with
-their clients.
+The schema is a client's input, and neither jsonschema nor regex is built to be bounded. So the checks of a schema and
+of an answer run in a process of their own (``schema_worker``, started and bounded by ``SchemaWorkerPool``), never here.
 """
 from __future__ import annotations
 
@@ -53,8 +37,8 @@ JSON_SCHEMA = "json_schema"
 JSON_OBJECT = "json_object"
 RESPONSE_FORMAT_KINDS = (JSON_SCHEMA, JSON_OBJECT)
 
-#: The capability flag a model entry declares for each kind. The same for both: a model that takes
-#: a schema takes plain JSON mode too, and ``json_mode`` is a catalogue value nobody verified.
+#: The capability a model entry declares for each kind. The same for both: a model that takes a schema takes plain JSON
+#: mode too, and the catalogue's ``json_mode`` values are not verified.
 CAPABILITY_FLAGS = {JSON_SCHEMA: "structured_output", JSON_OBJECT: "structured_output"}
 
 #: ``error_type`` of a structured run whose step LLM cannot take its response_format, when the
@@ -79,9 +63,8 @@ WORKER_COUNT = 2
 #: Seconds a request waits -- behind its user's earlier requests, then for a free worker -- before it
 #: fails as "busy" (not as the schema's fault).
 QUEUE_DEADLINE = 30.0
-#: How many of one user's requests run in workers at once. One: a user's flood waits in that user's own
-#: queue and holds at most one worker, the others stay free for everyone else. Waiting, not refusing: a
-#: user's two runs whose answers are checked at the same moment must both go through.
+#: How many of one user's requests run in workers at once. One, so that a flood waits in that user's own queue and the
+#: other workers stay free. It waits rather than fails: two runs of a user may have their answers checked at once.
 WORKERS_PER_USER = 1
 #: Seconds an idle worker waits for its next request before it exits (the pool of a loop that ended
 #: without asyncio.run closing it).
@@ -183,8 +166,6 @@ def _is_name(name: Any) -> bool:
             and all(char.isascii() and (char.isalnum() or char in "_-") for char in name))
 
 
-# ------------------------------------------------------------------ capability
-
 def declared_support(capabilities: Any, kind: str) -> bool:
     """Whether a model entry declares the capability for ``kind`` (object, dict or None)."""
     flag = CAPABILITY_FLAGS.get(kind)
@@ -235,8 +216,6 @@ def require_response_format(llm: Any, response_format: Optional[ResponseFormat])
         unsupported_message(llm, response_format),
         model=getattr(llm, "model", None), kind=response_format.type)
 
-
-# ------------------------------------------------------------------ the worker
 
 class SchemaWorkerPool:
     """Up to WORKER_COUNT ``schema_worker`` processes, each request under a wall-clock deadline.
@@ -383,11 +362,10 @@ class SchemaWorkerPool:
         self._idle.clear()
 
 
-#: One pool per event loop -- a subprocess belongs to the loop that started it -- kept ON the loop, so it
-#: goes with it (a dict keyed by the loop kept every loop alive: the pool refers back to it). asyncio.run
-#: closes it before the loop ends (_close_with_the_loop). The workers of a loop ended any other way exit
-#: after WORKER_IDLE_SECONDS, and on Linux from Python 3.12 nothing reaps them then: they stay zombies
-#: until this process ends (measured, Python 3.12.3).
+#: One pool per event loop, because a subprocess belongs to the loop that started it. Kept on the loop, so that it goes
+#: with it: in a dict keyed by the loop, the pool's reference back would keep every loop alive. asyncio.run closes it
+#: before the loop ends (_close_with_the_loop). The workers of a loop ended another way exit after WORKER_IDLE_SECONDS;
+#: on Linux from Python 3.12 nothing reaps them then, and they stay zombies until this process ends.
 _POOL_ATTRIBUTE = "_agent_system_schema_workers"
 
 
@@ -447,8 +425,6 @@ async def prepare_response_format(response_format: ResponseFormat, *, owner: Opt
     return dataclasses.replace(response_format, schema=reply["schema"], checked=True)
 
 
-# ------------------------------------------------------------------ the answer
-
 @dataclass
 class OutputCheck:
     """An answer checked against its format.
@@ -488,7 +464,7 @@ async def check_answer(text: Optional[str], response_format: ResponseFormat, *,
     try:
         prepared = await prepare_response_format(response_format, owner=owner)
         reply = await worker_pool().request({"op": "check", "kind": JSON_SCHEMA, "schema": prepared.schema,
-                                             "name": prepared.name, "text": answer}, CHECK_DEADLINE, owner=owner)
+                                             "text": answer}, CHECK_DEADLINE, owner=owner)
     except (SchemaCheckTimeout, InvalidResponseFormat) as failed:
         # A verdict: this answer, against this schema, cannot be checked in the time a check gets.
         logger.warning("Structured output: the answer could not be checked: %s", failed)

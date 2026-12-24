@@ -1,6 +1,6 @@
 # Caching Systems in AgentSystem
 
-AgentSystem implements multiple caching layers to optimize performance across different components. This document covers the two main caching systems: **Plugin Caching** (file-based caching for plugin operations) and **MCP Tool Caching** (configuration-aware caching for tool discovery).
+AgentSystem implements multiple caching layers to optimize performance across different components. This document covers **Plugin Caching** (file-based caching for plugin operations), **MCP Tool Caching** (configuration-aware caching for tool discovery) and **prompt caching at the model providers**, which the core only steers.
 
 ## Plugin Caching System
 
@@ -468,6 +468,102 @@ When `max_size` is reached:
 - **Strategy**: FIFO (First-In-First-Out)
 - **Behavior**: Oldest entry is removed
 - **Logging**: Evictions logged at DEBUG level
+
+## Prompt caching at the model providers
+
+A provider keeps the beginning of a prompt it has read, and reads it again at a fraction of the price when the next
+request starts with the same bytes. Nothing is cached here; the core only arranges the requests so that this happens. The
+code is `agent_system/llm/cache_key.py` (key, breakpoints, ladder, `cache_control`) and `backend_affinity.py`.
+
+The settings of a model entry or of an agent's `llm_params`:
+
+| Setting | Meaning |
+|---|---|
+| `prompt_cache_key` | OpenAI's routing hint. `auto` derives it per request |
+| `prompt_cache_marker_style` | `openai` (`prompt_cache_breakpoint`), `anthropic` (`cache_control`) or `none` |
+| `prompt_cache_mode` | how the agent calls: `auto`, `multi_turn`, `task_sequence`, `one_shot`, `off` |
+| `prompt_cache_ttl` | how long the agent pauses between calls: `short` (default) or `long` |
+| `prompt_cache_ttl_minutes` | how long the cache of this model lives, for whoever has to judge whether it is still warm |
+| `provider_affinity_minutes` | how long a new run starts on the backend that served its agent type last |
+
+### What `auto` hashes
+
+From GPT-5.6 on, the cache is hit reliably only by a request that carries a `prompt_cache_key`: a byte-identical prefix of
+10,000 tokens without a key read nothing. The key decides on which cache shard a request lands, and one shard takes about
+15 requests per minute.
+
+A fixed key per agent puts all parallel runs of that agent on one shard, where they push each other out. A key per
+session tears apart what belongs together when a pipeline opens a session per step. `prompt_cache_key: auto` therefore
+hashes the prefix itself:
+
+1. all leading system and developer messages, in full;
+2. the first message after them, up to 4,096 characters (about the 1,024 tokens a provider caches at least).
+
+Later turns do not change the key, so a conversation stays on its shard. An agent with a task of its own per run gets a
+key per run, an agent with a generic kickoff message gets one per agent.
+
+Injected messages (`injected_by`) stay out of the hash. A todo list or a restored context is rebuilt on every call, and
+with it in the hash each change would move the run to another shard, away from the unchanged system prompt. The reverse
+holds as well: what is injected does not tell two runs apart. A value that names the run belongs in the system prompt or
+in the task message.
+
+### Breakpoints and the segment ladder
+
+Implicit caching matches only exact repetitions and continuations. Two requests that share a long prefix and differ in
+the middle of their last message read nothing, however long the shared part is. A breakpoint on a content part marks the
+end of a reusable prefix; the hit is the longest prefix of byte-identical complete parts that end in one. OpenAI writes at
+most four prefixes per request and one of them is its own, which leaves three. More markers are accepted: the limit is on
+new writes.
+
+A pipeline puts a sentinel line (`CACHE_BP_SENTINEL`) between the blocks of its task text. Clients whose provider knows
+breakpoints split there, all others take the line out.
+
+`prompt_cache_mode: task_sequence` is for agents that make many single calls with a growing shared prefix. Their task has
+three blocks: static, append-only, volatile. The rules of the ladder in the append-only block follow from the way a
+stored prefix is matched:
+
+- The next request has to repeat the parts and the markers of the one before exactly, and may only append. A marker that
+  moves or is missing ends all reads behind it. So the positions of all earlier markers are kept per key and marked again.
+- A new marker is added only after 4,096 characters of growth: a smaller step would not be cached.
+- After 64 markers none is added, and the growth stays unmarked. Old ones cannot be dropped instead.
+- When the text before the last marker has changed, the ladder starts again: one call without a hit.
+
+### Anthropic's `cache_control`
+
+Everything up to and including a marked block is cached. A request may carry four markers, system, tools and messages
+together; one more is an HTTP 400. The markers go to the end of the system prompt, to the last tool and to the end of the
+conversation, and when there are too many the earliest ones go, because a later one covers what an earlier one covers.
+
+- The end of the conversation is marked for `multi_turn` from the first call on, for `auto` once there is an assistant or
+  tool message. A single call would pay for a write that nobody reads.
+- On the native route a turn that used tools ends in a `tool_result` block, which takes the marker too.
+- A note injected at the end is rebuilt per call, so the marker goes in front of it.
+- `reasoning_details_mode: keep_last` removes the thinking blocks of earlier turns. That changes the prefix, and the
+  conversation cache of a thinking model is written anew on every step. It needs `keep_all`.
+- `prompt_cache_ttl: long` asks for 1 hour: a write costs 2x the input price instead of 1.25x, but only for the tokens
+  that are new since the last call, while a prefix that went cold after 5 minutes is written again as a whole. All markers
+  of a request get the same ttl, because Anthropic wants the longer ones first. On the Responses route none is sent:
+  OpenRouter drops a `cache_control` that carries a ttl there.
+
+GPT-5.6 keeps a prefix for 30 minutes and Gemini's implicit cache for about 3 to 5; neither can be told otherwise.
+
+### Which backend holds the prefix
+
+A gateway serves one model from several backends, and a prompt cache lives on one of them. Within a run the history names
+it (`served_by`). The first call of a run has no history, but its instructions and tools are those of every other run of
+its agent type. Share of the prompt read from the cache on first calls, by the time since the last call of that type:
+
+| Gap | same backend | another backend |
+|---|---|---|
+| under 5 min | 57.8 % | 27.8 % |
+| 5 to 30 min | 22.5 % | 9.0 % |
+| 30 to 60 min | 1.1 % | 8.3 % |
+
+So a new run starts on the backend that lately served its agent type, for `provider_affinity_minutes`, else for
+`prompt_cache_ttl_minutes`, else for 30 minutes. Only free choices of the gateway are remembered. If an answer from a
+backend that was asked for counted too, one failover to a dearer backend would hold every later run of the type there.
+
+The gateway's own means, `session_id`, is described in [llm_catalog.md](llm_catalog.md).
 
 ## Troubleshooting (General)
 

@@ -16,7 +16,7 @@ from agent_system.utils.id import short_id
 from plugins.llm_common.refusal import refusal_reason
 from plugins.llm_common.request_end import ending_error as _ending_error
 
-from .openai_api import _status_of, _usage_dict
+from .openai_api import _error_body, _error_in, _sdk_error, _status_of, _usage_dict
 
 if TYPE_CHECKING:
     from .openai_client import OpenAIAsyncClient
@@ -95,6 +95,9 @@ class OpenAIStreamingMixin:
                     client_any = cast(Any, self._client)
                     # OpenAI SDK's create() is async and returns AsyncStream when awaited
                     stream = await client_any.chat.completions.create(**opts)
+                    error = await _error_body(stream)
+                    if error:
+                        raise _sdk_error(error, self._base_url)
                     stream_iter = stream.__aiter__()
 
                     while True:
@@ -115,6 +118,9 @@ class OpenAIStreamingMixin:
                         choices = chunk.choices if hasattr(chunk, 'choices') else []
                         if not choices:
                             continue
+                        error = _error_in(chunk)
+                        if error:
+                            raise _sdk_error(error, self._base_url)
                         reason = getattr(choices[0], 'finish_reason', None)
                         if isinstance(reason, str):
                             finish_reason = reason

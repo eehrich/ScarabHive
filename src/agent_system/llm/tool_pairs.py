@@ -1,16 +1,11 @@
-"""Which tool results belong to which assistant turn -- by position, not by id alone.
+"""Which tool results belong to which assistant turn: by position, not by id alone.
 
-Every layer that moves, drops or summarises messages must keep an assistant
-with tool_calls together with ALL of its results: half a pair is a 400 from
-every provider, and the broken list is then persisted and re-sent on every
-following step.
+Every layer that moves, drops or summarises messages must keep an assistant with tool_calls together with all of its
+results. Half a pair is a 400 from every provider, and the broken list is persisted and sent again on every step.
 
-Ids are not unique across a history: the Gemini batch client mints
-``call_{name}_{index}``, which repeats across assistant turns. A map
-``tool_call_id -> assistant`` is last-writer-wins and hands an old result to a
-later assistant. A result belongs to the most recent assistant BEFORE it that
-issued its id. (Moved here from context_engineer's compaction, which had it
-right; context_summarizer paired by id.)
+Ids are not unique across a history: a client that makes its own (``call_{name}_{index}``) repeats them in later turns,
+and a map from id to assistant would hand an old result to a later one. A result belongs to the most recent assistant
+before it that issued its id.
 """
 from __future__ import annotations
 

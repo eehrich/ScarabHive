@@ -23,7 +23,7 @@ Protocol: one JSON object per line on stdin, one per line on stdout.
 
   {"op": "prepare", "schema": {...}}
       -> {"ok": true, "schema": {...normalized...}} | {"ok": false, "field": "...", "message": "..."}
-  {"op": "check", "kind": "json_schema"|"json_object", "schema": {...}|null, "name": "...", "text": "..."}
+  {"op": "check", "kind": "json_schema"|"json_object", "schema": {...}|null, "text": "..."}
       -> {"ok": true, "text": "...", "errors": [...], "schema_failed": bool}
 
 An answer carrying ``"retire": true`` is the worker's last: its memory grew past WORKER_MAX_RSS (or
@@ -33,14 +33,13 @@ time: it runs by path, without the package's imports.
 from __future__ import annotations
 
 import json
+import math
 import re
 import sys
 import time
 from contextvars import ContextVar
-from typing import Any, Iterator, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional
 from urllib.parse import unquote
-
-# ------------------------------------------------------------------ limits
 
 #: What a schema may be. Like OpenAI's strict mode: ten levels of nesting, 5000 properties, 1000
 #: enum values; the characters bound the request, and the schema goes out on every call of a run.
@@ -49,10 +48,8 @@ MAX_SCHEMA_DEPTH = 10
 MAX_PROPERTIES = 5_000
 MAX_ENUM_VALUES = 1_000
 MAX_PATTERN_CHARS = 1_000
-#: How far a pattern's counted repeats may be written out (``_repeat_units``). regex's compiler
-#: unrolls the MINIMUM of a repeat (build_REPEAT in _regex.c, the same from 2022.1.18 on; measured:
-#: ``(?:(?:a{120}){120})`` some 14 600 units and 3 MB, one level more 470 MB, ``{0,120}`` nested three
-#: deep nothing). Per pattern, and for all patterns of a schema together: compiling costs by the unit.
+#: How far a pattern's counted repeats may be written out (``_repeat_units``), per pattern and for all patterns of a
+#: schema together: regex's compiler unrolls the minimum of a repeat, and nested ones multiply up to gigabytes.
 MAX_PATTERN_UNITS = 20_000
 MAX_TOTAL_PATTERN_UNITS = 200_000
 #: How many subschemas one value may be checked against through anyOf and ``$ref`` alone
@@ -81,7 +78,7 @@ WORKER_MAX_RSS = 256 * 1024 * 1024
 #: A worker ends itself when one request runs longer than this (SIGALRM, POSIX): the pool kills it far
 #: earlier, but a pool that is gone -- its process killed -- no longer can.
 WORKER_REQUEST_SECONDS = 30
-#: An idle worker nobody asks for this long exits (POSIX): the pool of an event loop that is gone.
+#: An idle worker nobody asks for this long exits: the pool of an event loop that is gone.
 WORKER_IDLE_SECONDS = 300.0
 #: The address-space limit a worker sets itself where the platform enforces one (Linux). macOS takes
 #: RLIMIT_AS without enforcing it: there only the pool's deadline bounds a worker's memory.
@@ -95,21 +92,17 @@ DRAFTS = frozenset(f"{scheme}://json-schema.org/{draft}/schema{tail}"
                    for scheme in ("http", "https")
                    for draft in ("draft/2020-12", "draft/2019-09", "draft-07")
                    for tail in ("", "#"))
-#: How many compiled patterns one check keeps (regex's own cache is not used: 500 entries of large
-#: patterns were half a gigabyte).
+#: How many compiled patterns one check keeps. regex's own cache is not used: its 500 entries may be large patterns.
 _PATTERN_CACHE = 16
-
-# ------------------------------------------------------------------ the subset
 
 #: Keywords a schema object may carry, and what their value has to be.
 _SCHEMA_MAP = "schema map"
-_SCHEMA = "schema"
 _SCHEMA_OR_BOOL = "schema or bool"
 _SCHEMA_LIST = "schema list"
 _ALLOWED: dict[str, str] = {
     "type": "type", "properties": _SCHEMA_MAP, "required": "string list",
     "additionalProperties": _SCHEMA_OR_BOOL, "items": _SCHEMA_OR_BOOL, "prefixItems": _SCHEMA_LIST,
-    "enum": "enum", "const": "any", "anyOf": _SCHEMA_LIST, "$defs": _SCHEMA_MAP, "$ref": "ref",
+    "enum": "enum", "const": "any", "anyOf": _SCHEMA_LIST, "$defs": _SCHEMA_MAP, "$ref": "string",
     "description": "string", "title": "string", "pattern": "pattern", "format": "string",
     "minimum": "number", "maximum": "number", "exclusiveMinimum": "number", "exclusiveMaximum": "number",
     "multipleOf": "positive number",
@@ -189,60 +182,64 @@ def normalize_schema(schema: Any) -> dict:
     return root
 
 
+def _is_type(value: Any) -> bool:
+    names = value if isinstance(value, list) else [value]
+    return (bool(names) and all(isinstance(name, str) and name in _TYPES for name in names)
+            and len(set(names)) == len(names))
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+#: The kinds whose value holds no subschema: whether it fits, and what it must be.
+_PLAIN: dict[str, tuple[Callable[[Any], bool], str]] = {
+    "type": (_is_type, f"one of {sorted(_TYPES)} or a list of them"),
+    "string": (lambda value: isinstance(value, str), "a string"),
+    "string list": (lambda value: isinstance(value, list) and all(isinstance(item, str) for item in value),
+                    "a list of strings"),
+    "enum": (lambda value: isinstance(value, list) and bool(value), "a non-empty list"),
+    "number": (_is_number, "a number"),
+    "positive number": (lambda value: _is_number(value) and value > 0, "a positive number"),
+    "count": (lambda value: isinstance(value, int) and not isinstance(value, bool) and value >= 0,
+              "a non-negative integer"),
+}
+
+
 def _children(key: str, kind: str, value: Any, where: str, depth: int,
               counts: dict[str, int]) -> Iterator[tuple[dict, str, int]]:
     """The subschemas under one keyword, after its value's kind is checked."""
     at = f"{where}/{key}"
-    if kind == _SCHEMA_MAP:
-        if not isinstance(value, dict):
-            raise SchemaRefused(f"{at} must be an object of schemas")
-        if key == "properties":
-            counts["properties"] += len(value)
-        for name, child in value.items():
+    if kind in _PLAIN:
+        fits, what = _PLAIN[kind]
+        if not fits(value):
+            raise SchemaRefused(f"{at} must be {what}")
+        if kind == "enum":
+            counts["enum"] += len(value)
+    elif kind == "any":
+        counts["enum"] += 1
+    elif kind == "pattern":
+        counts["units"] += _check_pattern(value, at)
+    elif kind == _SCHEMA_OR_BOOL:
+        if isinstance(value, dict):
+            yield value, at, depth + 1
+        elif not isinstance(value, bool):
+            raise SchemaRefused(f"{at} must be a schema object or a boolean")
+    else:
+        if kind == _SCHEMA_MAP:
+            if not isinstance(value, dict):
+                raise SchemaRefused(f"{at} must be an object of schemas")
+            if key == "properties":
+                counts["properties"] += len(value)
+            named: Iterable[tuple[Any, Any]] = value.items()
+        else:
+            if not isinstance(value, list) or not value:
+                raise SchemaRefused(f"{at} must be a non-empty list of schemas")
+            named = enumerate(value)
+        for name, child in named:
             if not isinstance(child, dict):
                 raise SchemaRefused(f"{at}/{name} must be a schema object")
             yield child, f"{at}/{name}", depth + 1
-    elif kind in (_SCHEMA, _SCHEMA_OR_BOOL):
-        if isinstance(value, bool) and kind == _SCHEMA_OR_BOOL:
-            return
-        if not isinstance(value, dict):
-            raise SchemaRefused(f"{at} must be a schema object" + (" or a boolean" if kind == _SCHEMA_OR_BOOL else ""))
-        yield value, at, depth + 1
-    elif kind == _SCHEMA_LIST:
-        if not isinstance(value, list) or not value:
-            raise SchemaRefused(f"{at} must be a non-empty list of schemas")
-        for index, child in enumerate(value):
-            if not isinstance(child, dict):
-                raise SchemaRefused(f"{at}/{index} must be a schema object")
-            yield child, f"{at}/{index}", depth + 1
-    elif kind == "type":
-        names = value if isinstance(value, list) else [value]
-        if not names or not all(isinstance(name, str) and name in _TYPES for name in names) \
-                or len(set(names)) != len(names):
-            raise SchemaRefused(f"{at} must be one of {sorted(_TYPES)} or a list of them")
-    elif kind == "string list":
-        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
-            raise SchemaRefused(f"{at} must be a list of strings")
-    elif kind == "enum":
-        if not isinstance(value, list) or not value:
-            raise SchemaRefused(f"{at} must be a non-empty list")
-        counts["enum"] += len(value)
-    elif kind == "any":
-        counts["enum"] += 1
-    elif kind == "string":
-        if not isinstance(value, str):
-            raise SchemaRefused(f"{at} must be a string")
-    elif kind in ("number", "positive number"):
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or (kind == "positive number" and value <= 0):
-            raise SchemaRefused(f"{at} must be a {'positive ' if kind == 'positive number' else ''}number")
-    elif kind == "count":
-        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-            raise SchemaRefused(f"{at} must be a non-negative integer")
-    elif kind == "ref":
-        if not isinstance(value, str):
-            raise SchemaRefused(f"{at} must be a string")
-    elif kind == "pattern":
-        counts["units"] += _check_pattern(value, at)
 
 
 def _check_pattern(pattern: Any, at: str) -> int:
@@ -268,11 +265,10 @@ def _check_pattern(pattern: Any, at: str) -> int:
     return units
 
 
-#: The group openings allowed: non-capturing, lookarounds, and named groups as Python writes them (the
-#: meta-schema's "regex" check compiles with Python's re, which refuses ECMA's ``(?<name>``). Everything
-#: else after ``(?`` -- inline flags (a verbose mode turns ``#`` into comments), comments, recursion,
-#: atomic groups -- is refused: it would also change what _repeat_units reads.
-_GROUP_OPENINGS = ("(?:", "(?=", "(?!", "(?<=", "(?<!", "(?P<")
+#: The group openings allowed: non-capturing, lookarounds, named groups as ECMA-262 and as Python write them. Everything
+#: else after ``(?`` is refused: inline flags (a verbose mode turns ``#`` into comments), comments, recursion, atomic
+#: groups. They would also change what _repeat_units reads.
+_GROUP_OPENINGS = ("(?:", "(?=", "(?!", "(?<", "(?P<")
 
 
 def _unsupported_group(pattern: str) -> Optional[str]:
@@ -309,7 +305,7 @@ def _class_end(pattern: str, start: int) -> int:
 def _repeat_units(pattern: str) -> int:
     """How large a pattern gets with its counted repeats written out -- what regex's compiler builds.
 
-    Groups multiply by the MINIMUM of their repeat -- what regex unrolls (see MAX_PATTERN_UNITS);
+    Groups multiply by the minimum of their repeat, which regex unrolls (see MAX_PATTERN_UNITS);
     ``{0,30000}`` costs nothing, ``{120,}`` as much as ``{120}``. Sequences and alternatives add up (an
     overestimate is fine: the point is the product of nested minimums). Escapes and character classes
     count one each.
@@ -380,7 +376,7 @@ def _check_references(root: dict, nodes: dict[int, dict]) -> None:
 
 
 def _same_value_children(root: dict, node: dict) -> list[dict]:
-    """The subschemas checked against the SAME value as ``node``: its anyOf branches and its $ref."""
+    """The subschemas checked against the same value as ``node``: its anyOf branches and its $ref."""
     children = [child for child in node.get("anyOf", ()) if isinstance(child, dict)]
     if isinstance(node.get("$ref"), str):
         target = _ref_target(root, node["$ref"])
@@ -427,8 +423,8 @@ def _check_meta_schema(schema: dict) -> None:
     from jsonschema.exceptions import SchemaError
 
     try:
-        # No format checker: its "regex" format compiles with Python's re, which does not know what regex
-        # does (\p{L}); _check_pattern compiled every pattern with regex already.
+        # No format checker: its "regex" format compiles with Python's re, which does not know what regex does
+        # (\p{L}, (?<name>...)); _check_pattern compiled every pattern with regex already.
         Draft202012Validator.check_schema(schema, format_checker=None)
     except SchemaError as error:
         where = "/".join(str(part) for part in error.path) or "<root>"
@@ -437,10 +433,8 @@ def _check_meta_schema(schema: dict) -> None:
         raise SchemaRefused(f"the schema cannot be checked: {type(error).__name__}: {error}") from None
 
 
-# ------------------------------------------------------------------ the answer
-
 def strip_whole_fence(answer: str) -> str:
-    """A Markdown fence around the WHOLE answer taken off, nothing else (prose around a JSON block is no
+    """A Markdown fence around the whole answer taken off, nothing else (prose around a JSON block is no
     answer in the format). String operations only."""
     if not (len(answer) >= 6 and answer.startswith("```") and answer.endswith("```")):
         return answer
@@ -461,6 +455,14 @@ def strip_whole_fence(answer: str) -> str:
 def _not_json(constant: str) -> Any:
     """Python's json reads NaN and Infinity; RFC 8259 has neither, and a client's parser refuses them."""
     raise ValueError(f"{constant} is not a JSON value")
+
+
+def _finite(number: str) -> float:
+    """``float``, except that a number too large for one is refused: json would read ``1e400`` as infinity."""
+    value = float(number)
+    if math.isinf(value):
+        raise ValueError(f"{_short(number)} is too large a number")
+    return value
 
 
 def json_depth(value: Any) -> int:
@@ -488,7 +490,7 @@ def parse_answer(text: Optional[str]) -> tuple[str, Any, list[str]]:
     if len(answer) > MAX_ANSWER_CHARS:
         return answer, None, [f"the answer is {len(answer)} characters; at most {MAX_ANSWER_CHARS} are checked"]
     try:
-        value = json.loads(answer, parse_constant=_not_json)
+        value = json.loads(answer, parse_constant=_not_json, parse_float=_finite)
     except (ValueError, RecursionError) as error:
         return answer, None, [f"the answer is not valid JSON: {error}"]
     if json_depth(value) > MAX_ANSWER_DEPTH:
@@ -496,7 +498,7 @@ def parse_answer(text: Optional[str]) -> tuple[str, Any, list[str]]:
     return answer, value, []
 
 
-def check_value(text: Optional[str], kind: str, schema: Optional[dict], name: str = "response") -> dict:
+def check_value(text: Optional[str], kind: str, schema: Optional[dict]) -> dict:
     """``text`` against the format: JSON at all, an object for json_object, the (normalized) schema's
     rules. The answer of a "check" request: text, errors, schema_failed (the schema itself could not be
     applied -- no answer can match, asking again is pointless)."""
@@ -535,12 +537,12 @@ def check_value(text: Optional[str], kind: str, schema: Optional[dict], name: st
 
 
 def _validator(schema: dict) -> Any:
-    """A 2020-12 validator that resolves references inside the schema and NOWHERE else, and matches its
+    """A 2020-12 validator that resolves references inside the schema and nowhere else, and matches its
     patterns with a time limit.
 
-    jsonschema's default registry fetches a reference it does not know (``http://``, ``file://``, with
-    urlopen and no timeout); an empty one turns such a reference into Unresolvable. The subset allows
-    no ``$schema`` below the root, so no subschema switches jsonschema to a class without the limit.
+    jsonschema's default registry fetches a reference it does not know (``http://``, ``file://``, without a timeout); an
+    empty one turns such a reference into Unresolvable. The subset allows no ``$schema`` below the root, so no subschema
+    switches jsonschema to a class without the limit.
     """
     from jsonschema import Draft202012Validator
     from jsonschema.validators import extend
@@ -671,13 +673,10 @@ def _multiple_of(validator: Any, divisor: Any, instance: Any, schema: dict) -> I
         yield ValidationError(f"{instance!r} is not a multiple of {divisor}")
 
 
-#: The keyword jsonschema matches regular expressions in that the subset allows, with a time limit.
-#: (patternProperties and unevaluatedProperties are outside the subset; the drift test pins the places.)
+#: The keywords of the subset that jsonschema would check without a bound, or wrongly.
 _TIMED = {"pattern": _timed_pattern, "anyOf": _any_of, "multipleOf": _multiple_of}
 _TIMED_CLASS: Any = None
 
-
-# ------------------------------------------------------------------ the process
 
 def handle(request: dict) -> dict:
     """One request -> its answer. Never raises for a request's content."""
@@ -695,7 +694,7 @@ def handle(request: dict) -> dict:
                 schema = normalize_schema(schema)
             except SchemaRefused as refused:
                 return {"ok": True, "schema_failed": True, "errors": [f"the schema cannot be applied: {refused}"]}
-        result = check_value(request.get("text"), kind, schema, request.get("name") or "response")
+        result = check_value(request.get("text"), kind, schema)
         # The caller has the text and parses it itself: only the verdict goes back, and stays small.
         return {"ok": True, "errors": result["errors"], "schema_failed": result["schema_failed"]}
     return {"ok": False, "field": "op", "message": f"unknown op {op!r}"}
@@ -724,9 +723,8 @@ def _limit_memory() -> None:
 def _next_line(idle_seconds: float) -> str:
     """The next request line; "" at EOF or after ``idle_seconds`` without one."""
     if idle_seconds > 0 and sys.platform == "win32":
-        # select() takes sockets only there, so the line is read by a thread. Without an idle end a
-        # worker stayed for as long as its pool. One whose time ran out leaves with os._exit: the
-        # reader still blocks in readline, and every reply is flushed already.
+        # select() takes only sockets here, so a thread reads the line. One whose time ran out leaves with
+        # os._exit: the reader still blocks in readline, and every reply is flushed already.
         import os
         import threading
 
@@ -777,8 +775,8 @@ def main() -> None:
         try:
             import regex
 
-            regex.purge()  # a compiled pattern stays in regex's cache: not in this process's
-        except Exception:  # noqa: BLE001
+            regex.purge()  # patterns are compiled past regex's cache; what got in anyway must not pile up
+        except Exception:
             pass
         _alarm(0)
         if _rss() > WORKER_MAX_RSS:

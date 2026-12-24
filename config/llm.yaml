@@ -253,8 +253,9 @@ llm_system:
     # spent all of it thinking and answered nothing (finish_reason=length).
     claude-opus:
       provider: anthropic
-      # Anthropic's default cache ttl, what our cache_control sends; every hit
-      # renews it. 1 h (2x input per write instead of 1.25x) is not wired.
+      # Anthropic's default cache ttl; every hit renews it. An agent whose calls are
+      # minutes apart asks for 1 h with prompt_cache_ttl: long in its llm_params
+      # (2x input per write instead of 1.25x).
       prompt_cache_ttl_minutes: 5
       thinking_request_shape: adaptive   # budget_tokens returns 400 here
       model: claude-opus-5-6

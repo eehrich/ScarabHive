@@ -724,7 +724,7 @@ remote_servers:
 
 **Requirements:**
 - All external connections MUST use HTTPS in production
-- Certificate validation via `network.ssl_verify` (true in the shipped `config/config.yaml`; the model default is false)
+- Certificate validation via `network.ssl_verify` (on unless the config sets it to false)
 - Custom CA certificates: not configurable
 
 **Configuration:**
