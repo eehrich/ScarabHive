@@ -153,7 +153,8 @@ The month is the conversation's own last change. Each zip also carries a
 @{tt}_manifest.json@{utt} with the tree's sessions and the conversation's
 title, agent and dates, so an archive stays readable without the index.
 A restore deletes the zip after the sessions are back; a delete removes
-the index entry and the zip. Files ending in @{tt}.tmp@{utt} are passes
+the index entry, the zip and what was kept beside it for a restore: the
+files the agents handed over and the sessions' file checkpoints. Files ending in @{tt}.tmp@{utt} are passes
 that were killed while writing; a later pass drops them once they are an
 hour old.
 @endnode

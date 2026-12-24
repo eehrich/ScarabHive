@@ -19,6 +19,7 @@ from unittest.mock import Mock
 import pytest
 
 from agent_system.config import AgentSystemConfig, ToolServerConfig
+from plugins.file_ops import symbols
 from plugins.file_ops.server import FileOpsServer
 
 pytestmark = pytest.mark.slow
@@ -604,7 +605,7 @@ async def test_a_store_of_another_document_format_is_rebuilt(tmp_path, tree):
     assert second._index_built, "the first background pass did not finish"
     assert second._vector_store.count(second._collection_name) == built, \
         "the old document stayed next to the new ones"
-    assert json.loads(state.read_text(encoding="utf-8"))["format"] == 2
+    assert json.loads(state.read_text(encoding="utf-8"))["format"] == symbols.DOCUMENT_FORMAT
     await second.stop()
 
 

@@ -127,6 +127,38 @@ async def test_an_after_too_big_to_read_says_so_not_that_it_changed(tmp_path):
         await rig.close()
 
 
+def test_a_long_file_changed_in_many_places_is_matched_only_so_far(monkeypatch):
+    """Each match costs a walk over the rest of the file: out of steps, the rest shows as removed and added."""
+    from plugins.file_checkpoints import diff
+
+    old = [f"line {n}\n" for n in range(300)]
+    new = [line if n % 2 else f"new {n}\n" for n, line in enumerate(old)]
+    whole = diff.render("".join(old).encode(), "".join(new).encode(), "")
+    monkeypatch.setattr(diff, "MAX_DIFF_STEPS", 2000)
+    cut = diff.render("".join(old).encode(), "".join(new).encode(), "before that")
+
+    assert whole["diff"].count("\n-") == 150 and whole["note"] == ""
+    assert cut["note"].startswith("before that Too many places differ"), cut["note"]
+    lines = cut["diff"].splitlines(keepends=True)[2:]
+    assert sum(line[0] == " " for line in lines) < 50, "every line that did not change was still found"
+    assert "-line 0\n" == lines[1] and "+new 0\n" == lines[2] and " line 1\n" == lines[3], lines[:4]
+    assert [ln[1:] for ln in lines if ln[0] in " -"] == old and [ln[1:] for ln in lines if ln[0] in " +"] == new, (
+        "the diff no longer leads from one to the other")
+
+
+def test_a_diff_is_what_difflib_writes():
+    import difflib
+
+    from plugins.file_checkpoints.diff import render
+
+    old = "".join(f"{n}\n" for n in range(40))
+    for new in (old.replace("20\n", ""), "", "first\n" + old, old.replace("3\n", "x\n"), old + "tail"):
+        for one, other in ((old, new), (new, old)):
+            expected = "".join(difflib.unified_diff(one.splitlines(True), other.splitlines(True), "before", "after"))
+            shown = render(one.encode(), other.encode(), "")["diff"]
+            assert shown.replace("\n\\ No newline at end of file\n", "") == expected
+
+
 def test_a_binary_file_keeps_the_note_it_came_with():
     from plugins.file_checkpoints.diff import render
 

@@ -4,29 +4,36 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 import time
 from datetime import datetime, timezone
-from itertools import islice
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from agent_system.llm.message_roles import DEVELOPER
+from agent_system.llm.message_roles import DEVELOPER, opens_a_turn
 from agent_system.utils.fields import field_of
 
 from . import ownership
 from .base import FileOpsBase
 from .ownership import (
+    _Before,
+    _below,
     _due_turn,
-    _is_own,
+    _files_in,
+    _judged,
     _key,
+    _last_answer,
+    _Look,
     _message_time,
     _NoticeState,
     _Own,
-    _own_divergence,
     _own_record,
+    _seen_before,
 )
-from .index_records import latest_per_path
+
+if TYPE_CHECKING:
+    from .search import FileSearchEngine
 
 logger = logging.getLogger(__name__)
 
@@ -58,13 +65,15 @@ class ChangeNotices(FileOpsBase):
         journal is known to be complete (another process's pass reaches it
         only when this one next reads the state). What this session's own
         write tools did is left out while the file still holds what they left
-        (by content: an own edit and the user's before the next pass are one
-        finding, and the user's content makes it news); changes the agent made
-        through a shell are listed too.
+        (by content: an own edit and the user's after it, before the next
+        pass, are one finding, and the user's content makes it news; the
+        user's before it is noticed as the edit is made, _before_own_write);
+        changes the agent made through a shell are listed too.
 
         Once per turn, appended as a developer note behind what the turn
         already holds (tool_preload's results included): append-only, so the
-        cached prefix stays as it was.
+        cached prefix stays as it was. Told is what stands in the history: a
+        note whose model call failed, or whose turn was undone, is told again.
         """
         from agent_system.hooks import HookResult
         from agent_system.llm.models import ChatMessage
@@ -76,6 +85,9 @@ class ChangeNotices(FileOpsBase):
             # From the first call on, so the session's own writes are kept
             # with the sessions a notice looks after.
             state = self._notice_session(session)
+            if state.begun is None:
+                first = next((m for m in messages if opens_a_turn(m)), None)
+                state.begun = _message_time(first) or time.time()
             turn = _due_turn(messages)
             if turn is None:
                 return unchanged
@@ -84,9 +96,10 @@ class ChangeNotices(FileOpsBase):
                 held = self.held_root()
             except ValueError:     # held to a folder it cannot use: told of no other -- and nothing booked as told
                 return unchanged
-            engine = self.search_engine._owner() or self.search_engine
-            if not engine.config.get("enable_semantic_search", True):
+            engine = self._notice_engine()
+            if engine is None:
                 return unchanged
+            state.take_back(_last_answer(messages[:head]))
             if state.since is None:
                 # Not known (a new process): from the last notice's look, which
                 # it carries as its timestamp -- else from the previous turn's
@@ -98,8 +111,7 @@ class ChangeNotices(FileOpsBase):
                 if since is None:
                     return unchanged
                 state.since = since
-            if not engine._vector_store_initialized:
-                engine._init_vector_store()
+            await engine._opened()
             engine._ensure_indexing_started()
             stale = await engine.freshen()
             now = time.time()
@@ -109,39 +121,23 @@ class ChangeNotices(FileOpsBase):
                         if entry not in state.shown]
             own = dict(state.own)         # a write of the session may land meanwhile
 
-            def judge() -> Tuple[List[Tuple[float, str, str]], Dict[str, _Own], List[Tuple[str, _Own]]]:
-                news = [entry for entry in findings if not _is_own(entry, own)]
-                listed = {_key(entry[2]) for entry in news}
-                news.extend((now, kind, path) for kind, path in _own_divergence(own)
-                            if _key(path) not in listed)
-                # Someone else moved a path the session wrote on: told now,
-                # what it holds now is what the agent knows of it -- a later
-                # finding of the same is not news again, a further change is.
-                # A folder it removed keeps its record (its own removals in
-                # there may still be found late); what it holds now is known
-                # from here on.
-                told: Dict[str, _Own] = {}
-                known: List[Tuple[str, _Own]] = []
-                for _, _, path in news:
-                    key = _key(path)
-                    if key not in own:
-                        continue
-                    target = Path(own[key][0])
-                    if target.is_dir():
-                        files = islice((f for f in target.rglob("*") if f.is_file()), ownership._OWN_TREE_FILES)
-                        known.extend((_key(f), _own_record(f)) for f in files)
-                    else:
-                        told[key] = _own_record(target, removed=not os.path.lexists(target))
-                return news, told, known
+            def judge() -> Tuple[List[Tuple[str, str]], Dict[str, _Own], Dict[str, _Own]]:
+                news, told, known = _judged(findings, own, now)
+                # A run held to one folder is told of that folder; no run of a path its tools refuse.
+                roots = [Path(root).resolve() for root in
+                         ([held] if held is not None else self.search_engine.allowed_dirs)]
+                return [change for change in news if engine._may_name(change[1], roots)], told, known
 
-            news, told, known = await asyncio.to_thread(judge)
-            for key, record in told.items():
-                if state.own.get(key) is own[key]:    # else written again meanwhile: that stands
+            changes, told, known = await asyncio.to_thread(judge)
+            look = _Look(now, asked_from, state.shown)
+            for key, record in [*told.items(), *known.items()]:
+                before = state.own.get(key)
+                if before is own.get(key) and (before is None or key in told):  # else written meanwhile: that stands
                     state.own[key] = record
-            for key, record in known:
-                state.own.setdefault(key, record)
+                    look.own[key] = (before, record)
             while len(state.own) > _OWN_LIMIT:
                 state.own.pop(next(iter(state.own)))
+            state.looks.append(look)
 
             # Told (or the agent's own): not again. The boundary moves to
             # where the journal is complete; what lies above it stays listed
@@ -150,9 +146,6 @@ class ChangeNotices(FileOpsBase):
             state.shown = {entry for entry in state.shown | set(findings) if entry[0] > since}
             state.since = since
 
-            changes = latest_per_path(news)
-            if held is not None:   # a run held to one folder is told of that folder
-                changes = [(kind, path) for kind, path in changes if Path(path).is_relative_to(held)]
             if not changes:
                 return unchanged
             hook_config = getattr(context, "hook_config", None) or {}
@@ -178,37 +171,63 @@ class ChangeNotices(FileOpsBase):
             self._notice_state.pop(next(iter(self._notice_state)))
         return state
 
-    async def _remember_own(self, params: Dict[str, Any], written=(), gone=()) -> None:
+    def _notice_engine(self) -> Optional["FileSearchEngine"]:
+        """The engine whose passes the notice hears from; None where semantic search is off, and no pass runs."""
+        engine = self.search_engine._owner() or self.search_engine
+        return engine if engine.config.get("enable_semantic_search", True) else None
+
+    def _own_session(self, params: Dict[str, Any]) -> Optional[str]:
+        """The session whose writes are to be remembered; None when nobody would ask for them."""
+        session = params.get("_session_id")
+        return str(session) if session and self._notice_engine() is not None else None
+
+    async def _before_own_write(self, params: Dict[str, Any], path: Path) -> Optional[_Before]:
+        """What stands at *path*, or what of a folder there, just before this instance's tools change or move it --
+        for _remember_own, which cannot tell afterwards whose the rest of the change was. Never raises."""
+        session, engine = self._own_session(params), self._notice_engine()
+        if session is None or engine is None:
+            return None
+        state = self._notice_state.get(session) or self._unclaimed.get(session) or _NoticeState()
+        try:
+            return await asyncio.to_thread(_seen_before, path, dict(state.own), state.begun, time.time(),
+                                           engine.has_booked)
+        except Exception as e:  # noqa: BLE001 - the write goes on without it
+            logger.debug("%s: state before an own write not read: %s", self.name, e)
+            return None
+
+    async def _remember_own(self, params: Dict[str, Any], written=(), moved=(), gone=(),
+                            before: Optional[_Before] = None) -> None:
         """What a successful write of this instance's tools left, per session:
         the changed-files notice leaves out a finding the file still matches.
+        *written* has new text, *moved* the text it had, in another place.
 
         Per session, because sessions share an instance: one agent's edit is
         news to another. Kept in memory -- after a restart the agent's last
         edits are listed once as somebody else's. Never raises: the write it
         follows has succeeded."""
-        session = params.get("_session_id")
-        if not session:
+        session = self._own_session(params)
+        if session is None:
             return
+        at = before.at if before is not None else time.time()
+        seen, over = (before.since, before.over) if before is not None else ({}, set())
 
-        def digests() -> List[Tuple[str, _Own]]:
-            out = [(_key(path), _own_record(path, removed=True)) for path in gone]
-            for path in written:
-                if path.is_dir():
-                    files = list(islice((f for f in path.rglob("*") if f.is_file()),
-                                        ownership._OWN_TREE_FILES))
-                else:
-                    files = [path]
-                out.extend((_key(f), _own_record(f)) for f in files)
+        def records() -> List[Tuple[str, _Own]]:
+            out = [(_key(path), _Own(str(path), None, None, at)) for path in gone]
+            left = [ownership._DIGEST_TOTAL_BYTES]
+            for path in (*written, *moved):
+                for file in _files_in(path):
+                    name = _below(file, path)
+                    record = _own_record(file, seen.get(name, at), left)
+                    out.append((_key(file), record._replace(over=path in written or name in over)))
             return out
 
         try:
             # Read in a thread (a moved folder may hold thousands of files),
             # applied here on the loop, where the hook reads the same dict.
-            updates = await asyncio.to_thread(digests)
+            updates = await asyncio.to_thread(records)
         except Exception as e:  # noqa: BLE001 - a lost record only lists the edit
             logger.debug("%s: own write not remembered: %s", self.name, e)
             return
-        session = str(session)
         if session in self._notice_state:
             own = self._notice_session(session).own
         else:
@@ -217,15 +236,20 @@ class ChangeNotices(FileOpsBase):
             while len(self._unclaimed) > _NOTICE_SESSIONS:
                 self._unclaimed.pop(next(iter(self._unclaimed)))
             own = aside.own
-        for key, value in updates:
-            if value[1] is None:
-                # Removed: what its own writes left below is gone with it.
-                below = key + os.sep
-                for inner in [k for k in own if k.startswith(below)]:
-                    del own[inner]
-            own.pop(key, None)
-            own[key] = value
         fresh = {key for key, _ in updates}
+        for key, record in updates:
+            last = own.pop(key, None)
+            starts = [last.since] if last is not None else []
+            if record.digest is None:
+                # Removed: what its own writes left below is gone with it, and
+                # what passes found of it since then stays its own.
+                below = key + os.sep
+                starts += [own.pop(inner).since for inner in [k for k in own if k.startswith(below) and k not in fresh]]
+                record = record._replace(since=min([at, *starts]))
+            elif record.since == math.inf and before is not None and last is not before.own.get(key):
+                # Not somebody else's: another write of this session came between.
+                record = record._replace(since=min([at, *starts]))
+            own[key] = record
         while len(own) > _OWN_LIMIT:
             oldest = next(iter(own))
             if oldest in fresh:
@@ -258,4 +282,5 @@ class ChangeNotices(FileOpsBase):
         if incomplete:
             text += ("\nThe workspace index is still catching up or has forgotten older "
                      "changes, so this list may be incomplete.")
-        return text + "\nRead a file again before relying on what you saw of it earlier."
+        text += "\nRead a file again before relying on what you saw of it earlier."
+        return text.encode("utf-8", "backslashreplace").decode("utf-8")     # a name need not be text (POSIX)

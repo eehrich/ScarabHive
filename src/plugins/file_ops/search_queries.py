@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import fnmatch
 import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -14,6 +13,7 @@ from agent_system.utils.vector_store import (
 
 from . import index_pass, textsearch
 from .index_driver import IndexDriver
+from .search_globs import path_matches, relativize_pattern
 
 logger = logging.getLogger(__name__)
 
@@ -140,7 +140,8 @@ class SearchQueries(IndexDriver):
         Args:
             query: Natural language search query
             max_results: Maximum number of results to return
-            filter_pattern: Optional file pattern to filter results (e.g., '*.py')
+            filter_pattern: Optional glob for the files of the results, read as
+                    grep_search reads its include_pattern ('*.py', 'src/**/*.py')
             roots: Only hits inside these folders (a call held to one folder);
                     None: the whole index. Narrows like the filter, fetched deeper.
 
@@ -174,29 +175,33 @@ class SearchQueries(IndexDriver):
             # parameter mean what it looks like it means.
             # Held to a folder (roots), the same: the nearest of the whole tree
             # lie elsewhere as a rule.
-            fetch = min(max_results * 10, 200) if filter_pattern or roots else max_results
-            held = [Path(root).resolve() for root in roots or ()]
-            results = await self._query_index(query, fetch)
-
-            if not results["ids"] or len(results["ids"]) == 0:
-                return self._mark_partial({
-                    "status": "success",
-                    "query": query,
-                    "results": [],
-                    "count": 0,
-                    "message": "No files found"
-                }, stale)
-
-            matches, gone = self._semantic_hits(results, filter_pattern, held)
+            deeper = min(max_results * 10, 200)
+            fetch = deeper if filter_pattern or roots else max_results
+            looked: Dict[str, Tuple[bool, bool]] = {}
+            while True:
+                results = await self._query_index(query, fetch)
+                if not results["ids"] or len(results["ids"]) == 0:
+                    return self._mark_partial({
+                        "status": "success",
+                        "query": query,
+                        "results": [],
+                        "count": 0,
+                        "message": "No files found"
+                    }, stale)
+                matches, gone, looked_at = await asyncio.to_thread(
+                    self._semantic_hits, results, filter_pattern, roots, looked)
+                if len(matches) >= max_results or looked_at < fetch or fetch >= deeper:
+                    break
+                fetch = deeper       # some of the nearest are gone, or lie where this instance may not look
             # Sort by similarity score (highest first), then cut to what was
             # asked for -- the deeper fetch above is for the filter, not for
             # the caller.
             matches.sort(key=lambda x: x["similarity_score"], reverse=True)
             matches = matches[:max_results]
 
-            if (filter_pattern or held) and not matches:
+            if not matches:
                 return self._mark_partial(
-                    self._nothing_matched(query, fetch, filter_pattern, held, gone), stale)
+                    self._nothing_matched(query, looked_at, filter_pattern, roots, gone), stale)
 
             return self._mark_partial({
                 "status": "success",
@@ -245,12 +250,13 @@ class SearchQueries(IndexDriver):
             # A reader runs no pass, so on its own it answered from an
             # index it could not know to be stale. Its builder in this
             # process can: the coder's sub-agents search through a reader.
-            return self._within_sandbox(
-                await owner.semantic_search(query, max_results, filter_pattern, roots=roots), roots)
+            # Asked for what lies in the reader's own folders, where the
+            # builder's are others: the rest is not the reader's to see.
+            if not roots and set(map(Path, self.allowed_dirs)) != set(map(Path, owner.allowed_dirs)):
+                roots = self.allowed_dirs
+            return await owner.semantic_search(query, max_results, filter_pattern, roots=roots)
 
-        # Initialize VectorStore if needed
-        if not self._vector_store_initialized:
-            self._init_vector_store()
+        await self._opened()
 
         # Semantic search is the ONLY consumer of the index since glob and
         # grep stopped waiting for it, so this is where `enable_indexing`
@@ -353,12 +359,27 @@ class SearchQueries(IndexDriver):
         return results
 
     def _semantic_hits(self, results: Dict[str, Any], filter_pattern: Optional[str],
-                       held: List[Path]) -> Tuple[List[Dict[str, Any]], int]:
-        """The hits the filter and the folders let through, each at the first of its places that still
-        exists, with the files of the same content; and how many were in files that are gone."""
-        def inside(path: str) -> bool:
-            target = Path(path)
-            return not held or any(target == root or root in target.parents for root in held)
+                       held: Optional[List[Path]], looked: Dict[str, Tuple[bool, bool]],
+                       ) -> Tuple[List[Dict[str, Any]], int, int]:
+        """The hits the filter and the folders -- *held*, else all this instance may read -- let through, each at
+        the first of its places that still exists, with the files of the same content; how many were in files
+        that are gone; and how many documents were looked at. Blocking: it asks the disk about every place, once --
+        *looked* keeps the answers for the next call of the same search."""
+        roots = textsearch.deduplicate_roots(held or self.allowed_dirs)
+        patterns = [(root, relativize_pattern(filter_pattern, root)) for root in roots] if filter_pattern else []
+
+        def look(path: str) -> Tuple[bool, bool]:
+            """Whether an answer may name *path*, and whether it is a file."""
+            if path not in looked:
+                may = self._may_name(path, roots)
+                looked[path] = (may, may and Path(path).is_file())
+            return looked[path]
+
+        def wanted(path: str) -> bool:
+            file = Path(path)
+            return not filter_pattern or any(
+                path_matches(file.relative_to(root).as_posix(), file.name, pattern)
+                for root, pattern in patterns if file.is_relative_to(root))
 
         # Format results - VectorStore returns list-of-lists for batch query interface
         # Extract first batch since we only query once
@@ -375,17 +396,18 @@ class SearchQueries(IndexDriver):
         # Files with the same content as a hit: they have no documents of
         # their own (see _run_index_pass), so a hit names them.
         twins: Dict[str, List[str]] = {}
-        if self.file_aliases:
+        aliases, hashes = set(self.file_aliases), dict(self.file_hashes)   # a pass changes both meanwhile
+        if aliases:
             by_digest: Dict[str, List[str]] = {}
-            for alias in self.file_aliases:
-                by_digest.setdefault(self.file_hashes.get(alias, ""), []).append(str(alias))
-            for original, digest in self.file_hashes.items():
-                if original not in self.file_aliases and digest in by_digest:
+            for alias in aliases:
+                by_digest.setdefault(hashes.get(alias, ""), []).append(str(alias))
+            for original, digest in hashes.items():
+                if original not in aliases and digest in by_digest:
                     twins[str(original)] = sorted(by_digest[digest])
 
         gone = 0
         for i in range(len(ids)):
-            metadata = metadatas[i] if i < len(metadatas) else {}
+            metadata = (metadatas[i] if i < len(metadatas) else None) or {}
             # The id carries the line ("path#42"); the path itself comes
             # from the metadata, so a filter still matches on the file.
             file_path = metadata.get("file_path") or str(ids[i]).rsplit("#", 1)[0]
@@ -393,24 +415,12 @@ class SearchQueries(IndexDriver):
             # The hit is reported at the first of its places that the
             # filter wants and that still exists: a document can outlive
             # its file by one pass, and a filter may name a copy.
-            #
-            # The filter is held against the file NAME as well as the whole
-            # path: the stored path is absolute, so "test_*.py" -- the
-            # obvious way to ask for tests -- matched nothing at all and
-            # the tool answered with an empty result instead of saying the
-            # pattern was the problem. "*.py" worked only because fnmatch
-            # lets * cross separators.
-            places = [file_path] + [twin for twin in twins.get(file_path, []) if inside(twin)]
-            place = next((candidate for candidate in places
-                          if inside(candidate) and (not filter_pattern
-                              or fnmatch.fnmatch(candidate, filter_pattern)
-                              or fnmatch.fnmatch(Path(candidate).name, filter_pattern))
-                          and Path(candidate).is_file()), None)
+            places = [candidate for candidate in [file_path, *twins.get(file_path, [])] if look(candidate)[0]]
+            place = next((candidate for candidate in places if look(candidate)[1] and wanted(candidate)), None)
             if place is None:
-                gone += not any(Path(candidate).is_file() for candidate in places)
+                gone += bool(places) and not any(look(candidate)[1] for candidate in places)
                 continue
-            others = [candidate for candidate in places if candidate != place and inside(candidate)]
-            file_path = place
+            others = [candidate for candidate in places if candidate != place]
 
             # Calculate similarity score from distance
             # ChromaDB uses squared L2 distance (0 = identical, larger = less similar)
@@ -419,8 +429,8 @@ class SearchQueries(IndexDriver):
             similarity = 1.0 / (1.0 + distance)
 
             matches.append({
-                "file_path": file_path,
-                "filename": metadata.get("filename", Path(file_path).name),
+                "file_path": place,
+                "filename": Path(place).name,
                 # What makes a hit actionable: the line to read and the
                 # name of what sits there. Without them the caller gets a
                 # file and has to read all of it to find out why it won.
@@ -429,14 +439,14 @@ class SearchQueries(IndexDriver):
                 "similarity_score": round(similarity, 4),
                 "distance": round(distance, 4),  # Include raw distance for debugging
                 "size_bytes": int(metadata.get("size_bytes", 0)),
-                "extension": metadata.get("extension", ""),
+                "extension": Path(place).suffix,
                 **({"same_content": others[:3], "same_content_count": len(others)}
                    if others else {}),
             })
-        return matches, gone
+        return matches, gone, len(ids)
 
     @staticmethod
-    def _nothing_matched(query: str, fetch: int, filter_pattern: Optional[str], held: List[Path],
+    def _nothing_matched(query: str, looked_at: int, filter_pattern: Optional[str], held: Optional[List[Path]],
                          gone: int) -> Dict[str, Any]:
         """The answer when the nearest documents lie outside the filter or the folders."""
         # "Nothing matched the filter" is a different answer from
@@ -446,13 +456,14 @@ class SearchQueries(IndexDriver):
                      "drops them on its next pass." if gone else "")
         wanted = " and ".join(
             ([f"whose path or name matches '{filter_pattern}'"] if filter_pattern else [])
-            + ([f"inside {', '.join(map(str, held))}"] if held else []))
+            + ([f"inside {', '.join(map(str, held))}"] if held else [])
+            or ["in a file this tool may read"])
         advice = (" Try the same query without the filter." if filter_pattern
-                  else " Use grep_search for this folder.")
+                  else " Use grep_search for this folder." if held else " Use grep_search.")
         return {
             "status": "success",
             "query": query,
             "results": [],
             "count": 0,
-            "message": f"The {fetch} nearest symbols contain none {wanted}.{gone_note}{advice}",
+            "message": f"The {looked_at} nearest symbols contain none {wanted}.{gone_note}{advice}",
         }

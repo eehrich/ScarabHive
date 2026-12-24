@@ -216,7 +216,7 @@ class SqliteVecBackend(VectorBackend):
         )
         return cursor.fetchone()[0]
 
-    def delete_collection(self, name: str) -> None:
+    def delete_collection(self, name: str) -> bool:
         """Delete an entire collection."""
         try:
             _checked(name)
@@ -227,8 +227,10 @@ class SqliteVecBackend(VectorBackend):
             conn.execute(f"DROP TABLE IF EXISTS meta_{name}")
             conn.commit()
             logger.info(f"Deleted sqlite-vec tables: vec_{name}, meta_{name}")
+            return True
         except Exception as e:
             logger.warning(f"Failed to delete sqlite-vec table vec_{name}: {e}")
+            return False
 
     def reset(self) -> None:
         """Reset/clear all data (for testing)."""

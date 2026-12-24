@@ -257,20 +257,18 @@ async def test_a_temp_name_taken_after_all_is_refused_and_left_alone(file_ops_se
 @pytest.mark.asyncio
 async def test_a_write_cancelled_while_it_opens_leaves_no_temp_file(tmp_allowed_dir, monkeypatch):
     """The temp is opened in the thread pool; a cancel that came meanwhile left
-    it behind -- with random names, one more per cancel."""
+    it behind -- with random names, one more per cancel. The write is over when
+    the cancel is raised: nothing is waited for here."""
     import asyncio
     import time
 
-    from aiofiles import threadpool
-    from plugins.file_ops import operations
-
-    real_open = threadpool.sync_open
+    from plugins.file_ops import operations, safe_write
 
     def slow_open(*args, **kwargs):
         time.sleep(0.3)          # a slow disk, a network mount
-        return real_open(*args, **kwargs)
+        return open(*args, **kwargs)
 
-    monkeypatch.setattr(threadpool, "sync_open", slow_open)
+    monkeypatch.setattr(safe_write, "open", slow_open, raising=False)
     target = tmp_allowed_dir / "notes.md"
     target.write_text("old")
 
@@ -279,7 +277,6 @@ async def test_a_write_cancelled_while_it_opens_leaves_no_temp_file(tmp_allowed_
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    await asyncio.sleep(0.5)     # the thread's open has finished by now
 
     assert sorted(p.name for p in tmp_allowed_dir.iterdir()) == ["notes.md"]
     assert target.read_text() == "old"

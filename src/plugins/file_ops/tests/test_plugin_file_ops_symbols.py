@@ -7,6 +7,9 @@ just a file half of which cannot be found.
 """
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 from plugins.file_ops import symbols
@@ -140,3 +143,106 @@ def test_a_heading_with_no_body_is_still_one_document_and_no_more():
     """
     docs = symbols.documents(Path("b.md"), "# One\n\n\n\n## Two\n\n\n")
     assert labels(docs) == ["One", "Two"]
+
+
+# --- what a parser, a heading and a window take for what -------------------------------------------------------------
+
+def test_a_file_the_parser_gives_up_on_is_indexed_in_windows():
+    """MemoryError ("Parser stack overflowed"), not SyntaxError: one such file ended the index for good."""
+    chain = "def dispatch(op):\n    if op == 0:\n        return 0\n" + "".join(
+        f"    elif op == {i}:\n        return {i}\n" for i in range(1, 6000))
+    docs = symbols.documents(Path("dispatch.py"), chain)
+    assert docs[0].label.startswith("lines ") and "def dispatch" in docs[0].text
+
+
+def test_definitions_under_a_condition_or_a_try_are_indexed():
+    text = (
+        "import sys\n"
+        "try:\n    import tomllib\nexcept ImportError:\n    def load_toml(path):\n        return None\n"
+        "if sys.platform == 'win32':\n    class Clipboard:\n"
+        "        with open('x'):\n            def paste(self):\n                pass\n"
+        "else:\n    def clipboard(name):\n        def helper():\n            pass\n")
+    docs = symbols.documents(Path("nested.py"), text)
+    assert [(d.line, d.label) for d in docs] == [
+        (5, "def load_toml(path)"), (8, "class Clipboard()"), (10, "def Clipboard.paste(self)"),
+        (13, "def clipboard(name)")]
+
+
+def test_a_definition_at_the_end_of_a_long_elif_chain_is_reached():
+    """Every branch nests one level deeper."""
+    chain = "if x == 0:\n    pass\n" + "".join(f"elif x == {i}:\n    pass\n" for i in range(1, 1500))
+    docs = symbols.documents(Path("chain.py"), chain + "else:\n    def last():\n        pass\n")
+    assert labels(docs) == ["def last()"]
+
+
+def test_a_comment_in_a_code_block_is_no_heading():
+    text = ("# Install\n```bash\n# first the tools\nmake\n~~~\n# still code\n````\n"
+            "text\n~~~\n# also code\n```\n# and this\n~~~~\n## Use\n"
+            "- a list\n    ```sh\n# not indented, still code\n    ```\n#hashtag\n")
+    docs = symbols.documents(Path("r.md"), text)
+    assert [(d.line, d.label) for d in docs] == [(1, "Install"), (14, "Use")]
+    assert "# first the tools" in docs[0].text
+
+
+def test_an_underlined_title_is_the_heading_not_its_underline():
+    docs = symbols.documents(Path("r.rst"), "Overview\n========\nfirst\n\nDetails\n-------\nsecond\n")
+    assert [(d.line, d.label) for d in docs] == [(1, "Overview"), (5, "Details")]
+    docs = symbols.documents(Path("r.md"), "Overview\n===\nfirst\n\nno title\n---\nsecond\n")
+    assert [(d.line, d.label) for d in docs] == [(1, "Overview")]
+
+
+def test_a_long_section_is_indexed_to_its_end():
+    body = "\n".join(f"sentence number {i} about the kettle" for i in range(100))
+    docs = symbols.documents(Path("r.md"), f"intro\n\n## Kettles\n{body}\n## End\nx\n")
+    kettles = [d for d in docs if d.label == "Kettles"]
+    assert len(kettles) > 3 and kettles[0].line == 3
+    assert any("sentence number 99 " in d.text for d in kettles)
+    lines = f"intro\n\n## Kettles\n{body}".split("\n")
+    assert all(lines[d.line - 1].lstrip("# ") in d.text for d in kettles), "a hit names a line its text does not start at"
+    assert all(len(d.text) <= symbols.MAX_BODY_CHARS + 50 for d in kettles)
+
+
+def test_a_file_with_headings_and_its_windows_are_capped_like_any_text():
+    body = "\n".join(f"sentence number {i} about the kettle" for i in range(6000))
+    docs = symbols.documents(Path("book.md"), f"# One\n{body}\n# Last\nx\n")
+    assert [docs[0].label, docs[-1].label] == ["One", "Last"], "a heading was dropped"
+    assert len(docs) == symbols.MAX_WINDOWS_PER_FILE + 2
+
+
+def test_text_of_an_unknown_suffix_is_indexed_to_its_end():
+    text = "\n".join(f"step {i}: heat the water" for i in range(200))
+    docs = symbols.documents(Path("notes.adoc"), text)
+    assert len(docs) > 5 and "step 199:" in docs[-1].text
+
+
+def test_long_lines_are_cut_into_pieces_not_off():
+    """A paragraph per line, as prose is often written: twenty of them are far more than one document holds."""
+    text = "\n".join(f"paragraph {i} " + "word " * 200 + f"end{i}" for i in range(6))
+    docs = symbols.documents(Path("book.txt"), text)
+    assert all(any(f"end{i}" in d.text for d in docs) for i in range(6))
+    minified = symbols.documents(Path("app.js"), "x=1;" * 100_000)
+    assert len(minified) <= symbols.MAX_LINE_CHARS // symbols.MAX_BODY_CHARS + 1, "machine-made: its head is enough"
+
+
+def test_a_form_feed_is_no_line_end():
+    """grep_search and read_file count lines by the newline alone."""
+    text = "\n".join(["one\x0cstill one", "x\u2028y", "a\x1cb"] + [f"line {i}" for i in range(4, 60)])
+    docs = symbols.documents(Path("ff.txt"), text)
+    lines = text.split("\n")
+    assert all(d.text.split("\n")[2] == lines[d.line - 1] for d in docs)
+
+
+def test_half_a_character_in_a_docstring_reaches_no_store():
+    [doc] = symbols.documents(Path("esc.py"), 'def f():\n    "caf\\udce9"\n')
+    doc.text.encode("utf-8")
+
+
+def test_a_bad_escape_in_an_indexed_file_is_not_printed(tmp_path):
+    """Python prints a SyntaxWarning to stderr for each: lines about somebody's file in the terminal of the agent."""
+    code = ("from pathlib import Path\nfrom plugins.file_ops import symbols\n"
+            "assert symbols.documents(Path('a.py'), 'import re\\nx = \"\\\\d+\"\\ndef f(): pass\\n')\n")
+    source = Path(symbols.__file__).parents[2]
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60,
+                          env={**os.environ, "PYTHONPATH": str(source), "AGENT_DATA_DIR": str(tmp_path)})
+    assert done.returncode == 0, done.stderr
+    assert "SyntaxWarning" not in done.stderr

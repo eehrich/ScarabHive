@@ -26,11 +26,15 @@ too. "Revert" undoes that checkpoint's changes alone, or, on a file, that
 file's change alone; the later checkpoints stay. A file a later checkpoint
 changed again is refused like one changed outside the agent, and put back
 only when asked once more -- that checkpoint then no longer lists its change
-of the file, which is gone from the disk. A checkpoint that recorded no file, only counted
-calls that may have changed some (a coding CLI's run), is one line. A file,
-or all files of a checkpoint, can be marked reviewed -- a help to find
-one's way, kept in that browser only; what is reviewed offers nothing to
-put back, and "Hide reviewed" leaves it out. A later change to the file in
+of the file, which is gone from the disk. A file a later checkpoint already
+changed back is not written and stays listed: with the later one undone, this
+checkpoint is the way to what was there first. A diff is cut at 4,000 lines;
+of a long file changed in very many places it may show lines that did not
+change as removed and added, and says so. A checkpoint that recorded no file,
+only counted calls that may have changed some (a coding CLI's run), is one
+line. A file, or all files of a checkpoint, can be marked reviewed -- a help
+to find one's way, kept in that browser only; what is reviewed offers nothing
+to put back, and "Hide reviewed" leaves it out. A later change to the file in
 the same checkpoint takes the mark off. The panel reloads by itself as a
 run of the session changes something; the reload button reloads at once.
 
@@ -77,7 +81,7 @@ still holds, as with plain @{tt}/undo@{utt}.
 File checkpoints -- /rewind <n> puts the files back as they were before checkpoint n:
    3  turn 2: "add a config loader"
       2 file(s): created src/config.py, modified src/main.py
-   5  dropped turn (after turn 2): "try it with yaml"
+   5  no longer in the conversation (after turn 2): "try it with yaml"
       1 file(s): modified src/config.py
     Not tracked: coder_shell_execute x2 -- whatever they changed is still as they left it.
 @{body}
@@ -85,9 +89,10 @@ File checkpoints -- /rewind <n> puts the files back as they were before checkpoi
 One entry per turn that changed files, oldest first, with the question that
 opened it and up to five of its files. The number is the record's own and
 never shifts: when an old checkpoint is forgotten, @{tt}/rewind 5@{utt}
-still means the same one -- so numbers have gaps. A "dropped turn" is one
-@{tt}/undo@{utt} took out of the conversation without its files; its changes
-are still on disk, and a rewind to a turn before it undoes them too.
+still means the same one -- so numbers have gaps. A turn "no longer in the
+conversation" was taken out of it by @{tt}/undo@{utt} without its files, or
+by a compaction; its changes are still on disk, and a rewind to a turn before
+it undoes them too.
 
 @{h2}What the answer says
 
@@ -95,13 +100,16 @@ A rewind answers with one of four results:
 
 @{table}
 Result | Meaning
-rewound | every recorded change since the checkpoint is undone; "put back" and "removed" name the files
-nothing | no file needed putting back
+rewound | what the agent changed since the checkpoint is undone; "put back" and "removed" name the files, "Not put back" those whose earlier content was never kept (after @{tt}overwrite@{utt})
+nothing | no file needed putting back -- or, after @{tt}overwrite@{utt}, none of the named ones ever can be
 refused | nothing was touched; the files that stopped it are named with the reason
-partial | the rest was put back; the named files were not, and stay recorded -- rewind again once the reason is gone
+partial | some files were not put back, or none was; they are named, and "Still recorded" counts the ones that can be yet -- rewind again, with the number the answer gives, once the reason is gone
 @{body}
 
-A number that names no checkpoint answers with the numbers there are.
+The number to go on with after a partial rewind need not be the one you
+asked for: a checkpoint with nothing left to put back is forgotten, and the
+first that still has something takes up the rest. A number that names no
+checkpoint answers with the numbers there are.
 
 @{tt}/undo files@{utt} drops the exchange only after "rewound" or
 "nothing". After "refused" or "partial" the exchange stays, so you can look
@@ -128,20 +136,27 @@ files are put back.
 
 For every path changed since the checkpoint, the target is the state before
 the agent's first change, and the plugin knows the state the agent's last
-change left. It compares both with the disk before it writes anything.
+change left. It compares both with the disk before it writes anything. Where
+the two are the same -- a scratch file made and removed again, a line changed
+and changed back -- there is nothing to undo: whatever stands there now is not
+the agent's, stays, and stops no rewind.
 
 @{h2}Refused -- nothing is touched
 
 @{bullet}
 @{b}Changed outside the agent.@{ub} The file is not what the agent left
 (someone edited it since), or it changed between two of the agent's calls --
-in one turn or between turns. The path is named; @{tt}overwrite@{utt} puts
-it back anyway.
+in one turn or between turns. A call whose run stopped before it was recorded
+what the call left counts the same. The path is named;
+@{tt}overwrite@{utt} puts it back anyway.
 @{b}Cannot be put back.@{ub} Its content was never kept (larger than
 @{tt}max_file_bytes@{utt}, the store was full, it could not be read); a
 directory beyond @{tt}max_entries_per_call@{utt}; the tool server that
 recorded it is not loaded or no longer allows the path; a link now stands in
-its path; a directory that holds files the agent did not create. With
+its path (one the agent put there goes first); a directory that holds files the
+agent did not create. A revert of one
+checkpoint also keeps a directory in which files of a later one stay (of the
+same one, when only the directory is reverted) and names that checkpoint. With
 @{tt}overwrite@{utt} the rest is put back and these are named.
 @{b}A run is going.@{ub} A run of the session, or a sub-agent it started,
 is still working.
@@ -169,8 +184,9 @@ looked at again right before it is written and left as it is if it moved.
 Paths that could not be written (no permission, a file held open by another
 program on Windows) and paths refused for a reason that may pass (server not
 loaded, a link in the path, your files in a directory) stay recorded: the
-answer is "partial", and a later rewind finishes them. What can never come
-back (content not kept) is forgotten with the rest. After a rewind the turns
+answer is "partial" and names the number that takes them up
+(@{tt}/undo files@{utt} is simply repeated). What can never come back
+(content not kept) is forgotten with the rest. After a rewind the turns
 it undid are forgotten; a files-only @{tt}/rewind@{utt} leaves them in the
 conversation.
 
@@ -189,7 +205,7 @@ second's work.
 Tool (server type) | Recorded
 file_ops manage create, delete, move, rename; replace_string_in_file | the state before: content and mode, a link's target, a directory, or "did not exist"; every instance, whatever its name
 media_ops save | the target file, the same way
-terminal execute, coding_cli run_task, blender, godot, audio_ops, image_compose, comfyui, sqlite_query, stategraph machine tools, and untracked_tools | what differs in the directories of the agent's file tools after the call; over the limits counted per turn
+terminal execute, coding_cli run_task, blender, godot, audio_ops, image_compose, image_gen, speech_gen, comfyui, sqlite_query, stategraph machine tools, web_scraper download, ssh_control download_file, mail attachment, forge repo, setup's and okf's writing tools, and untracked_tools | what differs in the directories of the agent's file tools after the call; over the limits counted per turn
 everything else | nothing
 @{body}
 
@@ -198,17 +214,26 @@ everything else | nothing
 one copy; a file nobody touches costs nothing. Identical content is stored
 once (by its SHA-256).
 @{b}Directories.@{ub} A recursive delete, a move or a rename of a directory
-records every entry under it (links not followed), up to
+records every entry under it, up to
 @{tt}max_entries_per_call@{utt}; beyond that, the directory is recorded as
 one whose contents were not kept. Directories a create makes on its way are
 recorded as new.
+@{b}Links.@{ub} A link -- on Windows a junction too -- is recorded as the
+link it is and put back as one; what it leads to is never looked at. A
+delete, a move or a rename of a link acts on the link, and so does its
+record. A file whose folder made way for a link counts as deleted, even if the
+link shows a file of that name: a rewind takes the link away and puts the file
+back. A junction whose folder is gone cannot be made again: it stays
+recorded, as does a symlink the system refuses to make (Windows without the
+right to).
 @{b}The path the tool writes.@{ub} Paths come from the server's own sandbox
 (file_ops' validator, media_ops' sandbox). A path the sandbox refuses is not
 recorded -- the tool refuses it too. A read-only instance records nothing.
 @{b}One file, one record.@{ub} On a case-insensitive file system
 @{tt}Foo.txt@{utt} and @{tt}foo.txt@{utt} are one file: paths are recorded
 under the spelling the directory stores, and a file comes back under the
-name it had.
+name it had. A rename or a move that changes only the case of a name leaves
+that one file as it is: it is counted, not recorded.
 @{b}Calls that changed nothing@{ub} (a replace that did not match) are
 dropped again after the call.
 @{body}
@@ -235,29 +260,43 @@ only where git saw the place, or the cache walked it, and found nothing.
 What the work tree ignored before the call (a build directory and every
 file in it, an @{tt}.env@{utt} the call stopped ignoring), a submodule's
 commit or its place without a repository, a directory that could not be
-read, a name known before only in another case (a rename of case on macOS),
-content git cannot give (an object gone, a smudge filter failing) are not
-known: such a file is left as it is, or listed as one that cannot be put
-back.
+read or git could not list, a name known before only in another case (a
+rename of case on macOS), content git cannot give (an object gone, a smudge
+filter failing) are not known: such a file is left as it is, or listed as
+one that cannot be put back. A file another program holds open for itself is
+told by its size and time: the same before and after, nobody changed it.
+@{b}Never copied:@{ub} the installation's private files (its secrets, the
+user store, the sessions) and the plugin's own store, wherever a tool's
+directory holds them. No file tool reaches them either; a command that does
+is not named for it.
 Files git was told to skip (skip-worktree, assume-unchanged) are copied
 beforehand like changed ones. A work tree inside another (a clone, a
-submodule) is looked at on its own, and so is a directory of the tools that
-its surrounding work tree ignores; a @{tt}git init@{utt} over files that
-were there changes none of them.
+submodule) is looked at on its own, one the call made included, and so is a
+directory of the tools that its surrounding work tree ignores; a
+@{tt}git init@{utt} over files that were there changes none of them. A bare
+repository is git's own data: left out, and named when a branch in it moved.
 @{b}Outside work trees@{ub} every file is kept in a cache
 (@{tt}data/file_checkpoints/.snapshots/<user>/loose@{utt}) and looked at
 again by mtime and size, so a call copies only what changed since. The
-cache can be deleted at any time; the next call fills it again.
+cache can be deleted at any time; the next call fills it again. The cache of
+a directory that is gone is deleted once a day. Two processes of one user
+share a cache; while a call of one runs, the other cleans nothing up.
 @{b}Limits.@{ub} Beyond @{tt}snapshot_max_files@{utt} files or
 @{tt}snapshot_max_bytes@{utt} bytes the call is counted, with the reason
-("... (not recorded: more than 5000 files under ...)"). So is a call whose
-look before was cut off (the hook's timeout) or whose run stopped before
-the call reported back.
+("... (not recorded: more than 5000 files under ...)"); the files are
+counted before the first is read. A look that ran out of time (40 seconds)
+is given up too, and the next one goes on from what it read. Counted as well
+is a call whose look before was cut off (the hook's timeout) or whose run
+stopped before the call reported back.
+@{b}Work that goes on after the call.@{ub} A terminal command sent to the
+background is counted ("... (not recorded: it goes on in the background)").
+A coding CLI or a machine still at work when its call returned is recorded
+up to that moment and named as partly recorded.
 @{b}Partly recorded.@{ub} A call that changed what is not known, or what
 the look leaves out -- files the work tree ignores, @{tt}node_modules@{utt}
-or @{tt}.venv@{utt} outside work trees -- is named next to what was
-recorded: "shell_execute (partly not recorded: files the work tree
-ignores)". A rewind then does not read as "exactly as before". Ignored
+or @{tt}.venv@{utt} outside work trees, a bare repository, a folder that
+could not be read -- is named next to what was recorded: "shell_execute
+(partly not recorded: files the work tree ignores)". A rewind then does not read as "exactly as before". Ignored
 files change under a running service too (its logs), so a change to them
 alone makes no checkpoint: it is named on one the turn has anyway.
 @{b}Cost.@{ub} Measured on a coder with 17 work trees and 1,000 loose
@@ -293,6 +332,10 @@ Runs without a user or without a session id a chat could name.
 What a machine activity, a slash command or a web button writes -- these
 pass no file hook. What a shell command writes outside the directories of
 the agent's file tools, or into files the work tree ignores.
+What a tool writes into its plugin's own store (json_store, memory, todo),
+and what runs on another machine (ssh_control execute).
+Anything of a session the person deleted: a sub-agent of it that goes on in
+the background records nothing more.
 @{body}
 @endnode
 
@@ -316,9 +359,10 @@ agent_config:
       file_checkpoints.record_after_change: {enabled: true}
 @{body}
 
-One without the other records nothing and logs an error once per agent:
-what a call left is how a rewind tells the agent's change from one made
-outside it. There are no other per-agent settings -- every agent of a
+One without the other records nothing: what a call left is how a rewind
+tells the agent's change from one made outside it. With only
+@{tt}record_before_change@{utt} on, the log says so with an error, once per
+agent; with only @{tt}record_after_change@{utt} on, nothing says so. There are no other per-agent settings -- every agent of a
 session writes into the same record; the limits are the instance's (see
 @{" Setting it up " link setup}).
 
@@ -351,6 +395,14 @@ a venv outside work trees, only a change to its own entries (or to a venv's
 site-packages) names the call as partly not recorded: an edit deeper inside,
 in a build's output, passes without a word. Telling more would mean walking
 them around every call.
+What a call left is read once all calls of its step are through -- the hooks
+after a call run after the whole step. What a person changes in a file while
+a slow call runs beside the edit of that file counts as the agent's, and a
+rewind takes it along.
+What a command leaves running (a shell job sent off with &) and an external
+MCP server's tools change files without a word: nothing tells the plugin.
+In a git work tree on Windows a junction to an empty or ignored folder is not
+listed by git: one a command removes is neither put back nor named.
 A clean file's earlier content is what a checkout writes now: a work tree
 checked out before its line-ending settings changed (core.autocrlf switched
 on later) gets the new line endings back.
@@ -416,5 +468,9 @@ of the address and the journal names its owner: a rewind only reads the
 asking user's record, and the chat endpoints check that the session is
 theirs first. Deleting a session (@{tt}DELETE /api/sessions/<id>@{utt}) takes
 its record along; archiving does not, so a restored session keeps its
-checkpoints.
+checkpoints. Deleting an archived conversation for good takes the records of
+all its sessions along, sub-agents' included -- of an archive that can no
+longer be read only the conversation's own, for the others are named in it.
+A deleted account takes all its records along (deleted with
+@{tt}agent-cli users delete@{utt}: when the app next starts).
 @endnode

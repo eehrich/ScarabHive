@@ -9,7 +9,7 @@ import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from . import text_sniff
 
@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 #: the same timestamp tick leaves the mtime as it was (Windows file times
 #: move in ticks of up to ~16 ms, ext4's coarse clock in jiffies). git's
 #: "racy clean" rule: such an entry counts as changed until a later pass
-#: stamps it again.
+#: stamps it again. An mtime in the future hides nothing: a change sets another.
 _RACY_SECONDS = 2.0
 
 
@@ -60,10 +60,13 @@ class _Stamps:
     unreadable: Tuple[Path, ...] = ()
 
 
-def content_digest(text: str) -> str:
-    """The content hash the index keeps per file -- one reading, shared with
+def content_digest(chunks: Iterable[bytes]) -> str:
+    """The content hash the index keeps per file, of its bytes -- one reading, shared with
     the changed-files notice, which compares a file with what an own write left."""
-    return hashlib.sha1(text.encode("utf-8", "ignore"), usedforsecurity=False).hexdigest()
+    digest = hashlib.sha1(usedforsecurity=False)
+    for chunk in chunks:
+        digest.update(chunk)
+    return digest.hexdigest()
 
 
 def latest_per_path(findings: List[Tuple[float, str, str]]) -> List[Tuple[str, str]]:
@@ -93,7 +96,7 @@ def _state_stamp(path: Optional[Path]) -> Optional[Tuple[int, int]]:
 
 def _changes_since(stamps: _Stamps, state_path: Optional[Path]) -> int:
     """How many stamps the disk no longer matches. Blocking: run it in a thread."""
-    racy = int((stamps.taken_at - _RACY_SECONDS) * 1e9)
+    racy, now = int((stamps.taken_at - _RACY_SECONDS) * 1e9), time.time_ns()
     changed = 0
     for path, mtime in stamps.files.items():
         try:
@@ -101,11 +104,10 @@ def _changes_since(stamps: _Stamps, state_path: Optional[Path]) -> int:
         except OSError:
             changed += 1
             continue
-        if info.st_mtime != mtime or info.st_mtime_ns >= racy:
+        if info.st_mtime != mtime or racy <= info.st_mtime_ns <= now:
             changed += 1
     for path, stamp in stamps.entries.items():
-        now = _stat_ns(path)
-        if now != stamp or (stamp is not None and stamp >= racy):
+        if _stat_ns(path) != stamp or (stamp is not None and racy <= stamp <= now):
             changed += 1
     if _state_stamp(state_path) != stamps.state:
         changed += 1

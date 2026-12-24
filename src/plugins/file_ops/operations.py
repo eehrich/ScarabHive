@@ -8,25 +8,49 @@ import errno
 import logging
 import os
 from pathlib import Path
-from typing import Any, Dict, Optional, Sequence
-
-import aiofiles
+from typing import Any, Dict, Optional, Sequence, Tuple, Union
 
 from agent_system.utils.path_sandbox import is_link
 
 from . import text_sniff, textsearch
-from .edit_text import (
-    _lf_span_in_original,
-    _line_ending_at,
-    _new_text_lines,
-    _not_found,
-    _occurrences,
-    _regex_replace,
-    _utf16_codec,
+from .edit_text import _utf16_codec, edited
+from .safe_write import (
+    _in_thread,
+    _make_parents,
+    _move_entry,
+    _one_writer_per_path,
+    _patiently,
+    _read_only_refused,
+    _remove,
+    _remove_made,
+    _remove_tree,
+    _secrets_refused,
+    _write_through_temp,
 )
-from .safe_write import _one_writer_per_path, _secrets_refused, _write_through_temp
 
 logger = logging.getLogger(__name__)
+
+
+def _same_entry(one: Path, other: Path) -> bool:
+    """Whether both names lead to one entry; a link is an entry of its own, not what it points to."""
+    try:
+        return os.path.samestat(os.lstat(one), os.lstat(other))
+    except OSError:
+        return False
+
+
+def _taken(source: Path, target: Path) -> Optional[str]:
+    """Why ``source`` cannot get the name ``target``: something has it, be it a link that leads nowhere. None where
+    it is free, or is the source's own in another case on a disk that ignores case."""
+    if not os.path.lexists(target):
+        return None
+    if _same_entry(source, target):
+        # On such a disk the folder lists one name for the two; two hard links of a file are listed both.
+        if target.name not in os.listdir(target.parent):
+            return None
+        if source.parent == target.parent and source.name.casefold() == target.name.casefold():
+            return f"{target} already exists, it is the source itself: nothing to change."
+    return f"Already exists: {target}."
 
 
 class FileOperations:
@@ -42,6 +66,7 @@ class FileOperations:
         self.max_unpaginated_size = max_unpaginated_kb * 1024  # Convert to bytes
         self.default_line_limit = default_line_limit
 
+    @_one_writer_per_path(changes=False)   # beside a write of the same step Windows refuses to open the file
     async def read_file_safe(
         self,
         path: Path,
@@ -64,6 +89,12 @@ class FileOperations:
         Returns:
             Dict with status, content, total_lines, lines_read, offset, encoding, file_path
         """
+        # In one go: with a hop to a thread per line a page of a large file takes minutes.
+        return await asyncio.to_thread(self._read_file, path, offset, limit, encoding)
+
+    def _read_file(self, path: Path, offset: int, limit: Optional[int], encoding: str) -> Dict[str, Any]:
+        """The read of read_file_safe, for a worker thread. A line ends at \\n and nowhere else, as an edit and
+        ripgrep count: a lone CR -- a progress bar in a log -- is a character of its line."""
         try:
             # Check file size first
             file_size = path.stat().st_size
@@ -86,14 +117,13 @@ class FileOperations:
                     "file_path": str(path)
                 }
             elif encoding == "utf-8":
-                single_byte: Optional[str] = await asyncio.to_thread(text_sniff.single_byte_codec, path)
-                encoding = single_byte or encoding
+                encoding = text_sniff.single_byte_codec(path) or encoding
 
             # If no pagination (offset=0 and no limit), read entire file preserving original line endings
             # BUT only if file is small enough
             if offset == 0 and limit is None and file_size <= self.max_unpaginated_size:
-                async with aiofiles.open(path, 'r', encoding=encoding, errors='replace', newline='') as f:
-                    content = await f.read()
+                with open(path, 'r', encoding=encoding, errors='replace', newline='\n') as f:
+                    content = f.read()
 
                 # Count lines for metadata
                 total_lines = content.count('\n') + (1 if content and not content.endswith('\n') else 0)
@@ -125,8 +155,8 @@ class FileOperations:
             page_bytes = 0
             capped = cut = False
 
-            async with aiofiles.open(path, 'r', encoding=encoding, errors='replace', newline='') as f:
-                async for line in f:
+            with open(path, 'r', encoding=encoding, errors='replace', newline='\n') as f:
+                for line in f:
                     if total_lines >= offset and (limit is None or len(lines) < limit) and not capped:
                         size = len(line.encode("utf-8", "replace"))
                         if page_bytes + size > self.max_unpaginated_size:
@@ -163,6 +193,8 @@ class FileOperations:
                     f"Page stopped at {self.max_unpaginated_size // 1024} KB after {len(lines)} lines. "
                     f"Continue with offset={next_offset}.")
                 result["line_cut"] = cut
+            elif offset > 0 and offset >= total_lines:
+                result["note"] = f"The file has {total_lines} lines: there is none at offset={offset + 1}."
             return result
 
         except UnicodeDecodeError as e:
@@ -202,7 +234,8 @@ class FileOperations:
             encoding: Text encoding
 
         Returns:
-            Dict with status, file_path, bytes_written, created_dirs, replaced
+            Dict with status, file_path, bytes_written, created_dirs (every folder
+            made, the outermost first), replaced
             (whether a file was there before -- the caller asked, this answers)
         """
         try:
@@ -223,21 +256,23 @@ class FileOperations:
                     "error_type": "FileExistsError",
                     "file_path": str(path)
                 }
+            refused = _read_only_refused(path)
+            if refused:
+                return refused
 
             # Create parent directories if needed
-            created_dirs = []
-            if create_dirs and not path.parent.exists():
-                path.parent.mkdir(parents=True, exist_ok=True)
-                created_dirs.append(str(path.parent))
-
-            await _write_through_temp(path, content, encoding, keep_mode=existed)
-            bytes_written = path.stat().st_size
+            created_dirs = _make_parents(path) if create_dirs else []
+            try:
+                bytes_written = await _write_through_temp(path, content, encoding, keep_mode=existed)
+            except BaseException:
+                _remove_made(created_dirs)
+                raise
 
             return {
                 "status": "success",
                 "file_path": str(path),
                 "bytes_written": bytes_written,
-                "created_dirs": created_dirs,
+                "created_dirs": [str(folder) for folder in created_dirs],
                 "replaced": existed
             }
 
@@ -289,16 +324,13 @@ class FileOperations:
                     "error_type": "FileNotFoundError",
                     "file_path": str(path)
                 }
-
-            # A UTF-16 file is edited in its own byte order, its BOM kept as the first character: read_file
-            # shows it as text, and a strict UTF-8 read refused the edit -- the next try was an overwrite
-            # that turned the file into UTF-8. The same for latin-1 and cp1252, in which old sources are written.
-            encoding = (_utf16_codec(path) or await asyncio.to_thread(text_sniff.single_byte_codec, path) or encoding)
-            # newline='' keeps the file's own line endings. The default
-            # translation turned every CRLF file into LF on its first edit —
-            # the whole file rewritten, whatever the edit was.
-            async with aiofiles.open(path, 'r', encoding=encoding, newline='') as f:
-                current_content = await f.read()
+            if path.is_dir():
+                return {
+                    "status": "error",
+                    "error": f"Is a directory, not a file: {path}",
+                    "error_type": "IsADirectoryError",
+                    "file_path": str(path)
+                }
 
             if old_string is None or new_string is None:
                 return {
@@ -306,70 +338,17 @@ class FileOperations:
                     "error": "Parameters 'old_string' and 'new_string' are required",
                     "error_type": "ValidationError"
                 }
+            refused = _read_only_refused(path)
+            if refused:
+                return refused
 
-            # Where the match starts in the LF view of the file; for the exact paths _new_text_lines finds it again.
-            flat_at: Optional[int] = None
-            # Exact match first. Overlapping matches count: str.count saw one in "q\nq\nq\n" for "\nq\n"
-            # and the edit went to the first of two places.
-            replacements = 0 if regex else _occurrences(current_content, old_string)
-            if regex:
-                outcome = await _regex_replace(path, current_content, old_string, new_string)
-                if isinstance(outcome, dict):
-                    return outcome
-                replacements, new_content, flat_at = outcome
-            elif replacements == 1:
-                # The new text in the line endings of where it lands: the model writes \n, and pasted as it
-                # came it put LF lines into a CRLF file.
-                at = current_content.find(old_string)
-                end = at + len(old_string)
-                # A match that starts on the \n of a CRLF takes its \r along: left in place it stood before the
-                # new text's own line ending (\r\r\n), or alone where the new text joins the lines.
-                if old_string.startswith('\n') and at > 0 and current_content[at - 1] == '\r':
-                    at -= 1
-                ending = _line_ending_at(current_content, at, end)
-                new_content = (current_content[:at] + new_string.replace('\r\n', '\n').replace('\n', ending)
-                               + current_content[end:])
-
-            elif replacements == 0:
-                # Flexible matching: the model writes \n, the file may hold \r\n
-                normalized_content = current_content.replace('\r\n', '\n')
-                normalized_old_string = old_string.replace('\r\n', '\n')
-                normalized_new_string = new_string.replace('\r\n', '\n')
-                replacements = _occurrences(normalized_content, normalized_old_string)
-
-                if replacements == 1:
-                    logger.info("Using normalized line endings for replacement (CRLF/LF flexibility)")
-                    # Only the matched span changes, in that span's own line endings: rewriting the whole
-                    # text in one style turned a file with mixed endings into all-CRLF on one edit.
-                    at = normalized_content.find(normalized_old_string)
-                    start, end = _lf_span_in_original(current_content, at, at + len(normalized_old_string))
-                    ending = _line_ending_at(current_content, start, end)
-                    new_content = (current_content[:start] + normalized_new_string.replace('\n', ending)
-                                   + current_content[end:])
-                elif replacements == 0:
-                    return await _not_found(path, old_string, normalized_content,
-                                            normalized_old_string, normalized_new_string)
-
-            if replacements > 1:
-                # The schema promises ONE occurrence and asks for a unique
-                # oldString. Replacing all of them edited places the model never
-                # looked at.
-                return {
-                    "status": "error",
-                    "error": (f"oldString occurs {replacements} times in the file. "
-                              "Include more surrounding lines so it matches exactly once."),
-                    "error_type": "AmbiguousMatchError",
-                    "file_path": str(path),
-                    "occurrences": replacements
-                }
-
-            changes = {
-                "replacements": replacements,
-                "lines": _new_text_lines(current_content, old_string, new_string, flat_at),
-            }
+            outcome = await asyncio.to_thread(self._edited_file, path, old_string, new_string, encoding, regex)
+            if isinstance(outcome, dict):
+                return outcome
+            encoding, errors, new_content, changes = outcome
 
             try:
-                await _write_through_temp(path, new_content, encoding, keep_mode=True)
+                await _write_through_temp(path, new_content, encoding, keep_mode=True, errors=errors)
             except UnicodeEncodeError as e:
                 return {
                     "status": "error",
@@ -395,50 +374,33 @@ class FileOperations:
                 "file_path": str(path)
             }
 
-    @_one_writer_per_path()
-    async def delete_file_safe(self, path: Path) -> Dict[str, Any]:
-        """
-        Delete a file safely.
-
-        Args:
-            path: File to delete
-
-        Returns:
-            Dict with status, file_path
-        """
+    @staticmethod
+    def _edited_file(path: Path, old_string: str, new_string: str, encoding: str,
+                     regex: bool) -> Union[Dict[str, Any], Tuple[str, str, str, Dict[str, Any]]]:
+        """The file with the edit made, for a worker thread: (encoding, error handler, new content, changes), or
+        the error answer. Nothing is written."""
+        # A UTF-16 file is edited in its own byte order, its BOM kept as the first character: read_file
+        # shows it as text, and a strict UTF-8 read refused the edit -- the next try was an overwrite
+        # that turned the file into UTF-8. The same for latin-1 and cp1252, in which old sources are written.
+        encoding = _utf16_codec(path) or text_sniff.single_byte_codec(path) or encoding
+        # The damaged bytes of a UTF-8 text go through the edit as they are. A binary file stays refused.
+        errors = "surrogateescape" if encoding == "utf-8" and text_sniff.is_text_file(path) else "strict"
         try:
-            if not path.exists():
-                return {
-                    "status": "error",
-                    "error": f"File not found: {path}",
-                    "error_type": "FileNotFoundError",
-                    "file_path": str(path)
-                }
-
-            if not path.is_file():
-                return {
-                    "status": "error",
-                    "error": f"Path is not a file: {path}",
-                    "error_type": "NotAFileError",
-                    "file_path": str(path)
-                }
-
-            path.unlink()
-
-            return {
-                "status": "success",
-                "file_path": str(path),
-                "message": "File deleted successfully"
-            }
-
-        except Exception as e:
-            logger.error(f"Error deleting file {path}: {e}", exc_info=True)
+            # newline='' keeps the file's own line endings. The default
+            # translation turned every CRLF file into LF on its first edit —
+            # the whole file rewritten, whatever the edit was.
+            with open(path, 'r', encoding=encoding, errors=errors, newline='') as f:
+                content = f.read()
+        except UnicodeDecodeError as e:
             return {
                 "status": "error",
-                "error": str(e),
-                "error_type": type(e).__name__,
-                "file_path": str(path)
+                "error": f"{path.name} is no text an edit could keep ({encoding}: {e.reason} at byte {e.start}). "
+                         "Nothing was changed.",
+                "error_type": "EncodingError",
+                "file_path": str(path),
             }
+        result = edited(path, content, old_string, new_string, regex)
+        return result if isinstance(result, dict) else (encoding, errors, *result)
 
     @_one_writer_per_path()
     async def delete_path_safe(self, path: Path, recursive: bool = False) -> Dict[str, Any]:
@@ -452,8 +414,6 @@ class FileOperations:
         Returns:
             Dict with status, path, type (file/directory)
         """
-        import shutil
-        
         refused = _secrets_refused(path)
         if refused:
             return refused
@@ -462,7 +422,7 @@ class FileOperations:
             # A link goes, never what it points to: rmtree would refuse a
             # directory link, is_file would follow one to its target.
             if is_link(path):
-                os.unlink(path)
+                await _in_thread(lambda stop: _patiently(lambda: _remove(os.unlink, path), stop))
                 return {
                     "status": "success",
                     "path": str(path),
@@ -479,7 +439,7 @@ class FileOperations:
                 }
 
             if path.is_file():
-                path.unlink()
+                await _in_thread(lambda stop: _patiently(lambda: _remove(os.unlink, path), stop))
                 return {
                     "status": "success",
                     "path": str(path),
@@ -488,7 +448,7 @@ class FileOperations:
                 }
             elif path.is_dir():
                 if recursive:
-                    shutil.rmtree(path)
+                    await _in_thread(lambda stop: _remove_tree(path, stop))
                     return {
                         "status": "success",
                         "path": str(path),
@@ -498,7 +458,7 @@ class FileOperations:
                 else:
                     # Try to remove empty directory
                     try:
-                        path.rmdir()
+                        _remove(os.rmdir, path)
                         return {
                             "status": "success",
                             "path": str(path),
@@ -526,11 +486,13 @@ class FileOperations:
 
         except Exception as e:
             logger.error(f"Error deleting path {path}: {e}", exc_info=True)
+            partly = getattr(e, "partly", False) and os.path.isdir(path)
             return {
                 "status": "error",
-                "error": str(e),
+                "error": f"{e}. Part of the folder may be deleted already." if partly else str(e),
                 "error_type": type(e).__name__,
-                "path": str(path)
+                "path": str(path),
+                **({"partly_deleted": True} if partly else {})
             }
 
     @_one_writer_per_path(lambda source, destination: (source, destination))
@@ -543,10 +505,8 @@ class FileOperations:
             destination: Destination path
 
         Returns:
-            Dict with status, source, destination, type
+            Dict with status, source, destination, type, created_dirs
         """
-        import shutil
-        
         refused = _secrets_refused(source, destination)
         if refused:
             return refused
@@ -559,46 +519,57 @@ class FileOperations:
                     "error_type": "FileNotFoundError",
                     "source": str(source)
                 }
+            link = is_link(source)
+            path_type = "link" if link else "file" if source.is_file() else "directory"
 
-            if destination.exists():
+            taken = _taken(source, destination)
+            if taken:
+                if destination.is_dir() and destination != source:
+                    taken += f" It is a folder: to move into it, name the {path_type} there, {destination / source.name}"
                 return {
                     "status": "error",
-                    "error": f"Destination already exists: {destination}",
+                    "error": taken,
                     "error_type": "FileExistsError",
+                    "destination": str(destination)
+                }
+            # Before any folder is made for it: the operating system refuses it only then.
+            if path_type == "directory" and any(_same_entry(source, folder) for folder in destination.parents):
+                return {
+                    "status": "error",
+                    "error": f"Cannot move {source} into itself: {destination} lies in it.",
+                    "error_type": "ValidationError",
+                    "source": str(source),
                     "destination": str(destination)
                 }
 
             # Create parent directories if needed
-            destination.parent.mkdir(parents=True, exist_ok=True)
-
-            link = is_link(source)
-            path_type = "link" if link else "file" if source.is_file() else "directory"
-
-            if path_type == "file":
-                shutil.move(str(source), str(destination))  # copies across drives
-            else:
-                # A rename, never shutil.move's copy fallback: across drives it
-                # copytree's a junction -- islink() is False for one -- and so
-                # copied what it points to, from outside, into the sandbox. A
-                # folder may hold such a junction too.
-                try:
-                    os.rename(source, destination)
-                except OSError as e:
-                    return {
-                        "status": "error",
-                        "error": f"Cannot move this {path_type} to {destination}: {e}."
-                                 + (" A link or a folder only moves within one drive."
-                                    if e.errno == errno.EXDEV else ""),
-                        "error_type": type(e).__name__,
-                        "source": str(source),
-                        "destination": str(destination)
-                    }
+            created_dirs = _make_parents(destination)
+            try:
+                # A link or a folder is renamed, never copied: across drives
+                # copytree takes a junction -- islink() is False for one -- for
+                # what it points to, and copied that, from outside, into the
+                # sandbox. A folder may hold such a junction too.
+                await _in_thread(lambda stop: _move_entry(source, destination, path_type == "file", stop))
+            except BaseException as e:
+                _remove_made(created_dirs)
+                if path_type == "file" or not isinstance(e, OSError):
+                    raise
+                return {
+                    "status": "error",
+                    "error": f"Cannot move this {path_type} to {destination}: {e}."
+                             + (" A link or a folder only moves within one drive."
+                                if e.errno == errno.EXDEV else ""),
+                    "error_type": type(e).__name__,
+                    "source": str(source),
+                    "destination": str(destination)
+                }
 
             return {
                 "status": "success",
                 "source": str(source),
                 "destination": str(destination),
                 "type": path_type,
+                "created_dirs": [str(folder) for folder in created_dirs],
                 "message": f"{path_type.capitalize()} moved successfully"
             }
 
@@ -647,17 +618,18 @@ class FileOperations:
 
             new_path = path.parent / new_name
 
-            if new_path.exists():
+            taken = _taken(path, new_path)
+            if taken:
                 return {
                     "status": "error",
-                    "error": f"Target already exists: {new_path}",
+                    "error": taken,
                     "error_type": "FileExistsError",
                     "new_path": str(new_path)
                 }
 
             link = is_link(path)
             path_type = "link" if link else "file" if path.is_file() else "directory"
-            path.rename(new_path)
+            await _in_thread(lambda stop: _patiently(lambda: os.rename(path, new_path), stop))
 
             return {
                 "status": "success",

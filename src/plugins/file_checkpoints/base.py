@@ -25,12 +25,14 @@ from agent_system.servers.agent.components.session_tracking import session_chain
 from agent_system.servers.agent.components.status_forwarding import run_is_live, run_streams
 from agent_system.services.user_data import register_user_data_holder
 
+from .cleanup import clear_lost_caches, clear_stale_scratch
 from .fs import ABSENT, DIR, State
-from .snapshot import Caches, Limits, Snapshot, clear_stale_scratch
+from .snapshot import Caches, Limits, Snapshot
 from .store import (
     Change,
     Turn,
     journals_older_than,
+    older_than,
 )
 from .turns import TurnRef
 
@@ -126,6 +128,8 @@ class RunRef:
     user_id: str
     session_id: str
     turn: TurnRef
+    #: The person deleted the session while the run went on: nothing is recorded for it any more.
+    forgotten: bool = False
 
 
 @dataclass(frozen=True)
@@ -137,6 +141,8 @@ class Pending:
     change_id: int
     path: str
     created: bool
+    #: Of a row this call made: the state it found, as the look at it read it.
+    before: Optional[State] = None
 
 
 def _held_parent(session_id: str) -> str:
@@ -166,11 +172,12 @@ class _ReadRows:
 
 
 class _Budget:
-    """How much one call may still keep."""
+    """How much one call may still keep. ``kept``: the digests the record holds already, which take no room."""
 
-    def __init__(self, entries: int, content_bytes: int):
+    def __init__(self, entries: int, content_bytes: int, kept: Set[str]):
         self.entries = entries
         self.bytes = content_bytes
+        self.kept = kept
 
 
 def inside_roots(path: str, roots: Sequence[Path]) -> bool:
@@ -317,9 +324,9 @@ def _listing_text(entries: List[dict]) -> str:
         return "No file changes are recorded for this session."
     lines = ["File checkpoints -- /rewind <n> puts the files back as they were before checkpoint n:"]
     for entry in entries:
-        where = (f"turn {entry['turn']}" if not entry["dropped"]
-                 else f"dropped turn (after turn {entry['after_turn']})" if entry["after_turn"]
-                 else "dropped turn")
+        where = (f"turn {entry['turn']}" if not entry["dropped"]   # else /undo or a compaction took it out
+                 else f"no longer in the conversation (after turn {entry['after_turn']})" if entry["after_turn"]
+                 else "no longer in the conversation")
         files, count = entry["files"], entry["file_count"]
         shown = ", ".join(f"{f['change']} {_display(f['path'])}" for f in files[:LISTED_FILES])
         more = f", +{count - LISTED_FILES} more" if count > LISTED_FILES else ""
@@ -469,15 +476,21 @@ class CheckpointsBase(SchemaBasedPluginHook):
     def _apply_retention(self) -> None:
         if self.retention_days <= 0:
             return
-        self._last_retention = time.time()
         for directory in journals_older_than(self.root, self.retention_days * _DAY):
             with self._lock(directory):
+                if not older_than(directory, self.retention_days * _DAY):
+                    continue              # written while this waited for its lock
                 logger.info("file_checkpoints: dropping the record of %s (older than %g days)",
                             directory, self.retention_days)
                 shutil.rmtree(directory, ignore_errors=True)
 
     def _maybe_apply_retention(self) -> None:
-        if self.retention_days > 0 and time.time() - self._last_retention >= _DAY:
-            self._apply_retention()
+        """Once a day, and at a process's first record: old records, and what the looks left behind."""
+        if time.time() - self._last_retention < _DAY:
+            return
+        self._last_retention = time.time()
+        self._quietly(lambda: clear_stale_scratch(self.root / ".snapshots"))
+        self._quietly(lambda: clear_lost_caches(self.root / ".snapshots"))
+        self._apply_retention()
 
     # --- the rewinder ------------------------------------------------------

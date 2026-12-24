@@ -154,6 +154,15 @@ async def test_a_recursive_delete_of_a_junction_leaves_the_directory(server, roo
     assert (root / "lib" / "keep.txt").read_text() == "keep"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are Windows-only")
+async def test_a_recursive_delete_of_a_folder_leaves_what_a_junction_in_it_leads_to(server, root, outside):
+    (root / "box" / "deep").mkdir(parents=True)
+    _junction(root / "box" / "deep" / "jn", outside)
+    result = await server.manage({"operation": "delete", "path": str(root / "box"), "recursive": True})
+    assert result["status"] == "success" and not (root / "box").exists(), result
+    assert (outside / "secret.txt").read_text() == "SECRET"
+
+
 async def test_a_dangling_link_can_be_deleted(server, root):
     _link(root / "dangling.txt", root / "gone.txt")
     result = await server.manage({"operation": "delete", "path": str(root / "dangling.txt")})
@@ -438,3 +447,89 @@ async def test_an_instance_let_into_git_writes_there(repo):
     finally:
         await server.search_engine.stop()
         gc.collect()
+
+
+# --- one allowed folder in another -------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("params", [
+    {"operation": "delete", "recursive": True},
+    {"operation": "move", "destination": "elsewhere"},
+    {"operation": "rename", "new_name": "elsewhere"},
+])
+async def test_a_folder_that_holds_another_allowed_one_stays(root, params):
+    inner = root / "projects" / "one"
+    inner.mkdir(parents=True)
+    (inner / "a.txt").write_text("x")
+    config = ToolServerConfig(type="file_ops", enabled=True)
+    config.allowed_directories = [str(root), str(inner)]
+    config.search = {"enable_indexing": False, "enable_semantic_search": False}
+    server = FileOpsServer("file_ops", Mock(spec=AgentSystemConfig), config)
+    if params.get("destination"):
+        params = {**params, "destination": str(root / "elsewhere")}
+    try:
+        result = await server.manage({**params, "path": str(root / "projects")})
+        assert result["status"] == "error" and str(inner) in result["error"], result
+        assert (inner / "a.txt").read_text() == "x"
+        (root / "projects" / "two").mkdir()   # beside it, everything goes as before
+        beside = await server.manage({**params, "path": str(root / "projects" / "two")})
+        assert beside["status"] == "success", beside
+    finally:
+        await server.search_engine.stop()
+        gc.collect()
+
+
+# --- a data folder that is a link --------------------------------------------------------------------------------------
+
+@pytest.fixture
+async def installation(tmp_path, monkeypatch):
+    """A made-up installation whose data/ leads to another disk, and a server that may use all of it."""
+    from agent_system.utils import path_sandbox
+
+    place = tmp_path / "installation"
+    (place / "config").mkdir(parents=True)
+    disk = tmp_path / "disk"
+    (disk / "sessions" / "someone").mkdir(parents=True)
+    (disk / "sessions" / "someone" / "s1.json").write_text("a conversation")
+    (disk / "users.db").write_text("hashes")
+    if sys.platform == "win32":
+        _junction(place / "data", disk)
+        _junction(place / "shortcut", disk)
+    else:
+        _link(place / "data", disk, directory=True)
+        _link(place / "shortcut", disk, directory=True)
+    monkeypatch.setattr(path_sandbox, "PROJECT_ROOT", place)
+    monkeypatch.setattr(path_sandbox, "SECRETS_DIR", place / "config")
+    monkeypatch.setenv("AGENT_DATA_DIR", str(place / "data"))
+    config = ToolServerConfig(type="file_ops", enabled=True)
+    config.allowed_directories = [str(place)]
+    config.search = {"enable_indexing": False, "enable_semantic_search": False}
+    server = FileOpsServer("file_ops", Mock(spec=AgentSystemConfig), config)
+    yield server, place, disk
+    await server.search_engine.stop()
+    gc.collect()
+
+
+@pytest.mark.parametrize("params", [
+    {"operation": "rename", "new_name": "data_old"},
+    {"operation": "move", "destination": "data_old"},
+    {"operation": "delete"},
+])
+async def test_the_link_the_private_files_are_reached_over_stays(installation, params):
+    """Under a new name the user store and the sessions would be ordinary files, open to be read and written."""
+    server, place, disk = installation
+    before = await server.read_file({"filePath": str(place / "data" / "users.db")})
+    assert "private files" in before["error"], before
+    if params.get("destination"):
+        params = {**params, "destination": str(place / params["destination"])}
+
+    result = await server.manage({**params, "path": str(place / "data")})
+
+    assert result["status"] == "error" and "private files" in result["error"], result
+    assert is_link(place / "data") and not (place / "data_old").exists()
+
+
+async def test_another_link_to_the_same_folder_may_go(installation):
+    """Nothing is looked for over it, and what it leads to stays."""
+    server, place, disk = installation
+    result = await server.manage({"operation": "delete", "path": str(place / "shortcut")})
+    assert result["status"] == "success" and (disk / "users.db").read_text() == "hashes", result

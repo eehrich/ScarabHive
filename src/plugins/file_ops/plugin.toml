@@ -11,9 +11,7 @@ entrypoint = "server:FileOpsServer"
 type = ["tool-server", "hooks"]
 category = "utilities"
 requires = { agent_system = ">=0.6.0" }
-# .gitignore semantics for search; without it the walk covers gitignored
-# trees (data/sessions and data/message_debugger: 131k of 153k files) and
-# gets far slower.
-# regex: the regex edit; unlike `re` it releases the GIL and takes a timeout,
-# so a pattern that backtracks badly cannot freeze every run in the process.
-dependencies = ["pathspec>=0.12", "regex>=2022.1.18"]
+# regex: the regex edit and grep_search; unlike `re` it releases the GIL and
+# takes a timeout, so a pattern that backtracks badly cannot freeze every run
+# in the process.
+dependencies = ["regex>=2022.1.18"]

@@ -235,6 +235,7 @@ class Listing(Recording):
                 shutil.rmtree(journal.directory, ignore_errors=True)
                 return existed
 
+        self._forget_runs(user_id, session_id)
         removed = await asyncio.to_thread(remove)
         if removed:
             logger.info("file_checkpoints: dropped the record of deleted session %s", session_id)

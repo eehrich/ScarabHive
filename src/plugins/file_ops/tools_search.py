@@ -7,7 +7,18 @@ from typing import Any, Dict
 
 from agent_system.utils.params import bool_param as _bool_param
 
-from .base import _HELD, FileOpsBase, _end_or_error, _int_param, _log_failure, _required
+from .base import (
+    _HELD,
+    FileOpsBase,
+    ValidationError,
+    _end_or_error,
+    _glob,
+    _int_param,
+    _log_failure,
+    _required,
+    _status_line,
+    _string,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -20,7 +31,10 @@ class SearchTools(FileOpsBase):
         status = params.get("_status")
 
         try:
-            pattern = _required(params, "pattern")
+            _required(params, "pattern")
+            pattern = _glob(params, "pattern", self.validator.allowed_dirs)
+            if pattern is None:
+                raise ValidationError("pattern is empty: send a glob such as '*.py'; '**/*' is every file.")
             max_results = _int_param(params, "max_results", 50, low=1, high=500)
             include_ignored = _bool_param(params, "include_ignored")
 
@@ -45,7 +59,7 @@ class SearchTools(FileOpsBase):
         except Exception as e:
             _log_failure("search_files", e)
             if status:
-                await status.error(f"Search error: {e}", meta={"error_type": type(e).__name__})
+                await status.error(_status_line(f"Search error: {e}"), meta={"error_type": type(e).__name__})
             return {
                 "status": "error",
                 "error": str(e),
@@ -57,9 +71,12 @@ class SearchTools(FileOpsBase):
         status = params.get("_status")
 
         try:
-            query = _required(params, "query")
+            query = _string(params, "query")
+            if not query:
+                raise ValidationError("query is empty: send the text or the regex to look for. "
+                                      "search_files finds files by their name.")
             is_regex = _bool_param(params, "is_regex")
-            include_pattern = params.get("include_pattern")
+            include_pattern = _glob(params, "include_pattern", self.validator.allowed_dirs)
             case_sensitive = _bool_param(params, "case_sensitive")
             max_results = _int_param(params, "max_results", 100, low=1, high=500)
             context_lines = _int_param(params, "context_lines", 2, low=0, high=10)
@@ -99,7 +116,7 @@ class SearchTools(FileOpsBase):
         except Exception as e:
             _log_failure("grep_search", e)
             if status:
-                await status.error(f"Grep error: {e}", meta={"error_type": type(e).__name__})
+                await status.error(_status_line(f"Grep error: {e}"), meta={"error_type": type(e).__name__})
             return {
                 "status": "error",
                 "error": str(e),
@@ -111,9 +128,9 @@ class SearchTools(FileOpsBase):
         status = params.get("_status")
 
         try:
-            query = _required(params, "query")
+            query = _string(params, "query")
             max_results = _int_param(params, "max_results", 10, low=1, high=50)
-            filter_pattern = params.get("filter_pattern")
+            filter_pattern = _glob(params, "filter_pattern", self.validator.allowed_dirs)
 
             if status:
                 msg = f"Semantic search: '{query[:40]}...'"
@@ -144,7 +161,7 @@ class SearchTools(FileOpsBase):
         except Exception as e:
             _log_failure("semantic_search", e)
             if status:
-                await status.error(f"Semantic search error: {e}", meta={"error_type": type(e).__name__})
+                await status.error(_status_line(f"Semantic search error: {e}"), meta={"error_type": type(e).__name__})
             return {
                 "status": "error",
                 "error": str(e),

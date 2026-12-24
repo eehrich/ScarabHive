@@ -310,7 +310,7 @@ class ChromaBackend(VectorBackend):
         coll = self._get_collection(collection)
         return coll.count()
 
-    def delete_collection(self, name: str) -> None:
+    def delete_collection(self, name: str) -> bool:
         """Delete an entire collection."""
         try:
             with self._write():
@@ -318,8 +318,10 @@ class ChromaBackend(VectorBackend):
                 client.delete_collection(name)
             self._collections.pop(name, None)
             logger.info(f"Deleted ChromaDB collection: {name}")
+            return True
         except Exception as e:
             logger.warning(f"Failed to delete ChromaDB collection {name}: {e}")
+            return "does not exist" in str(e)
 
     def reset(self) -> None:
         """Reset/clear all data (for testing)."""

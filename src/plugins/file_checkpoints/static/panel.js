@@ -72,7 +72,7 @@ const empty = (title, text = '') => html`<div class="pk-empty">${icon('history')
 const query = (params) => new URLSearchParams(params).toString();
 
 function where(entry) {
-  if (entry.dropped) return `a turn /undo dropped, after turn ${entry.after_turn}`;
+  if (entry.dropped) return `no longer in the conversation${entry.after_turn ? `, after turn ${entry.after_turn}` : ''}`;
   return `before turn ${entry.turn}`;
 }
 

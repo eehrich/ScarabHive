@@ -244,7 +244,7 @@ class TestWhatAPassReads:
         locked = tree / "pkg" / "tea.py"
         verdict = text_sniff.text_verdict
         monkeypatch.setattr(text_sniff, "text_verdict",
-                            lambda path: None if Path(path) == locked else verdict(path))
+                            lambda path, *judge: None if Path(path) == locked else verdict(path, *judge))
         server = await built(tmp_path, tree)
         engine = server.search_engine
         assert locked not in engine.file_mtimes and locked not in engine.file_skipped
@@ -352,7 +352,7 @@ class TestTheSearchWaits:
         reader_config.allowed_directories = [str(tree)]
         reader_config.search = {"enable_semantic_search": True, "enable_indexing": False,
                                 "chroma_db_path": str(tmp_path / "store"),
-                                "collection_name": owner.search_engine._collection_name}
+                                "collection_name": owner.search_engine.config["collection_name"]}
         reader = FileOpsServer("reader", Mock(spec=AgentSystemConfig), reader_config)
         (tree / "kettle.py").write_text(KETTLE)
 
@@ -732,7 +732,7 @@ class TestTheReviewOfTheBuild:
         assert synced, "fixture: the look ran a pass"
         import json
         state = json.loads(engine._state_path.read_text(encoding="utf-8"))   # the other process
-        state["journal"].append([synced + 0.0001, "added", str(tree / "from_elsewhere.py")])
+        state["journal"].append([synced + 0.0001, "removed", str(tree / "from_elsewhere.py")])
         engine._state_path.write_text(json.dumps(state), encoding="utf-8")
         later = datetime.now(timezone.utc) + timedelta(seconds=1)
         next_turn = _context(context.messages + [
@@ -766,7 +766,7 @@ class TestTheReviewOfTheBuild:
         locked = tree / "pkg" / "tea.py"
         verdict = text_sniff.text_verdict
         monkeypatch.setattr(text_sniff, "text_verdict",
-                            lambda path: None if Path(path) == locked else verdict(path))
+                            lambda path, *judge: None if Path(path) == locked else verdict(path, *judge))
         server = await built(tmp_path, tree)
         engine = server.search_engine
         assert changes(engine) == 0

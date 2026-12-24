@@ -201,8 +201,7 @@ async def test_permission_denied_calls_status_error(server, tmp_allowed_dir, moc
     # Verify status.error() was called
     mock_status.error.assert_called_once()
     call_args = mock_status.error.call_args[0][0]
-    # Can be either "not allowed" for permission or "not found" if sandbox rejects it
-    assert any(keyword in call_args.lower() for keyword in ["not allowed", "permission", "not found", "error"])
+    assert "outside the allowed directories" in call_args and len(call_args) <= 140
 
 
 

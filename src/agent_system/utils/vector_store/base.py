@@ -156,8 +156,8 @@ class VectorBackend(ABC):
         """The number of entries in the collection."""
 
     @abstractmethod
-    def delete_collection(self, name: str) -> None:
-        """Drop the collection; a failure is logged, not raised."""
+    def delete_collection(self, name: str) -> bool:
+        """Drop the collection; whether it is gone. A failure is logged, not raised."""
 
     @abstractmethod
     def reset(self) -> None:

@@ -20,11 +20,13 @@ from pathlib import Path
 from typing import Optional, Tuple
 
 from . import fs
-from .fs import ABSENT, DIR, FILE, SYMLINK, State
+from .fs import ABSENT, DIR, LINKS, WITH_CONTENT, State
 from .store import Journal
 
 #: Lines of diff text served at most; the rest is cut and said to be.
 MAX_DIFF_LINES = 4000
+#: Lines looked at while matching at most: a few seconds.
+MAX_DIFF_STEPS = 3_000_000
 #: A line is what ends in "\n" -- not every boundary str.splitlines() knows (form feed, U+2028, a lone CR).
 _LINES = re.compile(r"[^\n]*\n|[^\n]+\Z")
 
@@ -58,14 +60,14 @@ def _bytes_of(journal: Journal, state: State, path: str, max_bytes: int) -> Tupl
         return b"", ""
     if state.kind == DIR:
         return None, "a directory"
-    if state.kind not in (FILE, SYMLINK) or not state.digest:
+    if state.kind not in WITH_CONTENT or not state.digest:
         return None, state.note or f"{state.kind}, no content recorded"
     blob = journal.blob_dir / state.digest
     if blob.is_file():
         return blob.read_bytes(), ""
     if state.note:           # a "before" too big to copy says so itself
         return None, state.note
-    if state.kind == SYMLINK:
+    if state.kind in LINKS:
         return None, "a link whose target was not kept"
     return _on_disk(path, state, max_bytes)
 
@@ -103,6 +105,48 @@ def _without_cr(lines: list) -> list:
     return [line[:-2] + "\n" if line.endswith("\r\n") else line for line in lines]
 
 
+class _Matcher(difflib.SequenceMatcher):
+    """difflib's matcher within MAX_DIFF_STEPS: every match it finds costs a walk over what is left, which grows
+    with the square of a long file changed in many places. Out of steps it finds no more, and what has no
+    match by then shows as removed and added."""
+
+    def __init__(self, old: list, new: list):
+        self.steps = 0
+        super().__init__(None, old, new)
+
+    def find_longest_match(self, alo: int = 0, ahi: Optional[int] = None, blo: int = 0,
+                           bhi: Optional[int] = None) -> difflib.Match:
+        if self.steps <= MAX_DIFF_STEPS:
+            lines = self.a[alo:ahi]
+            self.steps += len(lines) + sum(len(self.b2j.get(line, ())) for line in lines)
+        if self.steps > MAX_DIFF_STEPS:
+            return difflib.Match(alo, blo, 0)
+        return super().find_longest_match(alo, ahi, blo, bhi)
+
+
+def _span(start: int, stop: int) -> str:
+    """The lines of a hunk in its head, as diff -u counts them."""
+    if stop - start == 1:
+        return str(start + 1)
+    return f"{start + 1 if stop > start else start},{stop - start}"
+
+
+def _unified(old: list, new: list) -> Tuple[list, bool]:
+    """(what difflib.unified_diff yields, whether it matched to the end)."""
+    matcher = _Matcher(old, new)
+    lines: list = []
+    for group in matcher.get_grouped_opcodes(3):
+        (_, i1, _, j1, _), (_, _, i2, _, j2) = group[0], group[-1]
+        lines.append(f"@@ -{_span(i1, i2)} +{_span(j1, j2)} @@\n")
+        for tag, i1, i2, j1, j2 in group:
+            if tag == "equal":
+                lines += [" " + line for line in old[i1:i2]]
+                continue
+            lines += ["-" + line for line in old[i1:i2]]
+            lines += ["+" + line for line in new[j1:j2]]
+    return (["--- before\n", "+++ after\n", *lines] if lines else []), matcher.steps <= MAX_DIFF_STEPS
+
+
 def render(old: Optional[bytes], new: Optional[bytes], note: str) -> dict:
     """``{"diff": str|None, "note": str, "truncated": bool}`` -- the note says why there is no diff."""
     if old is None or new is None:
@@ -122,7 +166,10 @@ def render(old: Optional[bytes], new: Optional[bytes], note: str) -> dict:
             return {"diff": None, "note": " ".join(filter(None, [f"Only the line endings changed, {endings}.", note])),
                     "truncated": False}
         note = " ".join(filter(None, [f"The line endings changed {endings}; the diff leaves them out.", note]))
-    lines = list(difflib.unified_diff(old_lines, new_lines, fromfile="before", tofile="after"))
+    lines, matched = _unified(old_lines, new_lines)
+    if not matched:
+        note = " ".join(filter(None, [note, "Too many places differ to match them all: some lines are shown as "
+                                            "removed and added although they did not change."]))
     truncated = len(lines) > MAX_DIFF_LINES
     text = "".join(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
                    for line in lines[:MAX_DIFF_LINES])

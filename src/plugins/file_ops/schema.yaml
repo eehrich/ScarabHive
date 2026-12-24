@@ -50,7 +50,7 @@ tools:
             description: "File content (create)"
           destination:
             type: string
-            description: "Destination path (move)"
+            description: "The new path itself, file name included; must not exist (move)"
           new_name:
             type: string
             description: "New name without path (rename)"
@@ -243,7 +243,7 @@ tools:
             description: "Maximum number of symbols to return"
           filter_pattern:
             type: string
-            description: "Optional glob pattern to filter results by file type (e.g., '*.py')"
+            description: "Only hits in files matching this glob, as in grep_search (e.g., '*.py', 'src/**/*.{ts,tsx}')"
         required: ["query"]
         additionalProperties: false
 
@@ -311,11 +311,16 @@ config:
     # The vector collection. Defaults to file_ops_<instance>: two instances are
     # two trees, and one shared name let the second one's rebuild clear the
     # first one's index. Set the same name on two instances that share a tree,
-    # and switch enable_indexing off on all but one of them.
+    # and switch enable_indexing off on all but one of them. An instance that
+    # allows "." has one per folder it is started in: a hash of that folder is
+    # added to the name, except in the installation itself.
     # collection_name: file_ops_coder_fs_ro
     # Requires ChromaDB Python package for vector embeddings and similarity search.
     # Off unless configured — the server defaults it to false.
     enable_semantic_search: false
+    # Seconds between two passes in the background, at least 10. This and the
+    # numbers below: one that is no number is named in the log, and the
+    # default holds.
     auto_reindex_interval: 300
     # How long a semantic search waits for the index to catch up with files
     # that changed since the last pass (seconds; 0 = answer at once). Whether

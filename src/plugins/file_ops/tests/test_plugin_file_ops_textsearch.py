@@ -160,9 +160,6 @@ class TestWalkPrunes:
         (workspace / "dodge.html").write_text("<html>")
         (tmp_path / ".gitignore").write_text("data/workspace/\n")
 
-        spec = walk_rules.gitignore_spec(tmp_path)
-        assert spec is not None, "pathspec missing — this test measures nothing"
-
         without = [p.name for p in file_walk.walk_files(
             tmp_path, [], respect_ignore=True)]
         assert "dodge.html" not in without      # the rule works...

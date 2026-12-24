@@ -6,14 +6,19 @@ size an unpaginated read may have; a wrong path names the files it may have mean
 """
 from __future__ import annotations
 
+import asyncio
+import json
 import os
+import threading
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 
 from agent_system.config import AgentSystemConfig, ToolServerConfig
+from agent_system.llm.text_sanitizer import sanitize_json_content
 from plugins.file_ops import base as server_module  # _similar_paths reads is_secret there
+from plugins.file_ops import edit_text
 from plugins.file_ops.server import FileOpsServer
 
 PAGE_KB = 4
@@ -339,3 +344,272 @@ async def test_a_missing_required_argument_is_named(ops, tool, params):
     result = await getattr(server, tool)(params)
 
     assert result["status"] == "error" and "Missing required argument '" in result["error"], result
+
+
+# --- pages ----------------------------------------------------------------------------------------------------------
+
+async def test_a_page_of_a_long_file_is_read_in_one_go(ops, monkeypatch):
+    """With a hop to a worker thread per line a page of a large file takes minutes on a busy machine."""
+    server, root = ops
+    path = root / "long.txt"
+    put(path, "x\n" * 3000)
+    loop, hops = asyncio.get_running_loop(), []
+    real = loop.run_in_executor
+    monkeypatch.setattr(loop, "run_in_executor", lambda *args: hops.append(args) or real(*args))
+
+    page = await server.read_file({"filePath": str(path), "offset": 2000, "limit": 20})
+    whole = await server.read_file({"filePath": str(path)})
+
+    assert page["lines_read"] == 20 and page["total_lines"] == whole["total_lines"] == 3000, (page, whole)
+    assert 1 <= len(hops) <= 4, f"{len(hops)} thread hops for two reads"
+
+
+async def test_a_lone_carriage_return_is_no_line_end_on_any_page(ops):
+    """The progress bar in a log: line 3 of a page is line 3 of the whole file, and of an edit."""
+    server, root = ops
+    path = root / "build.log"
+    put(path, "start\r\n10%\r50%\r100%\r\ndone\nbye\n")
+
+    whole = await server.read_file({"filePath": str(path)})
+    page = await server.read_file({"filePath": str(path), "offset": 2, "limit": 2})
+    changed = await edit(server, path, "done", "over")
+
+    assert whole["total_lines"] == page["total_lines"] == 4, (whole, page)
+    assert page["content"] == "10%\r50%\r100%\r\ndone\n"
+    assert changed["changes"]["lines"] == [3, 3], changed
+
+
+async def test_an_offset_before_the_first_line_is_the_first_and_one_past_the_end_says_so(ops):
+    server, root = ops
+    path = root / "short.txt"
+    put(path, "one\ntwo\n")
+
+    before = await server.read_file({"filePath": str(path), "offset": -5, "limit": 1})
+    after = await server.read_file({"filePath": str(path), "offset": 3})
+    last = await server.read_file({"filePath": str(path), "offset": 2})
+
+    assert before["content"] == "one\n" and before["offset"] == 0, before
+    assert after["status"] == "success" and after["content"] == "" and "2 lines" in after["note"], after
+    assert "offset=3" in after["note"] and "note" not in last and last["content"] == "two\n", (after, last)
+
+
+# --- blanks that differ -----------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("text, old, exact", [
+    ("if (a ==  b) {\nend\n", "if (a == b) {", "if (a ==  b) {"),              # inside the line
+    ("one  \ntwo\n", "one\ntwo", "one  \ntwo"),                              # trailing blanks
+    ("x = 1\n\tfoo(  1)  # why\n", "foo( 1)", "foo(  1)"),                    # from the middle of a line
+    ("a:\n\t\tdeep\n\t\tdeeper\n", "        deep\n        deeper", "\t\tdeep\n\t\tdeeper"),
+    ("a\tb \nc\n", "a b\t\nc", "a\tb \nc"),                                  # blanks at the end of its line, too
+    ("one  two   \nx\n", "one two ", "one  two   "),                           # blanks at its own end
+    ("a =  1\r\nb\r\n", "a = 1\nb", "a =  1\nb"),                            # quoted with \n, as every oldString
+])
+async def test_the_exact_text_for_other_blanks_is_the_file_s_and_the_edit_with_it_succeeds(ops, text, old, exact):
+    server, root = ops
+    path = root / "a.txt"
+    put(path, text)
+
+    missed = await edit(server, path, old, "NEW")
+    assert missed["error_type"] == "WhitespaceMatchError" and text_of(path) == text, missed
+    assert missed["corrected_old_string"] == exact and exact in text.replace("\r\n", "\n"), missed
+
+    assert (await edit(server, path, missed["corrected_old_string"], "NEW"))["status"] == "success"
+    assert text_of(path).replace("\r\n", "\n") == text.replace("\r\n", "\n").replace(exact, "NEW")
+
+
+async def test_other_blanks_in_several_places_are_counted_not_guessed(ops):
+    server, root = ops
+    path = root / "a.py"
+    put(path, "class A:\n\t\tlimit = 1\n\nclass B:\n  limit = 1\n")
+
+    missed = await edit(server, path, "    limit = 1", "    limit = 2")
+
+    assert missed["error_type"] == "WhitespaceMatchError" and missed["occurrences"] == 2, missed
+    assert "corrected_old_string" not in missed and "lines 2, 5" in missed["error"], missed
+
+
+async def test_blanks_alone_are_no_near_match(ops):
+    server, root = ops
+    path = root / "a.txt"
+    put(path, "one two\n")
+    assert (await edit(server, path, "\t\t\t", "x"))["error_type"] == "StringNotFoundError"
+
+
+async def test_the_search_for_a_near_match_runs_off_the_event_loop(ops, monkeypatch):
+    server, root = ops
+    path = root / "a.txt"
+    put(path, "one  two\n")
+    ran, real = [], edit_text._whitespace_mismatch
+
+    def recording(*args):
+        ran.append(threading.current_thread())
+        return real(*args)
+
+    monkeypatch.setattr(edit_text, "_whitespace_mismatch", recording)
+    assert (await edit(server, path, "one two", "x"))["error_type"] == "WhitespaceMatchError"
+    assert ran and threading.main_thread() not in ran
+
+
+# --- damaged bytes, mixed line endings, texts that name nothing --------------------------------------------------------
+
+DAMAGED = "Gr\u00fc\u00dfe\n".encode("utf-8") + b"torn \xff\xe9 line\nlast\n"
+
+
+async def test_an_edit_keeps_the_damaged_bytes_of_a_utf8_file(ops):
+    server, root = ops
+    path = root / "notes.txt"
+    path.write_bytes(DAMAGED)
+
+    beside = await edit(server, path, " line\nlast", " row\nend \u00e4")
+
+    assert beside["status"] == "success", beside
+    assert path.read_bytes() == DAMAGED.replace(b" line\nlast", " row\nend \u00e4".encode("utf-8"))
+
+
+async def test_a_replacement_character_in_old_string_is_explained(ops):
+    """read_file shows U+FFFD for a damaged byte: quoted back, it is not in the file."""
+    server, root = ops
+    path = root / "notes.txt"
+    path.write_bytes(DAMAGED)
+    shown = (await server.read_file({"filePath": str(path)}))["content"].split("\n")[1]
+    assert "\ufffd" in shown
+
+    missed = await edit(server, path, shown, "x")
+
+    assert missed["error_type"] == "StringNotFoundError" and "damaged bytes" in missed["hint"], missed
+    json.dumps(missed, ensure_ascii=False).encode("utf-8")   # no half character of ours in the answer
+    assert path.read_bytes() == DAMAGED
+
+
+async def test_a_text_that_stands_with_both_line_endings_is_ambiguous(ops):
+    server, root = ops
+    path = root / "mixed.txt"
+    put(path, "x\ny\n--\nx\r\ny\r\n")
+
+    either = await edit(server, path, "x\ny", "z")
+    assert either["error_type"] == "AmbiguousMatchError" and either["occurrences"] == 2, either
+
+    named = await edit(server, path, "x\r\ny", "z")   # only one place has it with these
+    assert named["status"] == "success" and text_of(path) == "x\ny\n--\nz\r\n", named
+
+
+@pytest.mark.parametrize("arguments, said", [
+    ({"oldString": "", "newString": "x"}, "oldString is empty"),
+    ({"oldString": "one", "newString": "one"}, "nothing would change"),
+    ({"oldString": "nowhere", "newString": "nowhere"}, "nothing would change"),
+    ({"oldString": "one\r\ntwo", "newString": "one\ntwo"}, "nothing would change"),
+    ({"oldString": "one", "newString": 1}, "newString has to be the text itself"),
+    ({"oldString": ["one"], "newString": "x"}, "oldString has to be the text itself"),
+    ({"oldString": "one", "newString": "\ud83d"}, "half a character"),
+])
+async def test_an_edit_that_names_nothing_to_change_says_so(ops, arguments, said):
+    server, root = ops
+    path = root / "a.txt"
+    put(path, "one\r\ntwo\r\n")
+    result = await server.replace_string_in_file({"filePath": str(path), **arguments})
+    assert result["error_type"] == "ValidationError" and said in result["error"], result
+    assert text_of(path) == "one\r\ntwo\r\n"
+
+
+async def test_an_empty_file_is_filled_by_an_empty_old_string(ops):
+    server, root = ops
+    path = root / "new.txt"
+    put(path, "")
+    assert (await edit(server, path, "", "text"))["status"] == "success" and text_of(path) == "text"
+
+
+# --- characters the model is not shown ------------------------------------------------------------------------------
+
+async def as_the_model_reads(server, path: Path) -> str:
+    """The file's text after read_file and what the agent loop does to every result (tool_execution)."""
+    result = await server.read_file({"filePath": str(path)})
+    return json.loads(sanitize_json_content(json.dumps(result, ensure_ascii=False)))["content"]
+
+
+@pytest.mark.parametrize("text, old, new, after", [
+    ("a\nfoo\u200bbar baz\nc\n", "foobar baz", "foobar qux", "a\nfoo\u200bbar qux\nc\n"),
+    # direction marks beside the changed word are the file's, also in a line quoted for context only
+    ("\u200fshalom\u200e = 1\u200e;\n", "shalom = 1;", "shalom = 2;", "\u200fshalom\u200e = 2\u200e;\n"),
+    ("one\u200b two\nthree\n", "one two\nthree\n", "one two\nTHREE\n", "one\u200b two\nTHREE\n"),
+    ("a\u200bb\r\nc\u200bd\r\n", "ab\ncd\n", "ab\nnew\ncd\n", "a\u200bb\r\nnew\r\nc\u200bd\r\n"),
+    ("ab\u200e\ncd\n", "ab\n", "abX\n", "abX\u200e\ncd\n"),   # inserted behind the character before it
+    ("\ufefffirst\nsecond\n", "first", "1st", "\ufeff1st\nsecond\n"),
+    ("y" * 300 + "\u200b" + "z" * 300 + " end\n", "zz end", "zz END", "y" * 300 + "\u200b" + "z" * 300 + " END\n"),
+])
+async def test_a_text_as_the_model_reads_it_is_found_and_the_file_keeps_its_invisible_characters(
+        ops, text, old, new, after):
+    server, root = ops
+    target = root / "a.txt"
+    put(target, text)
+    assert old in (await as_the_model_reads(server, target)).replace("\r\n", "\n"), "the model never saw this text"
+
+    result = await edit(server, target, old, new)
+    assert result["status"] == "success", result
+    assert text_of(target) == after
+    assert "note" not in result["changes"], result
+
+
+async def test_invisible_characters_inside_the_replaced_text_go_with_it_and_are_counted(ops):
+    server, root = ops
+    target = root / "a.txt"
+    put(target, "x = o\u200bl\u200bd;\n")
+    result = await edit(server, target, "x = old;", "x = new;")
+    assert text_of(target) == "x = new;\n", result
+    assert "2 invisible" in result["changes"]["note"], result
+
+
+async def test_two_places_the_model_reads_alike_are_ambiguous(ops):
+    server, root = ops
+    target = root / "a.txt"
+    put(target, "foo bar\nfoo\u200b bar\n")
+    for regex in (False, True):
+        result = await server.replace_string_in_file(
+            {"filePath": str(target), "oldString": "foo bar", "newString": "x", "regex": regex})
+        assert result["error_type"] == "AmbiguousMatchError" and result["occurrences"] == 2, (regex, result)
+    assert text_of(target) == "foo bar\nfoo\u200b bar\n"
+
+
+async def test_the_exact_text_for_other_blanks_beside_an_invisible_character_can_be_sent_back(ops):
+    server, root = ops
+    target = root / "a.txt"
+    put(target, "a\u200b  b\n")
+    missed = await edit(server, target, "a b", "c d")
+    assert missed["error_type"] == "WhitespaceMatchError", missed
+    assert (await edit(server, target, missed["corrected_old_string"], "c d"))["status"] == "success"
+    assert text_of(target) == "c d\n"
+
+
+async def test_an_old_string_that_names_an_invisible_character_finds_it(ops):
+    server, root = ops
+    target = root / "a.txt"
+    for old, regex in (("a\u200bb", False), (r"a\u200bb", True)):
+        put(target, "ab a\u200bb\n")
+        result = await server.replace_string_in_file(
+            {"filePath": str(target), "oldString": old, "newString": "X", "regex": regex})
+        assert text_of(target) == "ab X\n", (old, result)
+
+
+async def test_a_pattern_that_names_an_invisible_character_at_several_places_is_ambiguous(ops):
+    server, root = ops
+    target = root / "a.txt"
+    put(target, "a\u200bb c\u200bd\n")
+    result = await server.replace_string_in_file(
+        {"filePath": str(target), "oldString": r"\u200b", "newString": "", "regex": True})
+    assert result["error_type"] == "AmbiguousMatchError" and result["occurrences"] == 2, result
+
+
+async def test_a_file_that_holds_nothing_but_a_bom_is_filled_behind_it(ops):
+    server, root = ops
+    target = root / "a.txt"
+    put(target, "\ufeff")
+    result = await edit(server, target, "", "text\n")
+    assert result["status"] == "success" and text_of(target) == "\ufefftext\n", result
+
+
+async def test_a_control_character_is_shown_and_tells_two_places_apart(ops):
+    server, root = ops
+    target = root / "a.txt"
+    put(target, "foo bar\u200b\nfoo\x01 bar\n")
+    assert "foo\x01 bar" in await as_the_model_reads(server, target), "the loop takes control characters out now"
+    result = await edit(server, target, "foo bar", "x")
+    assert result["status"] == "success" and text_of(target) == "x\u200b\nfoo\x01 bar\n", result

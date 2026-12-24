@@ -5,10 +5,11 @@ from __future__ import annotations
 import logging
 from collections import OrderedDict
 from pathlib import Path
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from agent_system.file_rewind import (
     NOTHING,
+    PARTIAL,
     REFUSED,
 )
 
@@ -44,6 +45,10 @@ class _RewindPlan:
         self.alone = False
         #: A revert of one: a path as spelled on disk -> the first checkpoint that changed it since.
         self.later: Dict[str, int] = {}
+        #: A revert of one: a path already as it was -> the later checkpoint for whose sake its record stays.
+        self.stays: Dict[str, int] = {}
+        #: After a partial rewind to a checkpoint: the number that takes up the rest.
+        self.again: Optional[int] = None
 
     def inside(self, path: str) -> bool:
         """Whether ``path`` may be written now: inside the directories of every
@@ -66,7 +71,7 @@ class _RewindPlan:
             "failed": [{"path": p, "reason": r} for p, r in self.failed],
             "untracked": [{"tool": t, "count": c} for t, c in sorted(self.untracked.items())],
         }
-        result["text"] = _rewind_text(status, self.what, result, self.alone)
+        result["text"] = _rewind_text(status, self, result)
         return result
 
 
@@ -82,11 +87,19 @@ def _paths(items: List[dict], limit: int = 10) -> List[str]:
     return lines
 
 
-def _rewind_text(status: str, what: str, result: dict, alone: bool = False) -> str:
+def _not_done(plan: _RewindPlan, why: str) -> str:
+    what = plan.what
+    if not plan.alone:
+        return f"Files not rewound to before {what} -- {why}:"
+    named = what if " in checkpoint " in what else what.capitalize()   # a path stays as it is written
+    return f"{named} not reverted -- {why}:"
+
+
+def _rewind_text(status: str, plan: _RewindPlan, result: dict) -> str:
+    what, alone = plan.what, plan.alone
     lines: List[str] = []
     if status == REFUSED:
-        lines.append(f"{what[0].upper()}{what[1:]} not reverted -- nothing was changed:" if alone
-                     else f"Files not rewound to before {what} -- nothing was changed:")
+        lines.append(_not_done(plan, "nothing was changed"))
         if result["conflicts"]:
             lines.append("  Changed since it wrote them:" if alone else "  Changed outside the agent since it wrote them:")
             lines.extend(_paths(result["conflicts"]))
@@ -98,15 +111,18 @@ def _rewind_text(status: str, what: str, result: dict, alone: bool = False) -> s
                         else " (the files changed outside the agent included)." if result["conflicts"] else "."))
         return "\n".join(lines)
     done = len(result["restored"]) + len(result["removed"])
-    if status == NOTHING:
+    partly = status == PARTIAL
+    if not done and (result["unrestorable"] or result["failed"]):
+        lines.append(_not_done(plan, "nothing was put back"))
+    elif status == NOTHING:
         lines.append(f"No file of {what} needed putting back." if alone
                      else f"No file needed putting back since {what}.")
     elif alone:
-        lines.append(f"Reverted {what}: {len(result['restored'])} put back, {len(result['removed'])} removed."
-                     if done else f"Reverted {what}.")
+        lines.append(f"{'Partly reverted' if partly else 'Reverted'} {what}: {len(result['restored'])} put back, "
+                     f"{len(result['removed'])} removed.")
     else:
-        lines.append(f"Files rewound to before {what}: {len(result['restored'])} put back, "
-                     f"{len(result['removed'])} removed." if done else f"Files rewound to before {what}.")
+        lines.append(f"Files {'partly ' if partly else ''}rewound to before {what}: "
+                     f"{len(result['restored'])} put back, {len(result['removed'])} removed.")
         lines.extend(f"    put back  {_display(p)}" for p in result["restored"][:20])
         lines.extend(f"    removed   {_display(p)}" for p in result["removed"][:20])
         if done > 40:
@@ -115,7 +131,14 @@ def _rewind_text(status: str, what: str, result: dict, alone: bool = False) -> s
         lines.append("  Not put back:")
         lines.extend(_paths(result["unrestorable"]))
     if result["failed"]:
-        lines.append("  Could not be written (still recorded -- try again):")
+        lines.append("  Could not be written:")
         lines.extend(_paths(result["failed"]))
+    if partly:
+        recorded = len(plan.retry | {path for path, _ in plan.failed})
+        lines.append(f"  Still recorded: {recorded} file(s) -- try again"
+                     f"{f' with /rewind {plan.again}' if plan.again else ''} once the reason is gone.")
+    if plan.stays:
+        lines.append("  Already as it was; still recorded, because a later checkpoint changed it too:")
+        lines.extend(_paths([{"path": p, "reason": f"checkpoint {n}"} for p, n in plan.stays.items()]))
     lines.extend(_untracked_lines(result["untracked"]))
     return "\n".join(lines)

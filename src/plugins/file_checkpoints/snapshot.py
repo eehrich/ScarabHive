@@ -23,9 +23,13 @@ writes it back, so a guess would destroy work:
   from a known one only in case, a git call that failed -- and is left as it
   is. A call that changed such places is named in ``Snapshot.unseen`` -- of an
   ignored directory, and of node_modules or a venv outside work trees, as far as
-  the entries the directory itself holds (or a venv's site-packages) tell. A
-  change to ignored files can be another process's (a service's log); the hooks
-  name it on a checkpoint the turn has anyway, but make none for it alone.
+  the entries the directory itself holds (or a venv's site-packages) tell; of a
+  bare repository, as far as its refs do. A change to ignored files can be
+  another process's (a service's log); the hooks name it on a checkpoint the turn
+  has anyway, but make none for it alone.
+
+A link -- a junction too -- is an entry like a file: recorded, never entered. The
+installation's private places and this plugin's own store are left out (``places``).
 
 Calls running at the same time in the same directories share what they changed:
 each one's look sees the other's files too.
@@ -36,7 +40,9 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
+import stat
 import subprocess
 import threading
 import time
@@ -45,11 +51,25 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 from agent_system.config.settings import without_file_secrets
+from agent_system.utils.path_sandbox import is_link
 
-from .fs import ABSENT, FILE, SYMLINK, UNREADABLE, State, fingerprint, snapshot as read_state
+from .cleanup import leased
+from .fs import (
+    ABSENT,
+    FILE,
+    SYMLINK,
+    UNREADABLE,
+    WITH_CONTENT,
+    State,
+    fingerprint,
+    junction_made_at,
+    snapshot as read_state,
+    standing,
+)
+from .places import Private, Ways, git_dir_stamp, is_git_dir
 
 logger = logging.getLogger(__name__)
 
@@ -64,11 +84,18 @@ _INSTALLED_INTO = ("Lib/site-packages", "lib/python*/site-packages")
 IGNORED_FILES = "files the work tree ignores"
 #: ... when a work tree went away during it (another run removed its clone): too many files to record.
 REMOVED_TREE = "a work tree removed during the call"
+#: ... when a bare repository's branches or settings moved: a rewind leaves history as it is.
+GIT_DATA = "a git repository's own data"
+#: ... when a folder it could read before cannot be read after, or the other way round.
+UNREADABLE_DIRS = "folders that could not be read"
+#: ... when `mv` changed no more than that: the two names are one file where case does not count.
+RESPELLED = "the case of a name"
 #: A file whose mtime lies this close to a look is read again at the next one.
 RACY_NS = 2_000_000_000
 _GIT_WORKERS = 8
 #: How long the work trees found for a set of roots are taken as they were.
 REGIONS_SECONDS = 60.0
+_NOT_LISTED = re.compile(rb"could not open directory '(.*)': ")
 _GITLINK = "160000"
 
 
@@ -125,11 +152,15 @@ def _git(cwd: Path, *args: str, env: Optional[Dict[str, str]] = None) -> subproc
                            *args], cwd=str(cwd), capture_output=True, timeout=GIT_TIMEOUT, env=env or _git_env())
 
 
-def _checked(cwd: Path, *args: str) -> bytes:
-    done = _git(cwd, *args)
+def _done(cwd: Path, *args: str, env: Optional[Dict[str, str]] = None) -> subprocess.CompletedProcess:
+    done = _git(cwd, *args, env=env)
     if done.returncode != 0:
         raise TooBig(f"git {args[0]} failed in {cwd}: {done.stderr.decode(errors='replace').strip()[:200]}")
-    return done.stdout
+    return done
+
+
+def _checked(cwd: Path, *args: str) -> bytes:
+    return _done(cwd, *args).stdout
 
 
 def _key(path: Path | str) -> str:
@@ -194,8 +225,11 @@ class _Budget:
     def take(self, size: int) -> None:
         with self._lock:
             self.left -= size
-            if self.left < 0:
-                raise TooBig("more bytes to copy than the limit allows")
+            self.fits(0)
+
+    def fits(self, size: int) -> None:
+        if size > self.left:
+            raise TooBig("more bytes to copy than the limit allows")
 
 
 def _keep(store: Path, content: bytes, digest: str) -> Path:
@@ -233,12 +267,19 @@ class _Repo:
     copied: Dict[str, Tuple[Path, State, Optional[Path]]] = field(default_factory=dict)
     #: Tracked and not listed: key -> (mode, object id) of the index entry
     tracked: Dict[str, Tuple[str, str]] = field(default_factory=dict)
+    #: On Windows, the folders of those files -> their names: git there reads a file through a junction that took its
+    #: folder's place, and calls it unchanged
+    folders: Dict[Path, List[str]] = field(default_factory=dict)
     #: What the ignore rules left out before the call: key (a directory's ending in os.sep) -> mtime, size
     ignored: Dict[str, Tuple[int, int]] = field(default_factory=dict)
     #: Work trees inside it (embedded, submodules): key -> path
     nested: Dict[str, Path] = field(default_factory=dict)
     #: Submodules' places: key -> path
     gitlinks: Dict[str, Path] = field(default_factory=dict)
+    #: Folders git could not list: keys
+    unlisted: Set[str] = field(default_factory=set)
+    #: Bare repositories among its files: key -> stamp
+    git_dirs: Dict[str, tuple] = field(default_factory=dict)
     #: Whether a link git tracks is checked out as a link (core.symlinks), else as a file holding its target
     symlinks: bool = True
     _folded: Optional[frozenset] = None
@@ -248,8 +289,14 @@ class _Repo:
         return any(key == ignored.rstrip(os.sep) or (ignored.endswith(os.sep) and key.startswith(ignored))
                    for ignored in self.ignored)
 
-    def in_gitlink(self, key: str) -> bool:
-        return any(key.startswith(link + os.sep) for link in self.gitlinks)
+    def not_listed(self, key: str) -> bool:
+        """Whether ``key`` lies in a folder git could not list."""
+        return any(key == place or key.startswith(place + os.sep) for place in self.unlisted)
+
+    def not_looked_at(self, key: str) -> bool:
+        """Whether the look left ``key`` out: in a submodule or a bare repository."""
+        return any(key == place or key.startswith(place + os.sep) for place in self.git_dirs) \
+            or any(key.startswith(link + os.sep) for link in self.gitlinks)
 
     def has_twin(self, key: str) -> bool:
         """Whether a known path is spelled like ``key`` but for case or normalisation."""
@@ -273,16 +320,33 @@ def _head(top: Path) -> Optional[str]:
     return done.stdout.decode().strip() or None
 
 
-def _status(top: Path, spec: List[str], ignored: bool = False) -> Tuple[List[Path], List[Path], List[str]]:
-    """(changed or new paths -- a rename's both ends --, work trees nested in it, ignored paths as keys, a
-    directory's ending in os.sep)."""
+class _Listed(NamedTuple):
+    """What git status says of a work tree."""
+
+    #: Changed or new -- a rename's both ends
+    paths: List[Path]
+    #: Work trees inside it
+    nested: List[Path]
+    #: Ignored paths as keys, a directory's ending in os.sep
+    ignored: List[str]
+    #: Folders it could not list: it goes on without what lies there, and exits with 0
+    unlisted: List[Path]
+    #: Untracked bare repositories; their files are not among ``paths``
+    git_dirs: List[Path]
+
+
+def _status(top: Path, spec: List[str], ignored: bool = False) -> _Listed:
     args = ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"]
     if ignored:
         args.append("--ignored=matching")
-    fields = _checked(top, *args, *spec).split(b"\0")
+    done = _done(top, *args, *spec, env={**_git_env(), "LANGUAGE": "C"})    # its warnings are read below
+    unlisted = [top / os.fsdecode(name).rstrip("/") for name in _NOT_LISTED.findall(done.stderr)]
+    fields = done.stdout.split(b"\0")
+    ways = Ways(top)
     paths: List[Path] = []
     nested: List[Path] = []
     hidden: List[str] = []
+    git_dirs: Dict[Path, None] = {}
     index = 0
     while index < len(fields):
         entry = fields[index]
@@ -297,21 +361,28 @@ def _status(top: Path, spec: List[str], ignored: bool = False) -> Tuple[List[Pat
         path = top / rel.rstrip("/")
         if code == b"!!":
             hidden.append(_key(path) + os.sep if rel.endswith("/") else _key(path))
-        elif rel.endswith("/") or (path.is_dir() and _is_repo(path)):
+        elif (rel.endswith("/") or (path.is_dir() and _is_repo(path))) and not is_link(path) and not ways.link(path):
             if _is_repo(path):
                 nested.append(path.resolve())
+        elif code == b"??" and (git_dir := ways.git_dir(path)) is not None:
+            git_dirs[git_dir] = None
         else:
             paths.append(path)
-    return paths, nested, hidden
+    return _Listed(paths, nested, hidden, unlisted, list(git_dirs))
 
 
-def _take_repo(top: Path, roots: Sequence[Path], scratch: Path, budget: _Budget, clock: _Clock) -> _Repo:
+def _take_repo(top: Path, roots: Sequence[Path], scratch: Path, budget: _Budget, clock: _Clock,
+               private: Private) -> _Repo:
     repo = _Repo(top=top, head=_head(top), symlinks=_symlinks(top))
     spec = _pathspec(top, roots)
-    paths, nested, ignored = _status(top, spec, ignored=True)
-    repo.ignored = _stamped(ignored)
-    repo.nested = {_key(p): p for p in nested}
+    seen = _status(top, spec, ignored=True)
+    repo.ignored = _stamped(seen.ignored)
+    repo.nested = {_key(p): p for p in seen.nested if not private.holds(p)}
+    repo.unlisted = {_key(p) for p in seen.unlisted}
+    repo.git_dirs = {_key(p): git_dir_stamp(p) for p in seen.git_dirs}
+    paths = seen.paths
     listed = {_key(p) for p in paths}
+    ways = Ways(top)
     for line in _checked(top, "ls-files", "-z", "-v", "-s", *spec).split(b"\0"):
         if not line:
             continue
@@ -329,12 +400,17 @@ def _take_repo(top: Path, roots: Sequence[Path], scratch: Path, budget: _Budget,
         if tag == "S" or tag.islower():
             paths.append(path)        # skip-worktree / assume-unchanged: status would not list its edits
             listed.add(_key(path))
+        elif os.name == "nt" and (link := ways.link(path)) is not None:
+            paths.append(link)        # what git reads behind it is another file
         else:
             repo.tracked[_key(path)] = (mode, oid)
-    paths = [p for p in paths if _inside(p, roots)]
-    if len(paths) > budget.files:
-        raise TooBig(f"{len(paths)} changed files in {top}")
-    for path in paths:
+            if os.name == "nt":
+                repo.folders.setdefault(path.parent, []).append(path.name)
+    entries = {_key(p): p for p in (ways.link(p) or p for p in paths) if _inside(p, roots) and not private.holds(p)}
+    if len(entries) > budget.files:
+        raise TooBig(f"{len(entries)} changed files in {top}")
+    budget.fits(sum(_size(path, budget.file_bytes) for path in entries.values()))
+    for path in entries.values():
         clock.check()
         state, content = read_state(path, budget.file_bytes)
         copy = None
@@ -343,6 +419,15 @@ def _take_repo(top: Path, roots: Sequence[Path], scratch: Path, budget: _Budget,
             copy = _keep(scratch, content, str(state.digest))
         repo.copied[_key(path)] = (path, state, copy)
     return repo
+
+
+def _size(path: Path, limit: int) -> int:
+    """The bytes a copy of ``path`` takes: none of what is no file or above ``limit``."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return 0
+    return info.st_size if stat.S_ISREG(info.st_mode) and info.st_size <= limit else 0
 
 
 def _symlinks(top: Path) -> bool:
@@ -362,13 +447,17 @@ def _unless_removed(work: Callable[[], Any], top: Path, removed: Any) -> Any:
         return removed
 
 
-def _candidates(repo: _Repo, roots: Sequence[Path],
-                budget: _Budget) -> Tuple[List[Path], List[Path], List[str]]:
+def _candidates(repo: _Repo, roots: Sequence[Path], budget: _Budget,
+                private: Private) -> Tuple[List[Path], List[Path], List[str]]:
     """(paths that may have changed since the look before, the work trees nested in it now, why some of
     its changes are not known)."""
     spec = _pathspec(repo.top, roots)
-    paths, nested, ignored = _status(repo.top, spec, ignored=True)
+    paths, nested, ignored, unlisted, git_dirs = _status(repo.top, spec, ignored=True)
     unseen = []
+    if {_key(p): git_dir_stamp(p) for p in git_dirs} != repo.git_dirs:
+        unseen.append(GIT_DATA)
+    if {_key(p) for p in unlisted} != repo.unlisted:
+        unseen.append(UNREADABLE_DIRS)
     # Made, deleted or written -- of an ignored directory only what changes its own entries: what lies
     # deeper (a build's output) is not looked at, which would mean walking it.
     if {k: v for k, v in _stamped(ignored).items() if not _rebuilt(k)} != \
@@ -378,7 +467,21 @@ def _candidates(repo: _Repo, roots: Sequence[Path],
         if key not in repo.nested and _is_repo(path) and _inside(path, roots):
             nested.append(path.resolve())     # a submodule checked out by the call (update --init)
     found = {key: path for key, (path, _, _) in repo.copied.items()}
-    found.update((_key(p), p) for p in paths if _inside(p, roots))
+    ways = Ways(repo.top)
+
+    def add(path: Path) -> None:
+        link = ways.link(path)
+        # What lies behind a link is not looked at, but a file known from before may have made way for one.
+        for place in (link, path) if link is not None and _key(path) in repo.tracked else (link or path,):
+            if _inside(place, roots) and not private.holds(place):
+                found[_key(place)] = place
+
+    for path in paths:
+        add(path)
+    for folder, names in repo.folders.items():
+        if ways.link(folder / names[0]) is not None:
+            for name in names:
+                add(folder / name)
     head = _head(repo.top)
     if head and head != repo.head:
         # Committed, checked out, reset: what HEAD moved over changed in the work tree as well.
@@ -386,9 +489,7 @@ def _candidates(repo: _Repo, roots: Sequence[Path],
                                      else ["ls-tree", "-r", "--name-only", "-z", head]), *spec)
         for rel in names.split(b"\0"):
             if rel:
-                path = repo.top / os.fsdecode(rel)
-                if _inside(path, roots):
-                    found[_key(path)] = path
+                add(repo.top / os.fsdecode(rel))
     if len(found) > budget.files:
         raise TooBig(f"{len(found)} files changed in {repo.top}")
     return list(found.values()), nested, unseen
@@ -441,11 +542,14 @@ def _from_index(repo: _Repo, path: Path, scratch: Path, budget: _Budget) -> Tupl
 
 class LooseCache:
     """The files of one directory outside any work tree, kept on disk so a new process starts from the
-    last look: ``files`` path -> Entry, the kept bytes in ``blobs`` under their digest."""
+    last look: ``files`` path -> Entry, the kept bytes in ``blobs`` under their digest. Processes of one user
+    share it: each call under way leaves a file in ``leases``, and while another's is there nothing is
+    cleaned up."""
 
     def __init__(self, directory: Path):
         self.directory = directory
         self.blobs = directory / "blobs"
+        self.leases = directory / "leases"
         self.manifest_path = directory / "manifest.json"
         self.lock = threading.Lock()
         self.files: Dict[str, Entry] = {}
@@ -460,43 +564,73 @@ class LooseCache:
         except (OSError, ValueError, TypeError):
             self.files = {}
 
-    def look(self, root: Path, limits: Limits, clock: _Clock) -> "_Look":
-        """Every file under ``root`` now (the work trees nested in it left out and returned)."""
-        self.blobs.mkdir(parents=True, exist_ok=True)
+    def look(self, root: Path, limits: Limits, clock: _Clock, private: Private) -> "_Look":
+        """Every file under ``root`` now (the work trees nested in it left out and returned). All of them are
+        counted before the first is read: over the limits nothing was copied."""
         now = time.time_ns()
         found = _Look(root)
-        files = found.files
-        kept_bytes = 0
-        for path in _walk(root, found, limits.files, clock):
+        listed: List[Tuple[Path, os.stat_result]] = []
+        expected = 0
+        for path in _walk(root, found, limits.files, clock, private):
             try:
                 info = os.lstat(path)
             except OSError:
                 found.unknown.add(_key(path))
                 continue
-            key = str(path)
-            old = self.files.get(key)
-            if old is not None and old[0] == info.st_mtime_ns and old[1] == info.st_size \
-                    and info.st_mtime_ns < self.looked_at - RACY_NS and old[2] != UNREADABLE:
-                entry = old
-            else:
+            listed.append((path, info))
+            if stat.S_ISREG(info.st_mode) and info.st_size <= limits.file_bytes:
+                expected += info.st_size
+                if expected > limits.total_bytes:
+                    raise TooBig(f"more than {limits.total_bytes} bytes under {root}")
+        self.blobs.mkdir(parents=True, exist_ok=True)
+        there = {entry.name for entry in os.scandir(self.blobs)}    # another process may have cleaned up
+        files = found.files
+        try:
+            for path, info in listed:
+                clock.check()
+                key = str(path)
+                old = self.files.get(key)
+                if old is not None and old[0] == info.st_mtime_ns and old[1] == info.st_size \
+                        and info.st_mtime_ns < self.looked_at - RACY_NS and old[2] != UNREADABLE \
+                        and (not old[4] or old[3] in there):
+                    files[key] = old
+                    continue
                 state, content = read_state(path, limits.file_bytes)
-                if state.kind not in (FILE, SYMLINK, UNREADABLE):
+                if state.kind not in (*WITH_CONTENT, UNREADABLE):
                     continue
                 if content is not None:
                     _keep(self.blobs, content, str(state.digest))
-                entry = (info.st_mtime_ns, info.st_size, state.kind, state.digest, content is not None, state.mode)
-            files[key] = entry
-            if entry[4]:
-                kept_bytes += entry[1]
-                if kept_bytes > limits.total_bytes:
-                    raise TooBig(f"more than {limits.total_bytes} bytes under {root}")
-        self.files = {**{k: v for k, v in self.files.items() if not _inside(Path(k), [root])}, **files}
-        self.looked_at = now
-        _write(self.manifest_path, json.dumps({"version": 2, "looked_at": now, "files": self.files}).encode("utf-8"))
+                files[key] = (info.st_mtime_ns, info.st_size, state.kind, state.digest, content is not None, state.mode)
+        except TooBig:
+            # Out of time: what was read counts for the next look, and what it did not get to, unless
+            # written so shortly before the last one that its mtime proves nothing.
+            settled = {k: v for k, v in self.files.items() if v[0] < self.looked_at - RACY_NS}
+            self._remember(root, {**settled, **files}, now)
+            raise
+        self._remember(root, files, now)
         return found
+
+    def _remember(self, root: Path, files: Dict[str, Entry], now: int) -> None:
+        self.files = dict(files)
+        self.looked_at = now
+        _write(self.manifest_path, json.dumps(
+            {"version": 2, "root": str(root), "looked_at": now, "files": self.files}).encode("utf-8"))
+
+    def lease(self, hold: str) -> None:
+        self.leases.mkdir(parents=True, exist_ok=True)
+        (self.leases / hold).touch()
+
+    def let_go(self, hold: str) -> None:
+        self.held.pop(hold, None)
+        try:
+            (self.leases / hold).unlink(missing_ok=True)
+        except OSError:
+            pass                  # it runs out by its age
 
     def collect(self) -> None:
         """Drop the blobs neither the last look nor a snapshot still to be recorded names."""
+        if leased(self.leases, but=self.held):
+            return                # what that call may need is not known here
         named = {entry[3] for manifest in (self.files, *self.held.values()) for entry in manifest.values()}
         try:
             entries = list(os.scandir(self.blobs))
@@ -522,9 +656,11 @@ class _Look:
     unknown: set = field(default_factory=set)
     #: Skipped directories worth a word (NOTED_DIRS): key -> mtimes
     skipped: Dict[str, Tuple[int, ...]] = field(default_factory=dict)
+    #: Bare repositories: key -> stamp
+    git_dirs: Dict[str, tuple] = field(default_factory=dict)
 
 
-def _walk(root: Path, look: _Look, limit: int, clock: _Clock) -> Iterator[Path]:
+def _walk(root: Path, look: _Look, limit: int, clock: _Clock, private: Private) -> Iterator[Path]:
     count = 0
 
     def unreadable(error: OSError) -> None:
@@ -533,22 +669,30 @@ def _walk(root: Path, look: _Look, limit: int, clock: _Clock) -> Iterator[Path]:
     for base, dirs, files in os.walk(root, onerror=unreadable, followlinks=False):
         clock.check()
         here = Path(base)
+        if "HEAD" in files and is_git_dir(here):
+            look.git_dirs[_key(here)] = git_dir_stamp(here)
+            dirs[:] = []
+            continue
         keep = []
         for name in sorted(dirs):
             child = here / name
-            if name in SKIPPED_DIRS:
+            if is_link(child):
+                files.append(name)          # a link to a directory is recorded as the link
+            elif private.holds(child):
+                continue
+            elif name in SKIPPED_DIRS:
                 if name in NOTED_DIRS:
                     look.skipped[_key(child)] = _mtimes(
                         [child, *(found for pattern in _INSTALLED_INTO for found in child.glob(pattern))])
-                continue
-            if os.path.islink(child):
-                files.append(name)          # a link to a directory is recorded as the link
             elif _is_repo(child):
                 look.nested.append(child.resolve())
             else:
                 keep.append(name)
         dirs[:] = keep
         for name in sorted(files):
+            clock.check()
+            if private.holds(here / name):
+                continue
             count += 1
             if count > limit:
                 raise TooBig(f"more than {limit} files under {root}")
@@ -566,16 +710,26 @@ def _mtimes(paths: Sequence[Path]) -> Tuple[int, ...]:
     return tuple(stamps)
 
 
+def _differs(before: Entry, after: Entry) -> bool:
+    """Whether two looks saw a file differ -- told by mtime and size when neither could read it."""
+    if before[2] == after[2] == UNREADABLE:
+        return before[:2] != after[:2]
+    return before[2:5] != after[2:5]
+
+
 def _walked(look: _Look, path: Path) -> bool:
-    """Whether the look walked to where ``path`` is (no skipped or unreadable directory, no link on the way)."""
+    """Whether the look walked to where ``path`` is (no skipped or unreadable directory or bare repository, no
+    link on the way) and would have listed it there."""
     current = look.root
     if _key(current) in look.unknown or _key(path) in look.unknown:
         return False
-    for part in path.relative_to(look.root).parts[:-1]:
-        current = current / part
-        if part in SKIPPED_DIRS or os.path.islink(current) or _key(current) in look.unknown:
+    for part in path.relative_to(look.root).parts:
+        if _key(current) in look.git_dirs or part in SKIPPED_DIRS:
             return False
-    return True
+        current = current / part
+        if current != path and (is_link(current) or _key(current) in look.unknown):
+            return False
+    return _key(path) not in look.git_dirs
 
 
 # --- one call ----------------------------------------------------------------------
@@ -585,18 +739,23 @@ class Snapshot:
     """The look before one call; ``finish`` takes the look after and says what differs. ``release`` lets go of
     the copies -- after the changes are recorded, not before: a change's bytes before lie among them."""
 
-    def __init__(self, roots: Sequence[Tuple[str, Path]], limits: Limits, scratch: Path, caches: "Caches"):
+    def __init__(self, roots: Sequence[Tuple[str, Path]], limits: Limits, scratch: Path, caches: "Caches",
+                 store: Optional[Path] = None):
         self.roots = list(roots)
         self.limits = limits
         self.scratch = scratch
         self.caches = caches
+        self.private = Private(store)
         self.repos: Dict[str, _Repo] = {}
         self.loose: Dict[str, _Look] = {}
         self.hold = uuid.uuid4().hex
         self.taken_at = time.monotonic()
+        #: The same moment on the clock files and the record are stamped by.
+        self.began = time.time()
+        self._leased: List[LooseCache] = []
         #: After ``finish``: why some of what the call changed is not recorded
         self.unseen: set = set()
-        self._folded: Dict[str, frozenset] = {}
+        self._loose_names: Dict[str, Tuple[Dict[str, Entry], frozenset]] = {}
         self._fold_lock = threading.Lock()
 
     @property
@@ -613,14 +772,19 @@ class Snapshot:
         for root in loose:
             cache = self.caches.get(root)
             with cache.lock:
-                look = cache.look(root, self.limits, clock)
+                self._leased.append(cache)
+                cache.lease(self.hold)
+                look = cache.look(root, self.limits, clock, self.private)
                 cache.held[self.hold] = look.files
             self.loose[_key(root)] = look
             pending.update((_key(top), top) for top in look.nested if _inside(top, self.directories))
         while pending:
-            taken = [repo for repo in self._pooled(lambda top: _unless_removed(
-                lambda: _take_repo(top, self.directories, self.scratch, budget, clock), top, None),
-                list(pending.values())) if repo is not None]
+            looked = self._pooled(lambda top: _unless_removed(
+                lambda: _take_repo(top, self.directories, self.scratch, budget, clock, self.private), top, None),
+                list(pending.values()))
+            taken = [repo for repo in looked if repo is not None]
+            if len(taken) < len(looked):
+                self.unseen.add(REMOVED_TREE)
             pending = {}
             for repo in taken:
                 self.repos[_key(repo.top)] = repo
@@ -638,11 +802,11 @@ class Snapshot:
 
     def _regions(self) -> Tuple[List[Path], List[Path]]:
         """(work trees, directories outside any) the roots lie in -- kept for REGIONS_SECONDS: two git
-        calls per root, and which tree a directory lies in seldom changes."""
+        calls per root, and which tree a directory lies in seldom changes -- but a call may remove its .git."""
         key = tuple(sorted(_key(root) for root in self.directories))
         with self.caches.guard:
             kept = self.caches.regions.get(key)
-        if kept is not None and time.monotonic() - kept[0] < REGIONS_SECONDS:
+        if kept is not None and time.monotonic() - kept[0] < REGIONS_SECONDS and all(map(_is_repo, kept[1])):
             return kept[1], kept[2]
         tops: Dict[str, Path] = {}
         loose: Dict[str, Path] = {}
@@ -662,12 +826,12 @@ class Snapshot:
         clock = _Clock(self.limits.seconds)
         budget = _Budget(self.limits)
         paths: Dict[str, Path] = {}
-        new_trees: List[Path] = []
+        new_trees: List[Path] = []        # work trees the call made
         removed: Set[str] = set()
         repos = list(self.repos.values())
         for repo, (candidates, nested, unseen) in zip(repos, self._pooled(
-                lambda repo: _unless_removed(lambda: _candidates(repo, self.directories, budget), repo.top,
-                                             ([], [], [REMOVED_TREE])), repos)):
+                lambda repo: _unless_removed(lambda: _candidates(repo, self.directories, budget, self.private),
+                                             repo.top, ([], [], [REMOVED_TREE])), repos)):
             paths.update((_key(p), p) for p in candidates)
             new_trees.extend(p for p in nested if _key(p) not in self.repos)
             self.unseen.update(unseen)
@@ -676,19 +840,24 @@ class Snapshot:
         for before in self.loose.values():
             cache = self.caches.get(before.root)
             with cache.lock:
-                after = cache.look(before.root, self.limits, clock)
+                after = cache.look(before.root, self.limits, clock, self.private)
             for key in set(before.files) | set(after.files):
-                if before.files.get(key, _NO_ENTRY)[2:5] != after.files.get(key, _NO_ENTRY)[2:5]:
+                if _differs(before.files.get(key, _NO_ENTRY), after.files.get(key, _NO_ENTRY)):
                     paths[_key(key)] = Path(key)
-            for key in set(before.skipped) | set(after.skipped):
-                if before.skipped.get(key) != after.skipped.get(key):
-                    self.unseen.add(f"{os.path.basename(key)} directories")
+            self._name_unseen(before, after)
             new_trees.extend(p for p in after.nested if _key(p) not in self.repos)
-        for tree in new_trees:
-            if _inside(tree, self.directories):
-                # A work tree made by the call (a clone, an init): its files are judged by what was known
-                # of the place before -- an init over files that were there changed none of them.
-                paths.update((_key(p), p) for p in _walk(tree, _Look(tree), self.limits.files, clock))
+        walked: Set[str] = set()
+        while new_trees:
+            tree = new_trees.pop()
+            if _key(tree) in walked or _key(tree) in self.repos or not _inside(tree, self.directories):
+                continue
+            walked.add(_key(tree))
+            # A clone, an init: its files are judged by what was known of the place before -- an init over files
+            # that were there changed none of them. A work tree inside it came with it.
+            inner = _Look(tree)
+            paths.update((_key(p), p) for p in _walk(tree, inner, self.limits.files, clock, self.private))
+            self._name_unseen(_Look(tree), inner)
+            new_trees.extend(inner.nested)
         # what is left of a removed tree: its before lies in a repository that is gone (not so below a
         # tree or loose root nested in it, which still knows its files)
         regions = [repo.top for repo in repos] + [look.root for look in self.loose.values()]
@@ -700,6 +869,20 @@ class Snapshot:
         judged = self._pooled(lambda path: self._judge(path, budget, clock), list(paths.values()))
         return [found for found in judged if found is not None]
 
+    def _name_unseen(self, before: _Look, after: _Look) -> None:
+        """What two looks at a directory outside work trees tell of the changes that are not recorded."""
+        for key in set(before.skipped) | set(after.skipped):
+            if before.skipped.get(key) != after.skipped.get(key):
+                self.unseen.add(f"{os.path.basename(key)} directories")
+        if before.git_dirs != after.git_dirs:
+            self.unseen.add(GIT_DATA)
+        # not a file that came or went during a look
+        if any(os.path.isdir(key) for key in before.unknown ^ after.unknown):
+            self.unseen.add(UNREADABLE_DIRS)
+        if {_key(k) for k in before.files.keys() - after.files.keys()} \
+                & {_key(k) for k in after.files.keys() - before.files.keys()}:
+            self.unseen.add(RESPELLED)
+
     def _judge(self, path: Path, budget: _Budget, clock: _Clock) -> Optional[Found]:
         clock.check()
         server = next((name for name, root in self.roots if _inside(path, [root])), None)
@@ -710,10 +893,10 @@ class Snapshot:
             # Not known: left alone. It is a candidate -- listed, or found new -- so likely changed.
             self.unseen.add("files it could not tell from before")
             return None
-        after = fingerprint(path)
-        if before.same(after) or (before.kind == ABSENT and after.kind == ABSENT):
+        after = standing(path)
+        if before.untouched(after) or (before.kind == ABSENT and after.kind == ABSENT):
             return None
-        if before.kind == ABSENT and after.kind not in (FILE, SYMLINK):
+        if before.kind == ABSENT and after.kind not in WITH_CONTENT:
             return None                     # a directory made: its files are what is recorded
         return Found(str(path), server, before, source)
 
@@ -726,11 +909,10 @@ class Snapshot:
         loose = max((item for item in self.loose.values() if _inside(path, [item.root])),
                     key=lambda item: len(item.root.parts), default=None)
         if loose is not None and (repo is None or len(loose.root.parts) > len(repo.top.parts)):
-            entry = loose.files.get(str(path))
+            known, folded = self._known_loose(loose)
+            entry = loose.files.get(str(path)) or known.get(key)
             if entry is None:
-                entry = next((value for name, value in loose.files.items() if _key(name) == key), None)
-            if entry is None:
-                if not _walked(loose, path) or self._loose_twin(loose, key):
+                if not _walked(loose, path) or _fold(key) in folded:
                     return None, None
                 return State(ABSENT), None
             return self._from_cache(loose.root, entry)
@@ -739,27 +921,42 @@ class Snapshot:
         if key in repo.copied:
             _, state, copy = repo.copied[key]
             return state, copy
-        if repo.was_ignored(key) or repo.in_gitlink(key):
+        if repo.was_ignored(key):
             return None, None               # git did not look there
+        if repo.not_listed(key):
+            return None, None               # tracked or not: git said nothing of its changes there
         if key in repo.tracked:
             if repo.tracked[key][0] == _GITLINK:
                 return None, None
             return _from_index(repo, path, self.scratch, budget)
+        if repo.not_looked_at(key):
+            return None, None
         if repo.has_twin(key):
             return None, None               # on macOS the same file as a known one, after a rename of its case
+        if (junction_made_at(path) or self.began) < self.began:
+            return None, None               # git lists none whose folder holds nothing it would list
         return State(ABSENT), None          # git saw the place, tracked nothing there and listed nothing new
 
-    def _loose_twin(self, look: _Look, key: str) -> bool:
+    def saw(self, path: Path, state: State) -> bool:
+        """Whether the look before the call found ``path`` as ``state``: what differs now changed since."""
+        try:
+            return state.same(self._before(path, _Budget(self.limits))[0])
+        except (OSError, subprocess.SubprocessError, TooBig):
+            return False
+
+    def _known_loose(self, look: _Look) -> Tuple[Dict[str, Entry], frozenset]:
+        """The files of a look outside work trees by key, and their names with case and normalisation folded."""
         with self._fold_lock:
-            folded = self._folded.get(_key(look.root))
-            if folded is None:
-                folded = self._folded[_key(look.root)] = frozenset(_fold(_key(n)) for n in look.files)
-        return _fold(key) in folded
+            known = self._loose_names.get(_key(look.root))
+            if known is None:
+                by_key = {_key(name): entry for name, entry in look.files.items()}
+                known = self._loose_names[_key(look.root)] = (by_key, frozenset(map(_fold, by_key)))
+        return known
 
     def _from_cache(self, root: Path, entry: Entry) -> Tuple[State, Optional[Path]]:
-        _, size, kind, digest, kept, mode = entry
+        mtime, size, kind, digest, kept, mode = entry
         if kind == UNREADABLE:
-            return State(UNREADABLE, note="it could not be read before the call"), None
+            return State(UNREADABLE, note="it could not be read before the call", size=size, mtime=mtime), None
         blob = self.caches.get(root).blobs / str(digest)
         if kept and blob.is_file():
             return State(kind, digest=digest, mode=mode, size=size, kept=True), blob
@@ -768,10 +965,9 @@ class Snapshot:
 
     def release(self) -> None:
         """Let go of what the look before kept: copies, held cache entries."""
-        for look in self.loose.values():
-            cache = self.caches.get(look.root)
+        for cache in self._leased:
             with cache.lock:
-                cache.held.pop(self.hold, None)
+                cache.let_go(self.hold)
                 cache.collect()
         shutil.rmtree(self.scratch, ignore_errors=True)
 
@@ -793,20 +989,3 @@ class Caches:
             if cache is None:
                 cache = self._caches[key] = LooseCache(self.root / key)
             return cache
-
-
-def clear_stale_scratch(root: Path, older_than: float = 86400.0) -> None:
-    """Remove the copies of calls a process never finished (it ended mid-call): older than a day, so a call
-    another process has under way keeps its own."""
-    cutoff = time.time() - older_than
-    for calls in root.glob("*/calls"):
-        try:
-            entries = list(calls.iterdir())
-        except OSError:
-            continue
-        for entry in entries:
-            try:
-                if entry.stat().st_mtime < cutoff:
-                    shutil.rmtree(entry, ignore_errors=True)
-            except OSError:
-                continue

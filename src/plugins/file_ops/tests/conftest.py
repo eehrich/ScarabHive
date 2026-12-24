@@ -23,6 +23,12 @@ _ONE_ENGINE = {
     "test_plugin_file_ops_ripgrep",
     "test_plugin_file_ops_index_checkpoints",
     "test_plugin_file_ops_index_freshness",
+    "test_plugin_file_ops_changing_files",
+    "test_plugin_file_ops_ignore_rules",
+    "test_plugin_file_ops_line_regex",
+    "test_plugin_file_ops_index_robustness",
+    "test_plugin_file_ops_semantic_hits",
+    "test_plugin_file_ops_notice_truth",
 }
 
 

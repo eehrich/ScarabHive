@@ -5,8 +5,9 @@
 #   hooks.overrides:
 #     file_checkpoints.record_before_change: {enabled: true}
 #     file_checkpoints.record_after_change: {enabled: true}
-# One without the other records nothing (and says so in the log): what a call
-# left is how a rewind tells the agent's change from one made outside it.
+# One without the other records nothing (only the first on: the log says so):
+# what a call left is how a rewind tells the agent's change from one made
+# outside it.
 
 hooks:
   - name: record_before_change
@@ -105,7 +106,8 @@ config:
     description: >
       Records untouched for this many days are deleted (at start and once a
       day while recording). 0: never -- deleting is the operator's decision.
-      An archived session's record stays until then.
+      A record also goes with its session: deleted, or deleted from the
+      archive for good. An archived session keeps it for a restore.
 
   untracked_tools:
     type: array
@@ -113,9 +115,10 @@ config:
     description: >
       More "server_type/tool" patterns (fnmatch) for calls that change files
       without naming them, beyond the built-in list (terminal/execute,
-      coding_cli/run_task, blender, godot, audio_ops, image_compose, comfyui,
-      sqlite_query, stategraph). They are recorded by snapshot_untracked, or
-      counted.
+      coding_cli/run_task, blender, godot, audio_ops, image_compose, image_gen,
+      speech_gen, comfyui, sqlite_query, stategraph, web_scraper/download,
+      ssh_control/download_file, mail/attachment, forge/repo, setup, okf).
+      They are recorded by snapshot_untracked, or counted.
 
   snapshot_untracked:
     type: boolean
@@ -125,14 +128,15 @@ config:
       tools are looked at before and after it. In a git work tree only the
       files git status lists are copied beforehand (a clean file's content is
       HEAD's); outside work trees a cache keeps every file. false: the calls
-      are only counted.
+      are only counted. A terminal command sent to the background is counted
+      either way: it works on after the look.
 
   snapshot_max_files:
     type: integer
     default: 5000
     description: >
       Files one call may look at outside work trees, or find changed in one:
-      beyond it the call is counted, with the reason.
+      beyond it the call is counted, with the reason, and no file is read.
 
   snapshot_max_bytes:
     type: integer

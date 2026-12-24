@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- A link over which the installation's private files are reached (`data` leading to another disk) can no longer be
+  renamed, moved or deleted by a file tool: under its new name the user store and the sessions could be read and written.
+- file_ops: a plain `list_directory` no longer names private files, and `semantic_search` and the changed-files notice
+  name only files the instance may read. An instance that read the shared index of another got hits, with text, from
+  folders it is not allowed.
+- file_checkpoints: the installation's private files and the plugin's own store are never copied by the look around a
+  command, wherever a tool's directory holds them.
+
 ### Changed
 
 - **Certificates are checked by default:** `network.ssl_verify` is true when a configuration does not name it. Without
@@ -77,6 +87,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   directory too, also where `data` is a link or `paths.data_dir` names another disk. file_ops ignores an
   `allowed_directories` entry that leads over a link in a folder the same instance may write, with a warning that names
   the real folder.
+- file_ops refuses by name what it used to misread: arguments that are no text or are empty, an edit that changes
+  nothing, a path that ends in a slash, a search pattern with a full path outside the allowed folders (it answered 0
+  matches), the delete, move or rename of a folder that holds another allowed one, and on Windows names the disk cannot
+  keep and read-only files (delete removes them). `created_dirs` names every folder made, for a move too.
+- file_ops: **the semantic index is built anew once**, beside the old one, which goes when no process has written it for a
+  week. It reads latin-1, cp1252 and UTF-16 text, finds functions under `if`, `try` and `with`, skips headings in code
+  blocks, and takes long sections, long lines and text files of any suffix to their end. An instance that allows `.`
+  keeps one index per folder it is started in: two such folders threw each other's documents out.
+  `auto_reindex_interval` is at least 10 seconds.
+- file_ops: `grep_search` stops a regular expression whose matching has fallen five seconds behind, with a `RegexError`
+  that names the file and never with a part of the answer. Such a pattern stopped the whole server. The `pathspec` package
+  is no longer needed.
 
 ### Added
 
@@ -271,6 +293,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- file_ops, changing files: a failed or cancelled write, move or delete leaves what was there and nothing of its own --
+  no temp file, no second copy, no new folders -- and never lands after the cancel was reported; a recursive delete on
+  Windows stops at the next file. The calls of one step on a folder and on what lies in it wait for each other, a
+  `read_file` for a write under way. Moves, copies and deletes of large trees no longer block the event loop. Rename
+  and move can change only the case of a name.
+- file_ops on Windows: a replaced file keeps its access list, attributes, creation time and streams, and a file another
+  program holds open is tried again for two seconds.
+- file_ops, `replace_string_in_file`: it finds a line that holds characters no tool result shows (zero-width spaces,
+  direction marks, a byte order mark), and the file keeps those beside the changed text. A UTF-8 file with damaged bytes
+  can be edited and keeps them. Two places that differ only in such characters or in their line ends are ambiguous,
+  where one of them was edited silently; `\d+ retries` no longer is because of the tails of its one match.
+  `corrected_old_string` is the file's exact text.
+- file_ops, reading and searching: a line ends at `\n` alone in `read_file` and on both engines of `grep_search`, so their
+  line numbers agree in files with lone carriage returns. `grep_search` finds text in UTF-16 files, and lines that a
+  pattern such as `= { 1, 2 };` names. The Python walk reads `.gitignore` as git does, and a `!rule` no longer brings
+  hidden files back. A page of a large file is read in one go instead of one thread hop per line. Patterns may be a list
+  and name the folder in any case; `filter_pattern` takes the globs of `grep_search`.
+- file_ops, semantic index: one file that cannot be parsed or named no longer stops it, a build that is stopped carries on
+  where it was (short runs began anew every time), opening it no longer blocks the event loop, a stop of the server waits
+  30 seconds for it at most, and an instance that only reads it no longer deletes it.
+- file_ops, the changed-files notice: it tells what somebody else changed in a file before the agent edited it, says
+  "removed" only of files that are gone, leaves out files that came and went, and is repeated when its model call failed
+  or its turn was undone.
+- file_checkpoints: a link -- on Windows a junction too -- is recorded and put back as the link it is, and a look, a
+  recorded folder and a rewind never go through it, also where the link took a folder's place or the other way round.
+  Read-only files are put back and removed on Windows.
+- file_checkpoints: a rewind no longer deletes files that stood in a folder git could not list, or the person's file where
+  the agent had made one and removed it again; a change that was undone by a later one is nothing to rewind, and
+  reverting a checkpoint keeps what a later one still needs. A rewind that put back only some files says "partly" and
+  names the number to go on with.
+- file_checkpoints: calls that run side by side, or in a sub-agent beside a command, no longer mark each other's files as
+  changed outside the agent's tools. A command in the background is counted with that reason, more tools that write files
+  are looked at, two processes of one user keep the copies each other's calls need, and a sub-agent of a deleted session
+  that goes on in the background no longer brings its record back. Deleting an archived conversation for good deletes the checkpoints of all its
+  sessions.
 - Terminal sandbox: variables a call sets (`env_vars`, an `LD_PRELOAD` among them) reach the command alone, no longer the
   program that sets up the sandbox. A check of the sandbox that could not run just then (a timeout under load) refuses
   the command and is asked again; it used to count as "no sandbox here", and `auto` ran everything after it unconfined.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from dataclasses import replace
 from typing import Any, List, Mapping, Optional, Tuple
 
 from agent_system.hooks import HookContext
@@ -187,13 +188,25 @@ class RunTracking(CheckpointsBase):
             if turn is None:
                 return None
             ref = RunRef(user_id=user_id, session_id=context.session_id, turn=turn)
+            known = self._runs.get(request_id)
+            if known is not None and known[0] == replace(ref, forgotten=True):
+                ref = known[0]
         if request_id:
             self._remember(request_id, ref)
-        if is_ephemeral_session(ref.session_id):
-            # A stateless run promises to leave nothing behind -- nor do the
-            # runs it starts, which inherit this ref (hence remembered first).
+        if ref.forgotten or is_ephemeral_session(ref.session_id):
+            # A stateless run promises to leave nothing behind, a deleted session's
+            # has nothing to leave it to -- nor do the runs they start, which
+            # inherit this ref (hence remembered first).
             return None
         return ref
+
+    def _forget_runs(self, user_id: str, session_id: str) -> None:
+        """The person deleted the session: the runs that record into it, and those started under them, record
+        nothing from here on. A sub-agent in the background goes on, and its next call made the record again."""
+        for request_id in self._journal_runs.get((user_id, session_id), ()):
+            entry = self._runs.get(request_id)
+            if entry is not None and (entry[0].user_id, entry[0].session_id) == (user_id, session_id):
+                self._runs[request_id] = (replace(entry[0], forgotten=True), entry[1])
 
     def _live_runs(self, ident: Tuple[str, str]) -> List[str]:
         return sorted(rid for rid in self._journal_runs.get(ident, ()) if _run_live(rid))

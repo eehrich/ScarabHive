@@ -53,6 +53,7 @@ from .session_archive_store import (
 )
 from .session_index import MAIN_INDEX, SUBS_PREFIX, SUBS_SUFFIX
 from .session_paths import user_dir_of
+from ..file_rewind import forget_session_files
 from ..utils.timeutil import parse_iso_utc
 
 logger = logging.getLogger(__name__)
@@ -800,9 +801,10 @@ class SessionArchive:
             return entry
 
         entry = await self._store.edit_manifest(user_id, take_it_out)
+        members = [root_session_id]   # known even when the archive cannot be read
         try:
             zip_path = self._store.archive_file(user_id, entry.get("archive", ""))
-            await asyncio.to_thread(self._forget_handed_over_files, user_id, zip_path)
+            members += await asyncio.to_thread(self._forget_handed_over_files, user_id, zip_path)
             zip_path.unlink(missing_ok=True)
         except (ArchiveNotFound, OSError) as exc:
             # The entry is out of the manifest either way -- say what is left.
@@ -810,29 +812,34 @@ class SessionArchive:
                 "session archive: %s removed from the index, but its file was not "
                 "deleted (%s)", root_session_id, exc,
             )
+        for session_id in dict.fromkeys(members):
+            # Like the delete endpoint: the record of the session's file changes stayed for a restore until now.
+            if not self._session_manager.belongs_to(user_id, session_id):
+                await forget_session_files(user_id, session_id)
         logger.info("session archive: forgot %s for user %s", root_session_id, user_id)
         return {"session_id": root_session_id, "sessions": entry.get("session_count", 0)}
 
-    def _forget_handed_over_files(self, user_id: str, zip_path: Path) -> None:
+    def _forget_handed_over_files(self, user_id: str, zip_path: Path) -> List[str]:
         """The files the tree's agents handed over stayed for a restore (``archive_user``); with the archive
         forgotten they go too -- except a session still live (one whose delete failed when the tree was archived).
         An unreadable archive keeps its files rather than stopping the forget: the archive goes either way.
-        The ids come from the member names (``write_zip`` stores ``<sid>.json``), so nothing is parsed."""
+        The ids come from the member names (``write_zip`` stores ``<sid>.json``), so nothing is parsed;
+        they are returned."""
         if not zip_path.is_file():
-            return
+            return []
         try:
             with zipfile.ZipFile(zip_path) as archive:
                 members = archive.namelist()
         except (OSError, zipfile.BadZipFile) as exc:
             logger.warning("session archive: %s unreadable, its handed-over files stay (%s)", zip_path, exc)
-            return
+            return []
         files_root = session_files.root_beside(self._session_manager.storage_path)
-        for member in members:
-            if member == ZIP_MANIFEST_MEMBER or not member.endswith(".json"):
-                continue
-            session_id = member[: -len(".json")]
+        session_ids = [member[: -len(".json")] for member in members
+                       if member != ZIP_MANIFEST_MEMBER and member.endswith(".json")]
+        for session_id in session_ids:
             if not self._session_manager.belongs_to(user_id, session_id):
                 session_files.remove(files_root, user_id, session_id)
+        return session_ids
 
     # -- backups of deleted sessions -----------------------------------------
 

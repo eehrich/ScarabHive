@@ -8,7 +8,9 @@ import dataclasses
 import json
 import logging
 import os
+import threading
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -29,26 +31,32 @@ from .index_records import (
     content_digest,
     latest_per_path,
 )
+from .safe_write import _in_thread
 from .search_base import SearchEngineBase
 
 logger = logging.getLogger(__name__)
 
-#: Documents per embedding batch. Module level so a test can shrink it --
-#: with 2000 no test tree ever reaches the second round, and the chunking was
-#: therefore never executed by the suite that claimed to check it.
-EMBED_BATCH_SIZE = 2000
+#: Documents per embedding batch: what one is stored and booked with, and what
+#: a stop waits for (some seconds on a CPU). Module level so a test can shrink it.
+EMBED_BATCH_SIZE = 500
 
 #: Files stat'ed, read and cut into documents per worker-thread call.
 _PREPARE_BATCH = 200
 
 #: How often a pass writes its checkpoint. The state of the coder tree is
-#: megabytes of JSON, so not after every batch.
+#: megabytes of JSON, so not after every batch...
 _STATE_SAVE_SECONDS = 30.0
+#: ...but a small one more often: after so many times what the last one took. A
+#: first build writes one at once, or a process that lives for seconds saves nothing.
+_STATE_SAVE_SHARE = 20.0
 
 #: What the index remembers of the changes it found, for the agent's
 #: changed-files notice: the newest entries, none older than a day.
 _JOURNAL_LIMIT = 2000
 _JOURNAL_SECONDS = 24 * 3600.0
+
+#: An index of an older document format goes once its state has not been written for so long.
+_FORMER_SECONDS = 7 * 24 * 3600.0
 
 
 class _IndexRun:
@@ -61,7 +69,7 @@ class _IndexRun:
         self.store_ready = store_ready
         self.paths = paths
         self.seen = {path for path, _ in paths}
-        self.max_size = int(engine.config.get("max_file_size_for_indexing_kb", 1024)) * 1024
+        self.max_size = engine._max_search_filesize_bytes()
         self.before_skipped, self.before_unreadable = engine.file_skipped, engine.file_unreadable
         self.skipped = {path: mtime for path, mtime in self.before_skipped.items() if path in self.seen}
         self.unreadable: Set[Path] = set()
@@ -79,8 +87,11 @@ class _IndexRun:
         self.pending: List[_PendingFile] = []
         self.to_delete: List[str] = []
         self.pending_docs = 0
-        self.updated = self.removed = 0
+        self.updated = self.removed = self.failed = 0
+        self.former: Dict[Path, str] = {}       # taken out in this pass -> the content hash it was booked with
+        self.unsaved = False                    # something was booked since the state was last written
         self.last_save = time.time()
+        self.save_every = _STATE_SAVE_SECONDS if engine._built_once else 0.0
         self.known: Dict[str, Path] = self.originals()   # content hash -> the file whose documents it has
 
     def note(self, kind: str, path: Path, mtime: Optional[float] = None) -> None:
@@ -109,6 +120,7 @@ class _IndexRun:
         engine.file_mtimes.pop(path, None)
         digest = engine.file_hashes.pop(path, None)
         engine.file_aliases.discard(path)
+        self.former[path] = digest or ""
         if digest and self.known.get(digest) == path:
             del self.known[digest]
 
@@ -123,38 +135,77 @@ class _IndexRun:
                 if digest and path not in engine.file_aliases}
 
     async def flush(self) -> None:
+        """Take the old documents out, then store and book what waits, a group of whole files at a time: a pass
+        that ends between two groups has booked all it stored, and nothing else."""
         engine = self.engine
         if self.store_ready and self.to_delete:
             # Before the adds: a changed file's new documents reuse the
             # ids of its old ones ("path#line").
-            await asyncio.to_thread(engine._vector_store.delete,
-                                    engine._collection_name, list(self.to_delete))
+            await _in_thread(lambda stop: engine._vector_store.delete(
+                engine._collection_name, list(self.to_delete)))
         self.to_delete.clear()
-        if self.store_ready:
-            ids = [doc_id for item in self.pending for doc_id in item.ids]
-            texts = [text for item in self.pending for text in item.texts]
-            metadatas = [meta for item in self.pending for meta in item.metadatas]
-            # No try/except: a batch that fails (model not loadable, store
-            # error, disk full) used to be logged and booked as written --
-            # and no later pass looked at those files again.
-            for i in range(0, len(ids), EMBED_BATCH_SIZE):
-                await asyncio.to_thread(engine._add_embedded, ids[i:i + EMBED_BATCH_SIZE],
-                                        texts[i:i + EMBED_BATCH_SIZE],
-                                        metadatas[i:i + EMBED_BATCH_SIZE])
-        if engine._closing:
-            # _add_embedded wrote nothing once stop() began: booking these
-            # would claim documents the store does not hold.
-            return
-        # Booked only now that the documents are in the store.
-        for item in self.pending:
+        while self.pending:
+            size = count = 0
+            while count < len(self.pending) and size < EMBED_BATCH_SIZE:
+                size += len(self.pending[count].ids)
+                count += 1
+            group = self.pending[:count]
+            stored = [not self.store_ready]
+            try:
+                if self.store_ready:
+                    await _in_thread(lambda stop: stored.append(self._store(group, stop)))
+            finally:
+                if stored[-1]:          # also when a cancel came while it was written
+                    self._book(group)
+            if not stored[-1] or engine._closing:
+                return
+            if self.store_ready and time.time() - self.last_save >= self.save_every:
+                await self.save()
+
+    def _store(self, group: List[_PendingFile], stop: threading.Event) -> bool:
+        """Embed and store the documents of *group*; False when a stop came before the last. Blocking.
+
+        Nothing is caught here: a batch that fails (no model, a full disk) ends the pass, or its files would be
+        booked as written and no later pass looked at them again."""
+        ids = [doc_id for item in group for doc_id in item.ids]
+        texts = [text for item in group for text in item.texts]
+        metadatas = [meta for item in group for meta in item.metadatas]
+        # One batch as a rule; a file with more documents than that in several of about the size.
+        size = -(-len(ids) // (round(len(ids) / EMBED_BATCH_SIZE) or 1)) or 1
+        for i in range(0, len(ids), size):
+            batch = slice(i, i + size)
+            if stop.is_set() or self.engine._add_embedded(ids[batch], texts[batch], metadatas[batch]) is False:
+                return False
+        return True
+
+    def _book(self, group: List[_PendingFile]) -> None:
+        """The files of *group* are indexed: their documents are in the store."""
+        engine = self.engine
+        for item in group:
             engine.file_mtimes[item.path] = item.mtime
             engine.file_symbol_ids[item.path] = item.ids
             engine.file_hashes[item.path] = item.digest
-        self.pending.clear()
-        self.pending_docs = 0
-        if self.store_ready and time.time() - self.last_save >= _STATE_SAVE_SECONDS:
-            await asyncio.to_thread(engine._save_state, False)
-            self.last_save = time.time()
+            engine.file_aliases.discard(item.path)      # an alias that took its original's place
+            self.pending_docs -= len(item.ids)
+        del self.pending[:len(group)]
+        self.unsaved = True
+
+    async def save(self) -> None:
+        """Write a checkpoint. A changed file whose old documents are out and whose new ones wait is noted like
+        one a mend dropped: read again by the next pass, it is not new."""
+        engine = self.engine
+        engine._mended.update((item.path, self.former[item.path]) for item in self.pending
+                              if item.path in self.former)
+        started = time.monotonic()
+        self.unsaved = False
+        await _in_thread(lambda stop: engine._save_state(False))
+        self.last_save = time.time()
+        self.save_every = min(_STATE_SAVE_SECONDS, _STATE_SAVE_SHARE * (time.monotonic() - started))
+
+    async def leave(self) -> None:
+        """The pass is over, however it ended: what it booked is on disk, so the next one carries on there."""
+        if self.store_ready and self.unsaved:
+            await self.save()
 
 
 class IndexPass(SearchEngineBase):
@@ -173,8 +224,9 @@ class IndexPass(SearchEngineBase):
             self._vector_store = VectorStore(persist_path=persist_path)
             self._state_path = persist_path / f"{self._collection_name}_state.json"
 
-            # Force recreate collection if configured
-            if self.config.get("force_recreate_chroma_collection", False):
+            # Force recreate collection if configured. Not by a reader: the collection is its builder's.
+            if (self.config.get("force_recreate_chroma_collection", False)
+                    and self.config.get("enable_indexing", True)):
                 logger.info(f"FILE_OPS: Force recreating collection '{self._collection_name}'")
                 self._vector_store.delete_collection(self._collection_name)
                 self._state_path.unlink(missing_ok=True)
@@ -189,6 +241,15 @@ class IndexPass(SearchEngineBase):
         except Exception as e:
             logger.error(f"Failed to initialize VectorStore: {e}", exc_info=True)
             raise VectorStoreError(f"VectorStore initialization failed: {e}")
+
+    async def _opened(self) -> None:
+        """The vector store open and its state read, in a thread: both take seconds for a large index. One
+        opening at a time; who comes meanwhile waits for it, and who is cancelled does not cancel it."""
+        if self._vector_store_initialized:
+            return
+        if self._opening is None or self._opening.done():
+            self._opening = asyncio.create_task(asyncio.to_thread(self._init_vector_store))
+        await asyncio.shield(self._opening)
 
     async def _run_index_pass(self, status_callback=None, incremental=True):
         """Full or incremental pass over the SEMANTIC index.
@@ -209,8 +270,9 @@ class IndexPass(SearchEngineBase):
         restart began again from nothing, and the index stayed "being built"
         for good (its state file was from 18.09.). Now each batch is embedded,
         stored and booked as it fills, the state is written every
-        ``_STATE_SAVE_SECONDS``, and the next process carries on where this
-        one stopped (see _load_state for the store and the state disagreeing).
+        ``_STATE_SAVE_SECONDS`` at the latest and when the pass is stopped, and
+        the next process carries on where this one stopped (see _load_state for
+        the store and the state disagreeing).
 
         WHY IDENTICAL FILES ARE INDEXED ONCE. 88 % of those documents were
         nine checkouts of the same repository under data/workspace. Indexed
@@ -237,17 +299,19 @@ class IndexPass(SearchEngineBase):
         progress.total, progress.phase = len(todo), "reading"
         progress.reading_since = time.monotonic()
         run = _IndexRun(self, full=full, store_ready=store_ready, paths=paths)
-
-        if not await self._index_changed(run, todo, progress, status_callback):
-            return
-        self._drop_vanished(run)
-        await run.flush()
-        if not await self._index_heirs(run, entries):
-            return
-        await run.flush()
-        if self._closing:
-            return
-        await self._finish_pass(run, entries, start_time, seq, status_callback)
+        try:
+            if not await self._index_changed(run, todo, progress, status_callback):
+                return
+            await self._drop_vanished(run)
+            await run.flush()
+            if not await self._index_heirs(run, entries):
+                return
+            await run.flush()
+            if self._closing:
+                return
+            await self._finish_pass(run, entries, start_time, seq, status_callback)
+        finally:
+            await run.leave()
 
     async def _begin_pass(self, full: bool, status_callback) -> Tuple[float, int, _PassProgress]:
         """Log the start, number the pass and give it its progress record: (start time, number, progress)."""
@@ -269,7 +333,7 @@ class IndexPass(SearchEngineBase):
         pass has a store to write to."""
         semantic_enabled = self.config.get("enable_semantic_search", True)
         if semantic_enabled:
-            self._init_vector_store()
+            await self._opened()
         if full:
             # Cleared below: nothing may call the index fresh meanwhile.
             self._stamps = None
@@ -301,14 +365,15 @@ class IndexPass(SearchEngineBase):
         return True
 
     async def _book_file(self, run: "_IndexRun", path: Path, kind: str, mtime, digest, item) -> None:
-        """One file the pass read: left out (gone, unreadable, too large, binary), touched only, an alias of
-        a file with the same content, or documents queued for the store -- and what the journal hears."""
+        """One file the pass read: left out (gone, unreadable, too large, binary, failed), touched only, an
+        alias of a file with the same content, or documents queued for the store -- and what the journal hears."""
         booked = path in self.file_mtimes
         was_skipped = path in run.before_skipped
         if kind == "same":
             return
         run.skipped.pop(path, None)
-        if kind in ("gone", "unreadable", "large", "binary"):
+        run.failed += kind == "failed"
+        if kind in ("gone", "unreadable", "large", "binary", "failed"):
             # Growing past the ceiling means leaving the index, not
             # freezing in it: just skipping the file left its old
             # documents in the store and its mtime in the bookkeeping,
@@ -332,6 +397,11 @@ class IndexPass(SearchEngineBase):
                 run.unreadable.add(path)
             else:
                 run.skipped[path] = mtime
+            if booked:   # a pass that ends before its end keeps it known: found by the next one, it is not new
+                if kind == "unreadable":
+                    self.file_unreadable.add(path)
+                else:
+                    self.file_skipped[path] = mtime
             return
         old_digest = self.file_hashes.get(path)
         if booked:
@@ -364,6 +434,7 @@ class IndexPass(SearchEngineBase):
             self.file_symbol_ids[path] = []
             self.file_hashes[path] = digest
             self.file_aliases.add(path)
+            run.unsaved = True
             return
         if digest:
             run.known[digest] = path
@@ -371,17 +442,22 @@ class IndexPass(SearchEngineBase):
         if run.pending_docs >= EMBED_BATCH_SIZE:
             await run.flush()
 
-    def _drop_vanished(self, run: "_IndexRun") -> None:
-        """Files booked but no longer walked leave the index, and the journal hears of them."""
-        for path in [p for p in self.file_mtimes if p not in run.seen]:
-            run.forget(path)
-            run.note("removed", path)
-            run.removed += 1
+    async def _drop_vanished(self, run: "_IndexRun") -> None:
+        """Files booked but no longer walked leave the index. The journal hears of those that are gone -- not of
+        one an ignore file, an exclude pattern or an attribute hides now."""
+        booked = [path for path in self.file_mtimes if path not in run.seen]
         # ...and those a mend dropped, which no longer count as booked.
-        for path in set(run.before_skipped) | run.before_unreadable | set(self._mended):
-            if path not in run.seen:
+        others = [path for path in {*run.before_skipped, *run.before_unreadable, *self._mended}
+                  if path not in run.seen]
+        gone = await asyncio.to_thread(
+            lambda: {path for path in (*booked, *others) if not os.path.lexists(path)})
+        for path in booked:
+            run.forget(path)
+            run.removed += 1
+        for path in (*booked, *others):
+            self._mended.pop(path, None)
+            if path in gone:
                 run.note("removed", path)
-                self._mended.pop(path, None)
 
     async def _index_heirs(self, run: "_IndexRun", entries: Dict[str, Optional[int]]) -> bool:
         """Aliases whose original changed or went -- in this pass, or in one that died before its original
@@ -405,9 +481,8 @@ class IndexPass(SearchEngineBase):
                 [(heir, base_of.get(heir, heir.parent)) for _, heir in chunk],
                 run.max_size, run.store_ready, True)
             for (digest, heir), (kind, _, new_digest, item) in zip(chunk, prepared):
-                self.file_aliases.discard(heir)
                 if kind == "read" and new_digest == digest:
-                    run.queue(item)
+                    run.queue(item)       # an alias until its documents are stored
                 else:
                     run.forget(heir)   # changed meanwhile: the next pass takes it as new
                     # ...and the stamps must not call the index fresh before
@@ -431,7 +506,8 @@ class IndexPass(SearchEngineBase):
         self._skipped_known = True
         self._last_pass_started = start_time
         if run.store_ready:
-            await asyncio.to_thread(self._save_state, True)
+            run.unsaved = False
+            await _in_thread(lambda stop: self._save_state(True))
         # After the save: whoever sees the index built finds its state on disk too.
         self._index_built = True
         # Only now, at the end of a pass that ran through: a pass that died
@@ -443,16 +519,31 @@ class IndexPass(SearchEngineBase):
                                unreadable=tuple(run.unreadable))
         self._completed_seq = seq
         self._progress = None
+        if run.store_ready:
+            await _in_thread(lambda stop: self._drop_former())
 
         final_msg = (f"FILE_OPS: index pass complete: {len(run.paths)} files walked, "
                      f"{run.updated} updated, {run.removed} removed, "
                      f"{len(self.file_aliases)} identical to another, "
+                     f"{f'{run.failed} left out (see the warnings), ' if run.failed else ''}"
                      f"in {time.time() - start_time:.2f}s")
         logger.info("=" * 60)
         logger.info(final_msg)
         logger.info("=" * 60)
         if status_callback:
             await status_callback(final_msg)
+
+    def _drop_former(self) -> None:
+        """Delete this index as older versions called it, once none of them has written it for _FORMER_SECONDS: each
+        pass writes the state, so none is running. The state goes last: without it nobody tries again. Blocking."""
+        for name in self._former_names:
+            state = self._state_path.with_name(f"{name}_state.json")
+            try:
+                if (time.time() - state.stat().st_mtime > _FORMER_SECONDS
+                        and self._vector_store.delete_collection(name)):
+                    state.unlink()
+            except OSError:
+                continue
 
     async def _clear_collection(self, status_callback=None) -> None:
         """Empty the collection before a full rebuild."""
@@ -462,27 +553,33 @@ class IndexPass(SearchEngineBase):
         # not happen is carrying on regardless: the rebuild then writes into a
         # broken collection, and semantic search answers "found nothing"
         # instead of "index is broken".
-        try:
-            count = self._vector_store.count(self._collection_name)
-        except Exception as e:
-            logger.warning(
-                f"FILE_OPS: semantic index '{self._collection_name}' is unreadable "
-                f"({e}) — recreating it")
-            count = None
-        if count is None or count > 0:
-            if count:
-                logger.info(f"FILE_OPS: Clearing {count} existing documents from index...")
-                if status_callback:
-                    await status_callback(f"Clearing {count} existing documents from index...")
-            self._vector_store.delete_collection(self._collection_name)
-            self._vector_store.get_or_create_collection(self._collection_name)
+        store, name = self._vector_store, self._collection_name
+
+        def counted(stop) -> Optional[int]:
             try:
-                self._vector_store.count(self._collection_name)
+                return store.count(name)
+            except Exception as e:
+                logger.warning(f"FILE_OPS: semantic index '{name}' is unreadable ({e}) — recreating it")
+                return None
+
+        def emptied(stop) -> None:
+            store.delete_collection(name)
+            store.get_or_create_collection(name)
+            try:
+                store.count(name)
             except Exception as e:
                 raise VectorStoreError(
-                    f"semantic index '{self._collection_name}' is unreadable and could "
-                    f"not be recreated: {e}") from e
+                    f"semantic index '{name}' is unreadable and could not be recreated: {e}") from e
             logger.info("FILE_OPS: Cleared existing documents from VectorStore")
+
+        count = await _in_thread(counted)
+        if count == 0:
+            return
+        if count:
+            logger.info(f"FILE_OPS: Clearing {count} existing documents from index...")
+            if status_callback:
+                await status_callback(f"Clearing {count} existing documents from index...")
+        await _in_thread(emptied)
 
     def _walk_for_index(self, stamps: Optional[Dict[str, Optional[int]]] = None
                         ) -> List[Tuple[Path, Path]]:
@@ -490,13 +587,22 @@ class IndexPass(SearchEngineBase):
 
         With *stamps*, every directory the walk enters, every ignore file it
         reads and every configured root -- present or not -- is stamped there
-        (see _Stamps), each before the walk looks inside.
+        (see _Stamps), each before the walk looks inside. The store itself, in
+        an allowed folder, is left out: every pass writes to it.
         """
         options = self._search_backend_options()
         configured = [Path(d).resolve() for d in self.allowed_dirs]
         bases = textsearch.deduplicate_roots(self.allowed_dirs)
+        store = self._persist_path().resolve()
+        # Asked for every path of the tree, so only where the answer may be yes.
+        store_inside = any(store == base or base in store.parents for base in bases)
+
+        def of_the_store(path: Path) -> bool:
+            return store_inside and path.is_relative_to(store)
+
         def record(path: Path) -> None:
-            stamps[str(path)] = _stat_ns(path)
+            if not of_the_store(path):
+                stamps[str(path)] = _stat_ns(path)
 
         stamp = record if stamps is not None else None
         if stamp is not None:
@@ -512,7 +618,8 @@ class IndexPass(SearchEngineBase):
                     respect_ignore=True,
                     protected=search_hits.sub_roots(base_dir, configured),
                     on_directory=stamp, on_ignore_file=stamp):
-                found.append((path, base_dir))
+                if not of_the_store(path):
+                    found.append((path, base_dir))
         found.sort(key=lambda item: (len(item[0].parts), str(item[0])))
         return found
 
@@ -524,7 +631,7 @@ class IndexPass(SearchEngineBase):
         ones, and racy ones -- an mtime within _RACY_SECONDS of the start of
         the pass that booked it may hide a change in the same tick.
         """
-        racy = self._last_pass_started - index_records._RACY_SECONDS
+        racy, now = self._last_pass_started - index_records._RACY_SECONDS, time.time()
         todo: List[Tuple[Path, Path]] = []
         for path, base in paths:
             booked = self.file_mtimes.get(path)
@@ -538,7 +645,7 @@ class IndexPass(SearchEngineBase):
             except OSError:
                 todo.append((path, base))     # gone since the walk: the pass says so
                 continue
-            if mtime != known or mtime >= racy:
+            if mtime != known or racy <= mtime <= now:
                 todo.append((path, base))
         return todo
 
@@ -548,9 +655,9 @@ class IndexPass(SearchEngineBase):
         """Stat, read and cut a batch of files into documents -- off the event loop.
 
         Returns ``(kind, mtime, content hash, documents)`` per file, kind one
-        of same / gone / unreadable / large / binary / read. *force* reads a
-        file whose mtime is booked (an alias taking an original's place, a
-        file the triage found racy).
+        of same / gone / unreadable / large / binary / failed / read. *force*
+        reads a file whose mtime is booked (an alias taking an original's
+        place, a file the triage found racy).
         """
         out: List[Tuple[str, float, str, Optional[_PendingFile]]] = []
         for path, base_dir in chunk:
@@ -559,61 +666,73 @@ class IndexPass(SearchEngineBase):
             except OSError:
                 out.append(("gone", 0.0, "", None))
                 continue
-            if stat.st_size > max_size:
-                out.append(("large", stat.st_mtime, "", None))
-                continue
+            digest, item = "", None
             # A booked file without a hash (a state from before they were
             # kept) is read once more: identical files are found by it.
-            if (not force and self.file_mtimes.get(path) == stat.st_mtime
+            if stat.st_size > max_size:
+                kind = "large"
+            elif (not force and self.file_mtimes.get(path) == stat.st_mtime
                     and self.file_hashes.get(path)):
-                out.append(("same", stat.st_mtime, "", None))
-                continue
-            verdict = text_sniff.text_verdict(path)
-            if verdict is None:
-                # Locked, say. "binary" would have left it out until it changes.
-                out.append(("unreadable", stat.st_mtime, "", None))
-                continue
-            if not verdict:
-                out.append(("binary", stat.st_mtime, "", None))
-                continue
-            try:
-                content = path.read_text(encoding="utf-8", errors="ignore")
-            except OSError:
-                out.append(("unreadable", stat.st_mtime, "", None))
-                continue
-            digest = content_digest(content)
-            item = _PendingFile(path, stat.st_mtime, digest)
-            if embed and content:
-                # One document per symbol, not per file: the model reads 256
-                # tokens, so a whole file would be indexed by its head alone
-                # (see `symbols`). The path relative to its root: the part a
-                # question can name.
-                for doc in symbols.documents(_relative_to(path, base_dir), content):
-                    item.ids.append(f"{path}#{doc.line}")
-                    item.texts.append(doc.text)
-                    item.metadatas.append({
-                        "file_path": str(path),
-                        "filename": path.name,
-                        "extension": path.suffix,
-                        "size_bytes": str(stat.st_size),
-                        "mtime": str(stat.st_mtime),
-                        "line": str(doc.line),
-                        "symbol": doc.label,
-                    })
-            out.append(("read", stat.st_mtime, digest, item))
+                kind = "same"
+            else:
+                try:
+                    kind, digest, item = self._read_for_index(path, base_dir, stat, embed)
+                except Exception as e:  # noqa: BLE001 - one file must not end the index: left out until it changes
+                    logger.warning("FILE_OPS: %a is left out of the semantic index: %s: %.200s",
+                                   str(path), type(e).__name__, e)
+                    kind = "failed"
+            out.append((kind, stat.st_mtime, digest, item))
         return out
 
+    @staticmethod
+    def _read_for_index(path: Path, base_dir: Path, stat: os.stat_result,
+                        embed: bool) -> Tuple[str, str, Optional["_PendingFile"]]:
+        """(kind, content hash, documents) of one file: unreadable, binary or read."""
+        str(path).encode("utf-8")       # a name that is no text (POSIX) fits neither the store nor the model
+        verdict = text_sniff.text_verdict(path, text_sniff.is_searchable)
+        if verdict is None:
+            # Locked, say. "binary" would have left it out until it changes.
+            return "unreadable", "", None
+        if not verdict:
+            return "binary", "", None
+        try:
+            data = path.read_bytes()
+        except OSError:
+            return "unreadable", "", None
+        digest = content_digest([data])
+        item = _PendingFile(path, stat.st_mtime, digest)
+        content = text_sniff.text_of(data) if embed else ""
+        # One document per symbol, not per file: the model reads 256
+        # tokens, so a whole file would be indexed by its head alone
+        # (see `symbols`). The path relative to its root: the part a
+        # question can name.
+        on_line: Counter[int] = Counter()
+        for doc in symbols.documents(_relative_to(path, base_dir), content):
+            on_line[doc.line] += 1          # a long line makes several
+            item.ids.append(f"{path}#{doc.line}" + (f".{on_line[doc.line]}" if on_line[doc.line] > 1 else ""))
+            item.texts.append(doc.text)
+            item.metadatas.append({
+                "file_path": str(path),
+                "filename": path.name,
+                "extension": path.suffix,
+                "size_bytes": str(stat.st_size),
+                "mtime": str(stat.st_mtime),
+                "line": str(doc.line),
+                "symbol": doc.label,
+            })
+        return "read", digest, item
+
     def _add_embedded(self, ids: List[str], documents: List[str],
-                      metadatas: List[Dict[str, Any]]) -> None:
-        """Embed a batch and hand the vectors to the store.
+                      metadatas: List[Dict[str, Any]]) -> bool:
+        """Embed a batch and hand the vectors to the store; False when it did not, the engine being closed.
 
         Blocking on purpose: the caller runs it in a worker thread.
         """
         # Checked here because this runs in a thread that shutdown cannot
         # interrupt: without it a late batch reopens the store that stop() has
         # just closed.
-        if not ids or not self._vector_store or self._closing:
-            return
+        if not self._vector_store or self._closing:
+            return False
         self._vector_store.add(
             collection=self._collection_name,
             ids=ids,
@@ -621,6 +740,7 @@ class IndexPass(SearchEngineBase):
             embeddings=compute_embeddings(documents),
             metadatas=metadatas,
         )
+        return True
 
     def _load_state(self, mend: bool = False) -> None:
         """Read back which files are already in the store, and as what.
@@ -669,6 +789,7 @@ class IndexPass(SearchEngineBase):
             return
 
         complete = bool(raw.get("complete", True))  # states before checkpoints were written at the end
+        mended: Dict[Path, str] = {}
         if count != len(booked) and not self.config.get("enable_indexing", True):
             logger.info(f"FILE_OPS: index state books {len(booked)} documents, the store "
                         f"holds {count} — not trusted by this reader")
@@ -689,7 +810,7 @@ class IndexPass(SearchEngineBase):
                 stray = present - booked
                 for path in dropped:
                     entry = files.pop(path)
-                    self._mended[Path(path)] = entry.get("hash", "")
+                    mended[Path(path)] = entry.get("hash", "")
                     stray.update(doc_id for doc_id in entry["ids"] if doc_id in present)
                 stray_ids = sorted(stray)
                 for i in range(0, len(stray_ids), EMBED_BATCH_SIZE):
@@ -738,8 +859,11 @@ class IndexPass(SearchEngineBase):
                  for kind, p, m in raw.get("pass_found") or ()}
         # What this process found and did not save counts only if no complete
         # pass started after it -- another process's, which saw it all anew.
-        mine = self._pass_found if mend and self._pass_found_at >= self._last_pass_started else {}
-        self._pass_found = {**found, **mine}
+        stands = mend and self._pass_found_at >= self._last_pass_started
+        self._pass_found = {**found, **(self._pass_found if stands else {})}
+        mended = {**{Path(p): str(digest) for p, digest in (raw.get("mended") or {}).items()},
+                  **(self._mended if stands else {}), **mended}
+        self._mended = {path: digest for path, digest in mended.items() if path not in self.file_mtimes}
         kinds: Dict[str, List[str]] = {}
         for kind, p in self._pass_found:
             kinds.setdefault(p, []).append(kind)
@@ -787,6 +911,7 @@ class IndexPass(SearchEngineBase):
                 "pass_started": self._last_pass_started,
                 "built_once": self._built_once,
                 "pass_found": [[kind, p, m] for (kind, p), m in list(self._pass_found.items())],
+                "mended": {str(path): digest for path, digest in list(self._mended.items())},
             }
             if self._skipped_known:
                 # Not before: a checkpoint of the first pass on an older state
@@ -822,6 +947,25 @@ class IndexPass(SearchEngineBase):
             self._journal_trimmed_until = max(self._journal_trimmed_until, dropped)
         self._journal = kept
         return kept
+
+    def has_booked(self, path: Path, info: os.stat_result) -> bool:
+        """Whether the last pass booked the file at *path* as it is now -- true, too, while there is no built index
+        that could say otherwise, false while the index is not even opened. Blocking."""
+        if not self._vector_store_initialized:
+            return False
+        if not self._built_once:
+            return True
+        mtime = self.file_mtimes.get(path, self.file_skipped.get(path))
+        if mtime is None or mtime == info.st_mtime:
+            return mtime is not None
+        digest = self.file_hashes.get(path)
+        if not digest:   # left out of the index, for its size maybe
+            return False
+        try:
+            with open(path, "rb") as handle:
+                return content_digest(iter(lambda: handle.read(1 << 20), b"")) == digest
+        except OSError:
+            return False
 
     def findings_after(self, since: float) -> List[Tuple[float, str, str]]:
         """The journal's (found, kind, path) entries found after *since* (wall clock)."""

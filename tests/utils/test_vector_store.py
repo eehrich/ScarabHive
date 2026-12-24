@@ -235,11 +235,24 @@ class TestVectorStoreOperations:
             documents=["Hello"]
         )
         
-        store.delete_collection("test_collection")
+        assert store.delete_collection("test_collection") is True
         
         # After deletion, creating new collection should be empty
         store.get_or_create_collection("test_collection")
         assert store.count("test_collection") == 0
+
+    def test_delete_collection_says_whether_it_is_gone(self, store, monkeypatch):
+        """A failure is not raised; the caller has to hear of it all the same."""
+        assert store.delete_collection("never_there") is True
+        store.get_or_create_collection("kept")
+
+        def locked():
+            raise OSError("the store is locked")
+
+        opener = "_get_client" if store.backend == "chromadb" else "_get_conn"
+        with monkeypatch.context() as patch:
+            patch.setattr(store._backend, opener, locked)
+            assert store.delete_collection("kept") is False
 
     def test_get_or_create_collection(self, store):
         """Should create collection if it doesn't exist."""

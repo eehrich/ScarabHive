@@ -27,7 +27,7 @@ import uuid
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
 from .fs import State
 from .turns import TurnRef
@@ -231,6 +231,12 @@ class Journal:
         return _after(row) if row is not None else None
 
     @staticmethod
+    def changed_at(conn: sqlite3.Connection, change_id: int) -> float:
+        """When the change was last given its after (epoch seconds); 0 for never."""
+        row = conn.execute("SELECT changed_at FROM changes WHERE id = ?", (change_id,)).fetchone()
+        return float(row[0] or 0) if row is not None else 0.0
+
+    @staticmethod
     def mark_outside(conn: sqlite3.Connection, change_id: int, note: str) -> None:
         conn.execute("UPDATE changes SET outside_note = ? WHERE id = ? AND outside_note = ''", (note, change_id))
 
@@ -336,18 +342,28 @@ class Journal:
                            " before_size FROM changes WHERE before_kept = 1)").fetchone()
         return int(row[0] or 0)
 
+    @staticmethod
+    def kept_digests(conn: sqlite3.Connection) -> Set[str]:
+        """The contents the record holds."""
+        return {row[0] for row in conn.execute("SELECT DISTINCT before_digest FROM changes WHERE before_kept = 1")}
+
     @classmethod
     def prune(cls, conn: sqlite3.Connection, max_turns: int, max_bytes: int, keep_seq: Optional[int],
-              needed: int = 0) -> List[int]:
+              wanted: Mapping[str, int], at_most: int) -> List[int]:
         """Forget the oldest turns until at most ``max_turns`` are left and what
-        the record keeps fits ``max_bytes`` with ``needed`` more on top (what the
-        call about to be recorded keeps). ``keep_seq`` (the turn being recorded)
-        is never forgotten. Returns the forgotten turns; their blobs go with the
+        the record keeps fits ``max_bytes`` with what the call about to be
+        recorded keeps on top: of ``wanted`` (digest -> size) what is not kept
+        yet, ``at_most`` bytes of it. ``keep_seq`` (the turn being recorded) is
+        never forgotten. Returns the forgotten turns; their blobs go with the
         next ``collect_blobs``."""
+        def needed() -> int:
+            kept = cls.kept_digests(conn) if wanted else ()
+            return min(at_most, sum(size for digest, size in wanted.items() if digest not in kept))
+
         seqs = [int(row[0]) for row in conn.execute("SELECT seq FROM turns ORDER BY seq")]
         forgotten = [seq for seq in seqs if seq != keep_seq][:max(0, len(seqs) - max_turns)]
         cls.forget_turns(conn, forgotten)
-        while cls.kept_bytes(conn) + needed > max_bytes:
+        while cls.kept_bytes(conn) + needed() > max_bytes:
             oldest = conn.execute("SELECT seq FROM turns WHERE seq != ? ORDER BY seq LIMIT 1",
                                   (keep_seq if keep_seq is not None else -1,)).fetchone()
             if oldest is None:
@@ -380,10 +396,17 @@ def _after(row: sqlite3.Row) -> Optional[State]:
     return State(kind=row["after_kind"], digest=row["after_digest"])
 
 
+def older_than(directory: Path, seconds: float) -> bool:
+    """Whether the record in ``directory`` was last written longer than ``seconds`` ago."""
+    try:
+        return (directory / "journal.db").stat().st_mtime < time.time() - seconds
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
 def journals_older_than(root: Path, seconds: float) -> List[Path]:
     """Session directories under ``root`` whose record was last written longer
     than ``seconds`` ago."""
-    cutoff = time.time() - seconds
     found: List[Path] = []
     try:
         users = list(os.scandir(root))
@@ -393,14 +416,10 @@ def journals_older_than(root: Path, seconds: float) -> List[Path]:
         if not user.is_dir(follow_symlinks=False):
             continue
         for session in os.scandir(user.path):
-            db = Path(session.path) / "journal.db"
-            try:
-                if session.is_dir(follow_symlinks=False) and db.stat().st_mtime < cutoff:
-                    found.append(Path(session.path))
-            except FileNotFoundError:
-                continue
+            if session.is_dir(follow_symlinks=False) and older_than(Path(session.path), seconds):
+                found.append(Path(session.path))
     return found
 
 
 __all__ = ["Journal", "Turn", "Change", "ForeignJournal", "is_session_id", "safe_user",
-           "journals_older_than"]
+           "journals_older_than", "older_than"]

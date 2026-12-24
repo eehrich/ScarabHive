@@ -4,21 +4,24 @@ pass lock, the vector store, file reading and the sandbox check, the text-search
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
+import math
+import os
 import weakref
 from pathlib import Path
 from typing import TYPE_CHECKING, cast, Any, Dict, List, Optional, Set, Tuple
 
-import aiofiles
 from filelock import FileLock
 
-from agent_system.paths import data_path
+from agent_system.paths import PROJECT_ROOT, data_path
 from agent_system.utils.vector_store import (
     VectorStore,
 )
 
-from . import ripgrep, text_sniff, textsearch
+from . import ripgrep, symbols, text_sniff, textsearch
 from .index_records import _PassProgress, _Stamps
+from .walk_rules import is_secret
 
 if TYPE_CHECKING:
     from .search import FileSearchEngine
@@ -27,6 +30,12 @@ logger = logging.getLogger(__name__)
 
 #: One index pass at a time across processes -- see rebuild_index.
 _PASS_LOCK_NAME = ".file_ops_index_pass.lock"  # noqa: S105 -- a name or marker, not a secret
+
+#: How long a collection name may be (chromadb).
+_NAME_CHARS = 63
+
+#: How long stop() waits for a pass: a batch may wait minutes for the model or the store.
+_STOP_SECONDS = 30.0
 
 #: The instance that builds each index in this process, by (store, collection).
 #: A reader of a shared index (``enable_indexing: false`` -- the coder's
@@ -37,20 +46,34 @@ _BUILDERS: "weakref.WeakValueDictionary[Tuple[str, str], FileSearchEngine]" = \
     weakref.WeakValueDictionary()
 
 
+def _short_hash(text: str) -> str:
+    return hashlib.sha1(text.encode("utf-8", "replace"), usedforsecurity=False).hexdigest()[:10]
+
+
+def _index_name(name: str, ending: str) -> str:
+    """*name* + *ending* as chromadb takes it: a name too long is cut and told apart by its hash."""
+    room = _NAME_CHARS - len(ending)
+    return (name if len(name) <= room else f"{name[:room - 11]}_{_short_hash(name)}") + ending
+
+
 class SearchEngineBase:
     """The engine's configuration and shared parts: the store and its owner in this process, the cross-process
     pass lock, the vector store, file reading and the sandbox check, the text-search options, and stopping."""
 
-    def __init__(self, allowed_dirs: List[Path], config: Dict[str, Any]):
+    def __init__(self, allowed_dirs: List[Path], config: Dict[str, Any],
+                 started_in: Optional[Path] = None):
         """
         Initialize search engine with background indexing.
 
         Args:
             allowed_dirs: List of directories to index
             config: Search configuration (enable_indexing, exclude_patterns, etc.)
+            started_in: The folder "." stands for in allowed_dirs; None: it is not among them
         """
         self.allowed_dirs = allowed_dirs
         self.config = config
+        #: Config values already reported as no number (_number).
+        self._no_numbers: Set[str] = set()
 
         # What the semantic index has seen, for incremental updates
         self.file_mtimes: Dict[Path, float] = {}
@@ -78,7 +101,8 @@ class SearchEngineBase:
         #: and a pass after it must still report what changed.
         self._built_once = False
         #: Files a mend dropped from the bookkeeping -> their hash then: read
-        #: again, they are news only if their content differs.
+        #: again, they are news only if their content differs. Also changed files
+        #: whose new documents a pass did not get to store before it ended.
         self._mended: Dict[Path, str] = {}
         #: What passes since the last complete one found: (kind, path) -> the
         #: mtime they saw (None for a removal). Persisted: a pass that died was
@@ -123,6 +147,8 @@ class SearchEngineBase:
         # VectorStore for semantic search (replaces direct ChromaDB usage)
         self._vector_store: Optional[VectorStore] = None
         self._vector_store_initialized = False
+        #: The opening of the store that runs or ran last (IndexPass._opened).
+        self._opening: Optional[asyncio.Task] = None
         self._state_path: Optional[Path] = None
         #: Set by stop(), read by the worker thread that shutdown cannot cancel
         self._closing = False
@@ -143,8 +169,18 @@ class SearchEngineBase:
         # and both answered about files the other one could not even read.
         # The server passes its instance name; the default keeps old stores
         # readable for a lone instance.
-        self._collection_name = str(self.config.get("collection_name")
-                                    or "file_ops_semantic_index")
+        name = str(self.config.get("collection_name") or "file_ops_semantic_index")
+        # "." is another tree in every folder a process is started in: under one name each would throw the
+        # others' documents out. Started in the installation, nothing is added.
+        folder = ""
+        if started_in is not None and Path(started_in).resolve() != PROJECT_ROOT.resolve():
+            folder = "_" + _short_hash(os.path.normcase(Path(started_in).resolve()))
+        # Each document format is an index of its own: a process of an older version still running would write its
+        # state over this one, and both would embed everything again at every start.
+        self._collection_name = _index_name(name, f"{folder}_f{symbols.DOCUMENT_FORMAT}")
+        #: What older versions called this index; before format 3 the names told neither folder nor format.
+        self._former_names = [name, *(_index_name(name, f"{folder}_f{number}")
+                                      for number in range(3, symbols.DOCUMENT_FORMAT))]
         if (self.config.get("enable_semantic_search", True)
                 and self.config.get("enable_indexing", True)):
             # Only the composed engine is ever built, so this is one.
@@ -159,6 +195,23 @@ class SearchEngineBase:
             return None
         owner = _BUILDERS.get(self._store_key())
         return owner if owner is not None and owner is not self and not owner._closing else None
+
+    def _number(self, key: str, default: float) -> float:
+        """The config value *key* as a number, also one written as text; *default* where it is unset. One that
+        is no number says so once in the log, and *default* holds."""
+        value = self.config.get(key)
+        if value is None:
+            return default
+        try:
+            number = math.nan if isinstance(value, bool) else float(value)
+        except (TypeError, ValueError):
+            number = math.nan
+        if math.isfinite(number):
+            return number
+        if key not in self._no_numbers:
+            self._no_numbers.add(key)
+            logger.warning("FILE_OPS: search.%s has to be a number, not %r -- %g is used", key, value, default)
+        return default
 
     def _persist_path(self) -> Path:
         """Where the semantic index lives -- one answer for the store and its lock."""
@@ -194,38 +247,15 @@ class SearchEngineBase:
         """
         return text_sniff.is_text_file(path)
 
-    async def _read_content(self, file_path: Path) -> Optional[str]:
-        """File content for the vector store, or None when unreadable."""
+    @staticmethod
+    def _may_name(path: str | Path, roots: List[Path]) -> bool:
+        """Whether an answer may name *path*: it leads into one of *roots* (resolved), and to nothing the file
+        tools keep secret. Looks at the disk: ask in a thread."""
         try:
-            async with aiofiles.open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
-                return await f.read()
-        except Exception as e:
-            logger.debug(f"Failed to read {file_path} for indexing: {e}")
-            return None
-
-    def _within_sandbox(self, answer: Dict[str, Any], roots: Optional[List[Path]] = None) -> Dict[str, Any]:
-        """*answer* from the builder, without paths outside this instance's roots.
-
-        Instances that share a collection are configured to share a tree; this
-        keeps a narrower reader from naming files it may not open even if
-        they are not.
-        """
-        roots = [Path(d).resolve() for d in (roots or self.allowed_dirs)]
-
-        def inside(path: str) -> bool:
-            target = Path(path)
-            return any(target == root or root in target.parents for root in roots)
-
-        if isinstance(answer.get("results"), list):
-            kept = []
-            for hit in answer["results"]:
-                if not inside(hit.get("file_path", "")):
-                    continue
-                if "same_content" in hit:
-                    hit["same_content"] = [p for p in hit["same_content"] if inside(p)]
-                kept.append(hit)
-            answer["results"], answer["count"] = kept, len(kept)
-        return answer
+            target = Path(path).resolve()
+        except (OSError, RuntimeError, ValueError):
+            return False
+        return any(target == root or root in target.parents for root in roots) and not is_secret(target)
 
     def _shared_build_finished(self) -> bool:
         """Whether the state the owning instance wrote last says its build finished.
@@ -256,9 +286,10 @@ class SearchEngineBase:
         of what to skip, and a file that one tool found was invisible to the
         other.
         """
+        excludes = self.config.get("exclude_patterns") or textsearch.DEFAULT_EXCLUDES
         return {
-            "excludes": tuple(self.config.get("exclude_patterns")
-                              or textsearch.DEFAULT_EXCLUDES),
+            # One pattern without its list: read letter by letter, its "*" hid every file.
+            "excludes": (excludes,) if isinstance(excludes, str) else tuple(excludes),
             "include_hidden": bool(self.config.get("search_hidden", False)),
         }
 
@@ -284,45 +315,47 @@ class SearchEngineBase:
         directly it has to hold there too, or the configured ceiling quietly
         stops bounding anything.
         """
-        return int(self.config.get("max_file_size_for_indexing_kb", 1024)) * 1024
+        return int(self._number("max_file_size_for_indexing_kb", 1024) * 1024)
 
     async def stop(self):
-        """Stop background indexing task and cleanup resources."""
-        # Cancel background indexing
+        """Stop background indexing task and cleanup resources. Waits _STOP_SECONDS at most for what runs."""
+        # First, so that a pass between two batches ends there. One in a batch
+        # stores it, books it and saves the state before it lets go of the lock
+        # (_in_thread, _IndexRun.leave); only then may the store be closed, or
+        # the late thread would open it again.
+        self._closing = True
         if self._fresh_task and not self._fresh_task.done():
             self._fresh_task.cancel()
             self._fresh_task = None
-        if self._indexing_task:
-            self._indexing_task.cancel()
-            try:
-                await self._indexing_task
-            except asyncio.CancelledError:
-                pass
-            self._indexing_task = None
-            self._indexing_started = False
-
-        # Cancelling the task above does NOT stop the worker thread it was
-        # waiting on -- asyncio.to_thread cannot be interrupted, so a batch of
-        # 2000 documents keeps writing while we close the store underneath it.
-        # The store would then be reopened lazily by that thread, after the
-        # close that was supposed to release it. Waiting for the pass to leave
-        # the lock is what makes the shutdown ordered.
-        self._closing = True
+        indexing, self._indexing_task, self._indexing_started = self._indexing_task, None, False
+        loop = asyncio.get_running_loop()
+        until = loop.time() + _STOP_SECONDS
+        # wait, not await: that would raise what the task raises, and take a cancel of this call for the task's.
+        running = {task for task in (indexing, self._opening)
+                   if task is not None and not task.done() and task.get_loop() is loop}
+        if indexing in running:
+            indexing.cancel()
+        late = True
         try:
-            await asyncio.wait_for(self._index_lock.acquire(), timeout=30)
+            if running:
+                await asyncio.wait(running, timeout=_STOP_SECONDS)
+            await asyncio.wait_for(self._index_lock.acquire(), timeout=max(0.1, until - loop.time()))
             self._index_lock.release()
-        except (asyncio.TimeoutError, RuntimeError) as e:
+            late = False
+        except (asyncio.TimeoutError, RuntimeError, ValueError) as e:
             logger.warning(f"FILE_OPS: index pass did not finish before shutdown: {e}")
 
-        # Cleanup VectorStore resources
         if self._vector_store:
-            try:
-                self._vector_store.close()
+            # In a thread: the store is locked while a late pass is at it, and closes once that lets go.
+            closing = loop.run_in_executor(None, self._vector_store.close)
+            await asyncio.wait({closing}, timeout=max(1.0, until - loop.time()))
+            if closing.done():
+                if closing.exception() is not None:
+                    logger.debug(f"VectorStore cleanup warning: {closing.exception()}")
                 self._vector_store = None
                 self._vector_store_initialized = False
-            except Exception as e:
-                logger.debug(f"VectorStore cleanup warning: {e}")
-
+        if late:   # it may be saving the state from what is booked here
+            return
         self.file_mtimes.clear()
         self.file_hashes.clear()
         self.file_aliases.clear()

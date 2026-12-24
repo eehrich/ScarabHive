@@ -45,23 +45,28 @@ lived with:
 * ignore files: both read ``.gitignore``, ``.ignore`` and ``.rgignore`` in
   every directory, none above the search root, none global, with or without
   a ``.git`` (``--no-require-git --no-ignore-parent --no-ignore-global
-  --no-ignore-exclude``), in ripgrep's precedence (:func:`walk_rules._ignored`);
+  --no-ignore-exclude``), in ripgrep's precedence (:func:`walk_rules._ignored`),
+  the walker each file as git does (:mod:`ignore_rules`);
 * hidden: a dot name, and on Windows the hidden attribute, which ripgrep
-  honours as well;
-* line ends: ``--crlf``, or ``$`` never matched a line of the 176 CRLF files
-  in src/; a UTF-8 BOM is not part of line 1 on either engine;
+  honours as well; what a ``!rule`` brings back of them there is dropped;
+* line ends: a line ends at LF only, as read_file counts, and the CRs before
+  it belong to the end. ripgrep gets its anchors written that way
+  (:data:`textsearch_rg._RG_ANCHORS`); a UTF-8 BOM is not part of line 1 on
+  either engine;
 * binary files: ripgrep reads them as text (``--text``) and a hit goes
-  through :func:`text_sniff.is_text_file` like a walked file -- left to itself, ripgrep
+  through :func:`text_sniff.is_searchable` like a walked file -- left to itself, ripgrep
   drops a file with a NUL byte without a word, and ``--binary`` turned the
   NUL into a line break, which moved every later line number;
 * non-UTF-8 lines arrive as bytes in ripgrep's JSON and are decoded as
   read_file shows them (``text_sniff.single_byte_codec``), damaged UTF-8 without the
   broken bytes; a non-ASCII letter of the query is also looked for as the
-  byte latin-1 and cp1252 write (:func:`textsearch_rg._rg_query`);
+  byte latin-1 and cp1252 write (:func:`textsearch_rg._rg_query`); a UTF-16
+  file is read by its BOM on both;
 * a regex ripgrep's dialect rejects (look-around, back references) is answered
-  by the walker, not with "0 matches"; ``\\<``, ``\\>`` and ``[[:`` mean
-  something else in each dialect and go to the walker too, and every line
-  ripgrep reports is held against Python's reading of the query;
+  by the walker, not with "0 matches"; ``\\<``, ``\\>``, ``[[:`` and ``(?x)``
+  mean something else in each dialect and go to the walker too, and every line
+  ripgrep reports is held against Python's reading of the query, which is
+  stopped when it falls behind (:mod:`line_regex`);
 * an include pattern lists its files first (through the same filters as
   search_files), and ripgrep reads exactly those -- so ``total_files`` counts
   what the include names, not the whole tree;
@@ -72,11 +77,9 @@ lived with:
   ceiling answers the same on either engine and after every restart.
 
 What is left differs on purpose: ripgrep cannot say how many files it skipped
-for size, so that note exists only on the walker; it counts the binary files
-that held a match, where the walker counts every binary file it met; and a
-lone CR (classic Mac line ends) is a line break to the walker, as read_file
-counts lines, but not to ripgrep, which breaks lines at LF only. ``--follow``
-has a price the walker does not pay: ripgrep walks a linked directory and
+for size, so that note exists only on the walker; and it counts the binary
+files that held a match, where the walker counts every binary file it met.
+``--follow`` has a price the walker does not pay: ripgrep walks a linked directory and
 the hits from it are dropped afterwards, so a link to a large tree costs its
 walk (none in the coder tree on 12.11.2026).
 
@@ -99,9 +102,10 @@ WHERE THE PARTS LIVE
 ====================
 This module holds find_files, grep and list_directory and the walk-based grep.
 Beside it: search_globs (patterns and excludes), text_sniff (text or binary,
-and the codec), walk_rules (ignore files, hidden entries, the secret seam),
-file_walk (the walk), search_hits (the report and a hit's entry) and
-textsearch_rg (the ripgrep path).
+and the codec), ignore_rules (what one ignore file says), walk_rules (ignore
+files, hidden entries, the secret seam), file_walk (the walk), line_regex (a
+regex over lines, in bounded time), search_hits (the report and a hit's entry)
+and textsearch_rg (the ripgrep path).
 """
 
 from __future__ import annotations
@@ -111,16 +115,17 @@ import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
-from . import ripgrep
+from . import ripgrep, walk_rules
 from .file_walk import walk_files
+from .line_regex import MATCH_SECONDS, LineRegex, RegexTooSlow
 from .search_globs import _is_excluded  # noqa: F401 -- a caller outside the plugin imports it from here
 from .search_globs import path_matches, relativize_pattern
 from .search_hits import SearchReport, _match_entry, sub_roots
-from .text_sniff import SNIFF_BYTES, codec_of, looks_like_text
+from .text_sniff import SNIFF_BYTES, codec_of, is_searchable, is_utf16
 from .textsearch_rg import _find_with_rg, _grep_with_rg, _RipgrepFailed
-from .walk_rules import _hidden, ignore_files_supported
+from .walk_rules import _hidden
 
 logger = logging.getLogger(__name__)
 #: Never worth descending into for a code search. Pruned by the walker.
@@ -158,15 +163,18 @@ _DIALECT_TOKENS = ("\\<", "\\>")
 #: Inside one: ripgrep's POSIX classes, nested classes and set operations,
 #: all of them plain characters to Python ("[_[:alnum:]]" is "_", "[", ":"...).
 _CLASS_TOKENS = ("[", "&&", "--", "~~")
+#: A repeat to ripgrep, plain text to Python -- the initialiser "{ 1, 2 }" of a C array.
+_BLANKS_IN_REPEAT = re.compile(r"\{(?=[^}]*\s)[\d,\s]*\d[\d,\s]*\}")
 
 
-def _reads_differently(query: str) -> bool:
+def _reads_differently(query: str, flags: int) -> bool:
     """Whether ripgrep would read the regex *query* otherwise than Python.
 
     ``accept`` drops a line ripgrep reports and Python would not; a line that
     ripgrep never reports it cannot bring back -- so these go to the walker.
+    Under (?x) ripgrep leaves out the blanks in a class as well.
     """
-    if any(token in query for token in _DIALECT_TOKENS):
+    if flags & re.VERBOSE or any(token in query for token in _DIALECT_TOKENS):
         return True
     index, inside = 0, False
     while index < len(query):
@@ -182,6 +190,8 @@ def _reads_differently(query: str) -> bool:
             if query[index:index + 1] == "]":
                 index += 1   # a "]" first in a class is literal
             continue
+        if not inside and char == "{" and _BLANKS_IN_REPEAT.match(query, index):
+            return True
         if inside:
             if char == "]":
                 inside = False
@@ -242,13 +252,6 @@ def _begin(roots: Sequence[Path], excludes: Sequence[str], include_ignored: bool
     return deduplicated, configured, excludes, include_hidden, report
 
 
-def _honoured(include_ignored: bool, engine: str) -> bool:
-    """Whether the search honoured ignore files: ripgrep always does, the
-    walker when pathspec works. Not "the root has one": every folder's count
-    now, and an answer that names no filter where one applied reads as absence."""
-    return not include_ignored and (engine == "ripgrep" or ignore_files_supported())
-
-
 def _collect_ceiling(max_results: int) -> int:
     """How many hits a search gathers before it sorts and cuts (see _COLLECT_AT_LEAST)."""
     return max(max_results * 10, _COLLECT_AT_LEAST)
@@ -301,7 +304,7 @@ def find_files(
     # One more than asked for decides truncation: collecting exactly
     # max_results cannot tell "there were more" from "that was all", and the
     # answer then tells the caller to narrow a pattern that was already complete.
-    report.respected_ignore_files = _honoured(include_ignored, engine)
+    report.respected_ignore_files = not include_ignored
     report.truncated = len(found) > max_results
     return {
         "status": "success",
@@ -331,14 +334,13 @@ def grep(
     """Lines matching *query*, searched under the allowed roots."""
     roots, configured, excludes, include_hidden, report = _begin(
         roots, excludes, include_ignored, include_hidden)
+    compiled: Optional[LineRegex] = None
     if is_regex:
         try:
-            compiled = re.compile(query, 0 if case_sensitive else re.IGNORECASE)
+            compiled = LineRegex(query, case_sensitive)
         except re.error as exc:
             return {"status": "error", "error": f"Invalid regex: {exc}",
                     "error_type": "RegexError"}
-    else:
-        compiled = None
     size_ceiling = max_filesize_bytes or _DEFAULT_MAX_FILE_BYTES
     ceiling = _collect_ceiling(max_results)
     binary = ripgrep.locate() if rg == USE_LOCATED else rg
@@ -352,38 +354,45 @@ def grep(
     def accept(line: str) -> bool:
         """Python's reading of the query, held against a line ripgrep reported."""
         if compiled is not None:
-            return compiled.search(line) is not None
+            return compiled.matches(line)
         return needle in (line if case_sensitive else line.lower())
 
     # A newline never matches one line, and ripgrep would read it as two
     # patterns; the rest of the list means one thing to ripgrep and another
     # to Python (\< is a word boundary there and a "<" here).
-    if binary and "\n" not in query and not (
-            is_regex and _reads_differently(query)):
-        try:
-            result = _grep_with_rg(binary, roots, configured, query, is_regex=is_regex,
-                                   case_sensitive=case_sensitive,
-                                   include_pattern=include_pattern,
-                                   context_lines=context_lines, size_ceiling=size_ceiling,
-                                   ceiling=ceiling, excludes=excludes,
-                                   include_hidden=include_hidden,
-                                   include_ignored=include_ignored, report=report,
-                                   accept=accept)
-            engine = "ripgrep"
-        except _RipgrepFailed as exc:
-            # A pattern of Python's dialect that ripgrep's rejects (look-around,
-            # back references) is answered by the walker, not with "0 matches".
-            logger.info("FILE_OPS: ripgrep could not run this search (%s) -- walking in Python", exc)
-            report.binary_skipped = 0
-    if result is None:
-        result = _grep_with_walk(roots, configured, query, compiled, case_sensitive=case_sensitive,
-                                 include_pattern=include_pattern, context_lines=context_lines,
-                                 size_ceiling=size_ceiling, ceiling=ceiling, excludes=excludes,
-                                 include_hidden=include_hidden, include_ignored=include_ignored,
-                                 report=report)
+    try:
+        if binary and "\n" not in query and not (
+                compiled is not None and _reads_differently(query, compiled.flags)):
+            try:
+                result = _grep_with_rg(binary, roots, configured, query, is_regex=is_regex,
+                                       case_sensitive=case_sensitive,
+                                       include_pattern=include_pattern,
+                                       context_lines=context_lines, size_ceiling=size_ceiling,
+                                       ceiling=ceiling, excludes=excludes,
+                                       include_hidden=include_hidden,
+                                       include_ignored=include_ignored, report=report,
+                                       accept=accept)
+                engine = "ripgrep"
+            except _RipgrepFailed as exc:
+                # A pattern of Python's dialect that ripgrep's rejects (look-around,
+                # back references) is answered by the walker, not with "0 matches".
+                logger.info("FILE_OPS: ripgrep could not run this search (%s) -- walking in Python", exc)
+                report.binary_skipped = 0
+        if result is None:
+            result = _grep_with_walk(roots, configured, query, compiled, case_sensitive=case_sensitive,
+                                     include_pattern=include_pattern, context_lines=context_lines,
+                                     size_ceiling=size_ceiling, ceiling=ceiling, excludes=excludes,
+                                     include_hidden=include_hidden, include_ignored=include_ignored,
+                                     report=report)
+    except RegexTooSlow as exc:
+        return {"status": "error", "error_type": "RegexError",
+                "error": f"The regex was stopped after {MATCH_SECONDS:g} s of trying in {exc}: there is no answer. "
+                         "Use a narrower pattern, without a repeated group whose branches overlap, such as (a|aa)+, "
+                         "and without two repeats in a row that take the same characters, such as \\s+\\s+; or leave "
+                         "that file out with include_pattern."}
     matches, files_searched = result
     matches.sort(key=lambda m: (m["file_path"], m["line_number"]))
-    report.respected_ignore_files = _honoured(include_ignored, engine)
+    report.respected_ignore_files = not include_ignored
 
     report.truncated = len(matches) > max_results
     return {
@@ -404,23 +413,19 @@ _READ_THREADS = 8
 
 
 def _grep_with_walk(roots: List[Path], configured: List[Path], query: str,
-                    compiled: Optional["re.Pattern[str]"], *, case_sensitive: bool,
+                    compiled: Optional[LineRegex], *, case_sensitive: bool,
                     include_pattern: Optional[str], context_lines: int, size_ceiling: int,
                     ceiling: int, excludes: Sequence[str], include_hidden: bool,
                     include_ignored: bool, report: SearchReport
                     ) -> Tuple[List[Dict[str, Any]], int]:
     """The grep without ripgrep: walk, read, match -- (hits, files searched)."""
     needle = query if case_sensitive else query.lower()
-    # Whole-file test first, line by line only where it hits: most files of a
-    # tree do not contain the query, and splitting each of them into lines was
-    # most of the walker's time. MULTILINE keeps ^ and $ at line boundaries;
-    # \A and \Z mean something else on a whole file, so those skip the test.
-    whole: Optional["re.Pattern[str]"] = None
-    if compiled is not None and "\\A" not in query and "\\Z" not in query:
+
+    def matching(path: Path, text: str) -> Iterator[int]:
         try:
-            whole = re.compile(query, compiled.flags | re.MULTILINE)
-        except re.error:
-            whole = None
+            yield from compiled.lines(text)
+        except RegexTooSlow:
+            raise RegexTooSlow(path) from None
 
     def load(path: Path) -> Tuple[str, Optional[str]]:
         # Both guards run BEFORE the file counts as searched: a file that was
@@ -436,23 +441,24 @@ def _grep_with_walk(roots: List[Path], configured: List[Path], query: str,
             return "error", None
         if not data:
             return "miss", ""   # empty: searched, and nothing in it
-        if not looks_like_text(data[:SNIFF_BYTES]):
+        if not is_searchable(data[:SNIFF_BYTES]):
             return "binary", None
-        # What read_text gives: universal newlines, undecodable bytes dropped. A latin-1 or cp1252 file as
-        # read_file shows it; the codec is asked only where UTF-8 fails, which few files do.
+        # What read_file shows: a latin-1, cp1252 or UTF-16 file in its own encoding, the codec asked only where
+        # UTF-8 fails, which few files do. In a damaged UTF-8 file the broken bytes are dropped.
         try:
-            text = data.decode("utf-8")
+            text = data.decode("utf-16", "replace") if is_utf16(data) else data.decode("utf-8")
         except UnicodeDecodeError:
             text = data.decode(codec_of([data]) or "utf-8", "ignore")
-        text = text.replace("\r\n", "\n").replace("\r", "\n")
-        if text.startswith("\ufeff"):
-            text = text[1:]   # a BOM is not part of line 1 -- not to ripgrep either
+        # A line ends at "\n"; the "\r" before it belong to the end. A lone "\r" is a character of its line.
+        while "\r\n" in text:
+            text = text.replace("\r\n", "\n")
+        text = text.removeprefix("\ufeff")   # a BOM is not part of line 1 -- not to ripgrep either
+        # Whole-file test first, the lines only where it hits: most files of a tree do not contain the query, and
+        # splitting each of them into lines was most of the walker's time.
         if compiled is None:
             hit = needle in (text if case_sensitive else text.lower())
-        elif whole is not None:
-            hit = whole.search(text) is not None
         else:
-            hit = True  # no whole-file test for this pattern: every line is asked
+            hit = next(matching(path, text), None) is not None
         return ("text" if hit else "miss"), text
 
     matches: List[Dict[str, Any]] = []
@@ -460,18 +466,16 @@ def _grep_with_walk(roots: List[Path], configured: List[Path], query: str,
 
     def search(path: Path, text: str) -> None:
         # Split on newline only, never splitlines(): that one also breaks on
-        # form feed, the \x1c-\x1e separators and  , and the line numbers
-        # then stop matching what read_file shows. read_text has already
-        # folded CRLF and CR into a plain newline.
+        # form feed, the \x1c-\x1e separators and U+2028, and the line numbers
+        # then stop matching what read_file shows.
         lines = text.split("\n")
         if lines and lines[-1] == "":
             lines.pop()
+        hits = (matching(path, text) if compiled else
+                (index for index, line in enumerate(lines)
+                 if needle in (line if case_sensitive else line.lower())))
         numbered: Optional[Dict[int, str]] = None
-        for index, line in enumerate(lines):
-            hit = (compiled.search(line) if compiled
-                   else (needle in (line if case_sensitive else line.lower())))
-            if not hit:
-                continue
+        for index in hits:
             if numbered is None:
                 numbered = dict(enumerate(lines, start=1))
             matches.append(_match_entry(path, numbered, index + 1, context_lines))
@@ -557,7 +561,7 @@ def list_directory(
         return path_matches(rel, path.name, pattern)
 
     if recursive:
-        report.respected_ignore_files = _honoured(include_ignored, "python")
+        report.respected_ignore_files = not include_ignored
 
         def on_directory(path: Path) -> None:
             if not full() and wanted(path):
@@ -578,6 +582,8 @@ def list_directory(
                 if not include_hidden and _hidden(entry.name, entry):
                     continue
                 path = Path(entry.path)
+                if walk_rules.might_be_private(entry.name) and walk_rules.is_secret(path):
+                    continue   # as in the walk
                 if not wanted(path):
                     continue
                 try:

@@ -22,23 +22,39 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Tuple
 
+from agent_system.utils.params import flag_param
+from agent_system.utils.path_sandbox import holds_secrets, is_link, is_secret, is_way_to_secrets
+
 logger = logging.getLogger(__name__)
 
-#: Tools that change files without naming them, by server type ("*": all its tools).
+#: Tools that change files without naming them, by server type ("*": all its tools). Not here: a tool that
+#: writes only its plugin's own store (json_store, memory, todo) or another machine (ssh_control's execute),
+#: and a script runner whose calls pass the hooks themselves (tool_script).
 UNTRACKED: Dict[str, FrozenSet[str]] = {
     "terminal": frozenset({"execute"}),
     "coding_cli": frozenset({"run_task"}),
-    "blender": frozenset({"execute", "export"}),
-    "godot": frozenset({"setup", "import_assets", "script", "export", "scene", "node", "command"}),
+    "blender": frozenset({"execute", "screenshot", "export"}),
+    # check, run and play execute the project's own scripts; observe writes its screenshots.
+    "godot": frozenset({"setup", "import_assets", "check", "run", "script", "export", "scene", "node", "play",
+                        "observe", "command"}),
     "audio_ops": frozenset({"cut", "merge", "create", "mix", "volume", "compress_silence"}),
     "image_compose": frozenset({"render"}),
     "image_gen": frozenset({"generate"}),
     "speech_gen": frozenset({"synthesize"}),
     "comfyui": frozenset({"workflow"}),
     "sqlite_query": frozenset({"execute_sql"}),
+    "web_scraper": frozenset({"download"}),
+    "ssh_control": frozenset({"download_file"}),
+    "mail": frozenset({"attachment"}),
+    "forge": frozenset({"repo"}),
+    "setup": frozenset({"llm_write", "llm_price", "config_write"}),
+    "okf": frozenset({"write_concept", "append_log", "reindex"}),
     # A machine's tool: activities are called by the framework and pass no hook.
-    "stategraph": frozenset({"run_machine", "run_workflow", "send_event", "control_run"}),
+    "stategraph": frozenset({"save_machine", "run_machine", "run_workflow", "send_event", "control_run"}),
 }
+#: Why a call is counted, or partly so, whose work goes on after it returned.
+IN_BACKGROUND = "it goes on in the background"
+STILL_GOING = "it was still going when the call returned"
 
 
 @dataclass(frozen=True)
@@ -126,6 +142,14 @@ def _missing_parents(path: Path) -> List[Target]:
     return [Target(p) for p in reversed(missing)]
 
 
+def _refuse_private(*paths: Path) -> None:
+    """PermissionError where a delete, move or rename is refused for the private files it would take along: planned,
+    their contents would be recorded before the tool says no."""
+    for path in paths:
+        if is_secret(path) or is_way_to_secrets(path) or (not is_link(path) and holds_secrets(path)):
+            raise PermissionError(path)
+
+
 def _file_ops_plan(instance: Any, tool: str, arguments: Mapping[str, Any]) -> Optional[Plan]:
     if getattr(instance, "read_only", False):
         return None
@@ -148,22 +172,31 @@ def _file_ops_plan(instance: Any, tool: str, arguments: Mapping[str, Any]) -> Op
     if operation == "create":
         target = validator.validate_path(path, write=True)
         return Plan(_missing_parents(target) + [Target(target)])
+    # A delete, a move and a rename act on a link itself (validate_entry), a create and an edit on its target.
     if operation == "delete":
-        return Plan([Target(validator.validate_path(path, must_exist=True, write=True), with_contents=True)])
+        source = validator.validate_entry(path)
+        _refuse_private(source)
+        return Plan([Target(source, with_contents=True)])
     if operation == "move":
         destination = arguments.get("destination")
         if not isinstance(destination, str) or not destination:
             return None
-        source = validator.validate_path(path, must_exist=True, write=True)
-        target = validator.validate_path(destination, write=True)
+        source = validator.validate_entry(path)
+        target = validator.validate_entry(destination, must_exist=False)
+        _refuse_private(source, target)
+        wanted = Path(destination).name     # as the tool: an entry that is there is given another case of its name
+        if wanted.casefold() == target.name.casefold():
+            target = target.with_name(wanted)
         return Plan([Target(source, with_contents=True, contents_to=target)]
                     + _missing_parents(target) + [Target(target)])
     if operation == "rename":
         new_name = arguments.get("new_name")
         if not isinstance(new_name, str) or not new_name or "/" in new_name or "\\" in new_name:
             return None
-        source = validator.validate_path(path, must_exist=True, write=True)
-        target = validator.validate_path(str(source.parent / new_name), write=True)
+        source = validator.validate_entry(path)
+        target = source.parent / new_name
+        validator.validate_entry(str(target), must_exist=False)     # raises where the tool will refuse
+        _refuse_private(source, target)
         return Plan([Target(source, with_contents=True, contents_to=target), Target(target)])
     return None
 
@@ -210,3 +243,16 @@ def is_untracked(kind: Optional[str], tool: str, extra: Iterable[str] = ()) -> b
     if listed is not None and ("*" in listed or tool in listed):
         return True
     return any(fnmatch.fnmatchcase(f"{kind}/{tool}", pattern) for pattern in extra)
+
+
+def runs_in_background(kind: Optional[str], tool: str, arguments: Mapping[str, Any]) -> bool:
+    """Whether the call only starts its work and returns: what it changes comes after any look."""
+    return (kind, tool) == ("terminal", "execute") and flag_param(dict(arguments), "background")
+
+
+def still_going(tool_result: Any) -> bool:
+    """Whether a call that returned says its work goes on: a coding CLI's run, a state machine's."""
+    result = tool_result.get("result") if isinstance(tool_result, Mapping) else None
+    if not isinstance(result, Mapping):
+        return False
+    return result.get("state") == "running" or result.get("run_status") in ("running", "waiting")

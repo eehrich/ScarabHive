@@ -61,8 +61,9 @@ counts from the project folder.
 @{bullet}@{tt}.@{utt} (also @{tt}./@{utt}) is the folder the command was
 started in -- where you stood when you typed @{tt}agent-cli@{utt}. Started
 in the project, that is the project. With @{tt}.@{utt} in the list, the
-agent can reach everything below that folder, the configuration and its
-secrets included when it is the project.
+agent can reach everything below that folder, the code and the configuration
+included when it is the project -- but never the installation's private
+files, see below.
 @{bullet}A @{tt}data/...@{utt} entry follows the data directory when that
 is moved (@{tt}AGENT_DATA_DIR@{utt}, @{tt}paths.data_dir@{utt}).
 @{bullet}An entry may be or lead over a link: the folder it leads to when the
@@ -87,10 +88,10 @@ working directory does not move them.
 Every path a tool takes goes through the same check, before anything on the
 disk is opened:
 
-@{bullet}A relative path counts from the folder the server runs in, the
-project -- also when the
-allowed folder is @{tt}.@{utt} and you started elsewhere; there an agent has
-to use absolute paths. The tools' descriptions name the folders as a
+@{bullet}A relative path counts from the project folder. Where the instance
+allows @{tt}.@{utt}, it counts from the folder the command was started in:
+@{tt}README.md@{utt} is then the file where you stood. @{tt}data/...@{utt}
+is the installation's data directory in both cases. The tools' descriptions name the folders as a
 relative path names them (@{tt}Path under data/work/drafts, relative as
 written or absolute@{utt}), and so does a refusal: a prompt never has to
 know where the project lies on this machine.
@@ -132,6 +133,18 @@ path sandbox.
 @{bullet}A path starting with @{tt}~@{utt} is refused: it is not your home
 folder here, and would otherwise become a folder named @{tt}~@{utt}.
 @{bullet}A path with a NUL character is refused.
+@{bullet}The installation's private files are refused whatever the folders
+say, for reading and for changing: the @{tt}.env@{utt} files in
+@{tt}config@{utt}, the user store, the sessions with their archive and the
+message debugger's store. Nor is a folder deleted, moved or renamed that
+holds one of them, or a link they are reached over -- @{tt}data@{utt}
+leading to another disk.
+@{bullet}On Windows a change refuses a name the disk cannot keep as it is
+written: one with a colon or one of @{tt}< > " | ? *@{utt} or a control
+character in it, with a dot or a space at its end, or one that means a
+device. The refusal names the character, and nothing is made. Windows
+itself takes some of them for something else: @{tt}10:30 notes.md@{utt}
+puts the text into a hidden stream of an empty file @{tt}10@{utt}.
 @{bullet}Nothing is written into a @{tt}.git@{utt} folder, nor is one
 deleted, moved or renamed -- also through a link, in any case of the name,
 and in the spellings Windows stores as @{tt}.git@{utt} (@{tt}.git.@{utt},
@@ -161,16 +174,16 @@ holds -- @{tt}coder_fs*@{utt} takes the reviewers' @{tt}coder_fs_ro@{utt}
 too, @{tt}coder_fs/*@{utt} would leave them the whole tree. An empty folder
 name is refused like one outside. The model cannot choose or change
 it -- @{tt}root@{utt} is in no tool's parameters (@{tt}bound_only@{utt} in
-the plugin's @{tt}schema.yaml@{utt}). A relative path still counts from
-the project, as without it. A folder outside the instance's folders, or
+the plugin's @{tt}schema.yaml@{utt}). A relative path counts from the
+same folder as without it. A folder outside the instance's folders, or
 one that does not exist, holds the run to nothing: every call is refused.
 The project's @{tt}AGENTS.md@{utt} (project_instructions) is read from the
 held folder as well.
 
 @{h2}What an agent cannot do inside
 
-@{bullet}Delete, move or rename an allowed folder itself -- only what is in
-it.
+@{bullet}Delete, move or rename an allowed folder itself, or a folder that
+holds another allowed one -- only what is in it.
 @{bullet}Reach through a link: deleting, moving or renaming a link acts on
 the link, never on what it points to; a junction counts as a link. A link
 or a folder moves only within one drive -- across drives the move is
@@ -180,10 +193,10 @@ writes the file it points to, as an editor would.)
 
 @{h2}What the check does not cover
 
-@{bullet}Windows device names are not refused by name. On Windows 11
-@{tt}CON@{utt}, @{tt}COM1@{utt}, @{tt}con.txt@{utt} or @{tt}AUX.log@{utt}
-are ordinary file names; only @{tt}NUL@{utt} still names the null device,
-which exists but is not a file, so reading it fails.
+@{bullet}Which names are devices is what the running Windows says. On
+Windows 11 @{tt}CON@{utt}, @{tt}COM1@{utt}, @{tt}con.txt@{utt} or
+@{tt}AUX.log@{utt} are ordinary file names; only @{tt}NUL@{utt} still names
+the null device, which exists but is not a file, so reading it fails.
 @{bullet}The folders bound this plugin only. A shell tool given to the same
 agent reaches whatever the shell reaches.
 @endnode
@@ -196,7 +209,8 @@ agent reaches whatever the shell reaches.
 Reads a text file as UTF-8. A file whose non-ASCII bytes are mostly not
 UTF-8 is read as @{tt}latin-1@{utt}, or @{tt}cp1252@{utt} when it uses the
 characters only that has, and @{tt}encoding@{utt} in the answer says so; in
-a UTF-8 file with a few damaged bytes those are replaced. A
+a UTF-8 file with a few damaged bytes those are shown as the replacement
+character (U+FFFD). A
 binary file -- a NUL byte or many control characters in its first 4 KB --
 is refused with @{tt}BinaryFileError@{utt}; an empty file reads as empty,
 and a UTF-16 file (with its BOM, as PowerShell writes them) as UTF-16.
@@ -215,7 +229,13 @@ own line endings; a larger one comes back as its first
 small file is read to its end, a large one for 500 lines. A page also
 stops at @{tt}max_unpaginated_file_size_kb@{utt}: the answer then carries a
 @{tt}note@{utt} with the offset to go on from, and a single line longer
-than that comes back as its start with @{tt}line_cut@{utt} true.
+than that comes back as its start with @{tt}line_cut@{utt} true. An offset
+past the end gives empty content and a @{tt}note@{utt} with the number of
+lines there are.
+
+A line ends at @{tt}\\n@{utt} and nowhere else, with or without a
+@{tt}\\r@{utt} before it, in every page and in the lines an edit answers. A
+lone @{tt}\\r@{utt} -- a progress bar in a log -- is a character of its line.
 
 The answer: @{tt}content@{utt}, @{tt}total_lines@{utt},
 @{tt}lines_read@{utt}, @{tt}offset@{utt} (here counted from 0),
@@ -239,10 +259,11 @@ include_ignored | false | also what .gitignore and the exclude patterns hide, an
 max_results | 200 | the most entries, files and folders together
 @{body}
 
-A plain listing shows the folder's own entries. A recursive one uses the
-same walk as the searches: it skips what @{tt}.gitignore@{utt} and the
-exclude patterns hide, never enters a linked folder, and only lists a
-linked file whose target lies in the listed folder.
+A plain listing shows the folder's own entries, without the installation's
+private files. A recursive one uses the same walk as the searches: it skips
+what @{tt}.gitignore@{utt} and the exclude patterns hide, never enters a
+linked folder, and only lists a linked file whose target lies in the listed
+folder.
 
 The answer: @{tt}files@{utt} and @{tt}directories@{utt} as full paths,
 sorted, their counts, @{tt}truncated@{utt} when there were more than
@@ -286,10 +307,16 @@ test_?.py | ? is one character
 *.{ts,tsx} | one of the alternatives
 @{body}
 
-Patterns ignore case. Backslashes, a leading @{tt}./@{utt} and a leading
-part that repeats the allowed folder's own name
-(@{tt}data/workspace/*.txt@{utt} when the folder is data/workspace) are
-understood.
+Patterns ignore case. Backslashes, a leading @{tt}./@{utt}, the allowed
+folder's full path, on Windows also as Git Bash writes it
+(@{tt}/c/work/app/*.py@{utt}), and a leading part that repeats the folder's
+own name (@{tt}data/workspace/*.txt@{utt} when the folder is data/workspace)
+are understood. A list of patterns, @{tt}["*.py", "docs/*.md"]@{utt}, means
+any of them. An empty pattern and a full path outside the allowed folders
+are refused with @{tt}ValidationError@{utt}. All of this holds for
+grep_search's @{tt}include_pattern@{utt}, list_directory's
+@{tt}pattern@{utt} and semantic_search's @{tt}filter_pattern@{utt} too,
+except that an empty one there means none.
 
 @{h2}grep_search
 
@@ -313,15 +340,30 @@ files it names), @{tt}truncated@{utt},
 (1024 KB) and binary files (decided by their first 4 KB, not their name)
 are skipped and counted in the notes -- through ripgrep only the binary
 files that held a match are counted, and the size note is the walk's
-alone. A line longer than 2000 characters is cut and marked. A broken
-regular expression answers @{tt}RegexError@{utt}. The expression is read as
-Python reads it: one ripgrep cannot read (look-around, back references) or
-reads differently (@{tt}\\<@{utt}, @{tt}\\>@{utt}, @{tt}[[:@{utt}) is
-answered by the Python walk, and every line ripgrep reports is checked
-against Python's reading. Lines of a latin-1 or cp1252 file read as
-read_file shows them, and an umlaut in the query is found in them -- through
-ripgrep not one inside a character class, nor by a @{tt}.@{utt}. A file with old Mac line ends (CR alone) is split
-into lines by the walk only.
+alone. A line longer than 2000 characters is cut and marked. An empty
+query is refused with @{tt}ValidationError@{utt}.
+
+A line ends at @{tt}\\n@{utt} and nowhere else, as in read_file. A regular
+expression is held against one line at a time: @{tt}^@{utt} and
+@{tt}\\A@{utt} are its start, @{tt}$@{utt}, @{tt}\\Z@{utt} and
+@{tt}\\z@{utt} its end, before any @{tt}\\r@{utt} that belongs to the line
+end. A broken one answers @{tt}RegexError@{utt}, and so does one that
+backtracks badly, such as @{tt}(a|aa)+b@{utt} on a long row of a's: once a
+search's matching has fallen five seconds behind it is stopped, and the
+error names the file it was in. No part of an answer is given then.
+
+The expression is read as Python reads it: one ripgrep cannot read
+(look-around, back references) or reads differently (@{tt}\\<@{utt},
+@{tt}\\>@{utt}, @{tt}[[:@{utt}, @{tt}(?x)@{utt}, blanks in braces as in
+@{tt}{ 2 }@{utt}) is answered by the Python
+walk, and every line ripgrep reports is checked against Python's reading.
+One difference stays: ripgrep counts a combining accent as a part of the
+word, so beside one it may miss a line that @{tt}\\W@{utt} or
+@{tt}\\b@{utt} finds in the walk.
+Lines of a latin-1, cp1252 or UTF-16 file (with its BOM) read as read_file
+shows them, and an umlaut in the query is found in them -- through ripgrep,
+in a latin-1 or cp1252 file, not one inside a character class, nor by a
+@{tt}.@{utt}.
 
 @{h2}What is skipped
 
@@ -333,8 +375,10 @@ instance's @{tt}search.exclude_patterns@{utt}, which replace them.
 @{tt}.rgignore@{utt} hide -- in every folder, not only an allowed one. As in
 ripgrep, @{tt}.rgignore@{utt} outranks @{tt}.ignore@{utt}, which outranks
 @{tt}.gitignore@{utt}, and within each the deepest rule decides, a
-@{tt}!negation@{utt} included (the walk needs the @{tt}pathspec@{utt}
-package for them).
+@{tt}!negation@{utt} included. The rules are read as git reads them: in one
+file the last that names an entry counts, and a folder one brings back does
+not bring back the files in it. No @{tt}!negation@{utt} brings back an entry
+of the next kind.
 @{bullet}Names starting with a dot and, on Windows, files and folders with
 the hidden attribute -- unless @{tt}search.search_hidden@{utt}.
 
@@ -364,18 +408,22 @@ tool answers @{tt}SemanticSearchDisabled@{utt} and names grep_search.
 Parameter | Default | Meaning
 query | -- | what to look for, in words
 max_results | 10 | how many hits
-filter_pattern | -- | a glob on the file's path or name, e.g. *.py
+filter_pattern | -- | only hits in files matching this glob: the patterns of search_files
 @{body}
 
-Each hit is a symbol -- a Python function or class, a Markdown heading, or
-a short window of other text -- with @{tt}file_path@{utt},
+Each hit is a symbol -- a Python function or class, a Markdown or
+reStructuredText heading, or a short window of other text and of what a
+section holds beyond its first 700 characters -- with @{tt}file_path@{utt},
 @{tt}line@{utt}, @{tt}symbol@{utt}, @{tt}similarity_score@{utt} (1 is the
 same meaning), @{tt}distance@{utt}, @{tt}filename@{utt},
 @{tt}size_bytes@{utt} and @{tt}extension@{utt}. A file with the same
 content as the hit is named in @{tt}same_content@{utt} (the first three)
 and @{tt}same_content_count@{utt}. With a filter the search looks ten times
 deeper (at most 200) before filtering -- a copy whose path matches counts --
-and says when none of those matched it.
+and says when none of those matched it. It looks as deep when the nearest
+hits are in files that are gone. A hit always lies in a folder this
+instance may read: one that reads the index of an instance with more
+folders gets nothing from the others.
 
 @{h2}The index
 
@@ -384,13 +432,23 @@ background and never waits for it. Until the first files are stored it
 answers @{tt}IndexNotReady@{utt}; from then on it answers from what is
 stored, with @{tt}index_complete: false@{utt} and a note saying how far the
 build is, until a whole pass has finished. A build stores and books its
-documents batch by batch and writes its state every 30 seconds, so a
-process that ends does not take the work with it: the next one carries on
-where it stopped. Files with the same content -- nine checkouts of one
+documents batch by batch and writes its state with the first batch, at
+least every 30 seconds and when it is stopped, so a process that ends does
+not take the work with it: the next one carries on where it stopped. Files
+with the same content -- nine checkouts of one
 repository, say -- are embedded once; the shallowest is the original, and
 when it changes or goes one of its copies takes its place. A file larger
 than @{tt}max_file_size_for_indexing_kb@{utt} is left out; binary and empty
-files are looked at once and then left alone until they change. An instance
+files are looked at once and then left alone until they change, and so is
+a file that cannot be read into the index -- the log names it, the build
+goes on. The index's own store is left out where it lies in an allowed
+folder. A Python file that does not parse is indexed in windows. Text is
+read in the encoding read_file finds. Data -- JSON, CSV, lockfiles, logs,
+meshes -- is one entry per file, its first 700 characters; any other text
+is indexed up to 150 windows, and so are the sections of a file with
+headings beyond the first entry of each. Of a Python file its docstrings
+and the names and parameters of its functions and classes are indexed, not
+the code outside them. An instance
 that only reads a shared index (@{tt}enable_indexing: false@{utt}, like
 @{tt}coder_fs_ro@{utt}) asks the instance that builds it when that one runs
 in the same process, and otherwise answers as soon as the store holds
@@ -408,7 +466,7 @@ folder copied in -- goes on, and the answer says so: @{tt}index_fresh:
 false@{utt} with @{tt}index_update@{utt} (files read of how many, seconds
 left) and a note pointing to grep_search, which reads the files themselves.
 Besides, the index is refreshed every @{tt}auto_reindex_interval@{utt}
-seconds (300) in the background.
+seconds (300, at least 10) in the background.
 
 What a pass found is kept for a day (2.000 entries) in the index state:
 added, changed, removed. The hook @{tt}<instance>.changed_files_notice@{utt}
@@ -418,19 +476,37 @@ previous turn, other than through this instance's own write tools -- copied
 in by the user, edited by another agent, written by a command. A change is
 the agent's own while the file still holds what its last write left there,
 or stays gone after it deleted or moved it away; once someone else changes
-it again, or puts back what the agent removed, it is listed -- and so is a
-change a pass found before the agent's own edit of that file. Edits the agent
-made through a shell are listed too; they cannot be told apart. Each change
-is told once per session.
+it again, or puts back what the agent removed, it is listed -- and so is
+what someone else had changed in a file during the session before the agent
+edited, overwrote or moved it. In a file the index leaves out no pass finds
+such a change: it is listed where the agent edited or overwrote the file,
+not where it only moved it. Edits the agent made through a shell are
+listed too; they cannot be told apart.
+
+The note says how a file stands against what the agent knew: a file that
+came and went between two turns is not named, one that went and came back
+is "changed", and "removed" is only what is gone from the disk -- not what
+an ignore file, an exclude pattern or the hidden attribute now keeps out of
+the index. Files outside the instance's folders are never named. Each
+change is told once per session; a note whose model call failed or whose
+turn was undone did not reach the agent and is told again.
 @{tt}max_listed@{utt} (30) caps the paths named. The note is appended behind
 the turn, never rewritten, so the cached prompt stays as it was.
 
 The index lives in @{tt}data/cache/file_ops_chromadb@{utt}, one
-collection per instance (@{tt}file_ops_<instance>@{utt}). Two instances on
+collection per instance (@{tt}file_ops_<instance>@{utt}). An instance that
+allows @{tt}.@{utt} works on another tree in every folder it is started in,
+so it has one collection for each: outside the installation itself a hash
+of the folder is added to the name. The number of the document format ends
+it (@{tt}_f3@{utt}): after an update that changes the format the index is
+built anew beside the old one, which a process still running the old version
+goes on using and which is deleted once none has written it for a week. A
+name longer than the store takes (63 characters) is cut, with a hash in the
+place of the rest. Two instances on
 the same tree can share one: give both the same
 @{tt}collection_name@{utt} and set @{tt}enable_indexing: false@{utt} on the
 one that only reads -- as @{tt}coder_fs_ro@{utt} does with
-@{tt}coder_fs@{utt}'s index.
+@{tt}coder_fs@{utt}'s index. Both have to allow @{tt}.@{utt}, or neither.
 @endnode
 
 @node write "Changing files"
@@ -441,9 +517,14 @@ answers @{tt}ReadOnlyError@{utt} if they are called anyway.
 
 The calls of one step run side by side. Writes to one file -- replace,
 create, delete, move and rename of it -- go one after the other, also across
-instances in one process: five edits of one file in a step all stay. Before,
-each read the file and wrote it back whole with its own edit, all said
-success and one stayed.
+instances in one process: five edits of one file in a step all stay. A
+folder that is deleted, moved or renamed counts with everything in it: a
+write there waits, or is waited for. A read_file waits for a write that is
+under way, and not for other reads. Which call of a step comes first is not
+said: what needs another's result -- reading the file just edited -- belongs
+in the next step. A call that waited is checked against the
+folders once more: where the calls before it put a link in the place of a
+folder, or the other parts of a git repository beside its file, it is refused.
 
 @{h2}manage
 
@@ -451,22 +532,43 @@ success and one stayed.
 operation | Needs | Does
 create | path, content | writes a new file; with overwrite: true replaces one whole
 delete | path | removes a file or an empty folder; a full one with recursive: true
-move | path, destination | moves a file or folder; the destination must not exist
+move | path, destination | moves a file or folder; the destination is its new path, name included, and must not exist
 rename | path, new_name | renames in place; new_name has no / or \\
 @{body}
 
 @{bullet}create makes missing parent folders, writes through a temporary
 file next to the target and renames it into place, so a file is never
-half-written; a replaced file keeps its permissions. Answer:
-@{tt}file_path@{utt}, @{tt}bytes_written@{utt}, @{tt}created_dirs@{utt},
-@{tt}replaced@{utt}. An existing file without overwrite answers
-@{tt}FileExistsError@{utt}; a folder, @{tt}IsADirectoryError@{utt}.
+half-written; a replaced file keeps its permissions, on Windows with its
+access list, its attributes, its creation time and its streams. Answer:
+@{tt}file_path@{utt}, @{tt}bytes_written@{utt}, @{tt}created_dirs@{utt}
+(every folder made, the outermost first), @{tt}replaced@{utt}. An existing
+file without overwrite answers @{tt}FileExistsError@{utt}; a folder,
+@{tt}IsADirectoryError@{utt}. A path that ends in a slash names no file and
+is refused.
 @{bullet}delete answers the @{tt}type@{utt} it removed: file, directory or
 link. A link goes, what it points to stays. A full folder without
-recursive answers @{tt}DirectoryNotEmptyError@{utt}.
-@{bullet}move creates the destination's parent folders. A file also moves
+recursive answers @{tt}DirectoryNotEmptyError@{utt}. A recursive delete
+that fails at a file, or on Windows is cancelled, leaves the rest of the
+folder; the error then has @{tt}partly_deleted: true@{utt}. What somebody
+else removes meanwhile is no error.
+@{bullet}move creates the destination's parent folders and answers them as
+@{tt}created_dirs@{utt}. A file also moves
 to another drive; a link or a folder only within one, see
-@{" Where an agent can read and write " link sandbox}.
+@{" Where an agent can read and write " link sandbox}. To move something
+into a folder that is there, name it in the destination too; the refusal
+says how. A move that fails leaves the source as it was, no copy and no
+new folders.
+@{bullet}move and rename also change only the case of a name
+(@{tt}Notes.md@{utt} to @{tt}notes.md@{utt}). A link has its name even when
+it leads nowhere.
+@{bullet}On Windows a file with the read-only attribute is not edited or
+overwritten: the error says so (@{tt}attrib -R@{utt} clears it). delete
+removes it, alone or in a folder, as other systems do. A file another
+program has open is tried again for about two seconds before the change is
+refused.
+@{bullet}Text and names have to be strings: a JSON object as
+@{tt}content@{utt} is refused, and so is half a character (a lone
+surrogate). Nothing is made then, no parent folder either.
 @{bullet}An allowed folder itself cannot be deleted, moved or renamed.
 @{bullet}@{tt}overwrite@{utt} and @{tt}recursive@{utt} take true/false,
 also as text: @{tt}"false"@{utt} is false. Anything else is refused with a
@@ -490,13 +592,28 @@ with mixed endings keeps them.
 @{bullet}The file keeps its encoding too (UTF-8, UTF-16 with its BOM,
 latin-1, cp1252). New text with a character that encoding lacks is refused
 with @{tt}EncodingError@{utt}, nothing is changed. (A create with
-@{tt}overwrite@{utt} always writes UTF-8.)
+@{tt}overwrite@{utt} always writes UTF-8.) Damaged bytes in a UTF-8 file
+stay as they are, whatever is edited beside them; overwriting the file with
+what read_file showed would lose them.
 @{bullet}Found more than once, overlapping matches included:
 @{tt}AmbiguousMatchError@{utt} with @{tt}occurrences@{utt} -- nothing is
-changed; add surrounding lines.
-@{bullet}Found only with different indentation:
+changed; add surrounding lines. In a file with mixed line endings a place
+with @{tt}\\r\\n@{utt} and one with @{tt}\\n@{utt} are two.
+@{bullet}Characters no reader sees (zero-width spaces, direction marks, a
+byte order mark) are taken out of every tool result, so @{tt}oldString@{utt}
+is searched in the text without them, and two places that differ in nothing
+else are ambiguous. The file keeps those beside the changed text; where
+some stood inside it, @{tt}changes.note@{utt} says how many went with it.
+An @{tt}oldString@{utt} that names such a character itself finds it.
+@{bullet}Found only with other spaces or tabs:
 @{tt}WhitespaceMatchError@{utt} with the file's line, the searched line
-and a @{tt}corrected_old_string@{utt} to send instead.
+and a @{tt}corrected_old_string@{utt}, the file's exact text to send
+instead. Found so in several places, it carries @{tt}occurrences@{utt} and
+their lines, and no text to send.
+@{bullet}An empty @{tt}oldString@{utt} names nothing and is refused, except
+in a file that is empty or holds nothing but a byte order mark, which it
+fills. An edit that would change nothing is an
+error, too.
 @{bullet}Found only with plain quotes, dashes or spaces where the file
 has typographic ones (or the other way round): @{tt}CharacterMatchError@{utt}
 with a @{tt}corrected_old_string@{utt}. Nothing is changed, so the file's
@@ -509,8 +626,9 @@ there are lines like the first line of @{tt}oldString@{utt}. When
 @{bullet}With @{tt}regex: true@{utt}, @{tt}oldString@{utt} is a Python
 regex matched against the file with @{tt}\\n@{utt} line endings (no
 flags: @{tt}^@{utt} is the start of the file unless the pattern says
-@{tt}(?m)@{utt}); it must match exactly once, overlapping matches counted
-and empty ones not, otherwise @{tt}AmbiguousMatchError@{utt},
+@{tt}(?m)@{utt}); it must match exactly once, overlapping matches counted,
+empty ones and the tail of a match already found not (@{tt}\\d+ retries@{utt}
+fits once in @{tt}10 retries@{utt}), otherwise @{tt}AmbiguousMatchError@{utt},
 @{tt}StringNotFoundError@{utt} or @{tt}RegexError@{utt} -- for a pattern
 that does not compile or runs longer than 5 s. @{tt}newString@{utt}
 stays literal: no backreferences, so a @{tt}\\1@{utt} meant for the file
@@ -569,8 +687,8 @@ large tree narrow the pattern and keep @{tt}max_results@{utt} small.
 
 @{h2}Known gaps
 
-@{bullet}Relative paths count from the project, also when the allowed
-folder is the launch folder.
+@{bullet}A folder that takes no new files refuses the edit of a file in it,
+even of one that could be written in place: a write is whole or not at all.
 @{bullet}There is no size limit on reading or writing a file; only
 read_file's pages and grep's skipping of large files bound what an answer
 holds.
@@ -578,6 +696,10 @@ holds.
 after a restart its last edits are listed once in the change note.
 @{bullet}A change that keeps a file's modification time is not seen by the
 index pass, nor by the change note.
+@{bullet}Files over 16 MB, and what a moved folder holds beyond 64 MB or
+2.000 files, the change note tells apart by size and modification time.
+@{bullet}The index of a folder an instance was started in once stays in
+the store; nothing removes it.
 @{bullet}A held run's tool descriptions name all of the instance's folders
 -- they are shared by every run of an agent, for the prompt cache. Its
 first call outside the held folder learns the folder from the refusal.
@@ -655,8 +777,10 @@ agent_config:
 @{body}
 
 @{tt}workspace_file_ops@{utt}, also in plugins.yaml, allows @{tt}.@{utt}
-and is off: it reaches the whole checkout -- secrets, the user database,
-every session. Switch it on only for an agent you trust with all of that.
+and is off: it reaches the whole folder it is started in, in the project the
+code and the configuration of every agent -- though not the private files
+(secrets, user store, sessions). Switch it on only for an agent you trust
+with all of that.
 
 @{h2}Server settings
 
@@ -673,7 +797,7 @@ Under @{tt}search:@{utt}
 
 @{table}
 Key | Default | Meaning
-exclude_patterns | .git, __pycache__, node_modules, .venv, *.pyc, *.min.js, *.min.css, *.map | globs every walk skips; a list here replaces them
+exclude_patterns | .git, __pycache__, node_modules, .venv, *.pyc, *.min.js, *.min.css, *.map | globs every walk skips; a list here, or a single glob, replaces them
 ripgrep_path | -- | the ripgrep to search with; off: always walk in Python
 ripgrep_download | true | fetch ripgrep once when none is found (FILE_OPS_RIPGREP_DOWNLOAD=0 also stops it)
 search_hidden | false | also search dotfiles
@@ -681,16 +805,14 @@ max_file_size_for_indexing_kb | 1024 | larger files are not indexed and not sear
 enable_semantic_search | false | the semantic_search tool works
 enable_indexing | true | this instance builds and refreshes the index; false: it only reads one
 index_on_startup | true | the first semantic search starts the build; false: nothing ever does
-auto_reindex_interval | 300 | seconds between refreshes of the index
+auto_reindex_interval | 300 | seconds between refreshes of the index, at least 10
 index_wait_seconds | 10 | how long a search waits for the index to catch up with changed files; 0: never
-collection_name | file_ops_<instance> | the index collection; the same name shares one
+collection_name | file_ops_<instance> | the index collection; the same name shares one. With "." allowed, a hash of the folder it was started in is added
 chroma_db_path | data/cache/file_ops_chromadb | where the index lives
-force_recreate_chroma_collection | false | drop the index when the store opens
+force_recreate_chroma_collection | false | drop the index when the store opens; an instance that only reads never does
 @{body}
 
-It needs @{tt}pathspec@{utt} to honour @{tt}.gitignore@{utt}; without it
-the walks skip only the exclude patterns and say so. Semantic search needs
-a vector store (@{tt}chromadb@{utt}); the embedding model is downloaded
+Semantic search needs a vector store (@{tt}chromadb@{utt}); the embedding model is downloaded
 once on first use.
 
 Each instance also tells other plugins which folders it works on: the

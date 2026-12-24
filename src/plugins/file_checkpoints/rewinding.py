@@ -16,6 +16,7 @@ from agent_system.file_rewind import (
     REWOUND,
     UNKNOWN_CHECKPOINT,
 )
+from agent_system.utils.path_sandbox import is_link
 
 from . import fs
 from .base import (
@@ -26,7 +27,7 @@ from .base import (
     _redirected,
     inside_roots,
 )
-from .fs import ABSENT, DIR, FILE, SYMLINK, UNREADABLE, State
+from .fs import ABSENT, DIR, FILE, LINKS, UNREADABLE, WITH_CONTENT, State
 from .listing import Listing
 from .rewind_plan import _report, _RewindPlan
 from .store import (
@@ -41,6 +42,11 @@ from .targets import (
 from .turns import heads
 
 logger = logging.getLogger(__name__)
+
+
+def _linked(chain: Sequence[Change]) -> bool:
+    """Whether each change of a path began with what the one before it left."""
+    return all(one.after is not None and one.after.same(following.before) for one, following in zip(chain, chain[1:]))
 
 
 class Rewinding(Listing):
@@ -122,6 +128,10 @@ class Rewinding(Listing):
                     for seq in seqs:
                         conn.execute("DELETE FROM untracked WHERE turn_seq = ?", (seq,))
                     Journal.drop_empty_turns(conn)
+                    if checkpoint is not None:
+                        # The turns before it have nothing left, so the number asked for may be gone.
+                        plan.again = next((t.seq for t in selected for c in by_turn.get(t.seq, ())
+                                           if c.id in kept_ids and _effective(c)), None)
                 else:
                     Journal.forget_turns(conn, seqs)
             journal.collect_blobs()
@@ -163,15 +173,24 @@ class Rewinding(Listing):
                        key=lambda c: c.after_seq)
         later: Dict[str, int] = {}
         for change in since:
-            later.setdefault(spelled(change.path), change.turn_seq)
+            if _effective(change):
+                later.setdefault(spelled(change.path), change.turn_seq)
+        if path is not None:   # a directory alone: the checkpoint's own files in it are the agent's too
+            for change in by_turn.get(turn.seq, ()):
+                key = spelled(change.path)
+                if _effective(change) and key not in written:
+                    later.setdefault(key, turn.seq)
         plan = self._plan(journal, changes, registry, later)
+        # A file a later checkpoint changed back: with that one undone, this row is the only way to what was
+        # there first.
+        plan.stays = {p: later[p] for p in plan.unchanged if p in later}
         plan.untracked = dict(untracked.get(turn.seq, {})) if path is None else {}
         plan.what, plan.alone = what, True
         if (plan.conflicts or plan.unrestorable) and not overwrite:
             return plan.report(REFUSED, journal)
         failed = self._apply(journal, plan)
         keep = {p for p, _ in failed} | plan.retry
-        kept_ids = {change_id for p in keep for change_id in plan.ids.get(p, ())}
+        kept_ids = {change_id for p in (*keep, *plan.stays) for change_id in plan.ids.get(p, ())}
         undone = {p for p in plan.actions if p not in keep}
         with journal.connect() as conn:
             # Only the rows undone: the turn keeps its other files, its counted calls, and so its number.
@@ -196,7 +215,7 @@ class Rewinding(Listing):
     def _plan(self, journal: Journal, changes: List[Change], registry: Any,
               later: Optional[Dict[str, int]] = None) -> "_RewindPlan":
         """``later`` (a revert of one): the path as spelled on disk -> the first checkpoint that changed it
-        after these changes."""
+        after these changes, or changed it with them and is not asked to undo that."""
         plan = _RewindPlan()
         plan.later = later or {}
         by_path: "OrderedDict[str, List[Change]]" = OrderedDict()
@@ -207,33 +226,45 @@ class Rewinding(Listing):
             spelled = str(fs.spelled_on_disk(Path(change.path), listings))
             by_path.setdefault(spelled, []).append(change)
         roots_of: Dict[str, Optional[Tuple[Path, ...]]] = {}
+        chains: Dict[str, List[Change]] = {}
         for path, rows in by_path.items():
             plan.ids[path] = [row.id for row in rows]
-            target = rows[0].before
-            chain = _one_row_per_turn(rows)
+            # In the order they were made, not of the turns: a sub-agent in the background writes for its turn
+            # after a later one did.
+            chain = sorted((row for row in _one_row_per_turn(rows) if _effective(row)), key=lambda row: row.id)
+            if chain and not (_linked(chain) and chain[0].before.same(chain[-1].after)):
+                chains[path] = chain
+            # Else the agent took back what it did there: whatever stands there now is not its work.
+        for path, chain in chains.items():
+            rows = by_path[path]
+            target = chain[0].before
             expected = chain[-1].after
-            current = fs.fingerprint(Path(path))
+            current = fs.standing(Path(path))
             if current.same(target):
                 plan.unchanged.append(path)
                 continue
-            outside = self._outside_roots(path, rows, registry, roots_of) or _redirected(path)
+            # A link that took a folder's place and goes with this rewind is not in the way: _apply clears it first.
+            link = fs.link_above(Path(path))
+            goes = link is not None and str(link) in chains and chains[str(link)][0].before.kind not in LINKS
+            outside = self._outside_roots(str(link) if goes else path, rows, registry, roots_of) \
+                or ("" if goes else _redirected(path))
             if outside:
                 plan.unrestorable.append((path, outside))
                 plan.retry.add(path)
                 continue
-            if target.kind == UNREADABLE or (target.kind in (FILE, SYMLINK) and not target.kept) \
+            if target.kind == UNREADABLE or (target.kind in WITH_CONTENT and not target.kept) \
                     or (target.kind == DIR and target.note):
                 plan.unrestorable.append((path, target.note or "its earlier state was not recorded"))
                 continue
-            if target.kind in (FILE, SYMLINK) and not (journal.blob_dir / str(target.digest)).is_file():
+            if target.kind in WITH_CONTENT and not (journal.blob_dir / str(target.digest)).is_file():
                 plan.unrestorable.append((path, "its recorded content is missing from the store"))
                 continue
-            within = next((row.outside for row in rows if row.outside), "")
+            within = next((row.outside for row in chain if row.outside), "")
             if expected is None:
                 plan.conflicts.append((path, "the call that changed it did not finish recording what it left"))
             elif within:
                 plan.conflicts.append((path, within))
-            elif any(not a.after or not a.after.same(b.before) for a, b in zip(chain, chain[1:])):
+            elif not _linked(chain):
                 plan.conflicts.append((path, "it was changed outside the agent's file tools between turns"))
             elif not current.same(expected):
                 again = plan.later.get(path)
@@ -243,7 +274,7 @@ class Rewinding(Listing):
             plan.roots[path] = [roots_of.get(server) or () for server in dict.fromkeys(row.server for row in rows)]
             # Put back under the name it had: grouped under today's spelling
             # ("foo.txt", made by a later call), it came back as that.
-            first_name = Path(rows[0].path).name
+            first_name = Path(chain[0].path).name
             if target.kind != ABSENT and first_name != Path(path).name:
                 plan.names[path] = first_name
         self._keep_unrecorded_dirs(plan)
@@ -279,6 +310,7 @@ class Rewinding(Listing):
         """A directory is removed only when everything in it goes with it: a
         rewind never deletes what it has no record of."""
         leaving = {path for path, (target, _) in plan.actions.items() if target.kind == ABSENT}
+        kept: Set[str] = set()
         for path, (target, current) in sorted(plan.actions.items(), key=lambda item: -len(item[0])):
             if current.kind != DIR or target.kind == DIR:
                 continue
@@ -290,18 +322,25 @@ class Rewinding(Listing):
             if strangers or not complete:
                 del plan.actions[path]
                 leaving.discard(path)
+                kept.add(path)
                 plan.conflicts = [c for c in plan.conflicts if c[0] != path]
-                shown = ", ".join(_display(s) for s in strangers[:3]) + (" ..." if len(strangers) > 3 else "")
-                # A revert of one: what later checkpoints put in the directory is the agent's, not a stranger's.
-                by = sorted({plan.later[s] for s in strangers if s in plan.later})
-                theirs = complete and bool(strangers) and all(s in plan.later for s in strangers)
-                plan.unrestorable.append((path, f"kept: checkpoint {', '.join(map(str, by))} put files in it since "
-                                                f"({shown})" if theirs
+                # A revert of one: what checkpoints not undone now put in the directory is the agent's.
+                agents = [s for s in strangers if s in plan.later]
+                others = [s for s in strangers if s not in plan.later and s not in kept]
+                theirs = complete and bool(agents) and not others
+                by = sorted({plan.later[s] for s in agents})
+                named = others or agents or strangers
+                shown = ", ".join(_display(s) for s in named[:3]) + (" ..." if len(named) > 3 else "")
+                plan.unrestorable.append((path, f"kept: checkpoint {', '.join(map(str, by))} put files in it that "
+                                                f"stay ({shown})" if theirs
                                           else f"kept: it holds files the agent did not create ({shown})"))
                 plan.retry.add(path)
 
     def _apply(self, journal: Journal, plan: "_RewindPlan") -> List[Tuple[str, str]]:
-        """Remove what must go (deepest first), then write back (shallowest first).
+        """Remove what must go (deepest first), then write back (shallowest first,
+        a link after what it leads to). A link takes the place of a file or a link
+        by itself (fs.write_link): cleared before, a system that refuses the link
+        would leave nothing there.
 
         Every step checks its path against the allowed directories AGAIN, on the
         disk as it is at that moment: the plan checked them before anything was
@@ -313,7 +352,7 @@ class Rewinding(Listing):
                    "directories its tool server may write")
         moved = "not written: it changed while the rewind ran -- left as it is now"
         clearing = sorted((p for p, (t, c) in plan.actions.items() if c.kind != ABSENT
-                           and (t.kind == ABSENT or t.kind != c.kind)),
+                           and t.kind != c.kind and not (t.kind in LINKS and c.kind != DIR)),
                           key=lambda p: (-len(Path(p).parts), p))
         cleared: Set[str] = set()
         for path in clearing:
@@ -329,8 +368,10 @@ class Rewinding(Listing):
             except OSError as exc:
                 failed.append((path, str(exc.strerror or exc)))
         gone = {p for p, _ in failed}
+        targets = {p: os.fsdecode(journal.read_blob(str(t.digest))) for p, (t, _) in plan.actions.items()
+                   if t.kind in LINKS and p not in gone}
         writing = sorted((p for p, (t, _) in plan.actions.items() if t.kind != ABSENT and p not in gone),
-                         key=lambda p: (len(Path(p).parts), p))
+                         key=lambda p: (p in targets and fs.leads_nowhere(Path(p), targets[p]), len(Path(p).parts), p))
         for path in writing:
             target, current = plan.actions[path]
             where = Path(path)
@@ -351,7 +392,7 @@ class Rewinding(Listing):
                     where = wanted
                 where.parent.mkdir(parents=True, exist_ok=True)
                 if target.kind == DIR:
-                    if where.is_symlink():
+                    if is_link(where):
                         failed.append((path, "not written: a link stands there now"))
                         continue
                     if not where.is_dir():
@@ -360,10 +401,8 @@ class Rewinding(Listing):
                         os.chmod(where, target.mode)
                 elif target.kind == FILE:
                     fs.write_file(where, journal.read_blob(str(target.digest)), target.mode)
-                elif target.kind == SYMLINK:
-                    if os.path.lexists(where):
-                        fs.remove(where)
-                    os.symlink(os.fsdecode(journal.read_blob(str(target.digest))), where)
+                elif target.kind in LINKS:
+                    fs.write_link(where, target.kind, targets[path])
             except OSError as exc:
                 failed.append((path, str(exc.strerror or exc)))
         return failed

@@ -279,7 +279,7 @@ async def test_a_reader_learns_that_the_build_has_finished(tmp_path, tree, monke
     reader_config.allowed_directories = [str(tree)]
     reader_config.search = {"enable_semantic_search": True, "enable_indexing": False,
                             "chroma_db_path": str(tmp_path / "store"),
-                            "collection_name": owner._collection_name}
+                            "collection_name": owner.config["collection_name"]}
     reader = FileOpsServer("reader", Mock(spec=AgentSystemConfig), reader_config)
     during = await reader.semantic_search({"query": "end a login session"})
     await owner.rebuild_index(incremental=True)

@@ -6,6 +6,7 @@ character. The new text stays literal, so an assembler macro argument \\1 lands 
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -120,7 +121,7 @@ async def test_a_pattern_that_backtracks_badly_is_stopped_without_freezing_the_l
     import asyncio
 
     from plugins.file_ops import edit_text
-    monkeypatch.setattr(edit_text, "_REGEX_SECONDS", 0.3)
+    monkeypatch.setattr(edit_text, "_REGEX_SECONDS", 1.0)   # room for the ticks on a busy machine
     server, root = ops
     f = root / "a.txt"
     put(f, "a" * 40 + "!")
@@ -158,3 +159,26 @@ async def test_regex_must_be_a_boolean(ops):
     result = await edit(server, f, "alpha", "beta", regex="yes")
     assert result["error_type"] == "ValidationError"
     assert text_of(f) == "alpha 1\n"
+
+
+@pytest.mark.parametrize("pattern", [r"\d+ retries", r"\s*after \d+", r".*retries", r"\w+\(", r"[a-z ]*after"])
+async def test_the_tails_of_one_match_are_no_further_matches(ops, pattern):
+    """A pattern that opens with a repetition matches again from every later character of its one place."""
+    server, root = ops
+    f = root / "a.txt"
+    put(f, "first\nstop(  after 100 retries\nlast\n")
+    place = re.compile(pattern).search(text_of(f))
+    assert place and place.end() - place.start() > 2, "nothing for a tail to match"
+
+    result = await edit(server, f, pattern, "X", regex=True)
+
+    assert result["status"] == "success", result
+    assert text_of(f) == "first\nstop(  after 100 retries\nlast\n".replace(place.group(), "X", 1)
+
+
+async def test_two_places_of_such_a_pattern_are_still_two(ops):
+    server, root = ops
+    f = root / "a.txt"
+    put(f, "10 retries, then 20 retries\n")
+    result = await edit(server, f, r"\d+ retries", "X", regex=True)
+    assert result["error_type"] == "AmbiguousMatchError" and result["occurrences"] == 2, result

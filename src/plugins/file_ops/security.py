@@ -32,7 +32,7 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import Any, Iterable, List
+from typing import Any, Iterable, List, Optional
 
 from agent_system.utils.path_sandbox import PathSandbox, PathSandboxDenied, is_link
 
@@ -62,6 +62,15 @@ def _as_stored(name: str) -> str:
     return name.split(":", 1)[0].rstrip(". ").casefold()
 
 
+def repository_place(path: Path) -> Path:
+    """The folder that a write of *path* may make a git repository of (_completed_repository), else *path* itself.
+    Writes of its parts have to be judged one after another: side by side, each finds the others missing."""
+    for folder in reversed((path, *path.parents)):
+        if folder.name and _as_stored(folder.name) in ("head", "commondir", "objects", "refs"):
+            return folder.parent
+    return path
+
+
 #: Git Bash writes a Windows drive as its letter: `/e/Projects/x` is E:\Projects\x.
 _GIT_BASH_DRIVE = re.compile(r"^/([a-zA-Z])(/.*)?$")
 
@@ -79,6 +88,37 @@ def from_git_bash(path: str) -> str:
     if match is None:
         return path
     return f"{match.group(1).upper()}:{match.group(2) or '/'}"
+
+
+#: What no name on a Windows disk may hold; behind a colon starts another stream of the file before it.
+_NOT_IN_A_WINDOWS_NAME = frozenset('<>"|?*:')
+
+
+def unstorable(name: str) -> Optional[str]:
+    """Why Windows cannot keep an entry called *name*, or None -- always None on another system.
+
+    It does not refuse all of them: ``10:30 notes.md`` puts the text into a hidden stream of an empty file ``10``,
+    and ``notes.`` becomes ``notes``."""
+    if os.name != "nt":
+        return None
+    said = f"Windows cannot store the name {name!r}: "
+    for char in name:
+        if char in _NOT_IN_A_WINDOWS_NAME or ord(char) < 32:
+            return f"{said}it holds {char!r}. Write another character there."
+    if name[-1:] in (".", " ") and name not in (".", ".."):
+        return f"{said}it ends in a {'dot' if name[-1] == '.' else 'space'}. Leave that out."
+    # Which names are devices differs between versions (NUL on all, CON or AUX.log on Windows 10): asked of this one.
+    if os.path.abspath("C:\\" + name).startswith("\\\\.\\"):
+        return f"{said}it means a device. Choose another name."
+    return None
+
+
+def _unstorable_in(path: str) -> Optional[str]:
+    """``unstorable`` of the first such part of *path*. A drive without a root ("C:notes.md", "1:30.md") is a name
+    with a colon in it."""
+    named = Path(path)
+    parts = named.parts[1:] if named.root else path.replace("\\", "/").split("/")
+    return next(filter(None, map(unstorable, parts)), None)
 
 
 class PathValidator:
@@ -126,7 +166,8 @@ class PathValidator:
         Validate that a path is safe and within allowed directories.
 
         ``write``: the caller changes what the path names -- an imagined root
-        before it is then refused, not read past (PathSandbox).
+        before it is then refused, not read past (PathSandbox), and so is a
+        name the disk cannot keep (``unstorable``).
 
         Returns:
             Resolved absolute Path object
@@ -136,29 +177,34 @@ class PathValidator:
             FileNotFoundError: ``must_exist`` and the path does not exist
         """
         path = from_git_bash(path)
+        unkept = _unstorable_in(path) if write else None
         try:
             resolved = self._sandbox.resolve(path, write=write)
         except PathSandboxDenied as exc:
-            raise SecurityError(str(exc)) from exc
+            raise SecurityError(f"{exc}. {unkept}" if unkept else str(exc)) from exc
 
         if write:
             self._refuse_git_metadata(path, resolved)
+        if unkept:
+            raise SecurityError(unkept)
         if must_exist and not resolved.exists():
             raise FileNotFoundError(f"Path does not exist: {path}")
 
         logger.debug("Path validated: %s -> %s", path, resolved)
         return resolved
 
-    def validate_entry(self, path: str) -> Path:
+    def validate_entry(self, path: str, must_exist: bool = True) -> Path:
         """The entry ``path`` names -- the link itself when it is a link.
 
-        For delete, move and rename. ``validate_path`` resolves, so a link
+        For delete, move and rename, and with ``must_exist`` off for where a
+        move or rename lands: a link there is something, also one that leads
+        nowhere. ``validate_path`` resolves, so a link
         stood for its target: deleting ``link.txt`` deleted the file it points
         to, a recursive delete of a directory link emptied the directory it
         points to, and a move or rename moved the target and left the link
         dangling. A link is judged by the folder it lies in, which must be
         inside; what it points to is not touched. Anything else is
-        ``validate_path(path, must_exist=True)``, as before.
+        ``validate_path``.
         """
         path = from_git_bash(path)
         named = Path(path)
@@ -172,7 +218,7 @@ class PathValidator:
                 if is_link(entry):
                     self._refuse_git_metadata(path, entry)
                     return entry
-        return self.validate_path(path, must_exist=True, write=True)
+        return self.validate_path(path, must_exist=must_exist, write=True)
 
     def _refuse_git_metadata(self, named: str, resolved: Path) -> None:
         """SecurityError, unless this instance is let in, when the write lands in git's own data: a ``.git`` (named

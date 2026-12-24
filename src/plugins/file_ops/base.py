@@ -7,7 +7,7 @@ import json
 import logging
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Sequence
 
 from agent_system.config import AgentSystemConfig, ToolServerConfig
 from agent_system.paths import launch_dir
@@ -22,10 +22,13 @@ from agent_system.utils.path_sandbox import (
 from .operations import FileOperations
 from .ownership import _NoticeState
 from .search import FileSearchEngine
+from .search_globs import names_another_place
 from .security import PathValidator, SecurityError, from_git_bash
 
 logger = logging.getLogger(__name__)
 
+#: The most a tool's last status line may hold.
+_STATUS_CHARS = 140
 
 #: The sandbox of the call running in this context when a run's tool bindings fix ``root`` (call); None: the
 #: instance's own. A context variable, not an attribute: one instance serves every run at once.
@@ -65,6 +68,10 @@ class MissingArgument(ValueError):
     """A required argument the call left out: said by name, not as a bare KeyError ("'dir_path'")."""
 
 
+class ValidationError(ValueError):
+    """An argument that is there but cannot be meant: the text says what to send instead."""
+
+
 def _required(params: Dict[str, Any], key: str) -> Any:
     """The argument ``key``; the framework does not check ``required``, so a call without it is answered here."""
     if params.get(key) is None:
@@ -72,9 +79,57 @@ def _required(params: Dict[str, Any], key: str) -> Any:
     return params[key]
 
 
+def _string(params: Dict[str, Any], key: str) -> str:
+    """The required argument ``key``, which has to be text: the framework does not check types either."""
+    value = _required(params, key)
+    if isinstance(value, str):
+        return value
+    kind = {dict: "a JSON object", list: "a JSON list"}.get(type(value), repr(value)[:40])
+    raise ValidationError(f"{key} has to be the text itself, as a string, not {kind}.")
+
+
+def _writable_string(params: Dict[str, Any], key: str) -> str:
+    """``_string``, for text or a name that goes to the disk: half a character (a lone surrogate) cannot."""
+    text = _string(params, key)
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValidationError(f"{key} holds half a character (a lone surrogate, U+{ord(text[exc.start]):04X}, at "
+                              f"position {exc.start}), which no file can store: send the character whole.") from None
+    return text
+
+
+def _glob(params: Dict[str, Any], key: str, roots: Sequence[Path]) -> Optional[str]:
+    """The glob argument ``key``, or None for none. A list of globs, also one sent as JSON text, means any of them:
+    ``{a,b}``. One that can match nothing under ``roots`` is refused: "0 matches" would read as "no such file"."""
+    value = params.get(key)
+    if isinstance(value, str) and value.lstrip().startswith('["'):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            pass   # a class: ["ab]*
+    globs = value if isinstance(value, list) else [] if value is None else [value]
+    if not all(isinstance(one, str) for one in globs):
+        raise ValidationError(f"{key} has to be a glob such as '*.py', or a list of globs, not {value!r:.60}.")
+    globs = [one.strip() for one in globs if one.strip()]
+    if not globs:
+        return None
+    pattern = globs[0] if len(globs) == 1 else "{" + ",".join(globs) + "}"
+    if names_another_place(pattern, roots):
+        raise ValidationError(f"{key} {pattern!r:.80} is an absolute path outside the folder searched. Write it "
+                              "relative to that folder, such as 'src/**/*.py'.")
+    return pattern
+
+
+def _status_line(text: Any) -> str:
+    """``text`` cut to what a status line shows."""
+    text = str(text)
+    return text if len(text) <= _STATUS_CHARS else text[:_STATUS_CHARS - 3] + "..."
+
+
 def _log_failure(where: str, exc: Exception) -> None:
-    """A missing argument is the model's mistake, logged without a traceback; anything else is unexpected."""
-    if isinstance(exc, MissingArgument):
+    """A wrong or missing argument is the model's mistake, logged without a traceback; anything else is unexpected."""
+    if isinstance(exc, (MissingArgument, ValidationError)):
         logger.info("file_ops %s: %s", where, exc)
     else:
         logger.error(f"Unexpected error in {where}: {exc}", exc_info=True)
@@ -111,11 +166,11 @@ async def _end_or_error(status, result: Dict[str, Any], message: str,
         return
     if isinstance(result, dict) and result.get("status") == "error":
         await status.error(
-            result.get("error", "Unknown error"),
+            _status_line(result.get("error", "Unknown error")),
             meta={**meta, "error_type": result.get("error_type", "UnknownError")},
         )
         return
-    await status.end(message, meta=meta)
+    await status.end(_status_line(message), meta=meta)
 
 
 class FileOpsBase(SchemaBasedToolServer):
@@ -144,6 +199,7 @@ class FileOpsBase(SchemaBasedToolServer):
         # file there, as it is to the shell that starts in the same place.
         # data/... stays the installation's (prompts and skills name it so).
         request_base = project_root
+        started_in: Optional[Path] = None      # the folder "." stands for, where it is allowed
         beside: list[str] = []
         if allowed_dirs is None:
             logger.warning("%s: no allowed_directories configured -- every path is refused; "
@@ -171,7 +227,7 @@ class FileOpsBase(SchemaBasedToolServer):
                     # the same directory and nothing changes.
                     resolved_dirs.append(str(launch_dir()))
                     named_dirs.append(launch_dir())
-                    request_base = launch_dir()
+                    request_base = started_in = launch_dir()
                 else:
                     # Resolve relative to project root
                     resolved_path = (project_root / dir_path).resolve()
@@ -235,7 +291,7 @@ class FileOpsBase(SchemaBasedToolServer):
         # build it.
         search_config.setdefault("collection_name", f"file_ops_{name}")
 
-        self.search_engine = FileSearchEngine(self._validator.allowed_dirs, search_config)
+        self.search_engine = FileSearchEngine(self._validator.allowed_dirs, search_config, started_in)
         #: session id -> what the changed-files notice has told it (on_pre_llm_call),
         #: the most recently used last
         self._notice_state: Dict[str, _NoticeState] = {}

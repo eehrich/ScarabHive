@@ -8,7 +8,7 @@ from typing import Any, Dict
 
 from agent_system.utils.params import bool_param as _bool_param
 
-from .base import FileOpsBase, _end_or_error, _int_param, _log_failure, _required
+from .base import FileOpsBase, _end_or_error, _glob, _int_param, _log_failure, _status_line, _string
 from .security import SecurityError
 
 logger = logging.getLogger(__name__)
@@ -22,9 +22,9 @@ class ReadTools(FileOpsBase):
         status = params.get("_status")
 
         try:
-            file_path = _required(params, "filePath")
+            file_path = _string(params, "filePath")
             # Copilot uses 1-indexed offset
-            offset = _int_param(params, "offset", 0)
+            offset = _int_param(params, "offset", 0, low=0)
             if offset > 0:
                 offset -= 1  # Convert 1-indexed to 0-indexed for internal use
             limit = _int_param(params, "limit", None, low=1)
@@ -45,7 +45,7 @@ class ReadTools(FileOpsBase):
 
             # Read file
             result = await self.operations.read_file_safe(
-                safe_path, offset=offset, limit=limit, encoding=encoding
+                safe_path, offset=offset, limit=limit, encoding=encoding, judge=self.validator.validate_path
             )
 
             if status:
@@ -66,7 +66,7 @@ class ReadTools(FileOpsBase):
             # existed here, so this message always read "File not found: None".
             error_msg = f"File not found: {params.get('filePath')}"
             if status:
-                await status.error(error_msg, meta={"error_type": "FileNotFoundError"})
+                await status.error(_status_line(error_msg), meta={"error_type": "FileNotFoundError"})
             similar = self._similar_paths(params.get("filePath"))
             return {
                 "status": "error",
@@ -76,7 +76,7 @@ class ReadTools(FileOpsBase):
         except SecurityError as e:
             error_msg = str(e)
             if status:
-                await status.error(error_msg, meta={"error_type": "SecurityError"})
+                await status.error(_status_line(error_msg), meta={"error_type": "SecurityError"})
             return {
                 "status": "error",
                 "error": error_msg,
@@ -85,7 +85,7 @@ class ReadTools(FileOpsBase):
         except Exception as e:
             _log_failure("read_file", e)
             if status:
-                await status.error(f"Unexpected error: {e}", meta={"error_type": type(e).__name__})
+                await status.error(_status_line(f"Unexpected error: {e}"), meta={"error_type": type(e).__name__})
             return {
                 "status": "error",
                 "error": str(e),
@@ -97,7 +97,7 @@ class ReadTools(FileOpsBase):
         status = params.get("_status")
 
         try:
-            dir_path = _required(params, "dir_path")
+            dir_path = _string(params, "dir_path")
             recursive = _bool_param(params, "recursive")
             pattern = params.get("pattern")
             include_hidden = _bool_param(params, "include_hidden")
@@ -111,6 +111,8 @@ class ReadTools(FileOpsBase):
             # Validate path
             safe_path = self.validator.validate_path(dir_path, must_exist=True)
 
+            pattern = _glob(params, "pattern", [safe_path])
+
             # List directory
             result = await self.operations.list_directory_safe(
                 safe_path,
@@ -121,6 +123,8 @@ class ReadTools(FileOpsBase):
                 include_ignored=_bool_param(params, "include_ignored"),
                 excludes=self.search_engine._search_backend_options()["excludes"],
             )
+            # Refused when a rename of the same step put a link out of the folders in its place meanwhile.
+            self.validator.validate_path(str(safe_path))
 
             if status:
                 total_files = result.get("total_files", 0)
@@ -139,7 +143,7 @@ class ReadTools(FileOpsBase):
         except FileNotFoundError:
             error_msg = f"Directory not found: {params.get('dir_path')}"
             if status:
-                await status.error(error_msg, meta={"error_type": "DirectoryNotFoundError"})
+                await status.error(_status_line(error_msg), meta={"error_type": "DirectoryNotFoundError"})
             return {
                 "status": "error",
                 "error": error_msg,
@@ -148,7 +152,7 @@ class ReadTools(FileOpsBase):
         except SecurityError as e:
             error_msg = str(e)
             if status:
-                await status.error(error_msg, meta={"error_type": "SecurityError"})
+                await status.error(_status_line(error_msg), meta={"error_type": "SecurityError"})
             return {
                 "status": "error",
                 "error": error_msg,
@@ -157,7 +161,7 @@ class ReadTools(FileOpsBase):
         except Exception as e:
             _log_failure("list_directory", e)
             if status:
-                await status.error(f"Unexpected error: {e}", meta={"error_type": type(e).__name__})
+                await status.error(_status_line(f"Unexpected error: {e}"), meta={"error_type": type(e).__name__})
             return {
                 "status": "error",
                 "error": str(e),

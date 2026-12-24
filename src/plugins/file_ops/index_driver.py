@@ -15,6 +15,7 @@ from agent_system.utils.vector_store import (
 
 from .index_pass import IndexPass
 from .index_records import _changes_since
+from .safe_write import _in_thread
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +25,10 @@ _FULL_PASS_WAIT = 900.0
 
 #: How long the background indexer waits after a pass that failed.
 _RETRY_SECONDS = 60.0
+
+#: auto_reindex_interval: unset, and the least it can be -- every pass walks the tree.
+_DEFAULT_INTERVAL_SECONDS = 300.0
+_MIN_INTERVAL_SECONDS = 10.0
 
 #: How long a semantic search waits for the index to catch up with changed
 #: files before it answers from what is there and says so. A pass over the
@@ -86,7 +91,7 @@ class IndexDriver(IndexPass):
         # minute later cleared the collection the checkpoints had kept.
         if self.config.get("enable_semantic_search", True):
             try:
-                self._init_vector_store()
+                await self._opened()
             except VectorStoreError as e:
                 logger.error(f"FILE_OPS: no vector store, indexing stops: {e}")
                 return
@@ -95,15 +100,10 @@ class IndexDriver(IndexPass):
             try:
                 await self.rebuild_index(incremental=True)
 
-                # Wait for next cycle
-                # The configured name is `auto_reindex_interval` — schema,
-                # plugins.yaml and every agent config write that one. Reading
-                # only the seconds-suffixed variant meant no configured value
-                # ever applied and the interval was always the 300s default.
-                interval = self.config.get(
-                    "auto_reindex_interval",
-                    self.config.get("auto_reindex_interval_seconds", 300))
-                await asyncio.sleep(interval)
+                # `auto_reindex_interval` is the configured name; the other one is from old configurations.
+                interval = self._number("auto_reindex_interval", self._number(
+                    "auto_reindex_interval_seconds", _DEFAULT_INTERVAL_SECONDS))
+                await asyncio.sleep(max(interval, _MIN_INTERVAL_SECONDS))
 
             except Exception as e:
                 logger.error(f"Indexing error: {e}", exc_info=True)
@@ -132,6 +132,9 @@ class IndexDriver(IndexPass):
             logger.debug("FILE_OPS: an index pass is already running — skipping this one")
             return False
         async with self._index_lock:
+            if self._opening is not None and not self._opening.done():
+                # It reads the state, too: two readings would mix.
+                await asyncio.wait({self._opening})
             # The same rule across PROCESSES. Every agent-cli that loads
             # file_ops runs its own background indexer over the same store, so
             # N processes walked the same tree N times, each writing on its own
@@ -160,7 +163,7 @@ class IndexDriver(IndexPass):
                     # Under the pass lock, so this is where a disagreeing state
                     # may be mended (see _load_state).
                     before = (self.file_mtimes, self.file_hashes, self.file_aliases)
-                    await asyncio.to_thread(self._load_state, True)
+                    await _in_thread(lambda stop: self._load_state(True))
                     if (self.file_mtimes, self.file_hashes, self.file_aliases) != before:
                         # The bookkeeping changed without a file changing: a
                         # mend dropped files, or another process indexed. The
@@ -179,10 +182,8 @@ class IndexDriver(IndexPass):
 
     def _wait_budget(self) -> float:
         """``index_wait_seconds``; anything but a number >= 0 is the default."""
-        value = self.config.get("index_wait_seconds", _DEFAULT_WAIT_SECONDS)
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
-            return _DEFAULT_WAIT_SECONDS
-        return float(value)
+        value = self._number("index_wait_seconds", _DEFAULT_WAIT_SECONDS)
+        return value if value >= 0 else _DEFAULT_WAIT_SECONDS
 
     async def _fresh_pass(self) -> bool:
         """One incremental pass for a waiting caller.

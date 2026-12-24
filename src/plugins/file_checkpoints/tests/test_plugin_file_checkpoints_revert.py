@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 
 from agent_system.file_rewind import NOTHING, REFUSED, REWOUND, UNKNOWN_CHECKPOINT
-from file_rewind_rig import Rig, create, replace, tree
+from file_rewind_rig import Rig, create, delete, replace, tree
 
 
 @pytest.fixture
@@ -91,7 +91,77 @@ async def test_a_directory_a_later_checkpoint_filled_is_kept_and_says_by_whom(ri
     assert tree(work) == {"d": "<dir>", "d/b.txt": b"B"}, report["text"]
     reasons = [u["reason"] for u in report["unrestorable"]]
     assert all("did not create" not in r for r in reasons), reasons
-    assert all(f"checkpoint {second} put files in it since" in r for r in reasons), reasons
+    assert all(f"checkpoint {second} put files in it that stay" in r for r in reasons), reasons
+
+
+async def test_a_directory_kept_for_a_later_checkpoint_is_no_strangers_file_in_the_one_above(rig):
+    work = rig.work
+    await rig.turn("one", [create(work / "d" / "sub" / "a.txt", "A")])
+    await rig.turn("two", [create(work / "d" / "sub" / "b.txt", "B")])
+    first, second = [n for n, _ in await _numbers(rig)]
+
+    report = await rig.rewind(first, only=True, overwrite=True)
+
+    reasons = {u["path"]: u["reason"] for u in report["unrestorable"]}
+    assert set(reasons) == {str(work / "d"), str(work / "d" / "sub")}, report["text"]
+    for reason in reasons.values():
+        assert f"checkpoint {second} put files in it that stay" in reason and "b.txt" in reason, reasons
+
+
+async def test_a_directory_reverted_alone_says_that_its_files_are_the_checkpoints_own(rig):
+    work = rig.work
+    await rig.turn("one", [create(work / "d" / "a.txt", "A"), create(work / "d" / "mine.txt", "scratch")],
+                   [delete(work / "d" / "mine.txt")])
+    [(number, _)] = await _numbers(rig)
+
+    report = await rig.rewind(number, path=str(work / "d"))
+
+    assert report["status"] == REFUSED, report["text"]
+    [kept] = report["unrestorable"]
+    assert kept["path"] == str(work / "d")
+    assert f"checkpoint {number} put files in it that stay" in kept["reason"], kept["reason"]
+    assert "did not create" not in report["text"], report["text"]
+
+    (work / "d" / "mine.txt").write_text("the person's")
+    mixed = await rig.rewind(number, path=str(work / "d"))
+    [kept] = mixed["unrestorable"]
+    assert "did not create" in kept["reason"] and "mine.txt" in kept["reason"], kept["reason"]
+    assert "a.txt" not in kept["reason"], "the checkpoint's own file passed for the person's"
+
+
+async def test_a_file_a_later_checkpoint_changed_back_keeps_the_way_to_what_it_was(rig):
+    """Dropped, the row left only v1 -> v0: the revert of the later checkpoint then wrote v1, and v0 was gone."""
+    x = rig.work / "x.txt"
+    x.write_text("v0")
+    await rig.turn("one", [replace(x, "v0", "v1"), create(rig.work / "a.txt", "A")])
+    await rig.turn("two", [replace(x, "v1", "v0")])
+    first, second = [n for n, _ in await _numbers(rig)]
+
+    report = await rig.rewind(first, only=True)
+
+    assert report["status"] == REWOUND and report["removed"] == [str(rig.work / "a.txt")], report["text"]
+    assert f"x.txt -- checkpoint {second}" in report["text"], "what stays recorded is not named"
+    assert await _numbers(rig) == [(first, [str(x)]), (second, [str(x)])]
+
+    assert (await rig.rewind(second, only=True))["status"] == REWOUND
+    assert x.read_text() == "v1", "fixture: the later checkpoint found v1"
+    assert (await rig.rewind(first, only=True))["status"] == REWOUND
+    assert x.read_text() == "v0"
+    assert await _numbers(rig) == []
+
+
+async def test_a_file_put_back_by_hand_leaves_the_record_when_no_later_checkpoint_has_it(rig):
+    x = rig.work / "x.txt"
+    x.write_text("v0")
+    await rig.turn("one", [replace(x, "v0", "v1")])
+    await rig.turn("two", [create(rig.work / "b.txt", "B"), replace(x, "v1", "v2")], [replace(x, "v2", "v1")])
+    first, second = [n for n, _ in await _numbers(rig)]
+    x.write_text("v0")
+
+    report = await rig.rewind(first, only=True)
+
+    assert report["status"] == NOTHING and "recorded" not in report["text"], report["text"]
+    assert [n for n, _ in await _numbers(rig)] == [second]
 
 
 async def test_one_file_is_reverted_and_the_rest_of_its_checkpoint_stays(rig):

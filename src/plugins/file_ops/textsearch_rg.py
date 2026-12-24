@@ -5,6 +5,7 @@ import base64
 import json
 import os
 import re
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
@@ -12,10 +13,11 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tupl
 
 
 from . import walk_rules
+from .line_regex import RegexTooSlow
 from .search_globs import _is_excluded, path_matches, relativize_pattern
 from .search_hits import SearchReport, _match_entry, sub_roots
-from .text_sniff import is_text_file, single_byte_codec
-from .walk_rules import IGNORE_FILES, IgnoreChain, _below, _chain_for, _hidden, _ignored, _prefix
+from .text_sniff import is_searchable, single_byte_codec, text_verdict
+from .walk_rules import _HIDDEN_ATTRIBUTE, IGNORE_FILES, IgnoreChain, _below, _chain_for, _hidden, _ignored, _prefix
 
 #: Files an include pattern may name for ripgrep to read one by one; past
 #: this ripgrep reads the tree and the include is held against each hit.
@@ -156,8 +158,14 @@ def _rg_relative(raw: str) -> str:
     return rel
 
 
+#: Anchors as ripgrep needs them: it reads line by line, and the "\r" before a line's end belongs to the end. Not
+#: --crlf, which makes a lone "\r" a line end too, one that "." does not cross.
+_RG_ANCHORS = {"$": "(?:\\r*$)", "\\Z": "(?:\\r*$)", "\\z": "(?:\\r*$)"}
+
+
 def _rg_query(query: str, is_regex: bool, case_sensitive: bool) -> str:
-    """*query* as a ripgrep regex that finds its non-ASCII letters in latin-1 and cp1252 files too.
+    """*query* as a ripgrep regex, its anchors at the ends of a line (_RG_ANCHORS), that finds its non-ASCII letters
+    in latin-1 and cp1252 files too.
 
     ripgrep reads every file as UTF-8, where the single byte of an old file's umlaut matches nothing. What the
     byte hits by chance in another encoding fails Python's reading of the line (``accept``). A letter in a
@@ -166,7 +174,7 @@ def _rg_query(query: str, is_regex: bool, case_sensitive: bool) -> str:
     def either(match: "re.Match[str]") -> str:
         char = match.group()
         if char.isascii():   # an escape or a class of a regex, or what a plain text has to escape
-            return char if is_regex else "\\" + char
+            return _RG_ANCHORS.get(char, char) if is_regex else "\\" + char
         found = set()
         for variant in {char} if case_sensitive else {char, char.lower(), char.upper()}:
             for codec in ("latin-1", "cp1252"):
@@ -177,7 +185,7 @@ def _rg_query(query: str, is_regex: bool, case_sensitive: bool) -> str:
         single = "|".join(f"\\x{byte[0]:02x}" for byte in sorted(found) if len(byte) == 1)
         return f"(?:{char}|(?-u:{single}))" if single else char
 
-    special = r"\\.|\[\^?\]?(?:\\.|[^\]\\])*\]" if is_regex else r"[\\.+*?()|\[\]{}^$#&~-]"
+    special = r"\\.|\$|\[\^?\]?(?:\\.|[^\]\\])*\]" if is_regex else r"[\\.+*?()|\[\]{}^$#&~-]"
     return re.sub(special + r"|[^\x00-\x7f]", either, query)
 
 
@@ -187,12 +195,20 @@ def _rg_text(data: Dict[str, Any], codec: str = "utf-8") -> str:
         text = data["text"]
     else:
         text = base64.b64decode(data.get("bytes", "")).decode(codec, "ignore")
-    return text.rstrip("\n").rstrip("\r")
+    # The "\r" before a line end belongs to it; without one it is a character of the line.
+    return text[:-1].rstrip("\r") if text.endswith("\n") else text
 
 
-def _file_link_admissible(full: str, roots: Sequence[Path]) -> bool:
-    """A linked file is read only when its target lies in the sandbox and is no secret."""
-    if not os.path.islink(full):
+def _file_admissible(full: str, roots: Sequence[Path], include_hidden: bool) -> bool:
+    """A linked file is read only when its target lies in the sandbox and is no secret; one with Windows' hidden
+    attribute not at all, unless *include_hidden*. One lstat for both."""
+    try:
+        info = os.lstat(full)
+    except OSError:
+        return True
+    if not include_hidden and getattr(info, "st_file_attributes", 0) & _HIDDEN_ATTRIBUTE:
+        return False
+    if not stat.S_ISLNK(info.st_mode):
         return True
     target = Path(full).resolve()
     # The link's name told nothing: a harmless "notes.txt" may point at config/*.env.
@@ -202,24 +218,27 @@ def _file_link_admissible(full: str, roots: Sequence[Path]) -> bool:
 class _HitFilter:
     """The walker's filters, held against a path ripgrep reported.
 
-    ripgrep reaches further than the walker in two ways -- --follow enters
-    linked directories, and the include pattern is never handed to it -- and
-    each is taken back here. In strings, for the reason _prefix gives: a
-    listing of the coder tree is 45.000 paths.
+    ripgrep reaches further than the walker in three ways -- --follow enters
+    linked directories, a ``!rule`` of an ignore file brings back a hidden
+    entry, and the include pattern is never handed to it -- and each is taken
+    back here. In strings, for the reason _prefix gives: a listing of the
+    coder tree is 45.000 paths.
     """
 
     def __init__(self, root: Path, scope: Path, roots: Sequence[Path],
-                 excludes: Sequence[str], pattern: Optional[str], file_links: bool = True):
+                 excludes: Sequence[str], include_hidden: bool, pattern: Optional[str],
+                 file_links: bool = True):
         self._scope_prefix = _prefix(scope)
         # The include pattern is relative to the root, the paths to the scope.
         self._to_root = "" if scope == root else _below(_prefix(root), str(scope)) + "/"
         self._roots = roots
         self._excludes = excludes
+        self._include_hidden = include_hidden
         self._pattern = pattern
-        # False: the caller asks _file_link_admissible itself, for the files
+        # False: the caller asks _file_admissible itself, for the files
         # it reads -- one lstat per listed file was most of a listing's cost.
         self._file_links = file_links
-        self._linked: Dict[str, bool] = {}
+        self._closed: Dict[str, bool] = {}
 
     def __call__(self, rel: str) -> Optional[Path]:
         """The absolute path when the walker would have yielded it, else None."""
@@ -229,6 +248,8 @@ class _HitFilter:
         if self._pattern and not path_matches(self._to_root + rel, name, self._pattern):
             return None
         parts = rel.split("/")
+        if not self._include_hidden and any(part.startswith(".") for part in parts):
+            return None
         full = self._scope_prefix + (rel.replace("/", os.sep) if os.sep != "/" else rel)
         path = Path(full)
         # As cheap as the walker's test: a name that cannot be private is not
@@ -238,20 +259,21 @@ class _HitFilter:
         directory = self._scope_prefix
         for part in parts[:-1]:
             directory += part + os.sep
-            if self._is_link(directory):
-                return None  # behind a linked directory: the walker never enters one
-        if self._file_links and not _file_link_admissible(full, self._roots):
+            if self._is_closed(directory):
+                return None
+        if self._file_links and not _file_admissible(full, self._roots, self._include_hidden):
             return None
         return path
 
-    def _is_link(self, directory: str) -> bool:
-        """Whether *directory* (a prefix string) is a link or a junction; cached."""
-        known = self._linked.get(directory)
+    def _is_closed(self, directory: str) -> bool:
+        """Whether the walker would not enter *directory* (a prefix string): a link, a junction or hidden; cached."""
+        known = self._closed.get(directory)
         if known is None:
             bare = directory.rstrip(os.sep)
             junction = getattr(os.path, "isjunction", None)
-            known = os.path.islink(bare) or bool(junction and junction(bare))
-            self._linked[directory] = known
+            known = (os.path.islink(bare) or bool(junction and junction(bare))
+                     or (not self._include_hidden and _hidden(os.path.basename(bare), path=Path(bare))))
+            self._closed[directory] = known
         return known
 
 
@@ -274,7 +296,7 @@ def _find_with_rg(binary: str, roots: List[Path], configured: List[Path], patter
                 # A configured root that is not there: Popen would fail on its
                 # cwd, and the whole search fell back to the walker for it.
                 continue
-            admit = _HitFilter(root, scope, roots, excludes, local_pattern, file_links)
+            admit = _HitFilter(root, scope, roots, excludes, include_hidden, local_pattern, file_links)
             # One path per line, not --null: the lines are what lets the
             # listing stop at the ceiling instead of being read to its end.
             args = (["--files"]
@@ -335,7 +357,7 @@ def _consume(run: "_RipgrepRun", to_path: Callable[[Dict[str, Any]], Optional[Pa
                 codec, lines, hits = None, {}, []
                 if current is not None and current in seen:
                     current = None
-                if current is not None and not is_text_file(current):
+                if current is not None and not text_verdict(current, is_searchable):
                     # ripgrep only knows NUL bytes; the walker also counts
                     # control characters (see is_text_file).
                     report.binary_skipped += 1
@@ -361,6 +383,9 @@ def _consume(run: "_RipgrepRun", to_path: Callable[[Dict[str, Any]], Optional[Pa
                     break
             elif kind == "summary":
                 searched += int((data.get("stats") or {}).get("searches", 0))
+    except RegexTooSlow:
+        run.stop()
+        raise RegexTooSlow(current) from None
     finally:
         run.finish()
     return searched
@@ -377,10 +402,10 @@ def _grep_with_rg(binary: str, roots: List[Path], configured: List[Path], query:
     seen: set = set()
     searched = 0
     search = (["--json", "--context", str(context_lines), "--max-filesize", str(size_ceiling),
-               "--text", "--crlf",
+               "--text",
                "--case-sensitive" if case_sensitive else "--ignore-case"]
               + ([] if is_regex or not query.isascii() else ["--fixed-strings"]))
-    pattern = query if query.isascii() else _rg_query(query, is_regex, case_sensitive)
+    pattern = _rg_query(query, is_regex, case_sensitive) if is_regex or not query.isascii() else query
 
     def floor() -> int:
         # A run stopped before its summary: the files it got to are a floor.
@@ -403,7 +428,7 @@ def _grep_with_rg(binary: str, roots: List[Path], configured: List[Path], query:
                         continue
                 except OSError:
                     continue
-                if _file_link_admissible(name, roots):
+                if _file_admissible(name, roots, include_hidden):
                     kept.append(name)
             listed = kept
             # Any root that exists will do as the cwd: the names are absolute,
@@ -430,7 +455,7 @@ def _grep_with_rg(binary: str, roots: List[Path], configured: List[Path], query:
         for scope in _rg_scopes(root, configured, excludes, include_hidden, not include_ignored):
             if not scope.is_dir():
                 continue   # see _find_with_rg
-            admit = _HitFilter(root, scope, roots, excludes, local_include)
+            admit = _HitFilter(root, scope, roots, excludes, include_hidden, local_include)
             run = _RipgrepRun(binary, scope, search
                               + _rg_filters(scope, excludes, include_hidden, include_ignored)
                               + ["--regexp", pattern, "--", "."])

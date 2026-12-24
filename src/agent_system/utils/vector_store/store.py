@@ -249,9 +249,9 @@ class VectorStore:
         return self._backend.count(collection)
     
     @_synchronized
-    def delete_collection(self, name: str) -> None:
-        """Delete an entire collection."""
-        self._backend.delete_collection(name)
+    def delete_collection(self, name: str) -> bool:
+        """Delete an entire collection; whether it is gone (a failure is logged, not raised)."""
+        return self._backend.delete_collection(name)
     
     @_synchronized
     def reset(self) -> None:

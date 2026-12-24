@@ -45,7 +45,8 @@ class FileRewinder(Protocol):
         """The checkpoints of a session, oldest first:
         ``{"checkpoints": [{"number", "turn", "dropped", "question", "file_count", "files": [...],
         "untracked": [...]}], "text": str, "version": str}``. ``turn`` is the 1-based turn of the
-        conversation the checkpoint stands before, None for a turn /undo dropped.
+        conversation the checkpoint stands before, None for a turn that is no
+        longer in it (/undo or a compaction took it out).
         ``files``: only the first that many files of each (``files_left_out`` then
         stands for the rest, so a change to one of them changes the answer);
         ``checkpoint``: that one alone. ``known`` equal to the answer's ``version``:
@@ -86,7 +87,8 @@ async def forget_session_files(user_id: str, session_id: str) -> None:
 
     Called by the delete endpoint, not by SessionManager.delete_session: the
     session archive deletes through that too, and an archived session can be
-    restored -- its checkpoints must still be there then. Never raises: the
+    restored -- its checkpoints must still be there then. The archive calls it
+    for every session of a tree deleted there for good. Never raises: the
     session is gone either way, a record left behind is only disk.
     """
     rewinder = file_rewinder()

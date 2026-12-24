@@ -6,6 +6,8 @@ import re
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
+from .security import from_git_bash
+
 
 def relativize_pattern(pattern: str, root: Path) -> str:
     """Strip a leading path that merely repeats the root's own tail.
@@ -19,18 +21,25 @@ def relativize_pattern(pattern: str, root: Path) -> str:
     path is written on Windows or in a shell, and as a glob both matched
     nothing: ``./`` was taken literally, and a backslash pattern has no ``/``
     and fell back to matching the file name.
+
+    The root may be spelt in any case, as the rest of a pattern, and on
+    Windows as Git Bash writes it (``/c/Users/...``).
     """
-    pattern = pattern.replace("\\", "/")
+    alternatives = _expand_braces(pattern)
+    if len(alternatives) > 1:
+        return "{" + ",".join(relativize_pattern(one, root) for one in alternatives) + "}"
+    pattern = from_git_bash(pattern.replace("\\", "/"))
     while pattern.startswith("./"):
         pattern = pattern[2:]
     parts = Path(pattern).parts
-    base_parts = root.parts
+    spelt = [part.casefold() for part in parts]
+    base_parts = [part.casefold() for part in root.parts]
     if not parts or not base_parts:
         return pattern
     matching = 0
     for i in range(len(base_parts)):
         suffix = base_parts[-(i + 1):]
-        if len(parts) > i and parts[:i + 1] == suffix:
+        if len(parts) > i and spelt[:i + 1] == suffix:
             matching = i + 1
     if matching:
         rest = parts[matching:]
@@ -40,6 +49,12 @@ def relativize_pattern(pattern: str, root: Path) -> str:
         # "data/workspace/godot/*" found 0 files instead of 5.
         return "/".join(rest) if rest else "*"
     return pattern
+
+
+def names_another_place(pattern: str, roots: Sequence[Path]) -> bool:
+    """Whether *pattern* is an absolute path none of *roots* holds, so that it can match nothing."""
+    return bool(roots) and all(Path(one).anchor for root in roots
+                               for one in _expand_braces(relativize_pattern(pattern, root)))
 
 
 @functools.lru_cache(maxsize=512)
