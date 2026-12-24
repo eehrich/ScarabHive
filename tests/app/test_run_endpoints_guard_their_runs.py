@@ -267,7 +267,7 @@ async def test_a_sub_run_of_another_users_run_is_theirs_too(app, user):
 async def test_an_id_that_reaches_another_users_run_below_it_is_refused(app, user):
     # A caller may choose a run's id, `_` included: a cancel of what it extends -- an id
     # known to nobody -- stops it. A run with a job, and one without (a /run carrying files).
-    from agent_system.core.request_context import register_request_user, release_request_user
+    from agent_system.core.request_context import register_request_user, release_request_user_tree
 
     above = f"guard{uuid.uuid4().hex[:10]}"
     _, done = await _a_waiting_job(owner=f"not-{user[1]}", request_id=f"{above}_1")
@@ -280,7 +280,7 @@ async def test_an_id_that_reaches_another_users_run_below_it_is_refused(app, use
         assert [c.status_code for c in cancels] == [403, 403], [c.text for c in cancels]
     finally:
         done.set()
-        release_request_user(f"{jobless}_1")
+        release_request_user_tree(f"{jobless}_1")
 
 
 async def test_ones_own_run_is_read_and_written_to_whatever_runs_below_its_id(app, user, monkeypatch):

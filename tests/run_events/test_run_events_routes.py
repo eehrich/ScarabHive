@@ -4,12 +4,14 @@ import asyncio
 import json
 import threading
 
+import httpx
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from starlette.requests import Request as StarletteRequest
 
-from agent_system.api import run_event_routes
+from agent_system import run_events
+from agent_system.api import run_event_routes, session_endpoints
 from agent_system.core import turn_runs
 from agent_system.plugins import agent_tasks
 from agent_system.plugins.agent_tasks import AgentTask, AiSettings, AiTaskRoutes
@@ -604,3 +606,28 @@ async def test_the_stream_tells_the_change_marks_of_the_panels_the_asker_may_ope
         assert data_of(changed)["marks"] == {"forum": "2"}
     finally:
         await lines.aclose()
+
+
+async def test_the_routes_open_the_store_off_the_loop(app, events, monkeypatch):
+    """Whoever asks first opens it, and that waits for as long as another process writes to its file: asked for on the
+    loop, every other request waited with it."""
+    store, _ = events
+    store.append("s1", "run.started", agent="coder", who="local")
+    asked = []
+
+    def ask():
+        asked.append(threading.get_ident())
+        return store
+
+    monkeypatch.setattr(run_events, "run_event_store", ask)
+    monkeypatch.setattr(run_event_routes, "run_event_store", ask)
+    routes = [("GET", ""), ("GET", "/text"), ("GET", "/s1/events"), ("POST", "/s1/ack"), ("POST", "/s1/cancel")]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        for method, path in routes:
+            before = len(asked)
+            assert (await client.request(method, f"/api/agent-runs{path}")).status_code in (200, 409)
+            assert len(asked) > before, f"fixture: {path} did not ask the store"
+    await run_event_routes.agent_runs_stream(request_for(app), after="")
+    assert await session_endpoints._background_runs_below(None, ["s1"], "local") is not None
+
+    assert threading.get_ident() not in asked

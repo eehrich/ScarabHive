@@ -12,6 +12,7 @@ import asyncio
 import json
 import uuid
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -69,15 +70,15 @@ def api(tmp_path, monkeypatch):
     woken_runs.close()
 
 
-def _a_session(app) -> str:
-    """A stored session of USER on the entry agent, with input waiting for it."""
+def _a_session(app, user=USER) -> str:
+    """A stored session of ``user`` on the entry agent, with input waiting for it."""
     session_id = f"s{uuid.uuid4().hex[:10]}"
     manager = app_state.session_service.session_manager
-    path = manager._get_session_path(USER, session_id)
+    path = manager._get_session_path(user, session_id)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"session_id": session_id, "user_id": USER,
+    path.write_text(json.dumps({"session_id": session_id, "user_id": user,
                                 "agent_name": app.state.context.agent.name, "title": "woken", "messages": [],
-                                "llm_profile": None, "llm_tiers": {"advanced": "off"},
+                                "llm_profile": None, "llm_tiers": {"advanced": "off"}, "metadata": {},
                                 "created_at": "2026-11-17T00:00:00", "updated_at": "2026-11-17T00:00:00"}),
                     encoding="utf-8")
     return session_id
@@ -113,6 +114,24 @@ def _a_turn_that_waits(monkeypatch, presence):
 
     monkeypatch.setattr(Agent, "run_events", run_events)
     return go, seen
+
+
+def _a_model(monkeypatch, app):
+    """The entry agent's model, under the real run: its first call waits for ``go``. What each call was sent."""
+    go = asyncio.Event()
+    asked: list[str] = []
+
+    async def chat_tools(messages, tools, **kwargs):
+        asked.append(str(messages))
+        if len(asked) == 1:
+            await go.wait()
+        return {"assistant": {"role": "assistant", "content": "done"}}
+
+    model = AsyncMock()
+    model.supports_streaming = lambda: False
+    model.chat_tools = chat_tools
+    monkeypatch.setattr(app.state.context.agent, "llm", model)
+    return go, asked
 
 
 async def _wait_for(condition, what, timeout=10.0):
@@ -252,3 +271,111 @@ async def test_input_taken_meanwhile_starts_no_turn(api, monkeypatch):
         return not presence.held_here(session_id, USER)
     await _wait_for(let_go, "the session stayed held although its turn had nothing to do")
     assert not seen, "a woken turn ran for input that was taken already"
+
+
+async def test_news_waits_for_a_turn_when_a_run_was_faster(api, monkeypatch):
+    """The user's own message gets the session before the woken turn that is on its way. That turn steps aside and
+    leaves the marker: taken along, the news went with a run refused at the session's lock and was told to nobody."""
+    from agent_system.api import woken_runs
+
+    user = "anonymous"   # who a request is without authentication
+    presence = presence_for(api.state.context.config)
+    session_id = _a_session(api, user)
+    go, asked = _a_model(monkeypatch, api)
+
+    async def ring():
+        return (await asyncio.to_thread(presence.notify, session_id, user, "your wait of 600 s (the build)"))[0]
+
+    async def in_its_call():
+        return bool(asked)
+
+    async def turns_over():
+        return not woken_runs._waker.turns
+
+    async def let_go():
+        return not presence.held_here(session_id, user) and not woken_runs._waker.turns
+
+    woken_runs.install(api)
+    assert await ring() == "woke_session"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api), base_url="http://test") as client:
+        run = asyncio.create_task(client.post("/run", json={"task": "hello", "session_id": session_id}, timeout=180.0))
+        await _wait_for(in_its_call, "the user's run never reached its model", timeout=90.0)
+        # Rung again in its last model call: it takes no step after it that would hand the news over
+        assert await ring() == "delivered_next_step"
+        woken_runs.ready()
+        await _wait_for(turns_over, "the woken turn did not step aside for the run that has the session")
+        assert presence.pending(session_id, user), "the woken turn took the news with it and told it to nobody"
+        go.set()
+        response = await run
+        assert response.status_code == 200, response.text
+        await _wait_for(let_go, "the session stayed held after its runs")
+    told = [text for text in asked if "the build" in text]
+    assert len(told) == 1, f"{len(told)} of {len(asked)} model calls were told the news"
+    assert not presence.pending(session_id, user)
+
+
+async def test_a_woken_run_that_never_began_leaves_no_lock(api, monkeypatch):
+    """Refused before it takes the session's lock (its agent's role gate), a run never lets go of it either."""
+    from agent_system.api import woken_runs
+    from agent_system.servers.agent.refusals import AGENT_ROLE_GATE
+
+    presence = presence_for(api.state.context.config)
+    session_id = _a_session(api)
+    owners = []
+
+    async def refused(self, task, request_id=None, session_id=None, **kwargs):
+        owners.append((self._session_tracker.check_session_locked(session_id), request_id))
+        yield {"type": "error", "error_type": AGENT_ROLE_GATE, "message": "not for you", "request_id": request_id}
+        yield {"type": "end"}
+
+    monkeypatch.setattr(Agent, "run_events", refused)
+    woken_runs.install(api)
+    woken_runs.ready()
+    assert (await asyncio.to_thread(presence.notify, session_id, USER))[0] == "woke_session"
+
+    async def let_go():
+        return bool(owners) and not presence.held_here(session_id, USER)
+    await _wait_for(let_go, "a refused woken turn kept the session")
+    (locked, owner), request_id = owners[0]
+    assert locked and owner == request_id, "fixture: the turn did not hold the session's lock for its run"
+    assert api.state.context.agent._session_tracker.check_session_locked(session_id) == (False, None), \
+        "the lock of a run that never began refuses every later run of the session"
+    assert len(owners) == 1, "a run its agent's gate refuses was woken again"
+
+
+async def test_a_forced_stop_ends_a_woken_turn_that_looks_at_no_token(api, monkeypatch):
+    """Stuck in a hook, say. The job of a woken turn is only the relay of what it says: ending that one ended nothing."""
+    from agent_system.api import woken_runs
+
+    presence = presence_for(api.state.context.config)
+    session_id = _a_session(api)
+    stuck = asyncio.Event()
+    runs = []
+
+    async def run_events(self, task, request_id=None, session_id=None, **kwargs):
+        runs.append(request_id)
+        presence.hold(session_id, USER, self.name, run=request_id)
+        try:
+            yield {"type": "start", "session_id": session_id, "request_id": request_id}
+            stuck.set()
+            await asyncio.sleep(60)
+        finally:
+            presence.release(session_id, USER)
+
+    monkeypatch.setattr(Agent, "run_events", run_events)
+    woken_runs.install(api)
+    woken_runs.ready()
+    assert (await asyncio.to_thread(presence.notify, session_id, USER))[0] == "woke_session"
+    await asyncio.wait_for(stuck.wait(), timeout=30)
+    manager = get_background_job_manager()
+    job = await manager.get_job(runs[0])
+    assert await manager.cancel_job(job.request_id, force_timeout=0.05)
+
+    async def let_go():
+        return not presence.held_here(session_id, USER)
+    await _wait_for(let_go, "the woken turn went on after its forced stop")
+    events = [event["type"] async for event in job.follow(keepalive=1.0) if event is not None]
+    assert events == ["start", "cancelled"], "who follows the turn is not told that it was stopped"
+    assert not job.broke_off, "a stopped turn reads like one that failed"
+    await asyncio.sleep(0.2)
+    assert len(runs) == 1, "the stopped session was woken again"

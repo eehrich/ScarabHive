@@ -3,9 +3,8 @@
 Both end the server the way Ctrl+C does: SIGINT to uvicorn, which stops taking requests, lets the running ones
 finish and runs the app's shutdown. A request that does not end -- a stream a browser keeps open, a run that
 ignores its cancellation -- must not keep a button from working: after GRACE_SECONDS a second SIGINT hurries
-uvicorn, and after as long again the process ends outright. (Measured 11.10.2026, Python 3.14 and a stream held
-open: the second signal did not end it -- uvicorn waits in Server.wait_closed() for the connection -- the
-outright end did, so such a stop takes twice the grace.)
+uvicorn, and after as long again the process ends outright (uvicorn waits for an open connection even then, in
+Server.wait_closed()).
 
 A restart is the same stop followed by a new process, so new plugins, agents, skills and changed code are
 loaded as on any start. On Windows the launcher that keeps the server on a console of its own
@@ -110,7 +109,7 @@ def _leave(outright: bool) -> None:
         except (OSError, ValueError):
             pass
     if _pending == "restart" and os.name != "nt":
-        os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])  # noqa: S606 -- re-executes this process for a restart
+        os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])  # noqa: S606
     code = RESTART_EXIT_CODE if _pending == "restart" else 0
     if outright:
         os._exit(code)  # from a thread, with the main one stuck: sys.exit would only end this thread
@@ -125,12 +124,10 @@ STOP_SIGNALS = tuple(sig for sig in (getattr(signal, name, None) for name in ("S
 def announce_stop(event: asyncio.Event) -> Callable[[], None]:
     """Set ``event`` the moment a stop signal arrives, before uvicorn waits for the open connections; returns the undo.
 
-    uvicorn runs the app's shutdown only after that wait (Server.shutdown, up to timeout_graceful_shutdown), so an
-    event set there reached a stream that holds its connection open -- every tab's run-events stream -- too late:
-    each stop waited the timeout out and cancelled it ("Cancel 1 running task(s), timeout graceful shutdown
-    exceeded"). Whatever handled the signal before -- uvicorn's, however the server was started -- still does;
-    this one only goes first. Off the main thread (a TestClient's lifespan) Python allows no handler: then nothing
-    changes, and the event comes with the shutdown as before.
+    uvicorn runs the app's shutdown only after that wait (Server.shutdown, up to timeout_graceful_shutdown): set
+    there, the event comes too late for a stream that holds its connection open, and every stop waits the timeout out.
+    Whatever handled the signal before still does; this one only goes first. Off the main thread Python allows no
+    handler: nothing is installed, and the event comes with the shutdown.
     """
     if threading.current_thread() is not threading.main_thread():
         return lambda: None

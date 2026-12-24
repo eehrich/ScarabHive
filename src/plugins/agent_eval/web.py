@@ -19,6 +19,7 @@ from pydantic import BaseModel
 from agent_system.paths import PROJECT_ROOT, python_path
 from agent_system.plugins.schema_router import create_schema_router
 from agent_system.ui.resources import ui_templates
+from agent_system.utils.proctree import process_start
 
 from . import store
 from .__main__ import build_report
@@ -52,7 +53,7 @@ def spawn_run(suite_path: str, run_id: str, arms: Optional[List[str]], system_co
     with open(logs / f"{run_id}.log", "w", encoding="utf-8") as log:
         proc = subprocess.Popen(args, cwd=PROJECT_ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, **GROUP)
-    (logs / f"{run_id}.pid").write_text(str(proc.pid), encoding="utf-8")
+    (logs / f"{run_id}.pid").write_text(f"{proc.pid} {process_start(proc.pid)}", encoding="utf-8")
     # Reaped when it ends: a zombie would count as alive and show the run as running for ever.
     threading.Thread(target=proc.wait, name=f"agent-eval-{run_id}", daemon=True).start()
 
@@ -125,7 +126,8 @@ class AgentEvalEndpoints:
         after it was offered, an arm that cannot run): its reason is in the runner's log, not in a run."""
         logs = store.root() / "logs"
         pid_file = logs / f"{run_id}.pid"
-        if pid_file.is_file() and not _alive(pid_file.read_text(encoding="utf-8").strip()):
+        pid, _, started = (pid_file.read_text(encoding="utf-8") if pid_file.is_file() else "").partition(" ")
+        if pid_file.is_file() and not _alive(pid, started):
             raise HTTPException(status_code=500, detail="the run did not start: "
                                 + tail(logs / f"{run_id}.log", 1500).strip())
 

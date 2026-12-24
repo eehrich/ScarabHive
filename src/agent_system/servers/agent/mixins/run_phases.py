@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional
 
 from ....core.cancellation import get_cancellation_manager, CancellationToken
 from ....core.request_context import current_run_agent, current_run_session, current_run_user
+from ....core.session_presence import stop_noted
 from ....utils.json_utils import history_safe_tool_calls
 from ....llm.models import ChatMessage, LLMClient
 from ....tools.status import (
@@ -80,6 +81,8 @@ class RunPhasesMixin:
         cancellation_manager = get_cancellation_manager()
         main_token = cancellation_manager.create_token(request_id, session_id=session_id)
         logger.debug("Created main cancellation token for request %s", request_id)
+        if stop_noted(request_id):   # stopped before there was a token to cancel
+            cancellation_manager.cancel_request(request_id)
 
         # The run's context (tools/status.py, core/request_context.py): run_events, the one caller, puts back what was
         # there, whatever way the run ends. The request id: a publish_status() without one takes it.

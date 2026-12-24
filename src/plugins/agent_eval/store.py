@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from agent_system.core.session_presence import alive as process_alive
 from agent_system.paths import data_path
 
 _RUN_ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{4}")
@@ -103,17 +104,18 @@ def list_runs() -> List[Dict[str, Any]]:
 NOT_COUNTED = ("budget", "stopped", "setup_failed", "refused", "error", "judge_failed")
 
 
-def alive(pid: Any) -> bool:
+def alive(pid: Any, started: Any = None) -> bool:
+    """Whether the runner kept as *pid* still runs; its start time tells it from a later process with that pid
+    (None: a record from before it was kept)."""
     try:
-        import psutil
-        return bool(pid) and psutil.pid_exists(int(pid))
+        return process_alive(int(pid or 0), float(started) if started else None)
     except (ValueError, TypeError):
         return False
 
 
 def live_status(meta: Dict[str, Any]) -> str:
     """'running' only while its process lives: a runner that died leaves its meta saying so forever."""
-    if meta.get("status") == "running" and not alive(meta.get("pid")):
+    if meta.get("status") == "running" and not alive(meta.get("pid"), meta.get("pid_started")):
         return "died"
     return meta.get("status", "?")
 

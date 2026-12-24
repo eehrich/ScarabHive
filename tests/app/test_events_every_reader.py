@@ -85,6 +85,40 @@ async def test_the_runs_own_stream_counts_as_a_reader_while_it_is_open(tmp_path,
     assert job.sse_client_count == 0, "the closed stream is still counted"
 
 
+async def test_a_late_reader_of_the_run_before_is_none_of_the_next_ones():
+    """A run sent again under its id, while a slow client still reads the end of the one before: its leaving was
+    counted on the new run, which looked unread from then on -- a question of it was put to nobody."""
+    from agent_system.api.event_routes import _sse_lines
+
+    ctx = SimpleNamespace(config=SimpleNamespace(status=SimpleNamespace(sse_keepalive_interval=5.0)))
+    manager, request_id = get_background_job_manager(), f"again{uuid.uuid4().hex[:10]}"
+    go = asyncio.Event()
+
+    async def broke_off():
+        yield {"type": "error", "message": "broke off"}
+
+    async def goes_on():
+        yield {"type": "start"}
+        await go.wait()
+
+    first = await manager.create_job(request_id, "u", "a", None, broke_off)
+    late = _sse_lines(ctx, first, None, 0)
+    await anext(late)
+    await asyncio.wait_for(first.task, timeout=5)
+    second = await manager.create_job(request_id, "u", "a", None, goes_on)
+    reader = _sse_lines(ctx, second, None, 0)
+    try:
+        await anext(reader)
+        assert second.sse_client_count == 1, "fixture: nobody reads the second run"
+        await late.aclose()
+        assert (second.sse_client_count, second.unread_since) == (1, None)
+        assert first.sse_client_count == 0
+    finally:
+        go.set()
+        await reader.aclose()
+        await second.task
+
+
 async def _left_during_a_send(app, headers, method, query, body):
     """Drive /events over raw ASGI; the client goes in the middle of the third send of the body."""
     sent, gone, asked = [], asyncio.Event(), []

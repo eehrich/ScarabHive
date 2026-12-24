@@ -1,36 +1,11 @@
-"""Questions a run puts to the person watching it, and the wait for the answer.
+"""Questions a run puts to the person watching it, and the wait for the answer: for tool_approval, ask_user and a
+state machine's wait.
 
-Three things ask that person: tool_approval's pre_tool_call hook (may this
-call run?), the ask_user tool (what the model wants to know) and a state
-machine's wait (stategraph ``wait_questions``: which event?). All use what is
-here:
-
-* ``QuestionBroker`` -- the open questions by id. The asker opens one and
-  waits on its ``answer`` future; the answer route (``api.question_routes``)
-  resolves it. One broker per plugin instance, in the process that runs the
-  agents. Nothing is persisted: a restart ends every run that waits.
-* ``put_to_person`` -- the question as a status line of the run, with
-  ``meta[<kind>]`` naming it for the chat (which draws the answer box on that
-  row), sent again every ``reask_seconds`` while it waits: until the answer,
-  the run's cancellation, the timeout, until nobody reads the run any more,
-  or until a check of the asker's own (``interrupt``) names an outcome -- ask_user
-  ends when the person writes into the run instead.
-  The question is closed when it returns -- an answer that comes later is
-  refused, never taken for a question already settled -- and a wait cut off
-  from outside ends the row before the cancellation goes on.
-* ``status_line`` -- one row of the status stream.
-
-Who can be asked at all: ``status_forwarding.attended_stream_of`` -- a run
-whose client shows its questions to the person who started it (the web chat
-and ``agent-cli chat`` say so, ``request_context.set_run_attended``), or a run
-above it, while a tab reads it.
-
-A question describes itself in one form any client can draw
-(``Question.form``), and takes an answer in one form any client can send
-(``QuestionBroker.take``). Both chats draw every kind from it alone: the web
-chat (``questionBox``) posts the answer to the asker's route
-(``api.question_routes``), ``agent-cli chat`` hands it to ``answer_question``
-in its own process. A new kind needs no code in either.
+An asker opens a question in its ``QuestionBroker`` and puts it on a status row of the run (``put_to_person``); the
+answer comes through ``api.question_routes`` (web chat) or ``answer_question`` (agent-cli chat, in its own process).
+Both chats draw any kind from ``Question.form`` and answer it through ``QuestionBroker.take``, so a new kind needs no
+code in either. Who can be asked at all: ``status_forwarding.attended_stream_of``. Nothing is persisted: a restart
+ends every run that waits.
 """
 from __future__ import annotations
 
@@ -41,7 +16,7 @@ import weakref
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Type, TypeVar
 
-#: A status row is cut at this width (tests/plugins/test_status_end_lines.py).
+#: A status row is cut at this width.
 STATUS_WIDTH = 140
 #: How often a token without ``wait_for_cancellation`` is looked at, in seconds.
 CANCEL_POLL_SECONDS = 0.25
@@ -130,7 +105,7 @@ _brokers: "weakref.WeakSet[QuestionBroker]" = weakref.WeakSet()
 
 
 class QuestionBroker:
-    """The open questions of one asker, by id."""
+    """The open questions of one asker (a plugin instance), by id, in the process that runs the agents."""
 
     def __init__(self) -> None:
         self._questions: Dict[str, Question] = {}
@@ -192,8 +167,7 @@ class QuestionBroker:
         if here is loop:
             question.answer.set_result(answer)
         else:
-            # The app serves routes on the loop the runs run on; a server that
-            # does not must not touch the future from another thread.
+            # A future may only be touched on its own loop's thread.
             loop.call_soon_threadsafe(_resolve, question.answer, answer)
         return question
 
@@ -230,13 +204,9 @@ def is_read(request_id: str, gone_after_seconds: float) -> bool:
 async def wait_for_answer(question: Question, token: Any, *, wait: float, reask_seconds: float,
                           reask: Callable[[], Awaitable[Any]], read: Callable[[], bool],
                           interrupt: Optional[Callable[[], Any]] = None) -> Any:
-    """The person's answer (what the route resolved the question with), or
-    TIMEOUT after ``wait`` seconds, CANCELLED once ``token`` is, GONE once
-    ``read()`` says nobody reads the run any more (no reader for the grace
-    ``read`` allows, counted by the run's job from the moment the last one
-    left, or the stream is over), or whatever ``interrupt()`` returns once it
-    returns something other than None (looked at as often as ``read``). Asks
-    again every ``reask_seconds`` while it waits."""
+    """The person's answer (what the route resolved the question with), or TIMEOUT after ``wait`` seconds, CANCELLED
+    once ``token`` is, GONE once ``read()`` says that nobody reads the run any more, or what ``interrupt()`` returns
+    once that is not None. Asks again every ``reask_seconds`` while it waits."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + wait
     cancelled = None
@@ -280,15 +250,10 @@ async def put_to_person(broker: QuestionBroker, question: Question, scope: Any, 
     The row's lines carry ``meta[meta_key]`` -- the question as ``to_public``
     shows it, and ``answer_url``, where the chat posts the answer. The row's
     last line is the caller's (it knows what the outcome means), except when
-    the wait is cut off from outside (the run torn down, a registry's timeout):
-    then the row ends here with ``cut_off`` and the cancellation goes on. The
-    question is out of the broker before this returns or re-raises; the caller
-    closes it once more when its call ends, for an error on the way.
-
-    Whoever takes the question out of the broker owns the outcome: an answer
-    that took it after the wait's last look (``resolve`` from a thread of its
-    own hands the answer to this loop a moment later) was told it was taken,
-    so it is what this returns -- not a timeout the person never learns of.
+    the wait is cut off from outside: then the row ends here with ``cut_off``
+    and the cancellation goes on. The question is out of the broker before this
+    returns or re-raises; the caller closes it once more when its call ends, for
+    an error on the way.
     """
     meta = {meta_key: {**question.to_public(), "answer_url": answer_url}}
     await scope.progress(line, meta)
@@ -297,16 +262,13 @@ async def put_to_person(broker: QuestionBroker, question: Question, scope: Any, 
             question, token, wait=question.timeout, reask_seconds=reask_seconds,
             reask=lambda: scope.progress(line, meta),
             read=lambda: is_read(question.request_id, gone_after_seconds), interrupt=interrupt)
-        # Out of reach before the caller awaits anything (its last line): an
-        # answer that came in then would be taken ("ok") for a question already
-        # settled. Unless an answer took it first -- then that answer is the
-        # outcome, handed over a moment later (inside the try: a cancel while it
-        # is handed over ends the row as any cut-off wait does).
+        # Out of reach before the caller awaits anything, or an answer that comes in then is taken for a question
+        # already settled. Whoever takes it out owns the outcome: an answer that did so first was told it was taken,
+        # and it is handed over a moment later (inside the try: a cancel meanwhile ends the row too).
         if not question.answer.done() and not broker.withdraw(question):
             outcome = await question.answer
     except asyncio.CancelledError:
-        # The row must not keep its answer box, and an answer that comes
-        # now must be refused.
+        # The row must not keep its answer box, and an answer that comes now must be refused.
         broker.close(question)
         await scope.error(status_line(cut_off))
         raise

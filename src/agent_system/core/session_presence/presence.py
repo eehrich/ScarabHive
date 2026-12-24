@@ -1,20 +1,9 @@
 """SessionPresence: holding a session, letting it go, and when it is woken.
 
-The lock files under one sessions directory as this process sees them: its own
-holds, counted and nested; what a lock file says about a session -- running,
-being woken, or nobody's -- and taking one; the markers beside it
-(<session>.pending, .woken, .stopped); and notify(), which decides whether input
-that waits wakes the session. presence_for() hands out the one store per
-directory. The stop marks are here too: the process that holds a session
-answers from memory (``_stops``), its last hold leaves <session>.stopped, and
-the two halves of that rule are read side by side.
-
-Built on the lock primitives (lockfile.py) and the process helpers
-(process.py); wake.py builds on this. A test that replaces one of the names
-looked up here -- spawn_wake, sessions_dir, _open_locked, _probe,
-_stored_session, _stops -- replaces it in this module: a name the package
-re-exports is a second reference to the same object, and replacing that one
-changes nothing here.
+The lock files under one sessions directory as this process sees them: its own holds, counted and nested; the markers
+beside a lock file (<session>.pending, .taken, .woken, .stopped); and notify(), which decides whether input that waits wakes
+the session. A stop is answered from memory by the process that holds the session (``_stops``) and by
+<session>.stopped once it has let go. presence_for() hands out the one store per directory.
 """
 from __future__ import annotations
 
@@ -31,16 +20,14 @@ from ...config.models import SessionPresenceConfig
 from ...paths import PROJECT_ROOT, data_path
 from ..request_context import in_request_tree
 from ..session_ids import SESSION_ID_PATTERN, user_dir_of
-from .lockfile import _BINARY, _drop, _lock, _open_locked, _read, _unlink, _unlock_and_close, _write
+from .lockfile import (_BINARY, _drop, _lock, _open_locked, _past_a_refusal, _read, _unlink, _unlock_and_close,
+                       _write)
 from .process import INPUT_WAITING, _own_start, alive, runs_here, spawn_wake, wake_depth
 
 logger = logging.getLogger(__name__)
 
-# SessionManager's rule for session ids; anything else names no session file.
-# A wake holds the lock file for the length of a process start; whoever wants
-# the session meanwhile waits that out rather than being turned away. The
-# patience is only ever spent while notify() has the file -- a session nobody
-# holds is taken right away.
+# How long a hold waits for a wake that is being started: that has the lock file for the length of a process start,
+# and is no reason to turn a run away.
 _WAKE_PATIENCE = 0.5
 _RETRY_WAIT = 0.02  # waiting costs a thread here, not a core
 
@@ -56,18 +43,14 @@ class SessionBusy(RuntimeError):
 
 
 def sessions_dir() -> Path:
-    """Where the session files are -- the one rule every process uses.
-
-    AGENT_SESSION_STORAGE_PATH if set (a woken run inherits it from the
-    process that woke it), else ``sessions`` in the data directory.
-    """
+    """Where the session files are: AGENT_SESSION_STORAGE_PATH if set (a woken run inherits it from the process that
+    woke it), else ``sessions`` in the data directory."""
     return Path(os.getenv("AGENT_SESSION_STORAGE_PATH") or PROJECT_ROOT / data_path("sessions"))
 
 
 def _stored_session(path: Path) -> Optional[dict[str, Any]]:
-    """What the session file says about itself: the agent it was saved on, and
-    whether it belongs to a sub-agent -- those are run by the orchestrator that
-    spawned them, so nobody else may start them. None where no session is."""
+    """What the session file says about itself: the agent it was saved on, and whether it is a sub-agent's, which only
+    the run that spawned it may start. None where no session is."""
     try:
         with open(path, "rb") as handle:
             content = json.load(handle)
@@ -103,40 +86,35 @@ def _probe(path: Path) -> Optional[dict[str, Any]]:
     return None
 
 
-def _take(path: Path, session_id: str) -> int:
-    """The locked handle for a session no other process holds. Who holds it is
-    read off the file itself, and one let go in between is taken after all.
+def remove_session_files(session_file: Path, keep_stop: bool = False) -> None:
+    """Remove what presence keeps beside the file of a session that is deleted. ``keep_stop``: of one that may come
+    back (the archive), which waits for its user after a stop all the same. A lock file somebody holds stays; its
+    holder removes it as it lets go."""
+    _probe(session_file.with_suffix(".lock"))
+    for suffix in (".pending", ".taken", ".woken") if keep_stop else (".pending", ".taken", ".woken", ".stopped"):
+        _unlink(session_file.with_suffix(suffix))
 
-    A wake being started holds the file for the length of a process start; that
-    is waited out, not reported as a session that runs.
-    """
-    deadline = time.monotonic() + _WAKE_PATIENCE
-    while True:
+
+def _take(path: Path, session_id: str) -> Optional[int]:
+    """The locked handle for a session nobody holds; None while a wake of it is being started, for the caller to
+    wait out. Raises SessionBusy for one another process runs: who holds it is read off the file itself."""
+    fd = _open_locked(path)
+    if fd is not None:
+        return fd
+    state = _probe(path)
+    # A hold names its agent (hold() writes it under the lock). A locked file that names none is notify()
+    # starting a wake -- before its marker, between truncate and write (_write) -- or a woken run that ended at once.
+    if not (state and state["status"] == "running" and state["agent"]):
+        return None
+    # Asked once more before it is reported: the holder may have let go between the attempt above and this
+    # answer, and only an attempt at the lock can tell. It narrows the window, nothing closes it.
+    try:
         fd = _open_locked(path)
-        if fd is not None:
-            return fd
-        state = _probe(path)
-        # A hold names its agent (hold() writes it under the lock). A locked file that names none is notify()
-        # starting a wake -- before its marker, between truncate and write (_write), or after a woken run that
-        # ended at once: waited out like the wake it is, not reported as a session that runs.
-        if state and state["status"] == "running" and state["agent"]:
-            # Asked once more before it is reported: the holder may have let go
-            # between the attempt above and this answer, and then the session is
-            # free -- the caller would be told it is worked on elsewhere and a
-            # run would stay out of a session nobody has. Measured on one session
-            # with six holders and two askers: 415 of some 3000 answers of
-            # "running" were this stale. The lock attempt is the only thing that
-            # can tell; asking cannot close the window, only narrow it.
-            try:
-                fd = _open_locked(path)
-            except OSError:
-                fd = None   # the file will not open: what is known is that somebody holds it
-            if fd is not None:
-                return fd
-            raise SessionBusy(session_id, state["agent"])
-        if time.monotonic() >= deadline:
-            raise SessionBusy(session_id)
-        time.sleep(_RETRY_WAIT)
+    except OSError:
+        fd = None   # the file will not open: what is known is that somebody holds it
+    if fd is None:
+        raise SessionBusy(session_id, state["agent"])
+    return fd
 
 
 #: Request ids of the runs their user stopped, noted where the stop is made.
@@ -150,11 +128,20 @@ _REASONS_MAX = 6
 _REASON_CHARS = 200
 
 
+def _line(reason: str) -> str:
+    """A reason as the marker keeps it and a woken turn is told it."""
+    return " ".join(reason.split())[:_REASON_CHARS].strip()
+
+
+_ring_lock = threading.Lock()
+
+
 def _ring(pending: Path, reason: str) -> None:
-    """Set the marker, with ``reason`` as a line of it (none for "")."""
-    with open(pending, "a", encoding="utf-8") as marker:
-        if reason.strip():
-            marker.write(" ".join(reason.split())[:_REASON_CHARS] + "\n")
+    """Set the marker, with ``reason`` as a line of it (none for ""). One ring at a time: Windows appends in two
+    steps, and of two jobs that end at once one line went over the other."""
+    with _ring_lock, _past_a_refusal(lambda: open(pending, "a", encoding="utf-8")) as marker:   # a holder may be taking it
+        if _line(reason):
+            marker.write(_line(reason) + "\n")
 
 
 def _reasons(pending: Path) -> list[str]:
@@ -179,13 +166,11 @@ def _note(request_id: str) -> None:
 
 
 def note_stop(request_id: str) -> None:
-    """Its user stopped this run -- the web chat's Stop, Ctrl-C in a CLI. Not for
-    a run that ends by its own failure, and not for a caller ending its sub-agent:
-    neither is its user stopping anything.
+    """Its user stopped this run -- the web chat's Stop, Ctrl-C in a CLI. Not for a run that fails, nor for a caller
+    ending its sub-agent: no user stopped those.
 
-    A session this process holds and whose last run it was is marked on disk at
-    once, not only when the process lets go: a process that ends before that
-    (a chat left open for hours, then closed) must not take the stop with it."""
+    A session this process holds and whose last run it was is marked on disk at once: a process that ends before it
+    lets go must not take the stop with it."""
     if not request_id:
         return
     _note(request_id)
@@ -196,11 +181,18 @@ def note_stop(request_id: str) -> None:
 
 
 def forget_stop(request_id: str) -> None:
-    """A new run is adopted under an id a caller chose (app.py): whatever an
-    earlier run of the same id was told is over (a job queue sends a run again
-    under its id)."""
+    """A new run begins under an id a caller chose (a job queue sends a run again under its id): the stops of earlier
+    runs in line with it, above or below, are over."""
     with _stops_lock:
-        _stops.discard(request_id)
+        _stops.difference_update([run for run in _stops if _belongs(run, request_id) or _belongs(request_id, run)])
+
+
+def stop_noted(request_id: str) -> bool:
+    """Whether this very run was stopped: what a run asks as it begins, for a stop that came before it could hear one.
+    Not the run it belongs to (stopped_by_user): a machine that waited goes on in a later request, under ids below the
+    one that was stopped."""
+    with _stops_lock:
+        return request_id in _stops
 
 
 def stopped_by_user(request_id: str) -> bool:
@@ -215,6 +207,7 @@ def stopped_by_user(request_id: str) -> bool:
 class _Hold:
     """This process's hold on a session."""
     fd: int
+    stored: bool        # its session had a file as it was taken: with none left at the end, it was deleted meanwhile
     holds: int = 1
     last_run: str = ""  # the run that took it last: how that one ended is the session's
     runs: set[str] = field(default_factory=set)  # the runs that took it while held, not nested ones
@@ -226,8 +219,7 @@ class SessionPresence:
     def __init__(self, root: str | Path, max_wake_depth: int = 3):
         self.root = Path(root)
         self.max_wake_depth = max_wake_depth
-        #: The process's config (presence_for sets it): what a wake is judged by
-        #: before it is started (_wake_refusal). None: nothing to judge by.
+        #: What a wake is judged by before it is started (_wake_refusal; presence_for sets it). None: not judged.
         self.system_config: Any = None
         self._held: dict[Path, _Hold] = {}
         self._guard = threading.Lock()
@@ -241,64 +233,63 @@ class SessionPresence:
         return self._user_dir(user_id) / f"{session_id}.lock"
 
     def hold(self, session_id: str, user_id: str, agent_name: str, run: str = "") -> bool:
-        """This process has the session in hand. Holds nest. ``run`` names a
-        run (the agent loop) by its request id: its hold lifts a stop mark, no
-        other hold does, and it is the session's last run unless it runs inside
-        a run that took the session in this hold (an agent-as-tool on its
-        caller's session).
+        """This process has the session in hand. Holds nest. ``run``: the request id of a run (the agent loop). Its hold
+        lifts a stop mark, no other hold does, and it is the session's last run unless it runs inside a run that took
+        the session in this hold (an agent-as-tool on its caller's session).
 
-        Raises SessionBusy while another process runs the session: two runs
-        would both write the conversation and the last save would win. False
-        means the disk refused -- the run goes on unheld rather than not at all.
+        Raises SessionBusy while another process runs the session: both would write the conversation, and the last
+        save would win. False means the disk refused: the run goes on unheld rather than not at all.
         """
         path = self._lock_path(session_id, user_id)
         if path is None:
             return False
-        with self._guard:
-            entry = self._held.get(path)
-            if entry is not None:
-                entry.holds += 1
-                if run and not any(_belongs(run, taken) for taken in entry.runs):
-                    entry.last_run = run
-                    entry.runs.add(run)
-                    _unlink(path.with_suffix(".stopped"))   # a run takes it: whatever stopped is over
-                return True
-            try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                fd = _take(path, session_id)
-            except OSError as exc:
-                logger.warning("Session presence: could not hold %s: %s", session_id, exc)
-                return False
-            if run:
-                _unlink(path.with_suffix(".stopped"))   # a run takes it: whatever stopped is over
-            try:
-                _write(fd, {"agent": agent_name, "since": time.time()})
-            except OSError:
-                pass  # the lock is what counts; the content only names the agent
-            self._held[path] = _Hold(fd, last_run=run, runs={run} if run else set())
-            runs_here(session_id, user_id)
-            return True
+        deadline = time.monotonic() + _WAKE_PATIENCE
+        while True:
+            # One attempt under the guard, the wait outside it: the wake being started may be this process's own
+            # (notify), whose hold cannot be registered -- for this one to nest in -- while the guard is taken.
+            with self._guard:
+                entry = self._held.get(path)
+                if entry is not None:
+                    entry.holds += 1
+                    if run and not any(_belongs(run, taken) for taken in entry.runs):
+                        entry.last_run = run
+                        entry.runs.add(run)
+                        _unlink(path.with_suffix(".stopped"))   # a run takes it: whatever stopped is over
+                    return True
+                try:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    fd = _take(path, session_id)
+                except OSError as exc:
+                    logger.warning("Session presence: could not hold %s: %s", session_id, exc)
+                    return False
+                if fd is not None:
+                    if run:
+                        _unlink(path.with_suffix(".stopped"))   # a run takes it: whatever stopped is over
+                    try:
+                        _write(fd, {"agent": agent_name, "since": time.time()})
+                    except OSError:
+                        pass  # the lock is what counts; the content only names the agent
+                    self._held[path] = _Hold(fd, stored=path.with_suffix(".json").exists(), last_run=run,
+                                             runs={run} if run else set())
+                    runs_here(session_id, user_id)
+                    return True
+            if time.monotonic() >= deadline:
+                raise SessionBusy(session_id)
+            time.sleep(_RETRY_WAIT)
 
     def held_here(self, session_id: str, user_id: str) -> bool:
-        """Whether THIS process holds the session.
-
-        The lock file cannot say. Probing it opens a fresh handle, and the OS
-        lock conflicts across two handles of one process exactly as it does
-        across processes -- so a session this process holds reads as "running"
-        to its own probe, indistinguishable from one another process runs.
-        """
+        """Whether this process holds the session. The lock file cannot say: the OS lock conflicts across two handles
+        of one process as it does across processes."""
         path = self._lock_path(session_id, user_id)
         with self._guard:
             return path in self._held
 
     def release(self, session_id: str, user_id: str, stopped: bool = False) -> None:
-        """Undo one hold. The last one lets the session go, and input waiting
-        for it wakes it -- unless its last run was stopped by its user.
+        """Undo one hold. The last one lets the session go, and input waiting for it wakes it -- unless its last run was
+        stopped by its user.
 
-        ``stopped`` is for a holder around a run that saw its user stop it where
-        the run cannot hear of it (agent-run: Ctrl-C cancels the task, not the
-        run): it notes the stop for the session's last run -- and marks the
-        session when no run took it yet (a Ctrl-C while a CLI loads it)."""
+        ``stopped``: the holder saw its user stop where the run cannot hear of it (agent-run: Ctrl-C cancels the task,
+        not the run). Notes the stop for the session's last run, and marks the session when no run took it yet."""
         path = self._lock_path(session_id, user_id)
         with self._guard:
             entry = self._held.get(path)
@@ -312,8 +303,7 @@ class SessionPresence:
                 return
             del self._held[path]
             if stopped_by_user(entry.last_run):
-                # Before the lock goes: a ring in between would find it idle and
-                # wake it.
+                # Before the lock goes: a ring in between would find it idle and wake it.
                 self._touch_stopped(path, session_id)
             if path.with_suffix(".stopped").exists():
                 _unlink(path.with_suffix(".pending"))   # the input waits in its store; its doorbell goes
@@ -321,29 +311,24 @@ class SessionPresence:
                 _drop(entry.fd, path)
             except OSError as exc:
                 logger.warning("Session presence: releasing %s: %s", session_id, exc)
+            if entry.stored and not path.with_suffix(".json").exists():
+                remove_session_files(path)   # deleted while it ran: nobody asks for them again
         if self.pending(session_id, user_id):
             logger.info("Session %s let go with input waiting; waking it", session_id)
             try:
                 self.notify(session_id, user_id, reason="")   # rung again: the reasons are in the marker
             except OSError as exc:
-                # Callers let go in a finally: a disk that refuses here would
-                # replace the answer they are on their way out with, or mask
-                # the exception already in flight. hold() guards the same way.
+                # Callers let go in a finally: an error here would mask the exception already in flight.
                 logger.warning("Session presence: waking %s: %s", session_id, exc)
 
     def _wake_refusal(self, user_id: str, stored: Optional[dict[str, Any]],
                       local_operator: Optional[bool] = True) -> str:
         """Why the woken run would be refused by its agent's role gate, or "".
 
-        Judged as the woken run will judge it (Agent._run_denial there). By
-        default as agent-cli does; ``local_operator=None`` as this process
-        does, for a turn it runs itself (set_local_waker). agent-cli runs the agent it picks for the session -- the stored one,
-        or the config's default where the config no longer defines that one
-        (cli_utils.session_defaults, the same two calls) -- as the session's
-        user, and it trusts the local operator. The agent's gate is read from
-        this process's config; one changed on disk since is the woken process's
-        to apply, and its refusal then stops the chain there. A config that
-        does not resolve leaves the decision to that process as well.
+        Judged as the woken run will judge it (Agent._run_denial), on the agent agent-cli picks for the session
+        (cli_utils.session_defaults) and as the session's user. ``local_operator``: True as agent-cli does, which
+        trusts the local operator; None as this process does, for a turn it runs itself (set_local_waker). Where this
+        process's config does not say, the decision is the woken run's.
         """
         config = self.system_config
         if config is None:
@@ -351,15 +336,14 @@ class SessionPresence:
         from ...auth.agent_access import agent_run_denial
         from ...cli_utils.session_defaults import choose_agent_name, usable_session_defaults
         from ...config.settings import get_tool_server_config
-        # A session file that is missing or unreadable names no agent: agent-cli
-        # then runs the config's default one, and that one is judged.
+        # A session file that is missing or unreadable names no agent: the config's default one is run, and judged.
         usable, _ = usable_session_defaults((stored or {}).get("agent") or None, None, config)
         agent_name = choose_agent_name(None, usable, getattr(config, "default_agent", None))
         if not agent_name:
             return ""
         try:
             merged = get_tool_server_config(agent_name, config)
-        except Exception as exc:  # noqa: BLE001 - the woken run decides, as before
+        except Exception as exc:  # the woken run decides
             logger.debug("Session presence: no gate for %s (%s)", agent_name, exc)
             return ""
         min_role = merged.metadata.min_role if merged is not None and merged.metadata is not None else None
@@ -387,57 +371,66 @@ class SessionPresence:
             _unlink(path.with_suffix(".pending"))
 
     def take_for_wake(self, session_id: str, user_id: str) -> list[str]:
-        """A turn starts now BECAUSE input is waiting: a woken run (agent_cli), a chat's woken prompt.
+        """A turn starts now because input is waiting: a woken run (agent_cli, api/woken_runs), a chat's woken prompt.
 
-        The chat's is cli_utils/chat/context.py (_take_wake_mark). Takes the mark and changes <session>.woken. Such a turn is told that input waits, as a woken
-        process is, so whatever waited when it began counts as delivered: wake_session stops ringing
-        when it sees the stamp change. A held chat turns every ring into a turn of its own -- without
-        the stamp one finished command cost a turn per ring, up to WAKE_RETRIES of them.
-
-        Returns why it was woken, as the rings said (notify's ``reason``): what the turn is told (wake_text).
+        Takes the mark and returns why it was woken, as the rings said (notify's ``reason``): what the turn is told
+        (wake_text). Recorded in <session>.woken, where a ringer finds its reason and stops (woken_for): a held chat
+        would make a turn of every further ring.
         """
         path = self._lock_path(session_id, user_id)
         if path is None:
             return []
-        try:
-            # A value of its own each time: a clock can repeat itself within its tick.
-            path.with_suffix(".woken").write_text(os.urandom(8).hex(), encoding="ascii")
-        except OSError as exc:
-            logger.warning("Session presence: stamping the wake of %s: %s -- its ringers ring on", session_id, exc)
-        # Moved aside before it is read: a ring appending between a read and the unlink would go untold.
+        # Moved aside before it is read: a ring appending between a read and the unlink would go untold. One name for
+        # all is enough: a turn holds its session when it comes here.
         pending = path.with_suffix(".pending")
-        taken = pending.with_name(f"{pending.name}.{os.urandom(4).hex()}")
+        taken = path.with_suffix(".taken")
         try:
-            os.replace(pending, taken)
+            _past_a_refusal(lambda: os.replace(pending, taken))   # a ringer may be writing it
         except OSError:
-            taken = pending   # none there, or a ringer has it open (Windows): read and drop it where it is
+            taken = pending   # none there, or it cannot be moved: read and drop it where it is
         reasons = _reasons(taken)
         _unlink(taken)
+        try:
+            # Appended, not replaced: two ringers of a held chat would each find the other's reason and wake it by
+            # turns, for ever. ponytail: a line per reason told, kept as long as the session.
+            with open(path.with_suffix(".woken"), "a", encoding="utf-8") as record:
+                record.write("\n" + "\n".join(reasons))
+        except OSError as exc:
+            logger.warning("Session presence: recording the wake of %s: %s -- its ringers ring on", session_id, exc)
         return reasons
 
-    def wake_stamp(self, session_id: str, user_id: str) -> str:
-        """<session>.woken as it stands, "" without one: a change means a turn started for the waiting input."""
+    def wake_stamp(self, session_id: str, user_id: str) -> int:
+        """Where the record of what woken turns were told ends now, for woken_for(); 0 without one."""
+        path = self._lock_path(session_id, user_id)
+        try:
+            return path.with_suffix(".woken").stat().st_size if path is not None else 0
+        except OSError:
+            return 0
+
+    def woken_for(self, session_id: str, user_id: str, reason: str, since: int) -> bool:
+        """Whether a turn was told ``reason`` after wake_stamp() answered ``since``."""
         path = self._lock_path(session_id, user_id)
         if path is None:
-            return ""
+            return False
         try:
-            return path.with_suffix(".woken").read_text(encoding="ascii")
-        except (OSError, ValueError):
-            return ""
+            with open(path.with_suffix(".woken"), "rb") as record:
+                # Shorter than it was: the session was deleted meanwhile, and its record began again
+                record.seek(since if os.fstat(record.fileno()).st_size >= since else 0)
+                return _line(reason) in record.read().decode("utf-8", "replace").splitlines()
+        except OSError:
+            return False
 
     def pending(self, session_id: str, user_id: str) -> bool:
-        """Whether input is waiting for the session. A woken run asks before it
-        starts: whoever held the session meanwhile may have taken it over. Not
-        for a session whose last run its user stopped: its input waits for a
-        run somebody starts."""
+        """Whether input is waiting for the session: asked by a woken run before it starts, as whoever held the session
+        meanwhile may have taken it. False for a session its user stopped: its input waits for a run somebody
+        starts."""
         path = self._lock_path(session_id, user_id)
         return (path is not None and path.with_suffix(".pending").exists()
                 and not self._stopped(path))
 
     def _stopped(self, path: Path) -> bool:
-        """Whether the session's last run was stopped by its user: said by this
-        process while a run of it held the session, by <session>.stopped
-        otherwise."""
+        """Whether the session's last run was stopped by its user: said by this process while a run of it holds the
+        session, by <session>.stopped otherwise."""
         with self._guard:
             entry = self._held.get(path)
             last_run = entry.last_run if entry is not None else ""
@@ -462,11 +455,8 @@ class SessionPresence:
                 "sub_agent": bool(stored and stored["sub_agent"])}
 
     def status(self, session_id: str, user_id: str) -> Optional[str]:
-        """running or waking while some process has the session in hand or is
-        waking it, else None -- what get() says about the lock, without reading
-        the session file beside it. For a caller that asks often: the sub-agent
-        list asks per sub-agent before every LLM call, and a sub-agent's
-        session file is its whole transcript."""
+        """running or waking while some process has the session in hand or is waking it, else None. For a caller that
+        asks often: get() reads the session file too, which is the whole conversation."""
         path = self._lock_path(session_id, user_id)
         state = _probe(path) if path is not None else None
         return state["status"] if state else None
@@ -503,12 +493,14 @@ class SessionPresence:
         (a hold of this process that nested meanwhile keeps it, or that hold would run without its lock); and
         whether the waker failed rather than refused.
         """
+        # Registered before the file names an agent: a hold of this process that comes now nests here, and would
+        # take a named file for one another process runs.
+        with self._guard:
+            self._held[path] = _Hold(fd, stored=path.with_suffix(".json").exists())
         try:
             _write(fd, {"agent": agent, "since": time.time()})
         except OSError:
             pass  # the lock is what counts; the content only names the agent
-        with self._guard:
-            self._held[path] = _Hold(fd)
         try:
             refusal = waker(self, session_id, user_id, depth)
         except Exception as exc:
@@ -539,11 +531,10 @@ class SessionPresence:
         marker (take_for_wake, wake_text): work that ended names itself; ""
         adds none -- a ring repeated for what the marker holds already.
 
-        delivered_next_step and being_woken both mean "a run will read this", and
-        they are NOT the same answer: the first is a session somebody holds, which
-        lets go at some point and can be rung again; the second is a run already on
-        its way, and ringing it again would start a second run for news that is
-        being read. Whoever repeats a ring has to stop on the second."""
+        delivered_next_step and being_woken both mean that a run will read this: one at
+        work, or one on its way. Neither says that it was told; a ring repeated to
+        either starts nothing, and wake_session repeats it until a turn was
+        (woken_for)."""
         path = self._lock_path(session_id, user_id)
         stored_path = path.with_suffix(".json") if path is not None else None
         if path is None or not (path.exists() or stored_path.exists()):
@@ -574,10 +565,10 @@ class SessionPresence:
                 content = _read(fd)
                 if alive(content.get("wake_pid"), content.get("wake_started")):
                     keep = True
-                    # Woken a moment ago; that run reads it. Its own answer, not
-                    # the held one: a caller that rings a held session again must
-                    # not ring this one, and only the answer can tell it apart.
+                    # Woken a moment ago; that run reads it.
                     return "being_woken", "a wake run is already on its way"
+                if content:
+                    _write(fd, {})   # a crash left it, naming an agent: read by hold(), a session that runs
                 stored = _stored_session(stored_path)
                 if stored and stored["sub_agent"]:
                     waiting = False
@@ -588,11 +579,8 @@ class SessionPresence:
                     return "queued", "wake chain limit reached; it reads the input on its next run"
                 refusal = self._wake_refusal(user_id, stored)
                 if refusal:
-                    # Not started: the run would be refused, and its letting go
-                    # would ring again -- one refused agent-cli per ring, up to
-                    # max_wake_depth, for input that never gets read. The marker
-                    # stays (waiting): once the user may run the agent, the next
-                    # ring wakes it.
+                    # Not started: the run would be refused, and its letting go would ring again. The marker stays:
+                    # once the user may run the agent, the next ring wakes it.
                     logger.warning("Session presence: not waking %s: %s", session_id, refusal)
                     return "queued", refusal
                 waker = _local_waker
@@ -610,18 +598,13 @@ class SessionPresence:
                         # Refused, the marker stays: nobody is on the way, and the next run reads the input.
                         return "queued", refusal
                     return "woke_session", ""
-                # This process is the one holding the file now, and starting
-                # a run takes milliseconds: without the marker a run beginning
-                # in that window reads the locked file as a session that runs
-                # and is turned away over a message.
+                # Without the marker a run that begins while the process starts would read the locked file as a session
+                # that runs, and be turned away.
                 _write(fd, {"wake_pid": os.getpid(), "wake_started": _own_start()})
                 try:
                     pid, started = spawn_wake(session_id, user_id, depth + 1)
                 except Exception as exc:
-                    # Whatever starting a process runs into, it belongs to the
-                    # input, not to the run that is letting the session go: it
-                    # notifies from its own finally, and an exception here would
-                    # take that run down over a message.
+                    # Not raised: a run that lets the session go notifies from its finally.
                     waiting = False
                     return "queued", f"could not wake it ({exc}); it reads the input on its next run"
                 _write(fd, {"wake_pid": pid, "wake_started": started})
@@ -636,8 +619,7 @@ class SessionPresence:
                     _drop(fd, path)
         finally:
             if not waiting:
-                # Nobody is on the way for it, so the marker would outlive its
-                # reason; the input itself waits in the store that holds it.
+                # Nobody is on the way for it; the input itself waits in the store that holds it.
                 _unlink(pending)
 
 
@@ -660,9 +642,8 @@ _stores_lock = threading.Lock()
 
 
 def presence_for(system_config: Any) -> Optional[SessionPresence]:
-    """This process's presence over the session files, or None while
-    session_presence is off. One store per directory: the holds of a process
-    are counted in one place."""
+    """This process's presence over the session files, or None while session_presence is off. One store per
+    directory: the holds of a process are counted in one place."""
     config = getattr(system_config, "session_presence", None)
     if not isinstance(config, SessionPresenceConfig) or not config.enabled:
         return None
@@ -676,7 +657,6 @@ def presence_for(system_config: Any) -> Optional[SessionPresence]:
     return store
 
 
-#: notify()'s note for a session whose user stopped its last run, and
-#: wake_session's for work such a run started. The user's choice, not a fault:
-#: neither is reported as a warning.
+#: notify()'s note for a session whose user stopped its last run, and wake_session's for work such a run started. The
+#: user's choice, so it is not reported as a warning.
 STOPPED = "its user stopped its last run; nothing starts it again by itself"

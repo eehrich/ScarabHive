@@ -1,19 +1,19 @@
 """``wake_session``: the one place that tells a session its work is over.
 
-Its callers are background work that outlived the turn which started it: the
-terminal and ssh_control plugins today. (The sub-agent manager still carries
-its own copy in `_wake_parent`; adopting this one is its owner's call.) Both
-run on a loop that is serving other requests, and both have already recorded
-their result by the time they call. That is what the properties below are
-about.
+Its callers are background work that outlived the turn which started it. They run on a loop
+that is serving other requests, and have recorded their result by the time they call. That is
+what the properties below are about.
 
-``notify`` itself is replaced everywhere here: on a session nobody holds it
-STARTS AN agent-cli PROCESS, which a test must never do.
+Nothing here may start an agent-cli process, which is what ``notify`` does for a session nobody
+holds: either ``notify`` is replaced, or ``spawn_wake`` below it (``idle_session``).
 """
 import asyncio
+import json
+import os
 import threading
 import time
 
+import psutil
 import pytest
 
 from agent_system.config.models import SessionPresenceConfig
@@ -31,17 +31,56 @@ def config(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def notified(monkeypatch):
-    """Records every notify, and in which thread it ran."""
+def instant_retry(monkeypatch):
+    """Ten seconds, later a minute, lie between two rings in production; here they must not."""
+    monkeypatch.setattr(presence_module.wake, "WAKE_RETRY_SECONDS", 0)
+    monkeypatch.setattr(presence_module.wake, "WAKE_LATER_SECONDS", 0)
+
+
+def _a_turn_is_told(presence, session_id, user_id, reason):
+    """What a ring and the turn it wakes leave behind: the marker with the reason, taken by that turn."""
+    pending = presence._lock_path(session_id, user_id).with_suffix(".pending")
+    pending.parent.mkdir(parents=True, exist_ok=True)
+    presence_module.presence._ring(pending, reason)
+    assert presence.take_for_wake(session_id, user_id) == [reason], "fixture: the turn was told something else"
+
+
+@pytest.fixture
+def notified(monkeypatch, instant_retry):
+    """Records every notify, and in which thread it ran. Each ring wakes a turn that takes the input."""
     calls = []
 
     def fake_notify(self, session_id, user_id, reason=""):
         calls.append({"session_id": session_id, "user_id": user_id, "reason": reason,
                       "thread": threading.get_ident()})
+        _a_turn_is_told(self, session_id, user_id, reason)
         return "woke_session", ""
 
     monkeypatch.setattr(SessionPresence, "notify", fake_notify)
     return calls
+
+
+@pytest.fixture
+def idle_session(config, monkeypatch, instant_retry):
+    """A stored session under the real rules. ``wakes`` decides what a woken run does, one entry per wake, the last
+    one for all that follow: "takes it" (as a woken run does first thing) or "steps aside". Returns
+    (presence, wakes, told): ``told`` is what each woken run was told, None for one that stepped aside."""
+    presence = presence_module.presence_for(config)
+    path = presence._lock_path("sess-1", "someone").with_suffix(".json")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"agent_name": "agent"}), encoding="utf-8")
+    wakes, told = ["takes it"], []
+
+    def a_woken_run(session_id, user_id, depth):
+        if (wakes.pop(0) if len(wakes) > 1 else wakes[0]) == "takes it":
+            told.append(presence.take_for_wake(session_id, user_id))
+            return os.getpid(), psutil.Process().create_time()    # it runs: no second one is started meanwhile
+        told.append(None)
+        presence.take_pending(session_id, user_id)                # a run of the user's was faster and took the marker
+        return 0, 0.0                                             # over again
+
+    monkeypatch.setattr(presence_module.presence, "spawn_wake", a_woken_run)
+    return presence, wakes, told
 
 
 @pytest.mark.asyncio
@@ -193,12 +232,6 @@ async def test_a_wake_that_worked_does_not_read_like_a_failure(config, notified,
     assert "did not wake" not in said[0].getMessage().lower(), said[0].getMessage()
 
 
-@pytest.fixture
-def instant_retry(monkeypatch):
-    """The retry sleeps ten seconds in production; here it must not."""
-    monkeypatch.setattr(presence_module.wake, "WAKE_RETRY_SECONDS", 0)
-
-
 @pytest.mark.asyncio
 async def test_a_ring_that_a_held_session_throws_away_is_repeated(config, monkeypatch,
                                                                   instant_retry):
@@ -211,12 +244,96 @@ async def test_a_ring_that_a_held_session_throws_away_is_repeated(config, monkey
 
     def notify(self, session_id, user_id, reason=""):
         rung.append(session_id)
+        if len(rung) == 3:
+            _a_turn_is_told(self, session_id, user_id, reason)
         return answers[len(rung) - 1], ""
 
     monkeypatch.setattr(SessionPresence, "notify", notify)
 
     assert await wake_session(config, "sess-1", "someone") == "woke_session"
     assert len(rung) == 3, rung
+
+
+@pytest.mark.asyncio
+async def test_a_session_held_past_the_quick_rings_is_woken_once_it_lets_go(config, idle_session, monkeypatch):
+    """Every LLM step of the holder takes the marker (``_presence_step``) and tells the model nothing. A turn that
+    outlasted the rings ended with nobody left to wake it, over work it had ended its turn for."""
+    monkeypatch.setattr(presence_module.wake, "WAKE_RETRIES", 3)
+    presence, _, told = idle_session
+    assert presence.hold("sess-1", "someone", "agent", run="r1")
+    steps = []
+
+    def a_step_of_the_holder():     # asked between two rings: no ring is under way
+        steps.append(presence.pending("sess-1", "someone"))
+        presence.take_pending("sess-1", "someone")
+        if len(steps) == 10:
+            presence.release("sess-1", "someone")
+        return True
+
+    await asyncio.wait_for(wake_session(config, "sess-1", "someone", what="the build", started_by="r0",
+                                        still_needed=a_step_of_the_holder), 60)
+    assert steps[:10] == [True] * 10, f"the ringing ended after {len(steps)} rings the held session threw away"
+    assert told == [["the build"]]
+
+
+@pytest.mark.asyncio
+async def test_a_woken_turn_that_stepped_aside_is_not_the_end_of_it(config, idle_session):
+    """``woke_session`` says that a turn is on its way, not that it was told: a run of the user's that gets in first
+    takes the marker, the woken one finds nothing to do -- and nobody heard of the build."""
+    _, wakes, told = idle_session
+    wakes.insert(0, "steps aside")
+    assert await wake_session(config, "sess-1", "someone", what="the build") == "woke_session"
+    assert told == [None, ["the build"]]
+
+
+@pytest.mark.asyncio
+async def test_a_session_whose_turns_never_take_the_input_is_given_up(config, idle_session, caplog):
+    """Its agent cannot run it any more: woken for ever, it would cost a failing start per ring. Given up, that has
+    to reach the operator -- ``woke_session`` is what every one of the rings was answered."""
+    _, wakes, told = idle_session
+    wakes[:] = ["steps aside"]
+    state = await asyncio.wait_for(wake_session(config, "sess-1", "someone", what="a job"), 30)
+    assert told == [None] * presence_module.wake.WAKE_TRIES
+    assert state == "queued", "the caller is told that a turn has the news"
+    said = [r for r in caplog.records if "a job" in r.getMessage()]
+    assert said and said[-1].levelname == "WARNING", caplog.text
+    assert "did not wake" in said[-1].getMessage().lower(), said[-1].getMessage()
+
+
+@pytest.mark.asyncio
+async def test_a_turn_woken_for_other_work_does_not_end_this_ringing(config, idle_session):
+    """Two jobs end during one long turn, whose steps throw the rings away. The first ring after it wakes a turn that
+    is told of ITS work alone; taken for the delivery of both, the other job was never heard of."""
+    presence, _, told = idle_session
+    rang, looks_again = asyncio.Event(), asyncio.Event()
+
+    async def still_needed():       # asked after a ring, before the next one
+        rang.set()
+        await looks_again.wait()
+        return True
+
+    assert presence.hold("sess-1", "someone", "agent", run="r1")
+    ringing = asyncio.create_task(wake_session(config, "sess-1", "someone", what="job a", still_needed=still_needed,
+                                               started_by="r0"))
+    await asyncio.wait_for(rang.wait(), 30)
+    presence.take_pending("sess-1", "someone")
+    presence.release("sess-1", "someone")
+    assert presence.notify("sess-1", "someone", "job b")[0] == "woke_session"
+    assert told == [["job b"]], "fixture: the turn woken for job b was told of job a as well"
+    presence_module.presence._unlink(presence._lock_path("sess-1", "someone"))    # and is over
+    looks_again.set()
+    await asyncio.wait_for(ringing, 30)
+    assert told == [["job b"], ["job a"]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("what", ["", "x" * 199 + " cut at a space", "two\nlines  of\tit"])
+async def test_a_reason_is_known_again_as_the_marker_kept_it(config, idle_session, what):
+    """The marker keeps a reason on one line and cut to length. Compared as the caller wrote it, a turn that was told
+    is not recognised, and each ring wakes another."""
+    _, _, told = idle_session
+    await asyncio.wait_for(wake_session(config, "sess-1", "someone", what=what), 30)
+    assert len(told) == 1, told
 
 
 @pytest.mark.asyncio
@@ -265,11 +382,12 @@ async def test_the_ringing_asks_a_guard_that_has_to_look_it_up(config, monkeypat
 async def test_a_guard_that_fails_to_answer_keeps_it_ringing(config, monkeypatch, instant_retry):
     """Its look-up can fail -- a file read half-written. Ringing on costs at most
     a woken run; it used to end the wake, and the news was never delivered."""
-    monkeypatch.setattr(presence_module.wake, "WAKE_RETRIES", 2)
     rung = []
 
     def notify(self, session_id, user_id, reason=""):
         rung.append(session_id)
+        if len(rung) == 3:
+            _a_turn_is_told(self, session_id, user_id, reason)
         return "delivered_next_step", ""
 
     def cannot_tell():
@@ -278,70 +396,192 @@ async def test_a_guard_that_fails_to_answer_keeps_it_ringing(config, monkeypatch
     monkeypatch.setattr(SessionPresence, "notify", notify)
 
     assert await wake_session(config, "sess-1", "someone", still_needed=cannot_tell) == "delivered_next_step"
-    assert len(rung) == 3, rung   # the whole budget, not the first ring alone
+    assert len(rung) == 3, rung   # until a turn was told, not the first ring alone
 
 
 @pytest.mark.asyncio
-async def test_the_ringing_is_bounded(config, monkeypatch, instant_retry):
-    """A turn that outlasts the budget ends with the marker in place, and
-    release() wakes the session on that -- but the ringing itself stops."""
+async def test_a_stopped_session_is_not_rung_for_ever(config, monkeypatch, instant_retry):
+    """The user's next run lifts the mark, and there may never be one. A held session lets go some time; this one is
+    left alone after its share of rings."""
     monkeypatch.setattr(presence_module.wake, "WAKE_RETRIES", 3)
     rung = []
 
-    def never_lets_go(self, session_id, user_id, reason=""):
+    def stopped(self, session_id, user_id, reason=""):
         rung.append(session_id)
-        return "delivered_next_step", ""
+        return "queued", presence_module.STOPPED
 
-    monkeypatch.setattr(SessionPresence, "notify", never_lets_go)
+    monkeypatch.setattr(SessionPresence, "notify", stopped)
 
-    assert await wake_session(config, "sess-1", "someone") == "delivered_next_step"
+    assert await asyncio.wait_for(wake_session(config, "sess-1", "someone"), 30) == "queued"
     assert len(rung) == 4, rung   # the first ring plus WAKE_RETRIES
 
 
 @pytest.mark.asyncio
-async def test_the_rings_are_spaced_out(config, monkeypatch):
-    """Without the wait the whole budget is spent in microseconds and the
-    session never gets the chance to let go -- the ringing would look like it
-    happened and reach nobody."""
-    monkeypatch.setattr(presence_module.wake, "WAKE_RETRY_SECONDS", 0.05)
-    monkeypatch.setattr(presence_module.wake, "WAKE_RETRIES", 2)
-    monkeypatch.setattr(SessionPresence, "notify",
-                        lambda self, s, u, reason="": ("delivered_next_step", ""))
+async def test_a_ring_a_file_refused_is_rung_again(config, monkeypatch, instant_retry):
+    """Another program (a virus scanner, a backup) has the marker open for longer than a ring waits: nobody was told
+    yet. The refusal ended the ringing, and the news was lost."""
+    rung = []
 
-    started = time.monotonic()
-    await wake_session(config, "sess-1", "someone")
-    # Three rings, so two waits. No upper bound is asserted: a loaded machine
-    # may take longer and that is not a failure.
-    assert time.monotonic() - started >= 0.08, time.monotonic() - started
+    def notify(self, session_id, user_id, reason=""):
+        rung.append(session_id)
+        if len(rung) < 3:
+            raise PermissionError(13, "in use")
+        _a_turn_is_told(self, session_id, user_id, reason)
+        return "woke_session", ""
+
+    monkeypatch.setattr(SessionPresence, "notify", notify)
+
+    assert await wake_session(config, "sess-1", "someone", what="the build") == "woke_session"
+    assert len(rung) == 3, rung
 
 
 @pytest.mark.asyncio
-async def test_an_answer_the_loop_does_not_know_stops_it(config, monkeypatch, instant_retry,
-                                                         caplog):
-    """notify answered "delivered_next_step" both for a session somebody HOLDS
-    and for one a wake run was already on its way to. Since 20.09.2026 the
-    second is "being_woken", and it stops the ringing without this loop being
-    touched -- anything outside RING_AGAIN ends it.
-
-    It is also the best outcome there is, not a failure: a run is on its way and
-    the marker is waiting for it. Reported as a warning it would read like the
-    exits that wake nobody.
-    """
-    caplog.set_level("INFO")
+async def test_a_file_that_keeps_refusing_is_not_rung_for_ever(config, monkeypatch, instant_retry, caplog):
+    monkeypatch.setattr(presence_module.wake, "WAKE_RETRIES", 3)
     rung = []
 
-    def being_woken(self, session_id, user_id, reason=""):
+    def refused(self, session_id, user_id, reason=""):
         rung.append(session_id)
-        return "being_woken", "a wake run is already on its way"
+        raise PermissionError(13, "in use")
 
-    monkeypatch.setattr(SessionPresence, "notify", being_woken)
+    monkeypatch.setattr(SessionPresence, "notify", refused)
 
-    assert await wake_session(config, "sess-1", "someone", what="a job") == "being_woken"
-    assert len(rung) == 1, rung
+    assert await asyncio.wait_for(wake_session(config, "sess-1", "someone", what="the build"), 30) == "queued"
+    assert len(rung) == 4, rung   # the first ring plus WAKE_RETRIES
+    said = [r for r in caplog.records if "the build" in r.getMessage()]
+    assert said and said[-1].levelname == "WARNING" and "in use" in said[-1].getMessage(), caplog.text
+
+
+@pytest.mark.asyncio
+async def test_turns_that_stepped_aside_for_a_run_are_not_counted_after_it(config, monkeypatch, instant_retry):
+    """A session in use for hours: now and then a woken turn finds a faster run. That is no session whose turns never
+    take the input."""
+    answers = ["woke_session", "woke_session", "delivered_next_step", "woke_session", "woke_session", "woke_session"]
+    rung = []
+
+    def notify(self, session_id, user_id, reason=""):
+        rung.append(session_id)
+        if len(rung) == len(answers):
+            _a_turn_is_told(self, session_id, user_id, reason)
+        return answers[len(rung) - 1], ""
+
+    monkeypatch.setattr(SessionPresence, "notify", notify)
+
+    assert await wake_session(config, "sess-1", "someone", what="the build") == "woke_session"
+    assert len(rung) == len(answers), rung
+
+
+def test_a_record_that_began_again_is_read_from_its_start(config, idle_session):
+    """The session was deleted while somebody rang for it, and made anew under its id: read from where the old record
+    ended, what the new one says was never found, and the ringing went on."""
+    presence, _, _ = idle_session
+    _a_turn_is_told(presence, "sess-1", "someone", "a build with a long name, told before")
+    since = presence.wake_stamp("sess-1", "someone")
+    presence_module.remove_session_files(presence._lock_path("sess-1", "someone").with_suffix(".json"))
+
+    _a_turn_is_told(presence, "sess-1", "someone", "the tests")
+
+    assert presence.woken_for("sess-1", "someone", "the tests", since)
+
+
+@pytest.mark.asyncio
+async def test_a_session_stopped_late_still_gets_its_share_of_rings(config, monkeypatch, instant_retry):
+    """Stopping a long turn and asking anew is one move. Counted from the end of the work, the rings of a session held
+    for long were spent when its user stopped it, and the next run was not told."""
+    monkeypatch.setattr(presence_module.wake, "WAKE_RETRIES", 3)
+    rung = []
+
+    def held_then_stopped(self, session_id, user_id, reason=""):
+        rung.append(session_id)
+        return ("delivered_next_step", "") if len(rung) <= 10 else ("queued", presence_module.STOPPED)
+
+    monkeypatch.setattr(SessionPresence, "notify", held_then_stopped)
+
+    assert await asyncio.wait_for(wake_session(config, "sess-1", "someone"), 30) == "queued"
+    assert len(rung) == 10 + 4, rung
+
+
+@pytest.mark.asyncio
+async def test_a_ringer_that_is_being_cancelled_does_not_ring_for_ever(config, monkeypatch, instant_retry):
+    """The sub-agent manager rings for a job from the very task whose cancel ended it, and a loop that is shut down
+    cancels every task once and waits for it: rung on for as long as another process holds the session, this process
+    would not end either."""
+    monkeypatch.setattr(presence_module.wake, "WAKE_RETRIES", 3)
+    rung = []
+
+    def held_elsewhere(self, session_id, user_id, reason=""):
+        rung.append(session_id)
+        return "delivered_next_step", ""
+
+    monkeypatch.setattr(SessionPresence, "notify", held_elsewhere)
+    started = asyncio.Event()
+
+    async def a_job():
+        try:
+            started.set()
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            return await wake_session(config, "sess-1", "someone", what="a job")
+
+    job = asyncio.create_task(a_job())
+    await started.wait()
+    job.cancel()
+    await asyncio.wait_for(asyncio.wait({job}), 30)
+    assert job.done() and len(rung) == 4, rung
+
+
+@pytest.mark.asyncio
+async def test_the_rings_are_spaced_out(config, monkeypatch):
+    """Quick at first: an ordinary turn is over within minutes. Then seldom -- a session can be held for hours -- but
+    they go on."""
+    monkeypatch.setattr(presence_module.wake, "WAKE_RETRY_SECONDS", 0.05)
+    monkeypatch.setattr(presence_module.wake, "WAKE_LATER_SECONDS", 3600)
+    monkeypatch.setattr(presence_module.wake, "WAKE_RETRIES", 2)
+    rung = []
+
+    def held(self, session_id, user_id, reason=""):
+        rung.append(time.monotonic())
+        return "delivered_next_step", ""
+
+    monkeypatch.setattr(SessionPresence, "notify", held)
+    ringing = asyncio.create_task(wake_session(config, "sess-1", "someone"))
+    async with asyncio.timeout(30):
+        while len(rung) < 3:
+            await asyncio.sleep(0.01)
+    # Three rings, so two waits. No upper bound is asserted: a loaded machine
+    # may take longer and that is not a failure.
+    assert rung[2] - rung[0] >= 0.08, rung
+    await asyncio.sleep(0.3)
+    assert len(rung) == 3 and not ringing.done(), "the quick rings go on for ever, or the ringing ended with them"
+    ringing.cancel()
+
+
+@pytest.mark.asyncio
+async def test_a_wake_somebody_else_started_is_waited_for(config, idle_session, caplog):
+    """``being_woken``: a run is on its way already, for another ring. It takes this one's marker with it -- unless
+    it steps aside. Rung again, it starts no second run; and once it took the marker, that is the good outcome and
+    must not read like a failure."""
+    caplog.set_level("INFO")
+    presence, wakes, told = idle_session
+    wakes[:] = ["takes it"]
+    path = presence._lock_path("sess-1", "someone")
+    path.write_text(json.dumps({"wake_pid": os.getpid(), "wake_started": psutil.Process().create_time()}),
+                    encoding="utf-8")
+    looks = []
+
+    def still_needed():
+        looks.append(presence.pending("sess-1", "someone"))
+        if len(looks) == 3:
+            told.append(presence.take_for_wake("sess-1", "someone"))    # that run got going
+        return True
+
+    state = await asyncio.wait_for(
+        wake_session(config, "sess-1", "someone", what="a job", still_needed=still_needed), 30)
+    assert state == "being_woken" and looks == [True] * 3
+    assert told == [["a job"]], "a second run was started for it"
     said = [r for r in caplog.records if "a job" in r.getMessage()]
-    assert said, caplog.text
-    assert said[0].levelname == "INFO", (said[0].levelname, said[0].getMessage())
-    assert "did not wake" not in said[0].getMessage().lower(), said[0].getMessage()
+    assert said and said[-1].levelname == "INFO", caplog.text
+    assert "did not wake" not in said[-1].getMessage().lower(), said[-1].getMessage()
 
 
 @pytest.mark.asyncio
@@ -407,8 +647,7 @@ async def test_a_held_chat_gets_one_turn_for_the_news_not_one_per_ring(config, h
                                                                        instant_retry):
     """agent-cli chat holds its session for the whole REPL, and its prompt turns the wake mark into a turn
     (_watch_for_wake). The ring is repeated while the session is held -- so every repeat became a turn of
-    its own: a finished wait started a "you were woken" turn every ten seconds (session m7dkazgsge)."""
-    monkeypatch.setattr(presence_module.wake, "WAKE_RETRIES", 5)
+    its own: a finished wait started a "you were woken" turn every ten seconds."""
     presence, take_at_the_prompt = held_chat
     turns = []
 
@@ -421,7 +660,7 @@ async def test_a_held_chat_gets_one_turn_for_the_news_not_one_per_ring(config, h
 
     prompt = asyncio.create_task(the_prompt())
     try:
-        state = await wake_session(config, "sess-1", "someone", what="a wait")
+        state = await asyncio.wait_for(wake_session(config, "sess-1", "someone", what="a wait"), 30)
     finally:
         prompt.cancel()
     assert state == "delivered_next_step", "the session was not held: the fixture rang an idle one"
@@ -431,17 +670,17 @@ async def test_a_held_chat_gets_one_turn_for_the_news_not_one_per_ring(config, h
 @pytest.mark.asyncio
 async def test_only_a_turn_woken_after_the_first_ring_ends_the_ringing(config, held_chat, monkeypatch,
                                                                        instant_retry):
-    """A stamp from an earlier wake is no delivery of this news, and neither is a mark a running turn takes
-    on its next LLM step (_presence_step): nothing there tells the model. The ringing goes on until the
-    chat is back at its prompt and a turn is woken for it."""
-    monkeypatch.setattr(presence_module.wake, "WAKE_RETRIES", 5)
+    """An earlier wake is no delivery of this news, not even one for work of the same name, and neither is a mark
+    a running turn takes on its next LLM step (_presence_step): nothing there tells the model. The ringing goes on
+    until the chat is back at its prompt and a turn is woken for it."""
     presence, take_at_the_prompt = held_chat
-    take_at_the_prompt()                      # a turn woken an hour ago left its stamp
     real_notify = SessionPresence.notify
+    presence.notify("sess-1", "someone", "a background command")
+    assert take_at_the_prompt() == ["a background command"]     # an hour ago
     rings = []
 
     def notify(self, session_id, user_id, reason=""):
-        answer = real_notify(self, session_id, user_id)
+        answer = real_notify(self, session_id, user_id, reason)
         rings.append(answer[0])
         if len(rings) < 3:
             self.take_pending(session_id, user_id)    # a typed turn's step takes it and hands nothing over
@@ -450,8 +689,29 @@ async def test_only_a_turn_woken_after_the_first_ring_ends_the_ringing(config, h
         return answer
 
     monkeypatch.setattr(SessionPresence, "notify", notify)
-    await wake_session(config, "sess-1", "someone", what="a background command")
+    await asyncio.wait_for(wake_session(config, "sess-1", "someone", what="a background command"), 30)
     assert rings == ["delivered_next_step"] * 3, rings
+
+
+@pytest.mark.asyncio
+async def test_two_jobs_do_not_wake_a_held_chat_by_turns(config, held_chat, monkeypatch, instant_retry):
+    """The ringer looks a while after its ring. With only the last turn's reasons on record, job a would not find its
+    own once the chat was woken for job b, ring again -- and take job b's off the record by it, and so on for ever."""
+    presence, take_at_the_prompt = held_chat
+    real_notify = SessionPresence.notify
+    told = []
+
+    def notify(self, session_id, user_id, reason=""):
+        answer = real_notify(self, session_id, user_id, reason)
+        told.append(take_at_the_prompt())
+        real_notify(self, session_id, user_id, "job b")
+        told.append(take_at_the_prompt())
+        return answer
+
+    monkeypatch.setattr(SessionPresence, "notify", notify)
+    await asyncio.wait_for(wake_session(config, "sess-1", "someone", what="job a"), 30)
+    assert told == [["job a"], ["job b"]]
+
 
 @pytest.mark.asyncio
 async def test_a_process_that_ends_with_its_run_says_so_up_front_and_still_rings(config, notified):

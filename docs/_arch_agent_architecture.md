@@ -803,7 +803,7 @@ This enables:
 
 ### Usage in Agent Code
 
-**Service Layer (agent_service.py, session_service.py):**
+**Service Layer (session_service.py):**
 ```python
 # OLD (direct access - removed):
 agent._sessions[session_id] = messages

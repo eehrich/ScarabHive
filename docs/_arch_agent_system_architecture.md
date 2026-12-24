@@ -122,7 +122,7 @@ This document describes the core architecture of AgentSystem, including:
 
 The diagram is conceptual: the CLI runs agents in its own process (it calls the
 API only for `reload`), and the "Agent Service" box is the agents' own run loop
-(`Agent.run_events()`) -- `services/agent_service.py` is an unused stub (4.2.2).
+(`Agent.run_events()`), which `/run` and `/events` call on the selected agent directly.
 
 ### 3.2 External Systems
 
@@ -193,31 +193,7 @@ API only for `reload`), and the "Agent Service" box is the agents' own run loop
 - Uvicorn ASGI server
 - Pydantic models
 
-#### 4.2.2 Agent Service (`services/agent_service.py`) -- unused stub
-
-Not wired in: `app_state.agent_service` stays `None`, and
-`services/__init__.py` lists it as "STUB - TODO". `/run` and `/events` call
-`Agent.run_events()` on the selected agent directly; agent-cli runs agents
-in-process. The interface below is what the stub declares.
-
-**Responsibilities:**
-- Agent execution orchestration
-- Request lifecycle management
-- Status event coordination
-- Error handling and recovery
-
-**Key Interfaces:**
-```python
-class AgentService:
-    async def execute_task(
-        task: str,
-        session_id: Optional[str] = None,
-        request_id: Optional[str] = None,
-        images: Optional[list[bytes]] = None
-    ) -> AsyncIterator[dict[str, Any]]
-```
-
-#### 4.2.3 Agent (`servers/agent/server.py`)
+#### 4.2.2 Agent (`servers/agent/server.py`)
 
 The class is assembled from one mixin per responsibility (`servers/agent/mixins/`: the run and
 its phases, the step loop, LLM selection, prompts, usable tools, live state, persistence, the
@@ -250,7 +226,7 @@ class Agent(ToolServer):
     ) -> AsyncGenerator[dict, None]
 ```
 
-#### 4.2.4 Initialization Service (`services/initialization_service.py`)
+#### 4.2.3 Initialization Service (`services/initialization_service.py`)
 
 **Responsibilities:**
 - Centralized bootstrap for all entry points (API, CLI, lightweight runner)
@@ -264,7 +240,7 @@ class Agent(ToolServer):
 - Provides specialized helpers (`initialize_for_api`, `initialize_for_cli`, `bootstrap_and_inject`)
 - Ensures consistent dependency graph for sub-agent management and hooks
 
-#### 4.2.5 Plugin Registry (`plugins/discovery.py`, `plugins/tool_adapter.py`, `runtime.py`)
+#### 4.2.4 Plugin Registry (`plugins/discovery.py`, `plugins/tool_adapter.py`, `runtime.py`)
 
 **Responsibilities:**
 - Plugin discovery (filesystem + config)
@@ -276,7 +252,7 @@ class Agent(ToolServer):
 - Config-based agent registration
 - Lazy initialization support
 
-#### 4.2.6 Tool integration (`tools/integration.py`)
+#### 4.2.5 Tool integration (`tools/integration.py`)
 
 **Responsibilities:**
 - External MCP server connections
@@ -288,7 +264,7 @@ class Agent(ToolServer):
 - External MCP connections live in the `mcp_client` plugin
 - `ToolCache` - Tool list caching
 
-#### 4.2.7 Hook System (`hooks/`)
+#### 4.2.6 Hook System (`hooks/`)
 
 **Responsibilities:**
 - Lifecycle event interception
@@ -312,7 +288,7 @@ timed-out hook is logged and skipped. Global `hooks.overrides` accept an exact
 `plugin.hook` key or a plugin-wide `plugin` key (the exact key wins) and set
 `enabled` / `timeout` / `order`; `hooks.enabled: false` disables all hooks.
 
-#### 4.2.8 Configuration System (`config/`)
+#### 4.2.7 Configuration System (`config/`)
 
 **Responsibilities:**
 - Multi-file YAML loading

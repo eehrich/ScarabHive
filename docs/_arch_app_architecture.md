@@ -100,7 +100,6 @@ sees which session), `agent_access.py` (an agent's `min_role`), `database.py`
 | `BackgroundJobManager` | Every streamed run is a job: its event buffer, followers, reconnect, `cancel_job` |
 | `ToolServerService` | Status of tool servers and tools (`GET /tools/status`, `agent-cli mcp list`, `status`, `test`) |
 | `ToolService` | `list_tools` for `agent-cli mcp tools`; unused by the API |
-| `AgentService` | A stub, not used by any route |
 | `config_reload` | `POST /admin/reload-config` and `agent-cli reload` |
 | `system_status` | What the System panel shows (`GET /admin/system`) and the commit the process started from |
 
@@ -380,9 +379,8 @@ user store -- there is no list of keys in the configuration.
 - **Run logic in the route modules:** `/run` and `/events` call
   `Agent.run_events` themselves and share their steps through
   `api/run_start.py` and `api/session_writes.py`, with process state in the job
-  manager and session presence. The `AgentService` that was meant to hold this
-  logic is a stub; reuse between API and CLI happens one level lower, in
-  `InitializationService`, `SessionService` and `Agent.run_events`.
+  manager and session presence. Reuse between API and CLI happens one level
+  lower, in `InitializationService`, `SessionService` and `Agent.run_events`.
 - **Routers and an `AppContext`, not closures:** the routes were closures in
   `build_app` (some 3700 lines of it) and shared what they captured there. They
   are module-level handlers in `api/*_routes.py` now, and what they shared is

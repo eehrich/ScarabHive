@@ -1,11 +1,7 @@
-"""The OS locks on the lock files, and the few bytes written into them.
+"""The OS locks on the lock files, and the few bytes written into them: every platform difference of the locking.
 
-A lock file is held by an OS lock on it, not by its existence: flock on POSIX,
-msvcrt.locking on Windows, and the OS lets go however the process ends. Nothing
-here asks which session a file belongs to: it opens and locks a file another
-process may delete at any moment, deletes one it holds, and reads and writes the
-JSON in it. Its own module because every platform difference of the locking is
-in it: the rules over the files (presence.py) read the same on both.
+A lock file is held by an OS lock on it, not by its existence: flock on POSIX, msvcrt.locking on Windows, and the OS
+lets go however the process ends. Another process may delete the file at any moment.
 """
 from __future__ import annotations
 
@@ -13,7 +9,7 @@ import json
 import os
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional, TypeVar
 
 if os.name == "nt":
     import msvcrt
@@ -23,11 +19,10 @@ else:
 # Windows locks are mandatory: the lock sits on a byte far past the content,
 # so other processes can still read what the file says.
 _LOCK_BYTE = 1 << 30
-# A delete is through in microseconds, and this wait is spent under the store's
-# own guard: short, and often enough that twenty of them are still a fifth of a
-# retry.
+# Short: a delete is through in microseconds, and the wait is spent under the store's own guard.
 _DELETE_WAIT = 0.002
 _BINARY = getattr(os, "O_BINARY", 0)
+_Answer = TypeVar("_Answer")
 
 
 def _lock(fd: int) -> bool:
@@ -69,35 +64,29 @@ def _unlink(path: Path) -> None:
         pass
 
 
+def _past_a_refusal(call: Callable[[], _Answer], attempts: int = 20) -> _Answer:
+    """``call()``, asked again while Windows refuses it: a name whose delete is not through cannot be opened, a file
+    another handle has open cannot be moved. POSIX knows neither; a refusal there is the directory's, raised at once."""
+    for _ in range(attempts - 1):
+        try:
+            return call()
+        except PermissionError:
+            if os.name != "nt":
+                raise
+            time.sleep(_DELETE_WAIT)
+    return call()
+
+
 def _open_locked(path: Path, attempts: int = 20) -> Optional[int]:
     """The lock file, created if missing, opened and locked by a new handle;
     None while another handle holds it.
 
     Bounded on purpose: every attempt means the file was deleted under this
-    one -- between the open and the lock, or while it was being opened -- and a
-    filesystem that keeps answering that way would spin here forever instead of
-    letting the run report it.
+    one, and a filesystem that keeps answering that way would spin here forever
+    instead of letting the run report it.
     """
-    refused = None
     for _ in range(attempts):
-        try:
-            fd = os.open(path, os.O_RDWR | os.O_CREAT | _BINARY)
-        except PermissionError as exc:
-            # Windows, while the file is on its way out: a probe found it held
-            # by nobody and dropped it (_drop), and until that delete is through
-            # the name can be opened by no one. Measured on one session with six
-            # holders and two askers: 52 holds in six seconds were refused this
-            # way -- and a refused hold does not stop the run, it lets it write
-            # the session with nothing to keep a second run out.
-            #
-            # Windows only: POSIX deletes a name at once, so a refusal there is
-            # the directory's, and waiting would only put it off.
-            if os.name != "nt":
-                raise
-            refused = exc
-            time.sleep(_DELETE_WAIT)
-            continue
-        refused = None
+        fd = _past_a_refusal(lambda: os.open(path, os.O_RDWR | os.O_CREAT | _BINARY))
         if not _lock(fd):
             os.close(fd)
             return None
@@ -106,8 +95,6 @@ def _open_locked(path: Path, attempts: int = 20) -> Optional[int]:
         # Deleted between the open and the lock (only POSIX deletes an open
         # file): that file no longer belongs to the session.
         _unlock_and_close(fd)
-    if refused is not None:
-        raise refused   # not a delete in progress after all: the file cannot be opened at all
     raise OSError(f"{path} is replaced faster than it can be locked")
 
 

@@ -237,12 +237,10 @@ async def _job(request_id: str, readers: int, unread_for: float = 0.0) -> asynci
         yield {"type": "status", "message": "working"}
         await done.wait()
 
-    manager = get_background_job_manager()
-    await manager.create_job(request_id=request_id, user_id="alice", agent_name="approval_agent",
-                             session_id=None, agent_runner=runner)
+    job = await get_background_job_manager().create_job(
+        request_id=request_id, user_id="alice", agent_name="approval_agent", session_id=None, agent_runner=runner)
     for _ in range(readers):
-        await manager.increment_sse_client(request_id)
-    job = await manager.get_job(request_id)
+        job.reader_came()
     if not readers:
         job.unread_since = time.monotonic() - unread_for
     assert job.sse_client_count == readers, "fixture: the job's readers"
@@ -447,7 +445,7 @@ class TestUnattended:
         agent.llm = model
 
         async def tab_closed(question, event):
-            await get_background_job_manager().decrement_sse_client(root)
+            (await get_background_job_manager().get_job(root)).reader_left()
 
         try:
             events = await asyncio.wait_for(_run(agent, root, answer=tab_closed), 10)
@@ -471,7 +469,7 @@ class TestUnattended:
         agent.llm = _Model([_call("c1", "one")])
 
         async def reloaded_and_answers(question, event):
-            await get_background_job_manager().increment_sse_client(root)
+            (await get_background_job_manager().get_job(root)).reader_came()
             plugin.broker.answer(question["id"], "allow_once")
 
         try:
@@ -489,12 +487,12 @@ class TestUnattended:
         probe = _Probe()
         agent = _agent(probe, {"gone_after_seconds": 5, "ask_timeout": 20})
         agent.llm = _Model([_call("c1", "one")])
-        manager = get_background_job_manager()
+        job = await get_background_job_manager().get_job(root)
 
         async def reload_then_answer(question, event):
-            await manager.decrement_sse_client(root)
+            job.reader_left()
             await asyncio.sleep(1.2)   # more than one reader poll, less than the grace
-            await manager.increment_sse_client(root)
+            job.reader_came()
             plugin.broker.answer(question["id"], "allow_once")
 
         try:

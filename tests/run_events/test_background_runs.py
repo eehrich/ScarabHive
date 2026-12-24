@@ -3,6 +3,8 @@ sub-session the chat reads like a sub-agent's run, and as a run in the run event
 session whose turn started it."""
 import asyncio
 import logging
+import sqlite3
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +12,7 @@ import pytest
 from agent_system import app_state, run_events
 from agent_system.core import background_runs
 from agent_system.core.background_runs import BackgroundRun
+from agent_system.plugins import sqlite_guard
 from agent_system.plugins.agent_tasks import cancel_run
 from agent_system.run_events import RunEventBus, RunEventStore
 from agent_system.services.session_manager import SessionManager
@@ -312,6 +315,29 @@ async def test_a_session_read_while_its_run_works_has_the_steps_not_written_yet(
 async def _end(run, parent, **kwargs):
     return await BackgroundRun.ended(system_config=AUTH_ON, parent=parent, user_id=USER, run_id=run.run_id,
                               agent="claude_code", task="fix the parser", session_id=run.session_id, **kwargs)
+
+
+async def test_an_end_asked_for_again_by_a_new_process_opens_the_run_events_off_the_loop(sessions, store, monkeypatch):
+    """Its first use of them may be this one. Opening them writes to their file: on the loop, everything else stood
+    still for as long as another process was writing there."""
+    manager, parent = sessions
+    run, _ = await _opened(manager, parent)
+    await run.close("done", "Fixed.")
+    opening = threading.Event()
+    monkeypatch.setattr(run_events, "data_path", lambda *parts: opening.set() or store.path)
+    monkeypatch.setattr(sqlite_guard, "BUSY_MS", 1000)
+    run_events.use_run_events(None, RunEventBus())
+    writer = sqlite3.connect(store.path, isolation_level=None)
+    writer.execute("BEGIN IMMEDIATE")
+    try:
+        ending = asyncio.create_task(_end(run, parent, state="done", answer="Fixed."))
+        while not opening.is_set() and not ending.done():
+            await asyncio.sleep(0.01)
+        assert opening.is_set(), "fixture: nothing opened them"
+        writer.execute("COMMIT")
+        assert await ending, "the other process could not finish: the loop waited for it, and it for the loop"
+    finally:
+        writer.close()
 
 
 async def test_an_end_asked_for_again_changes_nothing(sessions, store):

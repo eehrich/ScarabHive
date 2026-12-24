@@ -1,26 +1,8 @@
-"""The turns agents run, told as runs: who works now, on which step, below whom.
+"""The turns agents run, told as runs (docs/run_events.md, "Turns"): who works now, on which step, below whom.
 
-A panel's AI task and work that outlives its turn already say so in the run events (``agent_system.run_events``:
-``plugins/agent_tasks.py``, ``core/background_runs.py``). A turn in a chat and a sub-agent's run did not: that a
-session was at work showed as a dot beside it, what it was doing only inside its chat, at the place of the call --
-and a sub-agent three levels down nowhere else at all.
-
-Here every turn is a run, under the id of the session it works in (as a panel's run is), with the session whose
-turn started it as ``parent_session``: a chat's turn (``source`` ``chat``) and, below it, the sub-agents it called
-(``sub_agent``), theirs below them. Its steps are the model thinking and the tools it calls, in a line each; its
-end is how the turn ended. One session, one run: its next turn begins the same run again.
-
-Told where a person is at it. The process says so at its start (``report_turns``: the server, agent-cli), and of
-its turns those a person started are told -- a turn somebody attends (a chat in the browser or at the terminal, a
-session woken for its person) -- with whatever runs below a run that is told. What a program sends the server (a
-worker's job, a call through the OpenAI API) and what runs below it tells nothing: jobs by the thousand have their
-own view, and the run events are one file every process writes. ``AGENT_TURN_RUNS=0`` silences a process that
-would tell, ``=1`` makes any process tell every turn.
-
-Work that outlives the turn that started it (a state machine a panel's task started, resumed by a later process
-after a restart) has nobody above it told any more: the panel's run ended with the process that held it. Such work
-says whose it is with ``telling_below(session)`` -- the turns started in it are told below that session all the
-same, as they were before the restart, provided that session was told once (a worker's machine never was).
+A turn is a run under the id of the session it works in, with the session whose turn started it as its parent; a
+session's next turn begins the same run again. Told are the turns a person started and whatever runs below a run that
+is told: what a program sends the server has its own view, and the run events are one file every process writes.
 
 A view, never the turn's master: whatever fails here is logged, and the turn goes on.
 """
@@ -35,7 +17,7 @@ import threading
 from typing import Any, Iterator, Optional
 
 from agent_system.core.background_runs import run_who
-from agent_system.run_events import TURN_SOURCES, RunReporter, reporter_for, run_event_store
+from agent_system.run_events import TURN_SOURCES, RunReporter, in_store, reporter_for
 
 logger = logging.getLogger(__name__)
 
@@ -53,9 +35,8 @@ _on = False
 _every = False
 #: The turns of this process at work, by session id.
 _TURNS: dict[str, "Turn"] = {}
-#: The process's background jobs (services/background_job_manager.py), which a turn of the server runs as: who reads
-#: a job, and how one is stopped. Registered by the manager as it is made -- this layer imports none above it; None
-#: where nothing runs as a job (agent-cli).
+#: The process's background jobs (services/background_job_manager.py), which a turn of the server runs as. Registered
+#: by the manager as it is made -- this layer imports none above it; None where nothing runs as a job (agent-cli).
 _jobs: Any = None
 #: The end being written for a session's turn (RunReporter.end_detached): the session's next turn waits for it --
 #: begun before that end was written, the end would end the new turn.
@@ -67,10 +48,10 @@ _BELOW: contextvars.ContextVar[str] = contextvars.ContextVar("turn_runs_below", 
 
 @contextlib.contextmanager
 def telling_below(session_id: Optional[str], *, keep: bool = False) -> Iterator[None]:
-    """The turns started in this context (and the tasks it starts) are told below ``session_id`` -- work a person
-    started that goes on without the run that started it (a state machine resumed after a restart). Nothing for
-    an empty ``session_id``; in a process that tells nothing (``telling``) nothing is told all the same.
-    ``keep``: a session named further out stays -- the work in between may never have been told itself."""
+    """The turns started in this context (and the tasks it starts) are told below ``session_id``, provided it was told
+    once: for work a person started that goes on without the run that started it (a state machine resumed after a
+    restart), which has no run at work above it. Nothing for an empty ``session_id``. ``keep``: a session named
+    further out stays -- the work in between may never have been told itself."""
     if not session_id or (keep and _BELOW.get()):
         yield
         return
@@ -90,9 +71,8 @@ def keep_jobs(manager: Any) -> None:
 def report_turns(on: bool = True, *, every: bool = False) -> None:
     """Said once by a process a person may be at (the server, agent-cli): its turns are told as runs.
 
-    ``every``: said by a process that runs one turn for a person who is not at it -- a session woken for its
-    person as an agent-cli of its own. Nobody started that turn at this process, so it counted as nobody's and
-    was told nowhere: the session list said the session was at work, what works now said it had ended."""
+    ``every``: also the turns nobody at this process started -- for one that runs a single turn for a person who is
+    not at it, a session woken as an agent-cli of its own."""
     global _on, _every
     _on, _every = on, every
 
@@ -174,9 +154,8 @@ async def started(*, agent: str, system_config: Any, session_id: str, user_id: s
     reporter: Optional[RunReporter] = None
     try:
         if not above_told and below:
-            # Told for the work it belongs to, below the session that work names -- one that was told once (a
-            # panel's task, a chat's turn): a worker's machine was never told, and its agents stay untold too.
-            if which != "all" and await asyncio.to_thread(run_event_store().run, below) is None:
+            # Told below the session its work names, if that one was told once: a program's never was.
+            if which != "all" and await in_store(lambda store: store.run(below)) is None:
                 return None
             parent = below
         before = _ENDING.get(session_id)
@@ -184,7 +163,8 @@ async def started(*, agent: str, system_config: Any, session_id: str, user_id: s
             await asyncio.to_thread(before.join, 30.0)
         reporter = RunReporter(session_id, agent, who=run_who(system_config, user_id), title=title_of(task),
                                source=SUB_AGENT if parent else CHAT, task=TASK, parent=parent, listed=False)
-        row = await asyncio.to_thread(reporter.store.run, session_id)
+        # The store asked for inside the thread: its first use opens it, and waits for its file
+        row = await asyncio.to_thread(lambda: reporter.store.run(session_id))
         if row is not None and row["needs_you"] and row["source"] not in TURN_SOURCES:
             return None
         # Not cut off half way: cancelled while the start is being written, the run would stand at work with
@@ -205,7 +185,7 @@ async def started(*, agent: str, system_config: Any, session_id: str, user_id: s
         reporter.keep_alive()
         turn = _TURNS[session_id] = Turn(reporter, attended, request_id)
         return turn
-    except Exception:  # noqa: BLE001 - see the module docstring
+    except Exception:
         logger.exception("turn in %s: not told as a run", session_id)
         return None
 
@@ -281,7 +261,7 @@ def ended(turn: Optional[Turn], session_id: str, results: dict[str, Any], cancel
             turn.end("failed", str(errors[-1]), seen=bool(turn.reporter.parent) or turn.watched())
         else:
             turn.end("cancelled")
-    except Exception:  # noqa: BLE001 - see the module docstring
+    except Exception:
         logger.exception("turn in %s: its end was not told", session_id)
 
 

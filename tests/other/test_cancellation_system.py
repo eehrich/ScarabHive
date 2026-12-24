@@ -165,6 +165,28 @@ class TestCancellationManager:
         # Cleanup
         task.cancel()
     
+    @pytest.mark.asyncio
+    async def test_a_task_that_ended_is_let_go(self, manager):
+        """A plugin registers a task to have it cut with its run, and nothing unregisters it: every finished task stayed
+        with its result for the life of the process."""
+        async def work():
+            return "a large result"
+
+        first = asyncio.create_task(work())
+        manager.register_task("r1_bg", first)
+        await first
+        await asyncio.sleep(0)
+        assert manager._tasks == {}
+
+        # the end of an earlier task under an id says nothing of the one that has it now
+        second, third = asyncio.create_task(work()), asyncio.create_task(asyncio.sleep(60))
+        manager.register_task("r1_bg", second)
+        manager.register_task("r1_bg", third)
+        await second
+        await asyncio.sleep(0)
+        assert manager._tasks == {"r1_bg": third}
+        third.cancel()
+
     async def test_a_cancelled_run_stops_the_work_bound_to_its_session(self, manager):
         """Work that outlived an earlier run of the session (a background sub-agent) is not under this run's
         prefix; bound to the session, a cancel of any run of it -- or of a run above it -- stops it, once."""

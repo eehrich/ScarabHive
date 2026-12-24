@@ -340,10 +340,9 @@ class RemoteProcessManager:
         # The capture task notices the end, records it and releases the
         # connection; it is not raced here.
         #
-        # Killing it IS dealing with it. get_output was the only thing that set
-        # this flag, and nobody reads the output of a command they just ended --
-        # so an armed wake went on ringing for its full five minutes and then
-        # started a whole agent-cli run to report a death the caller ordered.
+        # Killing it is dealing with it: nobody reads the output of a command they
+        # just ended, and the armed wake would start a run to report an end the
+        # caller ordered.
         proc_info["read_after_finish"] = True
         logger.info(f"Signalled background command {process_id} with {signal_used}")
         return {"status": "success", "process_id": process_id, "signal": signal_used}

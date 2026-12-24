@@ -20,10 +20,6 @@ def register_mark(name: str, version: Callable[[], str]) -> None:
     _marks[name] = version
 
 
-def unregister_mark(name: str) -> None:
-    _marks.pop(name, None)
-
-
 def mark_names() -> list[str]:
     return list(_marks)
 
@@ -37,7 +33,7 @@ def mark_versions(names: Iterable[str]) -> dict[str, str]:
             continue
         try:
             versions[name] = str(version())
-        except Exception as e:  # noqa: BLE001 -- a broken reader costs its own mark, not the stream
+        except Exception as e:  # a broken reader costs its own mark, not the stream
             logger.warning("Change mark %s could not be read: %s", name, e)
             versions[name] = "0"
     return versions

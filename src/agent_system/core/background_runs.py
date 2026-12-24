@@ -1,25 +1,10 @@
-"""Work that outlives the turn that started it, kept where the chat finds it again.
+"""Work that outlives the turn that started it (a coding CLI that runs for an hour), kept where the chat finds it
+again (docs/run_events.md, "Background runs").
 
-A tool may start work that goes on after its call has answered -- a coding CLI that runs for an hour, a command in
-the background. While the turn that started it streams, its view is the box under the call (relay_run_event); once
-that turn has ended, nothing listened any more, and a viewer who came back saw nothing: not that it ran, not what it
-did, no way to stop it.
-
-A ``BackgroundRun`` keeps that work in two places the chat already reads:
-
-- a **sub-session** of the session whose turn started it: its task first, under the run's request id, then its steps
-  as an agent's are stored (an assistant message per step, its tool calls keyed by the request ids they ran under,
-  their results, its answer). The session's ``/children`` lists it by that id, and the chat hangs it under the call
-  that started it, as it hangs a sub-agent's run (attachStoredSubRuns). Written within ``SAVE_S`` of each tool
-  result, and at the end.
-- a **run** in the run events (``agent_system.run_events``): its state, the step it is on, a heartbeat while it
-  works, its end -- under the sub-session's id, with the session it works below (``parent_session``). A run whose
-  process died is ended by the store's sweep; ``/api/sessions/active`` reports the runs still held below the sessions
-  it is asked about, and ``POST /api/agent-runs/{id}/cancel`` stops one through the ``on_cancel`` its owner gave.
-
-The parent session lists its runs in ``metadata.background_runs`` (sub-session id -> run id, agent, task, state) --
-not in ``sub_agents``: the sub-agent manager shows that list to the model before every call and counts it against
-its limits. A parent not on disk yet (a new chat's first turn saves it at its end) is listed at a later save.
+A ``BackgroundRun`` keeps it as a sub-session of the session whose turn started it, its steps stored as an agent's
+are, and as a run in the run events under that sub-session's id. The parent lists it in
+``metadata.background_runs``, not in ``sub_agents``: the sub-agent manager shows that list to the model and counts it
+against its limits.
 
 A view, never the work's master: whatever fails here is logged, and the work goes on.
 """
@@ -191,7 +176,7 @@ class BackgroundRun:
             run._reporter.keep_alive()
             _RUNS[run.session_id] = run
             return run
-        except Exception:  # noqa: BLE001 - see the module docstring
+        except Exception:
             logger.exception("background run %s: its view could not be opened", run_id)
             return None
 
@@ -208,26 +193,24 @@ class BackgroundRun:
                 try:
                     async with run._lock():
                         kept = await run._service.session_manager.load_session(user_id, session_id)
-                except Exception:  # noqa: BLE001 - its sub-session is gone (deleted with its chat): the run ends
+                except Exception:  # its sub-session is gone (deleted with its chat): the run ends
                     run._service = None
                 else:
                     if ((kept.get("metadata") or {}).get("background") or {}).get("state") in ENDED:
                         # Its end is written already -- by one that died before the run events heard of it, or
                         # before it removed what asks for the end again. Nothing is written twice; the run
                         # events are told where they say something else.
-                        store = run._reporter.store
-                        row = await asyncio.to_thread(store.run, session_id)
+                        row = await asyncio.to_thread(lambda: run._reporter.store.run(session_id))
                         if row is None or (row["state"] == state
-                                           and not await asyncio.to_thread(_cut_off, store, row)):
+                                           and not await asyncio.to_thread(_cut_off, run._reporter.store, row)):
                             return True
                         run._service = None
                     else:
                         run._messages = list(kept.get("messages") or run._messages)
-            # Ended where this process held no view, it may have been ended for it already: the sweep of a store a
-            # restart opened ends what a dead process held, as interrupted. Its own end is the one that counts.
+            # The sweep may have ended it already, as interrupted: its own end is the one that counts.
             run._again = True
             return await run.close(state, answer, reason)
-        except Exception:  # noqa: BLE001 - see the module docstring
+        except Exception:
             logger.exception("background run %s: its end was not kept", run_id)
             return False
 
@@ -284,7 +267,7 @@ class BackgroundRun:
                     if label:
                         line["message"] = str(label)[:MAX_LINE_CHARS]
                 self._save_soon()
-        except Exception:  # noqa: BLE001 - see the module docstring
+        except Exception:
             logger.exception("background run %s: an event was not kept", self.run_id)
 
     def _at_step(self, number: Any) -> dict[str, Any]:
@@ -310,7 +293,7 @@ class BackgroundRun:
                 return
             try:
                 await self._save()
-            except Exception:  # noqa: BLE001 - see the module docstring
+            except Exception:
                 # once: a sub-session deleted with its chat fails every save from here on
                 (logger.debug if self._save_failed else logger.exception)(
                     "background run %s: its steps were not kept", self.run_id)
@@ -328,8 +311,7 @@ class BackgroundRun:
         if _RUNS.get(self.session_id) is self:
             del _RUNS[self.session_id]
         try:
-            # Close any still-open status_lines across self._messages (covers both live
-            # self._open_lines and persisted start-phase lines settled later via ended()).
+            # All messages, not only the lines this process opened: ended() settles those of a stored run too.
             now = _now()
             for msg in self._messages:
                 for line in msg.get("status_lines") or ():
@@ -344,11 +326,11 @@ class BackgroundRun:
                                                    and not last.get("tool_calls")):
                 self._messages.append(_message("assistant", answer))
             await self._save()
-        except Exception:  # noqa: BLE001 - see the module docstring
+        except Exception:
             logger.exception("background run %s: its end was not kept", self.run_id)
         try:
             await self._list(state, reason)    # also where the save failed: the chat reads how it ended from here
-        except Exception:  # noqa: BLE001 - see the module docstring
+        except Exception:
             logger.exception("background run %s: its end was not listed", self.run_id)
         if self._again and await self._reporter.started(tries=END_TRIES) is None:
             return False      # still ended as something else there: an end is refused on an ended run
@@ -413,7 +395,7 @@ class BackgroundRun:
             await self._service.session_manager.update_session_metadata(
                 self.user_id, self.parent, {METADATA_KEY: {self.session_id: self._entry}}, touch=False)
             self._parent_listed = True
-        except Exception as exc:  # noqa: BLE001 - not there yet, as a new chat's first turn is not
+        except Exception as exc:  # not there yet, as a new chat's first turn is not
             self._parent_listed = False
             logger.debug("background run %s: not listed in %s yet: %s", self.run_id, self.parent, exc)
             if self._closed and self not in _LISTING:

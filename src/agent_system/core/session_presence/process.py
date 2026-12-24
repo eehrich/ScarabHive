@@ -1,12 +1,5 @@
-"""The processes presence deals with: whether one still runs, and the woken run.
-
-``alive`` tells a process that runs from one that is gone, or was replaced by
-another under the same pid (coding_cli asks it about its own runs as well).
-The rest is what starting a woken run takes: its depth in the wake chain, the
-agent-cli command, the log its stderr goes to, and the start itself. Its own
-module because it is the one part that starts anything: SessionPresence.notify
-(presence.py) decides WHETHER a session is woken, and this is HOW.
-"""
+"""The processes presence deals with: whether one still runs, and how a woken run is started (its depth in the wake
+chain, the command, its log). Whether a session is woken is SessionPresence.notify's decision (presence.py)."""
 from __future__ import annotations
 
 import logging
@@ -28,8 +21,7 @@ if os.name == "nt":
     import ctypes
     import msvcrt
 
-    # A handle is a pointer: read back as the default c_int it would be cut in
-    # half on 64-bit, and the file the cut value names is not the one opened.
+    # A handle is a pointer: read back as the default c_int it would be cut in half on 64-bit.
     _CreateFileW = ctypes.windll.kernel32.CreateFileW
     _CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
                              ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
@@ -44,12 +36,8 @@ INPUT_WAITING = "input is waiting for this session"
 
 
 def wake_text(reasons: Sequence[str] = ()) -> str:
-    """What a woken turn is told: why it was woken, as the rings said (SessionPresence.take_for_wake).
-
-    A ring for work that ended names it -- "your wait of 600 s (the build)", "sub-agent ab12" -- and the turn
-    used to be told "input is waiting" for it all the same, looking for input that was never written. Input,
-    or a ring that named nothing, is WAKE_TASK as before.
-    """
+    """What a woken turn is told: why it was woken, as the rings said (SessionPresence.take_for_wake). A ring for work
+    that ended names it ("sub-agent ab12"); input, or a ring that named nothing, is WAKE_TASK."""
     named = [reason for reason in reasons if reason and reason != INPUT_WAITING]
     if not named:
         return WAKE_TASK
@@ -65,9 +53,8 @@ def alive(pid: Optional[int], started: Optional[float] = None) -> bool:
         return False
     try:
         process = psutil.Process(pid)
-        # Windows has no zombies, and status() there walks every process of the system (135 ms against 0.1 for pids(),
-        # measured with 725 processes; callers ask from the event loop). What it told beyond zombies: an ended process
-        # whose handle someone holds, and whose exit code happens to read as still active, is not in that list.
+        # Windows has no zombies, and status() there walks every process of the system, too slow for the event loop.
+        # pids() leaves out an ended process whose handle someone holds, which Process(pid) still finds.
         if os.name == "nt":
             if pid not in psutil.pids():
                 return False
@@ -88,10 +75,9 @@ def _own_start() -> float:
         return 0.0
 
 
-#: The depth of a run woken inside this process (api/woken_runs.py), and of every task it starts: its tool calls,
-#: sub-agents and the work they leave running inherit the context, so a ring for that work is judged at the depth
-#: of the run it came from -- through the MCP gateway too, a value of the run (run_value). A woken PROCESS carries
-#: its depth in HIVE_WAKE_DEPTH instead.
+#: The depth of a run woken inside this process (api/woken_runs.py). Everything it starts inherits the context, through
+#: the MCP gateway too (run_value), so a ring for that work is judged at the depth of the run it came from. A woken
+#: PROCESS carries its depth in HIVE_WAKE_DEPTH instead.
 _WOKEN_DEPTH: ContextVar[int] = run_value(ContextVar("hive_woken_depth", default=0))
 
 
@@ -100,23 +86,22 @@ def woken_at(depth: int) -> None:
     _WOKEN_DEPTH.set(depth)
 
 
-def woken_process() -> bool:
-    """Whether this PROCESS is a woken run (``agent-cli run --woken``): one that ends with its turn and takes the
-    work it starts with it. Not a turn woken inside the API (woken_at), whose process goes on."""
-    try:
-        return int(os.environ.get(WAKE_DEPTH_ENV) or 0) > 0
-    except ValueError:
-        return False
-
-
-def wake_depth() -> int:
-    inside = _WOKEN_DEPTH.get()
-    if inside:
-        return inside
+def _process_depth() -> int:
     try:
         return int(os.environ.get(WAKE_DEPTH_ENV) or 0)
     except ValueError:
         return 0
+
+
+def woken_process() -> bool:
+    """Whether this PROCESS is a woken run (``agent-cli run --woken``): one that ends with its turn and takes the
+    work it starts with it. Not a turn woken inside the API (woken_at), whose process goes on."""
+    return _process_depth() > 0
+
+
+def wake_depth() -> int:
+    """How many wakes led to the run of the current task."""
+    return _WOKEN_DEPTH.get() or _process_depth()
 
 
 #: (session id, user) of every session this process has run.
@@ -129,34 +114,21 @@ def runs_here(session_id: str, user_id: str) -> None:
 
 
 def wake_command(session_id: str, user_id: str) -> list[str]:
-    """agent-cli continuing the session from its file, on its stored agent and
-    profile. --woken is what lets it step aside quietly when the session turns
-    out to be taken: nobody typed this command, so nobody is waiting for it."""
+    """agent-cli continuing the session from its file, on its stored agent and profile. --woken: it steps aside
+    quietly when the session turns out to be taken."""
     # -P: not the folder it starts in first on the module path, which its commands may write.
     return [sys.executable, "-P", "-m", "agent_system.agent_cli", "--raw", "run", WAKE_TASK,
             "--session", session_id, "--session-user", user_id, "--woken"]
 
 
 def _wake_log() -> Any:
-    """Where a woken run's stderr goes, or DEVNULL when that cannot be opened.
-
-    It used to go to DEVNULL together with stdout, and that is how a failed
-    wake became unfalsifiable: the process starts, ``notify`` answers
-    ``woke_session``, and whatever the run says on its way down -- a traceback
-    at import, a tool server that will not build, "5 consecutive empty
-    responses" -- is written to a handle that discards it. Somebody looking for
-    a wake that did not work had nowhere to look.
-
-    Appended to, never truncated: two wakes can overlap. stdout stays
-    discarded -- that is the run's ANSWER, it belongs in the session file, and
-    a ``--raw`` run writes a great deal of it.
-    """
+    """Where a woken run's stderr goes, the one place that says why a wake failed; DEVNULL when it cannot be opened.
+    Appended to: two wakes can overlap. Not its stdout, the answer, which is in the session file."""
     try:
         path = PROJECT_ROOT / "logs" / "agent-wake.log"
         path.parent.mkdir(parents=True, exist_ok=True)
         return _append_handle(path)
     except OSError as exc:
-        # A wake nobody can log is still a wake worth starting.
         logger.warning("Session presence: no wake log (%s); stderr is discarded", exc)
         return subprocess.DEVNULL
 
@@ -168,16 +140,10 @@ _OPEN_ALWAYS = 4
 
 
 def _append_handle(path: Path) -> Any:
-    """A handle whose every write lands at the end, whatever other handles do.
+    """A handle whose every write lands at the end, whatever other handles do, in the child that inherits it too.
 
-    Two overlapping wakes each open the log and hand their handle to a child.
-    On Windows ``open(path, "ab")`` asks for the general write right and keeps
-    its own offset, so the second wake writes over the first -- measured, the
-    first wake kept 0 of its 200 lines, and the log exists for exactly the wake
-    that went wrong. FILE_APPEND_DATA is the right that appends in the file
-    system instead, which is what the inherited handle carries into the child;
-    what the C runtime does to make "ab" look like appending stays behind in
-    this process. On POSIX O_APPEND is that guarantee already.
+    On Windows ``open(path, "ab")`` appends only in this process's C runtime: a child writes at the handle's own
+    offset, over the lines of a wake beside it. FILE_APPEND_DATA appends in the file system, as O_APPEND does.
     """
     if os.name != "nt":
         return open(path, "ab")
@@ -192,22 +158,16 @@ def _append_handle(path: Path) -> Any:
 def spawn_wake(session_id: str, user_id: str, depth: int) -> tuple[int, float]:
     """Start the woken run on its own, out of sight; returns its (pid, create_time).
 
-    CREATE_NO_WINDOW, not DETACHED_PROCESS: a detached process has no console,
-    and Windows gives every console program it starts a window of its own --
-    a woken run would open one per stdio tool server, in the user's face.
-
-    Out of sight is not the same as unobservable: its stderr goes to a file
-    (see :func:`_wake_log`), because a wake that fails silently cannot be told
-    from one that never happened.
+    CREATE_NO_WINDOW, not DETACHED_PROCESS: a detached process has no console, and Windows would open a window for
+    every console program it starts, one per stdio tool server.
     """
     detach = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
               if os.name == "nt" else {"start_new_session": True})
     env = {**os.environ, WAKE_DEPTH_ENV: str(depth)}
     from ...auth import security  # here only: the auth stack is no concern of a process that never wakes
     if security.AUTH_ENFORCED or config_settings.AUTH_REQUIRED_BY_WAKER:
-        # The run reads the config from disk, where auth may be off by now while this API still enforces it
-        # (until a restart): it acts for a user of this API and judges them as the API does (config.settings).
-        # A run such an API woke passes it on to the runs it wakes.
+        # The run reads the config from disk, where auth may be off by now while this API enforces it until a restart.
+        # It acts for a user of this API and judges them as the API does, and so do the runs it wakes.
         env[config_settings.AUTH_REQUIRED_ENV] = "1"
     if env.get("PYTHONPATH"):
         env["PYTHONPATH"] = python_path()
@@ -216,7 +176,7 @@ def spawn_wake(session_id: str, user_id: str, depth: int) -> tuple[int, float]:
     start = launch_dir() if (session_id, user_id) in _ran_here else PROJECT_ROOT
     errors = _wake_log()
     try:
-        # out of the job an API on a console of its own dies with (own_console)
+        # Out of the job an API on a console of its own dies with.
         process = own_console.popen_outliving(
             wake_command(session_id, user_id), cwd=start if start.is_dir() else PROJECT_ROOT,
             env=env,
@@ -224,8 +184,7 @@ def spawn_wake(session_id: str, user_id: str, depth: int) -> tuple[int, float]:
             memory_limited=False,   # an agent run, as unlimited as the API that woke it
             **detach)
     finally:
-        # The child has its own handle by now; this one would otherwise be held
-        # for the life of the API process, one per wake.
+        # The child has its own handle by now.
         if errors is not subprocess.DEVNULL:
             errors.close()
     try:

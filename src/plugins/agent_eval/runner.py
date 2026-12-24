@@ -30,6 +30,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence
 
 from agent_system.paths import DATA_DIR_ENV, PROJECT_ROOT, data_path, python_path
 from agent_system.utils import path_sandbox
+from agent_system.utils.proctree import process_start
 
 from . import store
 from .checks import product_of, run_check
@@ -120,7 +121,7 @@ def _run_suite(suite: Suite, suite_path: str | Path, run_id: Optional[str], arms
             "suite_sha": hashlib.sha256(Path(suite_path).read_bytes()).hexdigest(),
             "agent": suite.agent, "arms": [*suite.arms, *suite.ensembles], "reference_arm": suite.reference_arm,
             "tasks": len(suite.tasks), "repeats": suite.repeats, "status": "running", "started": store.now(),
-            "pid": os.getpid(), "expected_models": expected}
+            "pid": os.getpid(), "pid_started": process_start(os.getpid()), "expected_models": expected}
     store.write_meta(run_id, meta)
     try:
         frozen = {t.id: _setup(suite, t, run_id, progress) for t in suite.tasks if t.setup}

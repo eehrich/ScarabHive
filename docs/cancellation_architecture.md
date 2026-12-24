@@ -162,13 +162,13 @@ The dual design provides:
 
 ## Future Improvements
 
-Potential unification approach (if needed):
-1. Extend CancellationManager to support synchronous checkpoints
-2. Make agent loop check CancellationToken at step boundaries
-3. Remove per-agent event system
-4. **Effort**: 12-16 hours + extensive testing
-5. **Risk**: May introduce subtle timing issues
-6. **Benefit**: Single cancellation mental model
+Potential unification approach (if needed): the step loop asks the run's
+CancellationToken at its boundaries already, before the agent's own event
+(`AgentRequestManager.is_cancelled`), and a run stopped before its token existed
+has it cancelled as it is made. What is left is to remove the per-agent event
+system.
+- **Risk**: May introduce subtle timing issues
+- **Benefit**: Single cancellation mental model
 
 **Recommendation**: Keep current design unless issues arise. Both systems are well-understood and tested.
 

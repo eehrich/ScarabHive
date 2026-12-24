@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from agent_system.core.request_context import current_run_user, register_request_user, release_request_user
+from agent_system.core.request_context import current_run_user, register_request_user, release_request_user_tree
 from agent_system.hooks import HookContext, HookResult, HookType, PluginHook
 from agent_system.hooks.registry import HookRegistry
 from agent_system.llm import hook_notify
@@ -50,8 +50,8 @@ def _manager(metadata_user, registered_user):
 @pytest.fixture(autouse=True)
 def _forget_the_request():
     yield
-    release_request_user("req-1")
-    release_request_user("run-1")
+    release_request_user_tree("req-1")
+    release_request_user_tree("run-1")
 
 
 async def _every_context(manager):

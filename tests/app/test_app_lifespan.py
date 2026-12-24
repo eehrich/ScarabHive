@@ -9,9 +9,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import signal
+import threading
 
 import pytest
 
+from agent_system import run_events
 from agent_system.services import background_job_manager as bjm
 
 pytestmark = pytest.mark.anyio
@@ -54,6 +56,29 @@ async def test_the_apps_lifespan_runs_the_job_cleanup_and_stops_it(app_without_t
         task = manager._cleanup_task
         assert task is not None and not task.done(), "the app runs without its job cleanup"
     assert manager._cleanup_task is None and task.done(), "the job cleanup outlived the app"
+
+
+@pytest.mark.parametrize("opens", [True, False])
+async def test_the_run_events_are_opened_before_the_app_serves_and_off_the_loop(app_without_tools, monkeypatch, opens):
+    """Opened by the first request, on the loop, the store made every request wait for another process that was writing
+    to it. One that cannot be opened is no reason not to start."""
+    opened_in = []
+
+    class Store(run_events.RunEventStore):
+        def __init__(self, *args, **kwargs):
+            opened_in.append(threading.get_ident())
+            if not opens:
+                raise OSError("no room on the disk")
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(run_events, "RunEventStore", Store)
+    run_events.use_run_events(None)
+    try:
+        async with app_without_tools.router.lifespan_context(app_without_tools):
+            assert opened_in, "the first request opens it"
+            assert threading.get_ident() not in opened_in, "opened on the loop"
+    finally:
+        run_events.use_run_events(None)
 
 
 @pytest.fixture

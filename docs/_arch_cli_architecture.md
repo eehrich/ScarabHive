@@ -147,12 +147,12 @@ function per step, each with what it reads and what it hands on.
    cuts off the input; the REPL takes the marker (so that a turn that never
    reaches an LLM call does not trigger an endless loop) and starts a
    turn with `WAKE_TASK`, just as an input would. It takes it with
-   `take_for_wake`, which also changes `<session>.woken`: `wake_session`
+   `take_for_wake`, which also notes the reason in `<session>.woken`: `wake_session`
    (`core/session_presence/wake.py`)
-   repeats its ring while the session is held, and the chat holds it for the
-   whole REPL — without the stamp every repeat was a woken turn of its own
-   (up to 30, ten seconds apart). A woken `agent-cli run --woken` takes the
-   marker the same way. What has already been typed is
+   repeats its ring for as long as the session is held, and the chat holds it
+   for the whole REPL — the note ends the ringing for the reason the turn was
+   told, or every repeat would be a woken turn of its own. A woken
+   `agent-cli run --woken` takes the marker the same way. What has already been typed is
    **not** cut off — `exit()` discards the buffer — and neither is it
    without a line editor: `input()` cannot be interrupted by any thread, and
    that is the redirected case anyway, in which nobody sits at the prompt.

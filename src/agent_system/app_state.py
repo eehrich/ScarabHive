@@ -25,7 +25,7 @@ import asyncio
 from typing import TYPE_CHECKING, Any, Optional
 
 if TYPE_CHECKING:
-    from .services import AgentService, ConfigService, ToolServerService, ToolService
+    from .services import ConfigService, ToolServerService
     from .services.initialization_service import InitializationService
     from .services.session_archive import SessionArchive
     from .services.session_manager import SessionManager
@@ -42,8 +42,6 @@ registry: Optional["ToolServerRegistry"] = None
 tool_integration: Any = None
 config_service: Optional["ConfigService"] = None
 tool_server_service: Optional["ToolServerService"] = None
-tool_service: Optional["ToolService"] = None
-agent_service: Optional["AgentService"] = None
 initialization_service: Optional["InitializationService"] = None
 session_manager: Optional["SessionManager"] = None
 session_service: Optional["SessionService"] = None
@@ -64,8 +62,6 @@ LEGACY_APP_NAMES = {
     "_tool_integration": "tool_integration",
     "_config_service": "config_service",
     "_tool_server_service": "tool_server_service",
-    "_tool_service": "tool_service",
-    "_agent_service": "agent_service",
     "_initialization_service": "initialization_service",
     "_session_manager": "session_manager",
     "_session_service": "session_service",

@@ -520,12 +520,12 @@ class TestNobodyToAsk:
             yield {"type": "status", "message": "working"}
             await done.wait()
 
-        await manager.create_job(request_id=root, user_id="alice", agent_name="asking_agent",
-                                 session_id=None, agent_runner=runner)
-        await manager.increment_sse_client(root)
+        job = await manager.create_job(request_id=root, user_id="alice", agent_name="asking_agent",
+                                       session_id=None, agent_runner=runner)
+        job.reader_came()
 
         async def tab_closed(question):
-            await manager.decrement_sse_client(root)
+            job.reader_left()
 
         try:
             events = await asyncio.wait_for(_run(agent, root, answer=tab_closed), 15)

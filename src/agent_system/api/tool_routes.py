@@ -42,10 +42,7 @@ async def tools_status(force_refresh: bool = False):
             logger.warning(f"Failed to invalidate cache: {e}")
 
     # Delegate to ToolServerService
-    return await app_state.tool_server_service.get_comprehensive_status(
-        registry=app_state.app_registry,
-        check_connectivity=True  # Always check connectivity for accurate status
-    )
+    return await app_state.tool_server_service.get_comprehensive_status(registry=app_state.app_registry)
 
 
 @router.get("/tools/cache/statistics")

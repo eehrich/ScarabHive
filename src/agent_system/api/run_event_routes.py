@@ -41,7 +41,7 @@ from agent_system.auth.session_access import viewer
 from agent_system.change_marks import mark_names, mark_versions
 from agent_system.core import turn_runs
 from agent_system.plugins.agent_tasks import cancel_run, user_of
-from agent_system.run_events import HELD, run_event_bus, run_event_store
+from agent_system.run_events import HELD, in_store, run_event_bus, run_event_store
 from agent_system.run_tree import render
 from agent_system.services.session_index import list_version
 
@@ -145,7 +145,7 @@ async def _marks_of(request: Request) -> list[str]:
 async def agent_runs(request: Request, limit: int = Query(default=SNAPSHOT_RUNS, ge=1, le=200)) -> dict[str, Any]:
     """The asking person's runs, those not ended first, then the newest."""
     who = await user_of(request)
-    return {"runs": await asyncio.to_thread(run_event_store().runs, who, limit)}
+    return {"runs": await in_store(lambda store: store.runs(who, limit))}
 
 
 @router.get("/text")
@@ -155,7 +155,7 @@ async def agent_runs_text(request: Request, width: int = Query(default=100, ge=4
     shows, in the words ``agent-cli runs`` prints. ``lang``: the language the steps are told in where an agent
     names them so, as the list above the sessions tells them."""
     who = await user_of(request)
-    runs = await asyncio.to_thread(run_event_store().runs, who, SNAPSHOT_RUNS)
+    runs = await in_store(lambda store: store.runs(who, SNAPSHOT_RUNS))
     return {"text": "\n".join(render(runs, width=width, lang=lang[:2].lower()))}
 
 
@@ -165,7 +165,7 @@ async def agent_runs_stream(request: Request, after: str = Query(default="", max
     who = await user_of(request)
     sessions = await _session_list_of(request)
     followed = await _marks_of(request)
-    store, bus = run_event_store(), run_event_bus()
+    store, bus = await asyncio.to_thread(run_event_store), run_event_bus()
     last = request.headers.get("last-event-id") or after
 
     async def stream() -> AsyncIterator[str]:
@@ -283,12 +283,12 @@ async def agent_run_events(run_id: str, request: Request,
                            after_seq: int = Query(default=0, ge=0)) -> dict[str, Any]:
     """The events of one of the asking person's runs after ``after_seq``, in order."""
     run = await _own_run(run_id, await user_of(request))
-    return {"run": run, "events": await asyncio.to_thread(run_event_store().events, run_id, after_seq)}
+    return {"run": run, "events": await in_store(lambda store: store.events(run_id, after_seq))}
 
 
 async def _own_run(run_id: str, who: str) -> dict[str, Any]:
     """The run, if it is one of *who*'s; 404 alike for one that is not there and one that is somebody else's."""
-    run = await asyncio.to_thread(run_event_store().run, run_id)
+    run = await in_store(lambda store: store.run(run_id))
     if run is None or run["who"] != who:
         raise HTTPException(status_code=404, detail=f"No run {run_id}")
     return run
@@ -299,11 +299,11 @@ async def agent_run_ack(run_id: str, request: Request) -> dict[str, Any]:
     """The asking person has checked the run's result, or seen its failure or handover."""
     who = await user_of(request)
     await _own_run(run_id, who)
-    event = await asyncio.to_thread(run_event_store().acknowledge, run_id, who)
+    event = await in_store(lambda store: store.acknowledge(run_id, who))
     if event is None:
         raise HTTPException(status_code=409, detail="This run does not wait for anyone")
     run_event_bus().publish(event)
-    return {"run": await asyncio.to_thread(run_event_store().run, run_id)}
+    return {"run": await in_store(lambda store: store.run(run_id))}
 
 
 @router.post("/{run_id}/cancel")
@@ -315,11 +315,10 @@ async def agent_run_cancel(run_id: str, request: Request) -> dict[str, Any]:
     if run["state"] not in HELD:
         raise HTTPException(status_code=409, detail="This run has ended")
     if not await cancel_run(run_id, who):
-        store = run_event_store()
         # it ended as the stop was on its way -- or is a turn writing its end, at work in the store for that moment
         if (await _own_run(run_id, who))["state"] not in HELD or turn_runs.ending(run_id):
             raise HTTPException(status_code=409, detail="This run has ended")
-        if await asyncio.to_thread(store.held_here, run_id):
+        if await in_store(lambda store: store.held_here(run_id)):
             # this server's, with nothing here to stop it by (work it holds without a way to cancel it): the tree
             # offers no Stop for it
             raise HTTPException(status_code=409, detail="This run takes no stop",

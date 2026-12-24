@@ -168,28 +168,24 @@ async function cancelRequest(requestId) {
 
 function renderServers() {
   const needle = $('serverFilter').value.trim().toLowerCase();
-  const matches = (server) => !needle || [server.name, server.type, server.description, ...(server.tools || [])]
+  const matches = (server) => !needle || [server.name, server.type, ...(server.tools || [])]
     .some((text) => String(text || '').toLowerCase().includes(needle));
   const shown = servers.filter(matches);
   if (!shown.length) {
     render($('serverList'), html`<div class="pk-empty">${icon('server')}<div class="pk-empty-title">No servers</div></div>`);
     return;
   }
-  render($('serverList'), shown.map((server) => {
-    const up = server.connected || server.reachable;
-    return html`
+  render($('serverList'), shown.map((server) => html`
       <div class="pk-card">
         <div class="pk-card-head">
-          <span class="pk-dot pk-dot--${up ? 'ok' : 'danger'}"></span>
+          <span class="pk-dot pk-dot--${server.connected ? 'ok' : 'danger'}"></span>
           <h3 class="pk-card-title">${server.name}</h3>
           ${server.type ? html`<span class="pk-badge">${server.type}</span>` : ''}
           <span class="pk-grow"></span><span class="pk-muted">${server.tool_count || 0} tools</span>
         </div>
-        ${server.description ? html`<p class="pk-secondary" style="margin:0 0 var(--space-2)">${server.description}</p>` : ''}
-        ${server.error ? html`<p class="pk-error" style="margin:0">${server.error}</p>` : ''}
+        ${server.reachable && !server.connected ? html`<p class="pk-error" style="margin:0">Reachable, but not connected</p>` : ''}
         ${(server.tools || []).length ? html`<div class="pk-row">${server.tools.map((t) => html`<span class="pk-badge pk-mono">${t}</span>`)}</div>` : ''}
-      </div>`;
-  }));
+      </div>`));
 }
 
 async function loadServers(forceRefresh = false) {

@@ -288,11 +288,11 @@ async def _background_runs_below(agent: Any, wanted: List[str], user_id: str) ->
     store could not be read -- which is not "none at work": the chat would end every box it shows. Never fails the
     answer it is part of: the sidebar's marks and the chat's joins do not wait on the run store."""
     from agent_system.core.background_runs import held, run_who
-    from agent_system.run_events import run_event_store
+    from agent_system.run_events import in_store
 
     try:
         who = run_who(getattr(agent, "system_config", None), user_id)
-        found = await asyncio.to_thread(run_event_store().background, wanted, who)
+        found = await in_store(lambda store: store.background(wanted, who))
         # A Stop reaches a run through the process that holds it: one held elsewhere (a CLI that took it over)
         # is not this server's to stop, and its box offers none.
         for runs in found.values():

@@ -123,8 +123,8 @@ class ParentWaking:
         the bell hands the core.
 
         A caller woken into a run of its own reads the ending from the stored state, where this
-        process's entry says nothing. The ringing went on over a read ending, up to its budget,
-        and the marker its last ring left woke a second, paid run once that caller's turn let go.
+        process's entry says nothing: the ringing would go on over a read ending, and its marker
+        wake a second run once that caller's turn lets go.
         Its reading clears the stored mark (`_hand_over`), and then the entry here goes too:
         nobody reads it any more. An ending that could not be stored has only the entry.
 

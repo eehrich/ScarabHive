@@ -230,7 +230,7 @@ class TestWiring:
 class TestSessionServiceRestore:
     @pytest.mark.asyncio
     async def test_restore_sanitizes_poisoned_persisted_messages(self):
-        """The disk→memory boundary: readers like agent_service and the
+        """The disk→memory boundary: readers like the
         context plugins take messages straight from the tracker without
         passing the request-build path — restore itself must sanitize."""
         from agent_system.services.session_service import SessionService

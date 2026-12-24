@@ -142,8 +142,8 @@ class TestListTools:
         assert "bad_tool" not in result["effective_tools"]
 
     @pytest.mark.asyncio
-    async def test_list_tools_client_creation(self, tool_service):
-        """Test that temporary client is created and cleaned up."""
+    async def test_list_tools_connects_a_server_that_is_not_connected(self, tool_service):
+        """And leaves it configured: taken out again, the server was unknown to the process from then on."""
         call_count = {"count": 0}
         
         async def mock_get_client(name):
@@ -167,8 +167,8 @@ class TestListTools:
             result = await tool_service.list_tools("test_server")
 
         assert tool_service._mcp.retry_connect_server.called
-        assert tool_service._mcp.remove_external_server.called
-        assert "available_tools" in result
+        assert not tool_service._mcp.remove_external_server.called
+        assert result["available_tools"] == ["tool1"]
 
 
 class TestAtomicWrite:

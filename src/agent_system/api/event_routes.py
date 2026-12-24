@@ -75,8 +75,7 @@ async def _sse_lines(ctx: AppContext, job: BackgroundJob, format_agent: Any, cur
     Every stream of every job reads through here: the run's own and each reconnect.
     ``before_send`` sees each event first.
     """
-    job_manager = get_background_job_manager()
-    await job_manager.increment_sse_client(job.request_id)
+    job.reader_came()
     try:
         async for ev in job.follow(cursor, ctx.config.status.sse_keepalive_interval):
             if ev is None:
@@ -87,7 +86,7 @@ async def _sse_lines(ctx: AppContext, job: BackgroundJob, format_agent: Any, cur
             yield await _format_and_yield_event(
                 ev, format_agent, job.request_id, job.actual_session_id or job.session_id or "unknown")
     finally:
-        await job_manager.decrement_sse_client(job.request_id)
+        job.reader_left()
 
 
 async def _sub_run_lines(ctx: AppContext, said: RunSaid, session_id: str, cursor: int):

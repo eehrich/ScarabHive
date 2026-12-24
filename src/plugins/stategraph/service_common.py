@@ -156,6 +156,8 @@ def owner_gone(owner: str, lease_until: Optional[str]) -> bool:
     judged: its lease decides (RES-8)."""
     import psutil
 
+    from agent_system.core.session_presence import alive
+
     from .engine.runner import host_identity
 
     host, _, rest = owner.partition(":")
@@ -165,15 +167,11 @@ def owner_gone(owner: str, lease_until: Optional[str]) -> bool:
     pid = int(pid_text)
     if pid == os.getpid():
         return False
+    if not alive(pid):
+        return True
     try:
-        process = psutil.Process(pid)
-        if os.name == "nt":     # no zombies there, and status() walks every process of the system (session_presence)
-            if pid not in psutil.pids():
-                return True
-        elif process.status() == psutil.STATUS_ZOMBIE:
-            return True
         renewed = _timestamp(lease_until)
-        return renewed is not None and process.create_time() > renewed - LEASE_SECONDS + 1.0
+        return renewed is not None and psutil.Process(pid).create_time() > renewed - LEASE_SECONDS + 1.0
     except psutil.NoSuchProcess:
         return True
     except psutil.Error:  # not ours to look at: alive, as far as we can tell

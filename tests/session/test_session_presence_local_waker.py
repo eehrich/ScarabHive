@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
+import threading
 import uuid
 from types import SimpleNamespace
 
@@ -58,6 +59,47 @@ def test_a_turn_handed_over_is_held_by_this_process_and_carries_its_depth(store,
     assert store.held_here(session_id, USER) and store.pending(session_id, USER)
     store.take_for_wake(session_id, USER)
     store.release(session_id, USER)   # the turn is over
+    assert not store.held_here(session_id, USER) and store.status(session_id, USER) is None
+
+
+@pytest.mark.parametrize("left_behind", [False, True], ids=["no lock file", "one a crashed process left"])
+def test_a_run_that_comes_while_its_session_is_being_woken_nests(store, monkeypatch, left_behind):
+    """The user's message comes in while this process wakes the session. The lock file is taken by then, the hold
+    not registered before the whole session file was read: the run was refused as one of another process."""
+    session_id = _session(store)
+    if left_behind:
+        store._lock_path(session_id, USER).write_text(json.dumps({"agent": "assistant"}), encoding="utf-8")
+    reading, tried = threading.Event(), threading.Event()
+    stored, take = presence_mod._stored_session, presence_mod._take
+
+    def a_long_session_file(path):
+        reading.set()
+        assert tried.wait(30), "fixture: the run never came for the session"
+        return stored(path)
+
+    def first_try(path, session_id):
+        try:
+            return take(path, session_id)
+        finally:
+            tried.set()
+
+    monkeypatch.setattr(presence_mod, "_stored_session", a_long_session_file)
+    monkeypatch.setattr(presence_mod, "_take", first_try)
+    monkeypatch.setattr(presence_mod, "_WAKE_PATIENCE", 10)   # the ring goes on once the run has tried, however slowly
+    set_local_waker(lambda presence, sid, user, depth: "")
+    rung = []
+    ring = threading.Thread(target=lambda: rung.append(store.notify(session_id, USER)))
+    ring.start()
+    try:
+        assert reading.wait(10), "fixture: the ring never read the session file"
+        assert store.hold(session_id, USER, "assistant", run="r1")
+    finally:
+        ring.join()
+    assert rung == [("woke_session", "")]
+    store.release(session_id, USER)   # the user's run is over
+    assert store.held_here(session_id, USER), "the user's run let go of the woken turn's hold"
+    store.take_for_wake(session_id, USER)
+    store.release(session_id, USER)   # and the woken turn
     assert not store.held_here(session_id, USER) and store.status(session_id, USER) is None
 
 

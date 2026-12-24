@@ -47,7 +47,8 @@ from .tools.integration import initialize_tools, shutdown_tools
 from .llm.batch.initialization import init_batch_system, shutdown_batch_system
 
 # Import services
-from .services import ConfigService, ToolServerService, ToolService
+from .run_events import run_event_store
+from .services import ConfigService, ToolServerService
 from .services.background_job_manager import get_background_job_manager
 
 
@@ -328,7 +329,6 @@ def build_app(config_path: Optional[str] = None) -> FastAPI:
 
             # Initialize services
             app_state.tool_server_service = ToolServerService(tool_integration, config)
-            app_state.tool_service = ToolService(tool_integration, config)
 
             # CRITICAL: Inject session_service into ALL agents in plugin_registry
             # This ensures hooks and tools can access session management
@@ -425,6 +425,13 @@ def build_app(config_path: Optional[str] = None) -> FastAPI:
             # A session this API wakes runs its woken turn here, as a job the chat can follow and stop
             # (api/woken_runs.py). Before the plugins: one rings as it starts; its turn waits for ready() below.
             woken_runs.install(app)
+
+            # Here, in a thread: opened by its first use it would hold up the loop for as long as another process
+            # writes to its file. The first use tries again if this fails.
+            try:
+                await asyncio.to_thread(run_event_store)
+            except Exception:
+                logger.warning("The run events could not be opened", exc_info=True)
 
             logger.info("Lifespan startup: Initializing tool integration...")
             await _init_mcp_for_app(app)

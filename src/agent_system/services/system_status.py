@@ -1,9 +1,6 @@
-"""What the System panel reports: is this process healthy, and if not, why.
-
-``/health`` answers "ok" whenever the process answers at all -- a liveness
-probe, and it stays that. This module gives the status a meaning: a list of
-checks, each ``ok``/``warn``/``error`` with a sentence, and the overall status
-is the worst of them.
+"""What the System panel reports: is this process healthy, and if not, why -- a list of checks, each
+``ok``/``warn``/``error`` with a sentence, and the worst of them as the status. ``/health`` is something else: a
+liveness probe that answers "ok" whenever the process answers at all.
 """
 from __future__ import annotations
 

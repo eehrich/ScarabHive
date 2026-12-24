@@ -150,6 +150,13 @@ says per run whether this server does (`stoppable`). The end of such a run
 is written by the server: whoever started the work leaves it on disk until a
 process that keeps sessions has ended its box.
 
+The sub-session holds the task first, under the run's request id, then a
+message per step, its tool calls under the request ids they ran under; it is
+written within 2 s of each tool result (`SAVE_S`) and at the end. The calling
+session's `/children` lists it by that request id, so the chat hangs its box
+under the call that started it. A calling session that is not on disk yet (a
+new chat's first turn) lists the run once it is saved.
+
 ## Turns
 
 What works now, on which step, below whom -- for every agent, not only a
@@ -184,6 +191,9 @@ agent: `plugins/stategraph/facade.py`).
   what runs below it tells nothing. The process says at its start that it
   tells at all (the server, agent-cli); `AGENT_TURN_RUNS=0` silences a
   process, `=1` makes any process tell every turn.
+- **Work resumed after a restart** (a state machine) has no run at work above
+  it any more. It names the session it belongs to (`turn_runs.telling_below`),
+  and its turns are told below that one, provided it was told once.
 - A session whose run is somebody else's starts no second one: a panel's
   task at work there, or one that waits for its person (a result to check, a
   failure not seen) -- a chat in that session is not what they wait for. A

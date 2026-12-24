@@ -293,11 +293,9 @@ class ProcessManager:
 
             logger.info(f"Killed process {process_id} with {signal_used}")
 
-            # Killing it IS dealing with it. Without this the armed wake keeps
-            # ringing for its full five minutes and eventually starts a whole
-            # agent-cli run to tell the session about a process it ended
-            # itself -- get_output was the only thing that set this flag, and
-            # nobody calls get_output on something they just killed.
+            # Killing it is dealing with it: nobody calls get_output on what they
+            # just killed, and the armed wake would start a run to tell the
+            # session about a process it ended itself.
             proc_info["read_after_finish"] = True
 
             return {

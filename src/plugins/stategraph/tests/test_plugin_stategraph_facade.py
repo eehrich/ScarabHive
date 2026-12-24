@@ -450,6 +450,30 @@ async def test_a_request_cancelled_before_its_run_starts_starts_none(env):
     assert env.runs() == []
 
 
+async def test_a_request_stopped_before_it_had_a_token_starts_no_run(env, monkeypatch):
+    """Its user stopped it while its session was being opened: there was nothing to cancel yet, only the note."""
+    from agent_system.core.session_presence import note_stop, presence
+
+    monkeypatch.setattr(presence, "_stops", set())
+    note_stop("early")
+    events = await env.ask("Quarterly", request_id="early", session_id="s9")
+
+    assert [e["type"] for e in events if e["type"] != "status"] == ["start", "cancelled", "end"], events
+    assert env.runs() == []
+
+
+async def test_a_machine_that_begins_below_a_stopped_request_still_runs(env, monkeypatch):
+    """A finally that calls this machine starts it after the stop, and a run that waited goes on in a later request:
+    both under ids below the stopped one."""
+    from agent_system.core.session_presence import note_stop, presence
+
+    monkeypatch.setattr(presence, "_stops", set())
+    note_stop("stopped")
+    answer = final_of(await env.ask("Quarterly", request_id="stopped_sg1_001", session_id="s9"))
+
+    assert answer["type"] == "final", answer
+
+
 async def test_another_user_s_request_id_gets_nothing_of_the_run(env):
     """B5: a known request id is no key to someone else's run."""
     env.agent._session_tracker.set_session_metadata("alice_s", {"user_id": "alice"})

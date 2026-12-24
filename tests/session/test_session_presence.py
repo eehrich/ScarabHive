@@ -18,9 +18,13 @@ import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import psutil
 import pytest
+from fastapi import FastAPI
 
+from agent_system.api import run_control_routes
+from agent_system.api.app_context import app_context
 from agent_system.config.models import (
     AgentConfig,
     AgentSystemConfig,
@@ -32,6 +36,7 @@ from agent_system.config.models import (
 )
 from agent_system.core import session_presence as sp
 from agent_system.core.cancellation import get_cancellation_manager
+from agent_system.core.request_context import register_request_user, release_request_user_tree, run_at_work, run_done
 from agent_system.tools.base import ToolServerRegistry
 from agent_system.tools.status import current_request_id
 from agent_system.servers.agent.server import Agent
@@ -649,6 +654,76 @@ class TestTakingTheLock:
         assert opened, "fixture: the refusal never happened"
         presence.release("s1", "u")
 
+    @pytest.mark.skipif(os.name != "nt", reason="only Windows refuses opens of a file on its way out")
+    def test_a_marker_being_taken_does_not_refuse_the_ring(self, store, tmp_path, monkeypatch, spawned):
+        """The holder takes the marker at the moment a ring writes it. The refusal left notify(), and whoever rings
+        until the news is told gave up over it."""
+        refused = []
+
+        def refuse_once(path, *args, **kwargs):
+            if str(path).endswith(".pending") and not refused:
+                refused.append(path)
+                raise PermissionError(13, "being deleted")
+            return open(path, *args, **kwargs)
+
+        monkeypatch.setattr(sp.presence, "open", refuse_once, raising=False)
+        _stored(tmp_path, "s1")
+
+        assert store.notify("s1", USER, "the build")[0] == "woke_session"
+        assert refused, "fixture: the refusal never happened"
+        assert store.take_for_wake("s1", USER) == ["the build"]
+
+    def test_two_rings_at_one_moment_write_one_after_the_other(self, tmp_path, monkeypatch):
+        """Two jobs end at once. Windows appends in two steps: one line went over the other, and its news was lost."""
+        writing, most = [], []
+
+        class Marker:
+            def __enter__(self):
+                writing.append(self)
+                most.append(len(writing))
+                time.sleep(0.1)
+                return self
+
+            def __exit__(self, *_):
+                writing.remove(self)
+
+            def write(self, text):
+                pass
+
+        monkeypatch.setattr(sp.presence, "open", lambda *_, **__: Marker(), raising=False)
+        both = threading.Barrier(2)
+
+        def ring(reason):
+            both.wait(10)
+            sp.presence._ring(tmp_path / "s1.pending", reason)
+
+        ringers = [threading.Thread(target=ring, args=(reason,)) for reason in ("the build", "the tests")]
+        for ringer in ringers:
+            ringer.start()
+        for ringer in ringers:
+            ringer.join()
+        assert most == [1, 1], "one ring wrote while the other did"
+
+    @pytest.mark.skipif(os.name != "nt", reason="only Windows refuses to move a file somebody has open")
+    def test_a_marker_being_written_is_taken_with_its_reason(self, store, tmp_path, monkeypatch):
+        """A ring creates the marker, then writes its reason. Taken in between, the woken turn was told of no reason,
+        and the marker stayed to wake the session once more."""
+        _stored(tmp_path, "s1")
+        marker = store._lock_path("s1", USER).with_suffix(".pending")
+        ringing = open(marker, "a", encoding="utf-8")       # as _ring has it open
+
+        def the_ring_goes_on(seconds):
+            if not ringing.closed:
+                ringing.write("the build\n")
+                ringing.close()
+
+        monkeypatch.setattr(sp.lockfile.time, "sleep", the_ring_goes_on)
+        try:
+            assert store.take_for_wake("s1", USER) == ["the build"]
+        finally:
+            ringing.close()
+        assert not marker.exists()
+
     def test_a_refusal_that_does_not_pass_is_reported(self, tmp_path, monkeypatch):
         """A lock file that cannot be opened at all: the run is told it could
         not hold the session. POSIX deletes a name at once, so a refusal there
@@ -692,6 +767,45 @@ class TestTakingTheLock:
         assert presence.hold("s1", "u", "agent") is True, "a session nobody holds was reported as busy"
         assert len(attempts) == 2, "fixture: the second attempt never happened"
         presence.release("s1", "u")
+
+
+class TestADeletedSession:
+    @staticmethod
+    def _files(root, session_id):
+        return sorted(path.suffix for path in (root / USER).iterdir() if path.name.startswith(session_id + "."))
+
+    @pytest.mark.parametrize("archived, left", [(False, []), (True, [".stopped"])])
+    async def test_its_presence_files_go_with_it(self, tmp_path, archived, left):
+        """A session that was woken and stopped left three small files behind for good. The archive keeps the stop: a
+        restored session still waits for its user to start it."""
+        manager = SessionManager(str(tmp_path))
+        await manager.create_session(user_id=USER, session_id="s1")
+        # .taken: left by a turn that died before it had read it
+        for suffix in (".lock", ".pending", ".taken", ".woken", ".stopped"):
+            (tmp_path / USER / f"s1{suffix}").write_text("", encoding="utf-8")
+        others = tmp_path / USER / "s10.pending"
+        others.write_text("", encoding="utf-8")
+
+        await manager.delete_session(USER, "s1", create_backup=False, keep_files=archived)
+
+        assert self._files(tmp_path, "s1") == left
+        assert others.exists(), "the input of another session went with it"
+
+    async def test_one_deleted_while_it_runs_leaves_nothing_once_it_is_let_go(self, store, tmp_path, spawned):
+        """The route deletes a session first and stops its runs then: that stop marked a session that was gone."""
+        manager = SessionManager(str(tmp_path))
+        await manager.create_session(user_id=USER, session_id="s1")
+        assert store.hold("s1", USER, "agent", run="r1")
+
+        await manager.delete_session(USER, "s1", create_backup=False)
+        assert ".lock" in self._files(tmp_path, "s1"), "the lock of a run at work was taken from it"
+        store.notify("s1", USER)
+        sp.note_stop("r1")
+        store._mark_stopped("r1")      # note_stop reaches the stores of presence_for
+        store.release("s1", USER)
+
+        assert self._files(tmp_path, "s1") == []
+        assert spawned == []
 
 
 class TestTheWakeLog:
@@ -1006,7 +1120,8 @@ class TestAStoppedRun:
         sp.note_stop("r1_001_async_x")
         token = current_request_id.set("r1_001_async_x")
         try:
-            state = await sp.wake_session(config, "s1", USER, what="sub-agent x", started_by="r1_001")
+            state = await sp.wake_session(config, "s1", USER, what="sub-agent x", started_by="r1_001",
+                                          still_needed=lambda: not spawned)
         finally:
             current_request_id.reset(token)
         assert state == "woke_session"
@@ -1021,17 +1136,89 @@ class TestAStoppedRun:
         assert not sp.stopped_by_user("r-again-01")
 
     async def test_a_stop_noted_before_the_run_registers_stays(self, tmp_path, monkeypatch):
-        # A minted id (chat, agent-cli) is new: a stop noted before its run registers is its own.
-        woken = []
+        # A minted id (chat, agent-cli) is new: a stop noted before its run registers is its own. There is no
+        # token yet that the stop could cancel -- the run asks for it as it makes one.
+        woken, called = [], []
         monkeypatch.setattr(sp.presence, "spawn_wake", lambda session_id, user_id, depth: woken.append(session_id) or (0, 0.0))
         _stored(tmp_path, "s1")
         sp.note_stop("r-early-stop")
-        agent = _agent(tmp_path, monkeypatch, lambda: sp.presence_for(agent.system_config).notify("s1", USER))
+        agent = _agent(tmp_path, monkeypatch, lambda: called.append(True))
 
-        [event async for event in agent.run_events("do it", session_id="s1", request_id="r-early-stop")]
+        events = [event async for event in agent.run_events("do it", session_id="s1", request_id="r-early-stop")]
 
+        assert called == [], "a run stopped before it began went on to its model"
+        assert "cancelled" in [event["type"] for event in events], events
         assert sp.stopped_by_user("r-early-stop")
+        assert sp.presence_for(agent.system_config).notify("s1", USER) == ("queued", sp.presence.STOPPED)
         assert woken == []
+
+    async def _runs(self, tmp_path, monkeypatch, request_id):
+        """Whether a run under ``request_id`` gets to its model."""
+        called = []
+        _stored(tmp_path, "s1")
+        agent = _agent(tmp_path, monkeypatch, lambda: called.append(True))
+        async for _ in agent.run_events("do it", session_id="s1", request_id=request_id):
+            pass
+        return called == [True]
+
+    @pytest.mark.parametrize("stopped, adopted, begins", [
+        ("ticket-7", "ticket-7_2", "ticket-7_2"),       # a new id that extends one stopped before
+        ("job12345_003", "job12345", "job12345_003"),   # the job is sent again; its third step was stopped last time
+    ], ids=["it extends an earlier one", "a step of an earlier one was stopped"])
+    async def test_a_stop_of_an_earlier_run_in_line_does_not_end_a_new_one(
+            self, tmp_path, monkeypatch, stopped, adopted, begins):
+        from agent_system.api.run_start import validate_client_request_id
+
+        sp.note_stop(stopped)
+        await validate_client_request_id(adopted)
+
+        assert await self._runs(tmp_path, monkeypatch, begins)
+        assert not sp.stopped_by_user(begins)
+
+    async def test_what_a_stopped_run_leaves_to_run_later_runs(self, tmp_path, monkeypatch):
+        # A machine's finally begins after the stop, and a machine that waited goes on in a later request: both
+        # under ids below the stopped one.
+        sp.note_stop("abcdef12")
+
+        assert await self._runs(tmp_path, monkeypatch, "abcdef12_sg1_004")
+
+    async def test_a_stop_of_an_id_that_is_no_run_leaves_nothing_behind(self):
+        # The start of an id the server mints, sent to the route: every later turn under such an id was ended.
+        app = FastAPI()
+        app.include_router(run_control_routes.router)
+        app.dependency_overrides[app_context] = lambda: SimpleNamespace(enforce_endpoint_security=AsyncMock(return_value=None))
+
+        async def cancel(request_id):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                return (await client.post(f"/api/requests/{request_id}/cancel")).json()["status"]
+
+        assert await cancel("oai") == "not_found"
+        assert not sp.stopped_by_user("oai_5678abcd")
+
+        run_at_work("oai_1234abcd")   # with a turn at work it stops that one
+        try:
+            assert await cancel("oai") == "cancelled"
+        finally:
+            run_done("oai_1234abcd")
+        assert sp.stopped_by_user("oai_1234abcd_003")
+        assert not sp.stopped_by_user("oai_5678abcd"), "every later turn counts as stopped"
+
+    async def test_a_stop_of_a_run_that_left_work_behind_covers_what_it_started(self):
+        # Its background sub-agent works on: the calls of the run itself ring for it (started_by), not its own id.
+        from agent_system.services.background_job_manager import BackgroundJobManager
+
+        async def answers():
+            yield {"type": "final", "summary": "done"}
+
+        manager = BackgroundJobManager()
+        job = await manager.create_job("r-over-0001", USER, "agent", "s1", answers)
+        await job.task
+        run_at_work("r-over-0001_003_sub_1")
+        try:
+            await manager.cancel_job("r-over-0001")
+        finally:
+            run_done("r-over-0001_003_sub_1")
+        assert sp.stopped_by_user("r-over-0001_003")
 
     async def test_a_ctrl_c_inside_an_agent_as_tool_is_the_outer_runs(self, tmp_path, monkeypatch):
         # collect_final_result swallows a Ctrl-C of the run it collects -- not of one it
@@ -1116,7 +1303,8 @@ class TestAStoppedRun:
 
         token = current_request_id.set("r0_002_async_z")
         try:
-            ringing = asyncio.create_task(sp.wake_session(config, "s1", USER, what="r0's sub-agent"))
+            ringing = asyncio.create_task(sp.wake_session(config, "s1", USER, what="r0's sub-agent",
+                                                          still_needed=lambda: not spawned))
         finally:
             current_request_id.reset(token)
         await asyncio.sleep(0.2)
@@ -1147,7 +1335,11 @@ class TestAStoppedRun:
     async def test_the_stop_button_notes_the_stop(self):
         from agent_system.services.background_job_manager import BackgroundJobManager
 
-        await BackgroundJobManager().cancel_job("r-stop-button")
+        register_request_user("r-stop-button", USER)   # its request is in, its run has not begun
+        try:
+            assert await BackgroundJobManager().cancel_job("r-stop-button")
+        finally:
+            release_request_user_tree("r-stop-button")
 
         assert sp.stopped_by_user("r-stop-button")
         assert sp.stopped_by_user("r-stop-button_004_async_x")

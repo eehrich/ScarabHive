@@ -646,7 +646,7 @@ async def test_a_checker_that_breaks_is_no_verdict_the_run_ends_as_unavailable(m
 
 
 async def test_the_run_checks_in_its_user_s_lane(monkeypatch):
-    from agent_system.core.request_context import register_request_user, release_request_user
+    from agent_system.core.request_context import register_request_user, release_request_user_tree
 
     owners: list = []
     real = structured_output.SchemaWorkerPool.request
@@ -663,7 +663,7 @@ async def test_the_run_checks_in_its_user_s_lane(monkeypatch):
         [e async for e in agent.run_events("plan", request_id="lane-run", session_id="so",
                                            response_format=ResponseFormat(schema=SCHEMA))]
     finally:
-        release_request_user("lane-run")
+        release_request_user_tree("lane-run")
     assert owners and set(owners) == {"bob"}, owners
 
 

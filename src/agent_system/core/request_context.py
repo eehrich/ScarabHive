@@ -1,19 +1,9 @@
-"""Request -> user ownership mapping (process-wide).
+"""What a run is and whose: the context variables a run sets for the code it runs, and the process-wide
+``request_id -> user_id`` map.
 
-Single owner of the ``request_id -> user_id`` map used for:
-
-- **Status-stream authorization**: the app layer registers ownership when a
-  request starts (``/run``, ``/events``) and releases it when the request
-  completes, so status streams can be restricted to the owning user.
-- **Session metadata**: the agent server resolves the user for a request when
-  creating session metadata (needed by sub-agents and multi-user tools).
-- **Sub-agent propagation**: tool execution and the sub_agent_manager plugin
-  register sub-request ids under the parent's user.
-
-Lives in ``core`` so that BOTH the app layer and the agent/server layer can
-use it without upward imports (``servers/agent`` previously imported
-``agent_system.app`` at use-site to break the resulting import cycle).
-``app.py`` re-exports the dict as ``_request_user_map`` for existing importers.
+The app layer registers a request's user as it starts and releases it at its end; tool calls and sub-agents
+register their ids under the same user. Status streams are held to it, session metadata is written from it.
+Here in ``core`` because both the app and the agent servers use it.
 """
 from __future__ import annotations
 
@@ -46,27 +36,20 @@ def run_context(values: Iterable[tuple[ContextVar, Any]]) -> Context:
     return context
 
 
-#: The user of the run this code runs in: set where a run begins, next to
-#: current_request_id (Agent, a stategraph run). A call that reaches the hooks
-#: without an agent -- a decision, TTS -- reads its owner here first
-#: (llm/hook_notify.py): its run's id may be one nobody registered (a
-#: stategraph run's own id).
+#: The user of the run this code runs in: set where a run begins, next to current_request_id (Agent, a stategraph
+#: run). A call that reaches the hooks without an agent -- a decision, TTS -- reads its owner here first
+#: (llm/hook_notify.py): its run's id may be one nobody registered.
 current_run_user: ContextVar[Optional[str]] = run_value(ContextVar("current_run_user", default=None))
-#: The session of the agent run this code runs in, set and reset beside
-#: current_run_user. A model call that is not an API request but a run of its
-#: own (a coding CLI as an LLM, plugins/llm_coding_cli) hands it to that run:
-#: the tools the run calls belong to the agent's session, as the agent's own
-#: calls do. None outside an agent run.
+#: The session of the agent run this code runs in; None outside one. A model call that is a run of its own (a coding
+#: CLI as an LLM, plugins/llm_coding_cli) hands it to that run: its tool calls belong to the agent's session.
 current_run_session: ContextVar[Optional[str]] = run_value(ContextVar("current_run_session", default=None))
-#: The agent of that run, set and reset beside current_run_session: such a model call hands the session's
-#: template vars (a record's id) on to the tools its run calls through the gateway (plugins/coding_cli).
-#: Not a value of the run (run_value): a call through the gateway is dispatched by the grant's runner, which need not be
-#: this agent -- what reads it there would take this agent's tools for the runner's.
+#: The agent of that run: such a model call hands the session's template vars on to the tools its run calls through the
+#: gateway (plugins/coding_cli). Not a value of the run (run_value): the gateway dispatches a call by the grant's
+#: runner, which need not be this agent.
 current_run_agent: ContextVar[Optional[Any]] = ContextVar("current_run_agent", default=None)
-#: The tool bindings of the agent run this code runs in ({tool pattern: {parameter: value}},
-#: servers/agent/components/tool_bindings.py), set and reset beside current_run_session -- None for a run
-#: without, so a sub-agent's run never takes over its caller's. The run's tool calls are held to them, and so
-#: are those of a model call that is a run of its own (llm_coding_cli hands them on).
+#: The tool bindings the run's calls are held to ({tool pattern: {parameter: value}},
+#: servers/agent/components/tool_bindings.py). None for a run without: set for every run, so a sub-agent's never
+#: takes over its caller's.
 current_tool_bindings: ContextVar[Optional[dict]] = run_value(ContextVar("current_tool_bindings", default=None))
 
 
@@ -93,8 +76,7 @@ class OutsideContent:
             run = run._caller
 
 
-#: That of the agent run this code runs in, set and reset beside current_tool_bindings (Agent.run_events, seeded
-#: from the history it carries); None outside a run.
+#: That of the agent run this code runs in, seeded from the history it carries; None outside a run.
 current_outside_content: ContextVar[Optional[OutsideContent]] = run_value(
     ContextVar("current_outside_content", default=None))
 
@@ -108,16 +90,15 @@ def outside_content_read() -> frozenset[str]:
         found |= run.sources
         run = run._caller
     return frozenset(found)
-#: The tool scope of that run (layers of tool patterns, servers/agent/components/tool_scope.py), set and reset
-#: beside current_tool_bindings -- None for a run without: its calls reach every tool its allowlist gives.
+#: The tool scope of the agent run (layers of tool patterns, servers/agent/components/tool_scope.py). None for a run
+#: without: its calls reach every tool its allowlist gives.
 current_tool_scope: ContextVar[Optional[tuple]] = run_value(ContextVar("current_tool_scope", default=None))
-#: Skills that run has on top of its agent's configured ``always`` ones (names), set and reset beside it -- None
-#: for a run without. The system prompt of each of its model calls appends them (prompt_strategies).
+#: Names of the skills that run has on top of its agent's configured ``always`` ones, or None. The system prompt of
+#: each of its model calls appends them (prompt_strategies).
 current_run_skills: ContextVar[Optional[tuple]] = run_value(ContextVar("current_run_skills", default=None))
-#: The tool call whose caller waits for this run (a blocking sub-agent's: its caller's call id), set and reset
-#: beside current_tool_scope -- None for a run nobody waits on. The run pauses at its next step once the person
-#: wrote to a run above that call (session_tree.written_above): the caller is free to read it. Not a value of the
-#: run (run_value): a run it starts is waited on by it, not by this caller.
+#: The tool call whose caller waits for this run (a blocking sub-agent's), or None. The run pauses at its next step
+#: once the person wrote to a run above that call (session_tree.written_above): the caller is free to read it. Not a
+#: value of the run (run_value): a run it starts is waited on by it, not by this caller.
 current_run_pauses_for: ContextVar[Optional[str]] = ContextVar("current_run_pauses_for", default=None)
 #: Set in the context of one model call of the agent loop only (llm_call._polled_call): takes the tool steps a
 #: model that is a run of its own (a coding CLI) made during the call, as history messages, into the run's
@@ -145,27 +126,20 @@ class ExternalCall:
 #: Set by the agent's tool invocation around an external tool call; None outside one.
 current_external_call: ContextVar[Optional[ExternalCall]] = ContextVar("current_external_call", default=None)
 
-# The shared map. Mutating module-level state is intentional here: the map is
-# process-wide by design (one HTTP request may be served by app code, agent
-# code and plugins, all needing the same view).
+#: Process-wide: app code, agent code and plugins serve one request together. ``app.py`` answers for it as
+#: ``_request_user_map``.
 request_user_map: dict[str, str] = {}
 
-# FIFO backstop against unbounded growth: tool calls and sub-agents register
-# SUFFIXED ids (``<parent>_001``, ``<parent>_sub_...``) under the parent's
-# user, and not every such id reaches a teardown path. The app layer releases
-# whole trees on request completion (release_request_user_tree); this cap only
-# catches ids whose parent never completes cleanly. Insertion order == dict
-# order, so the oldest (= longest-finished) entries are evicted first. An
-# evicted-but-still-active id degrades to the "anonymous" default on lookup.
+#: Where the oldest entries go: for ids whose request never ends cleanly, as nothing else releases them
+#: (release_request_user_tree). An id evicted while it is in use reads as "anonymous".
 _MAX_ENTRIES = 10000
 
 
 def register_request_user(request_id: str, user_id: str) -> None:
     """Register (or overwrite) the owning user for a request id."""
     if request_id not in request_user_map and len(request_user_map) >= _MAX_ENTRIES:
-        # the oldest entry -- but not one a run at work keeps: a long run is among the oldest by nature. A kept one
-        # met at the front goes to the back, out of the next eviction's way (a scan from the front on every call
-        # cost 25 ms with a full map and 30 runs at work); all of them kept, the oldest goes after all.
+        # The oldest entry, but not one a run at work keeps: a long run is among the oldest by nature. A kept one goes
+        # to the back, or every call would scan past it again; with all of them kept, the oldest goes after all.
         for _ in range(len(request_user_map)):
             oldest = next(iter(request_user_map))
             if not any(in_request_tree(oldest, run) for run in _at_work):
@@ -178,11 +152,6 @@ def register_request_user(request_id: str, user_id: str) -> None:
 def get_request_user(request_id: str, default: str = "anonymous") -> str:
     """Resolve the owning user for a request id (``default`` if unknown)."""
     return request_user_map.get(request_id, default)
-
-
-def release_request_user(request_id: str) -> None:
-    """Remove a single request id from the map (idempotent)."""
-    request_user_map.pop(request_id, None)
 
 
 def in_request_tree(request_id: str, root: str) -> bool:
@@ -220,15 +189,15 @@ def run_done(request_id: str) -> None:
         release_request_user_tree(request_id)
 
 
-def release_request_user_tree(request_id: str) -> None:
-    """Remove a request id AND all ids derived from it (``<id>_...``) -- but not
-    a run below it that is still at work, nor what lies below that run: it
-    keeps its owner and releases its own tree as it ends (run_done).
+def runs_at_work(request_id: str) -> list[str]:
+    """The runs at work in this process under ``request_id``: that one and those below it."""
+    return [run for run in _at_work if in_request_tree(run, request_id)]
 
-    Tool execution suffixes ids per tool call and sub-agent spawns derive
-    their ids from the parent — releasing only the top-level id would leak
-    one entry per tool call / sub-agent for the process lifetime. Called by
-    the app layer at request teardown.
+
+def release_request_user_tree(request_id: str) -> None:
+    """Remove a request id and all ids derived from it (``<id>_...``: its tool calls and sub-agents), as the request
+    ends -- but not a run below it that is still at work, nor what lies below that run: it keeps its owner and
+    releases its own tree as it ends (run_done).
     """
     working = [run for run in _at_work if run != request_id and in_request_tree(run, request_id)]
     _left_at_work.update(working)
@@ -237,23 +206,16 @@ def release_request_user_tree(request_id: str) -> None:
             request_user_map.pop(rid, None)
 
 
-#: Runs whose client shows a person what the run asks while it runs, and lets
-#: that person answer: the web chat says so when it starts a run (``attended``
-#: on POST /events and on /run with files), the API for a turn it wakes, which
-#: the chat follows like any run (api/woken_runs.py), and ``agent-cli chat`` for a turn
-#: whose status and typed lines it shows (cli_utils/chat/turn.py ``_execute_turn``).
-#: Nothing else is: the openai_api plugin, agent-run, a one-shot agent-cli, a
-#: run woken in a process of its own (--woken) and a job queue's dispatches read
-#: the stream as programs. A hook that would ask a person (tool_approval) asks
-#: only under such a run, see ``status_forwarding.attended_stream_of``. Insertion-ordered
-#: and capped like the user map; a start sets the entry either way, so an id
-#: a client reuses never inherits an old run's answer.
+#: Runs whose client shows a person what the run asks while it runs, and lets that person answer: started by the web
+#: chat (``attended`` on POST /events and /run), by the API for a turn it wakes, by ``agent-cli chat``. Every other
+#: client reads the stream as a program, and a hook that would ask a person (tool_approval) does not ask there
+#: (``status_forwarding.attended_stream_of``). A dict for its order, capped like the user map.
 _attended_runs: dict[str, None] = {}
 
 
 def set_run_attended(request_id: str, attended: bool) -> None:
-    """Record whether the client that starts the run ``request_id`` shows its
-    questions to a person."""
+    """Record whether the client that starts the run ``request_id`` shows its questions to a person. Called for every
+    start, or an id a client uses again would inherit the old run's answer."""
     _attended_runs.pop(request_id, None)
     if not attended:
         return

@@ -28,6 +28,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 from uuid import uuid4
 
+from ..core.session_presence import remove_session_files
 from . import session_files
 from .session_edits import SessionEdits
 from .session_index import (
@@ -388,7 +389,7 @@ class SessionManager(SessionEdits, SessionTree):
             user_id: User identifier
             session_id: Session identifier
             create_backup: Create backup before deletion (default: True)
-            keep_files: Leave the files its agents handed over (the archive: a restore shows them again)
+            keep_files: Leave what a restore brings back (the archive): the files its agents handed over, its stop
         
         Raises:
             SessionNotFoundError: If session doesn't exist
@@ -452,6 +453,8 @@ class SessionManager(SessionEdits, SessionTree):
             await self._index.remove_entry(
                 user_id, session_id, extract_parent_id(session_data),
             )
+            # the archive keeps its user's stop: a restored session still waits for them to start it
+            remove_session_files(path, keep_stop=keep_files)
             # the files its agents handed to the person go with it (services/session_files.py)
             if not keep_files:
                 session_files.remove(session_files.root_beside(self.storage_path), user_id, session_id)

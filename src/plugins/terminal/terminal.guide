@@ -221,8 +221,8 @@ A call without @{tt}wake@{utt} gets neither field. An armed wake is best
 effort: a one-shot @{tt}agent-cli run@{utt} ends its turn and takes its
 background processes with it, although the answer said the wake is armed. When the process ends the core is told that
 input is waiting; a session busy in a turn is rung again every 10 seconds,
-for up to five minutes, until it reads the result with get_output or kills
-the process.
+after five minutes once a minute, until it reads the result with get_output
+or kills the process.
 
 A woken session may be continued by a new process that never had the
 background process in memory. So an armed wake also writes the outcome --

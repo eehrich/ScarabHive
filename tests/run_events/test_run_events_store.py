@@ -2,11 +2,16 @@
 plain words, end once, and show a run that went quiet as silent."""
 import asyncio
 import os
+import sqlite3
+import subprocess
+import sys
 import time
 
 import pytest
 
 from agent_system import run_events
+from agent_system.core import turn_runs
+from agent_system.plugins import sqlite_guard
 from agent_system.plugins.agent_tasks import report_end
 from agent_system.run_events import (
     MAX_LABEL,
@@ -213,6 +218,28 @@ async def test_a_new_store_ends_the_runs_whose_process_is_gone(tmp_path, monkeyp
     assert runs["asking"]["state"] == "failed"
     assert (runs["checking"]["state"], runs["done"]["state"]) == ("review", "done")
     assert "interrupted" in RunEventStore(path).events("working")[-1]["payload"]["reason"]
+
+
+async def test_a_run_taken_over_while_the_sweep_looks_goes_on(store, bus, monkeypatch):
+    """The process that held it is gone, and its session's next turn begins between the sweep's look and its verdict.
+    Ended all the same, the run at work stood as failed, and what it said after that was refused."""
+    with monkeypatch.context() as gone:
+        gone.setattr(run_events, "OWNER", "999999:1.000:theirs:" + run_events.NAMESPACE)
+        await reporter(store, bus).started()
+    next_turn = reporter(store, bus)
+    judge = run_events.owner_alive
+    begun = []
+
+    def begun_meanwhile(owner):
+        alive = judge(owner)
+        begun.append((alive, store.append("s1", "run.started", agent=next_turn.agent, who=next_turn.who)))
+        return alive
+
+    monkeypatch.setattr(run_events, "owner_alive", begun_meanwhile)
+    assert store.sweep() == []
+    assert [(alive, event["type"]) for alive, event in begun] == [(False, "run.started")], "fixture: judged otherwise"
+    assert store.run("s1")["state"] == "working"
+    assert await next_turn.step("Reading") is not None, "a step of the run at work was refused"
 
 
 async def test_a_run_waiting_for_an_answer_is_not_acknowledged(store, bus):
@@ -428,9 +455,6 @@ async def test_the_store_says_whether_this_process_holds_a_run(store, bus, monke
 
 
 def test_a_run_of_another_process_lives_as_long_as_that_process():
-    import subprocess
-    import sys
-
     other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     try:
         owner = f"{run_events._process_key(other.pid)}:theirs"
@@ -439,6 +463,58 @@ def test_a_run_of_another_process_lives_as_long_as_that_process():
         other.kill()
         other.wait()
     assert not run_events.owner_alive(owner) and not run_events.owner_alive("")
+
+
+def test_a_process_that_ended_and_was_not_collected_is_gone():
+    """Windows keeps an ended process for whoever holds a handle to it, and exit code 259 reads as still running;
+    POSIX keeps a zombie until its parent asks for it. Taken for alive, its run stayed at work for as long."""
+    ended = subprocess.Popen([sys.executable, "-c", "import sys; sys.exit(259)"])
+    try:
+        owner = f"{run_events._process_key(ended.pid)}:theirs"
+        if os.name == "nt":
+            ended.wait()        # ``ended`` still holds the handle
+        else:
+            os.waitid(os.P_PID, ended.pid, os.WEXITED | os.WNOWAIT)     # over, not collected
+        assert owner.startswith(f"{ended.pid}:"), "fixture: the process was gone before it was named"
+        assert not run_events.owner_alive(owner)
+    finally:
+        ended.wait()
+
+
+FIRST_USES = {
+    "an event": lambda: RunReporter("s1", "coder", who="alice").started(),
+    "a turn": lambda: turn_runs.started(agent="coder", system_config=None, session_id="s1", user_id="alice", task="t",
+                                        parent="", attended=True),
+    "a turn of work a restart cut off": lambda: turn_runs.started(
+        agent="coder", system_config=None, session_id="s1", user_id="alice", task="t", parent="", attended=False),
+}
+
+
+@pytest.mark.parametrize("first", FIRST_USES)
+async def test_the_first_use_of_the_store_waits_for_another_process_off_the_loop(tmp_path, monkeypatch, first):
+    """Opening the store writes to its file. Opened on the loop, everything else the process does stood still for as
+    long as another process was writing there."""
+    path = tmp_path / "run_events.db"
+    RunEventStore(path).append("above", "run.started", agent="coder", who="alice")
+    monkeypatch.setattr(run_events, "data_path", lambda *parts: path)
+    monkeypatch.setattr(sqlite_guard, "BUSY_MS", 5000)
+    monkeypatch.setattr(turn_runs, "_on", True)
+    run_events.use_run_events(None, RunEventBus())
+    writer = sqlite3.connect(path, isolation_level=None)
+    writer.execute("BEGIN IMMEDIATE")
+    try:
+        with turn_runs.telling_below("above"):
+            using = asyncio.create_task(FIRST_USES[first]())
+        await asyncio.sleep(0.05)
+        waiting = not using.done()
+        writer.execute("COMMIT")
+        assert await using is not None, "the other process could not finish: the loop waited for it, and it for the loop"
+        assert waiting, "fixture: nothing had to wait"
+        assert run_events.run_event_store().run("s1")["state"] == "working"
+    finally:
+        writer.close()
+        turn_runs.settle()
+        run_events.use_run_events(None, RunEventBus())
 
 
 async def test_a_run_shown_to_a_person_does_not_name_its_process(store, bus):

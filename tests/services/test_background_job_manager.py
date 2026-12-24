@@ -360,6 +360,105 @@ class TestBackgroundJobManager:
         assert job.status == JobStatus.CANCELLED
     
     @pytest.mark.asyncio
+    async def test_a_forced_cancel_returns_once_the_job_has_ended(self, job_manager):
+        """The grace is a bound, not a pause: a run that stops at its token is not waited for any longer."""
+        from agent_system.core.cancellation import get_cancellation_manager
+
+        token = get_cancellation_manager().create_token("req_quick")
+
+        async def stops_at_its_token():
+            yield {"type": "start"}
+            await token.wait_for_cancellation()
+            yield {"type": "cancelled", "request_id": "req_quick"}
+
+        try:
+            job = await job_manager.create_job("req_quick", "user1", "test_agent", None, stops_at_its_token)
+            assert await asyncio.wait_for(job_manager.cancel_job("req_quick", force_timeout=60), timeout=10)
+        finally:
+            get_cancellation_manager().unregister_request("req_quick")
+        assert job.status == JobStatus.COMPLETED
+        assert [event["type"] for event in job.events] == ["start", "cancelled"], "told twice that it was cancelled"
+
+    @pytest.mark.asyncio
+    async def test_a_forced_cancel_spares_the_next_run_under_its_id(self, job_manager):
+        """A job queue sends a run again under its id, and the cancel of the run before it may still be waiting."""
+        from agent_system.core.cancellation import get_cancellation_manager
+
+        token = get_cancellation_manager().create_token("req_again")
+
+        async def ends_at_its_next_step():
+            yield {"type": "start"}
+            while not token.is_cancelled:
+                await asyncio.sleep(0.005)
+
+        async def works():
+            yield {"type": "start"}
+            await asyncio.sleep(30)
+
+        first = await job_manager.create_job("req_again", "user1", "test_agent", None, ends_at_its_next_step)
+        again = []   # the next run: begun the moment the first is over, before the cancel has seen that it is
+        first.task.add_done_callback(lambda _: again.append(asyncio.ensure_future(
+            job_manager.create_job("req_again", "user1", "test_agent", None, works))))
+        try:
+            await job_manager.cancel_job("req_again", force_timeout=60)
+        finally:
+            get_cancellation_manager().unregister_request("req_again")
+        [creating] = again
+        second = await creating
+        # By its task: one cut before its first step never gets to change its status.
+        assert not second.task.cancelling() and not second.task.done(), "the cancel of the run before it ended this one"
+        second.task.cancel()
+
+    @pytest.mark.asyncio
+    async def test_a_forced_cancel_ends_the_run_behind_a_mirror(self, job_manager):
+        """A mirror's own task only relays what a run somebody else collects says: ending it stops the pages that
+        follow the run, not the run. ``run_task`` names the run's."""
+        feed: asyncio.Queue = asyncio.Queue()
+
+        async def relay():
+            while (event := await feed.get()) is not None:
+                yield event
+
+        async def deaf_to_its_token():
+            await asyncio.sleep(30)
+
+        job = await job_manager.create_job("req_mirror", "user1", "test_agent", None, relay, mirror=True)
+        job.run_task = asyncio.create_task(deaf_to_its_token())
+        assert await job_manager.cancel_job("req_mirror", force_timeout=0.05)
+        await asyncio.wait({job.run_task}, timeout=5)
+        assert job.run_task.cancelled(), "the run goes on after its forced stop"
+        assert not job.task.done(), "the relay was cut off: whoever feeds it says how the run ended"
+
+    @pytest.mark.asyncio
+    async def test_a_force_cancelled_job_tells_its_readers(self, job_manager):
+        async def deaf_to_its_token():
+            yield {"type": "start"}
+            await asyncio.sleep(30)
+
+        job = await job_manager.create_job("req_told", "user1", "test_agent", None, deaf_to_its_token)
+        reader = asyncio.create_task(_all_events(job))
+        await job_manager.cancel_job("req_told", force_timeout=0.05)
+        events = await asyncio.wait_for(reader, timeout=5)
+        assert job.status == JobStatus.CANCELLED
+        assert events == [{"type": "start"}, {"type": "cancelled", "request_id": "req_told"}], \
+            "its readers saw the stream stop without a word"
+
+    @pytest.mark.asyncio
+    async def test_a_job_cancelled_after_its_answer_keeps_it_as_the_last_word(self, job_manager):
+        """Cut off while it only finishes -- saves, session-end hooks: the run was answered, not cancelled."""
+        async def finishes_slowly():
+            yield {"type": "final", "summary": "done"}
+            await asyncio.sleep(30)
+
+        job = await job_manager.create_job("req_answered", "user1", "test_agent", None, finishes_slowly)
+        reader = asyncio.create_task(_all_events(job))
+        await asyncio.sleep(0.05)
+        await job_manager.cancel_job("req_answered", force_timeout=0.05)
+        events = await asyncio.wait_for(reader, timeout=5)
+        assert job.status == JobStatus.CANCELLED
+        assert [event["type"] for event in events] == ["final"]
+
+    @pytest.mark.asyncio
     async def test_cancel_nonexistent_job(self, job_manager):
         """Test cancelling a job that doesn't exist."""
         result = await job_manager.cancel_job("nonexistent")
@@ -435,21 +534,21 @@ class TestBackgroundJobManager:
         assert job.sse_client_count == 0
         
         # Increment
-        await job_manager.increment_sse_client("req1")
+        job.reader_came()
         assert job.sse_client_count == 1
         
-        await job_manager.increment_sse_client("req1")
+        job.reader_came()
         assert job.sse_client_count == 2
         
         # Decrement
-        await job_manager.decrement_sse_client("req1")
+        job.reader_left()
         assert job.sse_client_count == 1
         
-        await job_manager.decrement_sse_client("req1")
+        job.reader_left()
         assert job.sse_client_count == 0
         
         # Decrement below 0 should stay at 0
-        await job_manager.decrement_sse_client("req1")
+        job.reader_left()
         assert job.sse_client_count == 0
     
     @pytest.mark.asyncio
@@ -581,7 +680,7 @@ class TestBackgroundJobManager:
                 await asyncio.sleep(0.1)
             
             # Add SSE client
-            await job_manager.increment_sse_client("req1")
+            job.reader_came()
             
             # Wait for TTL
             await asyncio.sleep(0.2)
@@ -595,11 +694,6 @@ class TestBackgroundJobManager:
             
         finally:
             BackgroundJobManager.COMPLETED_JOB_TTL = original_ttl
-    
-    def test_job_count_properties(self, job_manager):
-        """Test job count properties."""
-        assert job_manager.job_count == 0
-        assert job_manager.active_job_count == 0
     
     @pytest.mark.asyncio
     async def test_concurrent_job_access(self, job_manager):
@@ -617,17 +711,7 @@ class TestBackgroundJobManager:
         )
         
         assert len(jobs) == 3
-        assert job_manager.job_count == 3
-        
-        # Concurrent SSE client tracking
-        await asyncio.gather(
-            job_manager.increment_sse_client("req1"),
-            job_manager.increment_sse_client("req2"),
-            job_manager.increment_sse_client("req3"),
-        )
-        
-        for job in jobs:
-            assert job.sse_client_count == 1
+        assert [await job_manager.get_job(f"req{n}") for n in (1, 2, 3)] == jobs
 
 
 class TestSingleton:
@@ -1084,17 +1168,16 @@ class TestUnreadFor:
             yield {"type": "status", "message": "working"}
             await done.wait()
 
-        await manager.create_job(request_id=request_id, user_id="u", agent_name="a",
-                                 session_id=None, agent_runner=runner)
-        return done
+        return done, await manager.create_job(request_id=request_id, user_id="u", agent_name="a",
+                                              session_id=None, agent_runner=runner)
 
     async def test_the_clock_runs_from_the_moment_the_last_reader_left(self, job_manager):
-        done = await self._job(job_manager, "unread1")
+        done, job = await self._job(job_manager, "unread1")
         try:
-            await job_manager.increment_sse_client("unread1")
+            job.reader_came()
             assert job_manager.unread_for("unread1") == 0.0
             await asyncio.sleep(0.2)
-            await job_manager.decrement_sse_client("unread1")
+            job.reader_left()
             assert job_manager.unread_for("unread1") < 0.1, "the clock ran while the job was read"
             await asyncio.sleep(0.2)
             # Not 0.2: asyncio.sleep may wake a clock tick early (15.6 ms on Windows).
@@ -1105,25 +1188,25 @@ class TestUnreadFor:
     async def test_a_reader_who_came_back_restarts_the_clock(self, job_manager):
         """A reload, and later the tab is closed: the grace counts from the close,
         not from the reload."""
-        done = await self._job(job_manager, "unread2")
+        done, job = await self._job(job_manager, "unread2")
         try:
-            await job_manager.increment_sse_client("unread2")
-            await job_manager.decrement_sse_client("unread2")   # the reload leaves ...
+            job.reader_came()
+            job.reader_left()   # the reload leaves ...
             await asyncio.sleep(0.2)
-            await job_manager.increment_sse_client("unread2")   # ... and comes back
+            job.reader_came()   # ... and comes back
             await asyncio.sleep(0.2)
-            await job_manager.decrement_sse_client("unread2")   # the tab is closed
+            job.reader_left()   # the tab is closed
             assert job_manager.unread_for("unread2") < 0.1
         finally:
             done.set()
 
     async def test_an_extra_leave_does_not_restart_the_clock(self, job_manager):
-        done = await self._job(job_manager, "unread3")
+        done, job = await self._job(job_manager, "unread3")
         try:
-            await job_manager.increment_sse_client("unread3")
-            await job_manager.decrement_sse_client("unread3")
+            job.reader_came()
+            job.reader_left()
             await asyncio.sleep(0.2)
-            await job_manager.decrement_sse_client("unread3")
+            job.reader_left()
             # Not 0.2: asyncio.sleep may wake a clock tick early (15.6 ms on Windows). A restart reads ~0.
             assert job_manager.unread_for("unread3") >= 0.15
         finally:

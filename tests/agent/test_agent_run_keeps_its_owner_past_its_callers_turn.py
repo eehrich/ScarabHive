@@ -24,10 +24,10 @@ def owners():
     for request_id in ids:
         register_request_user(request_id, "ada")
     yield ids
-    for request_id in ids:
-        request_context.release_request_user(request_id)
     request_context._at_work.clear()
     request_context._left_at_work.clear()
+    for request_id in ids:
+        request_context.release_request_user_tree(request_id)
 
 
 def _known(ids):
@@ -95,7 +95,7 @@ def test_a_full_map_evicts_the_oldest_entry_no_run_at_work_keeps(owners, monkeyp
         assert "later" not in request_context.request_user_map, "the oldest entry nothing keeps goes"
     finally:
         manager.unregister_active_request(TURN)
-        request_context.release_request_user("newcomer")
+        request_context.release_request_user_tree("newcomer")
 
 
 def test_the_released_request_itself_goes_even_while_it_is_registered_at_work(owners):

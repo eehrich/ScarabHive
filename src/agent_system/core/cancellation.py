@@ -1,7 +1,5 @@
-"""
-Cancellation System for Agent Tools
-Provides graceful and forced cancellation for tool execution.
-"""
+"""Cancelling runs and tool calls: a token each of them looks at, and the forced cut of what does not
+(docs/cancellation_architecture.md)."""
 import asyncio
 import inspect
 import logging
@@ -17,11 +15,9 @@ logger = logging.getLogger(__name__)
 #: run cancelled for it is not over, and whoever started it resumes it once the process is back (cancel_all).
 SHUTDOWN = "shutdown"
 
-#: After the stop's cancel (cancel_all with force_within), the seconds before what a run still runs is force-cancelled,
-#: whatever its cleanup timeout (10 s for a run, 30 s for a tool call). A run ends at its next step, a model call on its
-#: token at once: this is for a tool call that does not look at its token -- it is cut, answers "force-cancelled", and
-#: its run ends at the step after. Long enough for a cooperative stop (a sub-agent's last save), short enough that the
-#: server's whole wait for its open requests (shutdown_window) stays where it was before (5 s).
+#: After the stop's cancel (cancel_all with force_within), the seconds before what still runs is force-cancelled,
+#: whatever its cleanup timeout: for a tool call that does not look at its token -- a run ends at its next step anyway.
+#: Long enough for a sub-agent's last save, short because the server waits it out (shutdown_window).
 SHUTDOWN_FORCE_SECONDS = 3.0
 
 
@@ -46,7 +42,6 @@ class CancellationToken:
     
     @property
     def is_cancelled(self) -> bool:
-        """Check if cancellation was requested."""
         return self._cancelled.is_set()
 
     @property
@@ -56,7 +51,6 @@ class CancellationToken:
     
     @property
     def is_forced(self) -> bool:
-        """Check if forced termination is active."""
         return self._forced.is_set()
     
     def cancel(self, reason: Optional[str] = None) -> None:
@@ -71,24 +65,21 @@ class CancellationToken:
             logger.info("Cancellation already requested for %s", self.request_id)
     
     def force(self) -> None:
-        """Force immediate termination."""
+        """Its time to clean up is over: the tasks under its request are cut."""
         self._forced.set()
         logger.warning("Forced termination for %s", self.request_id)
     
     async def wait_for_cancellation(self) -> None:
-        """Wait for cancellation signal."""
         await self._cancelled.wait()
     
     def add_cleanup_callback(self, callback: Callable) -> None:
-        """Add cleanup function to call on cancellation."""
+        """Have ``callback`` called (and awaited) by cleanup()."""
         self._cleanup_callbacks.add(callback)
     
     def remove_cleanup_callback(self, callback: Callable) -> None:
-        """Remove cleanup function."""
         self._cleanup_callbacks.discard(callback)
     
     async def cleanup(self) -> None:
-        """Execute all cleanup callbacks."""
         for callback in self._cleanup_callbacks:
             try:
                 result = callback()
@@ -103,7 +94,7 @@ class CancellationToken:
             self.cleanup_timeout = min(self.cleanup_timeout, time.time() - self._cancel_time + seconds)
 
     def should_force(self) -> bool:
-        """Check if cleanup timeout exceeded and forced termination needed."""
+        """Whether it was cancelled longer ago than its cleanup timeout."""
         if not self._cancel_time:
             return False
         return (time.time() - self._cancel_time) > self.cleanup_timeout
@@ -160,7 +151,7 @@ class CancellationManager:
 
     def create_token(self, request_id: str, cleanup_timeout: Optional[float] = None, *,
                      session_id: Optional[str] = None) -> CancellationToken:
-        """Create a new cancellation token; ``session_id``: the session it is a run of (on_session_cancel)."""
+        """``session_id``: the session the request is a run of (on_session_cancel)."""
         timeout = cleanup_timeout or self.default_cleanup_timeout
         token = CancellationToken(request_id, timeout)
         if self._new_cancelled is not None:
@@ -172,14 +163,12 @@ class CancellationManager:
         if session_id:
             self._request_sessions[request_id] = session_id
         
-        # Start monitor if not running
         if not self._monitor_task or self._monitor_task.done():
             self._monitor_task = asyncio.create_task(self._monitor_timeouts())
         
         return token
     
     def get_token(self, request_id: str) -> Optional[CancellationToken]:
-        """Get existing token."""
         return self._tokens.get(request_id)
     
     def on_session_cancel(self, session_id: str, key: str, callback: Callable[[], None]) -> None:
@@ -212,8 +201,8 @@ class CancellationManager:
         outlives the process. ``force_within``: every token, one cancelled before too, is force-cancelled at most
         that many seconds from now (hurry). How many it cancelled."""
         live = [(token_id, token) for token_id, token in list(self._tokens.items()) if not token.is_cancelled]
-        # Every token carries the reason before any session listener runs: one stops a sub-agent with a plain
-        # cancel_request (the sub-agent manager's stop), which reached a token still waiting its turn here first.
+        # Every token carries the reason before any session listener runs: a listener that stops a sub-agent does so
+        # with a plain cancel_request, and the first cancel's reason stays.
         for _token_id, token in live:
             token.cancel(reason)
         for token_id, _token in live:
@@ -239,20 +228,18 @@ class CancellationManager:
             self.drop_session_cancel(session_id, key)
             try:
                 callback()
-            except Exception:  # noqa: BLE001 - one failing must not keep the others from the cancel
+            except Exception:  # one failing must not keep the others from the cancel
                 logger.warning("Session cancel listener %s of %s failed", key, session_id, exc_info=True)
 
     def cancel_request(self, request_id: str) -> bool:
-        """Request cancellation of a specific request and all its sub-requests."""
+        """Cancel a request and its sub-requests, the protected ones left out; False when none has a token."""
         cancelled_count = 0
         
-        # First, try exact match
         token = self._tokens.get(request_id)
         if token and not self.is_protected(request_id):
             self._cancelled(request_id, token)
             cancelled_count += 1
         
-        # Then, find all tokens with request_id as prefix (for tool-specific request IDs like "abc123_001")
         cancelled_count += self.cancel_sub_requests(request_id)
         
         if cancelled_count > 0:
@@ -288,11 +275,17 @@ class CancellationManager:
         return cancelled_count
 
     def register_task(self, request_id: str, task: asyncio.Task) -> None:
-        """Register a task for potential forced cancellation."""
+        """Have ``task`` cut where ``request_id`` is cancelled by force; it is let go of as it ends."""
         self._tasks[request_id] = task
+
+        def let_go(done: asyncio.Task) -> None:
+            if self._tasks.get(request_id) is done:
+                del self._tasks[request_id]
+
+        task.add_done_callback(let_go)
     
     def cancel_tasks_by_prefix(self, request_id_prefix: str) -> int:
-        """Cancel all tasks with the given request ID prefix."""
+        """Cut the registered tasks of a request and its sub-requests; how many."""
         cancelled_count = 0
         
         for task_id, task in list(self._tasks.items()):
@@ -305,32 +298,28 @@ class CancellationManager:
         return cancelled_count
     
     def unregister_request(self, request_id: str) -> None:
-        """Clean up after request completion."""
+        """The request has ended: its token, task and session are let go of."""
         self._tokens.pop(request_id, None)
         self._tasks.pop(request_id, None)
         self._request_sessions.pop(request_id, None)
     
     async def _monitor_timeouts(self) -> None:
-        """Monitor for cleanup timeouts and force cancellation."""
         while not self._shutdown.is_set():
             try:
                 for request_id, token in list(self._tokens.items()):
                     if token.should_force() and not token.is_forced:
                         token.force()
                         
-                        # Force cancel all tasks with this prefix (main and tool-specific)
                         cancelled = self.cancel_tasks_by_prefix(request_id)
                         if cancelled:
                             logger.warning("Force cancelled %d task(s) for %s", cancelled, request_id)
                 
-                # Check at configured interval
                 await asyncio.sleep(self.monitor_interval)
             except Exception as e:
                 logger.error("Error in cancellation monitor: %s", e)
                 await asyncio.sleep(self.monitor_interval)
     
     async def shutdown(self) -> None:
-        """Shutdown the cancellation manager."""
         self._shutdown.set()
         if self._monitor_task:
             self._monitor_task.cancel()
@@ -340,12 +329,10 @@ class CancellationManager:
                 pass
 
 
-# Global cancellation manager instance
 _cancellation_manager: Optional[CancellationManager] = None
 
 
 def get_cancellation_manager() -> CancellationManager:
-    """Get the global cancellation manager."""
     global _cancellation_manager
     if _cancellation_manager is None:
         _cancellation_manager = CancellationManager()
@@ -353,25 +340,18 @@ def get_cancellation_manager() -> CancellationManager:
 
 
 def configure_cancellation_manager(cleanup_timeout: float = 10.0, monitor_interval: float = 1.0) -> None:
-    """Configure the global cancellation manager with custom timeouts.
+    """Set the timeouts of the process's cancellation manager, once at bootstrap (bootstrap_servers).
 
-    Call once at process bootstrap (bootstrap_servers). Idempotent for
-    unchanged values: replacing the manager orphans every token/task
-    registered in the old instance (their cancellation silently stops
-    working), so a re-call with identical settings must NOT swap it —
-    historically this ran in every Agent.__init__ and did exactly that.
+    Other values than the current ones replace the manager, and the tokens and tasks registered with the old one are
+    not cancelled any more; the same values keep it.
     """
     global _cancellation_manager
 
     if _cancellation_manager is not None:
-        # Same settings → keep the live manager and all its registered tokens.
         if (_cancellation_manager.default_cleanup_timeout == cleanup_timeout
                 and _cancellation_manager.monitor_interval == monitor_interval):
             return
-        # Changed settings → shut the old manager down gracefully first.
-        # Loud warning when live tokens exist: replacing the manager orphans
-        # them (their cancellation silently stops firing) — if this appears in
-        # logs outside process bootstrap, something reconfigures too late.
+        # Live tokens here mean that something reconfigures after the bootstrap.
         live_tokens = len(getattr(_cancellation_manager, "_tokens", {}))
         if live_tokens:
             logger.warning(
@@ -382,12 +362,10 @@ def configure_cancellation_manager(cleanup_timeout: float = 10.0, monitor_interv
         try:
             loop = asyncio.get_event_loop()
             if loop.is_running():
-                # Schedule shutdown for later if we're in an event loop
                 loop.create_task(_cancellation_manager.shutdown())
         except Exception:
-            pass  # Ignore shutdown errors during reconfiguration
+            pass
 
-    # Create new manager with updated configuration
     _cancellation_manager = CancellationManager(
         default_cleanup_timeout=cleanup_timeout,
         monitor_interval=monitor_interval
@@ -398,21 +376,19 @@ def configure_cancellation_manager(cleanup_timeout: float = 10.0, monitor_interv
 
 @asynccontextmanager
 async def cancellable_operation(request_id: str, cleanup_timeout: float = 10.0):
-    """Context manager for cancellable operations."""
+    """A token for the length of the block; its cleanup callbacks run at the end if it was cancelled."""
     manager = get_cancellation_manager()
     token = manager.create_token(request_id, cleanup_timeout)
     
     try:
         yield token
     finally:
-        # Run cleanup if cancelled
         if token.is_cancelled:
             await token.cleanup()
         manager.unregister_request(request_id)
 
 
 class CancellationError(Exception):
-    """Raised when operation is cancelled."""
     
     def __init__(self, request_id: str, forced: bool = False):
         self.request_id = request_id

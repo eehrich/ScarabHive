@@ -206,7 +206,7 @@ class RunMixin:
                     if said is not None and event.get("type") != "heartbeat":
                         said.add(event)     # a heartbeat only keeps a connection alive
                     if event.get("type") == "end":
-                        # Here too: a consumer that stops at the last event (app, agent_service) never closes this
+                        # Here too: a consumer that stops at the last event (the app does) never closes this
                         # generator, and the garbage collector closes it in another task.
                         await leave()
                     yield event

@@ -11,7 +11,7 @@ variable, where it names its request id.
 """
 import pytest
 
-from agent_system.core.request_context import current_run_user, register_request_user, release_request_user
+from agent_system.core.request_context import current_run_user, register_request_user, release_request_user_tree
 from agent_system.llm import hook_notify
 from agent_system.tools.status import current_request_id
 from test_agent_output_cap_note import _agent, _scripted
@@ -47,7 +47,7 @@ async def test_a_decision_inside_a_run_is_the_user_of_its_session(dispatched, re
 
     async def deciding(*args, **kwargs):
         if registered == "released":  # the request that started it has ended meanwhile
-            release_request_user("run-1")
+            release_request_user_tree("run-1")
         await hook_notify.notify_request(provider="decisions", model="m", url="u")
         async for event in stream(*args, **kwargs):
             yield event
@@ -59,7 +59,7 @@ async def test_a_decision_inside_a_run_is_the_user_of_its_session(dispatched, re
     try:
         [event async for event in agent.run_events("hi", request_id="run-1", session_id="s-1")]
     finally:
-        release_request_user("run-1")
+        release_request_user_tree("run-1")
 
     assert dispatched() == ["alice"]
     assert current_run_user.get() is None, "the run's user outlived the run"
@@ -69,7 +69,7 @@ async def test_a_decision_inside_a_run_is_the_user_of_its_session(dispatched, re
 async def test_a_run_that_fails_to_set_up_leaves_nothing_of_itself_behind():
     """The run sets its request id and user in its caller's context; with no LLM the setup ends
     before the conversation context its cleanup resets them by exists. The consumer stops at
-    "end" and closes nothing, as the app's stream and agent_service do."""
+    "end" and closes nothing, as the app's stream does."""
     agent = _agent(max_steps=2, output_cap_notes=0)
     agent._session_tracker.set_session_metadata("s-1", {"user_id": "alice", "agent_name": "test_agent"})
     agent.llm = None

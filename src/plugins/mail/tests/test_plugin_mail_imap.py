@@ -471,6 +471,39 @@ async def test_a_wake_rings_for_its_own_mails_and_later_arrivals_join_it(imap, m
     assert await second() is False and s.store.opened(7) == {2, 4}
 
 
+async def test_a_mail_that_joined_a_wake_whose_turn_had_read_the_mailbox_is_rung_for(imap, monkeypatch):
+    """The ringing goes on for some seconds after its turn was told. A mail that joins it then is one the turn never
+    saw, and no later arrival rang for it."""
+    calls, told = [], asyncio.Event()
+
+    async def wake_session(system_config, session_id, user_id, what="", still_needed=None, started_by=None):
+        calls.append((what, still_needed))
+        await told.wait()
+        return "woke_session"
+
+    monkeypatch.setattr(mail, "wake_session", wake_session)
+    imap.mails = {1: make_mail()}
+    s = server()
+    s.store.set("watch", {"session_id": "s-1", "user_id": "u-1"})
+    await s.poll_once()
+    imap.mails[2] = make_mail()
+    await s.poll_once()
+    await call(s, "inbox", {"new_only": True})      # the woken turn
+    imap.mails[3] = make_mail()
+    await s.poll_once()
+    await asyncio.sleep(0)
+    assert len(calls) == 1, "fixture: the mail did not join the wake that rings"
+    told.set()
+    await s._waking
+    await s.poll_once()
+    await asyncio.sleep(0)
+    assert len(calls) == 2 and calls[1][0].startswith("1 new mail"), calls
+    await s._waking
+    await s.poll_once()
+    await asyncio.sleep(0)
+    assert len(calls) == 2, "rung for again and again"
+
+
 async def test_a_wake_from_before_a_uidvalidity_change_stops_ringing(imap, woken):
     imap.mails = {1: make_mail()}
     s = server()

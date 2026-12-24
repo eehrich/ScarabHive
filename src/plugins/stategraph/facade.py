@@ -44,6 +44,7 @@ from agent_system.core import turn_runs
 from agent_system.core.cancellation import SHUTDOWN, get_cancellation_manager
 from agent_system.core.request_context import (current_run_session, get_request_user, register_request_user,
                                                run_is_attended)
+from agent_system.core.session_presence import stop_noted
 from agent_system.llm.model_tiers import current_llm_tiers, without_own_profile
 from agent_system.llm.models import ChatMessage
 from agent_system.servers.agent.components.status_forwarding import StatusEventForwarder
@@ -161,6 +162,8 @@ class MachineAgent(Agent):
             return
         cancellation = get_cancellation_manager()
         token = cancellation.create_token(request_id)  # a cancel of the caller's prefix reaches us here
+        if stop_noted(request_id):   # stopped before there was a token to cancel
+            cancellation.cancel_request(request_id)
         reset = current_request_id.set(request_id)
         # The session this run works in, for what it starts: an agent a step runs is told as a run below this one
         # (core/turn_runs.py), as a sub-agent is below the turn that called it.

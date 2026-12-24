@@ -1,26 +1,10 @@
 """Run events: what an agent run tells a person while it works -- its state, the step it is on in plain words, and a
-sign of life every few seconds.
+sign of life every few seconds (docs/run_events.md).
 
-A *run* is one job given to an agent (in the panels: one AI task, see ``plugins/agent_tasks.py``); its id is the
-session id the run works in. Everything a run says is an *event*: a flat record with the run's id, a gap-free
-sequence number per run, the state the run is in afterwards and -- while it works -- the step (index, total, a label
-a layperson understands). The last event of a run is enough to draw it; the whole list is its timeline.
-
-Events are kept before they are sent (``RunEventStore``, one SQLite file in the data directory): a panel opened late,
-a reload or a dropped stream reads on from the store. Live they go out through ``RunEventBus`` to every open stream
-(``api/run_event_routes.py``: ``GET /api/agent-runs/stream``, Server-Sent Events).
-
-``RunReporter`` is the one way to write them. It numbers the steps, keeps a run alive with ``run.heartbeat`` while
-nothing else is said (``HEARTBEAT_S``) and ends a run exactly once. Whoever starts a run holds its reporter;
-``reporter_for(session_id)`` finds it again (a hook plugin can turn tool calls into steps with it).
-
-States (``STATES``): queued, working, needs_input, review, done, handed_over, cancelled, failed -- the last four end
-a run. A run that is not ended and has said nothing for ``SILENT_S`` seconds is shown ``silent``: it hangs, or its
-process stopped. Each run names the process that reports it (``owner``); a store opened by a later process ends the
-runs whose process is gone as ``failed`` (``sweep``), so a restart leaves none at work for good -- a process of
-another container or host is not looked for, its run ends once it gave no sign of life for ``ORPHAN_S``. A
-heartbeat only marks the run alive: it goes out live and is not kept as an event. ``needs_input``: the agent asked its person something (``ask_user`` in a panel run) and
-waits; the run's view carries the ``question`` until ``run.answered`` puts it back to work.
+A *run* is one job given to an agent; its id is the session id it works in. ``RunReporter`` is the one way to write
+its events, ``RunEventStore`` keeps them (one SQLite file in the data directory) before ``RunEventBus`` hands them to
+the open streams (``api/run_event_routes.py``), so a page opened late reads on from the store. Each run names the
+process that reports it (``owner``): the sweep ends the runs whose process is gone.
 """
 
 from __future__ import annotations
@@ -33,7 +17,7 @@ import os
 import socket
 import threading
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -41,6 +25,7 @@ from typing import Any
 import psutil
 
 from agent_system.core import keep_awake
+from agent_system.core.session_presence import alive
 from agent_system.paths import data_path
 from agent_system.plugins.sqlite_guard import connection
 
@@ -73,12 +58,12 @@ HEARTBEAT_S = 5.0
 #: A run not ended that has said nothing this long is shown silent, in seconds.
 SILENT_S = 30.0
 #: How long a run held by a process this one cannot see (another container or host: its id says nothing here) may
-#: give no sign of life before the sweep takes its process for gone, in seconds. Its process marks it alive every
-#: HEARTBEAT_S; a process stopped for a while (a machine asleep) is not ended for that.
+#: give no sign of life before the sweep takes its process for gone, in seconds. Far above HEARTBEAT_S: a process
+#: stopped for a while (a machine asleep) is not ended for that.
 ORPHAN_S = 300.0
 #: Why the sweep ends a run whose process is gone.
 INTERRUPTED = "interrupted: the process that ran it has ended"
-#: A run's end is tried this often to be kept, this many seconds apart (a store another writer holds).
+#: Tries to keep a run's end, and the seconds between them (another writer may hold the store).
 END_TRIES = 3
 END_RETRY_S = 1.0
 #: A step's label at most this long (a layperson reads it at a glance); longer ones are cut.
@@ -158,9 +143,7 @@ def owner_alive(owner: str) -> bool:
     except ValueError:
         return False
     try:
-        return abs(psutil.Process(int(pid)).create_time() - started) < 1.0
-    except psutil.NoSuchProcess:
-        return False
+        return alive(int(pid), started)
     except (psutil.Error, OSError):
         return True
 
@@ -194,19 +177,17 @@ class RunEventStore:
                        "progress REAL, eta_s INTEGER, updated_mono REAL, acked INTEGER NOT NULL DEFAULT 0, "
                        "owner TEXT NOT NULL DEFAULT '', parent_session TEXT NOT NULL DEFAULT '')")
             columns = {row[1] for row in db.execute("PRAGMA table_info(agent_runs)").fetchall()}
-            if "acked" not in columns:   # a store of stage 1
+            if "acked" not in columns:   # this and the next two: a store an earlier version made
                 db.execute("ALTER TABLE agent_runs ADD COLUMN acked INTEGER NOT NULL DEFAULT 0")
-            if "owner" not in columns:   # a store of stage 3
+            if "owner" not in columns:
                 db.execute("ALTER TABLE agent_runs ADD COLUMN owner TEXT NOT NULL DEFAULT ''")
-            if "parent_session" not in columns:   # a store from before background runs (core/background_runs.py)
+            if "parent_session" not in columns:
                 db.execute("ALTER TABLE agent_runs ADD COLUMN parent_session TEXT NOT NULL DEFAULT ''")
             db.execute("CREATE TABLE IF NOT EXISTS agent_run_events (cursor INTEGER PRIMARY KEY AUTOINCREMENT, "
                        "event_id TEXT NOT NULL UNIQUE, run_id TEXT NOT NULL, seq INTEGER NOT NULL, who TEXT NOT NULL, "
                        "body TEXT NOT NULL, UNIQUE (run_id, seq))")
             db.execute("CREATE INDEX IF NOT EXISTS agent_run_events_who ON agent_run_events (who, cursor)")
         self.swept = self.sweep() if sweep else []
-
-    # ── writing ──────────────────────────────────────────────────────────────
 
     def sweep(self) -> list[dict[str, Any]]:
         """End as ``failed`` every run still held (queued, working, asking) whose process is gone -- a restart, a
@@ -223,9 +204,8 @@ class RunEventStore:
                     else alive_at is None or now - alive_at > ORPHAN_S)
             if gone:
                 # Work below a session (core/background_runs) needs nobody for that: its session shows how it
-                # stands, and whoever started it takes it over (a coding CLI outlives the API) -- an alarm for a run
-                # about to go on would be a false one.
-                event = self.append(run_id, "run.failed", seen=bool(parent),
+                # stands, and whoever started it may take it over.
+                event = self.append(run_id, "run.failed", seen=bool(parent), held_by=owner,
                                     payload={"reason": INTERRUPTED})
                 if event is not None:
                     ended.append(event)
@@ -235,16 +215,19 @@ class RunEventStore:
                task: str = "", parent: str = "", seen: bool = False, step: dict[str, Any] | None = None,
                progress: float | None = None,
                eta_s: int | None = None, touching: Iterable[str] = (), payload: dict[str, Any] | None = None,
-               ) -> dict[str, Any] | None:
+               held_by: str | None = None) -> dict[str, Any] | None:
         """Write one event of ``run_id`` and the run's new state; answer the event (with its ``cursor``), or None when
         the run is already ended (nothing more is said for it) or unknown and the event cannot start it. ``seen``:
-        an end nobody has to look at (``needs_you`` stays false)."""
+        an end nobody has to look at (``needs_you`` stays false). ``held_by``: only while this owner still holds the
+        run -- None is answered for one another process took over."""
         if type_ not in TYPES:
             raise ValueError(f"unknown run event type {type_!r}")
         stamp = now_iso()
         with self._lock, connection(self.path) as db:
             row = db.execute(f"SELECT {', '.join(RUN_FIELDS)} FROM agent_runs WHERE run_id = ?", (run_id,)).fetchone()
             run = dict(zip(RUN_FIELDS, row)) if row else None
+            if held_by is not None and (run is None or run["owner"] != held_by):
+                return None
             starts = type_ in ("run.queued", "run.started")
             again = False
             if run is None:
@@ -337,8 +320,6 @@ class RunEventStore:
             db.execute(f"DELETE FROM agent_run_events WHERE run_id IN ({old})", (*TURN_SOURCES, MAX_RUNS))
             db.execute(f"DELETE FROM agent_runs WHERE run_id IN ({old})", (*TURN_SOURCES, MAX_RUNS))
 
-    # ── reading ──────────────────────────────────────────────────────────────
-
     @staticmethod
     def _shown(row: Any, mono: float | None, now: float) -> dict[str, Any]:
         run = dict(zip(RUN_FIELDS, row))
@@ -391,8 +372,8 @@ class RunEventStore:
     def runs(self, who: str | None, limit: int = 20) -> list[dict[str, Any]]:
         """The runs of ``who`` (all with None), as a page starts with them: those not ended, the newest started
         first; then those that wait for their person though they ended (a failure not seen yet); then the ones
-        that ended last. A sub-agent that ended and needs nobody is not among them -- nothing shows it, and sixty
-        of them would be the whole list while the turn that called them, begun before all of them, was cut."""
+        that ended last. A sub-agent that ended and needs nobody is not among them: nothing shows it, and many of
+        them would push the turn that called them out of the list."""
         waits = "state IN ('failed', 'handed_over') AND acked = 0"
         where, args = ("AND who = ?", (who,)) if who is not None else ("", ())
         with self._lock, connection(self.path) as db:
@@ -539,6 +520,12 @@ def run_event_bus() -> RunEventBus:
     return _BUS
 
 
+async def in_store(call: Callable[[RunEventStore], Any]) -> Any:
+    """What ``call`` gets from this process's store, all of it in a thread: the first use opens the store, and each
+    waits while another process writes to its file."""
+    return await asyncio.to_thread(lambda: call(run_event_store()))
+
+
 def use_run_events(store: RunEventStore | None, bus: RunEventBus | None = None) -> None:
     """Point the process at another store (and bus) -- for tests; None opens the default again on next use."""
     global _STORE, _BUS
@@ -590,13 +577,16 @@ class RunReporter:
     def bus(self) -> RunEventBus:
         return self._bus or run_event_bus()
 
+    def _append(self, type_: str, **fields: Any) -> dict[str, Any] | None:
+        """In a thread: the first use opens the store, and both wait for another process that writes to its file."""
+        return self.store.append(self.run_id, type_, agent=self.agent, who=self.who, title=self.title,
+                                 source=self.source, task=self.task, parent=self.parent, **fields)
+
     async def _emit(self, type_: str, *, tries: int = 1, **fields: Any) -> dict[str, Any] | None:
         async with self._write:
             for left in range(tries, 0, -1):
                 try:
-                    event = await asyncio.to_thread(self.store.append, self.run_id, type_, agent=self.agent,
-                                                    who=self.who, title=self.title, source=self.source,
-                                                    task=self.task, parent=self.parent, **fields)
+                    event = await asyncio.to_thread(self._append, type_, **fields)
                     break
                 except Exception:
                     logger.exception("run %s: event %s not kept", self.run_id, type_)
@@ -608,8 +598,6 @@ class RunReporter:
         if event is not None:
             self.bus.publish(event)
         return event
-
-    # ── the life of a run ────────────────────────────────────────────────────
 
     async def started(self, plan: Iterable[str] = (), *, tries: int = 1) -> dict[str, Any] | None:
         """The run begins (again, when a person answered it); ``plan`` names its steps where they are known.
@@ -708,9 +696,7 @@ class RunReporter:
         def write() -> None:
             for left in range(END_TRIES, 0, -1):
                 try:
-                    event = self.store.append(self.run_id, type_, agent=self.agent, who=self.who, title=self.title,
-                                              source=self.source, task=self.task, parent=self.parent, seen=seen,
-                                              payload=payload)
+                    event = self._append(type_, seen=seen, payload=payload)
                     break
                 except Exception:
                     logger.exception("run %s: event %s not kept", self.run_id, type_)
@@ -720,7 +706,7 @@ class RunReporter:
             if event is not None:
                 self.bus.publish(event)
 
-        store, bus = self.store, self.bus      # as they are now: the thread may run after a test pointed elsewhere
+        store, bus = self.store, self.bus      # as they are now: the process may be pointed elsewhere meanwhile
         self._store, self._bus = store, bus
         thread = threading.Thread(target=write, name=f"run-end-{self.run_id}")
         thread.start()
@@ -738,7 +724,7 @@ class RunReporter:
         return await self._end("run.done", {"summary": _cut(summary, MAX_TEXT)} if summary else None)
 
     async def failed(self, reason: str) -> dict[str, Any] | None:
-        """A technical failure; the panel shows it as a handover to a person (spec: never fail silently)."""
+        """A technical failure; the panel shows it as a handover to a person."""
         return await self._end("run.failed", {"reason": _cut(reason, MAX_TEXT)})
 
     def ended_payload(self, state: str, text: str = "") -> tuple[str, dict[str, Any] | None]:
@@ -758,8 +744,6 @@ class RunReporter:
         if next_step:
             payload["next_step"] = _cut(next_step, MAX_TEXT)
         return await self._end("run.handed_over", payload)
-
-    # ── the sign of life ─────────────────────────────────────────────────────
 
     def keep_alive(self) -> None:
         """Send a heartbeat whenever the run said nothing for ``heartbeat_s``, until it ends."""

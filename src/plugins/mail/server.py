@@ -122,6 +122,7 @@ class MailServer(SchemaBasedToolServer):
         self._watcher: Optional[asyncio.Future] = None
         self._waking: Optional[asyncio.Future] = None
         self._ringing: tuple[int, str, set[int]] = (0, "", set())  # the ringing wake's UIDVALIDITY, session, mails
+        self._joined: set[int] = set()      # those of its mails that came while it rang
         self._held_until = 0.0                # the lease of this process's last complete poll
 
     def get_template_vars(self) -> dict[str, Any]:
@@ -658,19 +659,26 @@ class MailServer(SchemaBasedToolServer):
         if now >= self._held_until:     # the lease was free to take: a wake its last holder rang may have died
             due |= await asyncio.to_thread(store.news, validity)     # with that process -- ring for its news again
         self._held_until = until
+        ringing = self._waking is not None and not self._waking.done()
+        if not ringing and self._joined:
+            # The turn it told may have read the mailbox before they came
+            if self._ringing[0] == validity:
+                due |= self._joined & await asyncio.to_thread(store.news, validity)
+            self._joined = set()
         if new:
             logger.info("mail %s: %d new mail(s) in %s", self.name, len(new), self.mailbox)
         watch = await asyncio.to_thread(store.get, "watch") if due else None
         if not watch:
             return new
         session_id = watch["session_id"]
-        ringing = self._waking is not None and not self._waking.done()
         if ringing and self._ringing[:2] == (validity, session_id):
             self._ringing[2].update(due)          # one ringing wake covers later arrivals: it rings for them too
+            self._joined |= due
         else:
             if ringing:                           # the watch moved to another session: its news goes along
                 self._waking.cancel()
                 due |= self._ringing[2] if self._ringing[0] == validity else set()
+                self._joined = set()
             self._ringing = (validity, session_id, due)
             self._waking = asyncio.ensure_future(wake_session(
                 self.system_config, session_id, watch["user_id"],

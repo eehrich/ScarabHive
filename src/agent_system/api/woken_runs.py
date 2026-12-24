@@ -142,12 +142,6 @@ async def run_woken_turn(app: Any, presence: SessionPresence, session_id: str, u
 
     ctx = app.state.context
     config = ctx.live_config()
-    if not presence.pending(session_id, user_id):
-        # A run in between took the input with it (the user's, typed meanwhile): a turn
-        # for nothing would cost an LLM call and say nothing.
-        logger.info("Woken turn of %s: the input was taken already", session_id)
-        return
-
     manager = app_state.session_service.session_manager
     stored_agent, stored_llm = await load_session_settings(manager, user_id, session_id)
     usable_agent, usable_llm = usable_session_defaults(stored_agent, stored_llm, config)
@@ -172,15 +166,28 @@ async def run_woken_turn(app: Any, presence: SessionPresence, session_id: str, u
         raise RuntimeError(f"agent '{agent_name}' cannot run it: {refused.detail}") from None
 
     request_id = short_id()
-    mirror = await _mirror_run_as_job(request_id, user_id, agent.name, session_id,
-                                      llm_profile or agent.agent_config.default_llm_profile, llm_choice)
-    held = None
+    tracker = agent._session_tracker
+    mirror = held = None
     try:
-        register_request_user(request_id, user_id)
-        set_run_attended(request_id, True)
         refusal, held = await claim_session(agent, session_id, user_id, force=False)
         if refusal:
             raise RuntimeError(refusal)
+        # The agent's session lock before the marker, under the run's own id: the run takes it again (a re-entry),
+        # and its end lets go. A run that was faster keeps the marker and reads the input, or its end rings again;
+        # taken off first, the news went with a run refused at that lock.
+        if not await tracker.acquire_session_lock(session_id, request_id):
+            logger.info("Woken turn of %s: the session is in use here; its input stays for who has it", session_id)
+            return
+        if not presence.pending(session_id, user_id):
+            # A run in between took the input with it (the user's, typed meanwhile): a turn
+            # for nothing would cost an LLM call and say nothing.
+            logger.info("Woken turn of %s: the input was taken already", session_id)
+            return
+        register_request_user(request_id, user_id)
+        set_run_attended(request_id, True)
+        mirror = await _mirror_run_as_job(request_id, user_id, agent.name, session_id,
+                                          llm_profile or agent.agent_config.default_llm_profile, llm_choice)
+        mirror.job.run_task = asyncio.current_task()   # a forced stop ends the turn, not its relay
         # This turn is told that input waits: what rang for it is delivered (take_for_wake).
         reasons = presence.take_for_wake(session_id, user_id)
         refused: list = []
@@ -197,8 +204,15 @@ async def run_woken_turn(app: Any, presence: SessionPresence, session_id: str, u
             llm_tiers=run_tiers(llm_choice), on_event=on_event)
         if not refused:
             await save_after_run(agent, user_id, session_id, llm_profile, False, llm_choice)
+    except asyncio.CancelledError:
+        if mirror is not None and not mirror.job.answered:
+            mirror.put({"type": "cancelled", "request_id": request_id})   # cut off, the run itself says nothing
+        raise
     finally:
-        mirror.close()
+        if mirror is not None:
+            mirror.close()
         let_go(agent, held, user_id)
         release_run_attended(request_id)
         release_request_user_tree(request_id)
+        if tracker.check_session_locked(session_id) == (True, request_id):   # no run took it over
+            await tracker.release_session_lock(session_id, request_id)

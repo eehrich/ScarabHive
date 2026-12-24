@@ -133,7 +133,7 @@ async def test_a_polled_model_call_is_cancelled_when_its_stream_is_closed():
 
 
 async def test_a_consumer_that_stops_at_end_without_closing_has_the_session_back():
-    """The app and agent_service read up to "end" and never close the stream: "end" itself gives it back."""
+    """The app reads up to "end" and never closes the stream: "end" itself gives it back."""
     agent = _agent()
     agent.llm = _Model()
     token, outer = current_run_session.set("outer"), current_run_agent.set("outer agent")

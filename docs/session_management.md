@@ -350,6 +350,49 @@ other processes, so two more rules hold:
 `tests/session/test_session_index_across_processes.py` drives real parallel
 processes.
 
+### Session Presence
+
+`core/session_presence/` says which sessions run right now and wakes an idle
+one (config: `session_presence`). The files beside `<session>.json`:
+
+| File | Means |
+|------|-------|
+| `<session>.lock` | A process holds the session: the file carries an OS lock, which the OS lets go of however the process ends. One nobody holds is deleted by whoever meets it. |
+| `<session>.pending` | Input waits for it, a line per reason. A turn that reads it moves it to `<session>.taken` first. |
+| `<session>.woken` | What woken turns were told, appended: a ringer that finds its reason there stops. |
+| `<session>.stopped` | Its user stopped its last run. |
+
+They go with a deleted session; an archived one keeps its stop.
+
+- **Holding.** The agent loop holds the session for each request, `agent-cli
+  run` and `agent-run` through their save after the run, `agent-cli chat` while
+  the session is open. Whoever wants a session another process holds is refused
+  (`SessionBusy`): both would write the conversation, and the last save would
+  win.
+- **Input that waits** (`notify()`: a direct message, say). A held session reads
+  it on its next step; what arrives after its last LLM call leaves the marker,
+  and letting go of the session wakes it. A session nobody holds is woken right
+  away: by an `agent-cli run --woken` on its stored agent and profile, or,
+  inside a server, as a job of that server (`api/woken_runs.py`), which the
+  chat can follow and stop. The marker stays until that turn takes it, so a run
+  that finds none knows that somebody was faster.
+- **Work that ended** (`wake_session()`: a background command, a sub-agent). Its
+  news lives in no store and no hook hands it over, so it is rung for until a
+  turn was told: every 10 seconds, after five minutes once a minute, for as long
+  as the session is held. The caller's `still_needed` ends that once the result
+  was read. It reaches a session only while the process that started the work
+  lives: a one-shot run takes its background work with it.
+- **Depth.** A woken run carries its depth (`HIVE_WAKE_DEPTH`, or its task's
+  context inside a server). At `max_wake_depth` nobody is woken, so sessions
+  that answer each other cannot start each other for ever. Sub-agents' sessions
+  are never woken and never listed: they belong to the run that spawned them.
+- **A stop.** A session whose last run its user stopped starts again only when
+  somebody starts it: not for input left waiting, not for work of the stopped
+  run that ends later. The stop is noted where it is made (`note_stop`), not
+  asked of the run, which may let go before it hears of it. The next run lifts
+  the mark as it takes the session; a hold that starts no run (`/undo`, an
+  append, a woken run that steps aside) leaves it.
+
 ### Security
 
 - Directory traversal protection (sanitized user_ids)

@@ -64,6 +64,7 @@ async def test_starts_only_a_suite_it_offers(endpoints, tmp_path, monkeypatch):
         started.append((args, kw))
         return SimpleNamespace(pid=4242, wait=lambda: reaped.append(True))
     monkeypatch.setattr(web.subprocess, "Popen", popen)
+    monkeypatch.setattr(web, "process_start", lambda pid: 1700000000.25)
     # A valid suite, only not one the discovery found: its checks would run whatever it names.
     elsewhere = tmp_path / "suite.yaml"
     elsewhere.write_text("name: s\nagent: a\ntasks:\n  - {id: t, input: x, check: {command: 'true'}}\n",
@@ -81,7 +82,7 @@ async def test_starts_only_a_suite_it_offers(endpoints, tmp_path, monkeypatch):
     assert kw["env"]["AGENT_CONFIG_PATH"].endswith("named-on-the-command-line.yaml")
     # No console window: neither its own nor, through it, one per agent run.
     assert kw == {**kw, **web.GROUP}
-    assert (web.store.root() / "logs" / f"{run_id}.pid").read_text() == "4242"
+    assert (web.store.root() / "logs" / f"{run_id}.pid").read_text().split() == ["4242", "1700000000.25"]
     import time
     deadline = time.monotonic() + 5
     while not reaped and time.monotonic() < deadline:
@@ -109,6 +110,11 @@ async def test_a_run_that_never_started_shows_why(endpoints):
     with pytest.raises(HTTPException) as e:
         await endpoints.get_run(None, "20261026-120000-busy")
     assert e.value.status_code == 404, "a runner still setting up is starting, not failed"
+    # its pid went to another process, started later
+    (logs / "20261026-120000-dead.pid").write_text(f"{os.getpid()} 1700000000.25", encoding="utf-8")
+    with pytest.raises(HTTPException) as e:
+        await endpoints.get_run(None, "20261026-120000-dead")
+    assert e.value.status_code == 500 and "unknown llm_profile" in e.value.detail
 
 
 async def test_only_a_finished_run_becomes_the_baseline(endpoints, tmp_path, monkeypatch):
@@ -157,6 +163,23 @@ async def test_a_runner_that_died_is_not_shown_running(endpoints, tmp_path, monk
     store.write_meta(run_id, {**meta, "status": "running", "pid": 2 ** 22 + 7})
     (run,) = (await endpoints.list_runs(None))["runs"]
     assert run["status"] == "died" and run["scored"] == 2 and run["cost"] == 1.0
+
+
+async def test_another_process_with_the_runners_pid_is_not_the_runner(endpoints, tmp_path, monkeypatch):
+    """The system gives a pid out again: a runner that died was shown running for as long as that process lived, and
+    its run could not be continued."""
+    run_id = _finished_run(tmp_path, monkeypatch)
+    meta = {**store.read_meta(run_id), "status": "running"}
+
+    async def shown(meta):
+        store.write_meta(run_id, meta)
+        (run,) = (await endpoints.list_runs(None))["runs"]
+        return run["status"]
+
+    assert await shown(meta) == "running", "the runner is this process, and it lives"
+    assert await shown({**meta, "pid_started": meta["pid_started"] - 100}) == "died"
+    # kept before the start time was: judged by the pid alone
+    assert await shown({key: value for key, value in meta.items() if key != "pid_started"}) == "running"
 
 
 async def test_stop_marks_the_run(endpoints, tmp_path, monkeypatch):
