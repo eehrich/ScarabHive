@@ -16,7 +16,7 @@ from agent_system.file_rewind import (
     REWOUND,
     UNKNOWN_CHECKPOINT,
 )
-from agent_system.utils.path_sandbox import is_link
+from agent_system.utils.path_sandbox import is_link, is_secret, is_way_to_secrets
 
 from . import fs
 from .base import (
@@ -289,6 +289,9 @@ class Rewinding(Listing):
                        roots_of: Dict[str, Optional[Tuple[Path, ...]]]) -> str:
         """Why ``path`` may not be written now, or "": every server that recorded
         it must still be loaded and still allow it."""
+        entry = Path(path)      # a link is put back or removed as one, wherever it leads
+        if (is_way_to_secrets(entry) or is_secret(entry.parent)) if is_link(entry) else is_secret(entry):
+            return "it is one of this installation's private files"
         for server in dict.fromkeys(row.server for row in rows):
             if server not in roots_of:
                 instance = None

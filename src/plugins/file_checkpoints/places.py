@@ -6,10 +6,20 @@ installation writes there itself.
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
-from typing import Callable, Dict, Optional, Tuple
+from typing import Callable, Dict, Optional, Sequence, Tuple
 
 from agent_system.utils.path_sandbox import is_link, is_secret, might_be_private, private_folders
+
+
+def key_of(path: Path | str) -> str:
+    return os.path.normcase(str(path))
+
+
+def inside(path: Path, roots: Sequence[Path]) -> bool:
+    key = key_of(path)
+    return any(key == key_of(root) or key.startswith(key_of(root).rstrip(os.sep) + os.sep) for root in roots)
 
 
 class Private:
@@ -72,3 +82,47 @@ class Ways:
     def git_dir(self, path: Path) -> Optional[Path]:
         """The outermost git directory (``is_git_dir``) above ``path``."""
         return self._first(path.parent, is_git_dir, self._git_dirs)
+
+
+def size_up_to(path: Path, limit: int) -> int:
+    """The bytes a copy of ``path`` takes: none of what is no file or above ``limit``."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return 0
+    return info.st_size if stat.S_ISREG(info.st_mode) and info.st_size <= limit else 0
+
+
+def size_on_disk(path: Path) -> Optional[int]:
+    try:
+        return os.lstat(path).st_size
+    except OSError:
+        return None
+
+
+def mtimes(paths: Sequence[Path]) -> Tuple[int, ...]:
+    """The mtimes of ``paths`` (-1: not there, or not to be read), to tell whether anything in them changed."""
+    stamps = []
+    for path in sorted(paths):
+        try:
+            stamps.append(os.lstat(path).st_mtime_ns)
+        except OSError:
+            stamps.append(-1)
+    return tuple(stamps)
+
+
+def rebuilt(key: str) -> bool:
+    """Written by Python on its own: no change of the call's worth a word."""
+    name = os.path.basename(key.rstrip(os.sep))
+    return name == "__pycache__" or name.endswith((".pyc", ".pyo"))
+
+
+def stamped(keys: Sequence[str]) -> Dict[str, Tuple[int, int]]:
+    stamps = {}
+    for key in keys:
+        try:
+            info = os.lstat(key.rstrip(os.sep))
+            stamps[key] = (info.st_mtime_ns, info.st_size)
+        except OSError:
+            stamps[key] = (-1, -1)
+    return stamps

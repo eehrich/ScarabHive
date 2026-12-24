@@ -3255,6 +3255,12 @@ def test_a_run_that_spoiled_the_way_to_its_git_directory_is_committed_all_the_sa
     assert git_worktree.commit_all(tmp_path / "tree", made.git_dir, "the run's work")
 
 
+def test_no_worktree_is_made_with_more_settings_than_anyone_writes(own_repo, tmp_path, monkeypatch):
+    monkeypatch.setattr(git_worktree.safe_git, "MOST_SETTINGS", 100)
+    with pytest.raises(git_worktree.GitError, match="larger than any in use"):
+        git_worktree.make_worktree(own_repo, tmp_path / "tree", "run", ())
+
+
 def test_no_worktree_is_made_in_a_repository_the_workdir_only_leads_to(own_repo, tmp_path):
     (tmp_path / "workdir").mkdir()
     (tmp_path / "workdir" / ".git").write_text(f"gitdir: {own_repo.as_posix()}/.git\n")

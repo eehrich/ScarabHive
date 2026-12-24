@@ -325,13 +325,13 @@ class TestInAWorkTree:
         inner = work / "clone"
         inner.mkdir()
         _repo(inner)
-        real = snapshot._take_repo
+        real = snapshot.take_repo
 
         def take_repo(top, *args):
             if top.name == "clone":
                 shutil.rmtree(top, onerror=lambda f, p, e: (os.chmod(p, 0o700), f(p)))
             return real(top, *args)
-        monkeypatch.setattr(snapshot, "_take_repo", take_repo)
+        monkeypatch.setattr(snapshot, "take_repo", take_repo)
 
         await run(rig, lambda: (work / "a.txt").write_text("A"))
         report = await rewind(rig)
@@ -731,14 +731,14 @@ class TestWhatCouldNotBeRead:
     async def test_a_rename_of_case_only_keeps_the_file(self, rig, monkeypatch, inside_a_repo):
         """On macOS normcase changes nothing and the file system takes Foo.txt and foo.txt for one file:
         what that looks like here, on a case-insensitive file system, with the key left as spelled."""
-        import importlib
-        snapshot = importlib.import_module("plugins.file_checkpoints.snapshot")
+        from plugins.file_checkpoints import snapshot, work_tree
         probe = rig.work / "Probe"
         probe.write_text("")
         if not (rig.work / "probe").exists():
             pytest.skip("needs a case-insensitive file system")
         probe.unlink()
-        monkeypatch.setattr(snapshot, "_key", str)
+        for module in (snapshot, work_tree):
+            monkeypatch.setattr(module, "key_of", str)
         work = rig.work
         if inside_a_repo:
             _repo(work)
@@ -934,28 +934,3 @@ class TestCallsThatDoNotReportBack:
             await asyncio.sleep(0.05)
 
         assert counted(entries) == ["shell_execute (not recorded: the look before it was cut off)"], entries
-
-
-def test_git_runs_the_repositorys_filters_without_the_file_secrets(tmp_path, monkeypatch):
-    """A snapshot asks git about a repository the agent may have configured: its filters get no LLM key."""
-    from secret_probe import CLEAN, a_secret_from_the_file, snooping_repo
-    from plugins.file_checkpoints import snapshot
-    repo, seen = snooping_repo(tmp_path, monkeypatch)
-    a_secret_from_the_file(monkeypatch)
-    assert repo / "a.txt" in snapshot._status(repo, [])[0]
-    assert seen.read_text() == CLEAN
-
-
-def test_git_runs_no_fsmonitor_command_the_repository_names(tmp_path):
-    """core.fsmonitor in a config the agent wrote names a command git runs on every status (measured)."""
-    import sys
-    from plugins.file_checkpoints import snapshot
-    repo, ran, hook = tmp_path / "repo", tmp_path / "ran.txt", tmp_path / "hook.py"
-    repo.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
-    (repo / "a.txt").write_text("one\n", encoding="utf-8")
-    hook.write_text(f"open({str(ran)!r}, 'w').write('ran')\n", encoding="utf-8")
-    subprocess.run(["git", "config", "core.fsmonitor", f'"{Path(sys.executable).as_posix()}" "{hook.as_posix()}"'],
-                   cwd=repo, check=True)
-    assert repo / "a.txt" in snapshot._status(repo, [])[0]
-    assert not ran.exists()

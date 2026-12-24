@@ -38,7 +38,10 @@ def git(cwd: Path, *args: str, timeout: float = 120, pinned: Sequence[str] = (),
     env = {**without_file_secrets(), **safe_git.LOCAL}
     left_out = ""
     if args[0] in safe_git.STARTING:
-        settings = safe_git.parse_settings(git(cwd, *safe_git.LIST_SETTINGS, pinned=pinned))
+        try:
+            settings = safe_git.parse_settings(git(cwd, *safe_git.LIST_SETTINGS, pinned=pinned))
+        except safe_git.GitRefused as exc:
+            raise GitError(f"git {args[0]} in {cwd}: {exc}") from exc
         if programs := safe_git.repository_commands(settings):
             left_out = (f"what the repository's own config names does not run ({', '.join(programs)}); what you want "
                         f"goes into your own config (git config --global)")

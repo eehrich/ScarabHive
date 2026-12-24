@@ -156,6 +156,30 @@ def snapshot(path: Path, keep_up_to: int) -> Tuple[State, Optional[bytes]]:
     return state, None
 
 
+def keep_copy(store: Path, content: bytes, digest: str) -> Path:
+    path = store / digest
+    if not path.exists():
+        try:
+            write_whole(path, content)
+        except PermissionError:
+            # Windows refuses a replace onto a file another thread is putting in place that moment: work trees are
+            # looked at side by side, and the same bytes in two of them (a copied tree) have the same digest. The
+            # name is the content's: there now, it holds these bytes.
+            if not path.exists():
+                raise
+    return path
+
+
+def write_whole(path: Path, content: bytes) -> None:
+    temp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        temp.write_bytes(content)
+        os.replace(temp, path)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
+
+
 def fingerprint(path: Path) -> State:
     """The state now, for comparison only."""
     state, _ = _read(path, -1)
@@ -194,7 +218,8 @@ def walk(directory: Path, limit: int) -> Tuple[List[Path], bool]:
     return found, True
 
 
-def _fold(name: str) -> str:
+def folded(name: str) -> str:
+    """One spelling for names a case- or normalisation-insensitive file system (macOS) takes for one."""
     return unicodedata.normalize("NFC", name).casefold()
 
 
@@ -226,9 +251,9 @@ def spelled_on_disk(path: Path, listings: Optional[Dict[str, List[str]]] = None)
             except OSError:
                 entries = listings[key] = []
         if name not in entries:
-            folded = _fold(name)
+            wanted_name = folded(name)
             for entry in entries:
-                if _fold(entry) != folded:
+                if folded(entry) != wanted_name:
                     continue
                 try:
                     if os.path.samestat(os.lstat(current / entry), wanted):

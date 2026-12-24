@@ -15,7 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   name only files the instance may read. An instance that read the shared index of another got hits, with text, from
   folders it is not allowed.
 - file_checkpoints: the installation's private files and the plugin's own store are never copied by the look around a
-  command, wherever a tool's directory holds them.
+  command, wherever a tool's directory holds them, and a rewind puts no private file back.
+- file_checkpoints: the look around a command starts no program a git config names (a filter, an fsmonitor, a fetch over
+  an ssh command). A confined command could prepare one in a repository, and the next look ran it unconfined, with the
+  server's rights. Files that a filter writes are copied beforehand instead. What a repository holds is checked before a
+  rewind relies on it: a name that leads out of the work tree, into `.git` or, on Windows, to a file by another name
+  (`notes.txt.`) is not looked at -- a rewind could remove that file --, and an object must be the one its id names.
 
 ### Changed
 
@@ -323,6 +328,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the agent had made one and removed it again; a change that was undone by a later one is nothing to rewind, and
   reverting a checkpoint keeps what a later one still needs. A rewind that put back only some files says "partly" and
   names the number to go on with.
+- file_checkpoints: a file git tracks comes back with the bytes it had, also one committed as a program wrote it under
+  `core.autocrlf`, one checked out under other line endings than today's, one behind a filter, `ident` or an encoding,
+  and a text that quotes a git-lfs pointer. Where git cannot give those bytes the file is left alone. A command that only
+  rewrites line endings and adds the file is recorded, and so is one that has git ignore the change
+  (`update-index --assume-unchanged`, a sparse checkout).
+- file_checkpoints: a repository below the agent's folder that git cannot use no longer keeps every command there
+  unrecorded, nor one git takes too long for: it is left out and named. One byte in a git config that is no UTF-8 did
+  the same on Windows.
 - file_checkpoints: calls that run side by side, or in a sub-agent beside a command, no longer mark each other's files as
   changed outside the agent's tools. A command in the background is counted with that reason, more tools that write files
   are looked at, two processes of one user keep the copies each other's calls need, and a sub-agent of a deleted session

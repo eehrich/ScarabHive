@@ -114,10 +114,17 @@ def auth_env(clone_url: str, user: str, token: str, ca_bundle: str = "", *, veri
     return env
 
 
+def _settings(path: Path, env: Optional[dict] = None) -> list[safe_git.Setting]:
+    try:
+        return safe_git.parse_settings(git(path, *safe_git.LIST_SETTINGS, env=env))
+    except safe_git.GitRefused as exc:
+        raise ForgeError(f"{path}: {exc}") from exc
+
+
 def _refuse_traps(path: Path) -> None:
     """The clone is an agent's: what its config names would run as the server's user, outside the sandbox, and a
     link in its git directory has git write where it leads."""
-    settings = safe_git.parse_settings(git(path, *safe_git.LIST_SETTINGS))
+    settings = _settings(path)
     try:
         why = safe_git.why_not_written(path, git(path, *safe_git.DIRECTORIES), settings)
     except OSError as exc:
@@ -304,8 +311,7 @@ def rewrites(url: str, env: Optional[dict], path: Optional[Path] = None, *, veri
         elif name.startswith("remote.") and key[len("remote."):key.rindex(".")] == url:
             found.append(f"{key} = {value}")
     if path is not None:
-        settings = safe_git.parse_settings(git(path, *safe_git.LIST_SETTINGS, env=env))
-        found += [f"{s.key} = {s.value} (in {path})" for s in settings
+        found += [f"{s.key} = {s.value} (in {path})" for s in _settings(path, env)
                   if s.is_the_repositorys and _WAY.fullmatch(s.key)]
     if verify and url.lower().startswith("https://"):
         applies = git(path, "config", "--type=bool", "--get-urlmatch", "http.sslverify", url, env=env,

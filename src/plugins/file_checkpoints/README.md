@@ -7,10 +7,10 @@ before checkpoint n. A rewind never touches a path it has no record of, never wr
 the tool server that recorded it, and refuses when a file was changed outside the agent since (`overwrite` puts it
 back anyway). What the agent took back itself (a scratch file made and removed) is nothing to undo. Shell commands
 and similar tools (a coding CLI) are recorded by looking at the directories of the agent's file tools before and
-after the call (`snapshot.py`): in a git work tree through git, copying only what `git status` lists; outside one
-through a cache. Over the limits, or sent to the background, such a call is counted instead. A link (a Windows
-junction too) is recorded as a link and never followed; the installation's private files and the plugin's own store
-are never copied (`places.py`).
+after the call (`snapshot.py`): in a git work tree through git (`work_tree.py`, `git_view.py`), copying only what
+`git status` lists and what a filter writes, and starting no program a git config names; outside one through a cache.
+Over the limits, or sent to the background, such a call is counted instead. A link (a Windows junction too) is recorded
+as a link and never followed; the installation's private files and the plugin's own store are never copied (`places.py`).
 
 - **Hooks** `record_before_change` (pre_tool_call) and `record_after_change` (post_tool_call) -- record the state
   before and after every file_ops / media_ops write. Off for every agent; an agent switches both on in

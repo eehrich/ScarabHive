@@ -290,12 +290,13 @@ class Recording(RunTracking):
         except Exception:  # noqa: BLE001 - counted, as it always was
             logger.exception("file_checkpoints: looking at what %s changed failed", tool)
             found, reason = None, "the look after it failed"
-        unseen = sorted(snap.unseen)
+        unseen = sorted(snap.unseen | snap.unseen_before)
         if found == [] and not unseen:
             return                    # it changed nothing the agent's tools could put back
-        # Ignored files change under a running service too (its logs): alone, that change is named on a
-        # checkpoint the turn has anyway, but makes none -- every `ls` would, pushing real ones out.
-        makes = not (found == [] and unseen == [IGNORED_FILES])
+        # Ignored files change under a running service too (its logs), and what the look before could not read may
+        # stay so: alone, that is named on a checkpoint the turn has anyway, but makes none -- every `ls` would,
+        # pushing real ones out.
+        makes = not (found == [] and snap.unseen <= {IGNORED_FILES})
         journal = Journal(self.root, ref.user_id, ref.session_id)
         forgotten: List[int] = []
         with self._lock(journal.directory):

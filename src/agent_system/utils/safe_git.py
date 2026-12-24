@@ -48,8 +48,8 @@ _COMMANDS = re.compile(
     r"|fetch\.(bundleuri|fsck\.skiplist)|lfs\.(storage|customtransfer\..*|extension\..*|standalonetransferagent|.*\.standalonetransferagent)", re.S)
 
 #: What ``git lfs install`` writes, also into one repository (``--local``).
-_LFS = frozenset({"git-lfs clean -- %f", "git-lfs smudge -- %f", "git-lfs smudge --skip -- %f",
-                  "git-lfs filter-process", "git-lfs filter-process --skip"})
+LFS_FILTERS = frozenset({"git-lfs clean -- %f", "git-lfs smudge -- %f", "git-lfs smudge --skip -- %f",
+                         "git-lfs filter-process", "git-lfs filter-process --skip"})
 
 #: The caller's own GIT_* that say who the user is and where their config lies.
 _THE_USERS = re.compile(r"GIT_(CONFIG_(GLOBAL|SYSTEM|NOSYSTEM)|(AUTHOR|COMMITTER)_\w+)")
@@ -94,7 +94,10 @@ def environment(base: Mapping[str, str], settings: Iterable[tuple[str, str]] = (
 
 
 def parse_settings(listing: str) -> list[Setting]:
-    """The answer of ``git`` to LIST_SETTINGS, the last of a key being in force."""
+    """The answer of ``git`` to LIST_SETTINGS, the last of a key being in force. Raises GitRefused for more than anyone
+    writes: a command can make a config whose settings fill the memory."""
+    if len(listing) > MOST_SETTINGS:
+        raise GitRefused("the git config, with what it includes, is larger than any in use")
     fields = listing.split("\0")
     found = []
     for scope, entry in zip(fields[::2], fields[1::2]):
@@ -105,6 +108,8 @@ def parse_settings(listing: str) -> list[Setting]:
     return found
 
 
+#: Characters of the answer to LIST_SETTINGS that are read.
+MOST_SETTINGS = 4_000_000
 LIST_SETTINGS = ("config", "-z", "--show-scope", "--includes", "--list")
 
 
@@ -116,7 +121,7 @@ def repository_commands(settings: Iterable[Setting]) -> dict[str, str]:
     return {s.key: s.value for s in settings
             if s.is_the_repositorys and s.value and _COMMANDS.fullmatch(s.key)
             and ((s.key, s.value) not in users or s.key.startswith("includeif."))
-            and not (_FILTER.fullmatch(s.key) and s.value in _LFS)}
+            and not (_FILTER.fullmatch(s.key) and s.value in LFS_FILTERS)}
 
 
 def without_commands(commands: Iterable[str]) -> list[tuple[str, str]]:
@@ -162,6 +167,14 @@ def why_not_written(folder: Path, answer: str, settings: Iterable[Setting], pinn
     return f"{link} is a link: git would write where it leads" if link else ""
 
 
+def first_bytes(file: Path, limit: int = 4096) -> bytes:
+    """The start of a regular file: a pipe never ends, and a file can be made larger than memory."""
+    if not file.is_file():
+        raise FileNotFoundError(file)
+    with open(file, "rb") as handle:
+        return handle.read(limit)
+
+
 def _same(a: Path, b: Path) -> bool:
     """As the file system knows them: a path may be written in another case."""
     with contextlib.suppress(OSError, ValueError):
@@ -173,7 +186,7 @@ def _work_trees(git: Path, settings: Iterable[Setting]) -> Iterator[Path]:
     """The work trees the git directory *git* says it belongs to: a linked worktree's names it, a submodule's config."""
     yield from [git / s.value for s in settings if s.key == "core.worktree"][-1:]
     with contextlib.suppress(OSError, ValueError):  # ValueError: no text
-        yield git / os.path.dirname(os.fsdecode((git / "gitdir").read_bytes()[:4096]).rstrip("\r\n"))
+        yield git / os.path.dirname(os.fsdecode(first_bytes(git / "gitdir")).rstrip("\r\n"))
 
 
 def _links_written_through(git: Path, common: Path) -> Iterator[Path]:
@@ -210,17 +223,25 @@ def _links_written_through(git: Path, common: Path) -> Iterator[Path]:
         yield from links(directory / "lfs" / "objects", 1)
 
 
+def leads_out(name: str) -> bool:
+    """Whether *name*, a file as git lists it, leaves the work tree by its text: an index is a file a command can write."""
+    windows = os.name == "nt"
+    parts = re.split(r"[\\/]" if windows else "/", name.removesuffix("/"))
+    return bool(os.path.splitdrive(name)[0]) or any(
+        not part.rstrip(" .") if windows else part in ("", ".", "..") for part in parts)
+
+
 def way_out(folder: Path, names: Iterable[str]) -> Path | None:
-    """What leads out of the work tree *folder* on the way to one of *names*, files git lists in it: a ``..`` (an
-    index is a file a command can write), or a junction -- the one link git takes for a folder of the work tree: it
+    """What leads out of the work tree *folder* on the way to one of *names*, files git lists in it: a ``..``
+    (``leads_out``), or a junction -- the one link git takes for a folder of the work tree: it
     commits, writes and deletes what lies behind it (measured, Windows)."""
     from agent_system.utils.path_sandbox import is_link
 
     windows, seen = os.name == "nt", set()
     for name in names:
-        parts = re.split(r"[\\/]" if windows else "/", name.removesuffix("/"))
-        if any(not part.rstrip(" .") if windows else part in ("", ".", "..") for part in parts) or os.path.splitdrive(name)[0]:
+        if leads_out(name):
             return folder / name
+        parts = re.split(r"[\\/]" if windows else "/", name.removesuffix("/"))
         for i in range(1, len(parts) if windows else 0):
             if (way := "/".join(parts[:i])) not in seen:
                 seen.add(way)

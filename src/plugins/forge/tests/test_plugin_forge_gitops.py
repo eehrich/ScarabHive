@@ -358,6 +358,15 @@ def test_a_program_the_clones_config_names_refuses_the_call(platform, tmp_path, 
     assert not ran.exists()
 
 
+def test_a_config_with_more_settings_than_anyone_writes_refuses_the_call(platform, monkeypatch):
+    """As objects they take many times the file's size, and a command can write as many as it likes."""
+    _, _, clone = platform
+    assert gitops.dirty(clone) == []
+    monkeypatch.setattr(gitops.safe_git, "MOST_SETTINGS", 100)
+    with pytest.raises(gitops.ForgeError, match="larger than any in use"):
+        gitops.dirty(clone)
+
+
 def test_a_file_the_clones_config_takes_in_on_a_condition_refuses_the_call(platform):
     """On another branch it may name anything, after the look at what is named now. The same line in the user's config
     means a file beside that one."""

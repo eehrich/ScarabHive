@@ -44,7 +44,7 @@ from file_checkpoints_shell import (
     shell_of,
 )
 from file_rewind_rig import Rig, call, create, delete, move, rename
-from plugins.file_checkpoints import fs, snapshot
+from plugins.file_checkpoints import fs, limits, snapshot, work_tree
 from plugins.file_checkpoints.targets import UNTRACKED
 from plugins.file_ops import operations
 
@@ -133,16 +133,18 @@ class TestPrivatePlaces:
         assert held, "fixture: nothing was recorded before the tool ran"
         assert not [copy for copy in held if copy.startswith(b"bob: ")], "a session was copied"
 
+    @needs_git
     def test_a_private_place_is_not_walked_for_what_else_lies_in_it(self, tmp_path, monkeypatch):
         """A work tree found there would be looked at through git."""
         work = (tmp_path / "work").resolve()
         monkeypatch.setenv("AGENT_SESSION_STORAGE_PATH", str(work / "sessions"))
         for folder in (work / "sessions" / "bob", work / "tree"):
-            (folder / ".git").mkdir(parents=True)
+            folder.mkdir(parents=True)
+            repository(folder)
         (work / "a.txt").write_bytes(b"A")
         look = snapshot._Look(work)
 
-        found = list(snapshot._walk(work, look, 10, snapshot._Clock(10), snapshot.Private()))
+        found = list(snapshot._walk(work, look, 10, snapshot.Clock(10), snapshot.Private()))
 
         assert found == [work / "a.txt"]
         assert look.nested == [work / "tree"]
@@ -313,15 +315,15 @@ class TestWhatCannotBeTold:
         (folder / "t.txt").write_bytes(b"committed")
         _start(rig.work, True)
         (folder / "t.txt").write_bytes(b"three hours of work, by the person")
-        status, asked = snapshot._status, []
+        status, asked = work_tree.status, []
 
-        def as_on_posix(top, spec, ignored=False):
-            said = status(top, spec, ignored)
-            asked.append(top)
+        def as_on_posix(view, spec):
+            said = status(view, spec)
+            asked.append(view)
             return said if len(asked) > 1 else said._replace(
                 paths=[p for p in said.paths if folder not in p.parents], unlisted=[*said.unlisted, folder])
 
-        monkeypatch.setattr(snapshot, "_status", as_on_posix)
+        monkeypatch.setattr(work_tree, "status", as_on_posix)
         await run(rig, lambda: (rig.work / "a.txt").write_bytes(b"changed"))
         entries = await listing(rig)
         report = await rewind(rig, overwrite=True)
@@ -345,7 +347,8 @@ class TestTheLimits:
             found.append(path.name)
             return real(path, limit)
 
-        monkeypatch.setattr(snapshot, "read_state", read_state)
+        for module in (snapshot, work_tree):
+            monkeypatch.setattr(module, "read_state", read_state)
         return found
 
     @staticmethod
@@ -376,8 +379,8 @@ class TestTheLimits:
                                  snapshot.Caches(tmp_path / "loose")).take()
         for number in range(60):
             (work / f"new{number:02}.txt").write_bytes(b"new")
-        real, asked = snapshot._key, []
-        monkeypatch.setattr(snapshot, "_key", lambda path: asked.append(path) or real(path))
+        real, asked = snapshot.key_of, []
+        monkeypatch.setattr(snapshot, "key_of", lambda path: asked.append(path) or real(path))
 
         found = look.finish()
 
@@ -403,7 +406,7 @@ class TestTheLimits:
         self._files(rig.work, 20)
         rig.plugin.snapshot_limits = replace(rig.plugin.snapshot_limits, seconds=8)
         now = [0.0]
-        monkeypatch.setattr(snapshot, "time",
+        monkeypatch.setattr(limits, "time",
                             SimpleNamespace(monotonic=lambda: now[0], time=time.time, time_ns=time.time_ns))
         real = snapshot.read_state
 

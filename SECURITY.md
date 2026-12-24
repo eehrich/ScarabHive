@@ -80,9 +80,9 @@ make it use the tools it has been granted. Which tools an agent gets is configur
   last of these, the Setup panel also `processes.sandbox: off`; a terminal
   whose own configuration says `danger-full-access` is named by neither.
 - On Windows, git that ScarabHive runs in an agent's folder opening a network
-  share the repository's config or `.git` file names: Windows signs in there as
-  the server's user. Block outgoing SMB (port 445) where agents work on
-  repositories you do not trust.
+  share the repository names (in its config, its `.git` file or the alternates
+  of its objects): Windows signs in there as the server's user. Block outgoing
+  SMB (port 445) where agents work on repositories you do not trust.
 - Anything that requires admin rights: administrators can change the
   configuration and enable any tool.
 - Deployments that keep the development values of the shipped
