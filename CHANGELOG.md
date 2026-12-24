@@ -230,6 +230,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The DeepSeek flash models over OpenRouter ask for answers of up to 131072 tokens. OpenRouter then leaves out the
+  providers that cannot answer that long. Sorted by price without it, a call could reach one that stops at 4096
+  tokens, in the middle of the thinking, and every retry went there again.
 - `json_store`: a quoted segment in a path (`people."Ada Lovelace".age`, also with `'` or a backtick) now names the key
   inside the quotes, and a dot or bracket in it belongs to the key. The quotes used to become part of the key: a write
   created a second entry beside the one that was meant, and a delete found nothing.
