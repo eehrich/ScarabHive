@@ -21,4 +21,4 @@ if TYPE_CHECKING:
 
 
 def build_router(plugin: "ToolApprovalPlugin") -> APIRouter:
-    return question_router(f"/plugins/{plugin.instance_name}", plugin.broker, plugin.answer_url)
+    return question_router(f"/plugins/{plugin.name}", plugin.broker, plugin.answer_url)

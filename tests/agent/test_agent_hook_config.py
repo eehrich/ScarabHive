@@ -65,6 +65,37 @@ def test_hooks_config_overrides():
     assert config.overrides['request_logger.log_pre_llm']['enabled'] is False
 
 
+@pytest.mark.parametrize("written, read", [("false", False), ("no", False), ("off", False), (0, False),
+                                           ("true", True), ("yes", True), (1, True)])
+def test_the_enabled_of_an_override_is_read_as_a_switch(written, read):
+    """The registry tests it for truth, and any quoted word is true there: ``enabled: "false"`` left the hook on."""
+    assert HooksConfig(overrides={"p.h": {"enabled": written}}).overrides == {"p.h": {"enabled": read}}
+
+
+@pytest.mark.parametrize("written", [None, "", "  "])
+def test_an_empty_enabled_leaves_the_hook_as_it_is(written):
+    """``enabled:`` with its value commented out: read as "off", it switched a hook off that is on by default."""
+    assert HooksConfig(overrides={"p.h": {"enabled": written, "limit": None}}).overrides == {"p.h": {"limit": None}}
+
+
+def test_an_override_with_nothing_under_it_sets_nothing():
+    """Every line below the hook's name commented out: the config did not load."""
+    assert HooksConfig(overrides={"p.h": None}).overrides == {"p.h": {}}
+
+
+@pytest.mark.parametrize("written", ["maybe", 2, [True]])
+def test_an_enabled_nobody_can_read_is_refused_by_name(written):
+    with pytest.raises(ValueError, match=r"p\.h.*enabled"):
+        HooksConfig(overrides={"p.h": {"enabled": written}})
+
+
+def test_the_other_keys_of_an_override_stay_as_written():
+    """They are the hook's own configuration (context.hook_config)."""
+    own = {"limit": "20", "words": ["no", None], "nested": {"enabled": "no"}}
+
+    assert HooksConfig(overrides={"p.h": own}).overrides == {"p.h": own}
+
+
 def test_agent_config_with_hooks():
     """Test AgentConfig with hooks configuration."""
     hooks_config = HooksConfig(

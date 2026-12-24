@@ -75,11 +75,13 @@ separator) is used, and without that, @{tt}skills@{utt} and
 root that has a @{tt}SKILL.md@{utt} with a YAML header is a skill. When two
 roots hold a skill of the same name, the first root wins.
 
-The roots are scanned once per process, and again only when the list of
-roots changes. A skill added later, or a changed name, description or
-version in a @{tt}SKILL.md@{utt} header, shows up after a restart. The
-files themselves are read at every call: an edited instruction or
-reference is seen at once, and so is a file added to a skill already known.
+The roots are scanned at the first use, and again when the list of roots
+changes, at a config reload (@{tt}agent-cli reload@{utt}) and when the web
+chat lists its commands or does not know a typed name. A skill added since,
+or a changed name, description or version in a @{tt}SKILL.md@{utt} header,
+shows up then. The files themselves are read at every call: an edited
+instruction or reference is seen at once, and so is a file added to a skill
+already known.
 
 @{h2}Server settings and dependencies
 

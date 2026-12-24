@@ -18,7 +18,7 @@ def PLUGIN_FACTORY(name: str = None, system_config: "AgentSystemConfig" = None, 
     """Factory function to create plugin instance.
     
     Args:
-        name: Plugin name (ignored, for compatibility)
+        name: Plugin instance name
         system_config: System configuration (ignored, for compatibility)
         server_config: tool server configuration (contains config from plugins.yaml)
     
@@ -26,4 +26,4 @@ def PLUGIN_FACTORY(name: str = None, system_config: "AgentSystemConfig" = None, 
         RequestLoggerPlugin instance
     """
     plugin_dir = Path(__file__).parent
-    return RequestLoggerPlugin(plugin_dir, server_config)
+    return RequestLoggerPlugin(plugin_dir, server_config, name)

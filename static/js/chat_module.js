@@ -127,12 +127,14 @@
       // Slash commands and skills. The server resolves them with the same
       // parser the terminal chat uses, so "/teach x" means the same thing on
       // both surfaces. `typed` keeps what the user wrote: the chat shows
-      // "/teach x", not the skill's whole body.
+      // "/teach x", not the skill's whole body. "//help" goes there too: the
+      // parser takes the escape off. A text over several lines is a message as
+      // it stands (parse_chat_command), however long.
       let typed = null;
-      if (task.startsWith('/') && !task.startsWith('//') && window.slashCommands) {
+      if (task.startsWith('/') && !task.includes('\n') && window.slashCommands) {
         const resolved = await window.slashCommands.resolve(task);
-        if (!resolved) {
-          addNote(D.chatContainer, 'Could not reach the server to resolve "' + task + '".');
+        if (!resolved || resolved.kind === 'refused') {
+          addNote(D.chatContainer, (resolved && resolved.detail) || 'Could not reach the server to resolve "' + task + '".');
           submitting = false;
           return;
         }

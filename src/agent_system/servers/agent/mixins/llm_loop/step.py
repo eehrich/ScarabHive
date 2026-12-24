@@ -188,6 +188,15 @@ class StepMixin:
             # Whatever a hook staged now stands in the messages. Left set, the marker would be read after the
             # tools ran as "a tool rewrote the history", and the assistant message just appended dropped.
             self._session_tracker.clear_compacted_messages(run.session_id)
+        except asyncio.CancelledError:
+            # The run's token, which a model call of a hook raises on; a cancel of the task goes on up.
+            if run.main_token is None or not run.main_token.is_cancelled or asyncio.current_task().cancelling():
+                raise
+            async with contextlib.aclosing(self._cancelled_events(run, st.step)) as events:
+                async for event in events:
+                    yield event
+            st.end = StepEnd.RUN
+            return
         except Exception as e:
             logger.warning(f"Pre-LLM hooks failed: {e}", exc_info=True)
 

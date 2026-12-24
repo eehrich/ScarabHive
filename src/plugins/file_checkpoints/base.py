@@ -342,12 +342,8 @@ class CheckpointsBase(SchemaBasedPluginHook):
 
     def __init__(self, plugin_dir: Path | str, name: str = "file_checkpoints",
                  server_config: Any = None):
-        super().__init__(plugin_dir)
-        self.instance_name = name
-        config = dict(self.get_config())
-        instance_config = getattr(server_config, "config", None) if server_config is not None else None
-        if isinstance(instance_config, Mapping):
-            config.update(instance_config)
+        super().__init__(plugin_dir, server_config, name)
+        config = self.get_config()
         self.root = self._storage_root(config.get("storage_path"))
         self.max_checkpoints = max(1, int(config.get("max_checkpoints", 50)))
         self.max_file_bytes = max(0, int(config.get("max_file_bytes", 10 * 1024 * 1024)))
@@ -391,12 +387,6 @@ class CheckpointsBase(SchemaBasedPluginHook):
         # a deleted user's records go with the account (agent_system/services/user_data.py)
         register_user_data_holder(name, self)
 
-    def get_schema_data(self) -> dict:
-        """The schema with ``{{ name }}`` filled in: the catalogue reads the panel's endpoint from it, and the
-        hook base loads the file as it lies."""
-        from agent_system.plugins.schema_loader import load_schema_from_dir
-        return load_schema_from_dir(self.plugin_dir, {"name": self.instance_name})
-
     def get_web_router(self):
         """The Files panel (web.py)."""
         from .web import build_router
@@ -420,11 +410,11 @@ class CheckpointsBase(SchemaBasedPluginHook):
 
     @property
     def before_hook_name(self) -> str:
-        return f"{self.instance_name}.record_before_change"
+        return f"{self.name}.record_before_change"
 
     @property
     def after_hook_name(self) -> str:
-        return f"{self.instance_name}.record_after_change"
+        return f"{self.name}.record_after_change"
 
     async def stop_plugin(self) -> None:
         unregister_file_rewinder(self)

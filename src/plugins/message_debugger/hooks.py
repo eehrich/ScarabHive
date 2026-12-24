@@ -57,6 +57,7 @@ class MessageDebuggerPlugin(SchemaBasedPluginHook):
         plugin_dir: Path | str,
         db: Optional[MessageDebuggerDB] = None,
         server_config: Any = None,
+        name: str | None = None,
     ):
         """Initialize the message debugger plugin.
 
@@ -64,16 +65,13 @@ class MessageDebuggerPlugin(SchemaBasedPluginHook):
             plugin_dir: Directory containing schema.yaml
             db: SQLite database instance for persistent storage
             server_config: tool server configuration
+            name: Plugin instance name
         """
-        super().__init__(plugin_dir)
+        super().__init__(plugin_dir, server_config, name)
 
         self.db = db
 
-        # Load config
         config = self.get_config()
-        if server_config and hasattr(server_config, 'config') and server_config.config:
-            config.update(server_config.config)
-        
         self.capture_enabled = bool(config.get('capture_enabled', True))
         self.capture_pre_llm = bool(config.get('capture_pre_llm', True))
         self.capture_post_llm = bool(config.get('capture_post_llm', True))

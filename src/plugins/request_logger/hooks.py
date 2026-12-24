@@ -38,20 +38,19 @@ class RequestLoggerPlugin(SchemaBasedPluginHook):
     the first LLM call of the run and removed when the run ends.
     """
 
-    def __init__(self, plugin_dir: Path | str, server_config: Any = None):
+    def __init__(self, plugin_dir: Path | str, server_config: Any = None, name: str | None = None):
         """Initialize the request logger plugin.
 
         Args:
             plugin_dir: Directory containing schema.yaml
             server_config: tool server configuration (its ``config:`` block overrides the schema defaults)
+            name: Plugin instance name
         """
-        super().__init__(plugin_dir)
+        super().__init__(plugin_dir, server_config, name)
         self.request_count = 0
         self._runs: Dict[Tuple[Any, Any], Dict[str, Any]] = {}
 
-        config = dict(self.get_config())
-        if server_config and hasattr(server_config, 'config') and server_config.config:
-            config.update(server_config.config)
+        config = self.get_config()
         self.log_level = logging.getLevelNamesMapping().get(
             str(config.get('log_level', 'INFO')).upper(), logging.INFO)
         self.log_message_content = bool(config.get('log_message_content', True))

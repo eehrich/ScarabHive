@@ -176,8 +176,8 @@ from pathlib import Path
 from agent_system.hooks import SchemaBasedPluginHook, HookContext, HookResult
 
 class RequestLoggerPlugin(SchemaBasedPluginHook):
-    def __init__(self, plugin_dir: Path, server_config=None):
-        super().__init__(plugin_dir)
+    def __init__(self, plugin_dir: Path, server_config=None, name=None):
+        super().__init__(plugin_dir, server_config, name)
         self.request_count = 0
 
     async def log_pre_llm(self, context: HookContext) -> HookResult:
@@ -187,7 +187,7 @@ class RequestLoggerPlugin(SchemaBasedPluginHook):
 
 # plugin.py
 def PLUGIN_FACTORY(name=None, system_config=None, server_config=None):
-    return RequestLoggerPlugin(Path(__file__).parent, server_config)
+    return RequestLoggerPlugin(Path(__file__).parent, server_config, name)
 ```
 
 **Use Cases:**
@@ -202,7 +202,7 @@ def PLUGIN_FACTORY(name=None, system_config=None, server_config=None):
 
 **Purpose:** Provide both tools AND lifecycle hooks
 
-**Pattern:** one instance whose `schema.yaml` has both `tools:` and `hooks:`, e.g. `ContextEngineerServer(SchemaBasedToolServer, PluginHook)` in `src/plugins/context_engineer/`. A wrapper object may instead expose the hook implementation as `hooks_plugin` (see `tools/integration.py`).
+**Pattern:** one instance whose `schema.yaml` has both `tools:` and `hooks:`, e.g. `ContextEngineerServer(SchemaBasedHookToolServer)` in `src/plugins/context_engineer/` (`tools/hook_tool_server.py`: a tool server and hook in one). A wrapper object may instead expose the hook implementation as `hooks_plugin` (see `tools/integration.py`).
 
 **Example:**
 ```python
@@ -330,21 +330,13 @@ Agents defined in YAML are not discovered here: they are ordinary `plugins.serve
 **Hook Lifecycle (simplified `HookRegistry.execute_hooks`):**
 ```python
 async def execute_hooks(self, hook_type, context, timeout=None, hook_filter=None):
-    ordered = self._topological_sort(self._hooks[hook_type])  # cycle → logged, registration order
-    current = context
-    for name, hook, meta in ordered:
-        try:
-            result = await asyncio.wait_for(
-                self._execute_hook_method(hook_type, hook, self._deep_copy_context(current)),
-                meta.get("timeout", timeout or self.default_timeout))
-            if result.success:
-                if result.modified and result.context:
-                    current = result.context
-                if result.metadata:
-                    current.metadata.update(result.metadata)
-        except Exception as e:
-            logger.error(f"Hook '{name}' raised exception: {e}")  # continue (isolation)
-    return current
+    for name, hook, meta in self._ordered(hook_type):  # kept until a hook changes; cycle → logged, registration order
+        if not runs(name, meta.get("enabled", True)):  # hook_filter: the agent's own switches
+            continue
+        limit = timeout if timeout is not None else meta.get("timeout", self.default_timeout)
+        # on a copy; a hook that fails is logged and leaves the context as it was
+        context, failure = await self._run_one(hook_type, name, hook, context, limit)
+    return context
 ```
 
 ---
@@ -464,6 +456,7 @@ class HookContext:
     hook_config: Dict[str, Any] = field(default_factory=dict)  # per-agent hooks.overrides
     target_hook_name: Optional[str] = None
     step: int = 0
+    max_steps, final_call, asked_again                          # pre/post_llm_call
     llm: Optional[Any] = None
     cancellation_token: Optional[Any] = None
     # pre_llm_request / post_llm_response
@@ -515,7 +508,7 @@ hooks:
 ```
 
 **Resolution:**
-Topological sort (`HookRegistry._topological_sort`). On a cycle the error is logged and hooks run in registration order.
+Topological sort (`hooks/ordering.py`), done when the hooks of a type change and kept until then. On a cycle the error is logged and hooks run in registration order.
 
 ---
 
@@ -741,8 +734,9 @@ Continue Agent Loop
 - ✅ Document expected context fields
 
 **DON'T:**
-- ❌ Build a new `HookContext` field by field -- the registry restores only `user_id`, `max_steps` and `final_call`,
-  every other field you leave out is gone for the hooks after you. Use `dataclasses.replace(context, messages=...)`
+- ❌ Build a new `HookContext` field by field -- the registry takes `messages`, `llm_response`, `tool_call`,
+  `tool_result` and `metadata` from it, and one you leave out is empty for the hooks after you. Use
+  `dataclasses.replace(context, messages=...)`
 - ❌ Assume other hooks ran before you (unless using `order`)
 - ❌ Modify context without setting `modified=True` (the changes are discarded; only `HookResult.metadata` is still merged)
 - ❌ Raise exceptions (system catches but wastes resources)

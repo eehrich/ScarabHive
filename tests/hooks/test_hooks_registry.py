@@ -3,15 +3,19 @@ Tests for hook system registry and execution.
 """
 
 import asyncio
+import dataclasses
+
 import pytest
 from unittest.mock import MagicMock
 
+from agent_system.core.cancellation import CancellationToken
 from agent_system.hooks import (
     HookRegistry,
     PluginHook,
     HookContext,
     HookResult,
     HookType,
+    agent_hook_config,
 )
 
 
@@ -214,6 +218,109 @@ async def test_hook_timeout(registry, base_context):
     assert stats["failures"] >= 1
 
 
+class _Raises(PluginHook):
+    async def on_pre_llm_call(self, context: HookContext) -> HookResult:
+        raise RuntimeError("broken")
+
+
+class _TimesOutInside(PluginHook):
+    async def on_pre_llm_call(self, context: HookContext) -> HookResult:
+        raise TimeoutError("the service did not answer")
+
+
+class _WaitsForATaskSomebodyCancels(PluginHook):
+    async def on_pre_llm_call(self, context: HookContext) -> HookResult:
+        task = asyncio.ensure_future(asyncio.sleep(30))
+        asyncio.get_running_loop().call_soon(task.cancel)
+        await task
+
+
+class _ReturnsNoResult(PluginHook):
+    async def on_pre_llm_call(self, context: HookContext) -> HookResult:
+        return {"success": True}
+
+
+@pytest.mark.parametrize("hook, limit, reason", [
+    (_ReturnsNoResult("bad"), 5.0, "returned an invalid result"),
+    (FailingHook("bad"), 5.0, "reported a failure: Intentional failure"),
+    (SlowHook("bad", delay=30.0), 0.05, "timed out after 0.05s"),
+    (_Raises("bad"), 5.0, "raised RuntimeError"),
+    (_TimesOutInside("bad"), 5.0, "raised TimeoutError"),
+    (_WaitsForATaskSomebodyCancels("bad"), 5.0, "raised CancelledError"),
+], ids=["invalid result", "reported failure", "timeout", "exception", "a TimeoutError of its own",
+        "a CancelledError of its own"])
+@pytest.mark.parametrize("blocks", [False, True])
+async def test_every_way_a_hook_can_fail_is_reported_and_counted_once(registry, base_context, hook, limit, reason, blocks):
+    """The next hook runs, unless on_failure left a context the chain stops at."""
+    later = SimpleHook("later")
+    await registry.register_hook(HookType.PRE_LLM_CALL, "a.bad", hook, timeout=limit, on_error="block")
+    await registry.register_hook(HookType.PRE_LLM_CALL, "b.later", later)
+    reported = []
+
+    def on_failure(name, metadata, context, why):
+        reported.append((name, metadata["on_error"], why))
+        if blocks:
+            context.metadata["block"] = why
+
+    result = await registry.execute_hooks(HookType.PRE_LLM_CALL, base_context, on_failure=on_failure,
+                                          stop_when=lambda context: "block" in context.metadata)
+
+    assert reported == [("a.bad", "block", reason)]
+    assert later.call_count == (0 if blocks else 1)
+    assert result.metadata == ({"block": reason} if blocks else {})
+    stats = registry.get_stats("a.bad")
+    assert (stats["executions"], stats["successes"], stats["failures"]) == (1, 0, 1)
+    assert stats["total_time"] < 1.0, "booked for what it took, not for what it may take"
+
+
+async def test_cancelling_the_run_ends_the_chain_and_is_no_failure_of_the_hook(registry, base_context):
+    waiting, later, reported = SlowHook("waiting", delay=30.0), SimpleHook("later"), []
+    await registry.register_hook(HookType.PRE_LLM_CALL, "a.waiting", waiting)
+    await registry.register_hook(HookType.PRE_LLM_CALL, "b.later", later)
+    run = asyncio.ensure_future(registry.execute_hooks(
+        HookType.PRE_LLM_CALL, base_context, on_failure=lambda *args: reported.append(args)))
+    await asyncio.sleep(0.05)
+
+    run.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await run
+
+    assert later.call_count == 0 and not reported
+    assert registry.get_stats("a.waiting") == {}, "neither a success nor a failure"
+
+
+async def test_a_stop_by_the_runs_token_ends_the_chain_and_is_no_failure_of_the_hook(registry, base_context):
+    """The Stop button cancels the token, not the task; a hook's own model call raises CancelledError on it."""
+    class CallsAModel(PluginHook):
+        async def on_pre_llm_call(self, context: HookContext) -> HookResult:
+            context.cancellation_token.cancel()
+            raise asyncio.CancelledError("Request cancelled by user")
+
+    later, reported = SimpleHook("later"), []
+    await registry.register_hook(HookType.PRE_LLM_CALL, "a.calls", CallsAModel("calls"))
+    await registry.register_hook(HookType.PRE_LLM_CALL, "b.later", later)
+    base_context.cancellation_token = CancellationToken("run_1")
+
+    with pytest.raises(asyncio.CancelledError):
+        await registry.execute_hooks(
+            HookType.PRE_LLM_CALL, base_context, on_failure=lambda *args: reported.append(args))
+
+    assert later.call_count == 0 and not reported
+    assert registry.get_stats("a.calls") == {}, "neither a success nor a failure"
+
+
+async def test_the_time_a_failing_hook_took_is_counted(registry, base_context):
+    class FailsLate(PluginHook):
+        async def on_pre_llm_call(self, context: HookContext) -> HookResult:
+            await asyncio.sleep(0.05)
+            raise RuntimeError("broken")
+
+    await registry.register_hook(HookType.PRE_LLM_CALL, "a.late", FailsLate("late"))
+    await registry.execute_hooks(HookType.PRE_LLM_CALL, base_context)
+
+    assert registry.get_stats("a.late")["total_time"] >= 0.03
+
+
 @pytest.mark.asyncio
 async def test_disabled_hook_skipped(registry, base_context):
     """Test that disabled hooks are skipped."""
@@ -283,7 +390,7 @@ async def test_hook_info_retrieval(registry):
     assert info["name"] == "test_hook"
     assert info["type"] == "pre_llm_call"
     assert info["enabled"] is True
-    assert info["order_spec"]["before"] == ["end"]
+    assert info["order"]["before"] == ["end"]
     assert info["class"] == "SimpleHook"
 
 
@@ -318,6 +425,56 @@ async def test_context_isolation(registry, base_context):
     # Even though mutator cleared messages, normal hook should have received original messages
     # and could add to them
     assert len(result_context.messages) >= 0
+
+
+async def test_what_a_rebuilding_hook_leaves_out_still_reaches_the_next_one(registry, base_context):
+    """A hook may return a context of its own; only what hooks may change is taken from it."""
+    seen = []
+
+    class Rebuilds(PluginHook):
+        async def on_pre_llm_call(self, context: HookContext) -> HookResult:
+            return HookResult(success=True, modified=True, context=HookContext(
+                hook_type=context.hook_type, request_id="another", session_id="another",
+                messages=list(context.messages)[:0], metadata={"left": "by the hook"}))
+
+    class Reads(PluginHook):
+        async def on_pre_llm_call(self, context: HookContext) -> HookResult:
+            seen.append(context)
+            return HookResult(success=True)
+
+    await registry.register_hook(HookType.PRE_LLM_CALL, "a.rebuilds", Rebuilds("rebuilds", {}))
+    await registry.register_hook(HookType.PRE_LLM_CALL, "b.reads", Reads("reads", {}))
+    agent, llm, token, tools = object(), object(), object(), [{"name": "x"}]
+    given = dataclasses.replace(base_context, agent=agent, llm=llm, cancellation_token=token, tools_schema=tools,
+                                step=7, max_steps=9, llm_model="m")
+
+    result = await registry.execute_hooks(HookType.PRE_LLM_CALL, given)
+
+    for context in (*seen, result):
+        assert context.agent is agent and context.llm is llm
+        assert context.cancellation_token is token and context.tools_schema is tools
+        assert (context.request_id, context.session_id, context.agent_name) == \
+            ("test-request", "test-session", "test-agent")
+        assert (context.step, context.max_steps, context.llm_model) == (7, 9, "m")
+        assert not context.messages and context.metadata == {"left": "by the hook"}
+    assert len(seen) == 1
+
+
+async def test_a_hook_that_returns_no_metadata_mapping_does_not_break_the_chain(registry, base_context):
+    class ClearsMetadata(PluginHook):
+        async def on_pre_llm_call(self, context: HookContext) -> HookResult:
+            context.metadata = None
+            return HookResult(success=True, modified=True, context=context, metadata={"said": 1})
+
+    later = SimpleHook("later")
+    await registry.register_hook(HookType.PRE_LLM_CALL, "a.clears", ClearsMetadata("clears", {}))
+    await registry.register_hook(HookType.PRE_LLM_CALL, "b.later", later)
+
+    result = await registry.execute_hooks(HookType.PRE_LLM_CALL, base_context)
+
+    assert result.metadata == {"said": 1}
+    assert later.call_count == 1
+    assert registry.get_stats("a.clears")["failures"] == 0
 
 
 @pytest.mark.asyncio
@@ -455,7 +612,7 @@ async def test_hook_category_nonexistent_debug_log(registry, base_context, caplo
 
 
 class TestHookConfigExtraction:
-    """Test _extract_agent_hook_config strips system keys and passes custom config."""
+    """agent_hook_config strips system keys and passes custom config."""
 
     def test_extracts_custom_keys(self, registry):
         """Custom keys from agent hooks.overrides are extracted."""
@@ -478,7 +635,7 @@ class TestHookConfigExtraction:
             agent_name="test",
         )
 
-        result = registry._extract_agent_hook_config(ctx, "my_plugin.my_hook")
+        result = agent_hook_config(ctx.agent, "my_plugin.my_hook")
 
         assert result == {
             "strategy": "rules",
@@ -499,7 +656,7 @@ class TestHookConfigExtraction:
             agent=None,
         )
 
-        assert registry._extract_agent_hook_config(ctx, "any.hook") == {}
+        assert agent_hook_config(ctx.agent, "any.hook") == {}
 
     def test_returns_empty_when_no_hooks_config(self, registry):
         """Returns empty dict when agent has no hooks config."""
@@ -512,7 +669,7 @@ class TestHookConfigExtraction:
             agent=agent,
         )
 
-        assert registry._extract_agent_hook_config(ctx, "any.hook") == {}
+        assert agent_hook_config(ctx.agent, "any.hook") == {}
 
     def test_returns_empty_when_hook_not_in_overrides(self, registry):
         """Returns empty dict when hook name is not in overrides."""
@@ -527,7 +684,7 @@ class TestHookConfigExtraction:
             agent=agent,
         )
 
-        assert registry._extract_agent_hook_config(ctx, "my_plugin.my_hook") == {}
+        assert agent_hook_config(ctx.agent, "my_plugin.my_hook") == {}
 
     def test_returns_empty_when_only_system_keys(self, registry):
         """Returns empty dict when override has only system keys."""
@@ -545,7 +702,7 @@ class TestHookConfigExtraction:
             agent=agent,
         )
 
-        assert registry._extract_agent_hook_config(ctx, "my_plugin.my_hook") == {}
+        assert agent_hook_config(ctx.agent, "my_plugin.my_hook") == {}
 
     @pytest.mark.asyncio
     async def test_hook_config_injected_during_execution(self, registry):

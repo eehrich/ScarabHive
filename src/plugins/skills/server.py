@@ -42,12 +42,17 @@ class SkillsServer(SchemaBasedToolServer):
         super().__init__(name, system_config, server_config)
         self._system_config = system_config
 
-    def _registry(self):
-        """Registry with the configured roots applied.
+    def reload_config(self, server_config: Any, system_config: Any = None) -> dict[str, Any]:
+        """Take over the skill roots of a reloaded config. The registry is one for the process: with the old roots kept
+        here, every call would scan those again and take the new ones away from the prompts and the chat."""
+        if system_config is None:
+            return {}
+        before, self._system_config = self._system_config, system_config
+        old, new = (list(config.skills.skill_dirs) for config in (before, system_config))
+        return {} if old == new else {"skill_dirs": {"old": old, "new": new}}
 
-        ``ensure_discovered`` only touches the filesystem when the roots
-        changed, so repeated tool calls stay cheap.
-        """
+    def _registry(self):
+        """The registry with the configured roots applied; scans only when they changed, so repeated calls stay cheap."""
         return configured_skill_registry(self._system_config)
 
     def _offered(self) -> "List[Skill]":

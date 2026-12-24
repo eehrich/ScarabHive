@@ -838,24 +838,16 @@ class MessageValidatorPlugin(SchemaBasedPluginHook):
     Hook definitions and configuration are loaded from schema.yaml.
     """
 
-    def __init__(self, plugin_dir: Path | str, server_config: Any = None):
+    def __init__(self, plugin_dir: Path | str, server_config: Any = None, name: str | None = None):
         """Initialize the message validator plugin.
 
         Args:
             plugin_dir: Directory containing schema.yaml
             server_config: tool server configuration (contains config from plugins.yaml)
+            name: Plugin instance name
         """
-        super().__init__(plugin_dir)
-
-        # Get config from schema defaults
-        config = self.get_config()
-        
-        # Merge with server_config.config if provided (overrides schema defaults)
-        if server_config and hasattr(server_config, 'config') and server_config.config:
-            config.update(server_config.config)
-        
-        # Initialize internal validator with merged config
-        self.validator = InternalMessageValidator(config=config)
+        super().__init__(plugin_dir, server_config, name)
+        self.validator = InternalMessageValidator(config=self.get_config())
 
     async def validate_messages(self, context: HookContext) -> HookResult:
         """

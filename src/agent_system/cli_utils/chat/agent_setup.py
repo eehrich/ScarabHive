@@ -357,26 +357,30 @@ def _server_names(ctx: "_ChatContext") -> list:
         return []
 
 
-def _skill_registry(ctx: "_ChatContext"):
-    """The registry, scanned with the roots the agent's CONFIG resolves to."""
+def _skill_registry(ctx: "_ChatContext", *, rescan: bool = False):
+    """The registry, scanned with the roots the agent's CONFIG resolves to; ``rescan`` looks at the folders again."""
     from agent_system.skills.registry import configured_skill_registry
 
-    return configured_skill_registry(getattr(ctx.agent, "system_config", None))
+    return configured_skill_registry(getattr(ctx.agent, "system_config", None), rescan=rescan)
 
 
 def _available_skills(ctx: "_ChatContext") -> list[str]:
-    """Names that can be invoked as /name. Never raises -- it runs per prompt.
-
-    Only those: the registry also accepts a name like "3d-print", which the
-    parser never reads as a command word, and a skill called "tools" loses to
-    the built-in. /help and the typo hints offered both, and neither ran.
-    """
+    """Names that can be invoked as /name (runnable_skill_names). Never raises -- it runs per prompt."""
     try:
         names = [skill.name for skill in _skill_registry(ctx).list_skills()]
     except Exception as e:  # noqa: BLE001 - a broken skill dir must not kill the REPL
         logger.debug("Could not list skills: %s", e)
         return []
-    return runnable_skill_names(names)
+    return runnable_skill_names(names, getattr(ctx, "plugin_commands", ()))
+
+
+def _skills_written_since(ctx: "_ChatContext") -> list[str]:
+    """_available_skills after another look at the skill folders."""
+    try:
+        _skill_registry(ctx, rescan=True)
+    except Exception as e:  # noqa: BLE001 - as _available_skills
+        logger.debug("Could not look for skills: %s", e)
+    return _available_skills(ctx)
 
 
 def _expand_skill(ctx: "_ChatContext", name: str, arguments: str) -> Optional[str]:
@@ -396,14 +400,8 @@ def _expand_skill(ctx: "_ChatContext", name: str, arguments: str) -> Optional[st
 
 
 def _show_skills(ctx: "_ChatContext", renderer: ChatRenderer) -> None:
-    """What can be run, and which bundles this agent loads.
-
-    Both halves, because they are different questions and the runnable list is
-    the one the web UI can answer too. Showing only the agent's config here
-    while the browser showed the runnable list made one command mean two
-    things depending on where it was typed.
-    """
-    runnable = _available_skills(ctx)
+    """What can be run, and which bundles this agent loads: the browser's /skills shows both as well."""
+    runnable = _skills_written_since(ctx)
     if runnable:
         renderer.println("you can run (arguments are passed to the skill):", color="34")
         for name in runnable:

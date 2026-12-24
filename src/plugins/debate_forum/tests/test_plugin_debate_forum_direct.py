@@ -200,14 +200,14 @@ class TestDirectMessages:
     async def test_the_message_names_the_tool_that_answers_it(self, db, server, presence):
         # The tools carry the plugin instance's name, and a hint at a tool the
         # agent does not have is worse than none.
-        hooks = DebateForumHooks(PLUGIN_DIR, db, tool_prefix="dm")
+        hooks = DebateForumHooks(PLUGIN_DIR, db, name="dm")
         presence.hold("sb", USER, "agent_b")
         await _send(server, "sb")
 
         assert "dm_send_message" in (await _step(hooks, "sb"))[-1].content
 
     async def test_an_agent_without_the_tool_gets_the_message_without_the_hint(self, db, server, presence):
-        hooks = DebateForumHooks(PLUGIN_DIR, db, tool_prefix="dm")
+        hooks = DebateForumHooks(PLUGIN_DIR, db, name="dm")
         presence.hold("sb", USER, "agent_b")
         await _send(server, "sb")
         other = [{"type": "function", "function": {"name": "todo"}}]

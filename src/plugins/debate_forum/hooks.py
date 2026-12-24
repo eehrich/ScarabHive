@@ -57,20 +57,14 @@ DEBATE_COUNTERS = "debate_counters"
 class DebateForumHooks(SchemaBasedPluginHook):
     """Hook plugin for debate forum context injection."""
 
-    def __init__(self, plugin_dir: Path, db: "DebateForumDB", plugin_config: dict | None = None,
-                 tool_prefix: str = "debate_forum"):
-        super().__init__(plugin_dir)
+    def __init__(self, plugin_dir: Path, db: "DebateForumDB", server_config: Any = None,
+                 name: str | None = None):
+        super().__init__(plugin_dir, server_config, name)
         self.db = db
-        # The plugin instance name: its tools are <name>_send_message, and a
-        # text that names a tool the agent does not have is worse than no hint.
-        self.tool_prefix = tool_prefix
         # request id -> the direct messages handed to it, each with the note that carries it -- None once the run
         # went on with that note in its history. Emptied by the session_end hook, which a run cancelled before it,
         # or an agent that turned it off, never reaches; so bounded, oldest request first.
         self._handed_over: OrderedDict[str, dict[int, str | None]] = OrderedDict()
-        # Merge config from plugins.yaml over schema defaults
-        if plugin_config:
-            self._config.update(plugin_config)
 
     async def inject_debate_context(self, context: HookContext) -> HookResult:
         """Inject debate forum context before LLM call.
@@ -358,14 +352,14 @@ class DebateForumHooks(SchemaBasedPluginHook):
         """Does the agent have the tool that answers? Unknown (no tool list) counts as yes."""
         if context.tools_schema is None:
             return True
-        name = f"{self.tool_prefix}_send_message"
+        name = f"{self.name}_send_message"
         return any((tool.get("function") or {}).get("name") == name
                    for tool in context.tools_schema if isinstance(tool, dict))
 
     def _format_direct(self, messages: list[dict[str, Any]], can_reply: bool = True) -> str:
         """The messages as the session sees them; with the tool that answers only
         when the agent has it -- a hint naming a tool it lacks is worse than none."""
-        parts = [f"[Direct messages -- reply with {self.tool_prefix}_send_message "
+        parts = [f"[Direct messages -- reply with {self.name}_send_message "
                  "to the from_session]" if can_reply else "[Direct messages]"]
         for msg in messages:
             parts.append(

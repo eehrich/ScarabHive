@@ -4,7 +4,7 @@ The verified quick reference is the Claude skill `.claude/skills/plugin-authorin
 
 **Status:** Production Ready
 **Version:** 1.0
-**Last Updated:** 2025-10-14
+**Last Updated:** 2026-12-24
 
 ## Table of Contents
 
@@ -292,8 +292,9 @@ asks (`QuestionBroker.open_question`).
   A `pre_tool_call` hook that changes arguments carries
   `category: tool_arguments` for this; `tool_approval` sits behind all of these with
   `after: ["begin", "tool_arguments"]`.
-- Change the context, do not rebuild it: a newly built `HookContext` without
-  `tool_call` or `cancellation_token` makes the hooks after it fail.
+- Change the context, do not rebuild it: in a newly built `HookContext` without
+  `tool_call` the call is gone for the hooks after it (see
+  [HookResult](#hookresult) for what the registry takes back).
 - An empty block text (`block: ""`) blocks as well; only `None` or `False`
   let the call through.
 - If the run is cancelled while a hook waits, the call reports itself as
@@ -499,6 +500,9 @@ class HookContext:
     hook_config: Dict[str, Any] = field(default_factory=dict)  # per-agent override keys
     target_hook_name: Optional[str] = None                # short hook name being dispatched
     step: int = 0
+    max_steps: Optional[int] = None  # pre/post_llm_call: the run's step budget
+    final_call: bool = False         # pre/post_llm_call: the one call after the budget; no step follows it
+    asked_again: bool = False        # post_llm_call: the loop drops this answer and asks the same step again
     llm: Optional[Any] = None
     cancellation_token: Optional[Any] = None
     user_id: Optional[str] = None  # the user the run belongs to
@@ -524,7 +528,10 @@ class HookResult:
 
 **Important:**
 - Set `modified=True` if you changed the context — otherwise the change is discarded
-- Return modified context in `context` field
+- Return modified context in `context` field. Taken from it are `messages`,
+  `llm_response`, `tool_call`, `tool_result` and `metadata`; every other field stays
+  as it was for the hooks after yours. Change the context you were given or use
+  `dataclasses.replace(context, messages=...)`: one of the five you leave out is empty
 - Use `metadata` for signals and statistics; it is merged even with `modified=False`
 - Set `success=False` and provide `error` on failure — nothing is taken then
 
@@ -558,12 +565,16 @@ that is not registered is **silently ignored** (debug log only).
 
 ### Topological Sort
 
-The `HookRegistry` sorts with Kahn's algorithm on every execution:
+The `HookRegistry` sorts the hooks of a type when one is registered, taken out or
+changed, and keeps that order (`hooks/ordering.py`):
 
 1. Resolve references and build the dependency graph
 2. Sort topologically; ties are broken alphabetically by full name
-3. On a circular dependency: an error is logged and the hooks run in
+3. On a circular dependency: an error is logged once and the hooks run in
    registration order — nothing is raised
+
+A hook that names itself or its own category is not a circle: it stands before or
+after the others only.
 
 ### Example Ordering
 
@@ -673,14 +684,11 @@ from pathlib import Path
 from agent_system.hooks import SchemaBasedPluginHook, HookContext, HookResult
 
 class MyPlugin(SchemaBasedPluginHook):
-    def __init__(self, plugin_dir: Path | str, server_config=None):
-        super().__init__(plugin_dir)
+    def __init__(self, plugin_dir: Path | str, server_config=None, name=None):
+        super().__init__(plugin_dir, server_config, name)
 
-        # get_config() holds only the schema.yaml defaults: {key: default}
-        config = dict(self.get_config())
-        # Merging the instance config from plugins.yaml is the plugin's job
-        if server_config is not None and getattr(server_config, 'config', None):
-            config.update(server_config.config)
+        # The schema.yaml defaults with the instance's `config:` from plugins.yaml over them
+        config = self.get_config()
         self.max_items = config.get('max_items', 100)
 
     # Handler name MUST match hook name in schema.yaml
@@ -701,8 +709,16 @@ from .hooks import MyPlugin
 
 # Called as factory(name, system_config, server_config) — a zero-argument factory raises TypeError
 def PLUGIN_FACTORY(name=None, system_config=None, server_config=None) -> MyPlugin:
-    return MyPlugin(Path(__file__).parent, server_config)
+    return MyPlugin(Path(__file__).parent, server_config, name)
 ```
+
+`server_config` and `name` are optional. Without `server_config`, `get_config()`
+holds the schema defaults only. With `name` (the instance's key in
+`config/plugins.yaml`, then in `self.name`), `schema.yaml` is rendered as a
+template like that of a tool server: `{{ name }}` is the instance, so an `order` can
+name the plugin's own other hooks (`after: ["{{ name }}.my_first_hook"]`) and holds
+for a second instance as well. Braces that are meant literally then need
+`{% raw %}` … `{% endraw %}` around them.
 
 ### Convention
 
@@ -777,6 +793,10 @@ hooks:
       order:
         after: ["other_instance.other_hook"]  # Override order (full names/categories)
 ```
+
+Where a hook has an entry under its full name and its instance has one too, they
+are read field by field: the full name wins in what it sets, the rest comes from
+the instance's entry.
 
 `hooks.default_timeout` is the timeout of every hook whose schema sets no
 `timeout`. Only the field names of an override are validated; a key that matches
@@ -884,11 +904,11 @@ sysadmin_agent:
 
 How the registry handles failures:
 
-- **Timeout** (per hook, `asyncio.wait_for`): error log, the hook's changes are
-  discarded, the chain continues. The hook task is cancelled — side effects may
-  be half done.
+- **Timeout** (per hook): error log, the hook's changes are discarded, the chain
+  continues. The hook is cancelled — side effects may be half done.
 - **Exception, invalid result, missing method**: logged, the hook counts as
-  failed, the chain continues.
+  failed, the chain continues. A `TimeoutError` the hook raises itself (its HTTP
+  call, say) and a task it awaited that somebody else cancelled count here.
 - Exception: a `pre_tool_call` hook with `on_error: block` blocks the call on each
   of these errors, and the chain ends there (see
   [PRE_TOOL_CALL](#pre_tool_call)).
@@ -958,7 +978,7 @@ See [Plugin Examples](../src/plugins/) for complete implementations:
 ### Circular Dependency
 
 ```
-ERROR: Circular dependency in hooks for pre_llm_call: Circular dependency detected in hooks: [...]
+ERROR: Circular dependency in hooks for pre_llm_call: Circular dependency detected in hooks: a.first -> b.second -> a.first
 ```
 
 Nothing is raised; the hooks of that type run in registration order.
@@ -996,7 +1016,8 @@ result = HookResult(
 
 **Solution:**
 - Use full hook names or categories in `order` — short names are silently ignored
-- Check for conflicting order constraints (`Hook ordering conflict` warning)
+- Check the log for a [circular dependency](#circular-dependency): the hooks of
+  that type then run in registration order
 - Inspect registered hooks via `GET /hooks`; the executed order is logged at
   debug level (`Executing N hooks for pre_llm_call: [...]`)
 

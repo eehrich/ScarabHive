@@ -12,6 +12,7 @@ from agent_system.chat_commands import (
     BUILTIN_COMMANDS,
     PluginCommand,
     CLI,
+    Resolution,
     UNKNOWN_SERVER,
     WEB,
     apply_vars,
@@ -22,6 +23,7 @@ from agent_system.chat_commands import (
     parse_chat_command,
     parse_undo,
     resolve,
+    runnable_skill_names,
     suggest_command,
 )
 from agent_system.skills.invocation import expand, split_arguments
@@ -99,6 +101,14 @@ class TestParsing:
     def test_payload_is_split_off(self):
         assert parse_chat_command("/resume abc-123") == ("resume", "abc-123")
 
+    @pytest.mark.parametrize("blank", ["\t", "\u00a0", " \t "])
+    def test_any_blank_ends_the_command_word(self, blank):
+        """Pasted from a page, or Option+Space on a Mac: the line went to the model as text."""
+        compact = PluginCommand("ce", "compact", "", "ce_compact", argument="keep")
+        assert parse_chat_command(f"/vars{blank}x=1") == ("vars", "x=1")
+        assert resolve(f"/teach{blank}python 3", ["teach"]) == Resolution("skill", "teach", "python 3")
+        assert resolve(f"/ce:compact{blank}now", (), [compact]) == Resolution("plugin", "ce:compact", "now")
+
     def test_a_path_is_a_message_not_a_typo(self):
         """A sysadmin agent gets paths typed at it; those are not commands."""
         command, payload = parse_chat_command("/etc/nginx/nginx.conf lesen")
@@ -174,6 +184,22 @@ class TestArgumentSplitting:
     def test_unbalanced_quotes_fall_back_instead_of_raising(self):
         """A stray apostrophe must not turn a turn into an error message."""
         assert split_arguments("don't crash") == ["don't", "crash"]
+
+    @pytest.mark.parametrize("typed, words", [
+        ('svc env="my prod" x', ["svc", "env=my prod", "x"]),
+        ("svc env='my prod' x", ["svc", "env=my prod", "x"]),
+        (r'path="C:\My Files\x.txt"', [r"path=C:\My Files\x.txt"]),
+        ('a="" ""', ["a=", ""]),
+        ('a="open value', ['a="open', "value"]),
+        ('say "one"two', ["say", '"one"two']),
+        ("it's Tom's book", ["it's", "Tom's", "book"]),
+        ("tab\there", ["tab", "here"]),
+        ('"good morning", german', ["good morning", ",", "german"]),
+        ('say="good morning". Then', ["say=good morning", ".", "Then"]),
+    ])
+    def test_a_quoted_value_stays_in_one_word(self, typed, words):
+        """key="two words" was torn in two: the quotes grouped only where the word opened with them."""
+        assert split_arguments(typed) == words
 
     def test_empty(self):
         assert split_arguments("   ") == []
@@ -345,6 +371,15 @@ class TestPluginCommands:
         result = resolve("/b:compact", (), commands)
         assert (result.kind, result.name) == ("plugin", "b:compact")
 
+    def test_a_skill_is_offered_only_under_a_name_that_runs_it(self):
+        """The plugin's command has the word first: the skill was listed as /compact, and typing that compacted."""
+        names, alone = ["compact", "writer"], [self._command()]
+        ambiguous = [self._command(plugin="a"), self._command(plugin="b")]
+
+        assert runnable_skill_names(names, alone) == ["writer"]
+        assert runnable_skill_names(names, ambiguous) == runnable_skill_names(names) == names
+        assert resolve("/compact", names, ambiguous).kind == "skill", "the bare word is nobody's command here"
+
     def test_an_unknown_command_is_still_unknown(self):
         assert resolve("/nope", (), [self._command()]).kind == "unknown"
 
@@ -434,6 +469,7 @@ class TestTheDoubleSlashEscape:
         "//192.168.1.1/share",
         "// eslint-disable-next-line",
         "//",
+        "//TODO fix this\nint main() {}",  # several lines are a message, whatever opens them
     ])
     def test_anything_else_keeps_both_slashes(self, line):
         """No escape was needed, so none is applied -- eating a slash here
@@ -466,6 +502,7 @@ class TestTheEscapeIsTheInverseOfTheUnescape:
         "/etc/nginx/nginx.conf lesen",
         "nur text",
         "/erste zeile\nzweite",     # multi-line is always a message
+        "//erste zeile\nzweite",
     ])
     def test_what_needs_no_escape_already_survives_as_it_stands(self, stored):
         # These reach the agent unchanged when handed back RAW, so escaping

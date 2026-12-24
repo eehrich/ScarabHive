@@ -1716,6 +1716,28 @@ class TestThroughTheHookRegistry:
                               session_id="s", messages=messages)
         return (await registry.execute_hooks(HookType.PRE_LLM_CALL, context)).messages
 
+    @pytest.mark.parametrize("instance", ["message_validator", "chat_validator"])
+    async def test_the_structure_is_checked_before_the_repair_whatever_the_instance_is_called(self, instance):
+        """The order named the other hook by the name of the default instance; under any other the two ran
+        alphabetically."""
+        from agent_system.hooks import HookContext, HookRegistry, HookResult, HookType
+        from agent_system.hooks.plugin_registration import register_plugin_hooks
+        from plugins.message_validator.plugin import PLUGIN_FACTORY
+
+        plugin, ran = PLUGIN_FACTORY(instance, None, None), []
+        for name in ("validate_messages", "validate_structure"):
+            async def note(context, name=name):
+                ran.append(name)
+                return HookResult(success=True)
+            setattr(plugin, name, note)
+        registry = HookRegistry()
+        await register_plugin_hooks(instance, plugin, plugin.get_schema_data(), registry)
+
+        await registry.execute_hooks(HookType.PRE_LLM_CALL, HookContext(
+            hook_type=HookType.PRE_LLM_CALL, request_id="r", session_id="s"))
+
+        assert ran == ["validate_structure", "validate_messages"]
+
     async def test_issue_without_repair_leaves_every_request_a_prefix_of_the_next(self):
         """A tool result that only looks like JSON is a warning with nothing
         to repair; the history must not change from call to call because of

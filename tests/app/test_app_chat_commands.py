@@ -133,7 +133,7 @@ class TestCatalogue:
         import agent_system.skills.registry as skills_module
 
         registry = SimpleNamespace(
-            ensure_discovered=lambda dirs: None,
+            discover=lambda dirs: None,
             list_skills=lambda: [
                 SimpleNamespace(name=name, description="d", version="1")
                 for name in ("writer", "3d-print", "tools")])
@@ -142,8 +142,105 @@ class TestCatalogue:
         data = client.get("/chat/commands", headers=auth_headers).json()
         assert [s["name"] for s in data["skills"]] == ["writer"]
 
+    def test_a_skill_hidden_by_a_plugin_command_is_not_offered(self, commanded_agent, client, auth_headers, skill_folder):
+        """/compact runs the plugin command: the skill was listed beside it, under a name that never reached it."""
+        skill_folder("compact")
+        skill_folder("reachable")
+
+        def offered(agent):
+            data = client.get("/chat/commands", params={"agent": agent}, headers=auth_headers).json()
+            return {c["name"] for c in data["plugin_commands"]}, [s["name"] for s in data["skills"]]
+
+        commands, skills = offered(commanded_agent)
+        assert "compact" in commands and skills == ["reachable"]
+
+        commands, skills = offered("no such agent")
+        assert commands == set() and skills == ["compact", "reachable"]
+
+    def test_the_agents_own_skills_come_along(self, commanded_agent, client, auth_headers, monkeypatch):
+        """/skills shows what the agent loads as well, on both surfaces; the browser can only print what it is sent."""
+        from agent_system.config.models import SkillsConfig
+
+        agent = client.app.state.tool_registry.get(commanded_agent)
+        monkeypatch.setattr(agent.agent_config, "skills", SkillsConfig(always=["a"], on_demand=["b", "c"]))
+        url = "/chat/commands"
+
+        assert client.get(url, params={"agent": commanded_agent}, headers=auth_headers).json()["agent_skills"] == {
+            "always": ["a"], "on_demand": ["b", "c"]}
+        monkeypatch.setattr(agent.agent_config, "skills", None)
+        assert client.get(url, params={"agent": commanded_agent}, headers=auth_headers).json()["agent_skills"] == {
+            "always": [], "on_demand": []}
+        assert client.get(url, params={"agent": "no such agent"}, headers=auth_headers).json()["agent_skills"] == {
+            "always": [], "on_demand": []}
+
+
+@pytest.fixture
+def skill_folder(client, tmp_path, monkeypatch):
+    """The app on an empty skill folder with a registry of its own; ``skill_folder(name)`` writes a skill there and
+    returns its SKILL.md."""
+    from agent_system.config.models import SkillsSystemConfig
+    from agent_system.skills import registry as skills_module
+
+    root = tmp_path / "skills"
+    root.mkdir()
+    monkeypatch.setattr(client.app.state.config, "skills", SkillsSystemConfig(skill_dirs=[str(root)]))
+    monkeypatch.setattr(skills_module, "_registry", None)
+
+    def write(name):
+        entry = root / name / "SKILL.md"
+        entry.parent.mkdir()
+        entry.write_text(f"---\nname: {name}\ndescription: d\n---\n\nBODY OF {name}\n", encoding="utf-8")
+        return entry
+
+    return write
+
 
 class TestResolve:
+    def test_a_skill_written_meanwhile_is_found_when_its_name_is_typed(self, client, auth_headers, skill_folder):
+        def resolved():
+            return client.post("/chat/resolve", json={"line": "/later on"}, headers=auth_headers).json()
+
+        assert resolved()["kind"] == "unknown"
+        skill_folder("later")
+
+        answer = resolved()
+        assert (answer["kind"], answer["name"]) == ("skill", "later"), answer
+        assert "BODY OF later" in answer["text"]
+
+    def test_a_skill_written_meanwhile_is_listed(self, client, auth_headers, skill_folder):
+        def listed():
+            return [s["name"] for s in client.get("/chat/commands", headers=auth_headers).json()["skills"]]
+
+        skill_folder("first")
+        assert listed() == ["first"]
+        skill_folder("later")
+        assert listed() == ["first", "later"]
+
+    def test_a_name_that_is_known_looks_at_no_folder(self, client, auth_headers, skill_folder, monkeypatch):
+        """Every typed line comes through here."""
+        from agent_system.skills.registry import SkillRegistry
+
+        skill_folder("known")
+        client.get("/chat/commands", headers=auth_headers)
+        scans = []
+        monkeypatch.setattr(SkillRegistry, "discover", lambda self, dirs: scans.append(dirs))
+
+        for line in ("/known x", "/help", "a message", "/etc/hosts"):
+            client.post("/chat/resolve", json={"line": line}, headers=auth_headers)
+
+        assert scans == []
+
+    def test_a_skill_saved_in_another_encoding_is_named(self, client, auth_headers, skill_folder):
+        """Its text is read when it is run. One re-saved since the scan was a bare "Internal Server Error"."""
+        entry = skill_folder("umlaut")
+        client.get("/chat/commands", headers=auth_headers)
+        entry.write_bytes(entry.read_text(encoding="utf-8").replace("BODY", "K\u00f6rper").encode("cp1252"))
+
+        answer = client.post("/chat/resolve", json={"line": "/umlaut"}, headers=auth_headers)
+
+        assert answer.status_code == 500
+        assert "Could not read skill 'umlaut'" in answer.json()["detail"]
+
     def test_builtin_command(self, client, auth_headers):
         r = client.post("/chat/resolve", json={"line": "/sessions"}, headers=auth_headers).json()
         assert (r["kind"], r["name"]) == ("command", "sessions")
@@ -499,20 +596,20 @@ class TestPluginCommands:
         assert response.status_code == 409, response.text
         assert not s.tracker.has_session(sid)
 
-    def test_a_live_list_left_from_an_earlier_command_is_not_read(self, stats_on_disk):
-        """A manual compaction leaves its list as the session's live one, and the compaction tools read that
-        first: compacted again after another process continued, it was saved over the newer turns."""
+    def test_an_earlier_compaction_leaves_no_list_a_later_command_reads(self, stats_on_disk):
+        """The compaction tools read the session's live list before its history: one left by a compaction, and
+        compacted again after another process continued, was saved over the newer turns."""
         from agent_system.llm.models import ChatMessage
 
         s = stats_on_disk
         sid = s.store(self.TURN)
-        s.agent._set_live_messages(sid, [ChatMessage(role="user", content="an older list")])
-        try:
-            response = s.command(sid)
-        finally:
-            s.agent._drop_live_state(sid)
+        s.tracker.set_compacted_messages(sid, [ChatMessage(role="user", content="summary")])
+        assert s.command(sid).status_code == 200
+        s.store([*self.TURN, *self.TURN[:1]], sid=sid)
 
-        assert "message_count: 2" in response.json()["text"], response.json()["text"]
+        response = s.command(sid)
+
+        assert "message_count: 3" in response.json()["text"], response.json()["text"]
 
     def test_a_run_of_this_process_keeps_its_session_open_to_commands(self, stats_on_disk, monkeypatch):
         """Its copy is the live one and it takes up what a tool stages: /stats mid-run answers, not 409."""

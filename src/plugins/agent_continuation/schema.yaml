@@ -54,6 +54,7 @@ config:
     description: "LLM profile for the evaluator model"
 
   # LLM evaluation prompt (Jinja2-like placeholders)
+  # {% raw %} -- the schema of a named instance is a template itself; these placeholders are the prompt's
   llm_prompt:
     type: string
     default: |
@@ -70,6 +71,7 @@ config:
 
       Reply with exactly one word: FINAL or CONTINUE
     description: "Prompt template for LLM-based evaluation"
+  # {% endraw %}
 
   # Which judge hybrid falls back to when no rule matched. The decision model
   # is billed per call, so running the free rules first is the point of hybrid.

@@ -10,4 +10,4 @@ from .hooks import OtelHooks
 
 def PLUGIN_FACTORY(name: Any = None, system_config: Any = None, server_config: Any = None) -> OtelHooks:
     """Called by plugin discovery as (name, system_config, server_config)."""
-    return OtelHooks(Path(__file__).parent, server_config)
+    return OtelHooks(Path(__file__).parent, server_config, name)

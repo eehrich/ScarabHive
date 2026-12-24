@@ -117,13 +117,7 @@ class ToolApprovalPlugin(SchemaBasedPluginHook):
 
     def __init__(self, plugin_dir: Path | str, name: str = "tool_approval",
                  server_config: Any = None, broker: Optional[ApprovalBroker] = None):
-        super().__init__(plugin_dir)
-        self.instance_name = name
-        config = dict(self.get_config())
-        instance_config = getattr(server_config, "config", None) if server_config is not None else None
-        if isinstance(instance_config, Mapping):
-            config.update(instance_config)
-        self._base = config
+        super().__init__(plugin_dir, server_config, name)
         self.broker = broker or ApprovalBroker()
         self.policies = PolicyStore()
         try:
@@ -135,11 +129,11 @@ class ToolApprovalPlugin(SchemaBasedPluginHook):
 
     @property
     def answer_url(self) -> str:
-        return f"/plugins/{self.instance_name}/answer"
+        return f"/plugins/{self.name}/answer"
 
     @property
     def hook_name(self) -> str:
-        return f"{self.instance_name}.check_tool_call"
+        return f"{self.name}.check_tool_call"
 
     def settings_for(self, agent_config: Mapping[str, Any]) -> Settings:
         """The settings for an agent whose override carries ``agent_config``.
@@ -150,12 +144,13 @@ class ToolApprovalPlugin(SchemaBasedPluginHook):
         and cannot drop a deny rule the instance sets.
         """
         agent_config = agent_config if isinstance(agent_config, Mapping) else {}
-        merged = {**self._base, **{k: v for k, v in agent_config.items() if k not in ("allow", "deny")}}
-        instance_deny = tuple(parse_rules(self._base.get("deny"), "deny"))
-        instance_off = _choice(self._base.get("mode", "ask"), MODES, "mode") == "off"
+        base = self.get_config()
+        merged = {**base, **{k: v for k, v in agent_config.items() if k not in ("allow", "deny")}}
+        instance_deny = tuple(parse_rules(base.get("deny"), "deny"))
+        instance_off = _choice(base.get("mode", "ask"), MODES, "mode") == "off"
         return Settings(
             mode=_choice(merged.get("mode", "ask"), MODES, "mode"),
-            allow=tuple(parse_rules(self._base.get("allow"), "allow")
+            allow=tuple(parse_rules(base.get("allow"), "allow")
                         + parse_rules(agent_config.get("allow"), "allow (agent)")),
             deny=instance_deny + tuple(parse_rules(agent_config.get("deny"), "deny (agent)")),
             instance_deny=() if instance_off else instance_deny,
@@ -314,7 +309,7 @@ class ToolApprovalPlugin(SchemaBasedPluginHook):
         # overwrite the run's row, and the buttons would go with the next line.
         status_id = f"{context.request_id}_approval_{question.id}"
         asking = _line(f"Approve {name}? {'WITHOUT approvals: ' if warning else ''}{shown}")
-        scope = StatusScope(get_status_bus(), self.instance_name, request_id=status_id, start_msg=asking)
+        scope = StatusScope(get_status_bus(), self.name, request_id=status_id, start_msg=asking)
         try:
             async with scope:
                 # Cut off from outside (the registry's timeout, the run's teardown), the

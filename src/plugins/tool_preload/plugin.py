@@ -28,4 +28,4 @@ def PLUGIN_FACTORY(name: str, system_config: Any, server_config: Any) -> ToolPre
         ToolPreloadPlugin instance
     """
     plugin_dir = Path(__file__).parent
-    return ToolPreloadPlugin(plugin_dir, server_config)
+    return ToolPreloadPlugin(plugin_dir, server_config, name)

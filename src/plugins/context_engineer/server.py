@@ -57,19 +57,6 @@ class ContextEngineerServer(SchemaBasedHookToolServer):
         # halves and builds the hook config (schema defaults, plugins.yaml on top).
         super().__init__(name, system_config, server_config)
         
-        # Load configuration. ONE mapping, handed over whole — the plugin maps
-        # it onto CompactionConfig by field name and warns about keys that
-        # reach nothing.
-        #
-        # This used to be two hand-maintained lists (read every key here, then
-        # copy every key onto _hooks_impl) plus a third inside hooks.py, with a
-        # comment block reminding the next author to touch all four places. It
-        # drifted: measured on the shipped config, 5 of 25 settings never
-        # arrived — including a request-size guard deliberately lowered to
-        # 29 MB for a provider cap, running at 90 MB, and `semantic_search`,
-        # whose name was simply wrong with nothing to say so.
-        config_dict = dict(server_config.config) if getattr(server_config, "config", None) else {}
-
         # Web UI history tracking - load from persistent storage
         self.stats_history: list[dict[str, Any]] = []
         self._history_file = data_path("context_engineer", "history.json")
@@ -82,10 +69,11 @@ class ContextEngineerServer(SchemaBasedHookToolServer):
         self._hooks_impl = ContextEngineerPlugin(
             plugin_dir,
             stats_history=self.stats_history,
-            history_callback=self._save_history_sync  # Sync callback, runs in thread pool
+            history_callback=self._save_history_sync,  # Sync callback, runs in thread pool
+            server_config=server_config,
+            name=name,
         )
-        self._hooks_impl.apply_config(config_dict)
-        self.config = config_dict
+        self.config = self._hooks_impl.get_config()
 
         cfg = self._hooks_impl
         logger.info(
@@ -300,17 +288,7 @@ class ContextEngineerServer(SchemaBasedHookToolServer):
             # a rewrite of the prompt and a cache break the hysteresis never saw.
             # For the model the automatic rules apply.
             by_person = not params.get("_request_id")
-            from agent_system.hooks import HookContext, HookType
-
-            # The agent's own hooks.overrides for this hook, as the registry
-            # hands them to the pre-LLM call — without them a /compact that
-            # came first compacted with the plugin defaults.
-            hooks_cfg = getattr(getattr(agent, "agent_config", None), "hooks", None)
-            override = (getattr(hooks_cfg, "overrides", None) or {}).get(
-                f"{self.name}.engineer_context") or {}
-            hook_config = {k: v for k, v in override.items()
-                           if k not in ("enabled", "timeout", "order")} \
-                if isinstance(override, dict) else {}
+            from agent_system.hooks import HookContext, HookType, agent_hook_config
 
             hook_context = HookContext(
                 hook_type=HookType.PRE_LLM_CALL,
@@ -327,7 +305,9 @@ class ContextEngineerServer(SchemaBasedHookToolServer):
                 # comparable with the pre-LLM call's and must not move the
                 # hysteresis base.
                 metadata={"manual_trigger": by_person, "partial_view": True},
-                hook_config=hook_config,
+                # What the registry hands to the pre-LLM call: without it a
+                # /compact that came first compacted with the plugin defaults.
+                hook_config=agent_hook_config(agent, f"{self.name}.engineer_context"),
             )
             
             # Execute compaction

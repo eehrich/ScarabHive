@@ -13,6 +13,7 @@ what the browser shows.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Optional
 
@@ -49,11 +50,19 @@ def _refuse_overlong(what: str, text: str) -> None:
             detail=f"{what} too long ({len(text)} chars, limit {MAX_CHAT_LINE})")
 
 
-def _skill_registry_for_app(ctx: AppContext):
-    """Registry scanned with the roots the CONFIG resolves to."""
+async def _runnable_skills(ctx: AppContext, plugin_commands: list, *, rescan: bool = False) -> dict[str, Any]:
+    """name -> Skill: what a person can run as ``/name`` beside *plugin_commands*. ``rescan`` looks at the skill folders
+    again. Empty where the skills cannot be read."""
+    from agent_system.chat_commands import runnable_skill_names
     from agent_system.skills.registry import configured_skill_registry
 
-    return configured_skill_registry(ctx.live_config())
+    try:
+        registry = await asyncio.to_thread(configured_skill_registry, ctx.live_config(), rescan=rescan)
+        skills = {s.name: s for s in registry.list_skills()}
+    except Exception as e:  # a broken skill folder must not end the chat
+        logging.getLogger(__name__).warning("Could not list skills: %s", e)
+        return {}
+    return {name: skills[name] for name in runnable_skill_names(skills, plugin_commands)}
 
 
 async def _chat_agent_the_caller_may_run(ctx: AppContext, request: Request, agent_name: Optional[str]):
@@ -93,32 +102,27 @@ async def chat_commands(request: Request, surface: str = "web",
     the selector changes. A caller that names none gets the entry agent's
     list, the same agent /run would have used.
     """
-    from agent_system.chat_commands import commands_for, runnable_skill_names
+    from agent_system.chat_commands import commands_for
     from agent_system.plugin_commands import spellings
 
-    try:
-        # Only what this parser can actually reach: the same filter the
-        # terminal uses. A skill named "3d-print" was offered here and
-        # then went to the model as a message; one named "tools" was
-        # offered and ran the built-in.
-        listed = {s.name: s for s in _skill_registry_for_app(ctx).list_skills()}
-        skills = [
-            {"name": s.name, "summary": s.description, "version": s.version,
-             "kind": "skill", "display": f"/{s.name}"}
-            for s in (listed[name] for name in runnable_skill_names(listed))
-        ]
-    except Exception as e:
-        logging.getLogger(__name__).warning("Could not list skills: %s", e)
-        skills = []
-
-    plugin_commands = _plugin_commands_for(await _chat_agent_the_caller_may_run(ctx, request, agent))
+    target = await _chat_agent_the_caller_may_run(ctx, request, agent)
+    plugin_commands = _plugin_commands_for(target)
+    own_skills = getattr(getattr(target, "agent_config", None), "skills", None)
     return {
         "commands": [
             {"name": c.name, "aliases": list(c.aliases), "summary": c.summary,
              "display": c.display, "kind": "command"}
             for c in commands_for(surface)
         ],
-        "skills": skills,
+        # Only what the parser can actually reach, and what lies in the folders now: this is asked for once per
+        # page and agent.
+        "skills": [
+            {"name": s.name, "summary": s.description, "version": s.version,
+             "kind": "skill", "display": f"/{s.name}"}
+            for s in (await _runnable_skills(ctx, plugin_commands, rescan=True)).values()
+        ],
+        # What the agent itself loads, for /skills.
+        "agent_skills": {kind: list(getattr(own_skills, kind, None) or []) for kind in ("always", "on_demand")},
         # The SPELLING, not just the name: a plugin command whose name a
         # built-in already owns is only reachable as "plugin:name", and
         # offering the bare one would land on the built-in instead.
@@ -141,7 +145,6 @@ async def chat_resolve(request: Request, ctx: AppContext = Depends(app_context))
     """
     from agent_system.chat_commands import (
         resolve as resolve_line,
-        runnable_skill_names,
         suggest_command,
     )
     from agent_system.plugin_commands import spellings
@@ -153,33 +156,23 @@ async def chat_resolve(request: Request, ctx: AppContext = Depends(app_context))
         raise HTTPException(status_code=400, detail="'line' must be a string")
     _refuse_overlong("Line", line)
 
-    try:
-        registry = _skill_registry_for_app(ctx)
-        # The same names the listing offers -- a typo hint pointing at a
-        # skill nobody can invoke is worse than none.
-        skill_names = runnable_skill_names(s.name for s in registry.list_skills())
-    except Exception as e:
-        logging.getLogger(__name__).warning("Could not list skills: %s", e)
-        registry, skill_names = None, []
-
     # The agent decides which plugin commands exist at all, so an
     # unnamed one leaves "/compact" the unknown command it was before.
     plugin_commands = _plugin_commands_for(
         await _chat_agent_the_caller_may_run(ctx, request, body.get("agent_name")))
 
-    result = resolve_line(line, skill_names, plugin_commands)
+    # The same names the listing offers -- a typo hint pointing at a skill nobody can invoke is worse than none.
+    skills = await _runnable_skills(ctx, plugin_commands)
+    result = resolve_line(line, list(skills), plugin_commands)
+    if result.kind == "unknown":  # it may be a skill written since the last look
+        skills = await _runnable_skills(ctx, plugin_commands, rescan=True)
+        result = resolve_line(line, list(skills), plugin_commands)
     payload = {"kind": result.kind, "name": result.name, "payload": result.payload}
 
-    if result.kind == "skill" and registry is not None:
-        skill = registry.get(result.name)
-        if skill is None:
-            # Vanished between listing and reading -- say so instead of
-            # sending the raw "/name" to the agent as if it were a message.
-            return {"kind": "unknown", "name": None, "payload": f"/{result.name}",
-                    "error": f"Skill '{result.name}' is no longer available"}
+    if result.kind == "skill":
         try:
-            payload["text"] = invoke(skill, result.payload)
-        except OSError as e:
+            payload["text"] = invoke(skills[result.name], result.payload)
+        except (OSError, UnicodeDecodeError) as e:  # gone, or re-saved in another encoding, since the last look
             raise HTTPException(
                 status_code=500, detail=f"Could not read skill '{result.name}': {e}"
             ) from e
@@ -189,7 +182,7 @@ async def chat_resolve(request: Request, ctx: AppContext = Depends(app_context))
         # Plugin spellings compete for the typo hint too, or "/compac"
         # would be told about skills only.
         payload["suggestion"] = suggest_command(
-            result.payload, list(skill_names) + spellings(plugin_commands))
+            result.payload, [*skills, *spellings(plugin_commands)])
 
     return payload
 
@@ -365,9 +358,6 @@ async def chat_command(request: Request, ctx: AppContext = Depends(app_context))
     with session_errors_as_http(session_id):
         async with held_for_a_write(agent, session_id, user_id, False,
                                     "a command changing it would race what that writes"):
-            # No run has it: a live list still kept (the last manual compaction leaves one) is older than the
-            # copy just brought up to date, and the compaction tools read it first.
-            agent._drop_live_state(session_id)
             text = await run_plugin_command(agent, match, command_payload, session_id=session_id,
                                             user_id=user_id)
             await agent.apply_staged_history(session_id)

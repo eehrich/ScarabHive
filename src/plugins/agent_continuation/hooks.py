@@ -144,13 +144,10 @@ class AgentContinuationPlugin(SchemaBasedPluginHook):
         self,
         plugin_dir: Path | str,
         server_config: Any = None,
+        name: str | None = None,
     ) -> None:
-        super().__init__(plugin_dir)
-
-        # Merge schema defaults with runtime config from plugins.yaml
+        super().__init__(plugin_dir, server_config, name)
         config = self.get_config()
-        if server_config and hasattr(server_config, "config") and server_config.config:
-            config.update(server_config.config)
 
         # The same guard as an agent's own value: `int()` alone let a 0 switch
         # the hook off for every agent and a non-number stop the plugin from

@@ -1069,12 +1069,25 @@
       return;
     }
     if (name === 'skills') {
-      const skills = (window.slashCommands.catalogue || {}).skills || [];
-      addNote(container, skills.length
-        ? 'Skills you can run:\n' + skills.map(function (s) {
-            return '  /' + s.name + (s.summary ? '   ' + s.summary : '');
-          }).join('\n')
-        : 'No skills found.');
+      // Both halves, as in the terminal: what a person can run, and what the agent loads.
+      const catalogue = window.slashCommands.catalogue || {};
+      const skills = catalogue.skills || [];
+      const own = catalogue.agent_skills || {};
+      const lines = skills.length ? ['Skills you can run:'] : ['No skills found.'];
+      skills.forEach(function (s) { lines.push('  /' + s.name + (s.summary ? '   ' + s.summary : '')); });
+      const agent = currentAgentName() || 'this agent';
+      const always = own.always || [];
+      const onDemand = own.on_demand || [];
+      if (always.length) {
+        lines.push('Always in the prompt of ' + agent + ':');
+        always.forEach(function (s) { lines.push('  ' + s); });
+      }
+      if (onDemand.length) {
+        lines.push('On demand (its description only, the text when needed):');
+        onDemand.forEach(function (s) { lines.push('  ' + s); });
+      }
+      if (!always.length && !onDemand.length) lines.push(agent + ' loads no skills into its prompt.');
+      addNote(container, lines.join('\n'));
       return;
     }
     if (name === 'new') {
@@ -1106,7 +1119,7 @@
     }
     if (name === 'session') {
       addNote(container, S.currentSessionId
-        ? 'Session: ' + S.currentSessionId
+        ? 'Session: ' + S.currentSessionId + '\nResume with: /resume ' + S.currentSessionId
         : 'No session yet -- it is created with the first message.');
       return;
     }

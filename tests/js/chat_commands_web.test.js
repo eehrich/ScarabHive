@@ -289,7 +289,9 @@ function load(sessions, options) {
         tiers = { ...choice.tiers };
       },
     },
-    slashCommands: { helpLines() { return ['  /help [topic]   this help']; }, catalogue: {}, attach() {}, close() {} },
+    slashCommands: { helpLines() { return ['  /help [topic]   this help']; }, catalogue: settings.catalogue || {},
+      attach() {}, close() {},
+      resolve: async (line) => { acted.push('resolve:' + line); return (settings.resolves || {})[line] || null; } },
     // A file waiting to go out with the next message, when a test asks for one.
     // A list: the real module, holding the files a test attached (/attach lists and clears them).
     fileUploadModule: Array.isArray(settings.files) ? realUpload(document, settings.files) : settings.files ? {
@@ -1356,6 +1358,53 @@ test('/model while a request runs: the running one keeps its model', async () =>
   await sent;
 });
 
+test('an escaped command goes to the agent without the escape', async () => {
+  const { send, bodies, acted } = load([], { session: 'sid7',
+    resolves: { '//compact now': { kind: 'message', name: null, payload: '/compact now', text: '/compact now' } },
+    answers: { '/run': { sse: [{ type: 'start', request_id: 'r1', session_id: 'sid7' }] } } });
+  await send('//compact now');
+  assert.ok(acted.includes('resolve://compact now'), acted.join());
+  assert.strictEqual(bodies[0].task, '/compact now');
+});
+
+test('a line the server will not resolve says why and stays in the input', async () => {
+  const { send, container, bodies, input } = load([], { session: 'sid7',
+    resolves: { '/teach x': { kind: 'refused', detail: "Could not read skill 'teach': gone" } } });
+  await send('/teach x');
+  assert.strictEqual(notesOf(container).pop(), "Could not read skill 'teach': gone");
+  assert.strictEqual(input.value, '/teach x');
+  assert.deepStrictEqual(bodies, []);
+});
+
+test('a text over several lines is sent as it stands', async () => {
+  const { send, bodies, acted } = load([], { session: 'sid7',
+    answers: { '/run': { sse: [{ type: 'start', request_id: 'r1', session_id: 'sid7' }] } } });
+  await send('//TODO fix this\nint main() {}');
+  assert.ok(!acted.some((entry) => entry.startsWith('resolve:')), acted.join());
+  assert.strictEqual(bodies[0].task, '//TODO fix this\nint main() {}');
+});
+
+test('/skills lists the runnable ones and what the agent loads', async () => {
+  const { chatModule, container } = load([], { agent: 'writer', catalogue: {
+    skills: [{ name: 'teach', summary: 'Explains' }], agent_skills: { always: ['style'], on_demand: ['maps', 'flags'] } } });
+  await chatModule.runCommand('skills', '');
+  assert.strictEqual(notesOf(container).pop(), ['Skills you can run:', '  /teach   Explains',
+    'Always in the prompt of writer:', '  style',
+    'On demand (its description only, the text when needed):', '  maps', '  flags'].join('\n'));
+});
+
+test('/skills says when the agent loads none', async () => {
+  const { chatModule, container } = load([], { agent: 'writer', catalogue: { skills: [] } });
+  await chatModule.runCommand('skills', '');
+  assert.strictEqual(notesOf(container).pop(), 'No skills found.\nwriter loads no skills into its prompt.');
+});
+
+test('/session says how to come back to it', async () => {
+  const { chatModule, container } = load([], { session: 'sid7' });
+  await chatModule.runCommand('session', '');
+  assert.strictEqual(notesOf(container).pop(), 'Session: sid7\nResume with: /resume sid7');
+});
+
 test('/cls empties the view and keeps the session', async () => {
   const { chatModule, container } = load([], { session: 'sid7' });
   await chatModule.runCommand('session', '');
@@ -1364,7 +1413,7 @@ test('/cls empties the view and keeps the session', async () => {
   assert.deepStrictEqual(notesOf(container),
     ['Screen cleared -- the session stays; /history or a reload shows it again.']);
   await chatModule.runCommand('session', '');
-  assert.strictEqual(notesOf(container).pop(), 'Session: sid7', 'the session went with the screen');
+  assert.ok(notesOf(container).pop().startsWith('Session: sid7\n'), 'the session went with the screen');
 });
 
 test('/cls while a run streams leaves its block on the page', async () => {

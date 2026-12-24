@@ -895,6 +895,7 @@ commands:
     tool: "{{ name }}_compact"                    # required: a tool of THIS plugin
     argument: query                               # optional: rest of the line -> this parameter
     argument_hint: "<words>"                      # optional: shown in /help
+    params: {operation: list}                     # optional: parameters fixed for every call
 ```
 
 Rules worth knowing before you add one:
@@ -905,7 +906,8 @@ Rules worth knowing before you add one:
   never even sees the command in `/help`.
 - **Names are shared with built-ins and skills.** Built-ins win, then plugin
   commands, then skills. A bare name only resolves while it is unique; two
-  plugins claiming `compact` are both reachable as `/<plugin>:compact`.
+  plugins claiming `compact` are both reachable as `/<plugin>:compact`. One plugin
+  that declares a name twice keeps the first entry; the log names the other.
 - **No arguments unless you declare `argument:`.** Typed arguments to a command
   that takes none are refused, not dropped.
 - `pytest tests/pluginsystem/test_plugin_command_declarations.py` catches a
@@ -3103,14 +3105,11 @@ from agent_system.hooks import SchemaBasedPluginHook, HookContext, HookResult
 class MyHookPlugin(SchemaBasedPluginHook):
     """Example hooks-only plugin."""
 
-    def __init__(self, plugin_dir: Path | str, server_config=None):
-        super().__init__(plugin_dir)
+    def __init__(self, plugin_dir: Path | str, server_config=None, name=None):
+        super().__init__(plugin_dir, server_config, name)
 
-        # get_config() holds the schema.yaml defaults (plain values);
-        # merging the server entry's config: block is the plugin's job
-        config = dict(self.get_config())
-        if server_config is not None and getattr(server_config, "config", None):
-            config.update(server_config.config)
+        # The schema.yaml defaults (plain values) with the server entry's config: block over them
+        config = self.get_config()
         self.max_items = config.get('max_items', 100)
         self.enabled = config.get('enable_feature', True)
 
@@ -3168,7 +3167,7 @@ from .hooks import MyHookPlugin
 def PLUGIN_FACTORY(name=None, system_config=None, server_config=None) -> MyHookPlugin:
     """Called by the runtime as (name, system_config, server_config)."""
     plugin_dir = Path(__file__).parent
-    return MyHookPlugin(plugin_dir, server_config)
+    return MyHookPlugin(plugin_dir, server_config, name)
 ```
 
 ### Hook Ordering
@@ -3209,15 +3208,18 @@ hooks:
         after: ["other_plugin.other_hook"]
 ```
 
-A global override knows only `enabled`, `timeout` and `order`; only these field
-names are validated. A key that matches no registered hook has no effect, and
+A hook's own entry wins over its instance's field by field. A global override
+knows only `enabled`, `timeout` and `order`; only these field names are validated.
+A key that matches no registered hook has no effect, and
 startup logs a warning for it. `hooks.default_timeout` applies to hooks whose
 schema sets no `timeout`.
 
 Per agent, `agent_config.hooks.enabled: false` switches off all hooks of that
-agent, `agent_config.hooks.overrides["<full name>"].enabled` switches one, and
-every other key there arrives as `context.hook_config`. Agent overrides are not
-validated at all — copy the full name from the registration log.
+agent, `agent_config.hooks.overrides["<full name>"].enabled` switches one (a yes/no
+value; empty means "not set"), and every other key there arrives as
+`context.hook_config`, unchecked; `timeout` and `order` have no effect there.
+Copy the full name from the registration log: a key that names no hook has no effect,
+and startup logs a warning for it.
 
 ### HookContext Reference
 
@@ -3239,6 +3241,7 @@ class HookContext:
     metadata: Dict[str, Any] = {}
     hook_config: Dict[str, Any] = {}               # per-agent keys from hooks.overrides
     step: int = 0
+    max_steps: Optional[int] = None                # pre/post_llm_call, with final_call and asked_again
     llm: Optional[Any] = None
     cancellation_token: Optional[Any] = None
     # plus llm_* fields for pre_llm_request / post_llm_response and

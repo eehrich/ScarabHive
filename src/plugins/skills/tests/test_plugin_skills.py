@@ -355,3 +355,37 @@ class TestArgumentsThatAreNotText:
         res = await srv.read({"name": "alpha", "path": 5, "_status": status})
         assert res["status"] == "error"
         assert res["files"] == ["SKILL.md", "reference/deep.md"]
+
+
+async def test_a_reload_with_other_folders_reaches_the_tools(tmp_path, monkeypatch):
+    """The registry is one for the process. With the roots of the start kept here, every call scanned those again
+    and took the skills of the new roots away from the prompts and the chat."""
+    from agent_system.plugins import tool_adapter
+    from agent_system.services.config_reload import reload_plugin_configs
+    from agent_system.skills import configured_skill_registry
+    from agent_system.skills import registry as module
+
+    monkeypatch.setattr(module, "_registry", None)
+    registry = tool_adapter.PluginToolRegistry()
+    monkeypatch.setattr(tool_adapter, "plugin_tool_registry", registry)
+    _write_skill(tmp_path / "before", "alpha", "x")
+    _write_skill(tmp_path / "after", "beta", "x")
+
+    def config(root):
+        return AgentSystemConfig(skills={"skill_dirs": [str(tmp_path / root)]},
+                                 plugins={"servers": {"skills": {"type": "skills", "enabled": True}}})
+
+    server = SkillsServer("skills", config("before"), ToolServerConfig(type="skills", enabled=True))
+    registry.plugin_servers["skills"] = tool_adapter.PluginToolAdapter("skills", server)
+
+    async def listed():
+        return [s["name"] for s in (await server.list({"_status": MockStatus()}))["skills"]]
+
+    assert await listed() == ["alpha"]
+    fresh = config("after")
+    report = reload_plugin_configs(fresh)
+
+    assert [one["server"] for one in report["refreshed"]] == ["skills"], report
+    assert await listed() == ["beta"]
+    assert configured_skill_registry(fresh).names() == ["beta"]
+    assert reload_plugin_configs(fresh)["unchanged"] == ["skills"]

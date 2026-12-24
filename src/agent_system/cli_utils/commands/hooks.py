@@ -56,7 +56,7 @@ def _hooks_list(args: Any) -> None:
                 if info:
                     enabled = "✓" if info.get("enabled", True) else "✗"
                     timeout = f"{info.get('timeout', 30.0)}s"
-                    order_spec = info.get("order_spec", {})
+                    order_spec = info["order"]
                     order_str = ""
                     if order_spec.get("after"):
                         order_str += f"after:{','.join(order_spec['after'][:2])}{'...' if len(order_spec['after']) > 2 else ''} "

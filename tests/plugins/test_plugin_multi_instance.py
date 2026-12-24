@@ -1,4 +1,10 @@
 """Tests for loading multiple instances of the same plugin."""
+import importlib
+from pathlib import Path
+
+import pytest
+
+PLUGINS_DIR = Path(__file__).resolve().parents[2] / "src" / "plugins"
 
 
 def test_multiple_plugin_instances_concept():
@@ -164,6 +170,34 @@ def test_multi_instance_hook_plugins():
     
     assert len(hooks1) > 0
     assert len(hooks2) > 0
+
+
+def _built_on_the_hook_base():
+    return sorted({path.parent.name for path in PLUGINS_DIR.glob("*/*.py")
+                   if "SchemaBasedPluginHook" in path.read_text(encoding="utf-8")})
+
+
+@pytest.mark.parametrize("folder", _built_on_the_hook_base())
+def test_a_hook_plugin_goes_by_its_instance_name_and_config(folder, tmp_path, monkeypatch):
+    """The base class holds both. A plugin that did not hand them on went by its folder's name and showed the
+    schema's defaults, whatever its entry in plugins.yaml said."""
+    from agent_system import file_rewind
+    from agent_system.config.models import AgentSystemConfig, ToolServerConfig
+    from agent_system.hooks import SchemaBasedPluginHook
+
+    monkeypatch.setenv("AGENT_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(file_rewind, "_rewinder", None)
+    factory = importlib.import_module(f"plugins.{folder}.plugin").PLUGIN_FACTORY
+
+    plugin = factory("another", AgentSystemConfig(), ToolServerConfig(type=folder, config={"probe": "set"}))
+    if folder == "message_debugger":
+        plugin._db.close()  # its writer thread
+
+    server = getattr(plugin, "server", None)
+    hooks, = (part for part in (plugin, getattr(plugin, "hooks_plugin", None), getattr(server, "_hooks_impl", None))
+              if isinstance(part, SchemaBasedPluginHook))
+    assert hooks.name == "another"
+    assert hooks.config["probe"] == hooks.get_config()["probe"] == "set"
 
 
 def test_plugin_type_vs_name_distinction():

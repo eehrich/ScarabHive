@@ -21,8 +21,8 @@ templates = ui_templates(Path(__file__).parent / "templates")
 def build_router(plugin: "FileCheckpointsPlugin") -> APIRouter:
     router = APIRouter()
 
-    @router.get(f"/plugins/{plugin.instance_name}/")
+    @router.get(f"/plugins/{plugin.name}/")
     async def panel(request: Request):
-        return templates.TemplateResponse(request, "panel.html", {"plugin": plugin.instance_name})
+        return templates.TemplateResponse(request, "panel.html", {"plugin": plugin.name})
 
     return router

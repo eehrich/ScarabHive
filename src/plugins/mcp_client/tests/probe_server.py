@@ -51,8 +51,8 @@ async def sleep(seconds: float) -> str:
 # 1x1 red PNG, the smallest real image a tool can hand back. Base64 keeps
 # the source ASCII-clean -- an escaped bytes literal got mangled once.
 _TINY_PNG = _b64.b64decode(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNg"
-    "+M/AAAACAQEAqCJhkAAAAABJRU5ErkJggg=="
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNg"
+    "YGBgAAAABQABpfZFQAAAAABJRU5ErkJggg=="
 )
 
 

@@ -96,6 +96,18 @@ def test_what_it_does_not_know_goes_to_deepcopy():
     assert copied["raw"] == data["raw"] and copied["raw"] is not data["raw"]
 
 
+def test_a_key_that_is_no_atomic_value_is_copied_in_its_place():
+    class Key:
+        pass
+
+    key, shared = Key(), [1]
+    original = {"first": shared, key: {"deep": shared}, "last": shared}
+    copied = deep_copy(original)
+    assert [type(k) for k in copied] == [str, Key, str] and key not in copied
+    first, middle, last = copied.values()
+    assert first is middle["deep"] is last and first == [1] and first is not shared
+
+
 def test_atomic_values_are_the_originals_as_deepcopy_keeps_them():
     for value in ("text", 3, 2.5, True, None, b"x", 1j):
         assert deep_copy(value) is value

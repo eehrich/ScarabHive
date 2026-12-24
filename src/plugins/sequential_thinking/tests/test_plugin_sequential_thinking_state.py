@@ -12,9 +12,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from agent_system.config.models import AgentSystemConfig, ToolServerConfig
-from agent_system.hooks import HookType
+from agent_system.hooks import HookType, agent_hook_config
 from agent_system.hooks.plugin_hook import HookContext
-from agent_system.hooks.registry import HookRegistry
 from agent_system.llm.models import ChatMessage
 from plugins.sequential_thinking.server import SequentialThinkingServer
 
@@ -150,12 +149,7 @@ async def test_the_hook_reads_the_agents_override():
     agent = SimpleNamespace(agent_config=SimpleNamespace(hooks=SimpleNamespace(overrides={
         "sequential_thinking.inject_active_sessions": {
             "enabled": True, "max_thoughts_in_prompt": 1, "show_quick_actions": False}})))
-    probe = hook_context("conv")
-    probe.agent = agent
-    settings = HookRegistry()._extract_agent_hook_config(
-        probe, "sequential_thinking.inject_active_sessions")
-
-    context = hook_context("conv", settings)
+    context = hook_context("conv", agent_hook_config(agent, "sequential_thinking.inject_active_sessions"))
     await server.on_pre_llm_call(context)
     block = context.messages[-1].content
     assert "Thought #2" in block

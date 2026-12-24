@@ -9,16 +9,9 @@ One layout, the Agent Skills standard (https://agentskills.io)::
         ├── scripts/        # optional: executable code
         └── assets/         # optional: templates, data
 
-Skills in this layout work unchanged in Claude Code, Codex, Cursor, Copilot,
-Gemini CLI and the rest of the ecosystem -- and theirs work here.
-
-The body is used VERBATIM. The standard says nothing about templating, and our
-Jinja environment renders unknown variables as empty: rendering a foreign body
-would silently delete every literal ``{{ ... }}`` its author wrote. For our own
-prompts the answer is ``{% include %}`` in the prompt TEMPLATES, not in skills.
-
-An earlier layout kept the metadata in a ``skill.toml`` beside the body. It is
-gone -- a directory that still has one is reported, not silently skipped.
+The body is used as it is written: Jinja renders unknown variables as empty and would delete every literal
+``{{ ... }}`` of a skill that comes from elsewhere. A prompt of our own is put together with ``{% include %}``
+in the prompt templates.
 """
 from __future__ import annotations
 
@@ -36,16 +29,12 @@ from agent_system.utils.params import as_bool
 
 logger = logging.getLogger(__name__)
 
-#: Default roots scanned for skills, relative to the working directory.
-#: ``.claude/skills`` is where the ecosystem puts project-local skills (Claude
-#: Code, Codex, Cursor …) — scanning it is what makes a downloaded skill usable
-#: without any config. ``skills`` comes first, so our own names win a collision.
-#: Discovery alone injects nothing: a skill only reaches a prompt when an agent
-#: config names it under ``always``/``on_demand``.
+#: The roots scanned where the config names none, relative to the working directory. The first definition of a name
+#: counts, so our own ``skills`` win over ``.claude/skills``, where other tools put the skills of a project.
+#: A skill that is found is in no prompt yet: an agent's config names it under ``always`` or ``on_demand``.
 DEFAULT_SKILL_DIRS: tuple[str, ...] = ("skills", ".claude/skills")
 
-#: Operator override, os.pathsep-separated (e.g. "skills:/opt/team-skills").
-#: Keeps skill locations configurable without a config-schema change.
+#: Roots to scan instead of these, separated by os.pathsep ("skills:/opt/team-skills")
 SKILL_DIRS_ENV = "AGENT_SKILL_DIRS"
 
 
@@ -56,23 +45,19 @@ def default_skill_dirs() -> tuple[str, ...]:
         return DEFAULT_SKILL_DIRS
     return tuple(p for p in (part.strip() for part in raw.split(os.pathsep)) if p)
 
-#: The retired manifest. Only still named so a leftover one can be reported
-#: and kept out of the bundle listing.
+#: A manifest beside the body, which defines no skill: it is reported and left out of the listing of a skill's files
 LEGACY_MANIFEST_NAME = "skill.toml"
 DEFAULT_ENTRY = "SKILL.md"
 
-#: Skill files are decoded with ``utf-8-sig``, not ``utf-8``: editors on Windows
-#: happily save a BOM, and a leading ``﻿`` would push the ``---`` off the
-#: first column — the frontmatter would go undetected and the skill would vanish
-#: from discovery entirely. ``utf-8-sig`` strips a BOM if present and is plain
-#: utf-8 otherwise.
+#: utf-8 without the BOM some editors on Windows write: with it the file would not open with ``---``, and the skill
+#: would not be found
 TEXT_ENCODING = "utf-8-sig"
 
-#: Frontmatter delimiters per the Agent Skills spec: the file OPENS with ``---``.
-_FRONTMATTER_RE = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*\r?\n?", re.DOTALL)
+#: The file opens with ``---``, and the closing fence is a line of its own: a header line that only starts with dashes
+#: would cut the header short
+_FRONTMATTER_RE = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
 
-#: Spec: 1-64 chars, lowercase alphanumeric + hyphens, no leading/trailing
-#: hyphen, no consecutive hyphens.
+#: The limits below are the standard's: lowercase letters, digits and single hyphens inside the name
 _VALID_NAME_RE = re.compile(r"\A[a-z0-9]+(-[a-z0-9]+)*\Z")
 
 MAX_NAME_LEN = 64
@@ -81,17 +66,13 @@ MAX_COMPATIBILITY_LEN = 500
 
 
 def split_frontmatter(text: str) -> Tuple[Optional[Dict[str, Any]], str]:
-    """``(frontmatter, body)``; ``(None, text)`` when there is no frontmatter.
-
-    The body is returned without the frontmatter block -- otherwise the raw
-    ``---name: …---`` header would be pasted into the system prompt.
-    """
+    """``(frontmatter, body)``; ``(None, text)`` when there is no header that parses to a mapping."""
     match = _FRONTMATTER_RE.match(text)
     if not match:
         return None, text
     try:
         data = yaml_io.safe_load(match.group(1))
-    except Exception:  # noqa: BLE001 - a broken header must not lose the body
+    except Exception:  # a broken header must not lose the body
         return None, text
     if not isinstance(data, dict):
         return None, text
@@ -100,22 +81,19 @@ def split_frontmatter(text: str) -> Tuple[Optional[Dict[str, Any]], str]:
 
 @dataclass(frozen=True)
 class Skill:
-    """One discovered skill."""
+    """One discovered skill; the fields from ``version`` on are empty where its header does not set them."""
 
     name: str
-    path: Path          # the skill directory
-    entry_path: Path    # absolute path to the markdown body
+    path: Path          # the skill's directory
+    entry_path: Path    # its SKILL.md
     version: str = "0.0.0"
     description: str = ""
     tags: tuple[str, ...] = ()
-    #: Agent Skills spec fields (empty when the skill does not declare them).
     license: str = ""
     compatibility: str = ""
-    #: hash=False because a dict is unhashable and this dataclass is frozen:
-    #: without it every ``hash(skill)`` would raise. Still compared, so equal
-    #: skills keep equal hashes.
+    #: hash=False: a frozen dataclass hashes its fields, and a dict has no hash
     metadata: Mapping[str, str] = field(default_factory=dict, hash=False)
-    #: Declared by the skill, NOT enforced here — see the warning at discovery.
+    #: What the skill declares; nothing here enforces it, which discovery says in a warning
     allowed_tools: tuple[str, ...] = ()
     #: The ``arguments`` frontmatter: names for ``$name``, in argument order.
     argument_names: tuple[str, ...] = ()
@@ -125,30 +103,23 @@ class Skill:
 
     @property
     def entry(self) -> str:
-        """Body path as a string (what the prompt renderer wants)."""
+        """``entry_path`` as a string, as the prompt renderer wants it."""
         return str(self.entry_path)
 
     def body(self) -> str:
-        """The instructions, with any frontmatter stripped.
-
-        Leading blank lines go with it: the ``---`` block is conventionally
-        followed by one, and it belongs to the header, not to the instructions.
-        """
+        """The instructions, without the header and the blank lines behind it."""
         text = self.entry_path.read_text(encoding=TEXT_ENCODING)
         _front, body = split_frontmatter(text)
         return body.lstrip("\n")
 
     def resolve(self, relative_path: str) -> Path:
-        """Absolute path of a bundled file, confined to the skill directory.
+        """Absolute path of a file of the skill, confined to its directory.
 
-        A skill is a BUNDLE: SKILL.md is the index, and files next to it
-        (``reference/…``) carry the depth an agent loads only when it needs it.
-        Reading those is what makes a skill a knowledge base rather than a
-        prompt block — so the path handling here is the security boundary.
+        An agent names the path, so this is the security boundary of the skill tools.
 
         Raises:
-            ValueError: on an absolute path or one escaping the skill dir.
-            FileNotFoundError: if no such file exists in the bundle.
+            ValueError: the path is absolute or leads out of the skill's directory
+            FileNotFoundError: the skill has no such file
         """
         candidate = Path(relative_path)
         if candidate.is_absolute():
@@ -156,8 +127,7 @@ class Skill:
 
         root = self.path.resolve()
         target = (root / candidate).resolve()
-        # is_relative_to also rejects symlinks pointing outside the bundle,
-        # because both sides are fully resolved first.
+        # Both sides are resolved, so a symlink that points out of the directory is refused too
         if not target.is_relative_to(root):
             raise ValueError(f"'{relative_path}' escapes skill '{self.name}'")
         if not target.is_file():
@@ -165,12 +135,7 @@ class Skill:
         return target
 
     def list_files(self) -> List[str]:
-        """Bundled files as skill-relative POSIX paths, sorted.
-
-        A leftover legacy manifest is omitted — it is plumbing, not knowledge —
-        and so are hidden and ``__pycache__`` folders and files: bytecode is no
-        text to read.
-        """
+        """The skill's files as relative POSIX paths, sorted; without hidden files, bytecode and a leftover manifest."""
         root = self.path.resolve()
         out = []
         for p in root.rglob("*"):
@@ -183,18 +148,14 @@ class Skill:
             if any(part.startswith(".") or part == "__pycache__" for part in rel.parts):
                 continue
             out.append(rel.as_posix())
-        # Sort the resulting strings, not the Path objects: Path ordering is
-        # case-insensitive on Windows and case-sensitive elsewhere, which would
-        # make this list platform-dependent.
+        # The strings, not the Path objects: those sort without case on Windows only
         return sorted(out)
 
 
 def _clean_name(raw: str, skill_dir: Path) -> str:
-    """A usable skill name, preferring the directory when the field is unfit.
+    """The name of a skill: what its header says, or the directory's name where that is missing or breaks the rules.
 
-    The spec requires ``name`` to match the parent directory, so the directory
-    is the safe fallback -- and the goal here is to LOAD a foreign skill, not
-    to grade it. Violations are reported, never fatal.
+    A violation of the standard is logged, not refused: the aim is to load a skill from elsewhere, not to grade it.
     """
     candidate = (raw or "").strip()
     if not candidate:
@@ -217,10 +178,8 @@ def _clean_name(raw: str, skill_dir: Path) -> str:
 
 
 def _first_paragraph(body: str) -> str:
-    """First prose paragraph of a body, for skills without a description.
-
-    Same fallback Claude Code applies. Without SOME description an on-demand
-    skill is invisible: the index line is all the agent ever sees of it.
+    """First prose paragraph of a body, for a skill without a description: before an agent opens a skill, that line is
+    all it sees of it.
     """
     for block in body.split("\n\n"):
         text = " ".join(
@@ -242,32 +201,23 @@ def _truncate(value: str, limit: int, field_name: str, skill_dir: Path) -> str:
 
 
 def _parse_frontmatter(skill_dir: Path) -> Optional[Skill]:
-    """Build a Skill from ``SKILL.md`` YAML frontmatter (Agent Skills standard).
-
-    Returns None when there is no readable SKILL.md with frontmatter, so the
-    caller can fall back to the legacy manifest.
-    """
+    """The skill a directory holds, or None if it has no readable SKILL.md with a header."""
     entry_path = skill_dir / DEFAULT_ENTRY
     if not entry_path.is_file():
         return None
     try:
         text = entry_path.read_text(encoding=TEXT_ENCODING)
-    except Exception as e:  # noqa: BLE001 - one unreadable file must not stop startup
+    except Exception as e:  # one unreadable file must not stop the start
         logger.warning("Skipping skill at %s: unreadable %s (%s)",
                        skill_dir, DEFAULT_ENTRY, e)
         return None
 
     front, body = split_frontmatter(text)
     if front is None:
-        if _FRONTMATTER_RE.match(text):
-            # A fence is there but the YAML is broken or not a mapping --
-            # without this warning the skill would vanish without a trace.
-            logger.warning(
-                "Skipping skill at %s: %s has a frontmatter fence but its "
-                "YAML does not parse to a mapping - fix the header to make "
-                "it discoverable",
-                skill_dir, DEFAULT_ENTRY,
-            )
+        if text.startswith("---"):
+            why = "YAML does not parse to a mapping" if _FRONTMATTER_RE.match(text) else "closing fence is no line of just ---"
+            logger.warning("Skipping skill at %s: %s has a frontmatter fence but its %s - fix the header to make it "
+                           "discoverable", skill_dir, DEFAULT_ENTRY, why)
         return None
 
     name = _clean_name(str(front.get("name") or ""), skill_dir)
@@ -277,8 +227,7 @@ def _parse_frontmatter(skill_dir: Path) -> Optional[Skill]:
         description = _first_paragraph(body)
         logger.debug("Skill '%s': no description field, using the first paragraph", name)
 
-    # metadata is a free-form string map; version/tags are ours and live there
-    # by convention, so a round-trip through our own format keeps working.
+    # The standard knows no version and no tags; a skill may have them here as well as at the top level
     raw_meta = front.get("metadata")
     meta: Dict[str, str] = {}
     if isinstance(raw_meta, dict):
@@ -290,9 +239,7 @@ def _parse_frontmatter(skill_dir: Path) -> Optional[Skill]:
     else:
         tools = tuple(str(raw_tools).split())
     if tools:
-        # We read the field but have no per-skill tool gating: an agent's tools
-        # come from its own config. Silently dropping a declared RESTRICTION
-        # would widen it, so say so rather than let it pass unnoticed.
+        # A restriction that nobody applies must not pass unnoticed
         logger.warning(
             "Skill at %s declares allowed-tools %s - this system does not gate "
             "tools per skill; the agent's own tool config applies unchanged",
@@ -305,7 +252,7 @@ def _parse_frontmatter(skill_dir: Path) -> Optional[Skill]:
         logger.warning("Skill at %s: %s - the model may open it", skill_dir, error)
         user_only = False
 
-    # A space-separated string or a YAML list, as Claude Code takes it.
+    # Words separated by blanks, or a YAML list
     raw_args = front.get("arguments") or ()
     if isinstance(raw_args, str):
         raw_args = raw_args.split()
@@ -334,15 +281,10 @@ def _parse_frontmatter(skill_dir: Path) -> Optional[Skill]:
 
 
 def _expand_roots(skill_dirs: Sequence[str]) -> List[Path]:
-    """Discovery roots with glob patterns expanded, in order, deduplicated.
+    """The directories that *skill_dirs* names, in order and each once: a root scanned twice (``skills`` and
+    ``skills/**/`` overlap) would report every skill in it as a duplicate.
 
-    ``skills/*/`` lets skills be grouped in subdirectories
-    (``skills/<group>/<skill>/SKILL.md``) — the same wildcards the config
-    ``includes`` already accept. ``**`` works too and needs no ``recursive``
-    flag from the caller.
-
-    Deduplication is not cosmetic: ``skills`` and ``skills/**/`` overlap, and
-    scanning a root twice would report every skill in it as a duplicate.
+    Glob patterns work, ``**`` included: ``skills/*/`` finds skills grouped as ``skills/<group>/<skill>/SKILL.md``.
     """
     roots: List[Path] = []
     seen: set[Path] = set()
@@ -362,14 +304,7 @@ def _expand_roots(skill_dirs: Sequence[str]) -> List[Path]:
         if any(ch in raw for ch in "*?["):
             matches = sorted(glob.glob(raw, recursive=True))
             if not matches:
-                # A wildcard matching nothing is a legitimate forward-looking
-                # hook, not a defect: ``src/plugins*/*/skills`` reserves the
-                # convention before the first plugin adopts it, so a WARNING
-                # would cry wolf at every start for a healthy config. INFO,
-                # not debug — it stays visible in a normal run, it just is
-                # not something to fix. The case the warning really guarded
-                # — an empty skill list with no explanation — is caught
-                # once, below.
+                # Not a warning: a pattern may name folders that do not exist yet (``src/plugins*/*/skills``)
                 logger.info("Skill dir pattern %r matched no directory", raw)
             for match in matches:
                 _add(Path(match))
@@ -378,8 +313,6 @@ def _expand_roots(skill_dirs: Sequence[str]) -> List[Path]:
             if path.is_dir():
                 _add(path)
             else:
-                # A FIXED path is the case that is almost always a typo — a
-                # wildcard can wait for its first match, a literal one cannot.
                 logger.warning("Skill dir %s does not exist, skipping", path)
     if skill_dirs and not roots:
         logger.warning(
@@ -390,7 +323,7 @@ def _expand_roots(skill_dirs: Sequence[str]) -> List[Path]:
 
 
 class SkillRegistry:
-    """Discovered skills, keyed by name."""
+    """The discovered skills by name; safe to use from several threads."""
 
     def __init__(self) -> None:
         self._skills: Dict[str, Skill] = {}
@@ -399,27 +332,27 @@ class SkillRegistry:
         self._lock = threading.Lock()
 
     def discover(self, skill_dirs: Sequence[str]) -> None:
-        """Scan the given roots; each immediate subdirectory may be a skill.
+        """Scan the roots (paths or glob patterns, see :func:`_expand_roots`); each directory in one may be a skill.
 
-        Roots may be glob patterns (``skills/*/``) — see :func:`_expand_roots`.
-
-        Re-scanning replaces the previous contents, so an operator can add a
-        skill and reload without a restart. First definition of a name wins, so
-        the earlier root in the list takes precedence (mirrors plugin_dirs).
+        What was known before is replaced, so a skill added, changed or removed since is seen. Of two skills with one
+        name the first counts: the earlier root wins, as with plugin_dirs.
         """
         found: Dict[str, Skill] = {}
         scanned: List[str] = []
 
         for root in _expand_roots(skill_dirs):
             scanned.append(str(root))
-            for child in sorted(root.iterdir()):
+            try:
+                children = sorted(root.iterdir())
+            except OSError as e:
+                logger.warning("Skill dir %s cannot be listed, skipping: %s", root, e)
+                continue
+            for child in children:
                 if not child.is_dir():
                     continue
                 skill = _parse_frontmatter(child)
                 if skill is None:
                     if (child / LEGACY_MANIFEST_NAME).is_file():
-                        # It used to define a skill. Vanishing without a word is
-                        # how a directory turns into a mystery -- name the fix.
                         logger.warning(
                             "Skill at %s has a %s but no YAML frontmatter in %s "
                             "- the manifest layout is gone; move name/description "
@@ -442,11 +375,7 @@ class SkillRegistry:
         logger.info("Discovered %d skill(s) in %s", len(found), scanned or "(no dirs)")
 
     def ensure_discovered(self, skill_dirs: Sequence[str]) -> None:
-        """Scan only if these roots were not the last ones scanned.
-
-        Prompts render on every LLM call, so the render path must not hit the
-        filesystem each time. Use :meth:`discover` to force a re-scan (reload).
-        """
+        """Scan only if the last scan had other roots: every prompt render asks and must not read the disk each time."""
         with self._lock:
             unchanged = self._requested_dirs == tuple(skill_dirs)
         if not unchanged:
@@ -474,43 +403,28 @@ _registry: Optional[SkillRegistry] = None
 _registry_lock = threading.Lock()
 
 
-def get_skill_registry(skill_dirs: Optional[Sequence[str]] = None) -> SkillRegistry:
-    """Process-wide registry.
-
-    Passing ``skill_dirs`` (re-)runs discovery; omitting it returns the current
-    registry, discovering the defaults once on first use.
-    """
+def get_skill_registry() -> SkillRegistry:
+    """The process-wide registry as it is, empty before the first scan: which roots count is
+    :func:`configured_skill_registry`'s to say."""
     global _registry
     with _registry_lock:
-        first_use = _registry is None
-        if first_use:
+        if _registry is None:
             _registry = SkillRegistry()
-        registry = _registry
-
-    if skill_dirs is not None:
-        registry.discover(skill_dirs)
-    elif first_use:
-        registry.discover(default_skill_dirs())
-    return registry
+        return _registry
 
 
-def configured_skill_registry(system_config: Any) -> SkillRegistry:
-    """The process-wide registry, scanned with the roots the CONFIG resolves to.
+def configured_skill_registry(system_config: Any, *, rescan: bool = False) -> SkillRegistry:
+    """The process-wide registry, scanned with ``skills.skill_dirs`` of the config, or with default_skill_dirs() where
+    that is empty.
 
-    Never a hardcoded path: ``skills.skill_dirs`` may use wildcards
-    (``skills/*/``) and the operator decides how deep that goes; the defaults
-    apply only when nothing is configured. ``ensure_discovered`` touches the
-    filesystem only when the roots changed, so the prompt render that runs on
-    every LLM call, the chat surfaces and the skills plugin stay cheap.
+    The disk is read only when the roots changed (every prompt render comes through here), or with ``rescan``, which
+    finds the skills written since.
     """
     configured = list(getattr(getattr(system_config, "skills", None), "skill_dirs", []) or [])
     registry = get_skill_registry()
-    registry.ensure_discovered(configured or list(default_skill_dirs()))
+    roots = configured or list(default_skill_dirs())
+    if rescan:
+        registry.discover(roots)
+    else:
+        registry.ensure_discovered(roots)
     return registry
-
-
-def reset_skill_registry() -> None:
-    """Drop the process-wide registry (used by tests for isolation)."""
-    global _registry
-    with _registry_lock:
-        _registry = None

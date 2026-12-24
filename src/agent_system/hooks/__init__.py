@@ -1,25 +1,8 @@
-"""
-Plugin Hook System for Agent Lifecycle.
+"""Hooks: plugins step in at fixed points of an agent run, an LLM call and a tool call.
 
-Provides extensible hooks allowing plugins to intercept agent lifecycle points:
-- pre_llm_call: Before LLM invocation (modify messages, inject context)
-- post_llm_call: After LLM response (modify response, extract metadata)
-- pre_llm_request / post_llm_response: LLM-client level (exact API payloads)
-- llm_progress: During a streaming LLM call
-- session_start: Initialize session (inject system prompts, setup state)
-- session_end: Cleanup session (persist state, generate summaries)
-- pre_tool_call: before each tool call of the model (and of a tool_script
-  script) runs -- change its arguments, or block it: the model reads why as
-  an error result and the run goes on
-- post_tool_call: after the call ran, before its result joins the history
-  (change the result)
-
-Key features:
-- Named ordering system with before/after dependencies
-- Async execution with error isolation
-- YAML configuration with enable/disable per hook
-- Request-scoped status message support
-- Global hook configuration via config/plugins.yaml
+HookType lists the points, PluginHook has one method for each of them and says what a hook may change there. Order,
+time limit and on/off come from the plugin's schema, the global ``hooks:`` section and the agent's own overrides.
+docs/plugin_hooks.md is the guide for plugin authors.
 """
 
 from .registry import HookRegistry, get_hook_registry
@@ -32,15 +15,10 @@ from .plugin_hook import (
 from .schema_based import SchemaBasedPluginHook
 from .config import (
     HooksConfig,
+    agent_hook_config,
     load_hooks_config,
 )
-from .exceptions import (
-    HookError,
-    HookOrderingError,
-    HookExecutionError,
-    HookTimeoutError,
-    CircularDependencyError,
-)
+from .exceptions import CircularDependencyError
 
 __all__ = [
     # Registry
@@ -54,11 +32,8 @@ __all__ = [
     "HookResult",
     # Configuration
     "HooksConfig",
+    "agent_hook_config",
     "load_hooks_config",
     # Exceptions
-    "HookError",
-    "HookOrderingError",
-    "HookExecutionError",
-    "HookTimeoutError",
     "CircularDependencyError",
 ]

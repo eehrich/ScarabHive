@@ -177,6 +177,20 @@ class TestCollection:
         agent = _agent(commands=({**COMPACT, "name": name}, COMPACT), allowed=("*",))
         assert [c.name for c in collect_plugin_commands(agent)] == ["compact"]
 
+    def test_a_name_declared_twice_keeps_its_first_entry(self, caplog):
+        """Two entries made the bare name ambiguous, and `plugin:name` ran the first: neither was reachable as
+        typed, and nothing said so. An entry the agent may not run is no rival."""
+        denied = {**COMPACT, "tool": "context_engineer_secret"}
+        second = {**COMPACT, "name": "Compact", "tool": "context_engineer_list"}
+        agent = _agent(commands=(denied, COMPACT, second), allowed=("context_engineer_compact", "context_engineer_list"))
+
+        with caplog.at_level("WARNING"):
+            (command,) = collect_plugin_commands(agent)
+
+        assert command.tool == "context_engineer_compact"
+        assert spellings([command]) == ["compact"]
+        assert ["twice" in r.getMessage() for r in caplog.records] == [True]
+
     @pytest.mark.parametrize("argument", [
         "request_id", "requestId", "requestid", "session_id", "sessionId",
         "agent_name", "_session_id", "_agent"])
@@ -561,8 +575,8 @@ class TestAttachCommand:
     --attach and the HTTP API's multipart upload already do."""
 
     PNG = base64.b64decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNg"
-        "+M/AAAACAQEAqCJhkAAAAABJRU5ErkJggg==")
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNg"
+        "YGBgAAAABQABpfZFQAAAAABJRU5ErkJggg==")
 
     def _png(self, tmp_path):
         target = tmp_path / "sketch.png"

@@ -28,4 +28,4 @@ def PLUGIN_FACTORY(name: str, system_config: Any, server_config: Any) -> AgentCo
         AgentContinuationPlugin instance
     """
     plugin_dir = Path(__file__).parent
-    return AgentContinuationPlugin(plugin_dir, server_config)
+    return AgentContinuationPlugin(plugin_dir, server_config, name)

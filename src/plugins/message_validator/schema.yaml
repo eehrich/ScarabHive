@@ -19,7 +19,7 @@ hooks:
     category: "message_validation"
     order:
       after: ["prompt_injection"]
-      before: ["message_validator.validate_messages"]  # Run before validate_messages hook (use full hook name to avoid category cycle)
+      before: ["{{ name }}.validate_messages"]  # by its full name: both are in the category
 
 # Configuration schema for this plugin
 config:

@@ -331,6 +331,7 @@ def make_tracking_agent(servers, allowed):
         agent.saved_sessions.append(session_id)
     agent._save_session_to_disk = _save
     agent._set_live_messages = lambda sid, msgs: agent._live.__setitem__(sid, msgs)
+    agent._drop_live_state = lambda sid: agent._live.pop(sid, None)
     return agent
 
 
@@ -344,16 +345,19 @@ class TestDispatchAppliesStagedCompaction:
     async def test_staging_is_applied_persisted_and_cleared_without_a_run(self):
         """The /summarize bug: tool staged 19 messages, nobody consumed them,
         /stats kept reporting the old history. Direct dispatch outside a run
-        must apply the staging to the tracker, the live entry and disk."""
+        must apply the staging to the tracker and to disk -- and leave no live
+        list: the compaction tools read it before the tracker, which alone
+        /undo and /resume change."""
         agent = make_tracking_agent({"summarizer": StagingServer(COMPACTED)},
                                     allowed=["summarizer/*"])
         agent._session_tracker.set_session_messages("s1", OLD_HISTORY)
+        agent._set_live_messages("s1", OLD_HISTORY)
 
         await agent.dispatch_tool_call("summarizer_summarize", {}, session_id="s1")
 
         assert agent._session_tracker.get_session_messages("s1") == COMPACTED
         assert agent._session_tracker.get_compacted_messages("s1") is None
-        assert agent._live.get("s1") == COMPACTED
+        assert agent._live == {}
         assert agent.saved_sessions == ["s1"]
 
     @pytest.mark.asyncio

@@ -72,12 +72,9 @@ from agent_system.llm.models import ChatMessage
 MARK = "my_hook"
 
 class MyHook(SchemaBasedPluginHook):
-    def __init__(self, plugin_dir, server_config=None):
-        super().__init__(plugin_dir)                  # schema.yaml defaults only
-        cfg = dict(self.get_config())
-        if server_config is not None and getattr(server_config, "config", None):
-            cfg.update(server_config.config)             # merging plugins.yaml config is the plugin's job
-        self.note = cfg.get("note", "")
+    def __init__(self, plugin_dir, server_config=None, name=None):
+        super().__init__(plugin_dir, server_config, name)
+        self.note = self.get_config().get("note", "")   # schema.yaml defaults, plugins.yaml config over them
 
     async def inject_note(self, context: HookContext) -> HookResult:
         note = context.hook_config.get("note", self.note)   # per-agent keys
@@ -99,7 +96,7 @@ from pathlib import Path
 from .hooks import MyHook
 
 def PLUGIN_FACTORY(name=None, system_config=None, server_config=None):
-    return MyHook(Path(__file__).parent, server_config)
+    return MyHook(Path(__file__).parent, server_config, name)
 ```
 
 Registered only if `schema.yaml` has a `hooks:` key **and** the instance is
@@ -114,10 +111,13 @@ of the same type, `on_*` runs once per registered name.
 - **Full name = `<server instance name>.<hook name>`** — not the plugin type, not the folder.
 - `order` resolves only **full names, categories, `begin`/`end`**. A short name
   (`after: ["optimize_context"]`) is silently ignored. Ties sort alphabetically.
-  A cycle → error log, registration order, no exception.
+  A cycle → error log, registration order, no exception. With `name` passed to the
+  base class, `schema.yaml` is a template: `{{ name }}.other_hook` in an `order` names
+  a hook of the same instance (literal braces need `{% raw %}`).
 - Precedence at registration: schema.yaml < instance `hook_config.enabled: false`
   (can only switch off) < global `hooks.overrides` < `hooks.enabled: false`.
-  Global override keys: `<instance>.<hook>` or `<instance>` for all of its hooks.
+  Global override keys: `<instance>.<hook>` or `<instance>` for all of its hooks;
+  with both, the full name wins field by field.
   A key that matches no registered hook has no effect; startup logs a warning for it.
 - Per agent (`agent_config.hooks`):
   - `enabled: false` switches off all hooks of the agent
@@ -130,7 +130,7 @@ of the same type, `on_*` runs once per registered name.
 
 ## Errors and timeout
 
-- Timeout per hook (`asyncio.wait_for`): error log, changes discarded, the chain
+- Timeout per hook: error log, changes discarded, the chain
   continues. The task is cancelled — side effects may be half done.
 - Exception, invalid result, missing method: logged, the hook counts as failed, the
   chain continues. If the chain fails, the loop continues with the unchanged

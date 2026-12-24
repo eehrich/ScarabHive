@@ -77,6 +77,22 @@ class TestBeginEndAnchors:
         with pytest.raises(CircularDependencyError):
             topological_sort([_entry("a.x", after=["b.y"]), _entry("b.y", after=["a.x"])])
 
+    def test_the_error_names_the_circle_and_not_the_hooks_behind_it(self):
+        with pytest.raises(CircularDependencyError) as error:
+            topological_sort([_entry("a.x", before=["b.y"]), _entry("b.y", before=["a.x"]),
+                              _entry("c.waits", after=["b.y"])])
+        assert "a.x" in str(error.value) and "b.y" in str(error.value)
+        assert "c.waits" not in str(error.value)
+
+    def test_a_hook_named_in_its_own_order_does_not_unsort_the_others(self):
+        """It made a loop of the one hook, and all hooks of the type then ran unsorted."""
+        assert _names([_entry("b.late", after=["c.early"]), _entry("c.early"),
+                       _entry("a.self", before=["a.self"], after=["a.self"])]) == ["a.self", "c.early", "b.late"]
+
+    def test_before_its_own_category_means_ahead_of_the_rest_of_it(self):
+        assert _names([_entry("a.member", category="group"), _entry("c.member", category="group"),
+                       _entry("b.member", before=["group"], category="group")]) == ["b.member", "a.member", "c.member"]
+
     @pytest.mark.asyncio
     async def test_execute_hooks_runs_the_after_end_hook_last(self):
         registry, calls = HookRegistry(), []

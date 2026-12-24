@@ -279,6 +279,30 @@ async def test_hook_execution_with_agent_filter(clean_registry):
 
 
 @pytest.mark.asyncio
+async def test_a_hook_cannot_change_its_agents_own_settings(clean_registry):
+    """context.hook_config carried the config's own lists: what a hook appended stayed for every later session."""
+    seen = []
+
+    class Appends(PluginHook):
+        async def on_pre_llm_call(self, context: HookContext) -> HookResult:
+            seen.append(list(context.hook_config["rules"]))
+            context.hook_config["rules"].append("the hook's own")
+            return HookResult(success=True)
+
+    await register_plugin_hooks("p", Appends("p", {}), {'hooks': [{'name': 'h', 'type': 'pre_llm_call'}]},
+                                clean_registry)
+    overrides = {'p.h': {'rules': ['configured']}}
+    agent = Mock()
+    agent.agent_config.hooks = HooksConfig(overrides=overrides)
+    for request in ("r1", "r2"):
+        await clean_registry.execute_hooks(HookType.PRE_LLM_CALL, HookContext(
+            hook_type=HookType.PRE_LLM_CALL, request_id=request, session_id="s", agent=agent))
+
+    assert seen == [['configured'], ['configured']]
+    assert agent.agent_config.hooks.overrides == {'p.h': {'rules': ['configured']}}
+
+
+@pytest.mark.asyncio
 async def test_multiple_plugins_with_same_hook_name(clean_registry):
     """Test that different plugins can have hooks with same name (namespaced)."""
     plugin_a = MockHookPlugin("plugin_a", {})

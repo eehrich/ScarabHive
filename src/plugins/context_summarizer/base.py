@@ -19,20 +19,22 @@ class SummarizerBase(SchemaBasedPluginHook):
     MAX_HISTORY = 1000
 
     def __init__(self, plugin_dir: Path | str, summarization_history: List[Dict[str, Any]] | None = None,
-                 instance_name: str | None = None):
+                 server_config: Any = None, name: str | None = None):
         """Initialize the context summarizer plugin.
 
         Args:
             plugin_dir: Directory containing schema.yaml
             summarization_history: Optional list to track summarization events for web UI
+            server_config: tool server configuration
+            name: Plugin instance name
         """
-        super().__init__(plugin_dir)
+        super().__init__(plugin_dir, server_config, name)
 
         # Web UI history tracking
         self.summarization_history = summarization_history
 
         # injected_by of the summary messages: written by this plugin instance, not by a person
-        self.summary_mark = instance_name or self.name
+        self.summary_mark = self.name
 
         # Session tracking for rate limiting (with LRU eviction)
         self._last_summarization_time: Dict[str, float] = {}  # session_id -> timestamp

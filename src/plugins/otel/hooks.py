@@ -228,13 +228,9 @@ class _PendingCall:
 class OtelHooks(SchemaBasedPluginHook):
     """The hooks of the otel plugin; see the module docstring for the model."""
 
-    def __init__(self, plugin_dir: Path | str, server_config: Any = None):
-        super().__init__(plugin_dir)
-        config = dict(self.get_config())
-        instance_config = getattr(server_config, "config", None) if server_config is not None else None
-        if isinstance(instance_config, dict):
-            config.update(instance_config)
-        self.settings = TelemetrySettings.from_config(config)
+    def __init__(self, plugin_dir: Path | str, server_config: Any = None, name: str | None = None):
+        super().__init__(plugin_dir, server_config, name)
+        self.settings = TelemetrySettings.from_config(self.get_config())
         self._lock = threading.RLock()
         self._pipeline: Any = None
         self._stopped = False

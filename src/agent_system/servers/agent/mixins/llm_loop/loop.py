@@ -185,6 +185,8 @@ class LLMLoopMixin(LLMCallMixin, StepLLMMixin, FallbackMixin, StepMixin, AnswerM
         async with contextlib.aclosing(self._run_pre_llm_hooks(run, st)) as events:  # step.py
             async for event in events:
                 yield event
+        if st.ended():
+            return
         await self._settle_step_llm(run, st)  # step_llm.py
         async with contextlib.aclosing(self._call_step_llm(run, st)) as events:  # fallback.py
             async for event in events:

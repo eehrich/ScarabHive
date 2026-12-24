@@ -69,10 +69,7 @@ class DebateForumHybridPlugin:
             db=self._db, name=name, server=self.server
         )
 
-        # Create hooks plugin (schema-based), pass plugin config so plugins.yaml values take effect
-        plugin_dir = Path(__file__).parent
-        self.hooks_plugin = DebateForumHooks(plugin_dir, self._db, plugin_config=config,
-                                             tool_prefix=name)
+        self.hooks_plugin = DebateForumHooks(Path(__file__).parent, self._db, server_config, name)
 
         logger.info("DebateForumHybridPlugin initialized: db=%s", db_path)
 
@@ -103,10 +100,6 @@ class DebateForumHybridPlugin:
     def get_hooks(self):
         """Get hooks from the hooks plugin."""
         return self.hooks_plugin.get_hooks()
-
-    async def execute_hook(self, hook_type, context):
-        """Execute hook via the hooks plugin."""
-        return await self.hooks_plugin.execute_hook(hook_type, context)
 
 
 def PLUGIN_FACTORY(

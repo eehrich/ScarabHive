@@ -225,6 +225,33 @@ hooks:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("plugin_wide, exact, schema_enabled, expected", [
+    ("{enabled: false}", "{timeout: 5}", True, (False, 5.0)),
+    ("{enabled: true}", "{timeout: 5}", False, (True, 5.0)),
+    ("{timeout: 5}", "{enabled: false}", True, (False, 5.0)),
+    ("{enabled: false, timeout: 9}", "{enabled: true, timeout: 5}", True, (True, 5.0)),
+])
+async def test_an_exact_override_leaves_the_plugin_wide_one_in_the_fields_it_does_not_set(
+        tmp_path, monkeypatch, plugin_wide, exact, schema_enabled, expected):
+    """The exact entry hid the plugin-wide one as a whole: a longer timeout for one hook switched it back on."""
+    config_path = _config_dir(
+        tmp_path, f"hooks:\n  overrides:\n    p: {plugin_wide}\n    p.h: {exact}\n")
+    monkeypatch.delenv("AGENT_CONFIG_PATH", raising=False)
+    from agent_system.config.settings import load_settings
+    from agent_system.hooks.registry import HookRegistry
+    from agent_system.plugins.discovery import register_plugin_hooks
+    from tests.plugins.test_plugin_hook_discovery import MockHookPlugin
+
+    registry = HookRegistry(default_timeout=30.0)
+    metadata = {"hooks": [{"name": "h", "type": "pre_llm_call", "enabled": schema_enabled, "timeout": 60}]}
+    await register_plugin_hooks("p", MockHookPlugin("p"), metadata, registry,
+                                load_hooks_config(load_settings(str(config_path))))
+
+    info = registry.get_hook_info("p.h")
+    assert (info["enabled"], info["timeout"]) == expected
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("path", ["tool_integration", "bootstrapped"])
 async def test_registration_uses_the_hooks_of_its_config(monkeypatch, path):
     """Both registration paths hand the config's overrides on."""
@@ -251,7 +278,6 @@ async def test_registration_uses_the_hooks_of_its_config(monkeypatch, path):
     else:
         from agent_system.plugins import tool_adapter
         monkeypatch.setattr(tool_adapter, "plugin_tool_registry", registry)
-        monkeypatch.setattr(discovery, "_BOOTSTRAPPED_HOOKS_REGISTERED", False)
         await discovery.register_bootstrapped_plugin_hooks(settings)
 
     assert received == [{"probe.h": {"enabled": False}}]
@@ -277,7 +303,6 @@ async def test_registration_reports_overrides_that_match_no_hook(monkeypatch, pa
     else:
         from agent_system.plugins import tool_adapter
         monkeypatch.setattr(tool_adapter, "plugin_tool_registry", registry)
-        monkeypatch.setattr(discovery, "_BOOTSTRAPPED_HOOKS_REGISTERED", False)
         await discovery.register_bootstrapped_plugin_hooks(settings)
 
     assert checked == [settings]

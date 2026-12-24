@@ -9,7 +9,6 @@ Validates plugin conformity by checking:
 - Schema compliance with JSON schemas
 - Cross-references between files
 - Hook configuration (if applicable)
-- Template variable usage
 
 Usage:
     python src/scripts/validate_plugin.py <plugin_path>
@@ -21,7 +20,6 @@ Usage:
 import argparse
 import json
 import logging
-import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -104,9 +102,6 @@ class PluginValidator:
 
         # Cross-validate configurations
         self._cross_validate_configs()
-
-        # Validate template variables
-        self._validate_template_variables()
 
         # Validate hook configurations (if present)
         self._validate_hooks()
@@ -604,25 +599,6 @@ class PluginValidator:
             "hybrid_with_hooks": ["tool-server", "web", "hooks"],
         }
         return mapping.get(old_type, ["tool-server"])
-
-    def _validate_template_variables(self) -> None:
-        """Validate template variable usage in schema.yaml."""
-        if not self.schema_yaml:
-            return
-
-        schema_str = yaml.dump(self.schema_yaml)
-
-        # Find all template variables {{ ... }}
-        template_vars = re.findall(r'\{\{\s*(\w+)\s*\}\}', schema_str)
-
-        valid_vars = {"name"}  # Standard template vars
-
-        for var in template_vars:
-            if var not in valid_vars:
-                self.warnings.append(
-                    f"Schema uses custom template variable: '{var}' - "
-                    f"ensure server provides this via get_template_vars()"
-                )
 
     def _validate_hooks(self) -> None:
         """Validate hook configuration consistency."""

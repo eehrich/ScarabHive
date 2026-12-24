@@ -81,13 +81,9 @@ class AgentWatchdogPlugin(SchemaBasedPluginHook):
     """Hook plugin: judge a running agent every n steps, log the verdict."""
 
     def __init__(self, plugin_dir: Path | str, server_config: Any = None,
-                 project_root: Optional[Path] = None) -> None:
-        super().__init__(plugin_dir)
-        config = {key: spec.get("default") if isinstance(spec, dict) else spec
-                  for key, spec in (self.get_config() or {}).items()}
-        if server_config is not None and getattr(server_config, "config", None):
-            config.update(server_config.config)
-        self._config = config
+                 project_root: Optional[Path] = None, name: str | None = None) -> None:
+        super().__init__(plugin_dir, server_config, name)
+        config = self.get_config()
         self._llm_profile = str(config.get("llm_profile") or "turbo")
 
         # Not the working directory: agent-cli started elsewhere wrote its log

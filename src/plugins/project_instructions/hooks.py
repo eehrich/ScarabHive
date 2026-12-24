@@ -91,12 +91,8 @@ class ProjectInstructionsPlugin(SchemaBasedPluginHook):
         root: the project root when the file tools reach several directories
     """
 
-    def __init__(self, plugin_dir: Path | str, server_config: Any = None) -> None:
-        super().__init__(plugin_dir)
-        config = dict(self.get_config())
-        if server_config is not None and getattr(server_config, "config", None):
-            config.update(server_config.config)
-        self.defaults: dict[str, Any] = config
+    def __init__(self, plugin_dir: Path | str, server_config: Any = None, name: str | None = None) -> None:
+        super().__init__(plugin_dir, server_config, name)
         self._reported: set[tuple[str, str]] = set()
 
     # ------------------------------------------------------------------
@@ -121,7 +117,7 @@ class ProjectInstructionsPlugin(SchemaBasedPluginHook):
         if context.messages is None or tracker is None or not context.session_id:
             return unchanged
 
-        settings = {**self.defaults, **(context.hook_config or {})}
+        settings = {**self.get_config(), **(context.hook_config or {})}
         snapshot = self._session_snapshot(context, tracker, settings)
         messages = with_note(context.messages, snapshot["text"])
         if messages is None:

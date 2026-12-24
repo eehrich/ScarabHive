@@ -408,8 +408,7 @@ class UsableToolsMixin:
         # selection either discarded it or rebuilt the history around it.
         # Apply it here instead. "A request owns the session" == session lock
         # held; in-run dispatch (tool_script) therefore never takes this
-        # branch. The live entry is refreshed too -- it outlives the previous
-        # turn and is what stats-style readers see first.
+        # branch.
         tracker = getattr(self, "_session_tracker", None)
         if session_id and tracker is not None and not tracker.check_session_locked(session_id)[0]:
             await self.apply_staged_history(session_id)
@@ -417,14 +416,16 @@ class UsableToolsMixin:
 
     async def apply_staged_history(self: Agent, session_id: str) -> None:
         """Make a history a tool staged (set_compacted_messages) the session's, and save it. For a caller that
-        holds the session itself -- dispatch_tool_call applies it only while nobody holds the lock."""
+        holds the session itself -- dispatch_tool_call applies it only while nobody holds the lock. No run has the
+        session then, so no live list stays: the compaction tools read one before the tracker, which alone an /undo
+        or a /resume changes."""
         tracker = self._session_tracker
         compacted = tracker.get_compacted_messages(session_id)
         if compacted is None:
             return
         tracker.set_session_messages(session_id, compacted)
         tracker.clear_compacted_messages(session_id)
-        self._set_live_messages(session_id, compacted)
+        self._drop_live_state(session_id)
         try:
             await self._save_session_to_disk(session_id)
         except Exception:

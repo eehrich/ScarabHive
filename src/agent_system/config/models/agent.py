@@ -13,6 +13,8 @@ import logging
 from pydantic import BaseModel, ConfigDict, Field, field_validator, ValidationInfo, model_validator
 from typing import Literal, Optional, Dict, List, Any
 
+from agent_system.utils.params import as_bool
+
 from .auth import Role
 from .llm import LLMModelConfig
 from .retired import without_retired_keys
@@ -45,6 +47,24 @@ class HooksConfig(BaseModel):
     enabled: bool = True  # false: no hook runs for this agent
     # full hook name -> {enabled: ...}; any other key reaches the hook as context.hook_config
     overrides: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
+
+    @field_validator("overrides", mode="before")
+    @classmethod
+    def _read_the_switches(cls, value: Any) -> Any:
+        """``enabled`` decides whether the hook runs, so it is read as a switch: the quoted "false" is a true value in
+        Python. Left empty (its value commented out) it sets nothing. The other keys are the hook's own."""
+        if not isinstance(value, dict):
+            return value
+        read = {}
+        for hook, override in value.items():
+            override = {} if override is None else override
+            if isinstance(override, dict) and "enabled" in override:
+                override = dict(override)
+                enabled = override.pop("enabled")
+                if enabled is not None and str(enabled).strip():
+                    override["enabled"] = as_bool(enabled, name=f"{hook}: enabled", strict=True)
+            read[hook] = override
+        return read
 
 
 class TimeoutConfig(BaseModel):

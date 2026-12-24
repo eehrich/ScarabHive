@@ -531,6 +531,9 @@ def run_chat_loop(
                 skill_names = agent_setup._available_skills(ctx)
                 repl.skill_names = skill_names
                 resolution = resolve_chat_input(task, skill_names, repl.plugin_commands)
+                if resolution.kind == "unknown":
+                    repl.skill_names = agent_setup._skills_written_since(ctx)
+                    resolution = resolve_chat_input(task, repl.skill_names, repl.plugin_commands)
                 command = resolution.name if resolution.kind == "command" else (
                     "unknown" if resolution.kind == "unknown" else None)
                 payload = resolution.payload

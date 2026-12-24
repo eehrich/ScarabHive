@@ -70,18 +70,11 @@ class MyHybridPlugin(SchemaBasedPluginWebInterface):
         
         plugin_dir = Path(__file__).parent
         
-        # Create hooks plugin
-        self.hooks_plugin = MyHooks(plugin_dir)
+        # Create hooks plugin: the framework registers and runs its hooks
+        self.hooks_plugin = MyHooks(plugin_dir, server_config, name)
         
         # Create web factory
         self.web_factory = MyWebFactory()
-    
-    # Hook interface
-    def get_hooks(self):
-        return self.hooks_plugin.get_hooks()
-    
-    async def execute_hook(self, hook_type, context):
-        return await self.hooks_plugin.execute_hook(hook_type, context)
     
     # get_schema_data() inherited - no need to implement!
     

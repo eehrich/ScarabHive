@@ -48,6 +48,7 @@ def command_problems(schema: dict) -> list[str]:
     """Everything wrong with this schema's `commands:`, as readable lines."""
     functions = _functions(schema)
     problems = []
+    names = set()
     for index, command in enumerate(schema.get("commands") or []):
         if not isinstance(command, dict):
             problems.append(f"command #{index} is not a mapping: {command!r}")
@@ -58,6 +59,9 @@ def command_problems(schema: dict) -> list[str]:
             problems.append(f"{where}: needs a name")
         elif not is_typeable_command_name(str(name)):
             problems.append(f"{where}: cannot be typed as /{name}")
+        elif str(name).lower() in names:
+            problems.append(f"{where}: declared twice, only the first is ever run")
+        names.add(str(name).lower())
         if not command.get("description"):
             problems.append(f"{where}: needs a description, it is all /help shows")
         tool = command.get("tool")
@@ -128,6 +132,11 @@ def test_each_rule_reports_its_own_defect(change, expected):
     schema = {**GOOD, "commands": [{**GOOD["commands"][0], **change}]}
     problems = command_problems(schema)
     assert problems and expected in problems[0], problems
+
+
+def test_a_name_declared_twice_is_reported():
+    again = {**GOOD["commands"][0], "name": "Find"}
+    assert "declared twice" in command_problems({**GOOD, "commands": [GOOD["commands"][0], again]})[0]
 
 
 def test_a_non_mapping_entry_is_reported():

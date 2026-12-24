@@ -78,7 +78,8 @@
     return cataloguePromise;
   };
 
-  /** Ask the server what a typed line is. Null when the call fails. */
+  /** Ask the server what a typed line is: kind 'refused' with its reason in detail when it will not say (a skill it
+   * cannot read, a line too long), null when the call fails. */
   slash.resolve = function (line) {
     return fetch('/chat/resolve', {
       method: 'POST',
@@ -87,7 +88,7 @@
       // as well -- without it "/compact" comes back as an unknown command.
       body: JSON.stringify({ line: line, agent_name: currentAgent() || null }),
     })
-      .then((r) => (r.ok ? r.json() : null))
+      .then((r) => (r.ok ? r.json() : r.json().then((body) => ({ kind: 'refused', detail: body.detail }))))
       .catch(() => null);
   };
 

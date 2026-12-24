@@ -1,4 +1,4 @@
-"""Slash commands that plugins bring along — collection and execution.
+"""Slash commands that plugins bring along: collecting and running them.
 
 A plugin declares them in its ``schema.yaml``, next to its tools::
 
@@ -10,24 +10,11 @@ A plugin declares them in its ``schema.yaml``, next to its tools::
         argument_hint: "<text>"  # optional: shown in /help
         params: {operation: list}  # optional: fixed for every call
 
-Every command RUNS ONE OF THE PLUGIN'S OWN TOOLS. That is the whole design
-decision: a plugin gets a shorter way to something the agent can already do,
-not a second entry point beside its tools that skips authorization, runtime
-params (``_session_id``, ``_agent``) and the status channel. Execution goes
-through ``Agent.dispatch_tool_call``, the same in-process path tool_script
-uses, so a command is exactly as powerful as the agent's allowlist permits —
-and a command whose tool the agent may NOT call is never listed in the first
-place (``Agent.tool_dispatch_denial``, the same predicate dispatch raises on).
+A command runs one of the plugin's tools through ``Agent.dispatch_tool_call`` and prints the result, without an LLM
+turn. So it can do what the agent's allowlist permits and nothing else, and one whose tool the agent may not call is
+not listed. Text that becomes a message for the model is a skill's job, not a command's.
 
-What this is deliberately NOT: prompt expansion. Claude Code's plugin commands
-and MCP prompts expand into a message for the model; here skills already do
-that (``/teach X``), and a second mechanism for the same thing
-would only split the namespace further. A plugin command does something and
-prints the result — no LLM turn, no tokens.
-
-The catalogue types live in ``agent_system.chat_commands`` with the built-ins;
-this module is the part that needs a running agent, which keeps that one
-import-light and usable from the web surface.
+The types are in ``agent_system.chat_commands``, which needs no running agent; this module does.
 """
 from __future__ import annotations
 
@@ -42,19 +29,10 @@ from agent_system.chat_commands import (
 
 logger = logging.getLogger(__name__)
 
-#: Parameter names a command must not bind its argument to, compared with
-#: underscores removed so ``requestId`` and ``request_id`` are the same name.
-#:
-#: Everything with a LEADING underscore, and ``request_id``/``requestId`` (the
-#: status channel's routing key, ``ToolServer.call_with_status``), is dropped by
-#: ``dispatch_tool_call`` before the real runtime params are injected -- a
-#: command bound to one would silently lose its argument. The other two get
-#: past the strip, because they are read AFTER it: ``session_id`` is read as an
-#: alias of ``_session_id`` by the agent-as-tool path (``Agent.call``), and
-#: ``agent_name`` selects the target agent in lessons_learned. Deliberately
-#: NOT here: ``status`` and ``user_id`` -- enumerated the consumers, both are
-#: ordinary tool parameters (todo, lessons_learned, an audio plugin), and
-#: forbidding them would block a perfectly good ``/todo open``.
+#: Parameters a command must not set, without case and underscores (``requestId`` is ``request_id``); every name
+#: with a leading underscore belongs to them. ``dispatch_tool_call`` drops ``request_id`` and the underscore names
+#: before it adds the real ones, so the argument would be lost. ``session_id`` and ``agent_name`` arrive, and pick a
+#: session or an agent (``Agent.call``, lessons_learned). ``status`` and ``user_id`` are ordinary tool parameters.
 _RESERVED_ARGUMENTS = frozenset({"requestid", "sessionid", "agentname"})
 
 
@@ -64,27 +42,24 @@ def _is_reserved_argument(argument: str) -> bool:
 
 
 def collect_plugin_commands(agent: Any) -> list[PluginCommand]:
-    """Every plugin command *agent* can actually run, sorted by name.
+    """Every plugin command *agent* can run, sorted by name.
 
-    Reads the rendered schema of each registered server, so ``{{ name }}`` in a
-    command's tool has already become the configured instance name — a plugin
-    mounted twice under different names yields two distinct commands.
-
-    A broken or command-less plugin is skipped, never fatal: the chat REPL must
-    come up even when one plugin's schema does not load.
+    The schemas are the rendered ones, so a plugin mounted twice under two names yields the commands of both. A plugin
+    that is broken or has no commands is skipped: the chat must come up without it.
     """
     registry = getattr(agent, "registry", None)
     if registry is None:
         return []
     try:
         server_names = list(registry.list())
-    except Exception:  # noqa: BLE001 - a broken registry must not kill the REPL
+    except Exception:  # a broken registry must not end the chat
         logger.debug("Could not list registry servers", exc_info=True)
         return []
 
     commands: list[PluginCommand] = []
     hidden: list[str] = []
     for server_name in server_names:
+        listed: set[str] = set()
         for raw in _declared_commands(registry, server_name):
             command = _build_command(server_name, raw)
             if command is None:
@@ -92,6 +67,12 @@ def collect_plugin_commands(agent: Any) -> list[PluginCommand]:
             if _denial(agent, command.tool) is not None:
                 hidden.append(command.qualified)
                 continue
+            if command.name.lower() in listed:
+                # Both have one spelling, which cannot mean the second
+                logger.warning("Plugin '%s' declares the command %r twice; the first one counts",
+                               server_name, command.name)
+                continue
+            listed.add(command.name.lower())
             commands.append(command)
     if hidden:  # one line: the list is collected on every help and autocomplete request
         logger.debug("Hiding %d commands this agent may not run: %s", len(hidden), ", ".join(hidden))
@@ -106,7 +87,7 @@ def _declared_commands(registry: Any, server_name: str) -> list[dict]:
         if getter is None:
             return []
         declared = (getter() or {}).get("commands")
-    except Exception:  # noqa: BLE001 - one unloadable schema, not all of them
+    except Exception:  # one schema that does not load, not all of them
         logger.debug("Could not read schema of '%s'", server_name, exc_info=True)
         return []
     if declared is None:
@@ -119,11 +100,7 @@ def _declared_commands(registry: Any, server_name: str) -> list[dict]:
 
 
 def _build_command(server_name: str, raw: dict) -> Optional[PluginCommand]:
-    """One schema entry as a PluginCommand, or None if it is unusable.
-
-    A malformed entry is named in the log rather than dropped quietly — the
-    author would otherwise be looking for a command that simply never appears.
-    """
+    """One schema entry as a PluginCommand, or None for an unusable one; the log names it for its author."""
     name = str(raw.get("name") or "").strip()
     tool = str(raw.get("tool") or "").strip()
     if not name or not tool:
@@ -157,13 +134,10 @@ def _build_command(server_name: str, raw: dict) -> Optional[PluginCommand]:
 
 def _fixed_params(server_name: str, command: str, raw: Any,
                   argument: Optional[str]) -> Optional[dict[str, Any]]:
-    """The parameters a command fixes for every call, or None if unusable.
+    """The parameters a command fixes for every call, or None if the command is unusable.
 
-    They are what makes a UNIFIED tool reachable: sub_agent_manager offers one
-    tool with an ``operation`` of nine values, and without a fixed one a
-    command could only ever bind the rest of the line -- there is nowhere to
-    say WHICH operation. None means the whole command is dropped: a command
-    that silently ran with half its parameters would call the wrong operation.
+    They are how a tool with several operations gets one command for each. A bad entry drops the whole command: run
+    with half its parameters it could call another operation.
     """
     if raw is None:
         return {}
@@ -183,8 +157,6 @@ def _fixed_params(server_name: str, command: str, raw: Any,
                            "parameter %r", server_name, command, key)
             return None
         if argument and key == argument:
-            # One of the two would win silently, and which one is an
-            # implementation detail nobody should have to know.
             logger.warning("Plugin '%s': command %r fixes %r and also binds its "
                            "argument to it", server_name, command, key)
             return None
@@ -195,19 +167,8 @@ def _fixed_params(server_name: str, command: str, raw: Any,
 def _denial(agent: Any, tool: str) -> Optional[str]:
     """Why the agent may not run *tool*, or None.
 
-    Resolves the OWNING server the same way ``dispatch_tool_call`` does and
-    then asks the agent's own predicate. Using the declaring plugin's name
-    instead would be a second definition of "which server owns this tool", and
-    the two disagree as soon as a command names a tool that is not its own:
-    the listing would promise a command that can only answer with a refusal.
-    Resolving here also names a tool NO server provides — otherwise invisible,
-    because the unknown tool is dropped by authorization without a word. (A
-    typo that still hits the plugin's own prefix is caught at test time by
-    tests/pluginsystem/test_plugin_command_declarations.py.)
-
-    An agent that cannot answer (a test double, a non-Agent registry entry) is
-    not silently treated as permissive: it gets no plugin commands at all,
-    because nothing here can establish that it may run them.
+    Resolves the server that owns the tool as ``dispatch_tool_call`` does and asks the agent's own predicate, so the
+    listing never offers what the call would refuse. An agent that cannot answer gets no plugin commands.
     """
     resolve = getattr(agent, "_resolve_flat_tool_name", None)
     predicate = getattr(agent, "tool_dispatch_denial", None)
@@ -220,19 +181,13 @@ def _denial(agent: Any, tool: str) -> Optional[str]:
                            "command — check the 'tool:' in its schema.yaml", tool)
             return f"no server provides {tool!r}"
         return predicate(tool, server_name)
-    except Exception as e:  # noqa: BLE001 - deny on doubt, never list on doubt
+    except Exception as e:  # in doubt it may not
         logger.debug("Authorization check for %s failed", tool, exc_info=True)
         return f"authorization check failed: {e}"
 
 
 def format_command_result(result: Any) -> str:
-    """A tool result as one readable block for the terminal.
-
-    Plugin tools answer with a status dict, which is written for the model. A
-    person gets the plugin's own ``message`` when there is one, otherwise the
-    fields as they are — no per-command formatting rules, because those would
-    have to be kept in step with every plugin that ever adds a command.
-    """
+    """A tool result as one readable block: the plugin's own ``message`` where there is one, otherwise the fields."""
     if isinstance(result, str):
         return result
     if not isinstance(result, dict):
@@ -243,8 +198,6 @@ def format_command_result(result: Any) -> str:
     message = result.get("message")
     if isinstance(message, str) and message:
         return message
-    # "status: success" on every single command is noise; everything else the
-    # plugin chose to report is kept.
     fields = {k: v for k, v in result.items()
               if not k.startswith("_") and not (k == "status" and v == "success")}
     if not fields:
@@ -252,8 +205,6 @@ def format_command_result(result: Any) -> str:
     lines: list[str] = []
     for key, value in fields.items():
         if isinstance(value, list) and not value:
-            # "instances: []" is a repr of nothing, in answer to a question
-            # somebody asked in words.
             lines.append(f"{key}: (none)")
             continue
         rows = _record_rows(value)
@@ -265,19 +216,12 @@ def format_command_result(result: Any) -> str:
     return "\n".join(lines)
 
 
-#: Rows a command prints before it starts summarising. Twenty sub-agents or
-#: twenty tool servers is already more than anyone reads at a prompt.
+#: Rows of a list a command prints; more than that nobody reads at a prompt
 _MAX_ROWS = 20
 
 
 def _record_rows(value: Any) -> list[str]:
-    """A list of records as one line each, or [] when it is not one.
-
-    Plugin tools answer for the MODEL, and a list of dicts printed with str()
-    is one long Python repr -- `/subagents` and `/mcp` both return exactly
-    that. Generic on purpose: a per-command formatting rule would have to be
-    kept in step with every plugin that ever adds a command.
-    """
+    """A list of records as one line each, or [] when *value* is none."""
     from agent_system.chat_actions import one_line
 
     if not isinstance(value, list) or not value:
@@ -304,27 +248,21 @@ async def run_plugin_command(
 ) -> str:
     """Run *command* and return what to print.
 
-    Never raises: a plugin command is a convenience at the prompt, and a REPL
-    that dies because one plugin threw would take the whole session with it.
-    The failure is reported on the line where it happened, not swallowed.
+    Never raises: one plugin that fails must not end the chat, so the failure is the answer.
     """
     payload = payload.strip()
     if payload and not command.argument:
         return (f"/{command.name} takes no arguments "
                 f"(got {payload!r}).")
-    # The fixed ones first, the typed one on top -- they cannot collide,
-    # _fixed_params drops a command that declares both for one parameter.
     params: dict[str, Any] = dict(command.params)
     if command.argument and payload:
         params[command.argument] = payload
     try:
         result = await agent.dispatch_tool_call(
             command.tool, params, session_id=session_id, user_id=user_id)
-        # Inside the try as well: rendering is where a value the plugin chose
-        # meets json.dumps, and a REPL that dies because one plugin put a
-        # datetime in a record would take the whole session with it.
+        # Inside the try: it formats values the plugin chose
         return format_command_result(result)
-    except Exception as e:  # noqa: BLE001 - see docstring
+    except Exception as e:
         logger.warning("Plugin command /%s failed: %s", command.qualified, e,
                        exc_info=True)
         return f"/{command.name} failed: {e}"
@@ -333,11 +271,8 @@ async def run_plugin_command(
 def spellings(commands: Sequence[PluginCommand]) -> list[str]:
     """How each command must be typed, without the slash, in the same order.
 
-    Bare while its name is unique AND not taken by a built-in, ``plugin:name``
-    otherwise -- the same rule the resolution actually follows. Help and typo
-    suggestions both read it from here, so neither can offer a spelling that
-    does not reach the command: a plugin naming a command ``history`` would
-    otherwise be advertised as ``/history``, which lands on the built-in.
+    Bare while its name is unique and no built-in has it, ``plugin:name`` otherwise: what the resolution follows, so
+    neither help nor a typo suggestion offers a spelling that reaches something else.
     """
     names = [c.name.lower() for c in commands]
     return [c.name if names.count(c.name.lower()) == 1

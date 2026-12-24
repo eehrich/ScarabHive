@@ -79,7 +79,9 @@ class ContextEngineerPlugin(
         self,
         plugin_dir: Path | str,
         stats_history: list[dict[str, Any]] | None = None,
-        history_callback: Any = None
+        history_callback: Any = None,
+        server_config: Any = None,
+        name: str | None = None,
     ):
         """Initialize the context engineer plugin.
         
@@ -87,10 +89,11 @@ class ContextEngineerPlugin(
             plugin_dir: Directory containing schema.yaml
             stats_history: Optional list for web UI tracking
             history_callback: Optional callback to invoke after adding history events
+            server_config: tool server configuration
+            name: Plugin instance name
         """
-        super().__init__(plugin_dir)
-        
-        self.plugin_dir = Path(plugin_dir)
+        super().__init__(plugin_dir, server_config, name)
+
         self.stats_history = stats_history
         self.history_callback = history_callback
         

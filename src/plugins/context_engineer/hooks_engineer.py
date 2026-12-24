@@ -13,6 +13,7 @@ import asyncio
 import inspect
 import logging
 import time
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from agent_system.hooks import HookContext, HookResult
@@ -117,29 +118,6 @@ async def _emit_status(context: HookContext, session_id: str, result: Compaction
     ) as scope:
         await asyncio.sleep(0.01)  # Allow START message to be delivered
         await scope.end(_status_end_line(result))
-
-
-def _modified_context(context: HookContext, new_messages: list[ChatMessage]) -> HookContext:
-    """The hook's context with the engineered messages, every other field carried on."""
-    return HookContext(
-        hook_type=context.hook_type,
-        request_id=context.request_id,
-        session_id=context.session_id,
-        agent=context.agent,
-        agent_name=context.agent_name,
-        messages=new_messages,
-        # Carried on: the next pre-LLM hook (context_summarizer) reads
-        # the per-request schema from here, and without it fell back
-        # to the agent's shared, racy _current_tools_schema.
-        tools_schema=context.tools_schema,
-        llm_response=context.llm_response,
-        tool_call=context.tool_call,
-        tool_result=context.tool_result,
-        metadata=context.metadata,
-        step=context.step,
-        llm=context.llm,
-        cancellation_token=context.cancellation_token
-    )
 
 
 def _persist_compacted(agent: Any, session_id: str, new_messages: list[ChatMessage]) -> None:
@@ -516,7 +494,7 @@ class EngineerContextPipeline:
             _inject_restoration_block(new_messages, restoration_context)
             
             # Build modified context with all fields
-            modified_context = _modified_context(context, new_messages)
+            modified_context = replace(context, messages=new_messages)
             
             logger.info(
                 f"[ContextEngineer] Session {session_id}: "

@@ -3,6 +3,8 @@ step (about 1 % of the API's Python time under load). Any change -- a hook regis
 replaced by another of the same count, an entry appended to the registry directly -- is sorted anew."""
 from __future__ import annotations
 
+import logging
+
 from agent_system.hooks import HookContext, HookRegistry, HookResult, HookType, PluginHook
 from agent_system.hooks import registry as registry_module
 
@@ -91,3 +93,15 @@ async def test_an_entry_appended_to_the_registry_directly_is_seen():
     registry._hooks[HookType.PRE_LLM_CALL].append(("a", _Recorder("a", ran), {"before": [], "after": []},
                                                    {"enabled": True, "timeout": 5.0, "category": None}))
     assert await _run(registry, ran) == ["a", "b"]
+
+
+async def test_a_circle_is_reported_when_it_comes_up_and_not_at_every_call(caplog):
+    ran, registry = [], HookRegistry()
+    await registry.register_hook(HookType.PRE_LLM_CALL, "b", _Recorder("b", ran), {"before": ["a"]})
+    await registry.register_hook(HookType.PRE_LLM_CALL, "a", _Recorder("a", ran), {"before": ["b"]})
+
+    for _ in range(3):
+        assert await _run(registry, ran) == ["b", "a"], "as registered"
+
+    said = [record.getMessage() for record in caplog.records if record.levelno >= logging.WARNING]
+    assert len(said) == 1 and "Circular dependency" in said[0]

@@ -469,9 +469,8 @@ def _rule_calls(rule: Dict[str, Any]) -> List[Dict[str, Any]]:
 class ToolPreloadPlugin(SchemaBasedPluginHook):
     """Hook implementation: rules → dispatch → append the call/result pairs."""
 
-    def __init__(self, plugin_dir: Path, server_config: Any = None):
-        super().__init__(plugin_dir)
-        self.server_config = server_config
+    def __init__(self, plugin_dir: Path, server_config: Any = None, name: str | None = None):
+        super().__init__(plugin_dir, server_config, name)
         logger.info("ToolPreloadPlugin initialized")
 
     async def preload(self, context: HookContext) -> HookResult:

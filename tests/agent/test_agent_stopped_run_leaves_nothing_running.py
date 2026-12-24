@@ -19,6 +19,7 @@ from agent_system.config.models import (
     AgentConfig, AgentSystemConfig, LLMModelConfig, LLMProfile, LLMSystemConfig, ToolServerConfig,
 )
 from agent_system.core.request_context import current_model_steps, in_request_tree
+from agent_system.hooks import HookRegistry, HookResult, HookType, PluginHook
 from agent_system.llm.message_roles import conversation_messages, is_compaction_system_message
 from agent_system.llm.models import ChatMessage, TextContent, task_text
 from agent_system.servers.agent.components.tool_execution import ToolExecutionManager, _StepCalls
@@ -210,6 +211,40 @@ async def test_a_client_that_ends_its_call_on_a_stop_books_it_as_it_saw_it(silen
 
     assert await _ends_by_itself(run)
     assert llm.booked == [("ended on its token", {"completion_tokens": 50})]
+
+
+async def test_a_stop_while_a_hook_waits_for_its_own_model_call_ends_the_run_as_cancelled():
+    """A summary before the step: its call raises CancelledError on the run's token, which is no fault of the hook."""
+    asking, later = asyncio.Event(), []
+
+    class Summarizes(PluginHook):
+        async def on_pre_llm_call(self, context):
+            asking.set()
+            await context.cancellation_token.wait_for_cancellation()
+            raise asyncio.CancelledError("Request cancelled by user")
+
+    class Later(PluginHook):
+        async def on_pre_llm_call(self, context):
+            later.append(context)
+            return HookResult(success=True)
+
+    llm = _SilentModel(streams=True)
+    agent = _agent(llm)
+    registry = agent._hook_manager.registry = HookRegistry(default_timeout=30.0)
+    await registry.register_hook(HookType.PRE_LLM_CALL, "a.summarizes", Summarizes("summarizes"))
+    await registry.register_hook(HookType.PRE_LLM_CALL, "b.later", Later("later"))
+
+    async def read():
+        return [event["type"] async for event in agent.run_events("go", request_id="r1", session_id="s1")]
+
+    run = asyncio.create_task(read())
+    await asyncio.wait_for(asking.wait(), 30)
+    await agent.cancel_request("r1")
+
+    assert await _ends_by_itself(run)
+    assert [kind for kind in run.result() if kind in ("cancelled", "error", "end")] == ["cancelled", "end"]
+    assert not later and not llm.silent.is_set(), "the run went on after the stop"
+    assert registry.get_stats("a.summarizes") == {}, "booked as a failure of the hook"
 
 
 async def test_a_stop_after_the_answer_has_come_keeps_it():

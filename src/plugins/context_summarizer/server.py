@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, TYPE_CHECKING, Dict, List
 
 from agent_system.tools.hook_tool_server import SchemaBasedHookToolServer
-from agent_system.hooks.plugin_hook import HookContext, HookResult
+from agent_system.hooks import HookContext, HookResult, agent_hook_config
 from agent_system.hooks.registry import get_hook_registry
 from agent_system.servers.agent.components.hook_integration import hook_runs_for, is_compaction_system_message
 from agent_system.llm.token_utils import estimate_token_count, estimate_tools_token_count
@@ -45,20 +45,6 @@ class ContextSummarizerServer(SchemaBasedHookToolServer):
         # halves and builds the hook config (schema defaults, plugins.yaml on top).
         super().__init__(name, system_config, server_config)
 
-        # Load configuration. ONE mapping, handed over whole — the hook merges
-        # it over the schema defaults and owns every key from there.
-        #
-        # This used to be a second default table here plus a line-per-key copy
-        # onto the hook, which ran AFTER the schema had already resolved the
-        # right values and overwrote them. Two of those fallbacks were wrong:
-        # llm_profile fell back to 'fast' (not a profile config/llm.yaml
-        # defines) and summary_prompt_template to '' — and an empty template
-        # makes `template.replace('{messages}', …)` an EMPTY prompt. Measured
-        # on this exact path: the summarizer called the LLM with an empty user
-        # message. Neither key is set in plugins.yaml, so the wrong fallback
-        # was always the effective value.
-        config_dict = dict(server_config.config) if getattr(server_config, 'config', None) else {}
-
         # Web UI history tracking
         self.summarization_history: List[Dict[str, Any]] = []
 
@@ -69,9 +55,9 @@ class ContextSummarizerServer(SchemaBasedHookToolServer):
         self._hooks_impl = ContextSummarizerPlugin(
             plugin_dir,
             summarization_history=self.summarization_history,
-            instance_name=name
+            server_config=server_config,
+            name=name,
         )
-        self._hooks_impl.apply_config(config_dict)
 
         # The tool below reports the threshold; read it off the hook so
         # there is one source rather than a copy that can disagree.
@@ -394,10 +380,8 @@ class ContextSummarizerServer(SchemaBasedHookToolServer):
             if info is not None and hook_runs_for(hooks_config, hook_name, bool(info.get('enabled', False))):
                 max_messages = self._hooks_impl.max_messages
                 try:
-                    override = hooks_config.overrides.get(hook_name)
-                    if isinstance(override, dict) and 'max_messages' in override:
-                        max_messages = int(override['max_messages'])
-                except (AttributeError, TypeError, ValueError):
+                    max_messages = int(agent_hook_config(agent, hook_name).get('max_messages', max_messages))
+                except (TypeError, ValueError):
                     pass
             too_many = max_messages > 0 and message_count > max_messages
             recommendation = "summarize" if utilization >= trigger_threshold or too_many else "ok"

@@ -455,7 +455,6 @@ async def test_an_instance_the_callers_config_does_not_know_keeps_its_hook_defau
         await integration._register_plugin_hooks(callers_config)
     else:
         monkeypatch.setattr(tool_adapter, "plugin_tool_registry", tools)
-        monkeypatch.setattr(plugin_registration, "_BOOTSTRAPPED_HOOKS_REGISTERED", False)
         await plugin_registration.register_bootstrapped_plugin_hooks(callers_config)
 
     assert get_hook_registry().get_hook_info('dark_inject.inject')['enabled'] is False
@@ -503,3 +502,91 @@ async def test_instance_hook_config_without_enabled_changes_nothing(clean_regist
 
     assert clean_registry.get_hook_info('p.h')['enabled'] is False
 
+
+class _DuckTyped:
+    """Hook methods without the base class, as several hybrid plugins have them."""
+
+    async def on_pre_llm_call(self, context: HookContext) -> HookResult:
+        return HookResult(success=True)
+
+
+async def _registered(plugin, hooks, registry, caplog, **kwargs):
+    """The names that registered, and what was logged as a warning or worse."""
+    with caplog.at_level("WARNING", logger="agent_system.hooks.plugin_registration"):
+        names = await register_plugin_hooks("p", plugin, {'hooks': hooks}, registry, **kwargs)
+    return names, [record.getMessage() for record in caplog.records]
+
+
+@pytest.mark.parametrize("bad", ["just_a_name", None, ["name", "h"]])
+async def test_an_entry_that_is_no_mapping_costs_only_itself(clean_registry, caplog, bad):
+    names, said = await _registered(MockHookPlugin("p"), [bad, {'name': 'good', 'type': 'pre_llm_call'}],
+                                    clean_registry, caplog)
+
+    assert names == ['p.good']
+    assert len(said) == 1 and "mapping" in said[0]
+
+
+async def test_a_duck_typed_plugin_registers_only_the_hooks_it_has_a_method_for(clean_registry, caplog):
+    """Only the first entry was checked; one without its method failed at every call."""
+    names, said = await _registered(_DuckTyped(), [{'name': 'missing', 'type': 'post_llm_call'},
+                                                   {'name': 'there', 'type': 'pre_llm_call'}],
+                                    clean_registry, caplog)
+
+    assert names == ['p.there']
+    assert len(said) == 1 and "missing" in said[0] and "on_post_llm_call" in said[0]
+
+
+async def test_a_second_entry_of_the_same_name_and_type_is_reported(clean_registry, caplog):
+    names, said = await _registered(MockHookPlugin("p"), [
+        {'name': 'h', 'type': 'pre_llm_call', 'timeout': 5},
+        {'name': 'h', 'type': 'pre_llm_call', 'timeout': 9},
+        {'name': 'h', 'type': 'post_llm_call'}], clean_registry, caplog)
+
+    assert clean_registry.list_hooks() == {'pre_llm_call': ['p.h'], 'post_llm_call': ['p.h']}
+    assert clean_registry.get_hook_info('p.h')['timeout'] == 5
+    assert names == ['p.h', 'p.h'], "one name per registration"
+    assert len(said) == 1 and "twice" in said[0]
+
+
+async def test_registering_a_plugin_again_is_no_double_entry(clean_registry, caplog):
+    """Two entry points of one process register the same plugins."""
+    plugin, hooks = MockHookPlugin("p"), [{'name': 'h', 'type': 'pre_llm_call'}]
+    first, _ = await _registered(plugin, hooks, clean_registry, caplog)
+    second, said = await _registered(plugin, hooks, clean_registry, caplog)
+
+    assert first == second == ['p.h']
+    assert not said
+
+
+async def test_the_hooks_of_a_server_bootstrapped_later_are_registered_by_the_next_call(monkeypatch):
+    """Only the first call of a process looked at the servers."""
+    from agent_system.config.models import AgentSystemConfig, ToolServerConfig
+    from agent_system.hooks.plugin_registration import register_bootstrapped_plugin_hooks
+    from agent_system.hooks.registry import get_hook_registry
+    from agent_system.plugins import tool_adapter
+
+    servers = tool_adapter.PluginToolRegistry()
+    monkeypatch.setattr(tool_adapter, "plugin_tool_registry", servers)
+    for name in ("early", "late"):
+        plugin = MockHookPlugin(name, {})
+        plugin.get_schema_data = lambda: {'hooks': [{'name': 'h', 'type': 'pre_llm_call'}]}
+        servers.register_existing_plugin_instance(name, plugin, AgentSystemConfig(), ToolServerConfig(type=name))
+        await register_bootstrapped_plugin_hooks(AgentSystemConfig())
+
+    assert get_hook_registry().list_hooks() == {'pre_llm_call': ['early.h', 'late.h']}
+
+
+async def test_a_key_left_empty_in_a_hook_entry_counts_as_not_set(clean_registry, caplog):
+    """`order:` with its lines commented out cost the hook, `enabled:` switched it off, `timeout:` took the
+    registry's limit instead of the configured one."""
+    from agent_system.hooks import HooksConfig
+
+    names, said = await _registered(MockHookPlugin("p"), [
+        {'name': 'h', 'type': 'pre_llm_call', 'enabled': None, 'timeout': None, 'order': None, 'category': None},
+        {'name': 'k', 'type': 'pre_llm_call', 'order': {'before': None, 'after': ['p.h']}},
+    ], clean_registry, caplog, hooks_config=HooksConfig(default_timeout=7.0))
+
+    assert names == ['p.h', 'p.k'] and not said
+    info = clean_registry.get_hook_info('p.h')
+    assert (info['enabled'], info['timeout'], info['order']) == (True, 7.0, {'before': [], 'after': []})
+    assert clean_registry.get_hook_info('p.k')['order'] == {'before': [], 'after': ['p.h']}

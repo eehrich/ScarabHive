@@ -1649,7 +1649,8 @@ every other key reaches the hook as @{tt}context.hook_config@{utt}. A key
 that is not a full hook name has no effect; the start logs a warning for it.
 @{bullet}A hook plugin runs only when its instance is
 @{tt}enabled: true@{utt}.
-@{bullet}Hook settings are wired at start: changing them needs a restart.
+@{bullet}The global section is wired at start: changing it needs a restart. An
+agent's own settings are taken over by a config reload.
 
 @{h2}The rule that matters for cost
 

@@ -152,6 +152,9 @@ def reload_plugin_configs(fresh_config: Any, resolved: Optional[Dict[str, Any]] 
     # added, or given image_input, counts without a restart.
     from agent_system.llm.capabilities import init_capabilities_registry
     init_capabilities_registry(config=fresh_config)
+    # A skill added, changed or taken away counts for the prompts, the chat and the skills tool alike: one registry.
+    from agent_system.skills.registry import configured_skill_registry
+    configured_skill_registry(fresh_config, rescan=True)
 
     # The process-wide registry that holds the LIVE plugin instances. Its
     # adapters expose the underlying plugin as ``.plugin_server``.

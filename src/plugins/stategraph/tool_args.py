@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 import math
-import shlex
 from typing import Any, Optional
+
+from agent_system.chat_commands import split_first_word, split_words
 
 from .service_common import ServiceError
 
@@ -20,8 +21,7 @@ def _need(params: dict[str, Any], key: str) -> str:
 def _request(text: str, types: Any = lambda machine_id: {}) -> tuple[str, dict[str, Any]]:
     """``<machine id> [params]`` (the slash command's line): params as a JSON object or as ``key=value`` words
     (shell-quoted; ``types(machine_id)`` -- {param: declared type} -- says which values read as JSON)."""
-    machine_id, _, rest = text.strip().partition(" ")
-    rest = rest.strip()
+    machine_id, rest = split_first_word(text)
     if not machine_id:
         raise ServiceError(422, "name the machine: <machine id> [{json params} | key=value ...]")
     if not rest:
@@ -34,10 +34,8 @@ def _request(text: str, types: Any = lambda machine_id: {}) -> tuple[str, dict[s
         if not isinstance(given, dict):
             raise ServiceError(422, "the params after the machine id must be a JSON object")
         return machine_id, given
-    lexer = shlex.shlex(rest, posix=True)
-    lexer.whitespace_split, lexer.escape = True, ""  # quotes group words; a backslash stays (C:\data\x.txt)
     try:
-        words = list(lexer)
+        words = split_words(rest)
     except ValueError as exc:
         raise ServiceError(422, f"params: {exc} (quote a value with spaces: key='two words')") from None
     declared = types(machine_id)

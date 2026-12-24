@@ -156,11 +156,16 @@ states:
 """
 
 
-@pytest.mark.parametrize("words,label", [("label='two words'", "two words"), (r"label=C:\data\x.txt", r"C:\data\x.txt")])
-async def test_key_value_words_read_as_the_types_the_machine_declares(server, tmp_path, words, label):
+@pytest.mark.parametrize("line,label", [
+    ("count n=3 label='two words'", "two words"),
+    (r"count n=3 label=C:\data\x.txt", r"C:\data\x.txt"),
+    ("count label=#ff0000 n=3", "#ff0000"),  # no comment: it left the label empty and dropped n
+    ("count\tn=3 label=x", "x"),
+])
+async def test_key_value_words_read_as_the_types_the_machine_declares(server, tmp_path, line, label):
     (tmp_path / "machines" / "count.yaml").write_text(COUNT, encoding="utf-8")
 
-    result, _ = await run_tool(server, "stategraph_run_machine", {"request": f"count n=3 {words}"})
+    result, _ = await run_tool(server, "stategraph_run_machine", {"request": line})
 
     assert (result.get("run_status"), result.get("output")) == ("succeeded", {"label": label}), result
     assert server.run_store.get_run(result["run_id"])["params"] == {"n": 3, "label": label}

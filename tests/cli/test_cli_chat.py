@@ -1121,7 +1121,7 @@ class _RecordingEditor:
 def drive_chat_repl(monkeypatch, lines, initial_task=None, turn_probe=None,
                     editor=None, resume=None, skills=(), plugin_commands=(),
                     was_new_session=False, show_status=False, **run_kwargs):
-    """Run the real run_chat_loop over *lines* against fakes, return the editor.
+    """Run the real run_chat_loop over *lines* against fakes, return the editor. *skills* None: the real lookup.
 
     Module level so that anything touching the REPL's own dispatch can use it,
     not only the history tests -- a command wired into the loop and tested
@@ -1156,7 +1156,8 @@ def drive_chat_repl(monkeypatch, lines, initial_task=None, turn_probe=None,
     monkeypatch.setattr(chat.prompt_input, "_build_prompt_editor", _editor)
     monkeypatch.setattr(chat.repl, "collect_plugin_commands",
                         lambda agent_: list(plugin_commands))
-    monkeypatch.setattr(chat.agent_setup, "_available_skills", lambda ctx: list(skills))
+    if skills is not None:
+        monkeypatch.setattr(chat.agent_setup, "_available_skills", lambda ctx: list(skills))
     monkeypatch.setattr(
         chat.turn, "_execute_turn",
         turn_probe or (lambda loop, ctx, task, renderer, editor=None: {}))
@@ -4046,6 +4047,34 @@ class TestSkillsThatCannotRun:
         monkeypatch.setattr(chat.agent_setup, "_skill_registry", lambda ctx: registry)
 
         assert chat._available_skills(None) == ["writer"]
+
+    def test_a_skill_that_a_plugin_command_hides_is_not_offered(self, monkeypatch):
+        import agent_system.cli_utils.chat as chat
+        from agent_system.chat_commands import PluginCommand
+
+        registry = SimpleNamespace(list_skills=lambda: [SimpleNamespace(name=name) for name in ("writer", "deploy")])
+        monkeypatch.setattr(chat.agent_setup, "_skill_registry", lambda ctx: registry)
+        command = PluginCommand(plugin="ops", name="deploy", summary="", tool="ops_deploy")
+
+        assert chat._available_skills(SimpleNamespace(plugin_commands=[command])) == ["writer"]
+
+    def test_a_skill_written_since_the_start_runs_by_its_name(self, monkeypatch, tmp_path):
+        from agent_system.cli_utils.chat import agent_setup
+        from agent_system.skills.registry import configured_skill_registry
+
+        config = SimpleNamespace(skills=SimpleNamespace(skill_dirs=[str(tmp_path)]))
+        assert configured_skill_registry(config).names() == []
+        (tmp_path / "fresh").mkdir()
+        (tmp_path / "fresh" / "SKILL.md").write_text("---\nname: fresh\ndescription: d\n---\nDo it.\n", encoding="utf-8")
+        assert configured_skill_registry(config).names() == [], "fixture: found without another look"
+
+        monkeypatch.setattr(agent_setup, "_skill_registry",
+                            lambda _ctx, **look: configured_skill_registry(config, **look))
+        turns = []
+        drive_chat_repl(monkeypatch, ["/fresh"], skills=None,
+                        turn_probe=lambda loop, _ctx, task, renderer, editor=None: turns.append(task) or {})
+
+        assert len(turns) == 1 and "Do it." in turns[0]
 
     def test_a_skill_file_in_another_encoding_does_not_end_the_chat(
             self, monkeypatch, capsys):

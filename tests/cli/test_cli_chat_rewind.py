@@ -159,3 +159,29 @@ class TestRewind:
         out = capsys.readouterr().out
         assert out.count("File checkpoints are off") == 2
         assert _questions(rig) == ["first", "second"], "/undo files dropped the exchange without its files"
+
+
+class TestUndoAfterACompaction:
+
+    def test_the_compaction_tools_work_on_what_is_left(self, rig, monkeypatch):
+        """They read the session's live list before its history. A compaction outside a run left one, and the next
+        /summarize wrote the exchange taken back into the session again."""
+        from agent_system.config.models import ToolServerConfig
+        from plugins.context_summarizer.plugin import PLUGIN_FACTORY
+
+        agent = rig.agent()
+        rig.registry.register("summarizer", PLUGIN_FACTORY("summarizer", agent.system_config,
+                                                           ToolServerConfig(type="context_summarizer")))
+        agent.agent_config.tools.allowed.append("summarizer/*")
+
+        def stats():
+            result = asyncio.run(agent.dispatch_tool_call("summarizer_check_stats", {}, session_id=SESSION))
+            return result["message_count"]
+
+        agent._session_tracker.set_compacted_messages(SESSION, rig.messages())
+        before = stats()  # the first command outside a run applies what was staged
+
+        _drive(monkeypatch, agent, ["/undo"])
+
+        assert _questions(rig) == ["first"]
+        assert stats() == len(rig.messages()) < before

@@ -136,6 +136,57 @@ class TestDiscovery:
         reg.discover([])  # operator pointed it elsewhere
         assert reg.names() == []
 
+    def test_a_header_line_that_starts_with_dashes_does_not_end_the_header(self, skill_root, caplog):
+        """The fence is a line of its own. Closed at ``---- a rule ----``, the header lost what came after it, a
+        ``disable-model-invocation: true`` included, without a word."""
+        _write_standard_skill(skill_root, "ruled", "name: ruled\ndescription: d\n---- a rule ----\ndisable-model-invocation: true")
+        reg = SkillRegistry()
+        with caplog.at_level(logging.WARNING):
+            reg.discover([str(skill_root)])
+
+        assert reg.get("ruled") is None
+        assert "YAML does not parse" in caplog.text
+
+    @pytest.mark.parametrize("fence", ["----", "--- # end", "--- Text", "---\u00a0"])
+    def test_a_header_that_is_never_closed_is_named(self, skill_root, caplog, fence):
+        (skill_root / "open").mkdir(parents=True)
+        (skill_root / "open" / "SKILL.md").write_text(f"---\nname: open\ndescription: d\n{fence}\nBODY\n", encoding="utf-8")
+        reg = SkillRegistry()
+        with caplog.at_level(logging.WARNING):
+            reg.discover([str(skill_root)])
+
+        assert reg.names() == []
+        assert "closing fence" in caplog.text and "open" in caplog.text
+
+    @pytest.mark.parametrize("text", ["---\nname: s\ndescription: d\n---", "---\r\nname: s\r\ndescription: d\r\n---  \r\nBODY"])
+    def test_a_header_ends_at_its_fence_or_with_the_file(self, skill_root, text):
+        (skill_root / "s").mkdir(parents=True)
+        (skill_root / "s" / "SKILL.md").write_bytes(text.encode("utf-8"))
+        reg = SkillRegistry()
+        reg.discover([str(skill_root)])
+
+        assert reg.get("s").description == "d"
+        assert reg.get("s").body() in ("", "BODY")
+
+    def test_a_root_that_cannot_be_listed_costs_only_itself(self, tmp_path, monkeypatch, caplog):
+        """It ended the scan before anything was kept: no skill at all, and the next prompt scanned again."""
+        _write_skill(tmp_path / "locked", "hidden", "x")
+        _write_skill(tmp_path / "open", "seen", "x")
+        real = Path.iterdir
+
+        def refused(self):
+            if self == tmp_path / "locked":
+                raise PermissionError(13, "Permission denied", str(self))
+            return real(self)
+
+        monkeypatch.setattr(Path, "iterdir", refused)
+        reg = SkillRegistry()
+        with caplog.at_level(logging.WARNING):
+            reg.discover([str(tmp_path / "locked"), str(tmp_path / "open")])
+
+        assert reg.names() == ["seen"]
+        assert "locked" in caplog.text
+
     def test_env_var_overrides_default_dirs(self, monkeypatch):
         monkeypatch.delenv("AGENT_SKILL_DIRS", raising=False)
         assert default_skill_dirs() == ("skills", ".claude/skills")
@@ -193,6 +244,35 @@ class TestSkillDirsConfig:
         # Explicit discover() is the reload path and does pick it up.
         reg.discover([str(skill_root)])
         assert reg.names() == ["alpha", "beta"]
+
+    def test_configured_roots_leave_the_default_folders_alone(self, tmp_path, monkeypatch, caplog):
+        """The first use scanned the defaults first: a second scan, and "Skill dir skills does not exist" in a folder
+        without one, although the configured skills were found."""
+        from agent_system.skills import registry as module
+
+        monkeypatch.setattr(module, "_registry", None)
+        monkeypatch.chdir(tmp_path)  # no ./skills here
+        monkeypatch.delenv("AGENT_SKILL_DIRS", raising=False)
+        _write_skill(tmp_path / "mine", "a", "x")
+        scans = []
+        real = SkillRegistry.discover
+        monkeypatch.setattr(SkillRegistry, "discover", lambda self, dirs: scans.append(list(dirs)) or real(self, dirs))
+        config = AgentSystemConfig(skills={"skill_dirs": [str(tmp_path / "mine")]})
+
+        with caplog.at_level(logging.WARNING):
+            found = module.configured_skill_registry(config).names()
+
+        assert found == ["a"] and scans == [[str(tmp_path / "mine")]]
+        assert caplog.text == ""
+
+    def test_without_configured_roots_the_defaults_are_scanned(self, tmp_path, monkeypatch):
+        from agent_system.skills import registry as module
+
+        monkeypatch.setattr(module, "_registry", None)
+        monkeypatch.setenv("AGENT_SKILL_DIRS", str(tmp_path / "default"))
+        _write_skill(tmp_path / "default", "a", "x")
+
+        assert module.configured_skill_registry(AgentSystemConfig()).names() == ["a"]
 
     def test_ensure_discovered_rescans_when_dirs_change(self, tmp_path):
         a, b = tmp_path / "a", tmp_path / "b"
@@ -383,7 +463,7 @@ class TestOnDemandIndex:
         skill_root.mkdir(parents=True, exist_ok=True)
         reg = SkillRegistry()
         monkeypatch.setattr(
-            "agent_system.skills.get_skill_registry", lambda *a, **k: reg
+            "agent_system.skills.registry.get_skill_registry", lambda *a, **k: reg
         )
         cfg = AgentConfig(system_prompt="BASE-PROMPT", skills=skills)
         return PromptRenderer().render(_context(cfg, [skill_root], **context))[0]
@@ -483,7 +563,7 @@ class TestPromptMerge:
         skill_root.mkdir(parents=True, exist_ok=True)
         reg = SkillRegistry()
         monkeypatch.setattr(
-            "agent_system.skills.get_skill_registry", lambda *a, **k: reg
+            "agent_system.skills.registry.get_skill_registry", lambda *a, **k: reg
         )
         cfg = AgentConfig(system_prompt="BASE-PROMPT", skills=skills)
         return PromptRenderer().render(_context(cfg, [skill_root]))[0]
@@ -761,9 +841,42 @@ class TestForeignBodyIsNotTemplated:
             body="Literal {{ not_a_variable }} here.\n")
         reg = SkillRegistry()
         monkeypatch.setattr(
-            "agent_system.skills.get_skill_registry", lambda *a, **k: reg
+            "agent_system.skills.registry.get_skill_registry", lambda *a, **k: reg
         )
         cfg = AgentConfig(system_prompt="BASE", skills={"always": ["braces"]})
         out = PromptRenderer().render(_context(cfg, [skill_root]))[0]
         assert "{{ not_a_variable }}" in out
         assert "name: braces" not in out       # frontmatter stays out too
+
+
+def test_a_config_reload_looks_at_the_folders_again(tmp_path, monkeypatch):
+    """A skill added, changed or taken away while the server runs counts from the reload on, for the prompts, the
+    chat and the skills tool alike: they share the registry."""
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from agent_system.api.admin_endpoints import router
+    from agent_system.auth.dependencies import require_admin
+    from agent_system.plugins import tool_adapter
+    from agent_system.skills import registry as module
+
+    monkeypatch.setattr(module, "_registry", None)
+    monkeypatch.setattr(tool_adapter, "plugin_tool_registry", tool_adapter.PluginToolRegistry())
+    config = AgentSystemConfig(skills={"skill_dirs": [str(tmp_path)]})
+    gone = _write_skill(tmp_path, "gone", "x")
+    assert module.configured_skill_registry(config).names() == ["gone"]
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[require_admin] = lambda: SimpleNamespace(username="root")
+    app.state.config, app.state.config_path = config, None
+    app.state.config_service = SimpleNamespace(load_config=lambda config_path=None, force_reload=False: config.model_copy(deep=True))
+
+    (gone / "SKILL.md").unlink()
+    _write_skill(tmp_path, "added", "x")
+    assert module.configured_skill_registry(config).names() == ["gone"], "fixture: scanned without a reload"
+    answer = TestClient(app).post("/admin/reload-config")
+
+    assert answer.status_code == 200, answer.text
+    assert module.configured_skill_registry(config).names() == ["added"]

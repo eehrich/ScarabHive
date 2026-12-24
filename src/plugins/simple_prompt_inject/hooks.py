@@ -22,7 +22,6 @@ from agent_system.utils.prompt_renderer import PromptSandbox, compiled, strip_pr
 
 logger = logging.getLogger(__name__)
 
-INJECTED_BY = "simple_prompt_inject"
 _POSITIONS = ("before_last_user", "end", "after_system", "task_start")
 _ROLES = (SYSTEM, DEVELOPER, USER)
 # Between the text and the task under "task_start".
@@ -62,16 +61,12 @@ class SimplePromptInjectPlugin(SchemaBasedPluginHook):
 
     def __init__(self, plugin_dir: Path | str, server_config: Any = None,
                  name: str | None = None) -> None:
-        super().__init__(plugin_dir)
+        super().__init__(plugin_dir, server_config, name)
         # The instance's own marker: a second instance must not take the first
         # one's message for its previous copy and delete it.
-        self.injected_by: str = name or INJECTED_BY
+        self.injected_by: str = self.name
 
-        # Merge schema defaults with runtime config from plugins.yaml
         config = self.get_config()
-        if server_config and hasattr(server_config, "config") and server_config.config:
-            config.update(server_config.config)
-
         self.injection_position: str = str(config.get("injection_position", "before_last_user"))
         self.role: str = str(config.get("role", "developer"))
         # Nobody checks the config against the schema's enums: an unknown role

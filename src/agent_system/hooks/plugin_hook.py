@@ -1,13 +1,7 @@
-"""
-PluginHook base interface and context definitions.
-
-Provides the abstract base class for implementing hooks and defines
-the context structure passed to hooks during execution.
-"""
+"""What a plugin author needs for a hook: the points (HookType), the context, the result and the base class."""
 
 from __future__ import annotations
 
-import logging
 from abc import ABC
 from dataclasses import dataclass, field
 from enum import Enum
@@ -17,51 +11,49 @@ if TYPE_CHECKING:
     from ..llm.models import ChatMessage
     from ..servers.agent.server import Agent
 
-logger = logging.getLogger(__name__)
-
 
 class HookType(str, Enum):
-    """Types of hooks available in the system."""
+    """The points at which hooks run."""
     PRE_LLM_CALL = "pre_llm_call"
     POST_LLM_CALL = "post_llm_call"
     PRE_TOOL_CALL = "pre_tool_call"
     POST_TOOL_CALL = "post_tool_call"
     SESSION_START = "session_start"
     SESSION_END = "session_end"
-    # LLM-client-level hooks: capture exact API payloads/responses
+    # In the LLM client, with the exact request and answer
     PRE_LLM_REQUEST = "pre_llm_request"
     POST_LLM_RESPONSE = "post_llm_response"
-    # Fires DURING a streaming LLM call, every few KB of thinking. Carries no
-    # messages: a deep copy of a long conversation on every tick blocks the
-    # loop that is streaming (measured: 72 ms for a 4691-message session).
+    # During a streaming LLM call, every few KB of thinking. Carries no messages: copying a long conversation at
+    # every tick would block the loop that is streaming.
     LLM_PROGRESS = "llm_progress"
 
 
 @dataclass
 class HookContext:
-    """
-    Context passed to hooks during execution.
-    
-    Hooks receive a deep copy of this context and can modify it.
-    The modified context is returned and may be used by subsequent hooks.
-    
+    """What a hook is told about the point it runs at.
+
+    Every hook gets a copy of its own. From the context it returns with ``modified=True`` the registry takes
+    ``messages``, ``llm_response``, ``tool_call``, ``tool_result`` and ``metadata``, for the hooks after it and for the
+    caller; a change of anything else is lost.
+
     Attributes:
-        hook_type: Type of hook being executed
-        request_id: Unique identifier for this request (for status messages)
-        session_id: Session identifier for conversation tracking
-        agent: Reference to the executing agent
-        agent_name: Name of the agent (redundant but convenient)
-        messages: Current conversation messages (may be None for some hooks)
-        llm_response: LLM response data (for post_llm_call hooks)
+        hook_type: The point
+        request_id: Id of the request, for status messages
+        session_id: The conversation
+        agent: The running agent, by reference like llm and cancellation_token: not for a hook to change
+        agent_name: Its name
+        messages: The conversation; None at a point that carries none
+        tools_schema: The tools offered with this call, for token estimates; read-only
+        llm_response: The answer (post_llm_call)
         tool_call: The call (pre/post_tool_call): {"id", "name", "server",
             "arguments", "source"}; hooks write back "arguments" only
         tool_result: The result (post_tool_call): {"result", "is_error",
             "started_at", "finished_at"} -- the last two when the call itself
             ran (time.time()); hooks write back "result" only
-        metadata: Additional hook-specific metadata
-        hook_config: Per-agent custom config from hooks.overrides (auto-populated by registry)
-        target_hook_name: Short hook name the registry intends to dispatch (set by registry)
-        step: Current execution step number (0-based)
+        metadata: Free for the hooks of one chain and their caller
+        hook_config: What the agent's hooks.overrides say for this hook; set by the registry
+        target_hook_name: Short name of the hook the registry runs; set by the registry
+        step: The step of the run, from 0
         max_steps: The run's step budget (pre/post_llm_call); None elsewhere
         final_call: True on the one LLM call after the step budget
             (step == max_steps; pre/post_llm_call). No step follows it, so the
@@ -69,20 +61,24 @@ class HookContext:
         asked_again: True when the loop drops this answer and asks the same step
             again (post_llm_call; a stream that broke off): a hook that judges
             the answer skips it, one that counts the call still sees it
-        llm: Reference to the LLM client being used
-        cancellation_token: Optional cancellation token for graceful cancellation
-        llm_request_payload: Raw API request payload (for pre_llm_request hooks)
-        llm_response_data: Raw API response data (for post_llm_response hooks)
-        llm_provider: LLM provider name (e.g., 'openai_httpx', 'gemini', 'anthropic')
-        llm_model: Model name used for the request
-        llm_request_url: API endpoint URL
-        llm_duration_ms: Request duration in milliseconds (for post_llm_response)
-        llm_error: Error string if the request failed (for post_llm_response)
-        llm_usage: Token usage data from the response (for post_llm_response)
-        llm_finish_reason: Finish reason from the response (for post_llm_response)
-        llm_is_streaming: Whether the request was streaming
-        user_id: Whose call this is -- the user its run belongs to; None when
-            no run names one (a call outside any run)
+        llm: The LLM client of the call
+        cancellation_token: The run's; None for a call that cannot be cancelled
+        llm_request_payload: The request as it goes to the API (pre_llm_request)
+        llm_response_data: The answer as it came from the API (post_llm_response)
+        llm_provider: Name of the provider plugin, e.g. 'openai_httpx', 'gemini', 'anthropic'
+        llm_model: The model asked
+        llm_request_url: The endpoint
+        llm_duration_ms: How long the request took (post_llm_response, like the next three)
+        llm_error: Why it failed; None when it did not
+        llm_usage: The token counts of the answer
+        llm_finish_reason: Why the model stopped
+        llm_is_streaming: Whether the answer is streamed
+        reasoning_text: The thinking of the running call so far (llm_progress)
+        reasoning_chars: Its length
+        previous_reasoning_chars: Its length at the tick before: with both a hook keeps an interval of its own without
+            any state per call
+        user_id: Whose call this is; None for a call outside any run. A consumer that keeps data per user reads None as
+            nobody's (shown to an admin only), never as everybody's
     """
     hook_type: HookType
     request_id: str
@@ -90,7 +86,7 @@ class HookContext:
     agent: Optional[Agent] = None
     agent_name: str = ""
     messages: Optional[List[ChatMessage]] = None
-    tools_schema: Optional[List[Dict[str, Any]]] = None  # per-request tool schema (token estimation)
+    tools_schema: Optional[List[Dict[str, Any]]] = None
     llm_response: Optional[Dict[str, Any]] = None
     tool_call: Optional[Dict[str, Any]] = None
     tool_result: Optional[Dict[str, Any]] = None
@@ -103,7 +99,7 @@ class HookContext:
     asked_again: bool = False
     llm: Optional[Any] = None
     cancellation_token: Optional[Any] = None
-    # LLM-client-level fields (for pre_llm_request / post_llm_response hooks)
+    # pre_llm_request / post_llm_response
     llm_request_payload: Optional[Dict[str, Any]] = None
     llm_response_data: Optional[Dict[str, Any]] = None
     llm_provider: Optional[str] = None
@@ -114,46 +110,24 @@ class HookContext:
     llm_usage: Optional[Dict[str, Any]] = None
     llm_finish_reason: Optional[str] = None
     llm_is_streaming: bool = False
-    # llm_progress: thinking of the running call so far, its length, and the
-    # length at the previous tick — a hook compares both against its own
-    # interval and needs no per-call state.
+    # llm_progress
     reasoning_text: Optional[str] = None
     reasoning_chars: int = 0
     previous_reasoning_chars: int = 0
-    # A consumer that keeps data per user reads None as nobody's -- shown to an
-    # admin only -- never as everybody's.
     user_id: Optional[str] = None
-
-    def to_dict(self) -> Dict[str, Any]:
-        """Convert context to dictionary for serialization."""
-        return {
-            "hook_type": self.hook_type.value if isinstance(self.hook_type, HookType) else self.hook_type,
-            "request_id": self.request_id,
-            "session_id": self.session_id,
-            "agent_name": self.agent_name,
-            "step": self.step,
-            "has_messages": self.messages is not None,
-            "message_count": len(self.messages) if self.messages else 0,
-            "has_llm_response": self.llm_response is not None,
-            "has_tool_call": self.tool_call is not None,
-            "has_tool_result": self.tool_result is not None,
-            "metadata": self.metadata,
-        }
 
 
 @dataclass
 class HookResult:
-    """
-    Result returned by a hook execution.
-    
-    Hooks return this object to indicate success/failure and any modifications.
-    
+    """What a hook returns.
+
     Attributes:
-        success: Whether the hook executed successfully
-        modified: Whether the hook modified the context
-        context: Modified context (or original if unmodified)
-        error: Error message if execution failed
-        metadata: Additional result metadata
+        success: False counts as a failure of the hook: it is logged and changes nothing
+        modified: Whether to take over the changes in ``context``
+        context: The changed context; required with ``modified=True``
+        error: Why it failed, for the log
+        metadata: Merged into the context's metadata, also without ``modified``. Some points read keys from it, see the
+            methods of PluginHook and docs/plugin_hooks.md
     """
     success: bool
     modified: bool = False
@@ -163,246 +137,108 @@ class HookResult:
 
 
 class PluginHook(ABC):
-    """
-    Abstract base class for plugin hooks.
-    
-    Plugins implement this interface to hook into agent lifecycle points.
-    Each hook method receives a HookContext and returns a HookResult.
-    
-    Hooks should:
-    - Execute quickly (< 1 second ideally)
-    - Be idempotent when possible
-    - Not modify state outside the provided context
-    - Handle errors gracefully and return error HookResult
-    - Use request_id from context for status messages
-    
+    """Base class for hooks: one method for each point, and those a plugin does not override do nothing.
+
+    A plugin with a schema.yaml uses SchemaBasedPluginHook instead, which names its handlers itself.
+
+    - Return quickly: the run waits for every hook, and one that runs past its timeout is ended and counts as failed.
+    - A hook that raises or returns ``success=False`` is logged and changes nothing; the run goes on.
+    - Pass ``context.request_id`` along with status messages.
+
     Example:
         from agent_system.llm.message_roles import DEVELOPER
 
         class MyHook(PluginHook):
-            def __init__(self, name: str, config: dict):
-                super().__init__(name, config)
-                
             async def on_pre_llm_call(self, context: HookContext) -> HookResult:
-                # Modify messages before LLM call
-                if context.messages:
-                    # Add custom message
-                    # A developer turn keeps the place it is given; a `system`
-                    # message is hoisted into the prompt head by Anthropic and
-                    # Gemini, where a text rebuilt per call breaks the cache.
-                    context.messages.append(ChatMessage(
-                        role=DEVELOPER, content="Custom prompt", injected_by=self.name))
-                    return HookResult(success=True, modified=True, context=context)
-                return HookResult(success=True, modified=False, context=context)
+                if not context.messages:
+                    return HookResult(success=True)
+                # A developer turn keeps the place it is given; a `system`
+                # message is hoisted into the prompt head by Anthropic and
+                # Gemini, where a text rebuilt per call breaks the cache.
+                context.messages.append(ChatMessage(
+                    role=DEVELOPER, content="Custom prompt", injected_by=self.name))
+                return HookResult(success=True, modified=True, context=context)
     """
     
     def __init__(self, name: str, config: Optional[Dict[str, Any]] = None):
-        """
-        Initialize the hook.
-        
-        Args:
-            name: Unique name for this hook instance
-            config: Optional configuration dictionary
+        """Args:
+            name: Name of this hook instance
+            config: Its settings; ``order`` is read by get_order_spec
         """
         self.name = name
         self.config = config or {}
         self.enabled = self.config.get("enabled", True)
         
     async def on_pre_llm_call(self, context: HookContext) -> HookResult:
-        """
-        Called before LLM invocation.
-        
-        Use cases:
-        - Modify messages (inject context, optimize tokens)
-        - Validate message structure
-        - Add custom system prompts
-        - Apply content policies
-        
-        Args:
-            context: Hook context with messages, agent, llm, step
-            
-        Returns:
-            HookResult with success status and modified context
+        """Before each LLM call of a run: inject context, shorten or check the messages.
+
+        To change what the model reads, change ``context.messages`` and return ``modified=True``.
         """
         return HookResult(success=True, modified=False, context=context)
     
     async def on_post_llm_call(self, context: HookContext) -> HookResult:
-        """
-        Called after LLM response received.
-        
-        Use cases:
-        - Modify LLM response
-        - Extract metadata (token usage, latency)
-        - Log response for debugging
-        - Apply content filtering
-        
-        Args:
-            context: Hook context with llm_response, messages, agent
-            
-        Returns:
-            HookResult with success status and modified context
+        """After each LLM answer, before its tool calls run: judge or change ``context.llm_response``, count usage.
+
+        ``metadata={"continue": True, ...}`` keeps the run going after an answer that would have ended it
+        (docs/plugin_hooks.md lists the keys that go with it).
         """
         return HookResult(success=True, modified=False, context=context)
     
     async def on_pre_tool_call(self, context: HookContext) -> HookResult:
-        """
-        Called before a tool call of the model (or of a tool_script script) runs.
-
-        Use cases:
-        - Approve or deny calls (policies, asking a person)
-        - Validate or correct tool arguments
-        - Log tool calls
+        """Before a tool call of the model (or of a tool_script script) runs: approve, deny, correct or log it.
 
         To change the arguments, write ``context.tool_call["arguments"]`` (a
         dict) and return ``modified=True``. To block the call, return
         ``metadata={"block": "<what the model should do instead>"}``: the call
         does not run, the model reads the text as an error result, and no
         later hook runs for it.
-
-        Args:
-            context: Hook context with tool_call, agent, session_id, step,
-                     cancellation_token (the run's)
-
-        Returns:
-            HookResult with success status and modified context
         """
         return HookResult(success=True, modified=False, context=context)
     
     async def on_post_tool_call(self, context: HookContext) -> HookResult:
-        """
-        Called after a tool call ran, before its result joins the history.
-
-        Use cases:
-        - Trim, redact or annotate tool results
-        - Log results
+        """After a tool call ran, before its result joins the history: trim, redact, annotate or log it.
 
         To change what the model reads, write ``context.tool_result["result"]``
         and return ``modified=True``. Calls a pre_tool_call hook blocked do
-        not reach it.
-
-        Args:
-            context: Hook context with tool_result ({"result", "is_error",
-                     "started_at", "finished_at"}), tool_call (as it ran),
-                     agent, session_id, step
-
-        Returns:
-            HookResult with success status and modified context
+        not reach it. ``context.tool_call`` is the call as it ran.
         """
         return HookResult(success=True, modified=False, context=context)
     
     async def on_session_start(self, context: HookContext) -> HookResult:
-        """
-        Called when session starts.
-        
-        Use cases:
-        - Inject initial system prompts
-        - Initialize session state
-        - Set up tracking
-        - Apply session policies
-        
-        Args:
-            context: Hook context with session_id, agent
-            
-        Returns:
-            HookResult with success status and modified context
-        """
+        """When a run starts, before its first LLM call. May change ``context.messages`` like on_pre_llm_call."""
         return HookResult(success=True, modified=False, context=context)
     
     async def on_session_end(self, context: HookContext) -> HookResult:
-        """
-        Called when session ends.
-        
-        Use cases:
-        - Persist session state
-        - Generate summaries
-        - Cleanup resources
-        - Log session metrics
-        
-        Args:
-            context: Hook context with session_id, agent
-            
-        Returns:
-            HookResult with success status and modified context
+        """When a run ends. ``context.metadata`` says how: ``persisted`` (its messages reached the session file),
+        ``cancelled``, ``errors`` (messages, in order) and ``completed`` (None when the caller cannot tell). Changes
+        nothing any more.
         """
         return HookResult(success=True, modified=False, context=context)
     
     async def on_llm_progress(self, context: HookContext) -> HookResult:
-        """
-        Called while a streaming LLM call is thinking, every few KB of thinking.
+        """While a streaming LLM call is thinking, every few KB of thinking.
 
         The streaming loop awaits it, so it must return at once; anything slow
         belongs in a background task. Read-only: modifications are ignored.
         Clients that stream no thinking deltas (Gemini, batch) never fire it.
-
-        Args:
-            context: Hook context with reasoning_text, reasoning_chars,
-                     previous_reasoning_chars, step, llm — no messages
-
-        Returns:
-            HookResult with success status
         """
         return HookResult(success=True, modified=False, context=context)
 
     async def on_pre_llm_request(self, context: HookContext) -> HookResult:
-        """
-        Called at the LLM client level just before sending API request.
-        
-        Unlike on_pre_llm_call (agent-level), this captures the exact
-        serialized payload that will be sent to the API provider.
-        
-        Use cases:
-        - Log exact API request payloads for debugging
-        - Record request timing
-        - Validate API payloads
-        - Audit LLM API usage
-        
-        Args:
-            context: Hook context with llm_request_payload, llm_provider,
-                     llm_model, llm_request_url, llm_is_streaming
-            
-        Returns:
-            HookResult with success status (read-only, should not modify context)
-        """
+        """In the LLM client, just before a request goes out: log the exact ``llm_request_payload``. Read-only."""
         return HookResult(success=True, modified=False, context=context)
     
     async def on_post_llm_response(self, context: HookContext) -> HookResult:
-        """
-        Called at the LLM client level right after receiving API response.
-        
-        Unlike on_post_llm_call (agent-level), this captures the exact
-        raw API response including errors, timing, and usage.
-        
-        Use cases:
-        - Log exact API responses for debugging
-        - Track request duration with ms precision
-        - Log errors and rate limits
-        - Record token usage
-        - Audit LLM API costs
-        
-        Args:
-            context: Hook context with llm_response_data, llm_provider,
-                     llm_model, llm_duration_ms, llm_error, llm_usage,
-                     llm_finish_reason, llm_is_streaming
-            
-        Returns:
-            HookResult with success status (read-only, should not modify context)
+        """In the LLM client, right after an answer or an error: log the exact ``llm_response_data``, the duration, the
+        usage and ``llm_error``. Read-only.
         """
         return HookResult(success=True, modified=False, context=context)
     
     def get_order_spec(self) -> Dict[str, List[str]]:
-        """
-        Return ordering specification for this hook.
-        
-        Ordering spec defines before/after relationships with other hooks.
-        Special values: "begin" (run first), "end" (run last)
-        
-        Returns:
-            Dict with "before" and "after" lists of hook names
-            
-        Example:
-            {
-                "before": ["end"],  # Run before end
-                "after": ["begin", "context_reducer"]  # Run after begin and context_reducer
-            }
+        """Where the hook runs among those of its type, when it is registered without an order of its own.
+
+        ``{"before": [...], "after": [...]}`` with full hook names (``<instance>.<hook>``) or categories. Every hook
+        runs between the virtual ``begin`` and ``end`` anyway; ``before: ["begin"]`` puts it ahead of all others,
+        ``after: ["end"]`` behind them.
         """
         return self.config.get("order", {"before": [], "after": []})

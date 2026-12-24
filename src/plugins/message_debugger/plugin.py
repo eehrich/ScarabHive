@@ -66,7 +66,7 @@ class MessageDebuggerHybridPlugin(SchemaBasedPluginWebInterface):
         )
         
         # Create hooks plugin with DB and config
-        self.hooks_plugin = MessageDebuggerPlugin(plugin_dir, db=self._db, server_config=server_config)
+        self.hooks_plugin = MessageDebuggerPlugin(plugin_dir, db=self._db, server_config=server_config, name=name)
         
         # Create web UI factory with DB for queries
         self.web_factory = MessageDebuggerWebFactory(
@@ -83,10 +83,6 @@ class MessageDebuggerHybridPlugin(SchemaBasedPluginWebInterface):
     def get_hooks(self):
         """Return hooks from the hooks plugin."""
         return self.hooks_plugin.get_hooks()
-    
-    async def execute_hook(self, hook_type, context):
-        """Execute hook - delegate to hooks plugin."""
-        return await self.hooks_plugin.execute_hook(hook_type, context)
     
     # Web interface - delegate to web factory
     def get_web_router(self):

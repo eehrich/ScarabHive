@@ -29,15 +29,17 @@ logger = logging.getLogger(__name__)
 class ContextUsageTrackerHooks(SchemaBasedPluginHook):
     """Hook implementation for context usage tracking."""
 
-    def __init__(self, plugin_dir: Path, tracker: UsageTracker):
+    def __init__(self, plugin_dir: Path, tracker: UsageTracker, server_config: Any = None, name: str | None = None):
         """
         Initialize the hooks plugin.
 
         Args:
             plugin_dir: Plugin directory
             tracker: Shared tracker instance
+            server_config: tool server configuration
+            name: Plugin instance name
         """
-        super().__init__(plugin_dir)
+        super().__init__(plugin_dir, server_config, name)
         self.tracker = tracker
         logger.info("ContextUsageTrackerHooks initialized")
 
@@ -310,7 +312,7 @@ class ContextUsageTrackerPlugin(SchemaBasedPluginWebInterface):
         )
 
         # Initialize hooks (schema-based)
-        self.hooks_plugin = ContextUsageTrackerHooks(plugin_dir, self.tracker)
+        self.hooks_plugin = ContextUsageTrackerHooks(plugin_dir, self.tracker, server_config, name)
         # a deleted user's sessions' usage goes with the account (agent_system/services/user_data.py)
         register_user_data_holder(name, self)
 
@@ -326,10 +328,6 @@ class ContextUsageTrackerPlugin(SchemaBasedPluginWebInterface):
     def get_hooks(self):
         """Get hooks from the hooks plugin."""
         return self.hooks_plugin.get_hooks()
-
-    async def execute_hook(self, hook_type, context):
-        """Execute hook via the hooks plugin."""
-        return await self.hooks_plugin.execute_hook(hook_type, context)
 
     def get_web_router(self):
         """Get the web router for this plugin."""

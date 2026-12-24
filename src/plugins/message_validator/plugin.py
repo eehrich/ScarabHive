@@ -28,4 +28,4 @@ def PLUGIN_FACTORY(name: str, system_config: Any, server_config: Any) -> Message
         MessageValidatorPlugin instance
     """
     plugin_dir = Path(__file__).parent
-    return MessageValidatorPlugin(plugin_dir, server_config)
+    return MessageValidatorPlugin(plugin_dir, server_config, name)

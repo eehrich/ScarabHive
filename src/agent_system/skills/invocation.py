@@ -1,10 +1,7 @@
 """Turning ``/skill-name some args`` into the message the agent receives.
 
-A skill invoked from chat is not a tool call: its body BECOMES the turn's
-instruction. That keeps it identical to what the ecosystem does (Claude Code,
-Codex) and, more importantly, identical to what ``always`` already does inside
-the system prompt -- the same text, just triggered by a person instead of a
-config entry.
+The skill's body becomes the instruction of the turn: the text that ``always`` puts into a system prompt, started
+by a person.
 
 The placeholder rules are Claude Code's (its skills documentation, "Available
 string substitutions"), because skills are meant to be portable between tools:
@@ -21,79 +18,51 @@ string substitutions"), because skills are meant to be portable between tools:
 * a single backslash before a placeholder (``\\$1.00``) keeps it literal and
   drops the backslash; a doubled one (``\\\\$1``) stays and does not escape,
 * when no placeholder received an argument, the input is appended as
-  ``ARGUMENTS: …`` -- dropping it silently is how a typed instruction
-  disappears without a trace.
+  ``ARGUMENTS: …``, or what the person typed would be lost without a word.
 """
 from __future__ import annotations
 
 import re
-import shlex
 from typing import List, Sequence
 
 from .registry import Skill
 
-#: ``$ARGUMENTS[2]``, ``$ARGUMENTS`` and ``$2`` -- longest form first, or
-#: ``$ARGUMENTS[2]`` would match ``$ARGUMENTS`` and leave a stray ``[2]``.
-#: ``$100`` is index 100, not ``$1`` followed by ``00``: with fewer arguments it
-#: stays as written, which is what keeps money and hex in prose intact. No word
-#: character may follow either: ``$0F00`` and ``$1a`` are hex, not ``$0`` + ``F00``.
+#: ``$ARGUMENTS[2]``, ``$ARGUMENTS`` and ``$2``; the longest form first, or ``$ARGUMENTS[2]`` would leave a ``[2]``.
+#: All digits belong to the index and no word character may follow: ``$100`` is not ``$1`` and ``00``, nor is
+#: ``$0F00`` ``$0`` and ``F00``.
 _INDEXED = r"\$ARGUMENTS\[(?P<index>\d+)\]|\$ARGUMENTS\b|\$(?P<short>\d+)(?!\w)"
 
-#: Above this, argument splitting uses plain whitespace instead of shlex.
-#: shlex is a character-at-a-time state machine and goes quadratic on long
-#: input: 900 KB of arguments blocked the event loop for seconds. Nobody
-#: addresses a skill's ``$3`` with a megabyte of text, and ``$ARGUMENTS``
-#: still receives all of it.
-_SHLEX_LIMIT = 4096
+#: One word. A quoted group is one where the word opens with it or it is the whole value of a ``key=``; punctuation may
+#: follow it. A quote that does not close is an ordinary character: "don't" is no error.
+_WORD = re.compile(r"""(?P<key>[^\s"'=]*=)?(?:"(?P<double>[^"]*)"|'(?P<single>[^']*)')(?=[\s,;.:!?)\]]|\Z)|\S+""")
 
 
 def split_arguments(arguments: str) -> List[str]:
-    """Split an argument string, keeping quoted groups together.
+    """Split an argument string into words: ``"two words"`` and ``key="two words"`` are one, without their quotes.
 
-    ``posix=False`` on purpose: the POSIX mode eats backslashes, which turns
-    a Windows path typed as ``/read C:\\Users\\me\\notes.md`` into
-    ``C:Usersmenotes.md``. Surrounding quotes are stripped afterwards so a
-    quoted group still arrives as one clean argument.
-
-    Falls back to plain whitespace splitting when the quoting is unbalanced --
-    a stray apostrophe in ``/fix-issue don't crash`` must not turn into an
-    error message instead of a turn.
+    Not shlex: its POSIX mode takes the backslashes out of a typed Windows path, its other one tears ``key="two words"``
+    apart, and both raise on the apostrophe of ordinary prose.
     """
-    text = arguments.strip()
-    if not text:
-        return []
-    if len(text) > _SHLEX_LIMIT:
-        return text.split()
-    try:
-        parts = shlex.split(text, posix=False)
-    except ValueError:
-        return text.split()
-    return [_unquote(part) for part in parts]
+    return [_unquoted(match) for match in _WORD.finditer(arguments)]
 
 
-def _unquote(part: str) -> str:
-    """Drop one layer of surrounding quotes left by non-POSIX splitting."""
-    if len(part) >= 2 and part[0] == part[-1] and part[0] in ('"', "'"):
-        return part[1:-1]
-    return part
+def _unquoted(match: re.Match) -> str:
+    quoted = match["double"] if match["double"] is not None else match["single"]
+    return match[0] if quoted is None else (match["key"] or "") + quoted
 
 
 def _pattern(names: Sequence[str]) -> re.Pattern:
     """The placeholders of a skill with the declared argument *names*."""
     forms = _INDEXED
     if names:
-        # Longest first, and no word character behind: $issue must not take
-        # the front of $issue_id. A hyphen ends the name ($issue-specific).
+        # Longest first and no word character behind it: $issue must not take the front of $issue_id
         alternatives = "|".join(re.escape(n) for n in sorted(set(names), key=len, reverse=True))
         forms += rf"|\$(?P<name>{alternatives})(?!\w)"
     return re.compile(rf"(?P<escape>\\)?(?:{forms})")
 
 
 def expand(body: str, arguments: str, names: Sequence[str] = ()) -> str:
-    """Substitute the argument placeholders in *body*.
-
-    *names* are the skill's declared ``arguments``, in order.
-    """
+    """Put *arguments* in the place of the placeholders in *body*; *names* are the skill's declared ``arguments``."""
     typed = arguments.strip()
     positional: Sequence[str] = split_arguments(arguments)
     position_of = {name: i for i, name in reversed(list(enumerate(names)))}
@@ -103,7 +72,7 @@ def expand(body: str, arguments: str, names: Sequence[str] = ()) -> str:
         token = match.group(0)
         if match.group("escape"):
             if match.start() > 0 and body[match.start() - 1] == "\\":
-                # "\\$1": a doubled backslash escapes nothing and stays.
+                # A doubled backslash escapes nothing and stays
                 return "\\" + replace_token(match, token[1:])
             return token[1:]
         return replace_token(match, token)
@@ -112,8 +81,7 @@ def expand(body: str, arguments: str, names: Sequence[str] = ()) -> str:
         nonlocal received
         name = match.groupdict().get("name")
         if name is not None:
-            # A named placeholder counts as received even without a value.
-            received = True
+            received = True  # also without a value
             offset = position_of[name]
             return positional[offset] if offset < len(positional) else ""
         index = match.group("index") or match.group("short")
@@ -128,8 +96,6 @@ def expand(body: str, arguments: str, names: Sequence[str] = ()) -> str:
 
     expanded = _pattern(names).sub(replace, body)
     if not received and typed:
-        # No placeholder took the input. Saying it out loud beats discarding
-        # it -- the user meant it for this skill.
         expanded = f"{expanded.rstrip()}\n\nARGUMENTS: {typed}"
     return expanded
 

@@ -1431,7 +1431,7 @@ hooks:
   default_timeout: 30.0  # Default timeout in seconds
 
   # Per-hook configuration overrides
-  # Format: plugin_name.hook_name (exact, wins) or plugin_name (all hooks of that plugin)
+  # Format: plugin_name.hook_name (exact, wins field by field) or plugin_name (all hooks of that plugin)
   overrides: {}
     # Example: Override request_logger hooks
     # request_logger.log_pre_llm:

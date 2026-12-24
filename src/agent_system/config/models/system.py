@@ -218,7 +218,7 @@ class GlobalHooksConfig(BaseModel):
 
     enabled: bool = True
     default_timeout: float = Field(default=30.0, gt=0)  # seconds
-    # plugin_name.hook_name (wins), or plugin_name for all its hooks
+    # plugin_name.hook_name (wins field by field), or plugin_name for all its hooks
     overrides: Dict[str, HookOverrideConfig] = Field(default_factory=dict)
 
     @model_validator(mode="before")

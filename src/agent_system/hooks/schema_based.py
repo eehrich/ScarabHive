@@ -1,10 +1,5 @@
-"""
-Schema-based hook plugin base class.
+"""Base class for hook plugins that declare their hooks in a schema.yaml, as SchemaBasedToolServer does for tools.
 
-Provides a base class for hook plugins that define their hooks declaratively
-in a schema.yaml file, analogous to SchemaBasedToolServer for tools.
-
-Example schema.yaml:
 ```yaml
 hooks:
   - name: optimize_context  # also the handler method name on the plugin class
@@ -13,103 +8,61 @@ hooks:
     enabled: true
     timeout: 60             # optional; order: {before: [...], after: [...]}
 
-  - name: log_context_stats
-    type: POST_LLM_CALL
-    description: Log context statistics
-    enabled: true
-
 config:
   max_total_tokens: 100000
-  preserve_system_messages: true
 ```
 
-Usage:
 ```python
 class MyPlugin(SchemaBasedPluginHook):
     async def optimize_context(self, context: HookContext) -> HookResult:
-        # Handler implementation
-        return HookResult(...)
-
-    async def log_context_stats(self, context: HookContext) -> HookResult:
-        # Handler implementation
-        return HookResult(...)
+        ...
+        return HookResult(success=True, modified=True, context=context)
 ```
 """
 
 from __future__ import annotations
 
-import logging
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from agent_system.core.schema_base_mixin import config_defaults_from_schema
+from agent_system.plugins.schema_loader import load_schema_from_dir
 from agent_system.utils import yaml_io
 
 from .plugin_hook import PluginHook, HookContext, HookResult
 
-logger = logging.getLogger(__name__)
-
 
 class SchemaBasedPluginHook(PluginHook):
-    """Base class for schema-driven hook plugins.
-
-    Automatically loads hook definitions and configuration from schema.yaml
-    and dispatches to handler methods by name.
-
-    Subclasses should:
-    1. Create a schema.yaml file in the same directory
-    2. Implement handler methods referenced in schema.yaml
-    3. Handler methods should match signature: async def handler(context: HookContext) -> HookResult
+    """Reads hooks and config defaults from the schema.yaml in ``plugin_dir``, and calls for each hook the method of
+    its name: ``async def <name>(self, context: HookContext) -> HookResult``. A hook without one fails when it runs.
     """
 
-    def __init__(self, plugin_dir: Path | str):
-        """Initialize schema-based plugin.
-
+    def __init__(self, plugin_dir: Path | str, server_config: Any = None, name: str | None = None):
+        """
         Args:
             plugin_dir: Directory containing schema.yaml
+            server_config: The instance's server config; its ``config:`` block lies over the schema's defaults
+            name: The instance name, and ``{{ name }}`` in the schema. Without one the plugin goes by the name
+                of its folder, and the schema is read as it stands, not as a template.
         """
         self.plugin_dir = Path(plugin_dir)
-        self._schema = self._load_schema()
+        self._schema = self._load_schema(name)
+        self._hooks = [hook for hook in self._schema.get("hooks") or [] if isinstance(hook, dict)]
 
-        # Extract config values from schema
-        # Schema config has structure: {key: {type: ..., default: ..., ...}}
-        # We need to extract just the values: {key: default_value}
-        schema_config = self._schema.get("config", {})
-        self._config = self._extract_config_defaults(schema_config)
+        self._config = config_defaults_from_schema(self._schema.get("config"))
+        instance_config = getattr(server_config, "config", None)
+        if isinstance(instance_config, Mapping):
+            self._config.update(instance_config)
 
-        self._hooks = self._schema.get("hooks", [])
+        super().__init__(name=name or self.plugin_dir.name, config=self._config)
 
-        # Extract plugin name from directory
-        plugin_name = self.plugin_dir.name
-
-        # Initialize PluginHook with name and config
-        super().__init__(name=plugin_name, config=self._config)
-
-    def _extract_config_defaults(self, schema_config: dict[str, Any]) -> dict[str, Any]:
-        """Extract default values from schema config structure.
-
-        The same rule applies to a plugin that is a tool server as well as a
-        hook, so the two share one implementation -- a second copy of it had
-        already grown in the todo plugin and drifted into ignoring the
-        plugins.yaml block entirely.
-
-        Args:
-            schema_config: Config section from schema.yaml with type/default/description
-
-        Returns:
-            Dict with just the config values (defaults)
-        """
-        return config_defaults_from_schema(schema_config)
-
-    def _load_schema(self) -> dict[str, Any]:
-        """Load schema.yaml from plugin directory.
-
-        Returns:
-            Schema dictionary with hooks and config sections
+    def _load_schema(self, name: str | None) -> dict[str, Any]:
+        """The plugin's schema.yaml, with ``{{ name }}`` filled in when the instance name is known.
 
         Raises:
-            FileNotFoundError: If schema.yaml doesn't exist
-            yaml.YAMLError: If schema.yaml is invalid
+            FileNotFoundError: There is no schema.yaml
+            ValueError: It is no mapping
         """
         schema_path = self.plugin_dir / "schema.yaml"
         if not schema_path.exists():
@@ -118,92 +71,29 @@ class SchemaBasedPluginHook(PluginHook):
                 f"SchemaBasedPluginHook requires a schema.yaml file."
             )
 
-        with open(schema_path, encoding="utf-8") as f:
-            schema = yaml_io.safe_load(f)
-
+        if name is None:
+            schema = yaml_io.safe_load(schema_path.read_text(encoding="utf-8"))
+        else:
+            schema = load_schema_from_dir(self.plugin_dir, {"name": name})
         if not isinstance(schema, dict):
-            raise ValueError(f"schema.yaml must contain a dict, got {type(schema)}")
-
+            raise ValueError(f"{schema_path} must contain a mapping")
         return schema
 
     def get_hooks(self) -> list[dict[str, Any]]:
-        """Get hook definitions from schema.
-
-        Returns:
-            List of hook definitions with name, type, handler, etc.
-        """
+        """The entries of the schema's ``hooks:`` list."""
         return self._hooks
 
     def get_config(self) -> dict[str, Any]:
-        """Get configuration from schema.
-
-        Returns:
-            Configuration dictionary from schema.yaml config section
-        """
+        """The effective config: the schema's defaults with the instance's ``config:`` over them."""
         return self._config
 
     def get_schema_data(self) -> dict[str, Any]:
-        """Get full schema data (hooks + config).
-
-        Returns:
-            Complete schema dictionary from schema.yaml
-        """
+        """The whole schema."""
         return self._schema
 
-    async def _dispatch_hook(self, hook_name: str, context: HookContext) -> HookResult:
-        """Dispatch hook execution to handler method.
-
-        Convention: Method name must match hook name exactly.
-        E.g., hook "validate_messages" calls method "validate_messages(context)"
-
-        Args:
-            hook_name: Name of the hook to execute (also the method name)
-            context: Hook execution context
-
-        Returns:
-            Result from handler method
-
-        Raises:
-            AttributeError: If handler method doesn't exist
-        """
-        # Find hook definition in schema (for validation)
-        hook_def = None
-        for h in self._hooks:
-            if h.get("name") == hook_name:
-                hook_def = h
-                break
-
-        if not hook_def:
-            logger.warning(f"Hook '{hook_name}' not found in schema for {self.__class__.__name__}")
-            return HookResult(success=True, modified=False, context=context)
-
-        # Convention: method name = hook name
-        handler = getattr(self, hook_name, None)
-        if not handler:
-            raise AttributeError(
-                f"Handler method '{hook_name}' not found on {self.__class__.__name__}. "
-                f"Convention: hook name must match method name exactly."
-            )
-
-        if not callable(handler):
-            raise TypeError(
-                f"Handler '{hook_name}' on {self.__class__.__name__} is not callable"
-            )
-
-        return await handler(context)
-
     def _merge_results(self, results: list[HookResult], context: HookContext) -> HookResult:
-        """Merge multiple hook results into a single result.
-
-        Ensures modified=True if ANY hook modified the context.
-        Returns the last result but preserves the modified flag.
-
-        Args:
-            results: List of HookResults from multiple hooks
-            context: The final context after all modifications
-
-        Returns:
-            Merged HookResult
+        """The result for a call that ran several hooks: the last one's, with ``modified`` and the final *context* if
+        any of them changed it.
         """
         if not results:
             return HookResult(success=True, modified=False, context=context)
@@ -212,7 +102,6 @@ class SchemaBasedPluginHook(PluginHook):
         final_result = results[-1]
 
         if any_modified and not final_result.modified:
-            # Override modified flag if any previous hook modified
             return HookResult(
                 success=final_result.success,
                 modified=True,
@@ -223,38 +112,39 @@ class SchemaBasedPluginHook(PluginHook):
         return final_result
 
     def _should_dispatch(self, hook: dict[str, Any], expected_type: str, context: HookContext) -> bool:
-        """Check whether a schema hook entry should be dispatched.
+        """Whether a schema hook is meant by this call.
 
-        When the registry sets ``context.target_hook_name`` we dispatch
-        only the targeted hook (the registry already handled
-        enabled/disabled filtering).  Without a target we fall back to
-        the schema-level ``enabled`` flag for backward compatibility.
+        The registry names the hook it runs in ``context.target_hook_name`` and has settled there whether it is on. In a
+        direct call without a name every hook of the type runs that the schema does not turn off.
         """
-        hook_type = hook.get("type", "").upper()
+        hook_type = str(hook.get("type")).upper()
         if hook_type != expected_type:
             return False
 
         target = getattr(context, "target_hook_name", None)
         if target:
-            # Registry told us exactly which hook to run — match by name
             return hook.get("name") == target
-        # Fallback: respect schema-level enabled flag
         return hook.get("enabled", True)
 
     async def _run_hooks_of_type(self, hook_type: str, context: HookContext) -> HookResult:
         """Run this plugin's schema hooks of one type in schema order; one merged result.
 
-        Each hook that modified the context hands the next one its version.
-        The ``on_*`` methods below are the PluginHook interface and each
-        call this with its own type.
+        A hook that changed the context hands its version to the next.
         """
         results = []
         for hook in self._hooks:
-            if self._should_dispatch(hook, hook_type, context):
-                result = await self._dispatch_hook(hook["name"], context)
-                results.append(result)
-                if result.modified and result.context:
-                    context = result.context
+            if not self._should_dispatch(hook, hook_type, context):
+                continue
+            handler = getattr(self, hook["name"], None)
+            if not callable(handler):
+                raise AttributeError(f"{type(self).__name__} has no method '{hook['name']}', which its schema.yaml "
+                                     "declares as a hook")
+            result = await handler(context)
+            results.append(result)
+            if result.modified and result.context:
+                context = result.context
+            if context.target_hook_name:
+                break  # one hook was asked for: a second entry of its name is no second call
 
         return self._merge_results(results, context)
 

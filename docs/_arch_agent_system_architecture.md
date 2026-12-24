@@ -283,9 +283,9 @@ class Agent(ToolServer):
   (`Agent.dispatch_tool_call(hook_source=...)`): pre may change the arguments or
   block the call, post may change the result (`docs/plugin_hooks.md`)
 
-Each hook runs under its own timeout (`asyncio.wait_for` in `hooks/registry.py`); a
+Each hook runs under its own timeout (`hooks/registry.py`); a
 timed-out hook is logged and skipped. Global `hooks.overrides` accept an exact
-`plugin.hook` key or a plugin-wide `plugin` key (the exact key wins) and set
+`plugin.hook` key or a plugin-wide `plugin` key (the exact key wins, field by field) and set
 `enabled` / `timeout` / `order`; `hooks.enabled: false` disables all hooks.
 
 #### 4.2.7 Configuration System (`config/`)

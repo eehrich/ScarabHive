@@ -19,5 +19,5 @@ def PLUGIN_FACTORY(
     system_config: "AgentSystemConfig" = None,
     server_config: "ToolServerConfig" = None,
 ) -> ProjectInstructionsPlugin:
-    """Called as factory(name, system_config, server_config); only the server config is read."""
-    return ProjectInstructionsPlugin(Path(__file__).parent, server_config)
+    """Called as factory(name, system_config, server_config)."""
+    return ProjectInstructionsPlugin(Path(__file__).parent, server_config, name)
