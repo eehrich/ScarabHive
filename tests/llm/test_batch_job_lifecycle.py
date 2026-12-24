@@ -35,6 +35,11 @@ from agent_system.llm.models import (
 ANSWER = {"choices": [{"message": {"role": "assistant", "content": "forty-two"}}]}
 
 
+def refusal(status: int) -> httpx.HTTPStatusError:
+    return httpx.HTTPStatusError(f"HTTP {status}", request=httpx.Request("POST", "http://batch"),
+                                 response=httpx.Response(status))
+
+
 class FakeProvider(BatchProviderClient):
     """The provider's side: its jobs by id, each with the state the next status call reports."""
 
@@ -767,6 +772,21 @@ async def test_the_answers_of_an_expired_batch_are_not_asked_for_again(start):
     assert manager._request_to_job == {}
 
 
+@pytest.mark.asyncio
+async def test_an_expired_batch_whose_results_are_refused_is_sent_again_at_once(start):
+    """The provider answered: there are none. Asked again like after an outage, the caller would wait ten polls longer."""
+    provider = FakeProvider()
+    provider.hooks["results"] = failing(refusal(404))
+    manager = await start(provider)
+    waiting = ask(manager)
+    await until(lambda: len(provider.jobs) == 1)
+
+    provider.new_job_state = "completed"
+    provider.jobs["prov-1"] = "expired"
+    assert await asyncio.wait_for(waiting, 5) == ANSWER
+    assert [job_id for call, job_id in provider.calls if call == "results"] == ["prov-1", "prov-2"]
+
+
 # --- how a job that failed reaches its caller -----------------------------------------------
 
 
@@ -830,7 +850,8 @@ async def test_a_typed_submit_error_reaches_the_agent_loop(start, submit, error)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fallback_to_sync", [True, False])
-@pytest.mark.parametrize("error", [LLMServerError("Batch creation failed: 503"), httpx.ReadTimeout("upload")])
+@pytest.mark.parametrize("error", [
+    LLMServerError("Batch creation failed: 503"), httpx.ReadTimeout("upload"), refusal(401)])
 async def test_an_error_of_the_batch_endpoint_goes_to_the_sync_route_first(start, error, fallback_to_sync):
     """The batch endpoint can be down while the provider's sync one answers; without that way
     the loop takes the next profile."""

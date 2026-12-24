@@ -333,9 +333,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `collection_window_seconds`, `max_requests_per_batch`, `poll_interval_seconds`, `max_wait_hours` and `max_retries`
     apply per provider; the first provider's values applied to all.
   - An agent's own `thinking_level`, `max_tokens` and safety settings reach the batch request on every route.
-  - Server errors and unreachable endpoints lead to the profile fallback (with `fallback_to_sync` after a try of the
-    sync API). A job the provider cancelled ended the run as "cancelled by the user"; it is submitted again, and is an
-    error after the last try.
+  - Server errors, refusals (a dead key, an unknown model) and unreachable endpoints lead to the profile fallback (with
+    `fallback_to_sync` after a try of the sync API). A job the provider cancelled ended the run as "cancelled by the
+    user"; it is submitted again, and is an error after the last try.
 - `gemini_sdk` follows the entry's `base_url` and the app's TLS setting; it used to ignore both. How an answer ended
   reaches the agent loop: cut off by the output cap, blocked by a filter, a stream that broke off, an end without an
   answer. A complete answer stays one when the connection drops behind it. A day's quota, spent credits or a wait over

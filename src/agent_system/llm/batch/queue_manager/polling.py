@@ -16,7 +16,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from ...models import LLMServerError
-from ..base import LOOP_ERRORS, BatchNotFoundError
+from ..base import LOOP_ERRORS, UNREACHED, BatchNotFoundError
 from ..models import TERMINAL_STATUSES, BatchJob, BatchStatus, _utc_now
 from .core import _BatchQueueCore
 
@@ -170,7 +170,7 @@ class _JobPolling(_BatchQueueCore):
             try:
                 results = [r for r in await self._client_for(job.provider).get_batch_results(job)
                            if r.get("response") and not r.get("error")]
-            except LOOP_ERRORS as e:
+            except UNREACHED as e:
                 job.results_failures += 1
                 logger.error("Fetching the finished part of batch job %s failed (%d/%d): %s",
                              job.provider_job_id, job.results_failures, RESULTS_ATTEMPTS, e)

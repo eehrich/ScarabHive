@@ -19,9 +19,12 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-#: What a client's submit may raise for the agent loop to act on (it changes the model): these reach
-#: the caller as they are. Any other failure ends as a RuntimeError, which only the sync fallback answers.
-LOOP_ERRORS = (LLMRateLimitError, LLMServerError, LLMConnectionError, httpx.TransportError, ssl.SSLError)
+#: The provider gave no answer: the same call may get one a little later.
+UNREACHED = (LLMRateLimitError, LLMServerError, LLMConnectionError, httpx.TransportError, ssl.SSLError)
+#: What a client's submit may raise for the agent loop to act on (it changes the model), a refusal such as
+#: a 401 or 404 included: these reach the caller as they are. Any other failure ends as a RuntimeError,
+#: which only the sync fallback answers.
+LOOP_ERRORS = (*UNREACHED, httpx.HTTPStatusError)
 
 
 class BatchNotFoundError(RuntimeError):
@@ -108,7 +111,7 @@ class BatchProviderClient(ABC):
             final for that request: what the provider said about it, never that a fetch failed.
             A failed fetch raises: the queue manager asks again at the next polls. Also asked for a
             batch that expired or was cancelled: the answers it holds are handed out, the other
-            requests submitted again, whatever their errors. There only one of `LOOP_ERRORS` is
+            requests submitted again, whatever their errors. There only one of `UNREACHED` is
             asked again, anything else means that nothing finished
         """
         ...
