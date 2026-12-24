@@ -1,9 +1,4 @@
-"""Provider factories for OpenAI-compatible httpx clients.
-
-Bodies are the former ``make_llm`` branches. One deliberate deviation: the
-key-follows-endpoint rule, which used to exist only on the Responses
-provider, now applies to every factory here (llm_common.api_keys).
-"""
+"""The factories of the OpenAI-compatible routes: chat over both APIs, batch, speech, images."""
 from __future__ import annotations
 
 import logging
@@ -42,18 +37,13 @@ def timeout_config(cfg: "LLMModelConfig", default_read: float, default_write: fl
 
 
 def build_openai_httpx(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None) -> "LLMClient":
-    # The key follows the endpoint: this client speaks to OpenRouter just as
-    # happily as to api.openai.com, and an env fallback that ignores base_url
-    # would hand the OpenAI secret to whatever host the model entry names.
+    # The key follows the endpoint: OpenAI's must not go to another host the entry names.
     api_key, base_url = resolve_api_key(
         cfg.api_key, cfg.base_url,
         default_base_url=OPENAI_URL,
         provider="openai_httpx")
 
     if cfg.include_thoughts:
-        # Visible instead of silently dropped: the httpx client only wires
-        # thinking_level/thinking_budget into the reasoning param;
-        # include_thoughts has no effect here.
         logger.warning(
             "include_thoughts is not wired for provider=openai_httpx "
             "and will be ignored (model=%s).",
@@ -62,7 +52,8 @@ def build_openai_httpx(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None)
 
     warn_unwired(cfg, provider="openai_httpx", logger=logger,
                  wired=("tool_schema_dialect", "assistant_reasoning_field", "reasoning_details_mode",
-                        "stream_silence_timeout", "provider_affinity_minutes"))
+                        "stream_silence_timeout", "provider_affinity_minutes", "provider_routing", "plugins",
+                        "service_tier", "prompt_cache_options"))
 
     temp_kw = {} if cfg.temperature is None else {"temperature": cfg.temperature}
     return HTTPXOpenAIClient(
@@ -99,21 +90,13 @@ def build_openai_httpx(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None)
 
 
 def build_openai_responses(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None) -> "LLMClient":
-    # OpenAI Responses API via OpenRouter (/responses beta): native item
-    # round-trip, no Chat-Completions bridging — removes the
-    # encrypted-reasoning 400s of that translation layer entirely.
-    # See openai_responses_client.py for the full rationale.
-    # The EFFECTIVE endpoint decides which key may be used — see
-    # llm_common.api_keys for why. This provider defaults to OpenRouter.
+    # The key follows the endpoint, which is OpenRouter unless the entry names one.
     api_key, effective_url = resolve_api_key(
         cfg.api_key, cfg.base_url,
         default_base_url=OPENROUTER_URL,
         provider="openai_responses")
 
     if cfg.thinking_budget:
-        # Visible instead of silently dropped: the Responses client only
-        # knows thinking_level (reasoning.effort) — a budget has no wire
-        # field on this route.
         logger.warning(
             "thinking_budget is not wired for provider=openai_responses "
             "and will be ignored (model=%s) — use thinking_level instead.",
@@ -121,7 +104,8 @@ def build_openai_responses(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = N
         )
     warn_unwired(cfg, provider="openai_responses", logger=logger,
                  wired=("tool_schema_dialect", "reasoning_details_mode", "stream_silence_timeout",
-                        "provider_affinity_minutes"))
+                        "provider_affinity_minutes", "provider_routing", "plugins", "service_tier",
+                        "prompt_cache_options", "safety_identifier"))
 
     from .openai_responses_client import OpenAIResponsesClient
     return OpenAIResponsesClient(
@@ -155,8 +139,7 @@ def build_openai_responses(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = N
 
 
 def build_openai_speech_tts(cfg, ssl_verify: Optional[bool] = None):
-    """TTS factory (manifest key provides_tts); lazy import keeps the
-    speech client out of LLM-only processes."""
+    """Speech factory (manifest key provides_tts)."""
     from .openai_speech_client import build_openai_speech
     return build_openai_speech(cfg, ssl_verify=ssl_verify)
 

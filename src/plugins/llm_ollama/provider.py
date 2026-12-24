@@ -5,7 +5,7 @@ import logging
 from typing import Any, Dict, Optional, TYPE_CHECKING
 
 from agent_system.config.models import ModelCapabilitiesConfig
-from plugins.llm_common.model_dialects import DIALECT_KEYS, warn_unwired
+from plugins.llm_common.model_dialects import ROUTE_KEYS, warn_unwired
 
 from .ollama_client import OllamaNativeAsyncClient
 
@@ -83,11 +83,10 @@ def build_ollama(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None) -> "L
         "thinking_level": None,
         "thinking_budget": None,
         "include_thoughts": None,
-        "modalities": None,
         "prompt_cache_key": None,
         "prompt_cache_mode": None,
         "capabilities": _without_developer_role(cfg.capabilities),
-        **dict.fromkeys(DIALECT_KEYS),  # warned about above, under this provider's name
+        **dict.fromkeys(ROUTE_KEYS),  # warned about above, under this provider's name
     })
     # get_provider, not build_client: a test that replaces build_client still gets the real inner client.
     from agent_system.llm.registry import get_provider

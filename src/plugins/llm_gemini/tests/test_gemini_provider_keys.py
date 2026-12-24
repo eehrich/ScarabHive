@@ -42,6 +42,14 @@ def test_it_goes_nowhere_else(name, base_url):
     assert (client.api_key, client.base_url) == ("own", base_url)
 
 
+@CHAT
+def test_one_no_header_can_carry_is_refused_by_name_alone(monkeypatch, name):
+    monkeypatch.setenv("GEMINI_API_KEY", "google-\nkey")
+    with pytest.raises(ValueError, match="GEMINI_API_KEY") as refusal:
+        provider.PROVIDERS[name](_entry(name))
+    assert "google-" not in str(refusal.value)
+
+
 def test_a_batch_is_asked_at_google_only(caplog):
     assert provider.make_batch_backend(_entry()).api_key == "google-key"
     assert provider.make_batch_backend(_entry(base_url="https://gateway.example/v1beta", api_key="own")) is None

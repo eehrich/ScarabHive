@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 
 def build_openai(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None) -> "LLMClient":
-    warn_unwired(cfg, provider="openai", wired=(), logger=logger)
+    warn_unwired(cfg, provider="openai", wired=("modalities",), logger=logger)
     # The key follows the endpoint: OpenAI's must not go to a gateway the entry names.
     api_key, base_url = resolve_api_key(
         cfg.api_key, cfg.base_url,

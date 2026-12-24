@@ -11,13 +11,9 @@ from __future__ import annotations
 import importlib.util
 import json
 import logging
-import sys
-from pathlib import Path
 
 import httpx
 import pytest
-
-sys.path.insert(0, str(Path(__file__).parents[3]))
 
 from agent_system.llm.cache_key import MARKER_STYLE_ANTHROPIC
 from agent_system.llm.models import ChatMessage, LLMServerError
@@ -78,7 +74,6 @@ class Route:
     def __init__(self, script=None):
         self.script = list(script or [])
         self.requests: list[httpx.Request] = []
-        self.clients: list[httpx.AsyncClient] = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -105,9 +100,7 @@ def route(monkeypatch):
 
     def factory(*_a, **kw):
         kw.pop("verify", None)
-        client = real(transport=httpx.MockTransport(r.handler), **kw)
-        r.clients.append(client)
-        return client
+        return real(**{**kw, "transport": httpx.MockTransport(r.handler)})
 
     monkeypatch.setattr(httpx, "AsyncClient", factory)
     monkeypatch.setattr(OpenRouterSDKClient, "_cancellable_sleep",
@@ -345,17 +338,6 @@ class TestTheInheritedLoopStillOwnsTheRetries:
         # saturated flex queue — measured difference, pinned here.
         assert route.bodies[1]["service_tier"] == "auto", (
             "the tier drop must reach the SDK request, not just our dict")
-
-    @pytest.mark.asyncio
-    async def test_the_capture_hook_is_removed_again(self, route):
-        """The httpx client belongs to the inherited loop and is REUSED
-        across attempts. A capture hook that is appended and not taken back
-        stacks up once per retry on somebody else's object."""
-        route.script = [httpx.Response(500, text="x"),
-                        httpx.Response(200, json=OK_BODY)]
-        await _client().chat_tools(MESSAGES, TOOLS)
-        assert len(route.requests) == 2
-        assert route.clients[0].event_hooks.get("response") == []
 
     @pytest.mark.asyncio
     async def test_a_transport_error_is_retried(self, route):
@@ -643,6 +625,14 @@ class TestTheBuildRefusesWhatTheSdkCannotCarry:
     def test_it_fails_the_build(self, kw, lost):
         with pytest.raises(ValueError, match=lost):
             self._build(**kw)
+
+    def test_a_price_wish_is_checked_as_it_travels(self):
+        """It goes out as max_price, and after a refusal the entry's own max_price does."""
+        wish = {"order": ["a"], "preferred_max_price": {"prompt": "0.1"}}
+        assert self._build(provider_routing=wish).provider_routing == wish
+        for entry in ({**wish, "max_price": {"prompt": 1}}, {"preferred_max_price": {"prompt": 0.1}}):
+            with pytest.raises(ValueError, match="provider_routing"):
+                self._build(provider_routing=entry)
 
     def test_what_the_sdk_can_carry_builds(self):
         client = self._build(provider_routing={"order": ["a"], "max_price": {"prompt": "1"}},

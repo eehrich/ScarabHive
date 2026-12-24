@@ -1,10 +1,6 @@
-"""Report a client's requests that no agent wires through llm/hook_notify.py.
+"""The requests of a client that a plugin builds for itself, reported to the hooks without an agent.
 
-No agent wires a client a plugin builds for itself (llm_router's routed client, context_engineer's summaries and
-prune checkpoints). Without this its requests reached no pre_llm_request/post_llm_response hook: the message
-debugger, otel and the usage tracker never saw them, and their cost counted nowhere. The agent-less path is the right
-one, not the calling agent's hooks: the tracker books an agent-less call as spend of its own, and would skip one
-carrying the agent -- whose own ledger never sees this call.
+The agent's own hooks would not do: the usage tracker skips a call that carries an agent, whose ledger never sees it.
 """
 from __future__ import annotations
 

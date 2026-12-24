@@ -451,6 +451,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the error as JSON text. The output cap goes to OpenAI as `max_completion_tokens`, which its reasoning models ask for,
   and `OPENAI_ORG_ID` and `OPENAI_PROJECT_ID` to OpenAI only. A stop ends the wait for a stream's next piece. The
   Realtime path repeats a lost connection and a busy server like Chat Completions, and follows no redirect with the key.
+- `provider: openai_httpx` and `openai_responses` read an answer and try again by the same rules, streamed or whole:
+  - An error, a refusal or nothing at all inside a 200 is no longer taken for an answer. `chat()` raises for it, where it
+    returned `""`.
+  - A stop ends a silent stream and the wait for the first byte at once.
+  - The pin on a run's OpenRouter backend is released after a timeout, a dropped stream and an error inside a 200, too.
+  - A rate limit drops `service_tier` first, then the pin, each at once and without using up a retry. The waits of
+    `openai_httpx` after a 429 are 60 to 75 seconds; the second was up to 135.
+  - An error no client foresaw while a request is out goes to the next profile of the chain instead of ending the run.
+  - `openai_httpx` works with api.openai.com's reasoning models (`max_completion_tokens`, `reasoning_effort`) and
+    behind a proxy (`HTTPS_PROXY`), streamed as well.
+  - `openai_responses`: a turn whose calls were changed afterwards is rebuilt instead of replayed, which every later
+    request of the session was refused for. To OpenAI itself a tool goes with `strict: false` unless it says otherwise.
+- LLM model entries: a key that the entry's provider does not know (`modalities`, `safety_identifier`,
+  `enable_prompt_caching`, `provider_routing`, `plugins`, `service_tier`, `prompt_cache_options`) is named in the log. An
+  API key with a line break inside it is refused when the client is built; the HTTP client quoted it in its error.
 - `provider: openrouter_sdk`: `include_thoughts` works as on `openai_responses`. A request the SDK cannot carry goes to
   the next profile of the chain instead of ending the run, and no request waits for a client the SDK built for nothing.
 - context_summarizer: an empty summary no longer replaces the messages it was asked for.

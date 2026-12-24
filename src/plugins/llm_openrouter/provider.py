@@ -34,7 +34,8 @@ def build_openrouter_sdk(cfg: "LLMModelConfig",
         )
 
     warn_unwired(cfg, provider="openrouter_sdk", logger=logger,
-                 wired=("tool_schema_dialect", "reasoning_details_mode", "provider_affinity_minutes"))
+                 wired=("tool_schema_dialect", "reasoning_details_mode", "provider_affinity_minutes",
+                        "provider_routing", "plugins", "service_tier", "prompt_cache_options", "safety_identifier"))
 
     from .openrouter_sdk_client import build_openrouter_sdk_client
     return build_openrouter_sdk_client(

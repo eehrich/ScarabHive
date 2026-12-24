@@ -46,7 +46,7 @@ def build_anthropic(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None) ->
         effort = None
 
     warn_unwired(cfg, provider="anthropic", logger=logger,
-                 wired=("reasoning_details_mode", "thinking_request_shape"))
+                 wired=("reasoning_details_mode", "thinking_request_shape", "enable_prompt_caching"))
 
     # Only forward temperature when configured: a None would override
     # provider-side defaults.

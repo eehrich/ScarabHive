@@ -374,8 +374,10 @@ prompt-cache breakpoint in a system prompt.
 entry's @{tt}capabilities.developer_role@{utt} lowers it. A note that ends
 the request goes as a user message wrapped in note tags, whatever the rung
 -- a request that ends on something needing no answer gets none.
-@{bullet}Audio and video parts of a user message are not sent on Chat
-Completions.
+@{bullet}An audio part of a user message is sent on Chat Completions when the
+entry declares @{tt}audio_input@{utt}, as WAV or MP3 (another format is
+converted, which needs ffmpeg). Otherwise, and for video, a note with the
+reason goes in its place.
 @{bullet}Images and other attachments a tool returns follow the tool result
 as a user message; a model without @{tt}image_input@{utt} gets a text note
 in their place.

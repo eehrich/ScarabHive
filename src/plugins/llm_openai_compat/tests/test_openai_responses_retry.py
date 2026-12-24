@@ -1,561 +1,391 @@
-"""The retry paths of the Responses client.
-
-These branches decide what happens when a provider misbehaves, and they were
-entirely uncovered: a coverage run over the client never executed the
-transport-retry, tier-drop, 5xx-retry or exhaustion arms. They are also where
-a live UnboundLocalError came from (`_tier_dropped` read before assignment on
-a retry that followed a 429), so "never executed" was not the same as "fine".
-
-Everything here drives the real `chat_tools()` against a fake transport;
-nothing reimplements the loop.
-"""
+"""The Responses client from the call to the wire: what an answer is read as, what is asked again, what a refusal changes."""
 from __future__ import annotations
 
-import copy
-import sys
+import asyncio
+import json
+import re
 import threading
-from pathlib import Path
 
 import httpx
 import pytest
 
-sys.path.insert(0, str(Path(__file__).parents[3]))
-
+from agent_system.config.models.llm import ModelCapabilitiesConfig
 from agent_system.llm.models import (
     ChatMessage,
+    LLMConnectionError,
     LLMQuotaExhaustedError,
     LLMRateLimitError,
     LLMServerError,
 )
+from agent_system.utils.reasoning_artifacts import thinking_text
+from plugins.llm_common.tests.llm_upstream import Hooks, Upstream, ask, sse
 from plugins.llm_openai_compat.openai_responses_client import OpenAIResponsesClient
+from plugins.llm_openai_compat.tests.compat_wire import message_item, refused, responses_answer
 
-OK_BODY = {"output": [{"type": "message", "role": "assistant",
-                       "content": [{"type": "output_text", "text": "done"}]}]}
+MODEL = "vendor/model"
 MESSAGES = [ChatMessage(role="user", content="hi")]
+CALL = {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "read", "arguments": '{"a": 1}'}
+THOUGHT = {"type": "reasoning", "id": "rs_1", "encrypted_content": "BLOB",
+           "summary": [{"type": "summary_text", "text": "hm"}]}
+
+both = pytest.mark.parametrize("streaming", [False, True], ids=["whole", "streamed"])
 
 
-def _client(**kw) -> OpenAIResponsesClient:
-    defaults = dict(model="openai/gpt-5.6-terra", api_key="sk-test",
-                    base_url="https://openrouter.ai/api/v1",
-                    service_tier="flex", max_retries=2, retry_backoff=0.0)
-    defaults.update(kw)
-    return OpenAIResponsesClient(**defaults)
+def _client(**fields) -> OpenAIResponsesClient:
+    return OpenAIResponsesClient(**{"model": MODEL, "api_key": "k", "max_retries": 2, "retry_backoff": 1.0, **fields})
 
 
-class _Transport:
-    """Replays a scripted list of responses/exceptions and records payloads."""
-
-    def __init__(self, script):
-        self.script = list(script)
-        self.payloads: list[dict] = []
-
-    async def post(self, url, json=None, headers=None):
-        # A COPY: the client pops service_tier out of the very dict it sent, so
-        # recording the reference would rewrite history and the tier-drop
-        # assertion would compare a payload against its own later state.
-        self.payloads.append(copy.deepcopy(json))
-        item = self.script.pop(0) if self.script else httpx.Response(200, json=OK_BODY)
-        if isinstance(item, Exception):
-            raise item
-        return item
-
-    @property
-    def calls(self) -> int:
-        return len(self.payloads)
+def _as(streaming: bool, answer: dict, kind: str = "completed") -> dict | list:
+    """*answer* as this way to ask gets it."""
+    return [{"type": f"response.{kind}", "response": answer}, "[DONE]"] if streaming else answer
 
 
-@pytest.fixture
-def transport(monkeypatch):
-    """Replace the AsyncClient so no socket is opened and sleeps are free."""
-    holder = {}
-
-    def install(script):
-        t = _Transport(script)
-        holder["t"] = t
-
-        class _FakeAsyncClient:
-            def __init__(self, *a, **kw): pass
-            async def __aenter__(self): return t
-            async def __aexit__(self, *a): return False
-
-        monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
-        return t
-
-    return install
+def _text(delta: str) -> dict:
+    return {"type": "response.output_text.delta", "delta": delta}
 
 
-class TestTransportErrors:
-    async def test_a_timeout_is_retried_and_then_succeeds(self, transport):
-        t = transport([httpx.TimeoutException("boom"), httpx.Response(200, json=OK_BODY)])
+def _orders(wire) -> list:
+    return [body.get("provider", {}).get("order") for body in wire.bodies]
+
+
+class TestTheAnswer:
+    @both
+    async def test_items_text_calls_backend_and_usage(self, wire, streaming):
+        items = [THOUGHT, message_item("Hallo"), CALL]
+        answer = responses_answer(*items, provider="Alpha Cloud", model="vendor/model-0301")
+        wire.answers = [_as(streaming, answer)]
+        client = _client()
+        hooks = Hooks(client)
+
+        result = await ask(client, streaming, MESSAGES)
+
+        assistant = result["assistant"]
+        assert assistant["content"] == "Hallo" and assistant["served_by"] == "Alpha Cloud"
+        assert assistant["tool_calls"] == [
+            {"id": "call_1", "type": "function", "function": {"name": "read", "arguments": '{"a": 1}'}}]
+        [block] = assistant["reasoning_details"]
+        assert (block["items"], block["model"], block["served_model"]) == (items, MODEL, "vendor/model-0301")
+        assert thinking_text(assistant) == "hm" and "reasoning_content" not in assistant
+        assert result["usage"] == {"prompt_tokens": 5, "completion_tokens": 1, "total_tokens": 6}
+        assert not {"finish_reason", "refusal"} & result.keys()
+        assert str(wire.requests[0].url).endswith("/responses") and wire.sent.get("stream", False) is streaming
+        [post] = hooks.post
+        assert len(hooks.pre) == 1 and post["response_data"] == answer and post["usage"] == result["usage"]
+        assert post["routing"] == {"selected": "Alpha Cloud"} and not post.get("error")
+
+    async def test_the_deltas_of_a_stream(self, wire):
+        wire.answers = [[{"type": "response.reasoning_text.delta", "delta": "h"},
+                         {"type": "response.reasoning_summary_text.delta", "delta": "m"}, _text("Hal"), _text("lo"),
+                         {"type": "response.function_call_arguments.delta", "output_index": 2, "delta": '{"a"'},
+                         {"type": "response.output_item.added", "item": {}}, {"elapsed_ms": 12},
+                         {"type": "response.completed", "response": responses_answer(message_item("Hallo"))}]]
+        events = [event async for event in _client().chat_tools_streaming(MESSAGES, [])]
+        assert events[:-1] == [
+            {"type": "thinking_delta", "delta": "h"}, {"type": "thinking_delta", "delta": "m"},
+            {"type": "content_delta", "delta": "Hal", "accumulated": "Hal"},
+            {"type": "content_delta", "delta": "lo", "accumulated": "Hallo"},
+            {"type": "tool_call_delta", "index": 2, "delta": {"function": {"arguments": '{"a"'}}}]
+        assert events[-1]["type"] == "final" and events[-1]["assistant"]["content"] == "Hallo"
+
+    async def test_the_details_and_the_cost_of_the_usage(self, wire):
+        wire.answers = [responses_answer(usage={
+            "input_tokens": 100, "output_tokens": 20, "cost": 0.0123, "is_byok": False,
+            "input_tokens_details": {"cached_tokens": 40, "cache_write_tokens": 60},
+            "output_tokens_details": {"reasoning_tokens": 3}})]
+        assert (await _client().chat_tools(MESSAGES, []))["usage"] == {
+            "prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120, "cost": 0.0123, "is_byok": False,
+            "prompt_tokens_details": {"cached_tokens": 40, "cache_write_tokens": 60},
+            "completion_tokens_details": {"reasoning_tokens": 3}}
+
+    @both
+    @pytest.mark.parametrize("details,reason", [
+        ({"reason": "max_output_tokens"}, "length"), ({"reason": "content_filter"}, "content_filter"),
+        ({"reason": "something_new"}, "something_new"), ({"reason": None}, "length"), (None, "length")])
+    async def test_a_cut_answer_says_so_and_stays(self, wire, streaming, details, reason):
+        body = responses_answer(CALL, status="incomplete", incomplete_details=details)
+        wire.answers = [_as(streaming, body, "incomplete")]
+        client = _client()
+        hooks = Hooks(client)
+        result = await ask(client, streaming, MESSAGES)
+        assert result["finish_reason"] == hooks.post[0]["finish_reason"] == reason
+        assert result["assistant"]["tool_calls"] and len(wire.bodies) == 1
+
+    @pytest.mark.parametrize("status", [{"status": "completed"}, {
+        "status": "incomplete", "incomplete_details": {"reason": "content_filter"}}], ids=["completed", "filtered"])
+    async def test_a_refusal_is_a_content_filters_end_and_says_why(self, wire, status):
+        wire.answers = [responses_answer({"type": "message", "content": [{"type": "refusal", "refusal": "I can't."}]},
+                                         **status)]
         result = await _client().chat_tools(MESSAGES, [])
-        assert t.calls == 2
-        assert result["assistant"]["content"] == "done"
+        assert (result["finish_reason"], result["refusal"]) == ("content_filter", "I can't.")
 
-    async def test_transport_errors_are_raised_once_exhausted(self, transport):
-        t = transport([httpx.TransportError("x")] * 5)
-        with pytest.raises(httpx.TransportError):
-            await _client(max_retries=2).chat_tools(MESSAGES, [])
-        assert t.calls == 3, "max_retries=2 means three attempts in total"
-
-
-class TestServerErrors:
-    async def test_a_500_is_retried(self, transport):
-        t = transport([httpx.Response(500, text="upstream"), httpx.Response(200, json=OK_BODY)])
-        await _client().chat_tools(MESSAGES, [])
-        assert t.calls == 2
-
-    async def test_a_500_becomes_a_typed_error_once_exhausted(self, transport):
-        transport([httpx.Response(503, text="down")] * 5)
-        with pytest.raises(LLMServerError) as exc:
-            await _client(max_retries=1).chat_tools(MESSAGES, [])
-        assert exc.value.status_code == 503
-
-
-class TestRateLimitAndTierDrop:
-    async def test_a_429_drops_the_flex_tier_and_retries(self, transport):
-        t = transport([httpx.Response(429, text="slow down"), httpx.Response(200, json=OK_BODY)])
-        await _client(service_tier="flex").chat_tools(MESSAGES, [])
-
-        assert t.calls == 2
-        assert t.payloads[0].get("service_tier") == "flex"
-        assert "service_tier" not in t.payloads[1], \
-            "the retry went out on the flex tier again"
-
-    async def test_the_tier_drop_does_not_consume_a_retry_slot(self, transport):
-        """The request changed substantially, so it is not a repeat."""
-        t = transport([httpx.Response(429, text="a"),   # drops the tier, free
-                       httpx.Response(500, text="b"),   # slot 1
-                       httpx.Response(500, text="c"),   # slot 2
-                       httpx.Response(200, json=OK_BODY)])
-        await _client(max_retries=2, service_tier="flex").chat_tools(MESSAGES, [])
-        assert t.calls == 4
-
-    async def test_a_429_without_a_tier_is_a_typed_rate_limit(self, transport):
-        transport([httpx.Response(429, text="too many")])
-        with pytest.raises(LLMRateLimitError) as exc:
-            await _client(service_tier=None).chat_tools(MESSAGES, [])
-        # EXACT type: LLMQuotaExhaustedError is a subclass, so pytest.raises
-        # alone would also pass if every 429 were classified as an exhausted
-        # quota - and the whole point of the branch is telling them apart.
-        assert type(exc.value) is LLMRateLimitError
-
-    @pytest.mark.parametrize("header,seconds", [("inf", None), ("6m0s", 360.0), ("2", 2.0)])
-    async def test_a_429_reads_retry_after_like_the_chat_client(self, transport, header, seconds):
-        """float() let inf through: "LLM blocked for infs" for every agent, and lost 6m0s."""
-        transport([httpx.Response(429, text="too many", headers={"retry-after": header})])
-        with pytest.raises(LLMRateLimitError) as exc:
-            await _client(service_tier=None).chat_tools(MESSAGES, [])
-        assert exc.value.retry_after == seconds
-
-    async def test_an_unreadable_answer_reaches_the_fallback_chain(self, transport):
-        transport([httpx.Response(200, text='{"outp')] * 3)
+    @pytest.mark.parametrize("answer", [
+        responses_answer(status="incomplete", output=[], incomplete_details={"reason": "max_output_tokens"}),
+        {"error": {"code": "invalid_prompt", "message": "no"}}], ids=["budget spent", "error"])
+    async def test_a_chat_that_brought_no_text_raises(self, wire, answer):
+        wire.answers = [answer]
         with pytest.raises(LLMServerError):
-            await _client(service_tier=None).chat_tools(MESSAGES, [])
+            await _client().chat(MESSAGES)
 
-    async def test_an_exhausted_quota_is_told_apart_from_a_rate_limit(self, transport):
-        """Different remedy: waiting helps for one, never for the other."""
-        transport([httpx.Response(429, text="quota exceeded for this project")])
-        with pytest.raises(LLMQuotaExhaustedError):
-            await _client(service_tier=None).chat_tools(MESSAGES, [])
+    async def test_an_entry_that_forbids_streams_is_asked_for_the_whole(self, wire):
+        wire.answers = [responses_answer()]
+        client = _client(capabilities=ModelCapabilitiesConfig(streaming=False))
+        assert [event["type"] async for event in client.chat_tools_streaming(MESSAGES, [])] == ["final"]
+        assert "stream" not in wire.sent
 
-    async def test_a_per_minute_throttle_naming_quota_is_no_exhausted_quota(self, transport):
-        """Google words its per-minute 429 "Resource has been exhausted (e.g. check quota)": a short wait helps."""
-        transport([httpx.Response(429, text="Resource has been exhausted (e.g. check quota). "
-                                            "quotaId: GenerateRequestsPerMinutePerProjectPerModel")])
-        with pytest.raises(LLMRateLimitError) as exc:
-            await _client(service_tier=None).chat_tools(MESSAGES, [])
-        assert type(exc.value) is LLMRateLimitError
+    def test_a_subclass_whose_transport_has_no_stream_says_so(self):
+        class OfAnSDK(OpenAIResponsesClient):
+            _STREAMS_SSE = False
 
-    async def test_retry_after_is_carried_into_the_error(self, transport):
-        transport([httpx.Response(429, text="slow", headers={"retry-after": "42"})])
-        with pytest.raises(LLMRateLimitError) as exc:
-            await _client(service_tier=None).chat_tools(MESSAGES, [])
-        assert type(exc.value) is LLMRateLimitError
-        assert exc.value.retry_after == 42.0
+        assert _client().supports_streaming() and not OfAnSDK(model="m", api_key="k").supports_streaming()
 
 
-class TestBackoffGrows:
-    """Exponential backoff against an overloaded provider is the property you
-    do not want to lose by accident. Every other test here runs with
-    retry_backoff=0.0 for speed, which leaves the formula unexercised - a
-    mutation to `backoff = 0` stayed green.
-    """
+class TestErrorsInAnAnswer:
+    ERROR = {"code": "invalid_request", "message": "bad tool schema"}
 
-    @pytest.fixture
-    def slept(self, monkeypatch):
-        values: list[float] = []
+    @both
+    @pytest.mark.parametrize("body", [{"error": ERROR}, {"status": "failed", "error": ERROR}])
+    async def test_one_that_stays_is_handed_on(self, wire, streaming, body):
+        wire.answers = [_as(streaming, {**body, "usage": {"input_tokens": 7, "output_tokens": 0}}, "failed")]
+        client = _client()
+        hooks = Hooks(client)
+        result = await ask(client, streaming, MESSAGES)
+        assert result["assistant"]["error"]["type"] == "upstream_error_invalid_request"
+        assert result["usage"]["prompt_tokens"] == 7
+        assert [post["error"] for post in hooks.post] == ["bad tool schema"] and len(wire.bodies) == 1
 
-        async def fake_sleep(self, seconds, token=None):
-            values.append(seconds)
+    @pytest.mark.parametrize("event", [{"type": "error", "error": ERROR}, {"type": "error", **ERROR}, {"error": ERROR}])
+    async def test_an_error_event_is_read_in_each_of_its_shapes(self, wire, event):
+        wire.answers = [[_text("Hal"), event]]
+        result = await ask(_client(), True, MESSAGES)
+        assert result["assistant"]["error"]["message"] == "bad tool schema"
 
-        monkeypatch.setattr(OpenAIResponsesClient, "_cancellable_sleep", fake_sleep)
-        return values
+    async def test_an_error_of_the_content_filter_keeps_that_name(self, wire):
+        """The agent loop goes on to the next model at once, by the type's first word."""
+        wire.answers = [{"error": {"code": "content_filter", "message": "blocked"}}]
+        result = await _client().chat_tools(MESSAGES, [])
+        assert result["assistant"]["error"]["type"] == "content_filter" and len(wire.bodies) == 1
 
-    async def test_each_retry_waits_longer_than_the_last(self, transport, slept):
-        transport([httpx.Response(500, text="a"), httpx.Response(500, text="b"),
-                   httpx.Response(200, json=OK_BODY)])
-        await _client(max_retries=2, retry_backoff=1.5).chat_tools(MESSAGES, [])
+    @both
+    @pytest.mark.parametrize("error,status", [
+        ({"code": "server_error", "message": "aborted"}, 0), ({"code": 502, "message": "bad gateway"}, 502), (None, 0)],
+        ids=["name", "number", "a failure without an error"])
+    async def test_one_that_may_pass_is_asked_again_and_then_raised(self, wire, streaming, error, status):
+        wire.answers = [_as(streaming, {"status": "failed", "error": error}, "failed")]
+        with pytest.raises(LLMServerError) as failed:
+            await ask(_client(), streaming, MESSAGES)
+        assert failed.value.status_code == status
+        assert len(wire.bodies) == 3 and wire.slept == [1.0, 2.0]
 
-        assert slept == [1.5, 3.0], "expected retry_backoff * 2**attempt"
+    async def test_the_text_of_a_failed_answer_is_none(self, wire):
+        wire.answers = [responses_answer(message_item("Hal"), status="failed"), responses_answer()]
+        assert await _client().chat(MESSAGES) == "ok"
 
-    async def test_a_transport_retry_waits_too(self, transport, slept):
-        """TWO retries on purpose: at attempt 0 the exponent is 1, so a single
-        retry cannot tell `backoff * 2**attempt` from a flat `backoff` - a
-        mutation removing the exponent stayed green against one retry."""
-        transport([httpx.TimeoutException("x"), httpx.TimeoutException("y"),
-                   httpx.Response(200, json=OK_BODY)])
-        await _client(max_retries=2, retry_backoff=2.0).chat_tools(MESSAGES, [])
+    @both
+    @pytest.mark.parametrize("body", [{}, {"status": "completed", "output": []}, {"output": None}, [], None, "<html>",
+                                      {"output": [{"type": "message", "content": "text"}], "usage": 3}])
+    async def test_what_holds_no_answer_is_asked_again(self, wire, streaming, body):
+        wire.answers = [httpx.Response(200, text=body if isinstance(body, str) else json.dumps(body)),
+                        _as(streaming, responses_answer())]
+        assert (await ask(_client(), streaming, MESSAGES))["assistant"]["content"] == "ok"
+        assert len(wire.bodies) == 2
 
-        assert slept == [2.0, 4.0]
+    async def test_a_body_cut_inside_a_character_is_asked_again(self, wire):
+        cut = json.dumps(responses_answer(message_item("ü")), ensure_ascii=False).encode()
+        wire.answers = [httpx.Response(200, content=cut[:cut.index("ü".encode()) + 1]), responses_answer()]
+        assert await _client().chat(MESSAGES) == "ok"
 
-    async def test_the_tier_drop_does_not_wait(self, transport, slept):
-        """It is not a repeat - the request changed, so there is nothing to
-        back off from."""
-        transport([httpx.Response(429, text="a"), httpx.Response(200, json=OK_BODY)])
-        await _client(service_tier="flex", retry_backoff=1.0).chat_tools(MESSAGES, [])
-
-        assert slept == []
-
-
-ENC_400 = "invalid_encrypted_content: reasoning item rs_abc is not usable"
+    async def test_nulls_where_the_format_has_values_cost_nothing(self, wire):
+        wire.answers = [responses_answer(
+            None, {"type": "message", "content": [None, {"type": "output_text", "text": None}]}, message_item("ok"),
+            usage={"input_tokens": None, "output_tokens": 2}, error=None, openrouter_metadata=None)]
+        result = await _client().chat_tools(MESSAGES, [])
+        assert result["assistant"]["content"] == "ok" and result["usage"]["total_tokens"] == 2
 
 
-class TestTheHealDoesNotUndoTheTierDrop:
-    """The branch the live crash came from.
+class TestAStreamThatEndsEarly:
+    async def test_it_is_asked_again(self, wire):
+        wire.answers = [[_text("Hal")], _as(True, responses_answer())]
+        events = [event async for event in _client().chat_tools_streaming(MESSAGES, [])]
+        assert [event["type"] for event in events] == ["content_delta", "stream_restart", "final"]
+        assert events[-1]["assistant"]["content"] == "ok"
 
-    `_tier_dropped` is WRITTEN in the 429 arm and READ only here, in the
-    encrypted-reasoning heal. The heal rebuilds the payload from scratch via
-    `_build_payload()`, which puts `service_tier` back - so without the flag
-    the healed request would go out on the very flex tier a 429 just told us
-    to leave.
+    async def test_then_what_came_is_handed_on_as_a_part(self, wire):
+        """An error would change the run's model over a broken connection."""
+        wire.answers = [[_text("Hal")]]
+        result = await ask(_client(max_retries=1), True, MESSAGES)
+        assert (result["assistant"]["content"], result["finish_reason"]) == ("Hal", "incomplete_stream")
+        assert len(wire.bodies) == 2
 
-    The original defect was the flag living inside the retry loop: a heal
-    after a 429 read it before assignment and raised UnboundLocalError. The
-    nine tests written first covered every arm EXCEPT this one, so the
-    mutation "move the declaration back into the loop" stayed green.
-    """
+    @pytest.mark.parametrize("then", ["hang", "drop"])
+    async def test_behind_the_last_event_nothing_is_awaited(self, then):
+        last = {"type": "response.completed", "response": responses_answer()}
+        async with Upstream(sse(f"data: {json.dumps(last)}\n\n".encode(), then=then)) as upstream:
+            client = _client(base_url=upstream.url, request_timeout=30, max_retries=0)
+            result = await asyncio.wait_for(ask(client, True, MESSAGES), 5)
+        assert result["assistant"]["content"] == "ok" and "finish_reason" not in result
 
-    async def test_a_heal_after_a_tier_drop_stays_on_the_standard_tier(self, transport):
-        t = transport([
-            httpx.Response(429, text="flex saturated"),   # drops the tier
-            httpx.Response(400, text=ENC_400),            # heals, rebuilds payload
-            httpx.Response(200, json=OK_BODY),
-        ])
-        await _client(service_tier="flex").chat_tools(MESSAGES, [])
+    async def test_a_stream_of_keep_alives_ends_at_the_silence_limit(self):
+        async with Upstream(sse(*[b": still here\n\n"] * 200, gap=0.02)) as upstream:
+            with pytest.raises(LLMConnectionError):
+                await ask(_client(base_url=upstream.url, max_retries=0, stream_silence_timeout=0.2), True, MESSAGES)
 
-        assert t.calls == 3
-        assert t.payloads[0].get("service_tier") == "flex"
-        assert "service_tier" not in t.payloads[1], "the drop was undone by the retry"
-        assert "service_tier" not in t.payloads[2],             "the heal rebuilt the payload and put the flex tier back"
 
-    async def test_a_heal_without_a_previous_429_works(self, transport):
-        """The literal live crash: the heal reads the flag on the first
-        attempt, where no 429 has ever set it."""
-        t = transport([httpx.Response(400, text=ENC_400),
-                       httpx.Response(200, json=OK_BODY)])
-        result = await _client(service_tier="flex").chat_tools(MESSAGES, [])
+class TestFailures:
+    @both
+    @pytest.mark.parametrize("failure,raised", [(refused(503, "down"), LLMServerError),
+                                                (httpx.ReadTimeout("slow"), LLMConnectionError),
+                                                (httpx.RemoteProtocolError("dropped"), LLMConnectionError)])
+    async def test_an_outage_is_waited_out_and_then_raised(self, wire, streaming, failure, raised):
+        wire.answers = [failure, _as(streaming, responses_answer())]
+        await ask(_client(), streaming, MESSAGES)
+        assert len(wire.bodies) == 2 and wire.slept == [1.0]
+        wire.answers = [failure]
+        with pytest.raises(raised):
+            await ask(_client(), streaming, MESSAGES)
+        assert len(wire.bodies) == 5 and wire.slept == [1.0, 1.0, 2.0]
 
-        assert t.calls == 2
-        assert result["assistant"]["content"] == "done"
-        assert t.payloads[1].get("service_tier") == "flex",             "no 429 happened, so the tier must survive the heal"
+    @both
+    async def test_a_refusal_is_not_repeated(self, wire, streaming):
+        wire.answers = [refused(404, "No endpoints found for this model")]
+        with pytest.raises(httpx.HTTPStatusError, match="No endpoints"):
+            await ask(_client(), streaming, MESSAGES)
+        assert len(wire.bodies) == 1
 
-    async def test_the_heal_does_not_consume_a_retry_slot(self, transport):
-        t = transport([httpx.Response(400, text=ENC_400),   # heal, free
-                       httpx.Response(500, text="a"),       # slot 1
-                       httpx.Response(500, text="b"),       # slot 2
-                       httpx.Response(200, json=OK_BODY)])
-        await _client(max_retries=2, service_tier=None).chat_tools(MESSAGES, [])
-        assert t.calls == 4
 
+class TestRateLimits:
+    @pytest.mark.parametrize("said,headers,raised,wait", [
+        ("too many", {}, LLMRateLimitError, None), ("too many", {"retry_after": "42"}, LLMRateLimitError, 42.0),
+        ("too many", {"retry_after": "6m0s"}, LLMRateLimitError, 360.0),
+        ("too many", {"retry_after": "inf"}, LLMRateLimitError, None),
+        ("quota exceeded for this project", {}, LLMQuotaExhaustedError, None),
+        ("You exceeded your current quota", {"retry_after": "20"}, LLMRateLimitError, 20.0),
+        ("Resource has been exhausted. quotaId: GenerateRequestsPerMinutePerProject", {}, LLMRateLimitError, None)])
+    async def test_one_of_the_gateway_is_the_agent_loops_to_wait_for(self, wire, said, headers, raised, wait):
+        wire.answers = [refused(429, said, **headers)]
+        with pytest.raises(LLMRateLimitError) as limited:
+            await _client().chat_tools(MESSAGES, [])
+        assert type(limited.value) is raised and limited.value.retry_after == wait
+        assert len(wire.bodies) == 1 and wire.slept == []
+
+    @both
+    async def test_one_inside_an_answer_is_waited_for(self, wire, streaming):
+        """An upstream's queue: full now, free within seconds."""
+        limited = _as(streaming, {"error": {"code": "rate_limit_exceeded", "message": "too many requests"}}, "failed")
+        wire.answers = [limited, limited, _as(streaming, responses_answer())]
+        assert (await ask(_client(retry_backoff=3.0), streaming, MESSAGES))["assistant"]["content"] == "ok"
+        assert wire.slept == [3.0, 6.0]
+
+    @both
+    @pytest.mark.parametrize("in_a_200", [False, True])
+    async def test_the_service_tier_goes_first_then_the_pin(self, wire, streaming, in_a_200):
+        limited = {"error": {"code": 429, "message": "slow down"}} if in_a_200 else refused(429, "slow down")
+        wire.answers = [limited, limited, _as(streaming, responses_answer())]
+        run = [*MESSAGES, ChatMessage(role="assistant", content="a", served_by="Alpha Cloud"), *MESSAGES]
+        await ask(_client(service_tier="flex", max_retries=0), streaming, run)
+        assert [body.get("service_tier") for body in wire.bodies] == ["flex", None, None]
+        assert _orders(wire) == [["alpha"], ["alpha"], None] and wire.slept == []
+
+
+def _turn(number: int, client: OpenAIResponsesClient, **fields) -> list[ChatMessage]:
+    """A tool turn with an encrypted item, as the client stored it."""
+    answer = client.new_answer()
+    answer.take({"output": [{**THOUGHT, "id": f"rs_{number}"}, {**CALL, "call_id": f"c{number}"}]})
+    return [ChatMessage(**answer.result()["assistant"], **fields),
+            ChatMessage(role="tool", tool_call_id=f"c{number}", content="r")]
+
+
+def _items(wire) -> list:
+    return [re.findall(r'"id": "rs_(\d)"', json.dumps(body["input"])) for body in wire.bodies]
+
+
+REFUSED = "The encrypted content for item rs_1 could not be verified."
+
+
+class TestRefusedReasoning:
+    """The items leave the request and the session, or each later step would be refused as well."""
+
+    @both
     @pytest.mark.parametrize("refusal", [
-        httpx.Response(400, text=ENC_400), httpx.Response(200, json={"error": {"message": ENC_400}})],
-        ids=["status", "body"])
-    async def test_the_healed_history_is_converted_off_the_event_loop_too(self, transport, refusal):
-        t = transport([refusal, httpx.Response(200, json=OK_BODY)])
-        client = _client(service_tier=None)
-        convert, threads = client._messages_to_input, []
-        client._messages_to_input = lambda *args: threads.append(threading.get_ident()) or convert(*args)
-        await client.chat_tools(MESSAGES, [])
+        refused(400, REFUSED), refused(400, '"code": "invalid_encrypted_content"'),
+        refused(404, "Your request contains encrypted reasoning or compaction content that was produced under a "
+                     "different model."),
+        refused(400, "Corrupted thought signature."),
+        refused(400, "Invalid `signature` in `thinking` block. The block is bound to a different conversation."),
+        *({"error": {"code": code, "message": "Provider returned error", "metadata": {"raw": REFUSED}}}
+          for code in (400, 502, "server_error"))])
+    async def test_the_request_goes_out_again_without_it(self, wire, streaming, refusal):
+        client = _client(max_retries=0, service_tier="flex")
+        hooks = Hooks(client)
+        run = [*MESSAGES, *_turn(1, client), *_turn(2, client)]
+        wire.answers = [refusal, _as(streaming, responses_answer())]
+        assert (await ask(client, streaming, run))["assistant"]["content"] == "ok"
+        assert _items(wire) == [["1", "2"], []] and wire.slept == []
+        assert [item["call_id"] for item in wire.bodies[1]["input"] if item["type"] == "function_call"] == ["c1", "c2"]
+        assert not any(message.reasoning_details for message in run)
+        assert hooks.pre[0]["payload"] == wire.bodies[0], "the report shows what went out first"
+        rest = [{name: value for name, value in body.items() if name != "input"} for body in wire.bodies]
+        assert rest[0] == rest[1]
 
-        assert t.calls == 2
+    async def test_the_healed_history_is_converted_off_the_event_loop_too(self, wire, monkeypatch):
+        client = _client()
+        convert, threads = client._messages_to_input, []
+        monkeypatch.setattr(client, "_messages_to_input", lambda *args: threads.append(threading.get_ident()) or convert(*args))
+        wire.answers = [refused(400, REFUSED), responses_answer()]
+        await client.chat([*MESSAGES, *_turn(1, client)])
         assert len(threads) == 2 and threading.get_ident() not in threads
 
-    async def test_the_heal_happens_only_once(self, transport):
-        """A second identical 400 must become a real error, not an endless
-        strip-and-retry."""
-        transport([httpx.Response(400, text=ENC_400)] * 4)
-        with pytest.raises(Exception) as exc:
-            await _client(max_retries=1, service_tier=None).chat_tools(MESSAGES, [])
-        assert not isinstance(exc.value, RecursionError)
+    async def test_a_dropped_tier_stays_dropped(self, wire):
+        client = _client(service_tier="flex")
+        wire.answers = [refused(429), refused(400, REFUSED), responses_answer()]
+        await client.chat([*MESSAGES, *_turn(1, client)])
+        assert [body.get("service_tier") for body in wire.bodies] == ["flex", None, None]
 
-
-BODY_429 = {"error": {"code": "rate_limit_exceeded", "message": "too many requests"}}
-
-
-class TestRateLimitInsideAnHttp200:
-    """OpenRouter proxies upstream errors as a body error inside a 200.
-
-    Surfacing that as an assistant error would trigger a persistent model
-    fallback for a condition that clears in seconds, so this arm backs off and
-    retries like the transport-level 429 - including its own one-shot flex
-    tier drop.
-    """
-
-    async def test_a_body_rate_limit_drops_the_tier_first(self, transport):
-        t = transport([httpx.Response(200, json=BODY_429),
-                       httpx.Response(200, json=OK_BODY)])
-        await _client(service_tier="flex").chat_tools(MESSAGES, [])
-
-        assert t.calls == 2
-        assert t.payloads[0].get("service_tier") == "flex"
-        assert "service_tier" not in t.payloads[1]
-
-    async def test_without_a_tier_it_backs_off(self, transport, monkeypatch):
-        slept: list[float] = []
-
-        async def fake_sleep(self, seconds, token=None):
-            slept.append(seconds)
-
-        monkeypatch.setattr(OpenAIResponsesClient, "_cancellable_sleep", fake_sleep)
-        transport([httpx.Response(200, json=BODY_429),
-                   httpx.Response(200, json=BODY_429),
-                   httpx.Response(200, json=OK_BODY)])
-
-        await _client(max_retries=2, retry_backoff=3.0,
-                      service_tier=None).chat_tools(MESSAGES, [])
-
-        assert slept == [3.0, 6.0], "body-429 must back off exponentially too"
-
-
-#: What the gateway answers when a history carries another model's reasoning
-#: items. Verbatim from production (2026-08-21) — including the status code,
-#: which is 404, not 400.
-CROSS_MODEL_BODY = (
-    '{"error":{"message":"Your request contains encrypted reasoning or '
-    'compaction content that was produced under a different model. Encrypted '
-    'payloads can only be replayed to the endpoint that created them."}}')
-
-SAMPLE_OUTPUT = [
-    {"type": "reasoning", "id": "rs_abc", "status": "completed",
-     "encrypted_content": "BLOB", "format": "openai-responses-api",
-     "summary": [{"type": "summary_text", "text": "thinking"}]},
-    {"type": "function_call", "id": "fc_1", "call_id": "call_1",
-     "name": "get_value", "arguments": "{}"},
-]
-
-
-def _poisoned_messages():
-    """A history carrying a foreign model's reasoning item — the shape the
-    gateway rejects. Built through the client's own formatter so the block is
-    the real thing, not a hand-drawn imitation."""
-    assistant = ChatMessage(**_client()._format_response({"output": SAMPLE_OUTPUT})["assistant"])
-    return [ChatMessage(role="user", content="hi"), assistant,
-            ChatMessage(role="tool", content="r", tool_call_id="call_1")]
-
-
-def _rejection(status: int, body: str) -> httpx.Response:
-    """A 4xx needs its request attached — the client builds an HTTPStatusError
-    from `response.request`, and a bare Response has none."""
-    return httpx.Response(status, text=body,
-                          request=httpx.Request("POST", "https://openrouter.ai/api/v1/responses"))
-
-
-class TestCrossModelReasoningRejection:
-    """The rejection that cost the most: a healable content problem wearing
-    the status code of a dead endpoint.
-
-    Measured over five days of production logs: ten of these, every one turned
-    into a persistent fallback onto a 4x-priced model, because the heal below
-    was gated on status 400 and on wording this body does not use.
-    """
-
-    async def test_it_heals_on_the_same_model_instead_of_raising(self, transport):
-        msgs = _poisoned_messages()
-        assert any(getattr(m, "reasoning_details", None) for m in msgs), \
-            "fixture is not poisoned — the test would prove nothing"
-        t = transport([_rejection(404, CROSS_MODEL_BODY), httpx.Response(200, json=OK_BODY)])
-
-        result = await _client().chat_tools(msgs, [])
-
-        assert result["assistant"]["content"] == "done"
-        assert t.calls == 2, "the healed request was never sent"
-        assert not any(i["type"] == "reasoning" for i in t.payloads[1]["input"]), \
-            "the retry replayed the very artifact that was rejected"
-        assert not any(getattr(m, "reasoning_details", None) for m in msgs), \
-            "session still poisoned — the next turn would be rejected again"
-
-    async def test_a_real_missing_model_404_still_reaches_the_fallback_chain(self, transport):
-        """The heal is gated on the BODY, not the status: 404 is also how the
-        gateway says 'no such model', and that one must keep raising so the
-        chain moves on."""
-        t = transport([_rejection(404, '{"error":{"message":"No endpoints found for model x"}}')])
+    @pytest.mark.parametrize("history", [True, False])
+    async def test_a_refusal_that_stays_is_raised(self, wire, history):
+        client = _client()
+        wire.answers = [refused(400, REFUSED)]
         with pytest.raises(httpx.HTTPStatusError):
-            await _client().chat_tools(MESSAGES, [])
-        assert t.calls == 1
+            await client.chat([*MESSAGES, *(_turn(1, client) if history else [])])
+        assert len(wire.bodies) == 1 + history
 
-    async def test_the_heal_fires_once_per_request(self, transport):
-        """A second rejection means stripping did not help. Raise instead of
-        circling on the same body."""
-        t = transport([_rejection(404, CROSS_MODEL_BODY), _rejection(404, CROSS_MODEL_BODY)])
-        with pytest.raises(httpx.HTTPStatusError):
-            await _client().chat_tools(_poisoned_messages(), [])
-        assert t.calls == 2
-
-
-class TestBodyLevelServerError:
-    """The gateway proxies its own 5xx as HTTP 200 with an error body — same
-    class as a status-code 5xx, delivered in a different envelope. It gets the
-    same treatment: retry here, instead of handing the caller an error whose
-    only lever is switching the model.
-
-    Production, five days: every body-level error carried code=server_error
-    ("stream closed with reason: error", "Upstream idle timeout exceeded",
-    "The operation was aborted") — all transient, none of them about the model.
-    """
-
-    BODY_SERVER_ERROR = {"error": {"code": "server_error",
-                                   "message": "stream closed with reason: error"}}
-
-    async def test_it_is_retried_on_the_same_model(self, transport):
-        t = transport([httpx.Response(200, json=self.BODY_SERVER_ERROR),
-                       httpx.Response(200, json=OK_BODY)])
-        result = await _client().chat_tools(MESSAGES, [])
-        assert t.calls == 2
-        assert result["assistant"]["content"] == "done"
-        assert "error" not in result["assistant"]
-
-    async def test_a_deterministic_refusal_is_not_retried(self, transport):
-        """A content filter answers the same way every time — repeating it
-        only delays the fallback chain that exists for exactly this case."""
-        t = transport([httpx.Response(200, json={"error": {"code": "content_filter",
-                                                           "message": "blocked"}}),
-                       httpx.Response(200, json=OK_BODY)])
-        result = await _client().chat_tools(MESSAGES, [])
-        assert t.calls == 1, "the refusal was repeated instead of handed to the chain"
-        assert result["assistant"]["error"]["type"] == "upstream_error_content_filter"
-
-    async def test_it_gives_up_after_the_retry_budget(self, transport):
-        """Exhausted retries surface as an upstream error — the model switch
-        is then the right answer, just not the first one."""
-        t = transport([httpx.Response(200, json=self.BODY_SERVER_ERROR)] * 3)
-        result = await _client(max_retries=2).chat_tools(MESSAGES, [])
-        assert t.calls == 3
-        assert result["assistant"]["error"]["type"] == "upstream_error_server_error"
-
-    async def test_it_backs_off_between_attempts(self, transport, monkeypatch):
-        slept: list[float] = []
-
-        async def fake_sleep(self, seconds, token=None):
-            slept.append(seconds)
-
-        monkeypatch.setattr(OpenAIResponsesClient, "_cancellable_sleep", fake_sleep)
-        transport([httpx.Response(200, json=self.BODY_SERVER_ERROR),
-                   httpx.Response(200, json=self.BODY_SERVER_ERROR),
-                   httpx.Response(200, json=OK_BODY)])
-        await _client(max_retries=2, retry_backoff=3.0).chat_tools(MESSAGES, [])
-        assert slept == [3.0, 6.0]
+    async def test_after_a_released_pin_first_what_its_backend_signed(self, wire):
+        """The rest still verifies where the request goes now."""
+        client = _client()
+        run = [*MESSAGES, *_turn(1, client, served_by="Alpha Cloud"), *_turn(2, client, served_by="Beta Cloud")]
+        wire.answers = [refused(404, "No endpoints found"), refused(400, REFUSED), refused(400, REFUSED),
+                        responses_answer()]
+        await client.chat(run)
+        assert _orders(wire) == [["beta"], None, None, None]
+        assert _items(wire) == [["1", "2"], ["1", "2"], ["1"], []]
 
 
-class TestReasoningRejectionDetection:
-    """The detector's tolerance. Too narrow and a healable rejection escapes
-    as a dead endpoint (what happened); too wide and an unrelated 404 gets
-    stripped and repeated instead of moving down the chain."""
-
-    @pytest.mark.parametrize("body", [
-        "The encrypted content for item rs_x could not be verified",
-        '"code": "invalid_encrypted_content"',
-        "Corrupted thought signature.",
-        "Your request contains encrypted reasoning or compaction content",
-        "content that was produced under a different model",
-        # Claude's thinking replayed behind an edited history
-        "Invalid `signature` in `thinking` block. The block is bound to a different conversation.",
-    ])
-    def test_known_rejections_are_recognised(self, body):
-        assert OpenAIResponsesClient._is_reasoning_artifact_rejection(body)
-
-    @pytest.mark.parametrize("body", [
-        "Invalid request: missing field input",
-        "No endpoints found for model foo/bar",
-        "Insufficient credits",
-    ])
-    def test_unrelated_errors_are_not(self, body):
-        assert not OpenAIResponsesClient._is_reasoning_artifact_rejection(body)
+class TestACallLeftOut:
+    async def test_a_turn_that_lost_a_call_is_rebuilt(self, wire):
+        """Its items would bring back the call, to which no result exists."""
+        client = _client()
+        answer = client.new_answer()
+        answer.take({"output": [THOUGHT, CALL, {**CALL, "id": "fc_2", "call_id": "call_2"}]})
+        turn = ChatMessage(**answer.result()["assistant"])
+        turn.tool_calls = turn.tool_calls[:1]
+        wire.answers = [responses_answer()]
+        await client.chat([*MESSAGES, turn, ChatMessage(role="tool", tool_call_id="call_1", content="r")])
+        assert [(item["type"], item.get("call_id")) for item in wire.sent["input"][1:]] == [
+            ("function_call", "call_1"), ("function_call_output", "call_1")]
 
 
-class TestAReleasedPinHealsOnlyWhatItsBackendSigned:
-    """Gemini behind OpenRouter: a Vertex fallback pins the next call to Vertex,
-    which 404s on flex; the released retry goes to AI Studio, which refuses the
-    Vertex-signed items. The full reset also threw away the AI Studio chain the
-    retry's backend could still read."""
+class TestAnotherHost:
+    async def test_it_gets_nothing_of_the_gateways(self, wire, caplog):
+        wire.answers = [responses_answer()]
+        client = _client(base_url="https://llm.example/v1", provider_routing={"order": ["alpha"]}, plugins=[{"id": "web"}])
+        await client.chat([*MESSAGES, ChatMessage(role="assistant", content="a", served_by="Alpha Cloud"), *MESSAGES])
+        assert not {"provider", "plugins", "session_id"} & wire.sent.keys()
+        assert caplog.text.count("NOT sent") == 2
 
-    @staticmethod
-    def _history():
-        def turn(served_by, item_id, call_id):
-            output = [{**SAMPLE_OUTPUT[0], "id": item_id}, {**SAMPLE_OUTPUT[1], "call_id": call_id}]
-            assistant = _client(model="google/gemini-x")._format_response({"output": output})["assistant"]
-            return [ChatMessage(**{**assistant, "served_by": served_by}),
-                    ChatMessage(role="tool", content="r", tool_call_id=call_id)]
-        return [ChatMessage(role="user", content="hi"),
-                *turn("Google AI Studio", "rs_studio", "call_1"),
-                *turn("Google Vertex", "rs_vertex", "call_2")]
-
-    @pytest.fixture
-    def pinned(self, monkeypatch):
-        from plugins.llm_openai_compat import openrouter_routing as module
-
-        async def pin(routing, messages, base_url, verify, recent_backend=None):
-            return {"order": ["google-vertex"], "allow_fallbacks": False}
-        monkeypatch.setattr(module, "routing_pinned_to_last_backend", pin)
-
-    @staticmethod
-    def _items(payload):
-        return [i.get("id") for i in payload["input"] if i.get("type") == "reasoning"]
-
-    async def test_the_released_backends_items_go_and_the_rest_stays(self, transport, pinned):
-        msgs = self._history()
-        t = transport([_rejection(404, '{"error":{"message":"No endpoints found"}}'),
-                       _rejection(400, "Corrupted thought signature."),
-                       httpx.Response(200, json=OK_BODY)])
-
-        await _client(model="google/gemini-x").chat_tools(msgs, [])
-
-        assert t.calls == 3
-        assert self._items(t.payloads[1]) == ["rs_studio", "rs_vertex"], "fixture: the retry carried no items"
-        assert self._items(t.payloads[2]) == ["rs_studio"]
-        assert msgs[1].reasoning_details and not msgs[3].reasoning_details
-
-    async def test_a_second_refusal_still_gets_the_full_reset(self, transport, pinned):
-        msgs = self._history()
-        t = transport([_rejection(404, '{"error":{"message":"No endpoints found"}}'),
-                       _rejection(400, "Corrupted thought signature."),
-                       _rejection(400, "Corrupted thought signature."),
-                       httpx.Response(200, json=OK_BODY)])
-
-        await _client(model="google/gemini-x").chat_tools(msgs, [])
-
-        assert t.calls == 4
-        assert self._items(t.payloads[3]) == []
-        assert not any(m.reasoning_details for m in msgs)
-
-class TestA200WithoutOutput:
-    """`{}` or `"output": []` used to become content "", which the loop finally
-    took as the final answer."""
-
-    @pytest.mark.parametrize("body", [{}, {"status": "completed", "output": []}])
-    async def test_it_is_retried_and_then_typed(self, transport, body):
-        t = transport([httpx.Response(200, json=body)] * 5)
-        with pytest.raises(LLMServerError, match="without output"):
-            await _client(max_retries=1).chat_tools(MESSAGES, [])
-        assert t.calls == 2
-
-    async def test_a_retry_that_answers_is_the_answer(self, transport):
-        t = transport([httpx.Response(200, json={"output": []}), httpx.Response(200, json=OK_BODY)])
-        result = await _client().chat_tools(MESSAGES, [])
-        assert t.calls == 2 and result["assistant"]["content"] == "done"
-
-    async def test_an_incomplete_one_is_left_to_the_loop(self, transport):
-        """A budget spent before any output: the loop says so, a retry would spend it again."""
-        t = transport([httpx.Response(200, json={"status": "incomplete", "output": [],
-                                                 "incomplete_details": {"reason": "max_output_tokens"}})])
-        await _client().chat_tools(MESSAGES, [])
-        assert t.calls == 1
+    @pytest.mark.parametrize("base_url,tool,strict", [
+        ("https://api.openai.com/v1", {}, False), ("https://api.openai.com/v1", {"strict": True}, True),
+        ("https://openrouter.ai/api/v1", {"strict": True}, True), ("https://openrouter.ai/api/v1", {}, None)])
+    async def test_openai_takes_a_schema_as_strict_unless_told(self, wire, base_url, tool, strict):
+        wire.answers = [responses_answer()]
+        await _client(base_url=base_url).chat_tools(MESSAGES, [{"type": "function", "function": {
+            "name": "f", "parameters": {"type": "object", "properties": {}}, **tool}}])
+        assert wire.sent["tools"][0].get("strict") is strict

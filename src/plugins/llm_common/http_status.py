@@ -1,19 +1,4 @@
-"""Which HTTP statuses a provider call should try again.
-
-Every client here reaches its provider through Cloudflare, and Cloudflare
-answers with its own 52x range when the origin is the problem: 520 is the
-catch-all for an unexpected origin response, 521-524 name the origin being
-down, refusing, unreachable or too slow. All of them are transient by
-definition, and none of them is a 5xx the origin itself sent.
-
-They belong next to the classic 429/50x because leaving them out is not a
-missing retry but a hard failure: the client raises, and a caller that fans
-out loses the whole series to one flaky call. Measured on the decisions
-endpoint (2026-09-23): a 520 under six concurrent calls, dead on the spot.
-
-529 is "overloaded": TypeSafe's API reference names it beside 429 as the one
-to retry with backoff, and Anthropic uses the code the same way.
-"""
+"""What a refused call says: whether to try again, after how long, and what an error inside a 200 body means."""
 from __future__ import annotations
 
 import math
@@ -24,9 +9,10 @@ from typing import Any, Optional
 
 from .quota import quota_exhausted
 
-__all__ = ["RETRYABLE_STATUS", "body_error", "body_rate_limit", "retry_after_seconds"]
+__all__ = ["RETRYABLE_STATUS", "body_error", "body_rate_limit", "error_words", "retry_after_seconds"]
 
-#: Worth another attempt: rate limit, origin 5xx, Cloudflare's 52x range, overload.
+#: Worth another attempt: rate limit, 5xx, 520-524 (Cloudflare: the origin is down, unreachable or too slow) and 529
+#: (overloaded, at Anthropic and TypeSafe).
 RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 529})
 
 #: Whole markers only: a bare "rate" is in "generate" and "moderate" too, and no wait helps those errors.
@@ -43,6 +29,16 @@ def body_error(body: dict) -> Any:
     return choice.get("error")
 
 
+def error_words(error: Any) -> str:
+    """What an ``error`` says, an object or only a text. A gateway's own message is often only "Provider returned
+    error": what the upstream said stands in ``metadata.raw``."""
+    if not isinstance(error, dict):
+        return str(error or "")
+    metadata = error.get("metadata")
+    raw = metadata.get("raw") if isinstance(metadata, dict) else None
+    return ": ".join(str(part) for part in (error.get("message"), raw) if part)
+
+
 def body_rate_limit(error: Any) -> Optional[str]:
     """What the ``error`` of a 200 body says when it is its upstream's 429 (``quota_exhausted`` tells the cap from the
     throttle), else None.
@@ -54,10 +50,7 @@ def body_rate_limit(error: Any) -> Optional[str]:
         error = {"message": error}
     code, message = str(error.get("code") or ""), str(error.get("message") or "")
     if code == "429":
-        # OpenRouter's own message is "Provider returned error"; which limit it was stands in the upstream's text.
-        metadata = error.get("metadata")
-        raw = metadata.get("raw") if isinstance(metadata, dict) else None
-        return ": ".join(str(part) for part in (message, raw) if part) or code
+        return error_words(error) or code
     if code.isdecimal():
         refused = len(code) == 3 and code[0] == "4"   # not by int(), which raises for a number of 5,000 digits
         said, limited = message, not refused and _RATE_LIMIT_WORDS.search(message)

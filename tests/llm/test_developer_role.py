@@ -523,8 +523,7 @@ def test_the_responses_payload_marks_no_part_not_even_the_note(declared):
     (measured 2026-09-22); Anthropic places it on the last block itself. So
     no item may carry a marker -- the note on neither rung -- and the key
     sits on the body. That a note ending the input then carries the
-    automatic breakpoint is the route's known cost, see
-    OpenAIResponsesClient._lower_developer_items.
+    automatic breakpoint is the route's known cost.
     """
     from plugins.llm_openai_compat.openai_responses_client import OpenAIResponsesClient
     client = OpenAIResponsesClient(
@@ -896,7 +895,6 @@ def _sent_on(path: str) -> list | None:
     """What the request on ``path`` puts on the wire for ``_wake_between_notes``:
     the real request method, with only the transport replaced."""
     import asyncio
-    from unittest.mock import patch as mock_patch
 
     if path == "responses":
         from plugins.llm_openai_compat.openai_responses_client import OpenAIResponsesClient
@@ -904,67 +902,13 @@ def _sent_on(path: str) -> list | None:
         return client._build_payload(_wake_between_notes(), None)["input"]
 
     if path.startswith("httpx"):
-        from plugins.llm_openai_compat.httpx_client import HTTPXOpenAIClient
-        seen: dict = {}
+        from plugins.llm_common.tests.llm_upstream import ask
+        from plugins.llm_openai_compat.tests.compat_wire import Route, scripted
 
-        class _Resp:
-            status_code = 200
-            text = "{}"
-            headers: dict = {}
-
-            @staticmethod
-            def json():
-                return {"choices": [{"message": {"role": "assistant", "content": "ok"}}], "usage": {}}
-
-        class _Stream:
-            status_code = 200
-            headers: dict = {}
-
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *a):
-                return False
-
-            async def aiter_lines(self):
-                yield "data: [DONE]"
-
-            async def aiter_bytes(self, chunk_size=None):
-                yield b"data: [DONE]\n\n"
-
-            async def aread(self):
-                return b"{}"
-
-        class _Client:
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *a):
-                return False
-
-            async def aclose(self):
-                return None
-
-            async def post(self, url=None, headers=None, json=None, **kw):
-                seen["payload"] = json
-                return _Resp()
-
-            def stream(self, method=None, url=None, headers=None, json=None, **kw):
-                seen["payload"] = json
-                return _Stream()
-
-        async def request():
-            client = HTTPXOpenAIClient(api_key="k", model="openai/gpt-5.1",
-                                       base_url="https://openrouter.ai/api/v1")
-            if path == "httpx_streaming":
-                async for _ in client._make_request_streaming(_wake_between_notes(), None):
-                    pass
-            else:
-                await client._make_request_non_streaming(_wake_between_notes(), None)
-
-        with mock_patch("httpx.AsyncClient", lambda **kw: _Client()):
-            asyncio.run(request())
-        return seen.get("payload", {}).get("messages")
+        route, streaming = Route("chat"), path == "httpx_streaming"
+        with scripted(route.ok(streaming)) as wire:
+            asyncio.run(ask(route.client(streaming), streaming, _wake_between_notes()))
+        return wire.sent["messages"]
 
     tools = [{"type": "function", "function": {"name": "f", "parameters": {}}}]
 

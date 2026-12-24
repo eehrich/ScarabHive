@@ -120,7 +120,9 @@ async def read_events(response: Any, cancellation_token: Any = None, read_timeou
                 continue
             if body is not None and line.strip() and not line.startswith((":", "event:", "id:", "retry:")):
                 body.append(line)
-            if silence_limit and time.monotonic() - last_event > silence_limit:
+            # Any other line begins an event, whose data is still to come.
+            idle = not line.strip() or line.startswith(":")
+            if idle and silence_limit and time.monotonic() - last_event > silence_limit:
                 raise httpx.ReadTimeout(
                     f"Stream stalled - no event for {silence_limit:g}s, only keep-alives")
     if body:

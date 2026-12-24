@@ -93,6 +93,17 @@ def test_env_key_is_trimmed(monkeypatch):
     assert resolve(None)[0] == "fake-openrouter"
 
 
+@pytest.mark.parametrize("key", ["fake-one\nfake-two", "fake\x01key", "fake-k\u00e4y"])
+def test_a_key_no_header_can_carry_is_refused_by_name_alone(monkeypatch, key):
+    with pytest.raises(ValueError, match="api_key of the model entry") as explicit:
+        resolve(None, api_key=key)
+    monkeypatch.setenv("OPENROUTER_API_KEY", key)
+    with pytest.raises(ValueError, match="OPENROUTER_API_KEY") as from_env:
+        resolve(None)
+    for err in (explicit, from_env):
+        assert "fake" not in str(err.value)
+
+
 def test_local_endpoint_of_another_wire_gets_no_key():
     assert resolve("http://laya:8000/v1", local_fallback=False) == ("", "http://laya:8000/v1")
 

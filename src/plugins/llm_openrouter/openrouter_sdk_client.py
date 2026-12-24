@@ -1,6 +1,6 @@
 """OpenRouter's official Python SDK as the transport of the Responses route, to be compared with plain httpx.
 
-``OpenRouterSDKClient`` is ``OpenAIResponsesClient`` with ``_post`` replaced: payload, parsing, retries and heals are
+``OpenRouterSDKClient`` is ``OpenAIResponsesClient`` with ``_open`` replaced: payload, parsing, retries and heals are
 the sibling's, so a comparison measures the transport alone.
 
 The SDK is used for the request only. The answer is read from the raw body: the SDK's typed result loses the whole
@@ -12,17 +12,20 @@ and ``_post`` compares the body about to leave with the payload it was given.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import ssl
-from typing import Any, Optional
+from typing import Any, AsyncIterator, Optional
 
 import httpx
 import pydantic
 
 from agent_system.llm.models import LLMServerError
-from plugins.llm_openai_compat.httpx_client import routing_on_the_wire
+from agent_system.llm.retry_utils import execute_with_cancellation
+from plugins.llm_common.transport import http_client, refusal_error
 from plugins.llm_openai_compat.openai_responses_client import OpenAIResponsesClient
+from plugins.llm_openai_compat.openrouter_routing import routing_on_the_wire
 
 logger = logging.getLogger(__name__)
 
@@ -136,9 +139,16 @@ class OpenRouterSDKClient(OpenAIResponsesClient):
             kwargs["input"] = [_with_image_detail(item) for item in kwargs["input"]]
         return kwargs
 
-    async def _post(self, client: httpx.AsyncClient, url: str,
-                    payload: dict) -> httpx.Response:
-        """One request through the SDK, the raw response back. *url* is unused: the SDK builds it from ``server_url``."""
+    @contextlib.asynccontextmanager
+    async def _open(self, body: dict[str, Any], cancellation_token) -> AsyncIterator[httpx.Response]:
+        async with http_client(self.base_url, self.timeout_config.for_httpx(), self._verify) as http:
+            response = await execute_with_cancellation(self._post(http, body), cancellation_token)
+            if response.status_code >= 300:
+                raise await refusal_error(response)
+            yield response
+
+    async def _post(self, client: httpx.AsyncClient, payload: dict) -> httpx.Response:
+        """One request through the SDK, the raw response back."""
         from openrouter import OpenRouter
         from openrouter import errors as or_errors
         from openrouter.utils.retries import BackoffStrategy, RetryConfig
@@ -158,39 +168,30 @@ class OpenRouterSDKClient(OpenAIResponsesClient):
             if lost:
                 raise self._refused(f"the SDK would not send {lost.lstrip('.')!r} as given")
 
-        # The hooks are taken back: the client is the loop's and serves the next attempt, too.
-        previous_hooks = dict(client.event_hooks)
-        client.event_hooks = {
-            **previous_hooks,
-            "request": [*previous_hooks.get("request", []), _refuse_a_loss],
-            "response": [*previous_hooks.get("response", []), _capture],
-        }
+        client.event_hooks = {"request": [_refuse_a_loss], "response": [_capture]}
+        sdk = OpenRouter(
+            api_key=self.api_key,
+            client=_NO_SYNC_CLIENT,
+            async_client=client,
+            server_url=self.base_url,
+            retry_config=no_retries,
+        )
         try:
-            sdk = OpenRouter(
-                api_key=self.api_key,
-                client=_NO_SYNC_CLIENT,
-                async_client=client,
-                server_url=self.base_url,
-                retry_config=no_retries,
-            )
-            try:
-                await sdk.responses.send_async(
-                    # asks which backend answered, as the sibling's _headers()
-                    x_open_router_metadata="enabled" if self._is_openrouter else None,
-                    **kwargs)
-            except pydantic.ValidationError as e:
-                # Raised while the SDK types the arguments, before anything is sent.
-                first = e.errors()[0] if e.errors() else {}
-                raise self._refused(f"the SDK refuses the request as built: {str(first.get('input'))[:200]}") from None
-            except or_errors.OpenRouterError as e:
-                # Carries the response, also for a 200 the typed model refuses; none when the connection died
-                # before the headers.
-                raw = getattr(e, "raw_response", None)
-                if raw is None:
-                    raise httpx.TransportError(f"{type(e).__name__}: {e}") from e
-                return raw
-        finally:
-            client.event_hooks = previous_hooks
+            await sdk.responses.send_async(
+                # asks which backend answered, as the sibling's headers do
+                x_open_router_metadata="enabled" if self._is_openrouter else None,
+                **kwargs)
+        except pydantic.ValidationError as e:
+            # Raised while the SDK types the arguments, before anything is sent.
+            first = e.errors()[0] if e.errors() else {}
+            raise self._refused(f"the SDK refuses the request as built: {str(first.get('input'))[:200]}") from None
+        except or_errors.OpenRouterError as e:
+            # Carries the response, also for a 200 the typed model refuses; none when the connection died
+            # before the headers.
+            raw = getattr(e, "raw_response", None)
+            if raw is None:
+                raise httpx.TransportError(f"{type(e).__name__}: {e}") from e
+            return raw
 
         if not captured:  # pragma: no cover — SDK always goes through httpx
             raise httpx.TransportError(

@@ -42,6 +42,8 @@ class ChatCompletionsAnswer:
         self.error: Any = None
         #: Every chunk's fields beside the choices, the last one's word first (OpenRouter names its backend there).
         self.envelope: dict[str, Any] = {}
+        #: The answer as it was sent, when it came whole.
+        self.body: Optional[dict[str, Any]] = None
         self._names = {"provider": provider, "model": model}
         self._choice_error: Any = None
         self._begun = False
@@ -77,7 +79,7 @@ class ChatCompletionsAnswer:
         except NETWORK_ERRORS:
             if not (self.finish_reason or self._choice_error):
                 raise
-        self._require_answer()
+        self.require_answer()
 
     def feed(self, event: str) -> list[dict[str, Any]]:
         """Take in one event, or a whole body; returns the deltas it brings the caller."""
@@ -89,11 +91,12 @@ class ChatCompletionsAnswer:
             self._no_json = self._no_json or event[:_QUOTED]
             return []
         try:
-            return self._feed_object(data)
+            return self.take(data)
         except (AttributeError, TypeError) as error:  # a text where the format has an object
             raise AnswerFailed(f"unreadable answer: {event[:_QUOTED]}", **self._names) from error
 
-    def _feed_object(self, data: dict[str, Any]) -> list[dict[str, Any]]:
+    def take(self, data: dict[str, Any]) -> list[dict[str, Any]]:
+        """:meth:`feed`, for one that is decoded already."""
         self.envelope.update((key, value) for key, value in data.items()
                              if value is not None and key not in ("choices", "error"))
         self.usage = data.get("usage") or self.usage
@@ -102,6 +105,8 @@ class ChatCompletionsAnswer:
         if error := data.get("error"):
             self._over = True
             self.error = None if complete else error
+            if not self._begun:
+                self.body = data
         choice = next((choice for choice in data.get("choices") or () if isinstance(choice, dict)), None)
         if choice is None:
             return []
@@ -113,6 +118,8 @@ class ChatCompletionsAnswer:
         # A server may send the message so far beside each delta.
         whole = choice.get("delta") is None and choice.get("message") is not None
         self._streamed = self._streamed or not whole
+        if whole:
+            self.body = data
         return self._feed_message(choice["message"] if whole else choice.get("delta") or {}, whole)
 
     def _feed_message(self, message: dict[str, Any], whole: bool) -> list[dict[str, Any]]:
@@ -194,7 +201,7 @@ class ChatCompletionsAnswer:
         return bool(self._calls) and all(map(whole, self._calls))
 
     @property
-    def _failure(self) -> Any:
+    def failure(self) -> Any:
         """The upstream's error when it failed, not merely ended."""
         if self.error or not (self._choice_error or self.finish_reason == "error"):
             return self.error
@@ -202,9 +209,9 @@ class ChatCompletionsAnswer:
             return None
         return self._choice_error or {"code": self.native_finish_reason, "message": "the upstream ended with an error"}
 
-    def _require_answer(self) -> None:
+    def require_answer(self) -> None:
         """Raise when another attempt may bring what is missing here."""
-        if failure := self._failure:
+        if failure := self.failure:
             if passes := passing_failure(failure, **self._names):
                 raise passes
         elif not self._begun and self._no_json:
@@ -215,7 +222,7 @@ class ChatCompletionsAnswer:
     def result(self, retried: bool = False) -> dict[str, Any]:
         """The answer as a client returns it; *retried* tells the agent loop that asking once more was tried."""
         usage = {"usage": self.usage} if self.usage else {}
-        if failure := self._failure:
+        if failure := self.failure:
             return {"assistant": error_answer(failure, retried), **usage}
         assistant: dict[str, Any] = {"role": "assistant", "content": self.text}
         if self.thinking and not thinking_text_from_details(self._details):  # OpenRouter sends it in both

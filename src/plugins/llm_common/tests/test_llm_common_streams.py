@@ -130,8 +130,9 @@ async def test_silence_longer_than_the_read_timeout_ends_the_stream():
     assert seen == ["one"]
 
 
-async def test_keep_alives_alone_end_the_stream_at_the_silence_limit(clock):
-    keep_alives = [b": working\n\n", clock.pass_(4)] * 100
+@pytest.mark.parametrize("line", [b": working\n\n", b": working\n", b"\n"])
+async def test_keep_alives_alone_end_the_stream_at_the_silence_limit(clock, line):
+    keep_alives = [line, clock.pass_(4)] * 100
     seen = []
     async with _answer(b"data: x\n", *keep_alives) as response:
         with pytest.raises(httpx.ReadTimeout, match="no event for 10s, only keep-alives"):
@@ -150,6 +151,12 @@ async def test_events_reset_the_silence_limit_and_a_slow_reader_is_no_silence(cl
             seen.append(data)
             clock.pass_(60)()
     assert seen == ["x", "y"]
+
+
+async def test_an_event_that_comes_after_a_pause_is_no_silence(clock):
+    """Its first line names it, the data follows."""
+    late = [b"data: x\n\n", clock.pass_(11), b"event: message\ndata: y\n\n"]
+    assert await _read(read_events, *late, silence_limit=10) == ["x", "y"]
 
 
 async def test_the_watch_leaves_no_task_behind():

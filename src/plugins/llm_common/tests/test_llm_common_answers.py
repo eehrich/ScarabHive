@@ -2,7 +2,7 @@
 import pytest
 
 from agent_system.llm.models import LLMServerError
-from plugins.llm_common.answers import answer_text, passing_failure
+from plugins.llm_common.answers import answer_text, error_answer, passing_failure
 
 
 @pytest.mark.parametrize("result, text", [
@@ -31,11 +31,17 @@ def test_what_is_no_answer_raises(result, said):
 
 @pytest.mark.parametrize("error, status", [
     ({"code": 429, "message": "m"}, 429), ({"code": 500, "message": "m"}, 500), ({"code": "server_error"}, 0),
-    ({"code": "x", "type": "server_error"}, 0), ("upstream timeout", 0), ({}, 0),
+    ({"code": "x", "type": "server_error"}, 0), ("upstream timeout", 0), ({}, 0), ({"code": 408, "message": "m"}, 408),
 ])
 def test_an_upstream_error_that_passes(error, status):
     failure = passing_failure(error, provider="p", model="m")
     assert (failure.status_code, failure.provider, failure.model) == (status, "p", "m") and str(failure)
+
+
+def test_what_the_upstream_said_stands_beside_the_words_of_the_gateway():
+    error = {"code": 502, "message": "Provider returned error", "metadata": {"raw": "no " + "x" * 10_000}}
+    for said in (str(passing_failure(error)), error_answer(error)["error"]["message"]):
+        assert said.startswith("Provider returned error: no xxx") and len(said) == 2000
 
 
 @pytest.mark.parametrize("error", [

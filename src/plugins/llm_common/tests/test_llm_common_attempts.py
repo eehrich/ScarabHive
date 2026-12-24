@@ -9,6 +9,7 @@ from agent_system.core.cancellation import CancellationToken
 from agent_system.llm.models import (
     LLMClient, LLMConnectionError, LLMQuotaExhaustedError, LLMRateLimitError, LLMServerError,
 )
+from plugins.llm_common.answers import AnswerFailed
 from plugins.llm_common.attempts import Attempts
 from plugins.llm_common.request_end import RequestReport
 from plugins.llm_common.tests.llm_upstream import Hooks
@@ -84,7 +85,7 @@ async def test_a_request_that_is_not_streamed_gives_its_final_alone():
 
 @pytest.mark.parametrize("error, raised", [
     (status_error(500), LLMServerError), (status_error(503), LLMServerError), (status_error(408), httpx.HTTPStatusError),
-    (LLMServerError("empty"), LLMServerError), (httpx.ReadTimeout("slow"), LLMConnectionError),
+    (AnswerFailed("empty"), LLMServerError), (httpx.ReadTimeout("slow"), LLMConnectionError),
     (ssl.SSLError(1, "bad record mac"), LLMConnectionError),
 ], ids=["500", "503", "408", "no answer", "timeout", "tls record"])
 async def test_what_passes_is_asked_again_and_then_raised_typed(error, raised):
@@ -108,7 +109,8 @@ async def test_a_timeout_that_was_as_long_as_allowed_is_not_waited_out_again():
     (status_error(400), httpx.HTTPStatusError), (status_error(401), httpx.HTTPStatusError),
     (httpx.UnsupportedProtocol("no scheme"), LLMConnectionError), (KeyError("choices"), LLMServerError),
     (LLMConnectionError("a web page"), LLMConnectionError), (httpx.InvalidURL("port"), LLMServerError),
-], ids=["400", "401", "no scheme", "a bug", "typed already", "no URL"])
+    (LLMServerError("nothing was sent"), LLMServerError),
+], ids=["400", "401", "no scheme", "a bug", "typed already", "no URL", "never sent"])
 async def test_what_does_not_pass_is_raised_at_once(error, raised):
     client = Client()
     with pytest.raises(raised):
@@ -216,6 +218,17 @@ async def test_every_retry_and_the_end_reach_the_hooks_and_only_the_end_has_the_
     assert retry["finish_reason"] == "retry" and retry["error"] == "[RETRY 1/4] Connection lost: gone"
     assert not retry.get("usage")
     assert end["finish_reason"] == "stop" and end["usage"] is None, "the usage of a failed attempt was booked"
+
+
+async def test_a_retry_shows_the_answer_that_was_none():
+    class Showing(Attempts):
+        def reported(self, answer):
+            return {"response_data": {"text": answer.text}}
+
+    client = Client()
+    hooks = Hooks(client)
+    await run(["Hal", httpx.ReadError("gone")], ["da"], client=client, attempts=Showing)
+    assert [info["response_data"] for info in hooks.post] == [{"text": "Hal"}, {"text": "da"}]
 
 
 class Picky(Attempts):

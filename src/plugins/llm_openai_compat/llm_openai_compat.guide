@@ -72,11 +72,12 @@ Its default endpoint is api.openai.com.
 Difference | openai_httpx | openai_responses
 default base_url | https://api.openai.com/v1 | https://openrouter.ai/api/v1
 reasoning_details_mode default | keep_last | keep_all
-thinking_budget | sent as reasoning.max_tokens when no thinking_level is set | ignored, with a warning
-max_tokens is sent as | max_tokens | max_output_tokens
+thinking_budget | sent as reasoning.max_tokens when no thinking_level is set (not to api.openai.com, which has no field for it) | ignored, with a warning
+max_tokens is sent as | max_tokens; to api.openai.com max_completion_tokens | max_output_tokens
+thinking_level is sent as | reasoning.effort; to api.openai.com reasoning_effort | reasoning.effort
 safety_identifier | not sent | sent
 OpenRouter app name (X-Title, HTTP-Referer per agent) | sent | not sent
-retries (see below) | 1 retry on 5xx and transport errors, 2 backed-off 429 retries | 2 retries on 5xx and transport errors, none on a plain 429
+retries (see below) | 1 after a 5xx or a lost connection, 2 after a 429 | 2 after a 5xx or a lost connection, none after an HTTP 429
 stored on the assistant message | reasoning_details as the gateway sent them | one block with all output items
 @{body}
 
@@ -89,10 +90,11 @@ ignores the other's stored reasoning and starts a fresh chain.
 
 The keys of a model entry these providers read. Everything else in
 @{tt}LLMModelConfig@{utt} is either handled by the core (@{tt}extends@{utt},
-profiles) or not read here. A key that belongs to another provider's dialect
-(@{tt}thinking_request_shape@{utt}, and @{tt}assistant_reasoning_field@{utt}
-on openai_responses) is logged as "not wired ... will be ignored" when the
-client is built.
+profiles) or not read here. A key that only other routes know
+(@{tt}thinking_request_shape@{utt}, @{tt}modalities@{utt},
+@{tt}enable_prompt_caching@{utt}, @{tt}safety_identifier@{utt} on
+openai_httpx, @{tt}assistant_reasoning_field@{utt} on openai_responses) is
+logged as "not wired ... will be ignored" when the client is built.
 
 @{table}
 Key | Route | Default | What the client does with it
@@ -105,9 +107,9 @@ max_tokens | both | none | output cap; 0 or unset sends nothing
 temperature | both | none | sent only when no reasoning field is sent (httpx: neither thinking_level nor thinking_budget; Responses: no thinking_level)
 thinking_level | both | none | reasoning.effort (none, minimal, low, medium, high, xhigh, max)
 thinking_budget | httpx | none | reasoning.max_tokens, only without thinking_level
-include_thoughts | -- | -- | no request field on either route (httpx warns)
+include_thoughts | Responses | false | with a thinking_level other than none: reasoning.summary auto (httpx warns)
 parallel_tool_calls | both | true | sent as given; null leaves the field out
-service_tier | both | none | sent as given (flex, priority, ...); dropped for the retry after a rate limit in the body (openai_httpx) or any 429 (openai_responses)
+service_tier | both | none | sent as given (flex, priority, ...); dropped for the rest of the call after a rate limit
 capabilities | both | all defaults | streaming decides the path; image_input, audio_input, video_input gate media; structured_output allows response formats; developer_role; default_api_type must be chat_completions on openai_httpx
 safety_settings | both | none | list of {category, threshold}, sent whenever set
 tool_schema_dialect | both | json_schema | gemini_function_declarations strips what Gemini's function declarations reject
@@ -162,7 +164,9 @@ The failure names the host and the variable; set @{tt}api_key:
 ${YOUR_VARIABLE}@{utt} on the entry. A missing gateway key therefore never
 sends the OpenAI key to a third party. Note that @{tt}${VAR}@{utt} of an
 unset variable expands to an empty string, which counts as "no key", as
-does a key of only whitespace.
+does a key of only whitespace. A key with a line break or another character
+inside it that no header can carry is refused, by the name of its place, never
+with its text.
 
 The batch backends are the exception: they always talk to api.openai.com, with
 the entry's @{tt}api_key@{utt} where the entry is for that host, else with
@@ -170,6 +174,8 @@ OPENAI_API_KEY. An @{tt}openai_responses@{utt} entry without base_url is one
 for OpenRouter.
 
 TLS verification follows the app's setting (@{tt}network.ssl_verify@{utt}).
+A proxy in @{tt}HTTP_PROXY@{utt} / @{tt}HTTPS_PROXY@{utt} is used, with
+@{tt}NO_PROXY@{utt} as usual.
 @endnode
 
 @node timeouts "Timeouts and streaming"
@@ -204,15 +210,17 @@ wins over the system read timeout. A @{tt}read@{utt} in the entry's own
 
 @{h2}What read means
 
-@{bullet}@{b}openai_httpx, streaming:@{ub} the longest gap between two pieces
-of the stream. A gap longer than that is a stalled stream and is retried
-like a dropped connection. The connection also sends TCP keep-alives (on
-Linux after 15 s idle, every 15 s, 5 probes), so a long thinking pause is not
-cut by a firewall.
-@{bullet}@{b}openai_responses, streaming:@{ub} the socket's read timeout,
-the same thing in practice.
+@{bullet}@{b}Streaming:@{ub} the longest gap between two pieces of the
+stream. A gap longer than that is a stalled stream and is retried like a
+dropped connection. The time the caller takes for a piece does not count.
 @{bullet}@{b}Not streaming:@{ub} the longest silence while the endpoint
-generates the whole answer -- a long answer needs a long read timeout.
+generates the whole answer -- a long answer needs a long read timeout. No
+limit holds for the call as a whole: an endpoint that keeps sending
+something, such as blank lines, keeps it open. Leave streaming on for long
+answers.
+@{bullet}The connection sends TCP keep-alives (where the platform lets it:
+after 15 s idle, every 15 s, 5 probes), so a long thinking pause is not cut
+by a firewall. Through a proxy it does not.
 
 @{h2}stream_silence_timeout
 
@@ -226,20 +234,21 @@ chunks included.
 
 @{h2}How a stream ends
 
-@{bullet}An answer whose finish reason has arrived is kept, however the
-stream ends after it (missing @{tt}[DONE]@{utt}, stall, dropped connection).
+@{bullet}An answer whose finish reason (Responses: whose terminal event) has
+arrived is kept, however the stream ends after it (missing
+@{tt}[DONE]@{utt}, stall, dropped connection, an error).
 @{bullet}openai_httpx: a stream that ends without @{tt}[DONE]@{utt} and
 without a finish reason is handed over as it is, with finish reason
-@{tt}incomplete_stream@{utt}.
+@{tt}incomplete_stream@{utt}. One that drops or stalls there is retried.
+@{bullet}A server that answers a streamed request with one JSON object is
+read all the same.
 @{bullet}openai_responses: a stream without a terminal event
 (@{tt}response.completed@{utt}, @{tt}.incomplete@{utt} or
 @{tt}.failed@{utt}) is retried; when the retries are spent, the text that
 arrived is handed over with finish reason @{tt}incomplete_stream@{utt}.
-@{bullet}A run cancelled while a piece of the stream is being handed out
-stops before the client waits for the next one; one cancelled while the
-client waits stops when the next bytes arrive (a keep-alive comment is
-enough). The cancellation reaches the agent as a cancellation, never as an
-answer.
+@{bullet}A cancelled run stops at once: before the first byte, in a silent
+stream and in a retry's wait. The cancellation reaches the agent as a
+cancellation, never as an answer.
 @endnode
 
 @node retries "Retries and self-healing"
@@ -252,48 +261,48 @@ scratch: when the caller has already received deltas of the failed attempt,
 the stream first sends one @{tt}{"type": "stream_restart"}@{utt} chunk, and
 the caller drops what it has shown of that attempt.
 
-@{h2}openai_httpx
+@{h2}When the request can be changed
 
-Up to three attempts in all, shared by every kind of retry below.
-
-@{table}
-What happened | What the client does
-HTTP 429 | up to 2 retries; wait: Retry-After seconds up to 60 (a longer ask is not waited for: the error goes to the fallback chain at once), else 60 s x 1.5^attempt, plus 0-50 % jitter; no wait when an OpenRouter pin was released. Then LLMQuotaExhaustedError if the body says "quota" or "exhausted", else LLMRateLimitError
-HTTP 5xx | 1 retry after 1 s (none if a pin was released), then LLMServerError
-any other error chunk, or finish reason @{tt}error@{utt}, in a stream | not an answer: retried like a dropped stream, from scratch, then LLMConnectionError
-429 inside an HTTP 200 body (error code 429 or rate-limit wording) | same schedule as a 429, and the retry drops service_tier (flex to standard). Streaming: then LLMRateLimitError; not streaming: an answer carrying upstream_error_429
-connect/read timeout, dropped or stalled stream, network error | 1 retry after 1 s, then LLMConnectionError
-404 under an OpenRouter pin | pin released, retried at once
-400 "encrypted content ... rs_..." (status or body) | two healing retries: drop the named reasoning item, then all reasoning_details -- in the request AND in the session, so the next turn does not hit it again
-400 "thought signature" (status), or any 400 in a body, with Gemini signatures in the request | one retry with Google's bypass token in place of each signature
-Gemini MALFORMED_FUNCTION_CALL without tool calls, or a function call leaked as text (not streaming) | 1 retry after 1 s
-@{body}
-
-@{h2}openai_responses
-
-Up to three attempts; some retries below cost no attempt, because the
-request changes.
+A refusal that names something in the request sends it again at once without
+it. Such an attempt uses up none of the retries below, and each change is made
+once per call:
 
 @{table}
-What happened | What the client does
-connect/read timeout, network error | 2 retries after 2 s and 4 s, then the httpx error itself
-HTTP 5xx | 2 retries after 2 s and 4 s (none if a pin was released), then LLMServerError
-HTTP 429 | once: drop service_tier and retry (no attempt used); once: release an OpenRouter pin and retry (no attempt used); then at once LLMQuotaExhaustedError / LLMRateLimitError -- no backed-off 429 retries on this route
-404 under an OpenRouter pin | pin released, retried (no attempt used)
-400 or 404 rejecting replayed reasoning (encrypted content, thought signature, "produced under a different model"), or such a rejection inside a 200 body | once: all reasoning artifacts stripped from the session, request rebuilt (no attempt used)
-stream without a terminal event | 2 retries after 2 s, then the partial text (see timeouts)
-body that is no JSON | 2 retries after 2 s, then the JSON error
-rate limit inside a 200 body | drop service_tier once (no attempt used), then retries with 2 s, 4 s
-server_error inside a 200 body | 2 retries after 2 s, 4 s
-any other error inside a 200 body | handed to the agent as an answer carrying the error (see errors)
+What came back | What changes
+a rate limit (HTTP 429, or 429 inside a 200) | service_tier is dropped, for its queue may be the full one; if it comes again, the OpenRouter pin is released
+404 under an OpenRouter pin | the pin is released
+404 that no endpoint is under the price wish | the pins are released; with none, preferred_max_price is dropped (see @{" OpenRouter routing " link openrouter})
+400 that the model name is not valid, under a model pin (openai_responses) | the alias is asked again
+400 or 404 that refuses replayed reasoning (encrypted content that no longer verifies, "produced under a different model", on openai_responses also a damaged thought signature), as a status or inside a 200 | the refused reasoning is taken out of the request AND the session, so the next turn does not meet it again: on openai_httpx first the item the refusal names, then all; on openai_responses first what a released backend had signed, then all
+any other 400, or a damaged thought signature, on openai_httpx with Gemini signatures in the request | Google's bypass token stands in for each signature
 @{body}
 
-A rate-limit error after openai_httpx's own 429 retries is marked as
-retried, so the agent loop skips its short same-model retry
-(@{tt}rate_limit_retry_seconds@{utt}); the one from openai_responses is not,
-so the loop may wait and ask the same model once more. The agent server's
-own fallback chain (@{tt}llm_profile@{utt} with more than one profile) takes
-over where these retries end; see
+@{h2}When it cannot
+
+@{table}
+What happened | openai_httpx | openai_responses
+HTTP 429 | 2 retries after the wait it asks for (Retry-After, the reset of the limit that was hit, or a wait named in the text), else after 60 s; up to a quarter more, so that agents refused together do not return together. Then LLMRateLimitError | LLMRateLimitError at once: the agent loop has a wait of its own
+429 inside an HTTP 200 | the same | 2 retries after 2 s and 4 s (or the wait it asks for), up to a quarter more; then LLMRateLimitError
+429 naming a wait over 60 s | LLMRateLimitError at once, with that wait as retry_after | the same
+429 of a spent quota (credits, a day's quota) | LLMQuotaExhaustedError at once | the same
+HTTP 5xx or 408, or such an error inside a 200 | 1 retry after 1 s, then LLMServerError (408: httpx.HTTPStatusError) | 2 retries after 2 s and 4 s, then the same
+timeout, dropped or stalled stream, network error | 1 retry after 1 s, then LLMConnectionError | 2 retries after 2 s and 4 s, then the same
+a 200 without an answer: no JSON, no choices or output, an upstream error that may pass | 1 retry after 1 s, then LLMServerError | 2 retries after 2 s and 4 s, then the same
+a function call that came malformed or as text (Gemini) | the same | --
+a stream without its terminal event | an answer (see @{" Timeouts and streaming " link timeouts}) | 2 retries after 2 s and 4 s, then the text that came
+any other status (400, 401, 402, 403, 404, ...) | httpx.HTTPStatusError at once | the same
+a refused certificate, a base_url that is none | LLMConnectionError at once | the same
+any other error inside a 200 | an answer that carries the error (see @{" Errors " link errors}) | the same
+@{body}
+
+A failure under an OpenRouter pin releases it, and that retry goes out without
+a wait -- not when no connection stood or the model's call came malformed,
+which say nothing about the backend.
+
+An error after a waited-out 429 is marked as retried, so the agent loop skips
+its short same-model retry (@{tt}rate_limit_retry_seconds@{utt}). The agent
+server's own fallback chain (@{tt}llm_profile@{utt} with more than one
+profile) takes over where these retries end; see
 @{" Writing an agent " link scarabhive/agentdev}.
 @endnode
 
@@ -303,7 +312,8 @@ over where these retries end; see
 @{h2}Asking for it
 
 @{tt}thinking_level@{utt} is sent as @{tt}reasoning: {effort: <level>}@{utt}
-on both routes. On openai_httpx, @{tt}thinking_budget@{utt} is sent as
+on both routes; Chat Completions at api.openai.com calls it
+@{tt}reasoning_effort@{utt}. On openai_httpx, @{tt}thinking_budget@{utt} is sent as
 @{tt}reasoning: {max_tokens: <n>}@{utt} -- only without a level, because
 OpenRouter takes one or the other. Without either, no reasoning field is sent
 and the model's default applies. On openai_responses, @{tt}include_thoughts@{utt}
@@ -340,8 +350,7 @@ strip | none | endpoints that refuse them
 
 When a compaction or summary rewrote the history, the chain before it is
 gone: openai_responses rebuilds such a message from its text and tool calls
-(a fresh chain), openai_httpx with keep_all drops its blocks -- except while
-that turn's tool calls are still open.
+(a fresh chain), openai_httpx with keep_all drops its blocks.
 
 @{tt}assistant_reasoning_field: reasoning_content@{utt} (openai_httpx) puts
 the thinking text on every assistant message, an empty string where there is
@@ -409,9 +418,10 @@ assistant message (@{tt}served_by@{utt}) and reported to the hooks.
 winning per key.
 @{bullet}@{b}A price wish.@{ub} @{tt}preferred_max_price@{utt} (same shape as
 @{tt}max_price@{utt}, $ per million tokens) travels as @{tt}max_price@{utt}.
-When no endpoint is under it the gateway answers 404; the call is then sent
-once more without it (a @{tt}max_price@{utt} of the entry's own, a hard limit,
-stays) and a warning is logged. @{tt}max_price@{utt} alone is a limit: over it
+When no endpoint is under it the gateway answers 404; the pin is then
+released, for another backend may be under it, and if that brings a 404 as
+well the call is sent without the wish (a @{tt}max_price@{utt} of the entry's
+own, a hard limit, stays). @{tt}max_price@{utt} alone is a limit: over it
 the call fails.
 @{bullet}@{b}The pin.@{ub} A request goes to the backend that answered the
 run's latest turn, or -- for a run without one -- the backend that answered
@@ -421,9 +431,9 @@ prompt cache lives, else 30; 0 turns this off), as @{tt}order: [that one],
 allow_fallbacks: false@{utt}. That backend holds the prompt cache and is the
 only one that can verify the reasoning the run replays. A configured
 @{tt}order@{utt} that does not list the backend is left alone. When the
-pinned backend refuses (a 429, a 5xx that is retried, a 404; inside a 200
-body a rate limit on openai_httpx, a server error on openai_responses), the
-pin is released and the retry goes out as configured. The
+pinned backend fails or refuses (a 429, a 5xx, a 404, as a status or inside
+a 200; a timeout, a dropped or stalled stream), the pin is released and the
+retry goes out as configured. The
 gateway's backend names are translated to routing slugs from its
 @{tt}/providers@{utt} list, reloaded at most every ten minutes; until it
 loads, nothing is pinned.
@@ -436,7 +446,8 @@ stored reasoning block records it); a refusal sends the retry to the alias
 again. A run without a turn of its own starts at the alias.
 @{bullet}@{tt}plugins@{utt} (context-compression, response-healing, ...)
 are passed through verbatim, and only here -- on another endpoint they are
-not sent, with a warning when the client is built.
+not sent, with a warning when the client is built. The same goes for
+@{tt}provider_routing@{utt}.
 @{bullet}openai_httpx also names the agent to OpenRouter (@{tt}X-Title@{utt}
 and an @{tt}HTTP-Referer@{utt} ending in the agent's name), so each agent is
 a row of its own in OpenRouter's activity list.
@@ -457,20 +468,18 @@ from these reports (@{" Hooks " link scarabhive/hooks},
 
 @{table}
 The request ended with | post_llm_response carries
-an answer | usage, finish reason, served_by; response_data when not streamed
+an answer | usage, finish reason, served_by; response_data on openai_responses and where the answer was not streamed
 a retry | an error @{tt}[RETRY n/m] ...@{utt}, finish reason retry, no usage
-a refusal after the retries | the error (@{tt}HTTP 400: ...@{utt}, @{tt}Rate limit: ...@{utt}, @{tt}Request timed out: ...@{utt}, @{tt}Network/protocol error: Upstream error in stream: ...@{utt}, ...), no usage
-a cancellation while the request was out | the error @{tt}Request cancelled during streaming@{utt} (or @{tt}cancelled@{utt}); on openai_httpx the usage too, when its chunk had arrived
-a cancellation during a retry wait | the error @{tt}Request cancelled during retry wait@{utt}, after the retry's row
-a cancellation before it was sent | the error @{tt}Request cancelled by user@{utt} (openai_httpx)
-a stream the caller stopped reading | the error @{tt}stream abandoned by the caller@{utt}
+a refusal or a lost connection after the retries | the error (@{tt}HTTP 400: ...@{utt}, @{tt}Rate limit exceeded: ...@{utt}, @{tt}Network/protocol error: ...@{utt}, ...), and the usage when the failed answer named one
+an answer that carries an error | its message, and the usage
+a cancellation | the error @{tt}Request cancelled ...@{utt}, and the usage when it had arrived
+a stream the caller stopped reading | the error @{tt}stream abandoned by the caller@{utt}, and the usage when it had arrived
 anything unexpected | the exception's text
 @{body}
 
 A cancelled stream is billed for what the provider generated, but its usage
 usually comes last, so the report mostly has none: the tokens of a cancelled
-call are missing from the figures. On openai_responses every attempt is
-reported as a request of its own, so each attempt has a pair of rows.
+call are missing from the figures.
 
 @{h2}The usage
 
@@ -496,12 +505,11 @@ decides from the type whether to fall back to the next profile of the chain
 
 @{table}
 Raised | When
-LLMRateLimitError | 429 after the retries (openai_httpx), 429 after at most a tier drop and a pin release (openai_responses), a streamed body-level 429 after the retries
-LLMQuotaExhaustedError | the same, with "quota" or "exhausted" in the body
-LLMServerError | 5xx after the retries
-httpx.HTTPStatusError | any other 4xx, streamed or not; the message is @{tt}HTTP <status>: <body start>@{utt}. Also (status 400) a streamed body-level 400 that no healing applies to: @{tt}Unrecoverable body-400 in stream: ...@{utt}
-LLMConnectionError | openai_httpx: timeout, stall, network error (a damaged TLS record, a raw ssl.SSLError, included) or an upstream error mid-stream, after the retries; a certificate that fails verification or a URL without a scheme at once, without a retry
-httpx.TimeoutException / TransportError / ssl.SSLError | openai_responses: the same, untyped
+LLMRateLimitError | a rate limit after the retries (see @{" Retries " link retries}); retry_after holds the wait it asked for
+LLMQuotaExhaustedError | a spent quota
+LLMServerError | a 5xx, a 200 without an answer or an upstream's passing error after the retries; anything unforeseen while the request is out
+httpx.HTTPStatusError | any other status, streamed or not; the message is @{tt}HTTP <status>: <body start>@{utt}
+LLMConnectionError | a timeout, a stall or a network error (a damaged TLS record included) after the retries; a certificate that fails verification or a URL without a scheme at once
 asyncio.CancelledError | the run was cancelled
 ValueError at build time | no key for the endpoint; an unknown dialect value
 NotImplementedError at build time | openai_httpx with capabilities.default_api_type other than chat_completions
@@ -509,20 +517,20 @@ NotImplementedError at build time | openai_httpx with capabilities.default_api_t
 
 @{h2}Errors that come as an answer
 
-Some failures arrive as an answer with an empty text and an
-@{tt}error@{utt} on the assistant message, which the agent server treats as
-an upstream failure of that model:
+An error inside an HTTP 200 that another attempt would only repeat arrives as
+an answer with an empty text and an @{tt}error@{utt} of type
+@{tt}upstream_error_<code>@{utt} on the assistant message (one whose code
+starts with @{tt}content_filter@{utt} keeps it as its type). The agent server
+treats it as an upstream failure of that model. A call that returns only text
+(@{tt}chat()@{utt}) raises LLMServerError for it, as it does for a filtered
+answer and one cut off before its first word.
 
-@{bullet}an error inside an HTTP 200 body that no retry covers (not
-streamed, or on openai_responses): @{tt}upstream_error_<code>@{utt};
-@{bullet}a content filter without tool calls (openai_httpx):
-@{tt}content_filter_<native reason>@{utt};
-@{bullet}a response openai_httpx cannot parse:
-@{tt}response_format_error@{utt}.
+An answer a content filter stopped has finish reason
+@{tt}content_filter@{utt}, and so has a model's refusal, with its words in
+@{tt}refusal@{utt}.
 
 An answer cut off by its output cap has finish reason @{tt}length@{utt}
-(Responses: @{tt}max_output_tokens@{utt} and a missing reason both map to
-it), a filtered Responses answer @{tt}content_filter@{utt}.
+(Responses: @{tt}max_output_tokens@{utt} and a missing reason both map to it).
 @endnode
 
 @node batch "Batch, speech and images"
@@ -625,8 +633,11 @@ a warning.
 
 @{h2}Media
 
-@{bullet}openai_httpx sends audio and video parts only when the entry
-declares @{tt}audio_input@{utt} / @{tt}video_input@{utt}.
+@{bullet}openai_httpx sends audio and video parts (video as
+@{tt}video_url@{utt}) when the entry declares @{tt}audio_input@{utt} /
+@{tt}video_input@{utt}, else a note with the reason.
+@{bullet}For a Claude model an image over 5 MB as base64 text or over 3000
+pixels a side is made smaller, on both routes.
 @{bullet}openai_responses replaces an image without @{tt}image_input@{utt},
 audio without @{tt}audio_input@{utt}, and any video (the Responses API has
 no video item) by a visible note such as
@@ -642,7 +653,8 @@ Tool schemas go out as the agent built them; with
 Gemini refuses (additionalProperties, default, format, title, anyOf, oneOf,
 ...) are removed first. @{tt}tool_choice@{utt} is @{tt}auto@{utt}. On
 openai_responses every tool carries @{tt}parameters@{utt}, @{tt}{}@{utt} for
-none.
+none, and to api.openai.com @{tt}strict: false@{utt} unless the tool says
+otherwise: OpenAI takes a missing one for true.
 
 @{h2}Structured output
 

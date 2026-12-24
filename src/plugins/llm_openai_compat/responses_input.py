@@ -1,53 +1,26 @@
-"""Input building for the Responses API: a ChatMessage list becomes the ``input`` item list --
-content parts, dropped media, developer items, the verbatim replay of earlier reasoning items."""
-
+"""The ``input`` items of a Responses request: content parts, media left out, earlier turns replayed as they came."""
 from __future__ import annotations
 
 import json
 import logging
 from typing import TYPE_CHECKING, Any, Optional
 
-from agent_system.llm.cache_key import (
-    strip_cache_breakpoints,
-)
-from agent_system.llm.message_roles import (
-    ASSISTANT,
-    DEVELOPER,
-    NOTE_CLOSE,
-    NOTE_OPEN,
-    SYSTEM,
-    TOOL,
-    USER,
-    as_note,
-    conversation_opener,
-    notes_that_ask,
-    resolve_rung,
-    rung_for_position,
-)
+from agent_system.llm.cache_key import strip_cache_breakpoints
+from agent_system.llm.message_roles import ASSISTANT, DEVELOPER, SYSTEM, TOOL, USER
 from agent_system.llm.models import ContentPart, content_as_text, leave_out, read_part
 from agent_system.utils.fields import field_of
 from agent_system.utils.multimodal_media import MediaLimits, fit_part
-from agent_system.utils.reasoning_artifacts import (
-    RESPONSES_ITEMS_FORMAT,
-    carries_proof,
-)
-from plugins.llm_common.model_dialects import (
-    reasoning_replay_flags,
-)
+from agent_system.utils.reasoning_artifacts import RESPONSES_ITEMS_FORMAT, carries_proof
+from plugins.llm_common.model_dialects import reasoning_replay_flags
 from plugins.llm_common.openai_utils import input_audio_item, media_address, media_limits
 
 if TYPE_CHECKING:
     from .openai_responses_client import OpenAIResponsesClient
 
-# one logger for the client, as before the split
-logger = logging.getLogger("plugins.llm_openai_compat.openai_responses_client")
+logger = logging.getLogger(__name__)
 
-
-#: Audio containers the Responses input item officially accepts (openai SDK
-#: ``ResponseInputAudioParam.format``: Literal["mp3", "wav"]). Other containers
-#: are passed through with a warning — the receiving bridge (OpenRouter ->
-#: Gemini) accepts more than OpenAI's own literal, and a loud 400 beats
-#: silently dropping the audio.
+#: The containers OpenAI documents for ``input_audio``. Another one goes out with a warning: a gateway's backend may take
+#: it, and a refusal is better than audio that is silently missing.
 RESPONSES_AUDIO_FORMATS = ("mp3", "wav")
 
 
@@ -68,15 +41,13 @@ class ResponsesInputMixin:
         return media_limits(self.model, self.base_url, self.prompt_cache_marker_style)
 
     def _drop_media(self: "OpenAIResponsesClient", part: ContentPart, reason: str) -> dict:
-        """A visible note in the place of media that cannot be sent, counted in ``dropped_media_parts``.
-
-        Never the payload as text: the model would judge a cut-off base64 string and answer with confidence.
-        """
+        """The text that says a media part is missing. Never the payload as text, which a model reads and judges as if
+        it had heard it."""
         self.dropped_media_parts += 1
         return {"type": "input_text", "text": leave_out(part, reason, model=self.model)}
 
     def _content_to_parts(self: "OpenAIResponsesClient", content: Any, role: str) -> Any:
-        """Message content in Responses form: a string as it is, a list as input_text / input_image / input_audio."""
+        """The content as Responses parts; a string stays one."""
         if not isinstance(content, list):
             return content if content is not None else ""
         return [wire for item in content for wire in self._input_items(item)]
@@ -117,83 +88,14 @@ class ResponsesInputMixin:
             return self._drop_media(part, "the Responses API has no video input item")
         return self._drop_media(part, "unknown kind of content")
 
-    @property
-    def _developer_rung(self: "OpenAIResponsesClient") -> str:
-        # The Responses API has the role itself -- a declaration can only lower
-        # it, for a gateway that forwards to a backend without one.
-        return resolve_rung(getattr(self.capabilities, "developer_role", None),
-                            ceiling=DEVELOPER, default=DEVELOPER,
-                            route=f"the Responses API at {self.base_url}")
-
-    def _lower_developer_items(self: "OpenAIResponsesClient", items: list) -> None:
-        """Put every developer item on the rung this route uses.
-
-        LAST, after the cache markers (see _build_payload). Claude on this
-        route does not depend on that order any more: its one top-level
-        cache_control lands on the last block, whatever the role. A step that
-        ends on a note (the step budget) therefore reads nothing from the
-        cache -- measured 2026-09-22, and the Chat Completions route with its
-        explicit breakpoints shows the same.
-
-        Only the user rung touches the content: there the role no longer says
-        what the text is, so the tags have to. Parts are wrapped part by part
-        rather than stringified, so an image inside a note survives.
-
-        A NOTE THAT ASKS (the last, and later the one the model answered) AND
-        THE ONE THE CONVERSATION OPENS ON ARE SPECIAL CASES, whatever the rung
-        says (``message_roles.notes_that_ask``) -- ``message_roles.rung_for_position``
-        decides that and carries the measurement. Every route needs it, so it
-        does not live here.
-        """
-        rung = self._developer_rung
-        asking = notes_that_ask(items)
-        opener = conversation_opener(items)
-        for item in items:
-            item.pop("injected_by", None)  # read by conversation_opener, never sent
-            if item.get("role") != DEVELOPER:
-                continue
-            item["role"] = rung_for_position(rung, last=id(item) in asking, opens=item is opener)
-            if item["role"] != USER:
-                continue
-            content = item.get("content")
-            if isinstance(content, list):
-                item["content"] = [{"type": "input_text", "text": NOTE_OPEN}, *content,
-                                   {"type": "input_text", "text": NOTE_CLOSE}]
-            else:
-                item["content"] = as_note(content if isinstance(content, str) else "")
-
     def _extract_verbatim_items(self: "OpenAIResponsesClient",
                                 msg: Any, model: Optional[str] = None) -> Optional[list]:
-        """Return the verbatim output items stored on an assistant message,
-        or None if the message carries none (foreign/legacy history).
+        """The output items of an own earlier turn, or None for one that is to be rebuilt.
 
-        The format tag is not enough to decide that: every model on this route
-        writes the same tag, while the encrypted payload inside is bound to the
-        model that produced it. A block from a DIFFERENT model is therefore
-        foreign — replaying it gets the turn rejected (the gateway answers
-        "produced under a different model"), which is how a mid-run model
-        switch used to poison the whole session. Blocks written before the
-        model was recorded count as foreign too: a fresh chain start is the
-        cheap side of that bet.
-
-        A message can carry MORE than one matching block: the message
-        validator merges consecutive assistant messages by concatenating
-        their reasoning_details. Collect ALL matching blocks in order —
-        returning only the first silently dropped the second turn's items
-        (reasoning, text AND function_calls), and a tool result answering a
-        dropped call is a 400.
-
-        ``model``: where this request goes when it is not ``self.model`` -- the
-        concrete model a run on an alias is pinned to (``_run_model``). A block
-        another model of that alias answered is foreign there as well, if it
-        ``carries_proof``. Plain reasoning text (DeepSeek) is bound to no model:
-        after a 429 had the alias answer from a sibling, treating it as foreign
-        rebuilt the run's earlier turns without reasoning and broke the cache.
-
-        One foreign block makes the whole message foreign. Replaying a merged
-        message in part dropped the foreign half's function_calls while their
-        outputs stayed in the request -- a 400 that no heal recognised, on every
-        later request of the run.
+        The encrypted payload is bound to the model that wrote it. So is a block another model of an alias answered,
+        when this request goes to *model*, unless it is plain text, which binds to none. A message can carry several
+        blocks (the validator merges assistant turns), and one foreign block makes all of it foreign: replayed in part,
+        a tool result would lack its call.
         """
         collected: list = []
         for block in (field_of(msg, "reasoning_details") or []):
@@ -208,28 +110,20 @@ class ResponsesInputMixin:
                     collected.extend(items)
         if not collected:
             return None
-        # A merged message whose other half came from another route has no block for that half:
-        # its calls would be missing while their outputs stay.
-        replayed = {i.get("call_id") for i in collected if isinstance(i, dict) and i.get("type") == "function_call"}
-        if any(field_of(call, "id") not in replayed for call in (field_of(msg, "tool_calls") or [])):
+        # Every call needs its output and every output its call. They differ in a message merged from two routes, and
+        # where the loop or a plugin took a call away after the answer.
+        replayed = {item.get("call_id") or item.get("id") for item in collected
+                    if isinstance(item, dict) and item.get("type") == "function_call"}
+        if replayed != {field_of(call, "id") for call in (field_of(msg, "tool_calls") or [])}:
             return None
         return collected
 
     def _messages_to_input(self: "OpenAIResponsesClient",
                            messages: list, model: Optional[str] = None) -> list:
-        """Build the Responses `input` item list from a ChatMessage history.
+        """The input items of a history.
 
-        Assistant turns produced by THIS client replay their output items
-        verbatim (the lossless path). Assistant turns from other routes are
-        reconstructed from content/tool_calls — without their foreign
-        reasoning artifacts, which cannot verify here (fresh chain start).
-
-        ``reasoning_details_mode`` decides HOW MANY of the own turns replay:
-        ``keep_all`` (default here) every one of them, ``keep_last`` only the
-        most recent, ``strip`` none. A turn that may not replay is
-        reconstructed from content/tool_calls exactly like a foreign one, so
-        the request stays valid either way — what changes is whether the
-        encrypted chain (and the cached prefix) survives the turn.
+        An own turn goes back as the items it came as, if ``reasoning_details_mode`` lets it. Any other is rebuilt from
+        content and calls, without reasoning: it cannot verify here, and the chain starts anew.
         """
         may_replay = reasoning_replay_flags(messages, self.reasoning_details_mode)
         items: list = []
@@ -237,40 +131,26 @@ class ResponsesInputMixin:
             role = field_of(msg, "role")
             content = field_of(msg, "content")
 
-            # A developer item stays `developer` through this whole function,
-            # even when the rung is lowered: the cache markers run after it and
-            # must be able to tell a run note from the conversation. The rung
-            # is applied at the very end of _build_payload.
+            # A developer item stays one here, and its cache sentinels stay in the text: _build_payload sets the markers
+            # and then the role, in that order.
             if role in (SYSTEM, USER, DEVELOPER):
-                # Cache breakpoint sentinels stay in the string here --
-                # the split happens in _build_payload AFTER the key derivation
-                # (the segment ladder needs the resolved key).
                 item = {
                     "type": "message",
                     "role": role,
                     "content": self._content_to_parts(content, role),
                 }
                 if role == DEVELOPER and field_of(msg, "injected_by"):
-                    # read and dropped by _lower_developer_items: it tells a wake from a note
+                    # tells a wake from a note (place_developer_notes)
                     item["injected_by"] = field_of(msg, "injected_by")
                 items.append(item)
 
             elif role == ASSISTANT:
-                # rd_orphaned (set by invalidate_reasoning_artifacts after a
-                # history mutation): this turn's chain predecessors were
-                # stripped — replaying its reasoning items verbatim would send
-                # a PARTIAL chain, which fails verification. Reconstruct from
-                # content/tool_calls instead (clean chain restart).
+                # rd_orphaned: the turns before it were rewritten, and a part of a chain does not verify.
                 verbatim = None if (field_of(msg, "rd_orphaned") or not may_replay[index]) \
                     else self._extract_verbatim_items(msg, model)
                 if verbatim is not None:
-                    # The block keeps the model's RAW arguments string, while
-                    # tool_calls on the same message carry the copy
-                    # history_safe_tool_calls repaired. Replaying the raw one
-                    # got every later request rejected ("function.arguments
-                    # must be valid JSON") until a fallback model rebuilt the
-                    # turn from tool_calls. Resolving here, at replay, also
-                    # heals sessions persisted before this fix.
+                    # The items hold the arguments as the model wrote them, tool_calls their repaired copy: broken JSON
+                    # would be refused in every later request.
                     safe_args = {
                         tc.get("id"): tc["function"]["arguments"]
                         for tc in (field_of(msg, "tool_calls") or [])
@@ -278,10 +158,8 @@ class ResponsesInputMixin:
                         and isinstance((tc.get("function") or {}).get("arguments"), str)
                     }
                     for item in verbatim:
-                        # OpenAI keeps nothing with store=False: a reasoning item
-                        # without its payload names an id it cannot find (400
-                        # "Item with id 'rs_…' not found"). OpenRouter's text-only
-                        # reasoning (DeepSeek) is wanted back and stays.
+                        # With store=False OpenAI looks up a reasoning item without its payload by an id it does not
+                        # know. A gateway wants its text-only reasoning back.
                         if (not self._is_openrouter and isinstance(item, dict)
                                 and item.get("type") == "reasoning"
                                 and not item.get("encrypted_content")):
@@ -292,7 +170,6 @@ class ResponsesInputMixin:
                                 item = {**item, "arguments": args}
                         items.append(item)
                     continue
-                # Foreign/legacy assistant turn: reconstruct without artifacts.
                 if content:
                     items.append({
                         "type": "message",
@@ -310,7 +187,7 @@ class ResponsesInputMixin:
 
             elif role == TOOL:
                 out = content
-                if isinstance(out, list):  # parts are models: json.dumps would raise
+                if isinstance(out, list):
                     out = content_as_text(out)
                 elif not isinstance(out, str):
                     out = json.dumps(out, ensure_ascii=False) if out is not None else ""
@@ -319,11 +196,7 @@ class ResponsesInputMixin:
                     "call_id": field_of(msg, "tool_call_id"),
                     "output": out,
                 })
-                # Multimodal tool content (images from comfyui etc.): inject as
-                # a user message item right AFTER its tool output. Between two
-                # parallel outputs too, unlike Chat Completions (which refuses
-                # that): measured 2026-11-08, OpenAI's Responses API and
-                # OpenRouter's (GPT, Gemini) take it and the model sees the image.
+                # The media follow their output at once, also between two parallel outputs, which this API allows.
                 if field_of(msg, "multimodal_content"):
                     injection = self._create_multimodal_injection(msg)
                     if injection:
@@ -334,10 +207,6 @@ class ResponsesInputMixin:
                         })
 
             else:
-                # No else used to exist here, so a role this chain does not know
-                # left the request without a trace -- which is how a developer
-                # message was lost before this client learned the role. Send it
-                # as a user turn rather than drop it, and say so.
                 logger.warning("unknown message role %r at index %d sent as a "
                                "user turn (model=%s)", role, index, self.model)
                 items.append({

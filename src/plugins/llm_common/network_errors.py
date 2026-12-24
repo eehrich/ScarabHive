@@ -1,19 +1,4 @@
-"""Which network failures a provider call should try again.
-
-httpcore turns only timeouts and broken or closed streams into httpx errors on
-the anyio backend; an ``ssl.SSLError`` while reading or writing an open
-connection comes through raw -- no ``httpx.TransportError``, so a retry branch
-that catches only those let one ``bad record mac`` (a TLS record damaged on the
-way) end a whole agent run. A new connection, which every attempt opens, gets
-past it.
-
-Some failures do not heal and fail at once instead. A certificate that fails
-verification: retrying it hides a security problem. During the handshake
-httpcore wraps it in ``ConnectError`` (and an SDK in its connection error), so
-the check follows the cause chain. And a request this side got wrong -- a URL
-without a scheme (``UnsupportedProtocol``), a request that breaks the protocol
-(``LocalProtocolError``): every attempt sends the same.
-"""
+"""Which network failures a provider call should try again."""
 from __future__ import annotations
 
 import ssl
@@ -24,14 +9,15 @@ import httpx
 __all__ = ["NETWORK_ERRORS", "NEVER_SENT", "failed_after", "is_permanent_network_error", "is_transient_network_error",
            "of_aiohttp"]
 
-#: What a dropped or damaged connection raises: for ``except`` clauses, which
-#: then ask :func:`is_transient_network_error` before they retry.
+#: What a dropped or damaged connection raises (httpx hands on an ``ssl.SSLError`` of an open one as it is): for
+#: ``except`` clauses, which then ask :func:`is_transient_network_error` before they retry.
 NETWORK_ERRORS: tuple[type[BaseException], ...] = (httpx.TransportError, httpx.DecodingError, ssl.SSLError)
 
 #: The connection never stood, so the provider did nothing yet: what a request may be repeated after that
 #: costs too much to be made twice.
 NEVER_SENT: tuple[type[BaseException], ...] = (httpx.ConnectTimeout, httpx.ConnectError, httpx.PoolTimeout)
 
+#: What every attempt would meet again: a certificate that is refused, and a request this side got wrong.
 _PERMANENT: tuple[type[BaseException], ...] = (
     ssl.SSLCertVerificationError, httpx.UnsupportedProtocol, httpx.LocalProtocolError)
 
@@ -58,7 +44,7 @@ def _caused_by(exc: BaseException, kinds: tuple[type[BaseException], ...]) -> bo
 
 
 def is_permanent_network_error(exc: BaseException) -> bool:
-    """Whether a failure no other attempt changes caused ``exc``, raw or wrapped."""
+    """Whether a failure no other attempt changes caused ``exc``, raw or wrapped (httpx wraps a refused certificate)."""
     return _caused_by(exc, (*_PERMANENT, *of_aiohttp("InvalidURL")))
 
 

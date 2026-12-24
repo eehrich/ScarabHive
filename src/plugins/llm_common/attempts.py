@@ -11,6 +11,7 @@ import httpx
 from agent_system.llm.models import LLMConnectionError, LLMRateLimitError, LLMServerError
 from agent_system.llm.retry_utils import asks_too_long
 
+from .answers import AnswerFailed
 from .errors import asked_wait, lost_connection, out_of_quota, status_of, typed_error, with_cause
 from .network_errors import is_permanent_network_error
 from .request_end import RequestReport
@@ -52,6 +53,7 @@ class Attempts:
         self._repeat_timeouts = repeat_timeouts
         self._connection_errors = connection_errors
         self._slept_out_a_limit = False
+        self._answer: Any = None
 
     async def run(self, new_answer: Callable[[], Any],
                   read: Callable[[Any], AsyncIterator[dict[str, Any]]]) -> AsyncIterator[dict[str, Any]]:
@@ -67,7 +69,7 @@ class Attempts:
             if shown:
                 shown = False
                 yield {"type": "stream_restart"}
-            answer = new_answer()
+            answer = self._answer = new_answer()
             try:
                 async with aclosing(read(answer)) as deltas:
                     async for delta in deltas:
@@ -111,25 +113,32 @@ class Attempts:
             why, passes = "Connection lost", not is_permanent_network_error(error) and (
                 self._repeat_timeouts or not isinstance(error, httpx.TimeoutException))
         else:
-            why, passes = "No answer", isinstance(error, LLMServerError)
+            why, passes = "No answer", isinstance(error, AnswerFailed)
         if not passes or self.number >= self.retries:
             raise with_cause(self.typed(error), error)
-        await self.again(why, self.backoff(self.number), detail=str(error) or type(error).__name__)
+        await self.again(why, self.pause(error), detail=str(error) or type(error).__name__)
+
+    def pause(self, error: Exception) -> float:
+        """The seconds before the attempt after *error*, which is no rate limit."""
+        return self.backoff(self.number)
 
     async def _after_rate_limit(self, error: Exception) -> None:
         asked = asked_wait(error)
         if self.number >= self._rate_limit_retries or asks_too_long(asked) or out_of_quota(error):
             raise with_cause(self.typed(error), error)
         # spread: every agent on the model was refused in the same second
-        wait = max(asked or self._rate_limit_wait, self.backoff(self.number)) * random.uniform(1.0, 1.25)  # noqa: S311
+        wait = max(self._rate_limit_wait if asked is None else asked,
+                   self.backoff(self.number)) * random.uniform(1.0, 1.25)  # noqa: S311
         self._slept_out_a_limit = True
         await self.again("Rate limited (429)", wait, detail=str(error), retries=self._rate_limit_retries)
 
-    async def again(self, why: str, wait: float, *, detail: str = "", retries: Optional[int] = None) -> None:
-        """Report that this attempt is repeated, and wait."""
+    async def again(self, why: str, wait: float, *, detail: str = "", retries: Optional[int] = None,
+                    counted: bool = True) -> None:
+        """Report that this attempt is repeated, and wait. One that is not *counted* costs none of the retries."""
         await self.report.retry(why, wait, self.number, self.retries if retries is None else retries, self.token,
-                                detail=" ".join(detail.split())[:_REASON_CHARS])
-        self.number += 1
+                                detail=" ".join(detail.split())[:_REASON_CHARS],
+                                response_data=self.reported(self._answer).get("response_data"))
+        self.number += counted
 
     def typed(self, error: Exception) -> BaseException:
         names = {"provider": self.report.provider, "model": self.report.client.model}

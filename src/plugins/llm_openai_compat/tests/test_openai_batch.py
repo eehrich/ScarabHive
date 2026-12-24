@@ -158,9 +158,11 @@ async def test_a_tools_images_follow_the_run_of_results_where_the_model_sees(tmp
 
 async def test_a_broken_chain_is_not_replayed():
     client = OpenAIBatchClient("k", endpoint=RESPONSES)
-    turn = client._chat_clients()(asked())._format_response({"output": [
+    answer = client._chat_clients()(asked()).new_answer()
+    answer.take({"output": [
         {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "ENC"},
-        {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "hi"}]}]})["assistant"]
+        {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "hi"}]}]})
+    turn = answer.result()["assistant"]
     await client.close()
     whole, broken = await sent(*(asked(name, messages=[*HI, {**turn, "rd_orphaned": orphaned}, *HI])
                                  for name, orphaned in (("a", False), ("b", True))), endpoint=RESPONSES)
@@ -295,6 +297,12 @@ async def test_a_refused_request_in_the_file_of_answers_is_no_answer():
 async def test_a_line_without_an_answer_says_so():
     results = await read([asked()], line())
     assert results["r1"]["response"] is None and "no answer" in results["r1"]["error"]["message"]
+
+
+@pytest.mark.parametrize("body,endpoint", [({"choices": []}, CHAT_COMPLETIONS), ({"output": []}, RESPONSES)])
+async def test_a_body_without_an_answer_is_an_error(body, endpoint):
+    result = (await read([asked()], line(body={"id": "x", **body}), endpoint=endpoint))["r1"]
+    assert result["response"] is None and "answered 200 without" in result["error"]["message"]
 
 
 async def test_an_answer_that_cannot_be_read_costs_no_other():

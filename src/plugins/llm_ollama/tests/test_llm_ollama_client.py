@@ -247,9 +247,14 @@ async def test_a_stop_does_not_wait_for_what_the_model_can():
 # ----------------------------------------------------------------- openai_compat
 
 @pytest.mark.parametrize("declared, sent", [(None, "system"), ("user", "user")])
-def test_openai_compat_sends_no_role_a_template_may_drop(declared, sent):
-    capabilities = ModelCapabilitiesConfig(developer_role=declared) if declared else None
-    client = build_ollama(LLMModelConfig(provider="ollama", model="m", capabilities=capabilities))
-    notes = client._apply_developer_rung([
-        {"role": "user", "content": "a"}, {"role": "developer", "content": "3 steps left"}, {"role": "user", "content": "b"}])
-    assert notes[1]["role"] == sent
+async def test_openai_compat_sends_no_role_a_template_may_drop(declared, sent):
+    capabilities = ModelCapabilitiesConfig(streaming=False, **({"developer_role": declared} if declared else {}))
+    turns = [ChatMessage(role=role, content=text)
+             for role, text in (("user", "a"), ("developer", "3 steps left"), ("user", "b"))]
+    answer = json.dumps({"choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}]})
+    async with Upstream(status(200, answer)) as upstream:
+        client = build_ollama(LLMModelConfig(provider="ollama", model="m", base_url=f"{upstream.url}/v1",
+                                             capabilities=capabilities))
+        await client.chat(turns)
+    [body] = upstream.bodies
+    assert [turn["role"] for turn in body["messages"]] == ["user", sent, "user"]

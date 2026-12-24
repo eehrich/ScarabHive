@@ -12,6 +12,7 @@ model providers".
 from __future__ import annotations
 
 import hashlib
+import threading
 from typing import Any, Iterator
 
 from agent_system.utils.id import short_hash
@@ -90,8 +91,8 @@ class CacheBoundaryRegistry:
     MAX_RUNGS = 64
 
     def __init__(self) -> None:
-        self._entries: dict[str, tuple[list[int], str]] = {}
-        self._order: list[str] = []  # LRU, oldest first
+        self._entries: dict[str, tuple[list[int], str]] = {}  # LRU, oldest first
+        self._lock = threading.Lock()  # a long request is built in a worker thread
 
     @staticmethod
     def _digest(text: str) -> str:
@@ -124,13 +125,12 @@ class CacheBoundaryRegistry:
             and (len(append_text) - last >= self.MIN_RUNG_CHARS or not rungs)
         ):
             rungs = rungs + [len(append_text)]
-        self._entries[key] = (rungs, self._digest(append_text[:rungs[-1]]))
-        if key in self._order:
-            self._order.remove(key)
-        self._order.append(key)
-        while len(self._order) > self._MAX_KEYS:
-            evicted = self._order.pop(0)
-            self._entries.pop(evicted, None)
+        entry = (rungs, self._digest(append_text[:rungs[-1]]))
+        with self._lock:
+            self._entries.pop(key, None)
+            self._entries[key] = entry
+            while len(self._entries) > self._MAX_KEYS:
+                del self._entries[next(iter(self._entries))]
         return rungs
 
 

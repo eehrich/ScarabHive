@@ -5,7 +5,7 @@ import os
 from typing import Any, Optional
 from urllib.parse import urlparse
 
-from plugins.llm_common.api_keys import shown_url
+from plugins.llm_common.api_keys import clean_key, shown_url
 
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 
@@ -19,7 +19,7 @@ def targets_google(base_url: Optional[str]) -> bool:
 def resolve_gemini_key(api_key: Optional[str], base_url: Optional[str], provider: str) -> tuple[str, str]:
     """``(key, endpoint)`` of a model entry; a key from the environment goes to Google only."""
     endpoint = ((base_url or "").strip() or DEFAULT_BASE_URL).rstrip("/")
-    if key := (api_key or "").strip():  # blank: an unset ${VAR}
+    if key := clean_key(api_key, f"api_key of the model entry (provider={provider})"):
         return key, endpoint
     if not targets_google(endpoint):
         raise ValueError(
@@ -27,7 +27,7 @@ def resolve_gemini_key(api_key: Optional[str], base_url: Optional[str], provider
             "endpoint — set `api_key:` on the model entry so GEMINI_API_KEY is not sent over plain HTTP or to "
             "another host")
     for variable in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
-        if key := (os.getenv(variable) or "").strip():
+        if key := clean_key(os.getenv(variable), variable):
             return key, endpoint
     raise ValueError(f"GEMINI_API_KEY or GOOGLE_API_KEY is required when provider={provider}")
 

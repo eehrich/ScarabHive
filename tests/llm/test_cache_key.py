@@ -1,4 +1,6 @@
 """Tests for llm/cache_key.py -- prompt_cache_key "auto" derivation + breakpoints."""
+import sys
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -168,69 +170,13 @@ class TestTheKeyTheRequestReallyCarries:
 
     @staticmethod
     async def _httpx_payload(messages, *, streaming=False):
-        from unittest.mock import patch
-        from plugins.llm_openai_compat.httpx_client import HTTPXOpenAIClient
+        from plugins.llm_common.tests.llm_upstream import ask
+        from plugins.llm_openai_compat.tests.compat_wire import Route, scripted
 
-        seen = {}
-
-        class _Resp:
-            status_code = 200
-            text = "{}"
-            headers: dict = {}
-
-            @staticmethod
-            def json():
-                return {"choices": [{"message": {"role": "assistant", "content": "ok"}}],
-                        "usage": {}}
-
-        class _Stream:
-            status_code = 200
-            headers: dict = {}
-
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *a):
-                return False
-
-            async def aiter_lines(self):
-                yield "data: [DONE]"
-
-            async def aiter_bytes(self, chunk_size=None):
-                yield b"data: [DONE]\n\n"
-
-            async def aread(self):
-                return b"{}"
-
-        class _Client:
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *a):
-                return False
-
-            async def aclose(self):
-                return None
-
-            async def post(self, url=None, headers=None, json=None, **kw):
-                seen["payload"] = json
-                return _Resp()
-
-            def stream(self, method=None, url=None, headers=None, json=None, **kw):
-                seen["payload"] = json
-                return _Stream()
-
-        with patch("httpx.AsyncClient", lambda **kw: _Client()):
-            client = HTTPXOpenAIClient(api_key="k", model="openai/gpt-5.1",
-                                       base_url="https://openrouter.ai/api/v1")
-            client.prompt_cache_key = "auto"
-            if streaming:
-                async for _ in client._make_request_streaming(messages, None):
-                    pass
-            else:
-                await client._make_request_non_streaming(messages, None)
-        assert "payload" in seen, "the test never reached the request and measures nothing"
-        return seen["payload"]["prompt_cache_key"]
+        route = Route("chat")
+        with scripted(route.ok(streaming)) as wire:
+            await ask(route.client(streaming, prompt_cache_key="auto"), streaming, messages)
+        return wire.sent["prompt_cache_key"]
 
     @staticmethod
     def _responses_payload(messages):
@@ -424,6 +370,28 @@ class TestSegmentLadder:
         out = plan_cache_blocks(self._task("STAT", "ANDERS", "VOL"),
                                 mode="task_sequence", key="k1", registry=reg)
         assert out == [("STAT", True), ("ANDERS", True), ("VOL", False)]
+
+    def test_parallel_requests_keep_the_registry_within_its_size(self, monkeypatch):
+        """A long request is built in a worker thread, beside those of the other agents."""
+        from agent_system.llm.cache_key import CacheBoundaryRegistry
+        monkeypatch.setattr(CacheBoundaryRegistry, "_MAX_KEYS", 4)
+        reg = CacheBoundaryRegistry()
+        before = sys.getswitchinterval()
+        sys.setswitchinterval(1e-6)
+        try:
+            with ThreadPoolExecutor(8) as pool:
+                list(pool.map(lambda n: reg.commit(f"k{n % 9}", "x", []), range(4000)))
+        finally:
+            sys.setswitchinterval(before)
+        assert len(reg._entries) == 4
+
+    def test_the_run_used_last_stays_when_the_registry_is_full(self, monkeypatch):
+        from agent_system.llm.cache_key import CacheBoundaryRegistry
+        monkeypatch.setattr(CacheBoundaryRegistry, "_MAX_KEYS", 2)
+        reg = CacheBoundaryRegistry()
+        for key in ("old", "used", "old", "new"):
+            reg.commit(key, "x", [])
+        assert [bool(reg.rungs_for(key, "x")) for key in ("old", "used", "new")] == [True, False, True]
 
     def test_other_modes_no_ladder(self):
         from agent_system.llm.cache_key import (

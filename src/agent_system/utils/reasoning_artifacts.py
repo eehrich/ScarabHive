@@ -155,14 +155,6 @@ def strip_reasoning_artifacts_served_by(messages: list, backend: str) -> int:
     return touched
 
 
-def last_served_by(messages: list) -> Optional[str]:
-    """The backend that answered the latest assistant turn naming one."""
-    for msg in reversed(messages):
-        if field_of(msg, "role") == "assistant" and field_of(msg, "served_by"):
-            return field_of(msg, "served_by")
-    return None
-
-
 def strip_all_reasoning_artifacts(messages: list) -> int:
     """Remove all provider reasoning artifacts from *messages*: the full reset after a provider refused the chain.
 

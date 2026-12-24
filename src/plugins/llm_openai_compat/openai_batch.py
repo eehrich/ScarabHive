@@ -14,14 +14,12 @@ import httpx
 
 from agent_system.llm.batch.base import BatchProviderClient
 from agent_system.llm.batch.models import BatchJob, BatchRequest, BatchStatus
-from agent_system.llm.cache_key import derive_prompt_cache_key
 from agent_system.llm.models import ChatMessage
 from agent_system.llm.tls import httpx_verify
 from plugins.llm_common.batch_http import (
     answered, ask, build_requests, chat_clients, create, failed_result, read_lines, unsent_results,
 )
 
-from .httpx_client import HTTPXOpenAIClient
 from .provider import OPENAI_URL, build_openai_httpx, build_openai_responses
 
 logger = logging.getLogger(__name__)
@@ -107,9 +105,9 @@ class OpenAIBatchClient(BatchProviderClient):
         return await ask(self._http, method, self._url + path, operation, provider="openai_batch", model=model, **content)
 
     def _chat_clients(self):
-        # What only a gateway or an answer at once knows stays out.
+        # The address makes the body OpenAI's. What only a gateway or an answer at once knows stays out.
         return chat_clients(self, build_openai_responses if self.endpoint == RESPONSES else build_openai_httpx,
-                            api_key=self.api_key, base_url=self._url, service_tier=None, provider_routing=None,
+                            api_key=self.api_key, base_url=OPENAI_URL, service_tier=None, provider_routing=None,
                             plugins=None)
 
     def _lines(self, job: BatchJob) -> bytes:
@@ -118,31 +116,13 @@ class OpenAIBatchClient(BatchProviderClient):
 
         def line(request: BatchRequest) -> bytes:
             messages = [ChatMessage.model_validate(message) for message in request.messages]
-            body = (chat(request)._build_payload(messages, request.tools or None) if self.endpoint == RESPONSES
-                    else _chat_body(chat(request), messages, request.tools))
+            client = chat(request)
+            body = (client._build_payload(messages, request.tools) if self.endpoint == RESPONSES
+                    else client._chat_body(messages, client._serialize_messages(messages), request.tools))
             return json.dumps({"custom_id": request.custom_id, "method": "POST", "url": self.endpoint,
                                "body": body}).encode()
 
         return b"\n".join(build_requests(job, line).values()) + b"\n"
-
-
-def _chat_body(chat: HTTPXOpenAIClient, messages: List[ChatMessage],
-               tools: Optional[List[Dict[str, Any]]]) -> Dict[str, Any]:
-    """The Chat Completions request *chat* would send, with the limits as OpenAI itself names them."""
-    rows = chat._serialize_messages(messages)
-    chat._postprocess_messages_for_provider(rows)
-    cache_key = derive_prompt_cache_key(chat.prompt_cache_key, messages) if chat.prompt_cache_key else None
-    chat._apply_cache_breakpoints(rows, cache_key)
-    body: Dict[str, Any] = {"model": chat.model, "messages": rows}
-    chat._apply_gateway_extras(body, cache_key)
-    if chat.thinking_level:
-        body["reasoning_effort"] = chat.thinking_level
-    elif chat.temperature is not None:  # a reasoning model takes none
-        body["temperature"] = chat.temperature
-    if chat.max_tokens:
-        body["max_completion_tokens"] = chat.max_tokens
-    chat._apply_tool_fields(body, tools, rows)
-    return body
 
 
 def _why(errors: Any) -> Optional[str]:
@@ -161,4 +141,12 @@ def _result(line: Dict[str, Any], requests: Dict[str, BatchRequest], chat) -> Di
         return failed_result(custom_id, f"HTTP {status}: {said}" if status >= 400 else said)
     # The model asked for tags the reasoning it may be sent back to; the body names a dated snapshot.
     request = requests.get(custom_id) or BatchRequest(custom_id=custom_id, model=body.get("model") or "")
-    return answered(custom_id, lambda: chat(request)._format_response(body))
+
+    def read() -> Dict[str, Any]:
+        client = chat(request)
+        answer = client.new_answer()
+        answer.take(body)
+        answer.require_answer()
+        return answer.result()
+
+    return answered(custom_id, read)

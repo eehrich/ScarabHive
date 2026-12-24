@@ -15,6 +15,7 @@ import httpx
 import pytest
 
 from agent_system.llm import tls
+from agent_system.llm.models import LLMServerError
 from agent_system.llm.tls import httpx_verify
 from llm_provider_dirs import llm_provider_dirs
 
@@ -44,33 +45,32 @@ def test_clients_share_one_verifying_context(monkeypatch):
     assert all(isinstance(c, httpx.AsyncClient) for c in clients)
 
 
-@pytest.mark.asyncio
-async def test_the_streaming_transport_carries_the_shared_context(monkeypatch):
-    """The agents' path: the httpx client streams through an explicit
-    ``AsyncHTTPTransport``. httpx does NOT merge a transport with the
-    client's verify -- the transport wins -- so the context has to reach the
-    transport itself, or every streaming call builds its own (measured: one
-    CA-bundle load per request)."""
-    from plugins.llm_openai_compat.httpx_client import HTTPXOpenAIClient
+@pytest.mark.parametrize("streaming", [True, False])
+@pytest.mark.parametrize("proxies", [{}, {"https": "http://proxy.test:3128"}], ids=["direct", "behind a proxy"])
+async def test_a_request_of_the_httpx_client_carries_the_shared_context(monkeypatch, streaming, proxies):
+    """httpx takes a transport's verify, not the client's, where one is given: so both have to get it."""
+    from plugins.llm_common import transport
+    from plugins.llm_openai_compat.tests.compat_wire import Route
 
-    seen = []
+    seen = {}
 
-    class RecordingTransport:
-        def __init__(self, **kwargs):
-            seen.append(kwargs)
-            raise RuntimeError("stop before any network")
-
-    monkeypatch.setattr(httpx, "AsyncHTTPTransport", RecordingTransport)
-    client = HTTPXOpenAIClient(model="m", api_key="k", max_retries=0, verify=True)
-
-    try:
-        async for _ in client._make_request_streaming(messages=[{"role": "user", "content": "hi"}], tools=[]):
-            pass
-    except Exception:
+    class NoNetwork(Exception):
         pass
 
-    assert seen, "fixture: the streaming path never built its transport"
-    assert seen[0].get("verify") is httpx_verify(True)
+    class Transport(httpx.AsyncBaseTransport):
+        def __init__(self, **kwargs):
+            seen["transport"] = kwargs["verify"]
+
+    def client(**kwargs):
+        seen["client"] = kwargs["verify"]
+        raise NoNetwork
+
+    monkeypatch.setattr(transport, "getproxies", lambda: proxies)
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", Transport)
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+    with pytest.raises(LLMServerError, match="NoNetwork"):
+        await Route("chat").client(streaming).chat_tools([{"role": "user", "content": "hi"}], [])
+    assert seen == {"client": httpx_verify(True), **({} if proxies else {"transport": httpx_verify(True)})}
 
 
 def test_verify_false_still_disables_verification():
@@ -131,35 +131,6 @@ def test_a_pinned_trust_base_is_not_widened_by_the_os_store(monkeypatch, tmp_pat
     assert wide > pinned, (
         f"fixture: without the pin the context has {wide} CAs -- that is not more than "
         f"the pinned {pinned}, so this test cannot tell the two apart")
-
-
-@pytest.mark.asyncio
-async def test_the_non_streaming_client_carries_the_shared_context(monkeypatch):
-    """The other production path of the httpx client, taken when a model's
-    capabilities disable streaming: ``_make_request_non_streaming`` builds
-    ``httpx.AsyncClient(**client_kwargs)`` -- the guard test below cannot see
-    inside a splat, so the kwargs are measured here. (``_make_request``
-    itself streams by default and would record the streaming client.)"""
-    from plugins.llm_openai_compat.httpx_client import HTTPXOpenAIClient
-
-    seen = []
-
-    class RecordingClient:
-        def __init__(self, **kwargs):
-            seen.append(kwargs)
-            raise RuntimeError("stop before any network")
-
-    monkeypatch.setattr(httpx, "AsyncClient", RecordingClient)
-    client = HTTPXOpenAIClient(model="m", api_key="k", max_retries=0, verify=True)
-
-    try:
-        await client._make_request_non_streaming([{"role": "user", "content": "hi"}], [], None, None)
-    except Exception:
-        pass
-
-    assert seen, "fixture: the non-streaming path never built its client"
-    assert "transport" not in seen[0], "fixture: this recorded the streaming client, not the non-streaming one"
-    assert seen[0].get("verify") is httpx_verify(True)
 
 
 def test_a_context_passed_in_is_returned_untouched():

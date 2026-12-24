@@ -15,7 +15,7 @@ import logging
 import pytest
 
 from agent_system.config.models import LLMModelConfig
-from plugins.llm_common.model_dialects import DIALECT_KEYS
+from plugins.llm_common.model_dialects import ROUTE_KEYS
 
 FACTORIES = {
     "openai_httpx": ("plugins.llm_openai_compat.provider", "build_openai_httpx"),
@@ -36,6 +36,13 @@ DECLARED = {
     "thinking_request_shape": "adaptive",
     "stream_silence_timeout": 42.0,
     "provider_affinity_minutes": 7.0,
+    "provider_routing": {"order": ["a"], "allow_fallbacks": False},
+    "plugins": [{"id": "response-healing"}],
+    "service_tier": "flex",
+    "prompt_cache_options": {"mode": "explicit"},
+    "enable_prompt_caching": True,
+    "safety_identifier": "user-42",
+    "modalities": ["text"],
 }
 
 
@@ -55,7 +62,8 @@ def test_every_declared_key_is_either_honoured_or_reported(provider, field, capl
     with caplog.at_level(logging.WARNING):
         client = build(provider, **{field: value})
 
-    honoured = getattr(client, field, None) == value
+    extra = getattr(client, "_default_extra", None) or {}  # what the OpenAI SDK's client sends as it is
+    honoured = extra.get(field, getattr(client, field, None)) == value
     reported = [record.getMessage() for record in caplog.records
                 if field in record.getMessage() and "not wired" in record.getMessage()]
     assert honoured != bool(reported), (
@@ -73,6 +81,12 @@ def test_a_model_entry_without_any_declared_key_stays_quiet(provider, caplog):
     assert not [r for r in caplog.records if "not wired" in r.getMessage()], caplog.text
 
 
+def test_an_empty_value_takes_back_an_inherited_one_and_says_nothing(caplog):
+    with caplog.at_level(logging.WARNING):
+        build("gemini", plugins=[], provider_routing={})
+    assert not caplog.records
+
+
 def test_the_keys_checked_here_are_the_ones_the_shared_module_knows():
     """Otherwise a fifth key could be added and this file would still look thorough."""
-    assert sorted(DECLARED) == sorted(DIALECT_KEYS)
+    assert sorted(DECLARED) == sorted(ROUTE_KEYS)

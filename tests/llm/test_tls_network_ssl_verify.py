@@ -9,7 +9,8 @@ import pytest
 from agent_system.config.models import AgentSystemConfig, NetworkConfig
 from agent_system.llm import registry
 from agent_system.llm.factory import create_llm_from_profile
-from agent_system.llm.tls import httpx_verify, network_ssl_verify
+from agent_system.llm.models import LLMServerError
+from agent_system.llm.tls import network_ssl_verify
 
 
 def test_the_network_setting_is_read():
@@ -47,16 +48,25 @@ def test_a_config_that_does_not_name_it_verifies():
 @pytest.mark.parametrize("network, checked", [
     ({}, True), ({"network": {"port": 9000}}, True), ({"network": {"ssl_verify": False}}, False),
 ], ids=["no section", "section without the key", "switched off"])
-def test_a_chat_client_checks_certificates_unless_the_config_says_no(monkeypatch, network, checked):
+async def test_a_chat_client_checks_certificates_unless_the_config_says_no(monkeypatch, network, checked):
     """These clients carry the provider keys: only a config that asks for it may send them unchecked."""
+    from plugins.llm_common import transport
+
+    contexts = []
+
+    def no_network(url, timeout, verify):
+        contexts.append(verify)
+        raise RuntimeError("no network in this test")
     monkeypatch.setattr(registry, "build_client", registry._orig_build_client)
     config = AgentSystemConfig(**network, llm_system={
         "models": {"m": {"provider": "openai_httpx", "model": "x/y", "api_key": "sk-test"}},
         "profiles": {"p": {"model_ref": "m"}}})
 
-    client = create_llm_from_profile(config, "p")
+    monkeypatch.setattr(transport, "http_client", no_network)
+    with pytest.raises(LLMServerError, match="no network in this test"):
+        await create_llm_from_profile(config, "p").chat_tools([{"role": "user", "content": "hi"}], [])
 
-    context = httpx_verify(client.verify)
+    [context] = contexts
     assert (context.verify_mode is ssl.CERT_REQUIRED, context.check_hostname) == (checked, checked)
 
 
