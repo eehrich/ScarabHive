@@ -176,6 +176,25 @@ async def test_a_non_streaming_request_whose_task_is_cancelled_is_reported():
     assert [(info["error"], info["is_streaming"]) for info in hooks.post] == [("cancelled", False)]
 
 
+@pytest.mark.parametrize("make", [
+    lambda url: chat_client(url, streaming=False, read=30.0),
+    lambda url: _responses_client(url, streaming=False, read=30.0),
+], ids=["chat completions", "responses"])
+async def test_a_stop_ends_a_call_the_provider_has_not_answered(make):
+    """A Stop only turns the token: a call nobody watches with it waits out the provider's silence."""
+    async with Upstream(silent()) as upstream:
+        client = make(upstream.url)
+        hooks = Hooks(client)
+        token = CancellationToken("req")
+        call = asyncio.create_task(client.chat_tools(MESSAGES, [], cancellation_token=token))
+        while upstream.hits == 0:
+            await asyncio.sleep(0.02)
+        token.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(call, 5)
+    assert [(info["error"], info["is_streaming"]) for info in hooks.post] == [("Request cancelled by user", False)]
+
+
 @pytest.mark.parametrize("streaming", [True, False], ids=["stream", "no stream"])
 async def test_a_token_cancelled_before_the_request_left_is_reported(streaming):
     async with Upstream(silent()) as upstream:
@@ -507,11 +526,11 @@ async def test_a_non_streaming_request_that_never_got_through_is_reported():
 
 # ---------------------------------------------------------- Responses route
 
-def _responses_client(url: str, streaming: bool, max_retries: int = 1) -> OpenAIResponsesClient:
+def _responses_client(url: str, streaming: bool, max_retries: int = 1, read: float = 5.0) -> OpenAIResponsesClient:
     return OpenAIResponsesClient(
         model="m", api_key="k", base_url=url, max_retries=max_retries, retry_backoff=0,
         capabilities={"streaming": streaming},
-        timeout_config=HTTPXTimeoutConfig(connect=2.0, read=5.0, write=2.0, pool=2.0))
+        timeout_config=HTTPXTimeoutConfig(connect=2.0, read=read, write=2.0, pool=2.0))
 
 
 async def test_a_responses_stream_cancelled_by_its_token_is_reported_once():

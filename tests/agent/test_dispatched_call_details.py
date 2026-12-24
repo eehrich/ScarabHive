@@ -5,6 +5,8 @@ script's call opened nothing, live or read back. The real dispatch, the real for
 """
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from agent_system.llm.models import ChatMessage
@@ -12,6 +14,7 @@ from agent_system.servers.agent.components import status_forwarding
 from agent_system.servers.agent.components.status_forwarding import StatusEventForwarder
 from agent_system.tools.status import status_bus, status_scope
 from test_dispatch_tool_call import make_agent
+from test_reasoning_loop_wiring import _real_agent
 
 
 class _ScopedServer:
@@ -62,6 +65,34 @@ async def test_a_dispatched_call_tells_the_run_what_it_was_asked_and_answered(ru
     line = next(line for line in message.status_lines if line["request_id"] == "r1_005_ts01")
     assert line["call"] == {"arguments": {"q": 1}, "result": {"status": "ok", "hits": [1, 2]}}, (
         "read back, the call's line opens on nothing")
+
+
+async def test_a_call_made_while_the_model_is_at_work_is_told_before_it_answers():
+    """A coding CLI as the model makes the run's calls through its gateway, for hours: the page follows them."""
+    told = asyncio.Event()
+
+    class _CallsAsItWorks:
+        model = "m"
+
+        def supports_streaming(self):
+            return False
+
+        async def chat_tools(self, messages, tools, cancellation_token=None, status_scope=None):
+            gateway = make_agent({"app": _ScopedServer({"status": "ok"})}, allowed=["app/*"])
+            await gateway.dispatch_tool_call("app_find", {"q": 1}, request_id="r2_001_ts01", hook_source="tool_script")
+            await asyncio.wait({asyncio.ensure_future(told.wait())}, timeout=10)
+            return {"assistant": {"role": "assistant", "content": "told" if told.is_set() else "not told"}}
+
+    agent = _real_agent()
+    agent.llm = _CallsAsItWorks()
+    events = []
+    async for event in agent.run_events("go", request_id="r2", session_id="s2"):
+        events.append(event)
+        if event["type"] == "dispatched_call":
+            told.set()
+
+    assert [e["params"] for e in events if e["type"] == "dispatched_call"] == [{"q": 1}]
+    assert next(e for e in events if e["type"] == "final")["summary"] == "told"
 
 
 async def test_a_long_answer_is_kept_cut_and_says_how_much_is_missing(run, monkeypatch):

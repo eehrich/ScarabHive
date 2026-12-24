@@ -8,6 +8,8 @@ is not what gets saved.
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 from pathlib import Path
 
@@ -32,6 +34,24 @@ class AnswersAtOnce:
 
     async def chat_tools(self, messages, tools, cancellation_token=None, status_scope=None):
         return {"assistant": {"content": "the answer"}, "usage": {"total_tokens": 5}}
+
+
+class FailsToAnswer(AnswersAtOnce):
+    """No fallback helps with this error, so it leaves the step as an exception."""
+
+    async def chat_tools(self, messages, tools, cancellation_token=None, status_scope=None):
+        raise ValueError("the model call failed")
+
+
+class NeverStopsWriting(AnswersAtOnce):
+    """Streams the start of an answer and nothing after it: the reader closes the run inside the call."""
+
+    def supports_streaming(self) -> bool:
+        return True
+
+    async def chat_tools_streaming(self, messages, tools, cancellation_token=None, status_scope=None):
+        yield {"type": "content_delta", "delta": "the", "accumulated": "the"}
+        await asyncio.Event().wait()
 
 
 class DropsTheOldTurns(PluginHook):
@@ -62,10 +82,14 @@ def agent() -> Agent:
     return agent
 
 
-async def test_the_hook_modified_conversation_is_what_the_run_persists(agent):
+async def _compacting(agent: Agent) -> None:
     registry = HookRegistry(default_timeout=5.0)
     await registry.register_hook(HookType.PRE_LLM_CALL, "drops_old_turns", DropsTheOldTurns("drops_old_turns", {}))
     agent._hook_manager.registry = registry
+
+
+async def test_the_hook_modified_conversation_is_what_the_run_persists(agent):
+    await _compacting(agent)
 
     async for _ in agent.run_events("new question", request_id="r1", session_id="s1",
                                     llm_override=AnswersAtOnce()):
@@ -78,3 +102,22 @@ async def test_the_hook_modified_conversation_is_what_the_run_persists(agent):
     assert BREADCRUMB in contents, "the breadcrumb the hook added was not saved"
     assert not any(m.role == "system" and m.content != BREADCRUMB for m in saved), "a prompt was saved"
     assert agent._session_tracker.get_compacted_messages("s1") is None, "something was left staged"
+
+
+@pytest.mark.parametrize("model, last_read", [(FailsToAnswer(), "error"), (NeverStopsWriting(), "thinking_delta")],
+                         ids=["the model call fails", "the reader closes the run"])
+async def test_a_run_that_ends_in_the_call_after_the_hooks_persists_their_conversation(agent, model, last_read):
+    """What a hook handed over in that step (a compaction, a message of another session) stands nowhere else."""
+    await _compacting(agent)
+
+    seen = []
+    async with contextlib.aclosing(agent.run_events("new question", request_id="r1", session_id="s1",
+                                                    llm_override=model)) as events:
+        async for event in events:
+            seen.append(event["type"])
+            if event["type"] == last_read:
+                break
+
+    assert seen[-1] == last_read, f"fixture: the run did not get as far as its model call: {seen}"
+    saved = agent._session_tracker.get_session_messages("s1")
+    assert [m.content for m in saved] == [BREADCRUMB, "new question"]

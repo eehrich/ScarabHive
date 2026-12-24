@@ -2,10 +2,8 @@
 
 _execute_llm_loop sets the run up (its structured output checked, its loop detector and stuck
 escalator built, its state in a LoopState) and runs the steps, up to max_steps and one final call.
-_run_step is the step, phase by phase: open it, choose its LLM, the pre-LLM hooks, the call with its
-fallbacks, the answer recorded and shown, then what the answer asks for -- tool calls or a text
-answer -- and the end of the step. A phase that ends the step early says so on the StepState
-(StepEnd), where the one generator of old said ``continue`` or ``return``.
+_run_step is the step, phase by phase; a phase that ends the step early says so on the StepState
+(StepEnd).
 """
 from __future__ import annotations
 
@@ -62,39 +60,13 @@ class LLMLoopMixin(LLMCallMixin, StepLLMMixin, FallbackMixin, StepMixin, AnswerM
         response_format: Optional[ResponseFormat] = None,
         on_worker: bool = False,
     ):
-        """Execute the main LLM conversation loop with tool execution.
+        """Phase 2 of a run: its steps, up to max_steps and one final call that only asks for the answer.
 
-        Phase 2 of agent execution: Iterative LLM calls with tool execution.
-
-        Loops up to max_steps, plus one final call that asks for the answer
-        (see _step_budget_note) and goes through the same step machinery:
-        1. Check cancellation
-        2. Drain appended messages
-        3. Call LLM with tools
-        4. Handle thinking/status events
-        5. Execute tool calls (if any)
-        6. Check loop guards (empty responses, no tool calls)
-        7. Update messages with results
-
-        Args:
-            context: Conversation context with messages and tools
-            request_id: Request identifier
-            session_id: Session identifier
-            status_coordinator: Coordinator status scope
-            status_worker: Worker status scope
-            llm_override: Optional LLM client override
-            llm_profile_info_override: Optional profile info for status
-            on_worker: llm_override is the worker tier's: its chain is the first fallback
-
-        Yields:
-            Dict events: heartbeat, thinking, status, tool_*, final, error, cancelled
-
-        Returns:
-            Nothing: the run (_run_events) collects errors and the summary from the events.
+        Yields the run's events (heartbeat, thinking, status, tool_*, final, error, cancelled); its errors and
+        its answer are in them, nothing is returned. *on_worker*: llm_override is the worker tier's, so its
+        chain is the first fallback.
         """
-        # Determine which LLM to use. Phase 1 already validated availability;
-        # this guard keeps the invariant explicit for direct callers (and
-        # narrows the type from LLMClient|None).
+        # Phase 1 checked this already; here for a direct caller.
         active_llm = llm_override if llm_override is not None else self.llm
         if active_llm is None:
             raise RuntimeError("No LLM available; agent requires an LLM to run")
@@ -105,23 +77,13 @@ class LLMLoopMixin(LLMCallMixin, StepLLMMixin, FallbackMixin, StepMixin, AnswerM
         max_outage_seconds = float(self.agent_config.network_outage_seconds
                                    if self.agent_config else 0)
 
-        # Extract from context
-        messages = context.messages
-        tools_schema = context.tools_schema
-        tool_name_mapping = context.tool_name_mapping
-        max_steps = context.max_steps
-        main_token = context.main_token
-
         max_cut_off_notes = int(getattr(self.agent_config, "output_cap_notes", 0) or 0)
 
-        # The turn as it begins, before the first model call: from here on the session holds the question, and
-        # the session of a first turn is on disk. Nothing was kept until the first answer -- whoever looked
-        # from elsewhere (another tab, a reload, what works now) found no such session for as long as that
-        # call took, and a coding CLI answering as the model takes minutes over it. Where the turn is told as
-        # a run -- a person's, and each run it starts below it, or a panel's task: there someone may look for it.
-        # A program's runs by the thousand, told nowhere, write as they did.
+        # The turn as it begins, on disk before the first model call where someone may look for it from elsewhere
+        # (another tab, a reload): a coding CLI answering as the model takes minutes to its first answer. Not for
+        # a program's runs, which nobody looks for.
         if turn_runs.looked_for(session_id):
-            await self._persist_conversation(session_id, messages, to_disk=True, note="turn start")
+            await self._persist_conversation(session_id, context.messages, to_disk=True, note="turn start")
 
         # A format nobody checked yet (a caller that built it itself; openai_api prepares its own):
         # its schema goes through the worker's subset before anything runs, and the run works with
@@ -152,18 +114,12 @@ class LLMLoopMixin(LLMCallMixin, StepLLMMixin, FallbackMixin, StepMixin, AnswerM
         # says something else (a compaction's placeholder) does not count as there.
         format_note_text = instruction_text(response_format) if response_format is not None else None
 
-        # Create a request-scoped loop detector.
-        # Each request gets its own detector so concurrent requests on the
-        # same Agent singleton don't contaminate each other's history, and
-        # history from a previous request on the same session doesn't
-        # cause false positives at the start of a new request.
+        # One per run: the agent serves concurrent requests, and the calls of an earlier turn are no loop
+        # of this one.
         loop_detector = self._create_loop_detector()
 
-        # Per-request auto-escalation: swap in the advanced model for a few steps
-        # when the run loop observes the agent is stuck (loop detector / repeated
-        # tool errors). State is request-scoped (must not leak across requests on
-        # this shared Agent singleton). Disabled unless configured and an advanced
-        # profile exists and we're not already running advanced.
+        # Per run as well. Never opens unless it is configured, an advanced profile exists and the run is
+        # not on it already.
         advanced_off = (current_llm_tiers.get() or {}).get(ADVANCED) == OFF
         escalator = self._create_stuck_escalator(
             already_advanced=(use_advanced_model or advanced_off or self._switches_model(llm_override)))
@@ -184,15 +140,14 @@ class LLMLoopMixin(LLMCallMixin, StepLLMMixin, FallbackMixin, StepMixin, AnswerM
             advanced_off=advanced_off,
             response_format=response_format,
             format_note_text=format_note_text,
-            tools_schema=tools_schema,
-            tool_name_mapping=tool_name_mapping,
-            max_steps=max_steps,
-            main_token=main_token,
+            tools_schema=context.tools_schema,
+            tool_name_mapping=context.tool_name_mapping,
+            max_steps=context.max_steps,
+            main_token=context.main_token,
             max_block_seconds=max_block_seconds,
             loop_detector=loop_detector,
             escalator=escalator,
             escalate_error_streak=escalate_error_streak,
-            messages=messages,
             active_llm=active_llm,
             display_profile_info=display_profile_info,
             max_cut_off_notes=max_cut_off_notes,
@@ -200,12 +155,8 @@ class LLMLoopMixin(LLMCallMixin, StepLLMMixin, FallbackMixin, StepMixin, AnswerM
             pauses_for=current_run_pauses_for.get(),
         )
 
-        # One iteration past the budget: the final call. It used to be a bare
-        # chat_tools() after the loop, and so it skipped everything a step does
-        # -- the pre-LLM hooks (message_validator dropped no orphaned tool call,
-        # context_engineer capped nothing), the fallback chain, streaming, the
-        # post-LLM hooks. As a step it has all of that; what differs is only
-        # that no step follows it (see final_call below).
+        # One iteration past the budget: the final call, a step like any other (hooks, fallbacks, streaming),
+        # except that none follows it.
         for step in range(run.max_steps + 1):
             st = StepState(step=step, final_call=step == run.max_steps)
             async with contextlib.aclosing(self._run_step(run, st)) as events:
@@ -214,10 +165,8 @@ class LLMLoopMixin(LLMCallMixin, StepLLMMixin, FallbackMixin, StepMixin, AnswerM
             if st.end is StepEnd.RUN:
                 return
 
-        # Reached only when the final call ended without text and without a
-        # tool call that ran: empty or blank, or its tool calls all blocked.
-        # A step's cancel is reported at the top of the next iteration; there
-        # is none after the final call.
+        # The final call ended without text and without a tool call that ran. Its cancel is reported here: a
+        # step's is at the top of the next one, and there is none.
         if self._is_cancelled(request_id):
             async with contextlib.aclosing(self._cancelled_events(run, run.max_steps)) as events:
                 async for event in events:
@@ -226,9 +175,7 @@ class LLMLoopMixin(LLMCallMixin, StepLLMMixin, FallbackMixin, StepMixin, AnswerM
         yield {"type": "error", "message": "LLM planner reached max steps without final answer."}
 
     async def _run_step(self: Agent, run: LoopState, st: StepState):
-        """One step, phase by phase. A phase that ends the step sets ``st.end`` (st.ended()); the
-        phases after it do not run (StepEnd.NEXT_STEP: on to the next step; StepEnd.RUN: the run
-        is over)."""
+        """One step, phase by phase. A phase that ends the step sets ``st.end``, and no phase after it runs."""
         async with contextlib.aclosing(self._begin_step(run, st)) as events:  # step.py
             async for event in events:
                 yield event
@@ -259,7 +206,6 @@ class LLMLoopMixin(LLMCallMixin, StepLLMMixin, FallbackMixin, StepMixin, AnswerM
         if st.ended():
             return
 
-        # Check if we have tool calls to execute
         if st.tool_calls:
             async with contextlib.aclosing(self._tool_step(run, st)) as events:  # tool_step.py
                 async for event in events:
@@ -268,6 +214,5 @@ class LLMLoopMixin(LLMCallMixin, StepLLMMixin, FallbackMixin, StepMixin, AnswerM
         async with contextlib.aclosing(self._text_step(run, st)) as events:  # answer.py
             async for event in events:
                 yield event
-        if st.ended():
-            return
-        await self._end_step(run, st)  # step.py
+        if not st.ended():
+            self._set_live_messages(run.session_id, run.messages.copy())

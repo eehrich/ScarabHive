@@ -66,23 +66,10 @@ def test_a_glob_in_the_tool_part_lets_its_server_through_to_the_tool_filter():
     assert tool_matches_patterns("report_version", "reports", patterns)
     assert not tool_matches_patterns("reports_ready", "reports", patterns)
 
-@pytest.mark.asyncio
-async def test_is_tool_allowed_edge_cases():
-    # Create minimal system config
-    system_config = Mock(spec=AgentSystemConfig)
-    system_config.llm_system = LLMSystemConfig(
-        models={"gpt-4o-mini": {"provider": "openai", "model": "gpt-4o-mini"}},
-        profiles={"default": {"model_ref": "gpt-4o-mini"}}
-    )
-    
-    # AgentConfig with wildcard to allow all tools
-    tool_config = ToolConfig(allowed=["*"])
-    agent_config = AgentConfig(llm_profile="default", tools=tool_config)
-    server_config = ToolServerConfig(type="basic_agent", enabled=True, agent_config=agent_config)
-    
-    registry = ToolServerRegistry()
-    agent = Agent("test_agent", system_config, server_config, registry)
-    assert agent._is_tool_allowed("anything", ["*"])  # type: ignore[attr-defined]
+def test_a_star_admits_every_server():
+    from agent_system.servers.agent.tool_schema_builder import server_matches_patterns
+
+    assert server_matches_patterns("anything", ["*"])
 
 
 @pytest.mark.asyncio

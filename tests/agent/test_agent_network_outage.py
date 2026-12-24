@@ -155,6 +155,23 @@ async def test_an_outage_is_waited_out_and_the_run_comes_back_to_its_own_model(s
 
 
 @pytest.mark.asyncio
+async def test_the_line_that_announces_the_wait_is_out_while_it_lasts(system_config_with_profiles, monkeypatch):
+    told, waited = asyncio.Event(), []
+
+    async def wait(seconds, token):
+        await asyncio.wait({asyncio.ensure_future(told.wait())}, timeout=10)
+        waited.append(told.is_set())
+
+    monkeypatch.setattr(fallback_module, "_wait_unless_cancelled", wait)
+    agent = _agent(system_config_with_profiles, _Flaky("primary", fail=(1,)), _Flaky("fallback", fail=(1,)))
+    async for event in agent.run_events("test task"):
+        if "No LLM reachable, waiting" in str(event.get("message")):
+            told.set()
+
+    assert waited == [True]
+
+
+@pytest.mark.asyncio
 async def test_the_outage_budget_counts_the_calls_and_ends_the_run_when_spent(system_config_with_profiles):
     # One provider behind both profiles: gone while the network is there
     primary = _Flaky("primary", always=True, host="one.example")

@@ -1,11 +1,10 @@
 """The tools this agent can use: which ones, their schemas, and calling one by name.
 
-The INTERNAL tool interface of the Agent class docstring: discovery filtered by the agent's allowed
-and blocked patterns (list_usable_tools), the LLM schemas a run sends (build_llm_tool_schemas,
-_schemas_for, the deferred ones held back), the one server resolution, and the programmatic dispatch
-(dispatch_tool_call) that gives in-process callers -- tool_script, slash commands -- the same
-resolution and the same allow/block answer as the schema build. One module because the two halves
-must not drift: what the LLM cannot see cannot be dispatched, and the other way round.
+Discovery filtered by the agent's allowed and blocked patterns (list_usable_tools), the schemas a run
+sends (_schemas_for_a_run, the deferred ones held back), and the programmatic dispatch
+(dispatch_tool_call) for in-process callers such as tool_script and slash commands. In one module,
+because both halves must give one answer: what the LLM cannot see cannot be dispatched, and the other
+way round.
 """
 from __future__ import annotations
 
@@ -16,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Dict, Optional
 from ....tools.base import ToolServer
 from ..components.server_resolution import resolve_registry_server, resolve_longest_prefix
 from ..tool_discovery import ToolDiscoveryService
-from ..tool_schema_builder import ToolSchemaBuilder, server_matches_patterns
+from ..tool_schema_builder import ToolSchemaBuilder
 from ..deferred_tools import DeferredTools
 
 if TYPE_CHECKING:
@@ -32,38 +31,14 @@ class UsableToolsMixin:
     ``_tool_integration_manager``, ``_hook_manager`` and ``_session_tracker``.
     """
 
-    # ------------------------------------------------------------------
-    # Tool filtering helpers
-    # ------------------------------------------------------------------
-    def _is_tool_allowed(self: Agent, tool_name: str, patterns: list[str]) -> bool:
-        """Return True if the discovery-stage name matches any allowed pattern.
-
-        Thin delegate to the SINGLE shared discovery-stage matcher
-        ``tool_schema_builder.server_matches_patterns`` (see its docstring for
-        pattern semantics). Kept as a method for existing callers/tests.
-        NOTE: empty patterns now mean deny-all (security by default) — all
-        production callers guard for non-empty patterns before calling.
-        """
-        return server_matches_patterns(tool_name, patterns)
-
     async def list_usable_tools(self: Agent) -> tuple[list[str], list[str] | None, list[str] | None]:
-        """Return list of tool names this agent CAN USE (filtered by agent config).
+        """What this agent can use: (its tool servers, the allowed patterns, the blocked patterns).
 
-        This is the INTERNAL interface - tools available for this agent's execution.
-        Filtered by agent_config.tools.allowed patterns.
-
-        Contrast with list_tools() which returns what this agent OFFERS to others.
-
-        Returns:
-            Tuple of:
-            - List of tool server names this agent is allowed to use
-            - List of allowed patterns (for fine-grained filtering after tool expansion)
-            - List of blocked patterns (to be applied after tool expansion)
+        The patterns are for the filtering of single tools once the servers are expanded. What the agent offers to
+        others is list_tools().
         """
-        # Initialize tool integration (idempotent)
         await self._tool_integration_manager.setup_tool_integration()
 
-        # Use ToolDiscoveryService for clean tool filtering
         discovery_service = ToolDiscoveryService(
             agent_name=self.name,
             agent_config=self.agent_config,
@@ -76,98 +51,62 @@ class UsableToolsMixin:
     async def describe_context_inputs(
         self: Agent, session_id: Optional[str] = None, messages: Optional[list] = None
     ) -> tuple[str, list[Dict[str, Any]]]:
-        """(system prompt, tool schemas) as they go into a call of *session_id*.
+        """(system prompt, tool schemas) as they go into a call of *session_id*: what fills the context window before
+        the conversation, as `/context` counts it.
 
-        What sits in the context window before the conversation does, and what
-        `/context` counts. Two things matter about it:
+        The prompt is rendered with the session's template vars, which can be most of it.
 
-        * The prompt is rendered WITH the session's template vars, because
-          that is the prompt the session really sends -- rendered without
-          them it is short by the whole var payload, on the one line the
-          command exists to show.
-        * One discovery, not two. Both halves need the list of usable tools,
-          and asking for it twice means awaiting list_tools() on every
-          registered server a second time.
-
-        *messages* is the session's history as stored: the deferred tools it
-        loaded are sent again, so they count. Without it this process's
-        tracker is asked, which knows only the sessions that ran here.
+        *messages* is the session's history as stored: the deferred tools it loaded are sent again, so they
+        count. Without it this process's tracker is asked, which knows only the sessions that ran here.
         """
         if messages is None:
             messages = (self._session_tracker.get_session_messages(session_id) or []
                         if session_id and self._session_tracker else [])
-        tools_schema, usable_tools = await self._schemas_for(
-            *await self.list_usable_tools(), history=messages)
-        max_steps = max(1, int(getattr(self.agent_config, "max_steps", 6)))
+        tools_schema, _mapping, usable_tools, deferred = await self._schemas_for_a_run()
+        if deferred is not None:
+            deferred.restore(messages, tools_schema)
         system_msg, _ = self._render_prompts(
-            usable_tools, max_steps, current_step=0, session_id=session_id)
+            usable_tools, self._max_steps(), current_step=0, session_id=session_id)
         return system_msg, tools_schema
 
-    async def _schemas_for(self: Agent, usable_tools: list[str],
-                           allowed_patterns: Optional[list[str]],
-                           blocked_patterns: Optional[list[str]],
-                           history: Optional[list] = None,
-                           ) -> tuple[list[Dict[str, Any]], list[str]]:
-        """The LLM schemas for an ALREADY discovered set of tools, and the
-        tool names after expansion and filtering -- what a run renders as
-        ``tools``.
+    def _max_steps(self: Agent) -> int:
+        """The steps a run of this agent has."""
+        return max(1, int(getattr(self.agent_config, "max_steps", 6)))
 
-        Every schema, unless a session's *history* is given (empty for a new
-        one): then the schemas a run of it would send -- the deferred ones held
-        back except those the history already loaded."""
+    async def _all_schemas(self: Agent) -> tuple[list[Dict[str, Any]], Dict[str, str], list[str]]:
+        """(the LLM schemas, {tool name: its server}, the tool names a prompt renders as ``tools``) of every tool
+        this agent can use: discovery, then the expansion of servers into tools with the allowed and blocked
+        patterns applied to each."""
         schema_builder = ToolSchemaBuilder(
             agent_name=self.name,
             tool_integration_manager=self._tool_integration_manager,
             server_getter_func=self._get_server_from_any_registry,
         )
+        usable_tools, allowed_patterns, blocked_patterns = await self.list_usable_tools()
         tools_schema, mapping, usable, _display = await schema_builder.build_schemas(
-            usable_tools,
-            allowed_patterns=allowed_patterns,
-            blocked_patterns=blocked_patterns,
-        )
-        tools_schema = list(tools_schema)
-        if history is not None:
-            deferred = DeferredTools.split(tools_schema, mapping, self._deferred_patterns(), self.name)
-            if deferred is not None:
-                deferred.restore(history, tools_schema)
-        return tools_schema, usable
+            usable_tools, allowed_patterns=allowed_patterns, blocked_patterns=blocked_patterns)
+        return list(tools_schema), mapping, usable
+
+    async def _schemas_for_a_run(self: Agent) -> tuple[
+            list[Dict[str, Any]], Dict[str, str], list[str], Optional[DeferredTools]]:
+        """_all_schemas as a run sends them: the deferred ones (tools.deferred) are held back in the last value, None
+        for an agent that defers nothing. Its ``restore`` puts back those a history already loaded."""
+        tools_schema, mapping, usable = await self._all_schemas()
+        deferred = DeferredTools.split(tools_schema, mapping, self._deferred_patterns(), self.name)
+        return tools_schema, mapping, usable, deferred
 
     async def build_llm_tool_schemas(self: Agent) -> list[Dict[str, Any]]:
-        """The tool schemas of every tool this agent may call. A run sends
-        the deferred ones (tools.deferred) only once loaded; what it sends is
-        describe_context_inputs'.
-
-        EXACTLY the pipeline that builds the LLM schema -- discovery (deny-all
-        on empty allowed, _tool_visible, externals) plus ToolSchemaBuilder
-        (tool-level allow/block, both tool interfaces, every schema dialect).
-        A caller that re-implements half of it diverges on every point it
-        skips: hybrid plugins (list_tools-only) went missing entirely, an
-        empty allowlist meant allow-all in one place and deny-all in the
-        other, and blocked patterns were never applied -- an agent asking what
-        it could do got a different answer than the schema it ran with.
-
-        Whole schemas, parameters and all: what a listing needs is the name,
-        what a token count needs is the rest, and the parameters are usually
-        the larger half of both.
-        """
-        schemas, _usable = await self._schemas_for(*await self.list_usable_tools())
+        """The tool schemas of every tool this agent may call, by the pipeline that builds a run's; a caller that
+        filters on its own would give another answer than the run. A run sends the deferred ones (tools.deferred)
+        only once loaded: what it sends is describe_context_inputs'."""
+        schemas, _mapping, _usable = await self._all_schemas()
         return schemas
 
     async def _list_usable_tools_with_details(self: Agent, params: Dict[str, Any]) -> list[Dict[str, Any]]:
-        """Return detailed info about tools this agent CAN USE (name + description).
+        """The tools this agent can use, as dicts with 'name' and 'description'; for user-facing listings (BasicAgent's
+        list_available_tools). *params* may carry a '_status' scope.
 
-        Internal utility for agent subclasses (e.g., BasicAgent's list_available_tools).
-        Like list_usable_tools() but includes descriptions for user-facing output.
-
-        Args:
-            params: Parameters including optional '_status' for progress reporting
-
-        Returns:
-            List of dicts with 'name' and 'description' keys
-
-        Raises whatever the listing raises. It used to answer every failure
-        with an empty list, which every caller reads as "this agent has no
-        tools" -- the chat even named the cause: an empty allowlist.
+        Raises what the listing raises: an empty list would read as "this agent has no tools".
         """
         status = params.get("_status")
         tools_schema = await self.build_llm_tool_schemas()
@@ -191,38 +130,17 @@ class UsableToolsMixin:
         tools_config = getattr(self.agent_config, "tools", None)
         return list(getattr(tools_config, "deferred", None) or [])
 
-    # ------------------------------------------------------------------
-    # Unified Server Resolution (Central Method)
-    # ------------------------------------------------------------------
     def _get_server_from_any_registry(self: Agent, server_name: str) -> Optional[ToolServer]:
-        """Get a server from either plugin_registry or self.registry.
-
-        This is the CENTRAL method for resolving servers. All code that needs to
-        find a server should use this method instead of accessing registries directly.
-
-        Search order:
-        1. self.registry (contains ALL servers: plugins + config agents)
-        2. plugin_registry (fallback for plugin adapters)
-
-        Args:
-            server_name: Name of the server to find (e.g., 'basic_operations', 'research_agent')
-
-        Returns:
-            The server instance or None if not found
-        """
+        """The server of that name, or None: the one place servers are looked up, first in self.registry (plugins and
+        config agents), then in the plugin registry (plugin adapters)."""
         registry = self.registry if hasattr(self, 'registry') else None
         return resolve_registry_server(registry, self._tool_integration_manager, server_name)
 
-    # ------------------------------------------------------------------
-    # Programmatic tool dispatch (used by tool_script and other in-process
-    # callers that execute tools on the agent's behalf)
-    # ------------------------------------------------------------------
 
     async def tool_parameter_names(self: Agent, tool_name: str,
                                    session_id: Optional[str] = None) -> Optional[set[str]]:
-        """The parameters *tool_name* declares: as the run of *session_id* was
-        offered it, else as this agent's schema build shows it. None for a tool
-        neither knows."""
+        """The parameters *tool_name* declares, as the run of *session_id* was offered it, else as this agent's schema
+        build shows it. None for a tool neither knows."""
         def declared(schemas: list) -> Optional[set[str]]:
             for entry in schemas:
                 function = entry.get("function") if isinstance(entry, dict) else None
@@ -270,12 +188,10 @@ class UsableToolsMixin:
         return held
 
     def _resolve_flat_tool_name(self: Agent, tool_name: str):
-        """Resolve a flat tool name (e.g. 'notes_json_manage_json') to
-        (server, server_name). Returns (None, None) if nothing matches.
+        """(server, server_name) of a flat tool name (e.g. 'notes_json_manage_json'), or (None, None).
 
-        Order: exact server-name match (config agents / single-name servers),
-        then longest-prefix match over '_'-joined segments (plugin tools), then
-        the agent's own-tool prefix — mirroring ToolExecutionManager's paths.
+        In the order of ToolExecutionManager: a server of exactly that name (config agents, single-name servers), the
+        longest prefix of '_'-joined segments (plugin tools), the agent's own-tool prefix.
         """
         server = self._get_server_from_any_registry(tool_name)
         if server:
@@ -291,16 +207,9 @@ class UsableToolsMixin:
     def tool_dispatch_denial(self: Agent, tool_name: str, server_name: str) -> Optional[str]:
         """Why this agent may not dispatch *tool_name*, or None if it may.
 
-        ONE definition of "may call", asked by two callers: ``dispatch_tool_call``
-        raises it, and the chat's plugin commands ask it before LISTING a
-        command, so /help never offers something that can only answer with a
-        refusal. A second, drifting copy of these patterns is how a UI starts
-        promising more than the agent has.
-
-        Full fidelity to schema build: allowed first, then blocked, both matched
-        on the same server/tool path by the SAME matcher schema build uses. No
-        allowlist configured -> deny (schema build shows zero tools in that case
-        too).
+        Asked by ``dispatch_tool_call`` and by the chat's plugin commands before they list one, so /help offers
+        nothing that is refused. The rules and the matcher of the schema build: allowed first, then blocked; no
+        allowlist denies everything.
         """
         from ..tool_schema_builder import tool_matches_patterns
 
@@ -323,49 +232,32 @@ class UsableToolsMixin:
                                  hook_source: Optional[str] = None,
                                  cancellation_token: Optional[Any] = None,
                                  injected_params: Optional[Dict[str, Any]] = None) -> Any:
-        """Execute one tool call programmatically with THIS agent's authorization.
+        """Execute one tool call programmatically with this agent's authorization.
 
-        The in-process counterpart of the LLM tool path: same server resolution,
-        same allowed/blocked pattern semantics as schema build (shared matcher
-        ``tool_matches_patterns`` — what the LLM cannot see cannot be dispatched,
-        in both directions), same runtime-param injection (shared
-        ``inject_runtime_params``), same call_with_status/call dispatch.
+        The counterpart of the LLM tool path for every in-process caller (tool_script, slash commands, hooks): the
+        same server resolution, allow/block answer, runtime-param injection and dispatch.
 
-        Used by the tool_script plugin ("scripted tool chains"); any future
-        in-process caller (hooks, schedulers) should go through here as well.
+        ``hook_source`` names a caller that acts for the model (tool_script runs a script the model wrote). With
+        it the pre_tool_call and post_tool_call hooks fire as for the model's own calls, with
+        ``tool_call["source"] = hook_source``: a call the hooks would stop must not get past them in a script. A
+        tool that raises then gives an error result (``{"status": "error", ...}``), so that a redacting hook sees
+        a failure's text too. None: the caller is the framework or a person, and no hook fires.
 
-        ``hook_source`` names a caller that acts for the model -- tool_script
-        runs a script the model wrote. Given, the pre_tool_call and
-        post_tool_call hooks fire as for the model's own calls, with
-        ``tool_call["source"] = hook_source``: a call the hooks would stop
-        must not get past them inside a script. None (the default) fires
-        none: the caller is the framework or a person (slash commands,
-        preloads, state machines), not the model. ``cancellation_token`` is
-        the caller's; the hooks get it, so one that waits stops on a cancel,
-        and so does the tool (as ``_cancellation_token``: a child of it, as on
-        the model's path each call gets its own).
-        With a hook_source, a tool that raises is handed on the way the model's
-        own loop hands a failure on: as an error result
-        (``{"status": "error", ...}``), which passes the post_tool_call hooks
-        -- a redacting hook sees a failure's text too.
+        ``cancellation_token`` is the caller's: the hooks get it, and the tool a child of it.
 
-        ``injected_params`` are values the caller's configuration adds
-        (tool_script's ``inject_params``: secrets the model never wrote). They
-        are merged after the pre_tool_call hooks, over what those left, and no
-        hook sees them -- a hook that logs a call or shows it to a person must
-        not expose them.
+        ``injected_params`` are values the caller's configuration adds (tool_script's ``inject_params``: secrets
+        the model never wrote). They are merged after the pre_tool_call hooks, over what those left: a hook that
+        logs a call or shows it to a person must not expose them.
 
-        Raises ToolDispatchError with an agent-actionable message for unknown
-        tools, unsupported tool types, authorization failures and calls a
-        pre_tool_call hook blocked. Tool-level errors are returned as the tool's
-        normal result (callers interpret the status convention themselves).
+        Raises ToolDispatchError with an agent-actionable message for unknown tools, unsupported tool types,
+        authorization failures and calls a pre_tool_call hook blocked. Tool-level errors are the tool's normal
+        result.
         """
         from ....hooks.plugin_hook import HookType
         from ..components.tool_execution import (
             ToolDispatchError, drop_runtime_params, inject_runtime_params)
 
-        # External tools (dotted names) take a different execution branch
-        # (MCP client sessions) that programmatic dispatch does not replicate.
+        # External tools (dotted names) go through MCP client sessions, which this dispatch does not have.
         if "." in tool_name:
             raise ToolDispatchError(
                 f"Tool '{tool_name}' is an external MCP tool — not supported in "
@@ -387,12 +279,8 @@ class UsableToolsMixin:
         if narrowed is not None:
             raise ToolDispatchError(narrowed)
 
-        # SECURITY: strip caller-supplied runtime params BEFORE injecting the
-        # real ones — same guarantee the LLM tool path gives. This path is
-        # driven by tool_script, whose call_tool forwards script-authored params
-        # verbatim; a script could otherwise pass _session_id to impersonate
-        # another agent and defeat json_store's owner-based write protection.
-        # request_id/requestId likewise: status and cancellation route by them.
+        # Security: a script could pass _session_id to pose as another agent, or a request_id to route status and
+        # cancellation elsewhere. Stripped before the real ones are injected, as on the LLM tool path.
         params, forged = drop_runtime_params(params)
         if forged:
             logger.warning(
@@ -406,9 +294,8 @@ class UsableToolsMixin:
             params, block = await hooks.execute_pre_tool_hooks(
                 tool_call, step=0, request_id=request_id or "", session_id=session_id or "",
                 cancellation_token=cancellation_token)
-            # The loop's own calls check the run's token right before they
-            # start; a script call must too -- a hook that waited for a person
-            # returns (or fails) on the cancel, and the call must not run then.
+            # As the loop's own calls do right before they start: a hook that waited for a person returns on the
+            # cancel, and the call must not run then.
             if cancellation_token is not None and getattr(cancellation_token, "is_cancelled", False):
                 raise ToolDispatchError("Request cancelled — the call did not run.")
             if block is not None:
@@ -421,8 +308,7 @@ class UsableToolsMixin:
                                "dispatch of %s", dropped, tool_name)
             params = {**params, **extra}
 
-        # Held to the run's tool bindings -- the gateway's grant sets them for its calls -- after the hooks
-        # and the injected values, so neither can ask for another value than the run's.
+        # After the hooks and the injected values: neither can ask for another value than the run's bindings.
         from ....core.request_context import current_tool_bindings
         if current_tool_bindings.get():
             params = await self.held_to_run_bindings(tool_name, server_name, params, session_id)
@@ -430,20 +316,15 @@ class UsableToolsMixin:
         params = inject_runtime_params(
             params, session_id=session_id, user_id=user_id,
             request_id=request_id, agent=self)
-        # Not the model's own call: a tool that must not run outside it (ask_user, whose question a
-        # caller's timeout would cut off) tells it by this, not by a missing token. "model" is a call
-        # the model itself made through another loop (the mcp_gateway, for a coding CLI the agent runs
-        # on) and gets no mark. Set after drop_runtime_params, so nobody handing in arguments supplies
-        # or removes it.
+        # Tells a tool that must not run outside the model's own call (ask_user, whose question a caller's timeout
+        # would cut off). "model" is a call the model itself made through another loop (the mcp_gateway, for a
+        # coding CLI) and gets no mark. After drop_runtime_params: no caller supplies or removes it.
         if hook_source != "model":
             params["_dispatched"] = True
         if cancellation_token is not None:
-            # As on the model's path (tool_execution): a tool that watches it
-            # stops its work on a cancel -- a build a script started kills its
-            # process tree instead of running to its own deadline. Set after
-            # drop_runtime_params, so nobody handing in arguments supplies it.
-            # A child, as the model's path gives each call its own: a tool
-            # that cancels its token must not cancel the caller's whole run.
+            # As on the model's path: a tool that watches the token stops its work on a cancel (a build kills its
+            # process tree). After drop_runtime_params, and a child: a tool that cancels its token must not cancel
+            # the caller's whole run.
             child = getattr(cancellation_token, "child", None)
             params["_cancellation_token"] = (
                 child(request_id or tool_name) if callable(child) else cancellation_token)
@@ -467,9 +348,8 @@ class UsableToolsMixin:
         finished_at = time.time()
         logger.info("Tool %s returned (programmatic dispatch): %s",
                     tool_name, str(result)[:500])
-        # A script's, a gateway's, a preload's call reads outside content for the run as the model's own does: a
-        # tool that declares untrusted_output, or an answer marked by its tool (a store marks an entry written
-        # after outside content) or carrying role markers (data_notice.record_dispatched).
+        # This call reads outside content for the run as the model's own does: a tool that declares
+        # untrusted_output, or an answer its tool marked or that carries role markers (record_dispatched).
         from ..components.data_notice import note_outside_content, record_dispatched
         if self.tool_untrusted_output(tool_name):
             note_outside_content(tool_name)
@@ -485,10 +365,8 @@ class UsableToolsMixin:
                 logger.exception("post_tool_call hooks failed for %s; the result stays as "
                                  "the tool returned it", tool_name)
         if request_id and hook_source is not None:
-            # A call the model wrote (a script's): its line on the page opens on what it was asked and answered,
-            # as the model's own calls do. The arguments as the hooks left them, without the injected values;
-            # the result as the hooks left it. Not a caller's own call (a state machine's, a preload): one hands
-            # its secrets in among the arguments and redacts the result only after this returns.
+            # A call the model wrote (a script's): its line on the page opens on question and answer, as the hooks left
+            # both. Not a caller's own call (hook_source None): that may hand in secrets among the arguments.
             from ..components.status_forwarding import report_dispatched_call
             from ..components.tool_call_contract import make_params_serializable
             try:

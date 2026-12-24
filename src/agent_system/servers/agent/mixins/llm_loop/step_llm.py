@@ -30,9 +30,8 @@ class StepLLMMixin:
     A switch leaves the history's reasoning where it is. Each client sends only
     what its own model wrote (``reasoning_model`` on the chat route and native
     Gemini, the block's ``model`` on the Responses route); Anthropic takes
-    another Claude model's thinking back as it is. Stripping
-    it here lost the first model's chain for a switch back, also when the pick
-    was refused before it answered or was the same model on another profile.
+    another Claude model's thinking back as it is. Stripped here, the first
+    model's chain would be lost for a switch back.
     """
 
     def _pick_step_llm(self: Agent, run: LoopState, escalate: bool) -> Tuple[Any, List[str], bool, Optional[str]]:
@@ -46,11 +45,8 @@ class StepLLMMixin:
         block is lifted is a switch like any other.
         """
         llm = run.active_llm
-        # Profile of the model that is ACTUALLY active, when it differs
-        # from the config primary: escalation swap or explicit override
-        # (llm_profile_info_override = "profile:provider/model"). It is
-        # excluded from the fallback chain, otherwise the model that
-        # just failed would run again as its own fallback.
+        # The profile of the model that is active, where it is not the config's primary: out of the
+        # fallback chain, or the model that just failed runs again as its own fallback.
         active_profile_override = None
         if run.base_profile is not None:
             active_profile_override = run.base_profile
@@ -59,11 +55,8 @@ class StepLLMMixin:
         if escalate:
             escalation_llm = self._get_escalation_llm()
             if escalation_llm is None or not run.takes_format(escalation_llm):
-                # Advanced client couldn't be built — ran on standard.
-                # Disable escalation for this run so we don't retry the
-                # build every step (the window would never close).
-                # Same for one that cannot take the run's structured
-                # output: it will not learn to within the run.
+                # It cannot be built, or cannot take the run's structured output, and will not
+                # learn to within the run: off, or every step tries again.
                 escalate = False
                 run.escalator.disable()
             elif model_health.available(escalation_llm, run.request_id):
@@ -76,10 +69,6 @@ class StepLLMMixin:
                 # Blocked for now: this step runs on standard, the
                 # window stays open for a step after the block.
                 escalate = False
-        # Chain semantics: llm_profile = [primary, fallback1, ...],
-        # llm_profile_advanced likewise. fallback_chain() returns the
-        # matching order (advanced chain first, then the
-        # normal chain as the last safety net).
         profiles = (
             self.agent_config.fallback_chain(
                 run.use_advanced_model, exclude=active_profile_override, worker=run.on_worker,
@@ -134,8 +123,7 @@ class StepLLMMixin:
         st.fallback_taken = set()
 
     async def _announce_step_llm(self: Agent, run: LoopState, st: StepState) -> None:
-        # Signal LLM call start — for the picked client, so an escalation
-        # whose client did not build is not announced as one.
+        # The picked client: an escalation whose client did not build is not announced as one.
         if st.escalated:
             llm_display = " (advanced — escalated: stuck)"
         elif st.step_profile:
@@ -148,17 +136,11 @@ class StepLLMMixin:
 
     async def _choose_step_llm(self: Agent, run: LoopState, st: StepState) -> None:
         """Phase: the step's LLM, picked before the pre-LLM hooks, and announced."""
-        # Pick the model that answers this step BEFORE the hooks run: they
-        # size the context by context.llm (context_engineer's arrival cap,
-        # context_summarizer's trigger, context_usage_tracker's percentage).
-        # Picked after them, a fallback with a smaller window was sized by
-        # the original's window.
+        # Before the hooks: they size the context by context.llm, and a fallback picked after them,
+        # with a smaller window, would get what fits the original's.
 
-        # Auto-escalation: run this step on the advanced model when a window
-        # is open and its LLM is not blocked. The budget round is only spent
-        # once it is settled that the advanced client answers.
-        # Not the final call: it only asks for the answer, and the old
-        # post-loop call never escalated either.
+        # The budget round is spent once it is settled that the advanced client answers (_settle_step_llm).
+        # Not on the final call, which only asks for the answer.
         st.escalated = run.escalator.active and not st.final_call
 
         st.health_seen = model_health.version
@@ -171,12 +153,9 @@ class StepLLMMixin:
     async def _settle_step_llm(self: Agent, run: LoopState, st: StepState) -> None:
         """Phase: after the pre-LLM hooks, pick again if a block was set or lifted meanwhile."""
         # The blocks are shared by every agent, and the hooks can take
-        # minutes (context_summarizer): another request may have blocked
-        # this step's LLM, or an answer lifted the block this step walked
-        # around, meanwhile. Pick again rather than call an LLM known to be
-        # limited, or leave a free one unused. The hooks are not re-run —
-        # they are not idempotent (tool_preload runs tools); the next step's
-        # hooks see the new model.
+        # minutes: another request may have blocked this step's LLM meanwhile,
+        # or an answer lifted the block this step walked around. The hooks are not re-run,
+        # they are not idempotent (tool_preload runs tools); the next step's see the new model.
         if model_health.version != st.health_seen:
             previous_llm = st.current_llm
             self._apply_step_pick(run, st)
@@ -187,8 +166,7 @@ class StepLLMMixin:
                 model_health.drop_probe(previous_llm, run.request_id)
                 await self._announce_step_llm(run, st)
 
-        # Spent only now that it is settled which model answers: a re-pick
-        # onto a fallback would otherwise have spent a round on no advanced call.
+        # Only now: a re-pick onto a fallback would have spent a round on no advanced call.
         if st.escalated:
             run.escalator.consume()
 
@@ -231,10 +209,9 @@ class StepLLMMixin:
         """Move the step's call onto a fallback _take_fallback handed out.
 
         The history keeps the reasoning of the model it leaves (see the class docstring). With
-        *swap_base*, a failure of the run's BASE also makes the fallback the base for the rest of
-        the request (a request-scoped swap: the hooks of later steps size the context for it, and
-        it is labelled as the fallback); a failed escalation model says nothing about the base, so
-        then only this step moves.
+        *swap_base*, a failure of the run's base also makes the fallback the base for the rest of
+        the request: the hooks of later steps size the context for it, and it is labelled as the
+        fallback. A failed escalation model says nothing about the base: only this step moves.
         """
         if swap_base and st.current_llm is run.active_llm:
             run.display_profile_info = f"{profile}:fallback"

@@ -1,12 +1,9 @@
 """The LLM clients a run switches to, and the per-request guards that decide a switch.
 
-The clients besides the agent's own -- the model of the run's tier (worker, advanced, what the
-session chose), the caller's profile (inherit_parent_llm), the advanced profile of stuck escalation,
-the fallback profiles -- built and kept here; the client answering a session's running step
-(llm_for_session); and the guards a run builds per request: the stuck escalator and what it counts,
-the tool-call loop detector. The step loop (llm_loop/) decides when to switch; this module answers
-with what. Kept apart from the loop: plugins ask llm_for_session, and tests patch these methods one
-by one.
+The clients besides the agent's own, built and kept here: the model of the run's tier, the caller's
+profile (inherit_parent_llm), the advanced profile of stuck escalation, the fallback profiles. The
+client answering a session's running step (llm_for_session). And the guards a run builds per request:
+the stuck escalator and the tool-call loop detector. When to switch is the step loop's (llm_loop/).
 """
 from __future__ import annotations
 
@@ -35,11 +32,7 @@ class LLMSelectionMixin:
     """
 
     def _create_loop_detector(self: Agent) -> ToolCallLoopDetector:
-        """Create a fresh loop detector for a single request.
-
-        Each request gets its own detector so concurrent requests don't
-        interfere, and previous-request history doesn't leak into new requests.
-        """
+        """A loop detector for one request: a shared one would mix the calls of concurrent runs."""
         return ToolCallLoopDetector(**self._loop_detection_config)
 
     def _switches_model(self: Agent, llm_override: Optional[LLMClient]) -> bool:
@@ -55,13 +48,10 @@ class LLMSelectionMixin:
         return profile is None or profile not in chain or profile == cfg.advanced_llm_profile
 
     def _create_stuck_escalator(self: Agent, *, already_advanced: bool) -> StuckEscalator:
-        """Per-request escalator (window + budget state must not leak across
-        requests on this shared Agent singleton). Disabled — a no-op — when the
-        config flag is off, no advanced profile exists, or the run is already on
-        the advanced model (nothing to escalate to)."""
+        """A stuck escalator for one request (window and budget must not leak across runs of the shared agent).
+        A no-op when the config flag is off, there is no advanced profile, or the run is on it already."""
         cfg = self.agent_config
-        # Equality guard mirrors _get_escalation_llm: advanced == default
-        # cannot build a different client — the escalator would be a dead trigger.
+        # advanced == default builds no different client (_get_escalation_llm): nothing to escalate to.
         has_advanced = bool(
             cfg and cfg.advanced_llm_profile
             and cfg.advanced_llm_profile != cfg.default_llm_profile)
@@ -76,9 +66,8 @@ class LLMSelectionMixin:
 
     @staticmethod
     def _tool_message_is_error(message: "ChatMessage") -> bool:
-        """Whether a tool-result message reports a failure. Mirrors the two
-        error shapes tools use: {"status":"error",...} and a bare {"error":...}
-        (no status). Non-JSON / non-dict content is treated as non-error."""
+        """Whether a tool-result message reports a failure, in either shape tools use: {"status": "error", ...} or a
+        bare {"error": ...}. Content that is no JSON object is no error."""
         content = getattr(message, "content", None)
         if not isinstance(content, str) or not content:
             return False
@@ -97,22 +86,18 @@ class LLMSelectionMixin:
         return self._step_llms.get(session_id) if session_id in self._step_llms else self.llm
 
     def _get_escalation_llm(self: Agent) -> Optional[LLMClient]:
-        """The advanced-profile LLM client used for auto-escalation, built once
-        and cached (same profile use_advanced_model picks: the last, most
-        capable, of llm_profile). Hooks are wired so cost/debugger tracking
-        captures escalated calls too. Returns None if it cannot be built.
+        """The client of the advanced profile (the last, most capable, of llm_profile) for auto-escalation, built
+        once; None if it cannot be built.
 
-        A failure is held by self._clients until the config changes or a reload
-        runs (a build is deterministic: same config, same failure); within a
-        run, the caller disables the escalator on None."""
+        A failure is held by self._clients until the config changes or a reload runs: same config, same
+        failure."""
         cached = getattr(self, "_escalation_llm_cached", None)
         if cached is not None:
             return cached
         advanced_profile = self.agent_config.advanced_llm_profile if self.agent_config else None
         if not advanced_profile or advanced_profile == self.agent_config.default_llm_profile:
             return None
-        # Built like an override of the profile (the agent's own params for it), wired by _wire_client;
-        # a failure is logged by _llm_build_failed. A reload empties the cache, self._clients answers anew.
+        # Built like an override of the profile, with the agent's own params for it. A reload empties the cache.
         from ....llm.factory import agent_params_for_profile
         client = self._clients.get(self.system_config, advanced_profile,
                                    agent_params_for_profile(self.agent_config, advanced_profile))
@@ -145,12 +130,10 @@ class LLMSelectionMixin:
     def _llm_from_caller(self: Agent) -> Optional[tuple[LLMClient, str]]:
         """(client, profile info) for a run on the caller's LLM, else None.
 
-        Only for an agent that asks for it (agent_config.inherit_parent_llm) and
-        only when the calling run was switched to a profile (llm/caller_llm.py).
-        Built like any override: the agent keeps its own llm_params for the
-        profile, its own chain stays the fallback. A profile this config does
-        not know leaves the agent on its own chain, with a warning -- a caller
-        on a model the sub-agent cannot run must not cost the call.
+        Only for an agent that asks for it (agent_config.inherit_parent_llm) and only when the calling run was
+        switched to a profile (llm/caller_llm.py). Built like any override. A profile this config does not know
+        leaves the agent on its own chain, with a warning: a caller on a model the sub-agent cannot run must not
+        cost the call.
         """
         if not (self.agent_config and self.agent_config.inherit_parent_llm):
             return None
@@ -169,11 +152,10 @@ class LLMSelectionMixin:
         return client, f"{label} (from caller)"
 
     def _profile_to_hand_down(self: Agent, llm_override: Optional[LLMClient]) -> Optional[str]:
-        """The profile this run hands to the sub-agents its tools start: the one
-        it was switched to, else None. An override on the agent's own primary
-        profile (--llm-params alone, a web pick of the same profile) switched
-        nothing -- unless the run followed its caller onto it: that switch came
-        from above and goes on down.
+        """The profile this run hands to the sub-agents its tools start: the one it was switched to, else None.
+
+        An override on the agent's own primary profile (--llm-params alone) switched nothing -- unless the run
+        followed its caller onto it: that switch came from above and goes on down.
         """
         from ....llm.caller_llm import caller_llm_profile
         profile = getattr(llm_override, "profile_name", None)
@@ -183,59 +165,40 @@ class LLMSelectionMixin:
         return profile
 
     def _extract_profile_info(self: Agent, config, agent_name: str, llm_kwargs: dict) -> str:
-        """Extract profile information for status display."""
+        """``profile:provider/model`` for status display, without the profile where none is known."""
         model = llm_kwargs.get("model", "unknown")
         provider = llm_kwargs.get("provider", "unknown")
 
-        # Get profile name - priority order:
-        # 1. From llm_kwargs (directly resolved profile used for this LLM)
-        # 2. From agent_config.llm_profile (agent's configured profile)
-        # 3. From agent_llm_profiles mapping (agent-specific override)
-        # 4. From default_profile (system default)
+        # The profile this LLM was built from, else the agent's own, else its assignment, else the default.
         profile_name = llm_kwargs.get("profile_name")
 
         if not profile_name and hasattr(self, 'agent_config') and self.agent_config:
             profile_name = getattr(self.agent_config, 'llm_profile', None)
-            # If llm_profile is a list, use the first element (default profile)
+            # A chain: its first profile is the one the agent runs on.
             if isinstance(profile_name, list):
                 profile_name = profile_name[0] if profile_name else None
 
         if not profile_name and config.llm_system and config.llm_system.profiles:
-            # Check agent-specific assignment
             if agent_name and hasattr(config, 'agent_llm_profiles') and config.agent_llm_profiles:
                 profile_name = config.agent_llm_profiles.get(agent_name)
-            # Fall back to default profile
             if not profile_name:
                 profile_name = getattr(config.llm_system, 'default_profile', None)
 
-        # Return with profile name if available, otherwise just provider/model
         if profile_name:
             return f"{profile_name}:{provider}/{model}"
         return f"{provider}/{model}"
 
     def _create_fallback_llm(self: Agent, fallback_profile: str) -> Optional[LLMClient]:
-        """Create an LLM client for a fallback profile.
-        
-        Args:
-            fallback_profile: Name of the fallback LLM profile to use
-            
-        Returns:
-            LLM client instance or None if creation fails
-        """
+        """An LLM client for a fallback profile, or None if it cannot be built."""
         from ....llm.factory import agent_params_for_profile
 
-        # Fallbacks run with the SAME llm_params semantics as the primary
-        # model ("*"/flat for the whole chain, exact entry wins). Wired by
-        # _wire_client (debugger + cost tracking see fallback calls too); a
-        # failure is logged by _llm_build_failed.
+        # The agent's llm_params apply as on the primary model: "*" or flat for the whole chain, an exact entry wins.
         return self._clients.get(self.system_config, fallback_profile,
                                  agent_params_for_profile(self.agent_config, fallback_profile))
 
     def _fallback_client(self: Agent, profile: str) -> Optional[LLMClient]:
-        """The client of a fallback profile, built on first use and kept: a step
-        that walks around a blocked LLM would otherwise build one per step. A
-        profile that did not build stays None until the config changes or a
-        reload runs (self._clients)."""
+        """The client of a fallback profile, built on first use and kept. A profile that did not build stays None
+        until the config changes or a reload runs (self._clients)."""
         client = self._fallback_clients.get(profile)
         if client is None:
             client = self._create_fallback_llm(profile)

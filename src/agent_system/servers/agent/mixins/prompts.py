@@ -1,11 +1,9 @@
 """What the run tells the model besides the conversation: the system prompt and the run's notes.
 
-The system prompt (rendered by prompt_strategies.py with the plugins and MCP servers switched on, or
-by a subclass's get_custom_system_prompt); the notes a run writes into the conversation as the
-developer -- the step budget, an answer cut off at the output cap, the structured output's format and
-what is wrong with an answer -- with the check of a structured answer; and the pick between the
-messages before and after the pre-LLM hooks. Its own module: the texts and rules a step sends
-besides the conversation, in one place.
+The system prompt (rendered by prompt_strategies.py, or by a subclass's get_custom_system_prompt);
+the notes a run writes into the conversation as the developer (the step budget, an answer cut off at
+the output cap, the structured output's format and what is wrong with an answer) with the check of a
+structured answer; and the pick between the messages before and after the pre-LLM hooks.
 """
 from __future__ import annotations
 
@@ -31,45 +29,30 @@ class PromptsMixin:
     ``_session_tracker`` and ``_tool_integration_manager``.
     """
 
-    # ------------------------------------------------------------------
-    # Prompt customization hook
-    # ------------------------------------------------------------------
     def get_custom_system_prompt(self: Agent, context: Dict[str, Any]) -> Optional[str]:  # pragma: no cover - default noop
-        """Subclass hook: return a fully rendered system prompt string or None.
+        """Subclass hook: the whole rendered system prompt, or None (or "") for the one the config gives.
 
-        If a subclass returns a non-empty string here, that prompt is used as the
-        primary system prompt and configuration driven template / raw prompt
-        logic is skipped (except tools prompt injection which still occurs).
-
-        Args:
-            context: Dict containing keys like 'tools', 'max_steps', plus any
-                     auto datetime context if enabled.
-
-        Returns:
-            The custom system prompt string or None to fall back to config logic.
+        *context* carries 'tools', 'max_steps' and, if enabled, the auto datetime context.
         """
         return None
 
-    #: Agents with fewer allowed steps get no step-budget note: a judge or
-    #: extractor that answers in one call would read "finish now" as part of
-    #: its task.
+    #: Agents with fewer allowed steps get no step-budget note: a judge or extractor that answers in one call would
+    #: read "finish now" as part of its task.
     _STEP_BUDGET_NOTE_MIN_STEPS = 5
     #: The note rides on this many of the last steps.
     _STEP_BUDGET_NOTE_LAST_STEPS = 2
 
     @staticmethod
     def _structured_output_note(text: str, marker: str) -> ChatMessage:
-        """What the run tells a model about its structured answer: the format (to a model that
-        does not get it as a field), or what is wrong with the answer it gave. The RUN speaks, as
-        for the step budget, and injected_by keeps it from counting as a turn."""
+        """What the run tells a model about its structured answer: the format (to a model that does not get it as a
+        field), or what is wrong with the answer it gave. injected_by keeps it from counting as a turn."""
         return ChatMessage(role=DEVELOPER, content=text, timestamp=datetime.now(timezone.utc),
                            injected_by=marker)
 
     @staticmethod
     async def _check_structured_answer(content: str, response_format: ResponseFormat, request_id: str) -> Any:
-        """The answer's check, in the schema worker's process under its deadline (structured_output.
-        check_answer), in the lane of the run's user: the schema is the caller's, and this process never
-        runs jsonschema or regex on it."""
+        """The answer's check, in the schema worker's process under its deadline: the schema is the caller's, and this
+        process never runs jsonschema or a regex on it."""
         from ....core.request_context import get_request_user
 
         return await check_answer(content, response_format, owner=get_request_user(request_id))
@@ -89,11 +72,8 @@ class PromptsMixin:
 
     @staticmethod
     def _output_cap_note(completion_tokens: Optional[int]) -> ChatMessage:
-        """What the run tells a model whose answer the output cap cut off.
-
-        The RUN speaks (developer), as for the step budget: a person did not
-        write this, and injected_by keeps it from counting as a turn.
-        """
+        """What the run tells a model whose answer the output cap cut off. injected_by keeps it from counting as a
+        turn."""
         at = f" ({completion_tokens} tokens)" if completion_tokens else ""
         return ChatMessage(
             role=DEVELOPER,
@@ -109,17 +89,10 @@ class PromptsMixin:
     def _step_budget_note(cls, step: int, max_steps: int) -> Optional[ChatMessage]:
         """A note on the steps left, for the last steps of a run; else None.
 
-        The step count used to sit in the system prompt ("Current step: 3/30").
-        That prompt is re-rendered before every step and is the start of the
-        prefix the provider caches, so every call re-billed the conversation
-        behind it. The note goes into the history instead, like a loop
-        intervention: sent only at the tail of one call, it would be missing
-        from the next call's prefix, and a provider that caches at the last
-        message (Anthropic) would find nothing to read back.
+        In the history, not in the system prompt: that is the start of the prefix the provider caches, and a
+        count in it would re-bill the whole conversation on every step.
 
-        step == max_steps is the final call after the budget, and it gets the
-        max-steps request whatever the budget: it was sent to every agent
-        before that call became a step of its own.
+        step == max_steps is the final call after the budget; it gets the max-steps request whatever the budget.
         """
         if step >= max_steps:
             return ChatMessage(
@@ -142,44 +115,25 @@ class PromptsMixin:
         else:
             note = (f"Step {step + 1} of {max_steps} of this request: {steps_left} step left after this one. "
                     f"Start wrapping up and do not begin new lines of work.")
-        # Marked: hooks that look for the last message a person wrote (OKF seeds,
-        # scripted follow-ups, tool preloads, compaction) must not take this one.
+        # Marked: hooks that look for the last message a person wrote must not take this one.
         return ChatMessage(role=DEVELOPER, content=note, timestamp=datetime.now(timezone.utc),
                            injected_by="agent.step_budget")
 
-    # ------------------------------------------------------------------
-    # Pre-LLM Message Selection
-    # ------------------------------------------------------------------
     @staticmethod
     def _select_llm_messages(
         pre_hook_messages: List[ChatMessage],
         modified_messages: Optional[List[ChatMessage]],
     ) -> List[ChatMessage]:
-        """Pick the final message list to send to the LLM.
+        """The message list to send to the LLM: the hooks' one, if they returned a new list.
 
-        A hook that wants to change what the model sees returns a NEW list;
-        list identity is the whole signal, and a hook mutating in place is not
-        seen (tool_preload's own comment names this rule). The returned list
-        carries every leading system message — the agent's own plus the ones
-        hooks inject (pinned forum context, restoration hints, sub-agent
-        context) — and the conversation, compacted if a hook compacted it.
-
-        There used to be a second signal here: the ``compacted_messages``
-        marker on the session tracker, rebuilt as ``[leading systems from
-        pre-hook] + compacted``. That reconstruction is wrong whenever a hook
-        injects a system block — it is built from the messages BEFORE the
-        hooks ran, so it drops them; that is how a moderator agent
-        once looped 100× on ``context_engineer.recall()``. It was also
-        unreachable: whoever sets that marker inside a hook returns a new list
-        in the same round, and the tool path clears it in its own step.
+        List identity is the whole signal; a hook that changes the list in place is not seen. A returned list
+        is taken as it is: it carries the system blocks hooks inject beside the agent's own, which a list put
+        together from the messages before the hooks would lose.
         """
         if modified_messages is not None and modified_messages is not pre_hook_messages:
             return modified_messages
         return pre_hook_messages
 
-    # ------------------------------------------------------------------
-    # Central prompt rendering utilities (using strategy pattern)
-    # ------------------------------------------------------------------
     def _render_prompts(
         self: Agent, 
         usable_tools: List[str], 
@@ -187,25 +141,8 @@ class PromptsMixin:
         current_step: int,
         session_id: Optional[str] = None
     ) -> tuple[str, Optional[str]]:
-        """
-        Render (system_prompt, tools_prompt) using strategy pattern.
-
-        Args:
-            usable_tools: List of tool names available to the agent
-            max_steps: Maximum steps allowed for the agent
-            current_step: Current step number (1-indexed, for dynamic per-step rendering)
-            session_id: Optional session ID for session-scoped template vars
-
-        Order of precedence:
-          1. Subclass hook `get_custom_system_prompt`
-          2. In-memory raw `agent_config.system_prompt`
-          3. File/template based `agent_config.system_template`
-          4. Default fallback
-
-        Returns:
-            (system_prompt, tools_prompt_or_None)
-        """
-        # Get session-scoped template vars if session_id provided
+        """Render (system_prompt, tools_prompt or None) for these tools; prompt_strategies.py has the order of the
+        sources."""
         session_template_vars = None
         if session_id and hasattr(self, '_session_tracker') and self._session_tracker:
             session_template_vars = self._session_tracker.get_session_template_vars(session_id)
@@ -219,7 +156,7 @@ class PromptsMixin:
             max_steps=max_steps,
             current_step=current_step,
             agent_instance=self,  # Pass self for hook access
-            session_template_vars=session_template_vars,  # Session-scoped vars (override agent_config)
+            session_template_vars=session_template_vars,
             plugins=self._enabled_plugin_types(),
             mcp_servers=self._enabled_mcp_servers(),
         )
@@ -231,8 +168,8 @@ class PromptsMixin:
         return plugin_types() if callable(plugin_types) else []
 
     def _enabled_mcp_servers(self: Agent) -> list[str]:
-        """External MCP servers switched on, sorted -- not which are connected:
-        a connection comes and goes, and the prompt must not change with it."""
+        """External MCP servers switched on, sorted -- not which are connected: a connection comes and goes, and the
+        prompt must not change with it."""
         manager = getattr(self, "_tool_integration_manager", None)
         integration = getattr(manager, "tool_integration", None)
         if integration is None:
@@ -242,12 +179,10 @@ class PromptsMixin:
     async def get_current_system_prompt(self: Agent) -> str:
         """Async: render current system prompt (diagnostics endpoint)."""
         try:
-            # Expanded as the run expands it, or `tools` in the prompt reads
-            # server names here and tool names in every step that is sent.
-            _schemas, usable_tools = await self._schemas_for(*await self.list_usable_tools())
+            # Expanded as the run does it: `tools` in the prompt would read server names here and tool names there.
+            _schemas, _mapping, usable_tools = await self._all_schemas()
         except Exception as e:
             logger.warning(f"Failed to list usable tools for system prompt: {e}", exc_info=True)
             usable_tools = []
-        max_steps = max(1, int(getattr(self.agent_config, "max_steps", 6)))
-        system_msg, _ = self._render_prompts(usable_tools, max_steps, current_step=0)
+        system_msg, _ = self._render_prompts(usable_tools, self._max_steps(), current_step=0)
         return system_msg

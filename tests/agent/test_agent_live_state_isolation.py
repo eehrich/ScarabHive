@@ -1,10 +1,9 @@
 """Tests for the Agent's per-session live conversation state.
 
 The Agent is a process-wide singleton shared by concurrent requests for
-DIFFERENT sessions. Live "current messages / tools schema" used to live on a
-single shared attribute (_current_messages / _current_tools_schema), so request
-B could overwrite it while a compaction tool for session A read it — persisting
-B's conversation into A (cross-session data leak + corruption).
+DIFFERENT sessions. On one shared attribute, request B would overwrite the live
+messages while a compaction tool for session A reads them — persisting B's
+conversation into A (cross-session data leak + corruption).
 
 These tests exercise the per-session helpers (_set_live_messages /
 get_live_messages / _set_live_tools_schema / get_live_tools_schema) directly via
@@ -27,7 +26,6 @@ class _Stub:
     def __init__(self):
         self._live_state_by_session = {}
         self._live_state_max_sessions = 200
-        self._current_messages = []
         self._current_tools_schema = []
         # Bind the real methods to this instance
         for name in (
@@ -82,11 +80,10 @@ def test_live_state_is_lru_bounded():
 
 
 def test_none_session_id_is_noop_for_store():
-    """A None session_id (internal/CLI call) only updates the deprecated attr."""
+    """Messages of no session (an internal call) are kept nowhere."""
     a = _Stub()
     Agent._set_live_messages(a, None, ["x"])
     assert a._live_state_by_session == {}
-    assert a._current_messages == ["x"]  # deprecated shared fallback still set
 
 
 def test_eviction_takes_the_session_written_least_recently():

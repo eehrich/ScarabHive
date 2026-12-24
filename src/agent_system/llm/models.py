@@ -263,9 +263,10 @@ def task_text(task: Union[str, ChatMessage]) -> str:
     return "[multimodal input]"
 
 
-#: What the caller knows about why it abandons a streaming call, set just before it closes the stream, in whose task the
-#: client then ends: {"fields": {...}, "reported": False}. The client's own end report takes the fields and marks it
-#: reported, so the call leaves one row, with the client's usage and the caller's reason.
+#: What the caller knows about why it abandons a streaming call: {"fields": {...}, "reported": False}. Set just before it
+#: closes the stream, in the context that is closed in: the run reads a stream in a task of its own (llm_loop/llm_call.py,
+#: _StreamReader). The client's own end report takes the fields and marks it reported, so the call leaves one row, with
+#: the client's usage and the caller's reason.
 abandon_report: ContextVar[Optional[Dict[str, Any]]] = ContextVar("llm_abandon_report", default=None)
 
 

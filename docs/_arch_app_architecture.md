@@ -257,8 +257,8 @@ the stream and may be asked (see `request_context.set_run_attended`).
 ### 5.3 The stream
 
 SSE lines: `:ok` and `:keepalive` comments, and `data: {...}` with one JSON
-event each (on `/run` with files, an `event: <type>` line precedes each
-`data:` line). `/events` sends `Cache-Control: no-cache` and
+event each (`/run` with files sends no comments, and an `event: <type>` line
+before each `data:` line). `/events` sends `Cache-Control: no-cache` and
 `X-Accel-Buffering: no`.
 The server is uvicorn, HTTP/1.1.
 
@@ -268,7 +268,8 @@ The server is uvicorn, HTTP/1.1.
 | `thinking`, `thinking_delta`, `thinking_complete`, `reasoning_delta` | What the model thinks, as it streams |
 | `tool_call`, `tool_result`, `tool_error` | The tool calls of a step |
 | `status` | A status line: `{type, server, request_id, message, phase, level, timestamp, meta, tree}` |
-| `heartbeat` | `{step, max_steps}` (or `{step, timestamp}`) |
+| `heartbeat` | `{step, max_steps}` (or `{step, timestamp}`) -- only on `/run` with files, which sends the run's events as they are; a job (`/events`, `/run` without files) drops them |
+| `reasoning_reset` | `{step}` -- the model is asked again: the step's thinking so far is void |
 | `sub_run` | One event of a sub-agent's run below this one, wrapped: `{run_id, spawned_by, depth_level, agent, event}` |
 | `final` | `{summary, content_format, usage}` -- the answer |
 | `end`, `error`, `cancelled` | How the run ended |

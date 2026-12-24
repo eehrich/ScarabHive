@@ -111,13 +111,8 @@ async def test_append_message_consumed(tmp_path):
         async for ev in gen:
             if ev.get("type") == "cancelled":
                 break
-            # after the planner run, agent._current_messages should include appended user message
-            if hasattr(agent, '_current_messages'):
-                msgs = agent._current_messages
-                for m in msgs:
-                    if getattr(m, 'content', None) and 'Follow-up question' in str(m.content):
-                        found_appended = True
-                        break
+            live = agent.get_live_messages(start_ev["session_id"]) or []
+            found_appended = found_appended or any("Follow-up question" in str(m.content) for m in live)
             if ev.get("type") == "end":
                 break
     except StopAsyncIteration:

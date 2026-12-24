@@ -1002,6 +1002,21 @@ async def test_an_answer_delta_the_next_one_supersedes_is_kept_without_the_whole
         "the run's own events were changed in place"
 
 
+async def test_heartbeats_take_no_room_in_the_buffer(job_manager, monkeypatch):
+    """One every few seconds of an hour-long model call would push out what a reconnect is told."""
+    monkeypatch.setattr(BackgroundJobManager, "MAX_EVENT_BUFFER", 4)
+
+    async def runner():
+        yield {"type": "data"}
+        for _ in range(10):
+            yield {"type": "heartbeat", "step": 1}
+
+    job = await job_manager.create_job(request_id="beats", user_id="u", agent_name="a",
+                                       session_id=None, agent_runner=runner)
+    assert await asyncio.wait_for(_all_events(job), timeout=2.0) == [{"type": "data"}]
+    assert list(job.events) == [{"type": "data"}] and job.events_emitted == 1
+
+
 async def test_a_job_that_ended_without_an_answer_keeps_its_last_error(job_manager, monkeypatch):
     monkeypatch.setattr(BackgroundJobManager, "COMPLETED_JOB_TTL", 0)
 

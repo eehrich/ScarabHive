@@ -1,17 +1,11 @@
 """The LLM call of a step with its recoveries: the retry loop until the step has an answer.
 
-_call_step_llm calls the step's LLM (_call_llm_with_streaming, llm_call.py) until it answers, and
-decides what each failure means: an error in the body is asked once more on the same model, then
-moves on; a reasoning loop is retried on the same model, unwatched; a rate limit is asked once more
-after a short wait (the model entry's rate_limit_retry_seconds) while no agent has blocked the model;
-then a rate limit, an exhausted quota or a refused key blocks the LLM for every agent
-(llm/model_health.py) and moves on; a 5xx or a
-transport error moves on without a block; running out of file descriptors moves nowhere. "Moves on"
-is the next fallback of the step (step_llm.py), and when the chain is used up the error goes to the
-caller -- unless no LLM of the chain could even be reached (a network outage): then the step waits
-and asks the run's own model again, within the agent's network_outage_seconds, which do not run while
-other runs of the process find the network gone too (llm/network_state.py, at most a day). A cancel or a timeout
-ends the run. Its own module because what each error means is the one place the rules of docs/_arch_agent_architecture.md ("What Triggers a Block") live in code.
+_call_step_llm calls the step's LLM until it answers, and decides here, in the one place, what each
+failure means; the rules are in docs/_arch_agent_architecture.md ("What Triggers a Block"). In short:
+some failures are asked once more on the same model (an error in the body, a reasoning loop, a short
+rate limit), some block the LLM for every agent (llm/model_health.py), and then the step takes its
+next fallback (step_llm.py). With the chain used up the error goes to the caller, unless no LLM of it
+could even be reached: then the step waits for the network, within network_outage_seconds.
 """
 from __future__ import annotations
 
@@ -25,7 +19,7 @@ import logging
 import socket
 import ssl
 import time
-from typing import TYPE_CHECKING, Any, Dict
+from typing import TYPE_CHECKING, Any, Dict, Optional
 from urllib.parse import urlsplit
 
 import httpcore
@@ -44,6 +38,7 @@ from .....llm.models import (
 from .....llm.structured_output import (
     JSON_OBJECT, STRUCTURED_OUTPUT_UNSUPPORTED, supports_response_format, unsupported_message,
 )
+from ...components.waiting import events_while
 from ...reasoning_loop import ReasoningLoopError
 from .llm_call import _name_the_model
 from .....utils.reasoning_artifacts import strip_tool_set_bound_reasoning
@@ -69,9 +64,7 @@ logger = logging.getLogger(__name__)
 #: ``injected_by`` of the note that describes a run's structured output to the model.
 FORMAT_NOTE = "agent.structured_output"
 
-# Local descriptor exhaustion. httpx reports it as a ConnectError, which is
-# indistinguishable from an unreachable endpoint unless the cause chain is
-# inspected — see _is_local_resource_exhaustion.
+# This machine is out of file descriptors: httpx reports it as a ConnectError, like an unreachable endpoint.
 _LOCAL_EXHAUSTION_ERRNOS = frozenset({errno.EMFILE, errno.ENFILE})
 
 #: A network outage: the first wait before the chain is asked again, and the longest one (each
@@ -94,11 +87,10 @@ _AFTER_CONNECT = (httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError, 
 def _never_reached(exc: BaseException) -> bool:
     """Did this call fail before any request could reach the provider (connect, DNS)?
 
-    Only such a failure can be the network: a read timeout, a broken stream or an unreadable body
-    come from a provider that may have got the request -- asked again they repeat (and may be
-    billed again). The clients keep the transport error as the cause (``raise ... from``). A failure
-    of a connection that was up, a refused connection and TLS are no outage: a broken read carries
-    the OSError of the dropped socket (ETIMEDOUT, EHOSTUNREACH) as its cause too.
+    A read timeout, a broken stream or an unreadable body come from a provider that may have got the
+    request: asked again they repeat, and may be billed again. A refused connection and TLS are no
+    outage either. The whole cause chain is read (the clients ``raise ... from``); a failure of a
+    connection that was up decides first, for it carries the OSError of its dropped socket as cause.
     """
     seen: set[int] = set()
     cur: BaseException | None = exc
@@ -126,14 +118,11 @@ def _host_of(client: Any) -> str:
 
 
 def _is_local_resource_exhaustion(exc: BaseException) -> bool:
-    """Is this transport failure OUR machine running out of descriptors?
+    """Is this transport failure our own machine running out of file descriptors?
 
-    A provider being unreachable and this process being unable to open a socket
-    both surface as httpx.ConnectError, but they call for opposite responses:
-    the first is what fallback profiles exist for, the second cannot be helped
-    by any profile — the next client hits the same wall. On 2026-08-30 a
-    descriptor leak made a production host do exactly that: 52 fallback switches
-    onto pricier models, none of which could have succeeded.
+    A provider that cannot be reached and a process that cannot open a socket both surface as
+    httpx.ConnectError. The first is what fallbacks are for; the second meets every client of the chain,
+    and walking it only moves the run onto pricier models.
     """
     seen: set[int] = set()
     cur: BaseException | None = exc
@@ -157,6 +146,16 @@ async def _wait_unless_cancelled(seconds: float, token: Any) -> None:
     raise asyncio.CancelledError()
 
 
+async def _pause(run: LoopState, seconds: float):
+    """Wait *seconds* before the next call; the line that says so goes out while the wait lasts. A cancel of the run
+    ends it as CancelledError."""
+    wait = asyncio.ensure_future(_wait_unless_cancelled(seconds, run.main_token))
+    async with contextlib.aclosing(events_while(wait, run.pending_status_events)) as events:
+        async for event in events:
+            yield event
+    wait.result()
+
+
 class FallbackMixin:
     """The step's LLM call and its recoveries (see the module docstring).
 
@@ -171,7 +170,6 @@ class FallbackMixin:
         Leaves the answer in ``st.llm_out``; ends the run (``st.end``) when no LLM is left to ask,
         on a cancel and on a timeout. An error no fallback can help with goes up as it came.
         """
-        # LLM call with streaming support and fallback handling (st.llm_out starts as None)
         self._start_round(run, st)
         while True:  # Retry loop for fallbacks (rate limits + upstream errors)
             if st.model_steps:
@@ -180,7 +178,6 @@ class FallbackMixin:
                 # hours overflowed the window of every fallback. The budget note goes: they are followed by it anew.
                 st.model_steps = False
                 run.messages = [m for m in run.messages if m is not st.budget_note]
-                run.context.messages = run.messages
                 self._step_llms[run.session_id] = st.current_llm
                 async with contextlib.aclosing(self._run_pre_llm_hooks(run, st)) as events:
                     async for event in events:
@@ -194,17 +191,19 @@ class FallbackMixin:
                 if st.network_wait is not None:
                     # Inside the try, like the rate-limit wait: a cancel during it ends the run
                     seconds, st.network_wait = st.network_wait, None
-                    await _wait_unless_cancelled(seconds, run.main_token)
+                    async with contextlib.aclosing(_pause(run, seconds)) as events:
+                        async for event in events:
+                            yield event
                     self._after_outage_wait(run, st)
                     continue  # prepared afresh for the LLM picked now
                 if st.rate_limit_wait is not None:
-                    # Inside the try: a cancel during the wait ends the run like one during a call
                     (seconds, limit), st.rate_limit_wait = st.rate_limit_wait, None
-                    await _wait_unless_cancelled(seconds, run.main_token)
+                    async with contextlib.aclosing(_pause(run, seconds)) as events:
+                        async for event in events:
+                            yield event
                     if not model_health.available(st.current_llm, run.request_id):
-                        # Another request's 429 blocked the model meanwhile (or probes it after the
-                        # block ran out): this step walks around it too, as one failure of that
-                        # burst (health_asked_at is still the call's)
+                        # Another request's 429 blocked the model meanwhile, or that request probes it: this step
+                        # walks around it too, as one failure of that burst (health_asked_at is the call's).
                         raise limit
                 st.call_started = asyncio.get_event_loop().time()
                 st.health_asked_at = model_health.now()
@@ -212,11 +211,8 @@ class FallbackMixin:
                     async for event in events:
                         yield event
 
-                # Check for upstream error in response body BEFORE yielding to client.
-                # Upstream errors (e.g. Qwen/Alibaba content filter) arrive as HTTP 200
-                # with {"error": ...} in the body — not as exceptions.
-                # Handling them here (inside the while-True retry loop) allows clean
-                # retry with a fallback LLM without leaking the error event to the client.
+                # Upstream errors (a content filter, say) arrive as HTTP 200 with {"error": ...} in the body, not
+                # as exceptions. Before the thinking_complete goes out: a retry leaks nothing to the client.
                 _assistant_check: Dict[str, Any] = st.llm_out.get("assistant", {}) if st.llm_out else {}
                 if "error" in _assistant_check:
                     st.round_reached = True
@@ -227,9 +223,7 @@ class FallbackMixin:
                         return
                     continue
 
-                # No error — yield the deferred thinking_complete and exit retry loop.
-                # An answer lifts the LLM's block for every agent — one set
-                # before this call went out.
+                # An answer lifts the LLM's block for every agent, if it was set before this call went out.
                 model_health.release(st.current_llm, asked_at=st.health_asked_at)
                 # An answer ends an outage: a later one gets the whole budget, and the base it
                 # moved off is not brought back (one endpoint down is what the swap is for).
@@ -272,8 +266,7 @@ class FallbackMixin:
                 return
 
             except asyncio.TimeoutError as e:
-                # LLM task timed out (e.g., batch job taking too long)
-                # This is different from user cancellation - report as timeout error
+                # The call's own deadline (a batch job that takes too long), not a cancel of the user.
                 timeout_msg = str(e) if str(e) else "LLM request timed out"
                 logger.error(f"Request {run.request_id} timed out during LLM call at step {st.step + 1}: {timeout_msg}")
                 async with contextlib.aclosing(self._stop_events(
@@ -290,23 +283,19 @@ class FallbackMixin:
     async def _prepare_llm_call(self: Agent, run: LoopState, st: StepState):
         """Before each call of the retry loop: the session's step model, the structured output for
         this call's model, the schemas of deferred tools the history calls."""
-        # For tools that size the context themselves (compact, summarize):
-        # the model answering this session's step, see llm_for_session.
+        # For tools that size the context themselves (compact, summarize), see llm_for_session.
         self._step_llms[run.session_id] = st.current_llm
-        # Structured output, decided per CALL: a fallback within the step is another
-        # model. The field goes on every call of the run, the tool steps included --
-        # constant through the run, it keeps the cached prefix (OpenAI puts the schema
-        # into the rendered context, Anthropic invalidates the cache when it changes);
-        # a field on the last call only would miss the cache exactly there.
+        # Decided per call: a fallback within the step is another model. The field goes on every call of the run,
+        # tool steps included: it is part of the cached prefix (OpenAI renders the schema into the context,
+        # Anthropic drops the cache when it changes), and on the last call only it would miss the cache there.
         st.wire_format = None
         response_format = run.response_format
         if response_format is not None:
             if supports_response_format(st.current_llm, response_format):
                 st.wire_format = response_format
             elif not response_format.prompt_fallback:
-                # Unreachable while every switch of model asks takes_format (and the run's
-                # own model is asked at the start): the guard that keeps a switch added
-                # later from sending the request without its field.
+                # A guard: every switch of model asks takes_format first. Without it a switch that does not would
+                # send the request without its field.
                 model_health.drop_probe(st.current_llm, run.request_id)
                 error_msg = unsupported_message(st.current_llm, response_format)
                 logger.warning("[%s] %s", self.name, error_msg)
@@ -314,13 +303,10 @@ class FallbackMixin:
                        "error_type": STRUCTURED_OUTPUT_UNSUPPORTED}
                 st.end = StepEnd.RUN
                 return
-            # A schema-less JSON mode says nothing about the shape, and a model without
-            # the field hears of the format only here. Once, as long as it stays in the
-            # history, and before this step's budget note, which has to stay the last
-            # thing the model reads.
+            # A schema-less JSON mode says nothing about the shape, and a model without the field hears of the
+            # format only here. Before the budget note, which has to stay the last thing the model reads.
             messages = run.messages
-            # Once per request: a copy from an earlier request of the session
-            # (kept since the model answered it) stands far back in the history.
+            # Once per request: a copy an earlier request of the session left stands far back in the history.
             asked = max((i for i, m in enumerate(messages) if opens_a_turn(m)), default=-1)
             if (st.wire_format is None or response_format.type == JSON_OBJECT) and not any(
                     getattr(m, "injected_by", None) == FORMAT_NOTE and m.content == run.format_note_text
@@ -330,32 +316,23 @@ class FallbackMixin:
                     messages.insert(len(messages) - 1, note)
                 else:
                     messages.append(note)
-                run.context.messages = messages
-        # A tool the history calls goes out with its schema: the hooks
-        # may have written calls in since the run started (tool_preload),
-        # as appended messages may. Loads nothing when nothing is new.
+        # A tool the history calls goes out with its schema: hooks (tool_preload) and appended messages may have
+        # written calls in since the run started.
         if run.context.deferred_tools is not None:
             run.context.deferred_tools.restore(run.messages, run.tools_schema)
-        # A tool that joined the list since the last answer (a deferred load,
-        # in this run or before it: a preloaded call, a run that ended right
-        # after its load) unbinds every earlier Claude thinking block from its
-        # request; sent anyway, an enforcing account refuses each later
-        # request. Gone from the history. Each answer records the list it was
-        # made under (tools_key): a tool swapped for another at the same
-        # length unbinds them as well.
+        # A tool that joined the list since the last answer unbinds every earlier Claude thinking block from its
+        # request, and an enforcing account refuses each request that still carries them. Compared by names, not
+        # by length: a tool swapped for another unbinds them as well.
         key = tools_fingerprint(run.tools_schema)
         made_under = next((m.tools_key for m in reversed(run.messages)
                            if getattr(m, "tools_key", None) is not None), None)
         if made_under is not None and key != made_under:
-            for history in {id(run.messages): run.messages,
-                            id(run.context.messages): run.context.messages}.values():
-                strip_tool_set_bound_reasoning(history)
+            strip_tool_set_bound_reasoning(run.messages)
         run.tools_key = key
 
     async def _reasoning_progress(self: Agent, run: LoopState, st: StepState,
                                   text: str, chars: int, previous: int) -> None:
-        # current_llm is read at call time: after a fallback switch the
-        # hooks see the model that is actually thinking.
+        # current_llm at call time: after a fallback the hooks see the model that is thinking.
         await self._hook_manager.execute_llm_progress_hooks(
             reasoning_text=text, reasoning_chars=chars,
             previous_reasoning_chars=previous, step=st.step,
@@ -366,6 +343,10 @@ class FallbackMixin:
         thinking_complete, which is kept back (``st.pending_thinking_complete``) until it is
         settled that the answer is no error."""
         st.pending_thinking_complete = None
+        if st.reasoning_shown:
+            # The step asks again: the page adds each delta to the step's thinking and would keep the failed call's.
+            st.reasoning_shown = False
+            yield {"type": "reasoning_reset", "step": st.step + 1}
         async with contextlib.aclosing(self._call_llm_with_streaming(
                 llm=st.current_llm,
                 messages=run.messages,
@@ -381,38 +362,27 @@ class FallbackMixin:
                 response_format=st.wire_format,
                 hand_down=self._profile_to_hand_down(run.llm_override),
                 on_steps=functools.partial(self._take_model_steps, run, st),
+                heartbeat_interval_seconds=self.system_config.status.llm_heartbeat_interval,
             )) as events:
             async for event in events:
-                event_type = event.get("type")
-
-                if event_type in ("reasoning_delta", "reasoning_reset"):
-                    # Yield Gemini reasoning/thinking tokens to WebUI; a
-                    # reset empties the step's thinking after a stream restart.
+                kind = event.get("type")
+                if kind != "thinking_complete":
+                    if kind == "reasoning_delta":
+                        st.reasoning_shown = True
+                    elif kind == "reasoning_reset":
+                        st.reasoning_shown = False
                     yield event
-                elif event_type == "thinking_delta":
-                    # Yield real-time token deltas to WebUI
-                    yield event
-                elif event_type in ("status", "sub_run"):
-                    # What the forwarder collected meanwhile: status lines, and
-                    # the events of sub-agents working while this call waits.
-                    yield event
-                elif event_type == "thinking_complete":
-                    # A copy: the event goes on to every reader of the run, and the
-                    # message kept in the session must not change with what one of them does
-                    llm_out: Dict[str, Any] = {"assistant": copy.deepcopy(event["assistant"])}
-                    # Preserve usage data if present in event
-                    if "usage" in event:
-                        llm_out["usage"] = event["usage"]
-                    # ...and finish_reason, which the truncation guard
-                    # below reads off llm_out.
-                    if event.get("finish_reason"):
-                        llm_out["finish_reason"] = event["finish_reason"]
-                    # ...and the reply the agent suggests, for the final event (answer.py).
-                    if event.get("reply_suggestion"):
-                        llm_out["reply_suggestion"] = event["reply_suggestion"]
-                    st.llm_out = llm_out
-                    # Store event — DON'T yield yet, check for upstream errors first
-                    st.pending_thinking_complete = event
+                    continue
+                # A copy: every reader of the run gets the event, and what one of them does to it must not reach the
+                # message kept in the session.
+                llm_out: Dict[str, Any] = {"assistant": copy.deepcopy(event["assistant"])}
+                if "usage" in event:
+                    llm_out["usage"] = event["usage"]
+                for key in ("finish_reason", "reply_suggestion"):
+                    if event.get(key):
+                        llm_out[key] = event[key]
+                st.llm_out = llm_out
+                st.pending_thinking_complete = event
 
     async def _on_upstream_error(self: Agent, run: LoopState, st: StepState, error_info: Dict[str, Any]):
         """An error in the body of an answer: the same model once more, then the next fallback;
@@ -420,8 +390,7 @@ class FallbackMixin:
         error_msg = error_info.get("message", "Unknown LLM error")
         error_type = error_info.get("type", "unknown")
         logger.warning(f"LLM returned upstream error: {error_type} - {error_msg}")
-        # Billed all the same: the failed call's usage still
-        # reaches the caller's sum of the turn -- its content does not.
+        # Billed all the same: the usage of the failed call reaches the caller's sum, its content does not.
         pending_thinking_complete = st.pending_thinking_complete
         if pending_thinking_complete and pending_thinking_complete.get("usage"):
             yield _name_the_model({
@@ -434,18 +403,9 @@ class FallbackMixin:
         if (not str(error_type).startswith("content_filter")
                 and not error_info.get("retried")
                 and not any(c is st.current_llm for c in st.body_error_retried)):
-            # Once more on the SAME model first. Measured
-            # 22.09.2026: the same request shape went through
-            # 405 times, and the two invalid_prompt bodies came
-            # 3 s apart -- a gateway hiccup, not the request.
-            # Straight to the fallback moved those runs onto
-            # it for good. An unknown deterministic error costs
-            # one call more, then switches. Straight on: a
-            # content filter (content_filter, httpx's
-            # content_filter_<native>) -- the same model blocks
-            # the same text again -- and an error its client
-            # marks "retried", which already went through a
-            # whole retry cycle with backoff.
+            # Mostly a hiccup of the gateway, not the request: going straight to the fallback would leave the run on
+            # it. Not for a content filter (the same model refuses the same text again) and not for an error its
+            # client marks "retried" (it went through a whole cycle with backoff).
             st.body_error_retried.append(st.current_llm)
             logger.warning(
                 f"[{self.name}] Upstream error from LLM, "
@@ -456,53 +416,22 @@ class FallbackMixin:
             return
         content_filter = str(error_type).startswith("content_filter")
         if content_filter and st.current_llm is run.active_llm and not st.escalated:
-            # The base stays the run's base after a filter (below), and so stays the last
-            # candidate of _take_fallback: if the fallbacks fail too, the step would ask the
-            # base again for the answer it just refused. Taken for this step.
+            # The base stays the run's base after a filter (below), and so the last candidate of _take_fallback:
+            # when the fallbacks fail too, the step would ask it again for the answer it just refused.
             st.fallback_taken.add(len(st.fallback_profiles))
-        taken = self._take_fallback(run, st)
-        if taken:
-            fallback_profile, fallback_llm = taken
-            logger.warning(
-                f"[{self.name}] Upstream error from LLM, "
-                f"switching to fallback: {fallback_profile}"
-            )
-            await run.status_worker.progress(
-                f"LLM error ({error_type}), switching to {fallback_profile}",
-                meta={"step": st.step + 1, "fallback": fallback_profile}
-            )
-            # No block, like the 5xx path it is the twin of: an
-            # upstream error says the gateway stumbled, not that
-            # this LLM is gone. Rescues THIS request; the next
-            # starts on the original again.
-            # Also swap the run's base LLM so hooks use the
-            # fallback too — when the BASE failed. An escalation
-            # model that failed says nothing about the base; only
-            # this step is rescued. Nor does a content filter: it
-            # refused one answer, the model is up. Swapped, one
-            # refusal moved a whole run off the model it was asked
-            # on (19 steps); the next step asks the base again.
-            self._switch_to_fallback(run, st, fallback_profile, fallback_llm,
-                                     swap_base=not content_filter)
-            return  # Retry LLM call with fallback in same step
-        # The chain is used up — hard error
+        # No block: an upstream error says the gateway stumbled, not that this LLM is gone. A content filter refused
+        # one answer and the model is up: the next step asks the base again.
+        if await self._move_on(run, st, failure=f"LLM error ({error_type})", error=error_msg,
+                               swap_base=not content_filter):
+            return
         yield {"type": "error", "message": error_msg, "error_type": error_type}
         st.end = StepEnd.RUN
 
     async def _on_reasoning_loop(self: Agent, run: LoopState, st: StepState, e: ReasoningLoopError) -> None:
         """The thinking of the call went in circles: the same model once more, unwatched."""
-        # The model walked into a circle inside its own thinking.
-        # Nothing is wrong with the provider, the model or the
-        # request — the sampling was unlucky — so this is the one
-        # recovery here that does NOT switch profiles: a profile
-        # switch would punish a healthy model for one bad roll.
-        #
-        # The exemption belongs to the CLIENT, not to the step: the
-        # retry runs unwatched, but a fallback switch afterwards
-        # brings a different client, and that one is watched again
-        # — it can abort here too, in the same step. What bounds
-        # this is the fallback chain, which is finite and shrinks
-        # with every switch; no client is ever watched twice.
+        # The same client, no fallback: nothing is wrong with the provider, the model or the request, the sampling
+        # was unlucky. Only this client goes unwatched; a fallback taken afterwards is watched and may abort here
+        # again, bounded by the chain, which shrinks with every switch.
         current_llm = st.current_llm
         st.reasoning_loop_llm = current_llm
         logger.warning(
@@ -514,42 +443,18 @@ class FallbackMixin:
             "Thinking went in circles, retrying once",
             meta={"step": st.step + 1, "reasoning_characters": e.characters})
 
-        # The aborted attempt WAS produced, so it must leave a
-        # trace. The client's own post-response notification sits
-        # after the stream, which this abort never reaches, so
-        # without this the message debugger keeps a request with
-        # no response — and every later recalibration of the
-        # threshold reads that same database and would be blind to
-        # exactly the calls this guard aborted.
-        #
-        # What it can and cannot say: the reasoning characters and
-        # the score are known and travel in response_data, so a
-        # later measurement can use these rows. The TOKENS are not
-        # — usage arrives with the completed response, which this
-        # call never produced — so the cost report still misses
-        # what the abort spent. Naming that beats implying the
-        # entry closes it.
-        #
-        # Reaching into the client's notifier is a deliberate
-        # layer crossing: there is no public equivalent, and an
-        # entry carrying "error" is the shape it already uses for
-        # its own failed attempts, which is why it skips the
-        # latency stash and leaves cost attribution untouched.
-        #
-        # A client that reports every ending already wrote the row
-        # when the stream closed -- with its usage, and with the
-        # reason set at the abort (abandon_report). Then this one
-        # would be a second row for the same call.
+        # The abort leaves the stream before the client's own post-response notification, and the message debugger
+        # would keep a request without a response. Tokens are unknown (usage comes with the completed response), so
+        # a cost report misses them. The client's private notifier: there is no public one, and an entry with
+        # "error" is the shape it uses for its own failed attempts. A client that reports every ending already
+        # wrote the row when the stream closed (abandon_report); a second one would count the call twice.
         pending = abandon_report.get()
         abandon_report.set(None)
         notify = (None if pending is not None and pending.get("reported")
                   else getattr(current_llm, "_notify_post_response", None))
         if notify is not None:
             await notify({
-                # Most clients name themselves in their own
-                # notifications but carry no _PROVIDER attribute;
-                # the class name keeps the row attributable
-                # instead of filing it under "unknown".
+                # Most clients have no _PROVIDER; the class name still says whose row it is.
                 "provider": (getattr(current_llm, "_PROVIDER", None)
                              or type(current_llm).__name__),
                 "model": getattr(current_llm, "model", "?"),
@@ -572,29 +477,16 @@ class FallbackMixin:
         if not is_quota_exhausted and await self._retry_after_rate_limit(run, st, e):
             return True
         reason = "quota exhausted" if is_quota_exhausted else "rate limit hit"
-        # A block of the LLM, not of this agent: every agent walks
-        # around it until it runs out or the LLM answers someone. A
-        # rate limit starts short and grows while the LLM keeps
-        # failing; an exhausted quota does not get better in a minute.
+        # Of the LLM, not of this agent: every agent walks around it until it runs out or the LLM answers someone.
+        # A rate limit starts short and grows while the LLM keeps failing; a quota does not come back in a minute.
         pause = model_health.block(
             st.current_llm, max_pause=run.max_block_seconds,
             rate_limit=not is_quota_exhausted, retry_after=e.retry_after,
             asked_at=st.health_asked_at, reason=f"{reason}, seen by {self.name}")
-        taken = self._take_fallback(run, st)
-        if taken:
-            fallback_profile, fallback_llm = taken
-            logger.warning(
-                f"[{self.name}] {e.__class__.__name__}: {e}. "
-                f"Switching to fallback profile: {fallback_profile}"
-            )
-            retry_in = f", retry in {pause:.0f}s" if pause and pause >= 1 else ""
-            await run.status_worker.progress(
-                f"{reason.capitalize()}, switching to {fallback_profile}{retry_in}",
-                meta={"step": st.step + 1, "fallback": fallback_profile, "blocked_seconds": pause}
-            )
-            # No swap of the run's base: the next step asks the
-            # blocks again and returns to the base once it is free.
-            self._switch_to_fallback(run, st, fallback_profile, fallback_llm, swap_base=False)
+        # No swap of the run's base: the next step asks the blocks again and returns to the base once it is free.
+        if await self._move_on(run, st, failure=reason.capitalize(), error=e, swap_base=False,
+                               addition=f", retry in {pause:.0f}s" if pause and pause >= 1 else "",
+                               meta={"blocked_seconds": pause}):
             return True
         logger.error(f"[{self.name}] No fallback profiles available, {reason}")
         return False
@@ -605,9 +497,8 @@ class FallbackMixin:
         rate_limit_retry_seconds and asks the same client again, once per client and step. True
         when it will; False sends the step to the block and the fallback.
 
-        An upstream 429 on OpenRouter mostly clears within seconds (measured on the server
-        06-10/2026: of 11 calls a few seconds after one, 10 answered), while the block lasts at
-        least 60 s and moves every agent's calls onto the fallback model.
+        An upstream 429 behind a gateway mostly clears within seconds, while the block lasts at least a
+        minute and moves every agent's calls onto the fallback model.
         """
         seconds = float(getattr(st.current_llm, "rate_limit_retry_seconds", 0) or 0)
         if (seconds <= 0
@@ -628,27 +519,10 @@ class FallbackMixin:
     async def _fall_back_on_server_error(self: Agent, run: LoopState, st: StepState,
                                          e: LLMServerError) -> bool:
         """A 5xx: the step moves to the next fallback, no block. False (logged) when none is left."""
-        # 5xx server errors (e.g. DeepSeek 504) — try fallback, but no block.
-        # Server errors are transient outages; the primary LLM should be retried next time.
+        # No block: a transient outage, the next step asks the primary again.
         self._note_round_failure(st)
-        taken = self._take_fallback(run, st)
-        if taken:
-            fallback_profile, fallback_llm = taken
-            failure = f"Server error {e.status_code}" if e.status_code else "Failure without a status"
-            logger.warning(
-                f"[{self.name}] {failure} from {e.model}: {e}. "
-                f"Switching to fallback profile: {fallback_profile}"
-            )
-            await run.status_worker.progress(
-                f"{failure}, switching to {fallback_profile}",
-                meta={"step": st.step + 1, "fallback": fallback_profile}
-            )
-            # Request-scoped swap when the BASE failed, like its
-            # twins (upstream error, connection error): without it
-            # every following step started on the failing base
-            # again, its hooks sizing the context for a model the
-            # call never reached.
-            self._switch_to_fallback(run, st, fallback_profile, fallback_llm, swap_base=True)
+        failure = f"Server error {e.status_code}" if e.status_code else "Failure without a status"
+        if await self._move_on(run, st, failure=failure, error=e, swap_base=True):
             return True
         if self._round_met_an_outage(run, st) and await self._wait_out_outage(run, st, e):
             return True     # a coding CLI that cannot say why was last, a link before it found no route
@@ -660,38 +534,18 @@ class FallbackMixin:
         """A transport error or a 4xx: the step moves to the next fallback, an endpoint-level 4xx
         blocks the LLM first. False (logged) when none is left, and when this machine ran out of
         file descriptors, which no profile can help with."""
-        # Transport errors (connect/read timeout, network failure) — the
-        # endpoint is unreachable, there is no HTTP response. Try the next
-        # profile, no block (same reasoning as LLMServerError above).
-        # Raw httpx.TransportError covers clients that re-raise transport
-        # failures untyped (e.g. the OpenAI responses client).
-        #
-        # httpx.HTTPStatusError is the 4xx case (429/5xx arrive as typed
-        # errors before this). For a CHAIN it means: this provider refuses
-        # this request. Since 2026-08-20 the primary of 186 chains is an
-        # OpenRouter profile with a direct-API fallback behind it; without
-        # this clause a 4xx killed the run without ever trying the
-        # fallback the chain exists for.
-        #
-        # The status decides HOW to fall back (review finding: lumping
-        # them made an expired key look like a network error and re-probed
-        # it on every step):
-        #   400/413/422  request-shaped (too long, cap exceeded) — a
-        #                different request may pass: no block.
-        #   401/402/403/404  key-, credit- or model-level; holds for every
-        #                request on this endpoint. The LLM is BLOCKED for
-        #                every agent, so the dead endpoint is not
-        #                re-probed max_steps times. A cross-provider
-        #                chain member has its own key and still rescues
-        #                the run.
+        # A transport error blocks nothing, for the reason of a 5xx; it also arrives as a raw
+        # httpx.TransportError, from clients that re-raise it untyped. A 4xx arrives as
+        # httpx.HTTPStatusError and says this provider refuses this request, which a fallback may take:
+        #   400/413/422      about the request (too long, a cap exceeded): another one may pass, no block.
+        #   401/402/403/404  about the key, the credit or the model: every request here fails, so the LLM is
+        #                    blocked for every agent instead of being asked again in each step.
         self._note_round_failure(st)
         status_code = getattr(getattr(e, "response", None), "status_code", None)
         endpoint_level = status_code in (401, 402, 403, 404)
         if status_code is None and _is_local_resource_exhaustion(e):
-            # No profile can rescue this: the next client cannot open
-            # a socket either. Walking the chain would only burn the
-            # fallbacks — onto more expensive models — and hide the
-            # real cause behind a provider-shaped error message.
+            # The next client cannot open a socket either: the chain would burn its fallbacks and hide the cause
+            # behind a provider-shaped error.
             logger.error(
                 f"[{self.name}] Out of file descriptors while calling "
                 f"the LLM ({e}). This is a local resource limit, not a "
@@ -704,33 +558,36 @@ class FallbackMixin:
         else:
             st.round_unreachable = True
             network_state.note_unreachable(_host_of(st.current_llm), run.request_id)
-        kind = (f"HTTP {status_code}" if status_code
-                else "Connection/transport error")
+        kind = f"HTTP {status_code}" if status_code else "Connection error"
         if endpoint_level:
             model_health.block(
                 st.current_llm, max_pause=run.max_block_seconds, rate_limit=False,
                 asked_at=st.health_asked_at, reason=f"{kind}, seen by {self.name}")
-        taken = self._take_fallback(run, st)
-        if taken:
-            fallback_profile, fallback_llm = taken
-            logger.warning(
-                f"[{self.name}] {kind} from LLM: {e}. "
-                f"Switching to fallback profile: {fallback_profile}"
-            )
-            await run.status_worker.progress(
-                f"Connection error, switching to {fallback_profile}",
-                meta={"step": st.step + 1, "fallback": fallback_profile}
-            )
-            # Request-scoped swap when the BASE failed (like the
-            # upstream-error and 5xx paths): without it, EVERY
-            # following step retries the dead endpoint first
-            # (~connect timeout x retries per step).
-            self._switch_to_fallback(run, st, fallback_profile, fallback_llm, swap_base=True)
+        if await self._move_on(run, st, failure=kind, error=e, swap_base=True):
             return True
         if self._round_met_an_outage(run, st) and await self._wait_out_outage(run, st, e):
             return True
-        logger.error(f"[{self.name}] No fallback profiles available, connection error unrecoverable")
+        logger.error(f"[{self.name}] No fallback profiles available, {kind} unrecoverable")
         return False
+
+    async def _move_on(self: Agent, run: LoopState, st: StepState, *, failure: str, error: Any, swap_base: bool,
+                       addition: str = "", meta: Optional[Dict[str, Any]] = None) -> bool:
+        """The step goes on with the next fallback of its chain; False when none is left.
+
+        *swap_base*: the fallback also becomes the run's base when it was the base that failed -- else every later
+        step asks the dead one first, and its hooks size the context for a model that never answers.
+        """
+        taken = self._take_fallback(run, st)
+        if not taken:
+            return False
+        profile, client = taken
+        logger.warning(f"[{self.name}] {failure} from {getattr(st.current_llm, 'model', '?')}: {error}. "
+                       f"Switching to fallback profile: {profile}")
+        await run.status_worker.progress(
+            f"{failure}, switching to {profile}{addition}",
+            meta={"step": st.step + 1, "fallback": profile, **(meta or {})})
+        self._switch_to_fallback(run, st, profile, client, swap_base=swap_base)
+        return True
 
     @staticmethod
     def _note_round_failure(st: StepState) -> None:
@@ -754,14 +611,12 @@ class FallbackMixin:
         st.round_failed_at = None
 
     async def _wait_out_outage(self: Agent, run: LoopState, st: StepState, e: Exception) -> bool:
-        """No LLM of the round could even be reached: most likely the network, not every provider
-        at once. The step waits (``st.network_wait``, taken at the top of the retry loop) and then
-        asks again from the base the round started on -- walking on would end the run, and a chain
-        ends on its priciest members. False once network_outage_seconds have passed since the
-        outage began (calls included, not only the waits) -- time in which other runs of the process
-        found the network gone too (llm/network_state.py) does not count, up to LONGEST_OUTAGE_S: the
-        budget is for providers that are down while the network is up, and a run that ends in an
-        outage of the network only fails the work that waited for it."""
+        """No LLM of the round could even be reached: the network, most likely, not every provider at once.
+        The step waits (``st.network_wait``, taken at the top of the retry loop) and asks again from the
+        base the round started on, where walking on would end the run. False once network_outage_seconds
+        have passed since the outage began, failed calls included. Time in which other runs of the process
+        found the network gone too does not count (up to LONGEST_OUTAGE_S): the budget is for providers
+        that are down while the network is up."""
         now = _now()
         if run.outage_started is None:
             # the failed calls of the first round count too

@@ -35,7 +35,7 @@ from ...config.models import AgentSystemConfig, ToolServerConfig
 from ...tools.base import ToolServerRegistry, ToolServer
 from ...utils.id import short_id
 
-from ...llm.models import ChatMessage, LLMClient
+from ...llm.models import LLMClient
 from .components.tool_integration import ToolIntegrationManager
 from .components.tool_execution import ToolExecutionManager
 from .components.session_tracking import SessionTracker
@@ -252,10 +252,9 @@ class Agent(
         # session takes it along (_drop_live_state).
         self._live_state_by_session: dict[str, dict[str, Any]] = {}
         self._live_state_max_sessions: int = 200
-        # Deprecated shared attributes - kept as a last-resort fallback for any
-        # reader not yet migrated to get_live_messages/get_live_tools_schema.
-        # They reflect the most recent request and are NOT session-correct.
-        self._current_messages: List[ChatMessage] = []
+        # The schemas of the most recent request, for a session that is not tracked
+        # (get_run_tool_schemas) and for readers not yet on get_live_tools_schema.
+        # NOT session-correct.
         self._current_tools_schema: List[Dict[str, Any]] = []
         self._current_held_back_schemas: List[Dict[str, Any]] = []
 

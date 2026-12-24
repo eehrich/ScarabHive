@@ -153,17 +153,11 @@ class ContextSummarizerServer(SchemaBasedHookToolServer):
             # Get current messages from the agent's LIVE messages list, not persisted session
             # This ensures we include the current assistant message (with tool_calls) that
             # triggered this summarize() call. Without this, orphaned tool responses occur.
-            # Session-correct live messages (keyed by session_id), falling back
-            # to the persisted session tracker. Replaces the shared-singleton
-            # agent._current_messages read which could return another session's
-            # messages under concurrency.
             messages = None
             if hasattr(agent, 'get_live_messages'):
                 live = agent.get_live_messages(session_id)
                 if isinstance(live, list):
                     messages = live.copy()
-            elif hasattr(agent, '_current_messages') and isinstance(agent._current_messages, list):
-                messages = agent._current_messages.copy()
 
             # Fallback to session tracker if live messages not available
             if not messages:
@@ -314,17 +308,11 @@ class ContextSummarizerServer(SchemaBasedHookToolServer):
 
             # Get current messages from the agent's LIVE messages list
             # This ensures we include the current assistant message (with tool_calls)
-            # Session-correct live messages (keyed by session_id), falling back
-            # to the persisted session tracker. Replaces the shared-singleton
-            # agent._current_messages read which could return another session's
-            # messages under concurrency.
             messages = None
             if hasattr(agent, 'get_live_messages'):
                 live = agent.get_live_messages(session_id)
                 if isinstance(live, list):
                     messages = live.copy()
-            elif hasattr(agent, '_current_messages') and isinstance(agent._current_messages, list):
-                messages = agent._current_messages.copy()
 
             # Fallback to session tracker if live messages not available
             if not messages:

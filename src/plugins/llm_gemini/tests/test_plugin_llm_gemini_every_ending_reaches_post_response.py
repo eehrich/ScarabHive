@@ -111,6 +111,22 @@ async def test_a_request_whose_task_is_cancelled_is_reported_and_stays_cancelled
 
 
 @CLIENTS
+async def test_a_stop_ends_a_call_the_provider_has_not_answered(make):
+    """A Stop only turns the token: a call nobody watches with it waits out the provider's silence."""
+    async with Upstream(silent()) as upstream:
+        client = make(upstream.port, streaming=False, read=30.0)
+        hooks = Hooks(client)
+        token = CancellationToken("req")
+        call = asyncio.create_task(_ask(client, False, cancellation_token=token))
+        while upstream.hits == 0:
+            await asyncio.sleep(0.02)
+        token.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(call, 5)
+    assert len(hooks.post) == 1 and "cancelled" in hooks.post[0]["error"], hooks.post
+
+
+@CLIENTS
 @pytest.mark.parametrize("streaming", [True, False], ids=["stream", "no stream"])
 async def test_a_token_cancelled_before_the_request_left_is_reported(make, streaming):
     async with Upstream(silent()) as upstream:

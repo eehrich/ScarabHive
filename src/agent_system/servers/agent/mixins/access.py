@@ -1,10 +1,9 @@
 """Who may run the agent: its role gate (``metadata.min_role``) and the user a session is held for.
 
-What a run, a call of the agent as a tool and the tools a run dispatches ask before they act for
-anybody: whether the caller may run this agent (_run_denial, _tool_call_denial), which user a run's
-tool calls run for (tool_user), and whether a session is held for another user (_foreign_session).
-Its own module: these are the agent's access checks, asked from run_events, Agent.call, the tool
-session and SchemaBasedToolMixin.call -- one place to read them all.
+The agent's access checks in one place, asked by run_events, Agent.call, the tool session and
+SchemaBasedToolMixin.call: whether the caller may run this agent (_run_denial, _tool_call_denial),
+which user a run's tool calls run for (tool_user), and whether a session is held for another user
+(_foreign_session).
 """
 from __future__ import annotations
 
@@ -20,12 +19,11 @@ logger = logging.getLogger(__name__)
 
 
 def run_user(tracker: Any, request_id: Optional[str], session_id: Optional[str]) -> Optional[str]:
-    """Whose call this is, for a run's tools and its hooks alike: THE one rule (AccessMixin.tool_user).
+    """Whose call this is, for a run's tools and its hooks alike.
 
-    The request's registered owner first, the session's stored user only where
-    none is registered, else None -- nobody's, never everybody's. Owner first
-    because the session metadata is shared, mutable state of the session id:
-    every run of it writes there, and the registered owner is this run's.
+    The request's registered owner, else the session's stored user, else None: nobody's, never
+    everybody's. The owner first because the session metadata is shared, mutable state of the session
+    id: every run of it writes there, and the registered owner is this run's.
     *tracker* is the agent's session tracker (or None).
     """
     from ....core.request_context import get_request_user
@@ -42,10 +40,8 @@ def _role_gate_refusal(agent: Agent, caller: Callable[[], Optional[str]]
                        ) -> Optional[tuple[Optional[str], str]]:
     """(who, why the agent's role gate refuses them) for the caller *caller* names, or None.
 
-    The check AccessMixin._run_denial and _tool_call_denial share; they differ in
-    who the caller is and in how they say no. *caller* is asked only when the
-    agent has a gate, and the agent is read for nothing but its gate and the
-    auth config -- what those two methods read themselves.
+    *caller* is asked only when the agent has a gate, and the agent is read for nothing but its gate
+    and the auth config.
     """
     min_role = agent.min_role
     if min_role is None:
@@ -64,10 +60,8 @@ class AccessMixin:
     -- the tracker read with getattr: an agent built without __init__ still answers.
     """
 
-    #: The lowest account role that may run this agent (``metadata.min_role``,
-    #: auth/agent_access.py), None for no gate. Set per instance in Agent.__init__
-    #: and by reload_config; the class default answers for an instance built
-    #: without __init__.
+    #: The lowest account role that may run this agent (``metadata.min_role``, auth/agent_access.py), None for no
+    #: gate. Set per instance by Agent.__init__ and reload_config; this one answers for an instance without __init__.
     min_role: Optional[str] = None
 
     @staticmethod
@@ -79,23 +73,16 @@ class AccessMixin:
     def _run_denial(self: Agent, request_id: Optional[str], session_id: Optional[str]) -> Optional[str]:
         """Why this run may not start under the agent's role gate, or None.
 
-        The caller is the owner of the request id when one is registered, else
-        the user the SESSION names when it already has metadata, else "anonymous".
+        The caller is the registered owner of the request id, else the user the session's metadata
+        names, else "anonymous".
 
-        The request owner first: only framework code writes it -- the API for
-        its caller, tool execution and the SAM for the calling run's user, the
-        stategraph backend for the run's -- and a caller cannot pick the id it
-        runs under (tool execution strips a model's request ids). A session id,
-        in contrast, can reach a run from where the caller chose it, and this
-        agent's tracker keeps the metadata of every session it ran, other users'
-        sub-sessions included; asked first, it let a user's run pass as the
-        admin whose session it named. On every trusted path the two agree, and
-        where they do not, _foreign_session refuses the run as well -- the order
-        then only decides which reason it is refused with.
+        The owner first: only framework code registers it, and a caller cannot pick the id it runs under
+        (tool execution strips a model's request ids). A session id can reach a run from where the caller
+        chose it, and the tracker keeps every session this agent ran: asked first, it would let a user pass
+        as the admin whose session they name.
 
-        The session answers where no request is registered: agent-cli and
-        agent-run (SessionService.open_for_run), so a woken run answers to its
-        session's user, not to the local operator it runs as.
+        The session answers where no request is registered (agent-cli, agent-run): a woken run answers to
+        its session's user, not to the local operator it runs as.
         """
         def who_runs() -> str:
             from ....core.request_context import get_request_user
@@ -121,11 +108,9 @@ class AccessMixin:
     def _tool_call_denial(self: Agent, params: Dict[str, Any]) -> Optional[str]:
         """Why the run calling one of this agent's tools may not use it under the role gate, or None.
 
-        For the tools a schema-based agent serves beside its runs
-        (SchemaBasedToolMixin.call). The caller is the one the framework names:
-        the registered owner of the call's request id, else the injected
-        ``_user_id`` -- never a session's stored user -- and without either the
-        call is unidentified and refused.
+        For the tools a schema-based agent serves beside its runs. The caller is the registered owner of
+        the call's request id, else the injected ``_user_id`` -- never a session's stored user; without
+        either the call is unidentified and refused.
         """
         def who_calls() -> Optional[str]:
             from ....core.request_context import get_request_user
@@ -144,19 +129,11 @@ class AccessMixin:
         return f"Agent '{self.name}' may not be used by {caller}: {reason}"
 
     def tool_user(self: Agent, request_id: Optional[str], session_id: Optional[str]) -> Optional[str]:
-        """The user this run's tool calls run for -- injected as ``_user_id``, and the
-        owner their request ids are registered under (tool_call_contract.inject_runtime_params). THE one
-        answer for every way a run dispatches a tool: the LLM's calls, and calls
-        made for the run beside the model (tool_preload).
+        """The user this run's tool calls run for: injected as ``_user_id``, and the owner their request
+        ids are registered under (tool_call_contract.inject_runtime_params).
 
-        The run's registered owner first: only framework code registers it (the
-        API, tool execution, the SAM, the stategraph backend). The session's
-        stored user answers where nothing is registered (agent-cli). Where an
-        owner is registered the stored user is the same one at the start of the
-        run (_foreign_session refuses another); asked first, the owner stays the
-        tools' user whatever the session's metadata says later in the run: the
-        metadata is state of the session id, shared by every run of it, and the
-        registered owner is this run's.
+        The one answer for every way a run dispatches a tool: the LLM's calls, and calls made for the run
+        beside the model (tool_preload). The order is run_user's.
         """
         user_id = run_user(getattr(self, "_session_tracker", None), request_id, session_id)
         logger.debug(f"[TOOL_EXEC] user_id={user_id!r} for request {request_id} (session {session_id})")
@@ -176,23 +153,15 @@ class AccessMixin:
     def _foreign_session(self: Agent, request_id: Optional[str], session_id: Optional[str]) -> Optional[str]:
         """Why this run may not go on in *session_id*: this agent holds it for another user.
 
-        The metadata below is written only where none is, so a session this agent
-        already holds keeps its user -- and its conversation. An agent called as a
-        tool runs on a sub-session derived from its caller's (tool_session_id); a second
-        user's run that reaches
-        the same id would continue the first user's conversation, and its lock,
-        checkpoints and saves go to the first user's session (they read the stored
-        user, and a session already on disk is saved into the folder it is in).
-        Refused whenever the run's registered owner and the stored user differ --
-        an admin's run too, and "anonymous" as the stored user too: POST /run
-        refuses another user's session the same way, whether auth is on or off
-        (SessionManager.load_session). The API, the SAM and the stategraph
-        backend write the owner into the metadata right before the run; an agent
-        called as a tool writes it here from its request, which Agent.call
-        registers for the injected ``_user_id`` where the caller registered none
-        (a plugin command) -- without that, such a call stored
-        "anonymous" and the same user's next call was refused as another user.
-        So this refuses a session id that reached the run for somebody else.
+        The run would continue that user's conversation, and its lock, checkpoints and saves would go to
+        that user's session. A foreign id gets here through an agent called as a tool, say: its session is
+        derived from its caller's (tool_session_id).
+
+        Refused whenever the registered owner and the stored user differ -- an admin's run too, and
+        "anonymous" as the stored user too -- as POST /run refuses another user's session
+        (SessionManager.load_session), whether auth is on or off. The stored user is reliable: the API, the
+        SAM and the stategraph backend write the owner before the run, and Agent.call registers the
+        injected ``_user_id`` for a request nobody registered.
         """
         if not request_id or not session_id:
             return None

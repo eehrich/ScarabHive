@@ -432,6 +432,23 @@ async def test_the_hook_hands_the_inbox_over_once_and_marks_it_after_the_save(tm
     assert server.events.waiting("s1") == []
 
 
+async def test_a_run_saved_without_the_news_leaves_them_for_the_next(tmp_path, monkeypatch):
+    """What a hook adds is the run's once every hook of that call has run: a run left before that is saved without."""
+    server, _, _ = make_server(tmp_path, monkeypatch)
+    hook = server.hooks_plugin
+    server.events.put("s1", "u", "news")
+    taken = (await hook.on_pre_llm_call(context())).context.messages
+
+    await hook.on_session_end(context(persisted=True))
+    assert [t for _, t in server.events.waiting("s1")] == ["news"]
+
+    await hook.on_pre_llm_call(context(request_id="r2"))
+    end = context(request_id="r2", persisted=True)
+    end.messages = list(taken)
+    await hook.on_session_end(end)
+    assert server.events.waiting("s1") == []
+
+
 async def test_a_run_that_was_not_saved_leaves_the_news_for_the_next(tmp_path, monkeypatch):
     server, _, _ = make_server(tmp_path, monkeypatch)
     hook = server.hooks_plugin

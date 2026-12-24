@@ -485,8 +485,8 @@ class TestWhereElseOutsideContentComesIn:
 
             asked = agent._session_tracker.get_session_metadata
 
-            def broken(session_id):   # down for the run's question once its state is taken, not before
-                if "outside_before" in sys._getframe(1).f_locals:
+            def broken(session_id):   # down for what run_events itself asks, once the session has its metadata
+                if sys._getframe(1).f_code.co_name == "run_events":
                     raise RuntimeError("the session store is down")
                 return asked(session_id)
 

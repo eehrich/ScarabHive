@@ -194,6 +194,3 @@ triggers the same move (`'note'` instead of `'message'`), but never on `final`.
 - A message arriving in the microseconds between the pre-final drain and
   request unregistration is flushed to the session (persisted, answered next
   run) rather than answered in the same run.
-- If a tool replaced the history via `set_compacted_messages` in the same
-  instant the run finalizes, the late-flush can lose against the compacted
-  snapshot (edge case, message still acknowledged by the API).

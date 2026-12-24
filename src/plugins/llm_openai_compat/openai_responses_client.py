@@ -84,6 +84,7 @@ from agent_system.utils.reasoning_artifacts import (
     strip_all_reasoning_artifacts,
     strip_reasoning_artifacts_served_by,
 )
+from plugins.llm_common.cancellation import await_call
 from plugins.llm_common.http_status import body_rate_limit, retry_after_seconds
 from plugins.llm_common.model_dialects import (
     resolve_reasoning_details_mode,
@@ -576,7 +577,8 @@ class OpenAIResponsesClient(
                                         else:
                                             response_data = item
                         else:
-                            response = await self._post(client, url, payload)
+                            response = await await_call(
+                                asyncio.ensure_future(self._post(client, url, payload)), cancellation_token)
                             body_text = response.text or ""
                     except NETWORK_ERRORS as e:
                         if attempt < self.max_retries and is_transient_network_error(e):

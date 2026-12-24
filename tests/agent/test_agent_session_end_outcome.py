@@ -9,6 +9,7 @@ the hook manager and the global registry; only the LLM is scripted.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from typing import Any
 
 import pytest
@@ -27,7 +28,7 @@ from agent_system.hooks import HookResult, HookType, PluginHook
 from agent_system.hooks.registry import get_hook_registry
 from agent_system.servers.agent.server import Agent
 from agent_system.tools.base import ToolServerRegistry
-from agent_system.tools.status import current_request_id
+from agent_system.tools.status import current_request_id, status_bus
 
 
 class _Model:
@@ -167,6 +168,75 @@ async def test_an_error_the_consumer_stopped_at_still_counts(recorder, model):
     assert metadata["errors"] == [seen[-1]["message"]]
     assert metadata["completed"] is False
     assert metadata["cancelled"] is False
+
+
+class _CrashesWithASubAgentOut(_Model):
+    """A sub-agent works in the background (its token is named after the run's request) when the call crashes."""
+
+    def __init__(self):
+        super().__init__()
+        self.sub_agent = None
+
+    async def chat_tools_streaming(self, messages, tools, cancellation_token=None, status_scope=None):
+        self.sub_agent = get_cancellation_manager().create_token(f"{current_request_id.get()}_sub_x")
+        raise ValueError("the model is down")
+        yield  # pragma: no cover - makes this an async generator
+
+
+async def test_a_crashed_run_stops_its_sub_agents_also_for_a_consumer_that_stops_at_the_error():
+    model = _CrashesWithASubAgentOut()
+    async with contextlib.aclosing(_agent().run_events("go", session_id="outcome-4", llm_override=model)) as events:
+        async for event in events:
+            if event.get("type") == "error":
+                break
+    assert model.sub_agent is not None, "fixture: the model was not called"
+    try:
+        assert model.sub_agent.is_cancelled, "the sub-agent works on for a run that is gone"
+    finally:
+        get_cancellation_manager().unregister_request(model.sub_agent.request_id)
+
+
+@pytest.mark.parametrize("setup_fails", [False, True], ids=["set up", "its setup fails"])
+async def test_a_run_stopped_at_its_first_event_counts_as_cancelled(recorder, setup_fails):
+    """Before the setup made the run's cancellation token, a stop is on the request's own entry only."""
+    agent = _agent()
+    if setup_fails:
+        async def broken_setup():
+            raise ValueError("setup broke")
+        agent._tool_integration_manager.setup_tool_integration = broken_setup
+    seen = []
+    async for event in agent.run_events("go", request_id="outcome-5", session_id="outcome-5", llm_override=_Model()):
+        seen.append(event.get("type"))
+        if event.get("type") == "start":
+            assert await agent.cancel_request("outcome-5"), "fixture: the stop found no run"
+
+    assert ("error" if setup_fails else "cancelled") in seen, f"fixture: {seen}"
+    [metadata] = recorder.metadata
+    assert metadata["cancelled"] is True
+
+
+async def test_a_run_its_reader_left_does_not_end_as_completed():
+    """It has neither answer nor error; the session end hooks are told ``completed=False`` of the same run."""
+    ends: list[str] = []
+
+    class _EndLines:
+        async def process(self, event):
+            if event.server.startswith("test_agent_") and str(getattr(event.phase, "value", event.phase)) == "end":
+                ends.append(event.message)
+
+    handler = _EndLines()
+    status_bus.add_handler(handler)
+    try:
+        async with contextlib.aclosing(_agent().run_events("go", session_id="outcome-6",
+                                                           llm_override=_Model())) as events:
+            async for event in events:
+                if event.get("type") == "thinking":
+                    break
+    finally:
+        status_bus.remove_handler(handler)
+
+    assert len(ends) == 2, f"fixture: the end lines of the run and its worker: {ends}"
+    assert not [line for line in ends if "completed" in line], ends
 
 
 async def test_a_run_without_an_llm_names_its_error(recorder):

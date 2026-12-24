@@ -19,9 +19,10 @@ from test_agent_output_cap_note import _agent, _scripted
 
 @pytest.fixture
 def dispatched(monkeypatch):
-    """The users of the decisions hook_notify hands the registry. A real, empty registry: the
-    agent under test takes it too wherever other tests left hooks registered, and must run on it."""
+    """The users of the decisions hook_notify hands the registry, which looks it up at every call."""
     from agent_system.hooks.registry import HookRegistry
+    # Imported before the swap: it binds the function by name, and would keep this registry for every later test.
+    import agent_system.servers.agent.components.hook_integration  # noqa: F401
     registry, seen = HookRegistry(default_timeout=5.0), []
     execute = registry.execute_hooks
 

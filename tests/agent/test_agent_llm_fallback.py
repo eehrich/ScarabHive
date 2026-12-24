@@ -11,6 +11,7 @@ import pytest
 from agent_system.utils.reasoning_artifacts import produced_by_another_model
 from unittest.mock import MagicMock, patch
 
+from agent_system.servers.agent.mixins.llm_loop import fallback as fallback_module
 from agent_system.servers.agent.server import Agent
 from agent_system.config.models import (
     AgentSystemConfig,
@@ -538,6 +539,23 @@ async def test_a_429_is_asked_again_after_the_wait_instead_of_blocking(system_co
 
 
 @pytest.mark.asyncio
+async def test_the_line_that_announces_the_wait_is_out_while_it_lasts(system_config_with_profiles, monkeypatch):
+    told, waited = asyncio.Event(), []
+
+    async def wait(seconds, token):
+        await asyncio.wait({asyncio.ensure_future(told.wait())}, timeout=10)
+        waited.append(told.is_set())
+
+    monkeypatch.setattr(fallback_module, "_wait_unless_cancelled", wait)
+    agent = _chain_agent(system_config_with_profiles, _LimitedThenAnsweringLLM("primary"))
+    async for event in agent.run_events("test task"):
+        if "retrying m-primary in" in str(event.get("message")):
+            told.set()
+
+    assert waited == [True]
+
+
+@pytest.mark.asyncio
 async def test_a_second_429_blocks_and_moves_on(system_config_with_profiles):
     primary = _LimitedThenAnsweringLLM("primary", limited=5)
     fallback = _ScriptedLLM("fallback")
@@ -571,6 +589,24 @@ async def test_no_wait_where_it_cannot_help(system_config_with_profiles, make):
 
     assert primary.limits == 1 and "FINAL-fallback" in _final(events)
     assert not any("retrying m-primary in" in str(e) for e in events), "the step waited for nothing"
+
+
+@pytest.mark.asyncio
+async def test_a_run_comes_back_to_its_model_once_the_rate_limit_is_over(system_config_with_profiles):
+    """The block keeps a limited model away, not the run: the next step asks it again when it is free."""
+    base = _LimitedThenAnsweringLLM("base", wait=0)
+    fallback = _ScriptedLLM("fallback")
+    answers = fallback.chat_tools
+
+    async def the_limit_passes_meanwhile(*args, **kwargs):
+        model_health.release(base)
+        return await answers(*args, **kwargs)
+
+    fallback.chat_tools = the_limit_passes_meanwhile
+    events = await _run(_chain_agent(system_config_with_profiles, base, fallback))
+
+    assert base.limits == 1 and fallback.call_count == 1
+    assert _final(events) == "FINAL-base"
 
 
 @pytest.mark.asyncio
@@ -757,9 +793,11 @@ async def test_4xx_blocks_follow_the_status(
     fallback = _ScriptedLLM("fallback")
     agent = _chain_agent(system_config_with_profiles, primary, fallback)
 
-    await _run(agent)
+    events = await _run(agent)
 
     assert fallback.call_count >= 1, "fallback chain was never consulted"
+    assert any(f"HTTP {status}, switching to" in str(e.get("message")) for e in events), (
+        "the person is told of a connection error, not of the refusal")
     if expect_block:
         assert model_health.remaining(primary) > 3500, (
             f"HTTP {status} must block, or the dead endpoint is re-probed on every step")

@@ -1,11 +1,7 @@
 """The state of one run of the step loop: what lives across its steps, and what one step holds.
 
-_execute_llm_loop was one generator whose locals carried the run -- some fifteen counters and the
-run's LLM across the steps; the step's LLM, its fallback chain and its answer within one -- and its
-closures read them. Its phases are methods now (loop.py drives them), and these are the locals they
-share, spelled out: LoopState for the run, StepState for a step, StepEnd for how a step ended early.
-Request-scoped by construction: the Agent is a singleton serving concurrent requests, so nothing of a
-run may live on it.
+What the phases of a step (loop.py drives them) share: LoopState for the run, StepState for a step, StepEnd
+for how a step ended early. Nothing of a run may live on the Agent, a singleton that serves concurrent requests.
 """
 from __future__ import annotations
 
@@ -27,19 +23,18 @@ if TYPE_CHECKING:
 def takes_format(response_format: Optional[ResponseFormat], client: Any) -> bool:
     """Whether *client* may answer a step of a run with *response_format*. Any client, when the
     run has no format or allows the prompt fallback; else only one that puts the field on the
-    wire. Asked where the run CHOOSES another model -- an escalation, a walk around a blocked
-    LLM, a failover: that choice must not end the run over a format the chosen model cannot
-    take while another one could."""
+    wire. Asked where the run chooses another model (an escalation, a walk around a blocked
+    LLM, a failover), or that choice would end the run over a format another one could take."""
     return (response_format is None or response_format.prompt_fallback
             or supports_response_format(client, response_format))
 
 
 class StepEnd(enum.Enum):
-    """How a step ended before its last phase -- what was a ``continue`` or a ``return`` of the loop."""
+    """How a step ended before its last phase."""
 
-    #: On to the next step (the loop's ``continue``).
+    #: On to the next step.
     NEXT_STEP = "next_step"
-    #: The run is over (the loop's ``return``); its last event is out.
+    #: The run is over; its last event is out.
     RUN = "run"
 
 
@@ -64,7 +59,6 @@ class LoopState:
     response_format: Optional[ResponseFormat]
     #: The format's description as the note that carries it says it (instruction_text).
     format_note_text: Optional[str]
-    # Extracted from the context at the start of the run.
     tools_schema: List[Dict[str, Any]]
     tool_name_mapping: Dict[str, str]
     max_steps: int
@@ -75,16 +69,11 @@ class LoopState:
     loop_detector: ToolCallLoopDetector
     escalator: StuckEscalator
     escalate_error_streak: int
-    #: The history the steps work on. Mostly the same list as context.messages; where it is
-    #: not, the phases sync the two the way the loop always did.
-    messages: List[ChatMessage]
 
     # -- the run's LLM: a request-scoped fallback swap replaces it for the rest of the request
     active_llm: LLMClient
-    #: Request-LOCAL display label: the agent's configured profile at request
-    #: start, or the last in-run swap of the base -- not re-derived per step
-    #: (a 5xx run keeps showing the fallback label until the request ends).
-    #: A step that walks around a blocked LLM is labelled by the pick.
+    #: The label of the run's base in status lines: the agent's configured profile, or the last
+    #: in-run swap of the base. A step that walks around a blocked LLM is labelled by the pick.
     display_profile_info: Optional[str]
     #: The profile a request-scoped fallback swap made this run's base
     #: (active_llm): later steps leave it out of their fallback chain, or the
@@ -108,15 +97,14 @@ class LoopState:
     # -- safeguards against infinite loops
     consecutive_no_tool_calls: int = 0
     consecutive_empty_responses: int = 0
-    consecutive_tool_error_steps: int = 0  # steps whose tool calls ALL errored (stuck signal)
-    prev_step_all_errored: bool = False    # was the IMMEDIATELY preceding step an all-error tool step?
-    max_consecutive_no_tools: ClassVar[int] = 3  # Break after 3 consecutive responses without tool calls
-    max_consecutive_empty: ClassVar[int] = 2     # Break after 2 consecutive empty responses
+    consecutive_tool_error_steps: int = 0  # steps whose tool calls all errored (stuck signal)
+    prev_step_all_errored: bool = False    # the step right before this one was such a step
+    max_consecutive_no_tools: ClassVar[int] = 3
+    max_consecutive_empty: ClassVar[int] = 2
     #: Text answers cut off at the output cap in a row, each sent back with a
-    #: note (see _output_cap_note) -- only where the agent opted in
-    #: (agent_config.output_cap_notes): for an agent whose product is its
-    #: text the cut-off text is still the reply, and a model that loops
-    #: until a 120k cap must not be sent back for two more rounds of it.
+    #: note (_output_cap_note) -- only where the agent opted in
+    #: (agent_config.output_cap_notes): where the text is the product, the
+    #: cut-off text is still the reply, and one more round may loop to the cap again.
     consecutive_cut_off: int = 0
     max_cut_off_notes: int = 0
     #: Text answers whose stream broke off without an end signal in a row, each asked again
@@ -128,12 +116,21 @@ class LoopState:
     #: before every call, not remembered: a compaction may have taken it out of the history.
     format_repaired: bool = False
 
+    @property
+    def messages(self) -> List[ChatMessage]:
+        """The history the steps work on: the context's, which the run's end saves."""
+        return self.context.messages
+
+    @messages.setter
+    def messages(self, messages: List[ChatMessage]) -> None:
+        self.context.messages = messages
+
     def takes_format(self, client: Any) -> bool:
         """Whether *client* may answer a step of this run (see takes_format)."""
         return takes_format(self.response_format, client)
 
     def pending_status_events(self) -> Iterator[dict]:
-        """Yield any pending status events from the per-request forwarder."""
+        """The status events waiting in the run's forwarder, taken off it."""
         for event in self.context.status_forwarder.get_pending_events():
             yield event
 
@@ -165,8 +162,7 @@ class StepState:
     #: The fallback profile a walk around a blocked LLM picked, else None.
     step_profile: Optional[str] = None
     health_seen: int = 0
-    #: Clients this step already asked a second time after an error in
-    #: the body -- each gets that once, see the upstream-error branch.
+    #: Clients this step already asked a second time after an error in the body, each once.
     #: The clients themselves, not id()s: a dropped fallback client's id
     #: can come back on the next one built.
     body_error_retried: list = field(default_factory=list)
@@ -184,16 +180,13 @@ class StepState:
     round_reached: bool = False
     #: Whether a call of this round failed before any request could reach a provider (connect, DNS):
     #: the evidence of an outage. A failure that says nothing either way (LLMServerError.reach_unknown)
-    #: sets neither, so the round waits for the network when it has this and not round_reached --
-    #: or, without it, when other runs of the process have just found the network gone
-    #: (llm/network_state.py).
+    #: sets neither; then other runs that found the network gone are the evidence (llm/network_state.py).
     round_unreachable: bool = False
     #: The run's base (active_llm, base_profile, display_profile_info) as the round began: after an
     #: outage the run asks it again, not the chain's last member the round moved the base to.
     round_base: Optional[tuple] = None
-    #: When the first call of the round failed (fallback._now): an outage is counted from there on.
-    #: Not from the round's start: a call that streamed for an hour before the network went
-    #: would have spent the whole budget before the outage began.
+    #: When the first call of the round failed (fallback._now): an outage counts from there, not from
+    #: the round's start, or a call that streamed for an hour first would have spent the budget.
     round_failed_at: Optional[float] = None
     budget_note: Optional[ChatMessage] = None
     #: The step's model wrote tool steps of its own into the history (step.py, _take_model_steps).
@@ -201,14 +194,13 @@ class StepState:
 
     # -- the call and its retries (fallback.py)
     wire_format: Optional[ResponseFormat] = None
-    #: WHICH client was told to try again after its thinking looped —
-    #: not merely THAT one was. A fallback switch later in this step
-    #: replaces current_llm, and the new model has earned no exemption:
-    #: comparing the client re-arms the watchdog by itself, where a
-    #: plain flag would leave an innocent model unwatched.
+    #: The client told to try again after its thinking looped, unwatched. The client, not a flag:
+    #: a fallback this step switches to later is watched again.
     reasoning_loop_llm: Any = None
     llm_out: Optional[Dict[str, Any]] = None
     pending_thinking_complete: Optional[dict] = None
+    #: Thinking of this step went out and was not taken back (reasoning_reset).
+    reasoning_shown: bool = False
     call_started: float = 0.0
     health_asked_at: float = 0.0
 
@@ -217,10 +209,8 @@ class StepState:
     tool_calls: Any = None
     finish_reason: Optional[str] = None
     assistant_msg: Optional[ChatMessage] = None
-    #: Init per step: the continuation check reads hook_metadata even
-    #: when the hook block fails — without this a first-step hook failure
-    #: raises NameError, and later steps would reuse the PREVIOUS step's
-    #: metadata (stale continuation signal).
+    #: Of this step alone: read also when the hooks failed, and the metadata of the step
+    #: before would ask for a continuation nobody wanted.
     hook_metadata: Dict[str, Any] = field(default_factory=dict)
     content_format: str = "text"
     pending_intervention_msg: Optional[ChatMessage] = None

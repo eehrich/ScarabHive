@@ -49,7 +49,8 @@ async def test_a_sub_agents_run_keeps_what_it_says_and_closes_it_at_its_end(tmp_
         assert looks.open_while_working, "the run's record was not open while it worked"
         assert (said.session_id, said.agent, said.user_id) == ("S", agent.name, "ada"), "whose run it is is not kept"
         assert said is not None and said.ended, "the run's record was not closed at its end"
-        assert said.since(0) == (events, len(events)), "the record is not what the run said"
+        kept = [event for event in events if event.get("type") != "heartbeat"]  # that one only keeps a connection alive
+        assert said.since(0) == (kept, len(kept)), "the record is not what the run said"
         assert any(event.get("type") == "final" for event in events), f"fixture: no answer: {events}"
     finally:
         status_forwarding._said.pop(request_id, None)

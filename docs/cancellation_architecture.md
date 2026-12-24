@@ -100,8 +100,16 @@ Agent checks cancellation at multiple locations in `_run_events()`:
 
 - **Before each LLM step**: Check event + token
 - **Before tool execution**: Prevent starting cancelled tools
-- **During LLM calls**: Pass `cancellation_token` parameter
-- **After receiving LLM response**: Check before processing
+- **During LLM calls**: the run itself watches the token while the call is out
+  (`llm_loop/llm_call.py`, `_CallWatch`), so a stop also ends a call whose
+  client waits for the provider's next bytes. The client is given time to end
+  the call itself, as one that watches the `cancellation_token` parameter does:
+  only then does it book the call with the usage it has seen. A streaming call
+  gets a second (`STREAM_GRACE_S`), a blocking one more than a minute
+  (`BLOCKING_GRACE_S`), which a coding CLI needs to stop its own run -- unless
+  the cancel is forced (`force=true`, the chat page's stop), which does not
+  wait for it. A call still out after that is cancelled, and the run waits up
+  to `CLEANUP_WAIT_S` for its cleanup before it saves its history
 
 ## Prefix Matching for Cascading
 

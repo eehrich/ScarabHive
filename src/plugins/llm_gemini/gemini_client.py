@@ -19,6 +19,7 @@ from agent_system.llm.tls import httpx_verify
 from agent_system.llm.models import ChatMessage, LLMClient, LLMRateLimitError, LLMQuotaExhaustedError
 from agent_system.llm.structured_output import JSON_OBJECT, JSON_SCHEMA, ResponseFormat
 from agent_system.llm.retry_utils import asks_too_long, is_rate_limit_error, parse_retry_delay
+from plugins.llm_common.cancellation import await_call
 from plugins.llm_common.quota import quota_exhausted
 from .gemini_signatures import signature_b64, signed_call, text_signature_details
 from .gemini_request_end import RequestEnd, is_refusal, raise_after_retries
@@ -767,7 +768,9 @@ class GeminiClient(LLMClient):
 
             try:
                 async with httpx.AsyncClient(timeout=self.timeouts, verify=httpx_verify(self.verify)) as client:
-                    response = await client.post(url, json=payload, headers=self._key_header())
+                    response = await await_call(
+                        asyncio.ensure_future(client.post(url, json=payload, headers=self._key_header())),
+                        cancellation_token)
 
                     if response.status_code != 200:
                         error_text = response.text

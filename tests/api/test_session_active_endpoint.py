@@ -658,7 +658,6 @@ async def _agent_running(session_id, request_id, live_messages):
     agent.name = "an_agent"
     agent._session_tracker = SessionTracker()
     agent._live_state_by_session = {}
-    agent._current_messages = None
     agent._live_state_max_sessions = 8
     assert await agent._session_tracker.acquire_session_lock(session_id, request_id), \
         "the fixture could not take the session lock it is built on"

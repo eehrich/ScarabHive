@@ -64,12 +64,10 @@ class DebateForumHooks(SchemaBasedPluginHook):
         # The plugin instance name: its tools are <name>_send_message, and a
         # text that names a tool the agent does not have is worse than no hint.
         self.tool_prefix = tool_prefix
-        # request_id -> the direct messages that request carries, until it ends
-        # (mark_direct_messages_delivered)
-        # request id -> direct messages handed to it. Emptied by the
-        # session_end hook -- which a run cancelled before it, or an agent
-        # that turned it off, never reaches; so bounded, oldest request first.
-        self._handed_over: OrderedDict[str, list[int]] = OrderedDict()
+        # request id -> the direct messages handed to it, each with the note that carries it -- None once the run
+        # went on with that note in its history. Emptied by the session_end hook, which a run cancelled before it,
+        # or an agent that turned it off, never reaches; so bounded, oldest request first.
+        self._handed_over: OrderedDict[str, dict[int, str | None]] = OrderedDict()
         # Merge config from plugins.yaml over schema defaults
         if plugin_config:
             self._config.update(plugin_config)
@@ -211,7 +209,9 @@ class DebateForumHooks(SchemaBasedPluginHook):
         if not context.session_id or context.messages is None:
             return HookResult(success=True, modified=False, context=context)
         try:
-            handed = self._handed_over.get(context.request_id, [])
+            handed = self._handed_over.get(context.request_id, {})
+            if handed:      # a further step: the run took over what the steps before it were given
+                self._handed_over[context.request_id] = handed = dict.fromkeys(handed)
             direct = [m for m in self.db.undelivered(context.session_id)
                       if m["id"] not in handed]
             if not direct:
@@ -219,14 +219,12 @@ class DebateForumHooks(SchemaBasedPluginHook):
 
             from agent_system.llm.models import ChatMessage
 
-            context.messages.append(ChatMessage(
-                role="user", content=self._format_direct(direct, self._can_reply(context)),
-                injected_by=INJECTION_MARKER_DIRECT,
-            ))
+            note = self._format_direct(direct, self._can_reply(context))
+            context.messages.append(ChatMessage(role="user", content=note, injected_by=INJECTION_MARKER_DIRECT))
             # Still undelivered in the store: only the end of this request says
             # they reached the session. Until then every further step of the
-            # same request would read them again, hence the list.
-            self._handed_over[context.request_id] = handed + [m["id"] for m in direct]
+            # same request would read them again, hence the record.
+            self._handed_over[context.request_id] = handed | {m["id"]: note for m in direct}
             self._handed_over.move_to_end(context.request_id)
             while len(self._handed_over) > _HANDED_OVER_KEPT:
                 self._handed_over.popitem(last=False)
@@ -241,16 +239,20 @@ class DebateForumHooks(SchemaBasedPluginHook):
         """The request is over and its conversation is saved, so what it carried
         counts as delivered. A run that died before this, or whose save never
         happened, hands its messages to the session's next run instead of losing
-        them: what it was told is only in the answer it never wrote."""
-        handed = self._handed_over.pop(context.request_id, None)
-        if handed and not (context.metadata or {}).get("persisted"):
-            logger.info("[DebateForumHook] Session %s was not saved; its %d direct "
-                        "message(s) stay undelivered for its next run",
-                        context.session_id, len(handed))
-            return HookResult(success=True, modified=False, context=context)
-        if handed:
+        them: what it was told is only in the answer it never wrote. So does a run
+        left while the hooks of its last step ran: it is saved without their notes."""
+        handed = self._handed_over.pop(context.request_id, {})
+        delivered: list[int] = []
+        if (context.metadata or {}).get("persisted"):
+            saved = {m.content for m in context.messages or [] if m.injected_by == INJECTION_MARKER_DIRECT}
+            delivered = [i for i, note in handed.items() if note is None or note in saved]
+        if len(delivered) < len(handed):
+            logger.info("[DebateForumHook] %d direct message(s) are not in what was saved of session %s; "
+                        "they stay undelivered for its next run",
+                        len(handed) - len(delivered), context.session_id)
+        if delivered:
             try:
-                self.db.mark_delivered(handed)
+                self.db.mark_delivered(delivered)
             except Exception as e:
                 logger.error("[DebateForumHook] Could not mark direct messages delivered: %s",
                              e, exc_info=True)

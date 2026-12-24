@@ -303,6 +303,15 @@ async def test_a_run_whose_id_a_live_one_extends_gets_none_of_its_sub_runs():
 HIERARCHY = {"parent_id": f"{PARENT}_007", "depth": 2}
 
 
+async def test_what_a_sub_run_said_is_kept_without_its_heartbeats():
+    """The record a viewer of its session reads is bounded, and a viewer has a keep-alive of its own."""
+    child = _agent("child_agent", _AnsweringLLM("child answer"))
+    events = [e async for e in child.run_events("child task", request_id=CHILD, session_id="said-child")]
+
+    assert any(e["type"] == "heartbeat" for e in events), "fixture: the run sent no heartbeat"
+    assert list(status_forwarding.said_by(CHILD).events) == [e for e in events if e["type"] != "heartbeat"]
+
+
 def test_what_a_run_says_between_two_of_its_deltas_is_not_overtaken_by_the_second():
     """Folding a delta into the one still queued moves it to that one's place: across
     anything else the run said in between, it would arrive before it."""

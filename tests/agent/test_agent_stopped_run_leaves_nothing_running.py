@@ -1,10 +1,11 @@
 """A run stopped while it waits on work of its own leaves none of it running.
 
-The step loop waits on tasks it started -- the pre/post-LLM hooks, the tool
-calls -- by polling them while it streams status events. Closed or cancelled at
-such a poll (the run was stopped), the task used to run on unowned: a context
+The step loop waits on tasks it started -- the pre/post-LLM hooks, the model
+call, the tool calls -- while it streams status events. Closed or cancelled at
+such a wait (the run was stopped), the task used to run on unowned: a context
 summarizer kept billing and could stage messages after the run's final save, a
-sub-agent ran on for hours. Plus the small rules beside it: a heartbeat interval
+sub-agent ran on for hours. Plus the small rules beside it: a wait ends with
+what it waits for, status lines go out while it lasts, a heartbeat interval
 under one poll, and a cancel of the task that collects a run's result.
 """
 from __future__ import annotations
@@ -14,12 +15,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_system.core.request_context import in_request_tree
+from agent_system.config.models import (
+    AgentConfig, AgentSystemConfig, LLMModelConfig, LLMProfile, LLMSystemConfig, ToolServerConfig,
+)
+from agent_system.core.request_context import current_model_steps, in_request_tree
 from agent_system.llm.message_roles import conversation_messages, is_compaction_system_message
 from agent_system.llm.models import ChatMessage, TextContent, task_text
 from agent_system.servers.agent.components.tool_execution import ToolExecutionManager, _StepCalls
+from agent_system.servers.agent.mixins.llm_loop import llm_call
 from agent_system.servers.agent.mixins.llm_loop.llm_call import _polled_call
 from agent_system.servers.agent.server import Agent
+from agent_system.tools.base import ToolServerRegistry
 
 
 async def _close_after_first_poll(gen) -> None:
@@ -75,6 +81,308 @@ async def test_tool_calls_do_not_outlive_their_step():
 
     await _close_after_first_poll(manager._stream_until_done(calls, [task]))
     await asyncio.wait_for(cancelled.wait(), 2)
+
+
+class _SilentModel:
+    """Says one thing, then nothing until it may ``speak`` -- and never looks at the token it is handed."""
+
+    model = "m"
+
+    def __init__(self, streams: bool):
+        self.supports_streaming = lambda: streams
+        self.silent, self.speak, self.ended = asyncio.Event(), asyncio.Event(), False
+        self.tasks: set = set()
+
+    async def _silence(self, status_scope) -> None:
+        await status_scope.progress("asking again in 60 s")
+        self.silent.set()
+        try:
+            await self.speak.wait()
+        finally:
+            await asyncio.sleep(0.05)       # a client gives its request back
+            self.ended = True
+
+    async def chat_tools_streaming(self, messages, tools, cancellation_token=None, status_scope=None):
+        self.tasks.add(asyncio.current_task())
+        try:
+            yield {"type": "content_delta", "delta": "Hal", "accumulated": "Hal"}
+            self.tasks.add(asyncio.current_task())
+            await self._silence(status_scope)
+            yield {"type": "final", "assistant": {"role": "assistant", "content": "Hallo"}}
+        finally:
+            self.tasks.add(asyncio.current_task())
+
+    async def chat_tools(self, messages, tools, cancellation_token=None, status_scope=None):
+        await self._silence(status_scope)
+        return {"assistant": {"role": "assistant", "content": "Hallo"}}
+
+
+def _agent(llm) -> Agent:
+    llm_system = LLMSystemConfig(models={"m": LLMModelConfig(provider="openai", model="m", api_key="fake-key")},
+                                 profiles={"normal": LLMProfile(model_ref="m")}, default_profile="normal")
+    agent = Agent("test_agent", AgentSystemConfig(llm_system=llm_system),
+                  ToolServerConfig(type="agent", enabled=True, agent_config=AgentConfig(max_steps=1)),
+                  ToolServerRegistry())
+    agent.llm = llm
+    return agent
+
+
+async def _ends_by_itself(run: asyncio.Task) -> bool:
+    """Not wait_for: it cancels a run that is late, and a cancelled run ends like any other."""
+    done, late = await asyncio.wait({run}, timeout=10)
+    if late:
+        run.cancel()
+        await asyncio.wait({run})
+    return bool(done)
+
+
+STREAMS_OR_NOT = pytest.mark.parametrize("streams", [True, False], ids=["stream", "no stream"])
+
+
+@STREAMS_OR_NOT
+async def test_a_stop_ends_a_model_call_that_does_not_look_at_its_token(streams, monkeypatch):
+    """A Stop turns the run's token and nothing else: the wait for the provider's next bytes would outlast it."""
+    monkeypatch.setattr(llm_call, "STREAM_GRACE_S" if streams else "BLOCKING_GRACE_S", 0.3)
+    llm = _SilentModel(streams)
+    agent = _agent(llm)
+    seen = []
+
+    async def read():
+        async for event in agent.run_events("go", request_id="r1", session_id="s1"):
+            seen.append((event["type"], llm.ended))
+
+    run = asyncio.create_task(read())
+    await asyncio.wait_for(llm.silent.wait(), 30)
+    await agent.cancel_request("r1")
+
+    assert await _ends_by_itself(run), "the run waits for a provider that says nothing"
+    assert ("cancelled", True) in seen, "the run says cancelled while its model call works on"
+
+
+class _EndsOnItsToken:
+    """A streaming client that looks at its token: between two reads of the network, each with many deltas in it, or,
+    *silent*, while it waits for the next. It books the call before it raises, which takes a moment."""
+
+    model = "m"
+
+    def __init__(self, silent: bool):
+        self.supports_streaming = lambda: True
+        self.silent, self.under_way = silent, asyncio.Event()
+        self.booked: list = []
+
+    async def _book(self, error: str, usage) -> None:
+        await asyncio.sleep(0.3)
+        self.booked.append((error, usage))
+
+    async def chat_tools_streaming(self, messages, tools, cancellation_token=None, status_scope=None):
+        try:
+            while not cancellation_token.is_cancelled:
+                for n in range(50):
+                    if n == 5 and not self.silent:
+                        self.under_way.set()
+                    yield {"type": "content_delta", "delta": "x", "accumulated": "x"}
+                if self.silent:
+                    self.under_way.set()
+                    await cancellation_token.wait_for_cancellation()
+            raise asyncio.CancelledError("ended on its token")
+        except asyncio.CancelledError as error:
+            await self._book(str(error), {"completion_tokens": 50})
+            raise
+        except GeneratorExit:
+            await self._book("abandoned", None)
+            raise
+
+
+@pytest.mark.parametrize("silent", [True, False], ids=["silent", "flowing"])
+async def test_a_client_that_ends_its_call_on_a_stop_books_it_as_it_saw_it(silent):
+    """Only the client knows what the call has cost by then: a run that leaves first cuts its booking, or leaves it at
+    a delta, where it has no usage to book."""
+    llm = _EndsOnItsToken(silent)
+    agent = _agent(llm)
+
+    async def read():
+        async for _ in agent.run_events("go", request_id="r1", session_id="s1"):
+            pass
+
+    run = asyncio.create_task(read())
+    await asyncio.wait_for(llm.under_way.wait(), 30)
+    await agent.cancel_request("r1")
+
+    assert await _ends_by_itself(run)
+    assert llm.booked == [("ended on its token", {"completion_tokens": 50})]
+
+
+async def test_a_stop_after_the_answer_has_come_keeps_it():
+    answered = asyncio.Event()
+
+    async def answers_then_closes(messages, tools, cancellation_token=None, status_scope=None):
+        yield {"type": "final", "assistant": {"role": "assistant", "content": "Hallo"}}
+        answered.set()
+        await asyncio.sleep(0.3)        # the connection is given back
+
+    agent = _agent(SimpleNamespace(model="m", supports_streaming=lambda: True,
+                                   chat_tools_streaming=answers_then_closes))
+
+    async def read():
+        async for _ in agent.run_events("go", request_id="r1", session_id="s1"):
+            pass
+
+    run = asyncio.create_task(read())
+    await asyncio.wait_for(answered.wait(), 30)
+    await agent.cancel_request("r1")
+
+    assert await _ends_by_itself(run)
+    assert [m.content for m in agent._session_tracker.get_session_messages("s1")] == ["go", "Hallo"]
+
+
+async def test_a_model_that_is_a_run_of_its_own_is_given_the_time_to_stop(monkeypatch):
+    """A coding CLI stops its run on the token, longer than the other two waits: a cancel into that would cost the
+    steps it hands over last."""
+    monkeypatch.setattr(llm_call, "CLEANUP_WAIT_S", 0.1)
+    monkeypatch.setattr(llm_call, "STREAM_GRACE_S", 0.1)
+    called = asyncio.Event()
+
+    async def stops_its_own_run(messages, tools, cancellation_token=None, status_scope=None):
+        called.set()
+        await cancellation_token.wait_for_cancellation()
+        await asyncio.sleep(0.6)
+        current_model_steps.get()([
+            ChatMessage(role="assistant", content="", tool_calls=[
+                {"id": "cli_1", "type": "function", "function": {"name": "look", "arguments": "{}"}}]),
+            ChatMessage(role="tool", content="seen", tool_call_id="cli_1")])
+        raise asyncio.CancelledError("Request cancelled by user")
+
+    agent = _agent(SimpleNamespace(model="m", supports_streaming=lambda: False, chat_tools=stops_its_own_run))
+
+    async def read():
+        async for _ in agent.run_events("go", request_id="r1", session_id="s1"):
+            pass
+
+    run = asyncio.create_task(read())
+    await asyncio.wait_for(called.wait(), 30)
+    await agent.cancel_request("r1")
+
+    assert await _ends_by_itself(run)
+    assert [m.role for m in agent._session_tracker.get_session_messages("s1")] == ["user", "assistant", "tool"]
+
+
+@STREAMS_OR_NOT
+async def test_a_model_call_that_outlasts_its_cancel_is_named_in_the_log(streams, monkeypatch, caplog):
+    monkeypatch.setattr(llm_call, "CLEANUP_WAIT_S", 0.01)   # less than _SilentModel takes to give its request back
+    llm = _SilentModel(streams)
+    agent = _agent(llm)
+
+    async def read():
+        async for _ in agent.run_events("go", request_id="r1", session_id="s1"):
+            pass
+
+    run = asyncio.create_task(read())
+    await asyncio.wait_for(llm.silent.wait(), 30)
+    run.cancel()
+
+    assert await _ends_by_itself(run)
+    assert "may go on and be billed" in caplog.text
+
+
+@STREAMS_OR_NOT
+async def test_a_run_cancelled_while_its_model_is_silent_has_ended_the_call_first(streams):
+    llm = _SilentModel(streams)
+    agent = _agent(llm)
+
+    async def read():
+        async for _ in agent.run_events("go", request_id="r1", session_id="s1"):
+            pass
+
+    run = asyncio.create_task(read())
+    await asyncio.wait_for(llm.silent.wait(), 30)
+    run.cancel()
+
+    assert await _ends_by_itself(run) and llm.ended
+
+
+@STREAMS_OR_NOT
+async def test_a_status_line_does_not_wait_for_the_model_to_speak(streams):
+    """What a client says before a wait of its own ("asking again in 60 s") is told while it waits."""
+    llm = _SilentModel(streams)
+    agent = _agent(llm)
+    agent.system_config.status.llm_heartbeat_interval = 0       # any event of the call takes a waiting line along
+
+    async def read():
+        async for event in agent.run_events("go", session_id="s1"):
+            if "asking again" in str(event.get("message")):
+                llm.speak.set()
+
+    assert await _ends_by_itself(asyncio.create_task(read())), "the line came after the wait it announces"
+
+
+@STREAMS_OR_NOT
+async def test_a_heartbeat_goes_out_while_the_model_says_nothing(streams):
+    """On the run's own stream: an inline run's reader gets no other byte for as long as the call takes."""
+    llm = _SilentModel(streams)
+    agent = _agent(llm)
+    agent.system_config.status.llm_heartbeat_interval = 0.1
+
+    async def read():
+        async for event in agent.run_events("go", session_id="s1"):
+            if event["type"] == "heartbeat" and llm.silent.is_set():
+                llm.speak.set()
+
+    assert await _ends_by_itself(asyncio.create_task(read())), "no heartbeat while the model was silent"
+
+
+async def test_a_stream_is_opened_read_and_closed_in_one_task():
+    """A timeout or a cancel scope the client holds across its yields has to end in the task that entered it --
+    whichever task reads the run, and whichever closes it."""
+    llm = _SilentModel(streams=True)
+    run = _agent(llm).run_events("go", session_id="s1")
+
+    async def read_up_to_the_first_delta():
+        async for event in run:
+            if event["type"] == "thinking_delta":
+                return
+
+    await asyncio.create_task(read_up_to_the_first_delta())
+    await run.aclose()
+
+    assert len(llm.tasks) == 1
+
+
+async def test_the_hook_phases_end_with_their_hooks():
+    """Not at the next look at them: with nothing to do they take a few turns of the loop, not a tick of the clock,
+    which every step of every run would wait out twice."""
+    llm = _SilentModel(streams=False)
+    llm.speak.set()
+    agent = _agent(llm)
+    turns: dict[str, int] = {}
+
+    def counted(name):
+        phase = getattr(agent, name)
+
+        async def run_phase(run, st):
+            turned = 0
+
+            async def turn():
+                nonlocal turned
+                while True:
+                    await asyncio.sleep(0)
+                    turned += 1
+
+            turning = asyncio.create_task(turn())
+            try:
+                async for event in phase(run, st):
+                    yield event
+            finally:
+                turns[name] = turned
+                turning.cancel()
+
+        return run_phase
+
+    for name in ("_run_pre_llm_hooks", "_run_post_llm_hooks"):
+        setattr(agent, name, counted(name))
+    events = [event async for event in agent.run_events("go", session_id="s1")]
+
+    assert events[-1]["type"] == "end" and set(turns) == {"_run_pre_llm_hooks", "_run_post_llm_hooks"}
+    assert max(turns.values()) < 50, turns
 
 
 @pytest.mark.parametrize("seconds, expected", [(0, 0), (0.05, 3), (0.1, 3)])

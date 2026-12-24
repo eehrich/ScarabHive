@@ -332,6 +332,8 @@ class BackgroundJobManager:
         async def publish(event: Any) -> None:
             """Hand an event to every reader, and note what a reconnect is told about the run."""
             assert own_job is not None
+            if isinstance(event, dict) and event.get("type") == "heartbeat":
+                return      # a job's reader has its own keep-alive, and the buffer drops its oldest event for each new one
             delta = _answer_delta(event)
             if delta is not None:
                 # An answer delta carries the whole answer so far, so the one before it of

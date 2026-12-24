@@ -719,6 +719,7 @@ src/agent_system/servers/agent/
 │   ├── tool_invocation.py (one tool call on its server: plugin or external MCP, its tool message)
 │   ├── tool_call_contract.py (runtime params, result conventions, ToolDispatchError)
 │   ├── server_resolution.py (shared server/tool-name resolution building blocks)
+│   ├── waiting.py (awaiting a task of the run while its status events go on)
 │   └── status_forwarding.py (status event streaming)
 ├── prompt_strategies.py (prompt rendering, strategy pattern)
 ├── tool_discovery.py (tool enumeration & discovery-stage filtering)

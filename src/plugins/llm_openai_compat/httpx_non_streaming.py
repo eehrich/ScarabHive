@@ -17,6 +17,7 @@ from agent_system.llm.models import (
     LLMServerError,
 )
 from agent_system.llm.structured_output import ResponseFormat
+from plugins.llm_common.cancellation import await_call
 from plugins.llm_common.http_status import body_error, body_rate_limit
 from plugins.llm_common.network_errors import (
     NETWORK_ERRORS, failed_after, is_permanent_network_error)
@@ -134,7 +135,9 @@ class HTTPXNonStreamingMixin:
                         )
 
                         # Make regular POST request (not streaming)
-                        response = await client.post(url=url, headers=self._headers, json=payload)
+                        response = await await_call(
+                            asyncio.ensure_future(client.post(url=url, headers=self._headers, json=payload)),
+                            cancellation_token)
 
                         if await self._handle_http_status_error(
                             response, req, messages,

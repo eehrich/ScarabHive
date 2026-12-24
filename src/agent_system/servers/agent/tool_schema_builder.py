@@ -74,9 +74,8 @@ def server_matches_patterns(name: str, patterns: List[str]) -> bool:
     the first stage; it deliberately lets a server PASS THROUGH when a pattern
     targets one of its tools (``server/tool``), so the tool-level filter can
     decide after expansion. Callers: ``ToolDiscoveryService`` (the execution
-    path), ``Agent._is_tool_allowed`` (details listing) and the
-    ``/agents/debug/*/allowed-tools`` endpoint — one semantic for all three
-    (historically two diverging copies lived in server.py and tool_discovery.py).
+    path), the ``/agents/debug/*/allowed-tools`` endpoint and plugins — one
+    semantic for all of them.
 
     ``name`` is either a server name (``web_scraper``), an external dotted tool
     name (``weather.get_forecast``) or — in diagnostics — a ``server/tool`` path.

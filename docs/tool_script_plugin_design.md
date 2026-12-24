@@ -87,9 +87,7 @@ that on three counts:
 2. **Allowlist semantics:** the *effective* filter is
    `ToolSchemaBuilder._is_tool_allowed(tool, server, patterns)` matching the
    full path `server/tool` — plus **blocked patterns** applied after allowed.
-   The agent-level 2-arg `_is_tool_allowed` (servers/agent/mixins/usable_tools.py) matches server names
-   and returns `False` for every flat tool name against the standard
-   `server/*` config form. Re-implementing this in a plugin would both
+   Re-implementing this in a plugin would both
    over-block (unusable) and under-block (`tools.blocked` bypass).
 3. **`call_with_status`:** dispatch must go through `call_with_status` when
    the server provides it — many tools require the injected `_status` and

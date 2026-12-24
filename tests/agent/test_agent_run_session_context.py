@@ -16,9 +16,10 @@ from agent_system.config.models import (
     LLMSystemConfig,
     ToolServerConfig,
 )
-from agent_system.core.request_context import current_run_agent, current_run_session
+from agent_system.core.request_context import current_run_agent, current_run_session, current_run_user
 from agent_system.servers.agent.server import Agent
 from agent_system.tools.base import ToolServerRegistry
+from agent_system.tools.status import current_request_id
 
 
 class _Model:
@@ -29,6 +30,7 @@ class _Model:
     def __init__(self):
         self.sessions: list[Any] = []
         self.agents: list[Any] = []
+        self.requests: list[Any] = []
 
     def supports_streaming(self):
         return False
@@ -36,6 +38,7 @@ class _Model:
     async def chat_tools(self, messages, tools, cancellation_token=None, status_scope=None, **_):
         self.sessions.append(current_run_session.get())
         self.agents.append(current_run_agent.get())
+        self.requests.append((current_request_id.get(), current_run_user.get()))
         return {"assistant": {"role": "assistant", "content": "done"}}
 
 
@@ -56,6 +59,20 @@ async def test_a_run_holds_its_session_while_the_model_is_asked_and_lets_go_afte
     assert model.sessions == ["sess-a", "sess-b"] and model.agents == [agent, agent]
     assert current_run_session.get() is None, "a run left its session in the context"
     assert current_run_agent.get() is None, "a run left itself in the context"
+
+
+async def test_the_request_and_the_user_are_the_callers_again_after_a_run():
+    agent, model = _agent(), _Model()
+    agent.llm = model
+    agent._session_tracker.set_session_metadata("sess-u", {"user_id": "ann", "agent_name": agent.name})
+    request, user = current_request_id.set("outer-request"), current_run_user.set("bob")
+    try:
+        [event async for event in agent.run_events("go", request_id="req-u", session_id="sess-u")]
+        assert model.requests == [("req-u", "ann")]
+        assert (current_request_id.get(), current_run_user.get()) == ("outer-request", "bob")
+    finally:
+        current_request_id.reset(request)
+        current_run_user.reset(user)
 
 
 async def test_a_run_whose_setup_fails_gives_the_session_back():

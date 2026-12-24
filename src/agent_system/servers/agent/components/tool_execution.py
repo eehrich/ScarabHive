@@ -49,6 +49,7 @@ from .tool_call_contract import (
     tool_result_is_error,
 )
 from .tool_invocation import CallOutcome, ToolInvoker
+from .waiting import events_while
 
 # The agent server, plugins and tests import these from here.
 __all__ = [
@@ -660,16 +661,11 @@ class ToolExecutionManager:
         stream reaches the viewer while it waits, not once it has its answer.
         The result is appended to ``outcome``."""
         task = asyncio.ensure_future(awaitable)
-        try:
-            while not task.done():
-                await asyncio.wait({task}, timeout=0.05)
-                if status_forwarder:
-                    for status_event in status_forwarder.get_pending_events():
-                        yield {"type": "status", "event": status_event}
-            outcome.append(task.result())
-        finally:
-            if not task.done():
-                task.cancel()
+        pending = status_forwarder.get_pending_events if status_forwarder else tuple
+        async with aclosing(events_while(task, pending, tick=0.05)) as events:
+            async for status_event in events:
+                yield {"type": "status", "event": status_event}
+        outcome.append(task.result())
 
     async def _run_pre_tool_hooks(self, call: Dict[str, Any], step: int, request_id: str | None,
                                   session_id: str | None, token: Any
