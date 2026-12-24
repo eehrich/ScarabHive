@@ -17,10 +17,12 @@ without a scheme (``UnsupportedProtocol``), a request that breaks the protocol
 from __future__ import annotations
 
 import ssl
+import sys
 
 import httpx
 
-__all__ = ["NETWORK_ERRORS", "NEVER_SENT", "failed_after", "is_permanent_network_error", "is_transient_network_error"]
+__all__ = ["NETWORK_ERRORS", "NEVER_SENT", "failed_after", "is_permanent_network_error", "is_transient_network_error",
+           "of_aiohttp"]
 
 #: What a dropped or damaged connection raises: for ``except`` clauses, which
 #: then ask :func:`is_transient_network_error` before they retry.
@@ -32,6 +34,15 @@ NEVER_SENT: tuple[type[BaseException], ...] = (httpx.ConnectTimeout, httpx.Conne
 
 _PERMANENT: tuple[type[BaseException], ...] = (
     ssl.SSLCertVerificationError, httpx.UnsupportedProtocol, httpx.LocalProtocolError)
+
+
+def of_aiohttp(name: str) -> tuple[type[BaseException], ...]:
+    """An error class of aiohttp, the Google SDK's transport where it is installed and imported.
+
+    None as well while another thread imports it: the module is there before its classes.
+    """
+    kind = getattr(sys.modules.get("aiohttp"), name, None)
+    return (kind,) if kind is not None else ()
 
 
 def _caused_by(exc: BaseException, kinds: tuple[type[BaseException], ...]) -> bool:
@@ -48,7 +59,7 @@ def _caused_by(exc: BaseException, kinds: tuple[type[BaseException], ...]) -> bo
 
 def is_permanent_network_error(exc: BaseException) -> bool:
     """Whether a failure no other attempt changes caused ``exc``, raw or wrapped."""
-    return _caused_by(exc, _PERMANENT)
+    return _caused_by(exc, (*_PERMANENT, *of_aiohttp("InvalidURL")))
 
 
 def is_transient_network_error(exc: BaseException) -> bool:

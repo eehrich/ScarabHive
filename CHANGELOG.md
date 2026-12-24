@@ -256,6 +256,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Server errors and unreachable endpoints lead to the profile fallback (with `fallback_to_sync` after a try of the
     sync API). A job the provider cancelled ended the run as "cancelled by the user"; it is submitted again, and is an
     error after the last try.
+- `gemini_sdk` follows the entry's `base_url` and the app's TLS setting; it used to ignore both. How an answer ended
+  reaches the agent loop: cut off by the output cap, blocked by a filter, a stream that broke off, an end without an
+  answer. A complete answer stays one when the connection drops behind it. A day's quota, spent credits or a wait over
+  a minute goes to the next profile at once, and a key Google does not know blocks the model like a 401.
+- A 429 that names a day's quota counts as a spent quota also when Google names a short wait with it.
+- Gemini: a tool whose schema holds a `$ref`, a list of types, an `allOf` or an enum of numbers no longer makes the
+  API refuse the request, and the model reads the limits and the options of a choice in the description, a limit of
+  one option with that option. When an agent without a tool goes on in a history that used it, the model still reads
+  what the tool answered, not only that it was called.
+- `GEMINI_API_KEY` goes to Google's own HTTPS endpoint only, also from the chat clients: an entry with another
+  `base_url` names its `api_key`. No batch backend, which only ever asks Google, is built from such an entry.
 - Speech, image and decision providers share one request path (`llm_common`: `agentless`, `speech`, `images`) and
   behave alike. A wait the provider names is kept, in the header or in the body; one over a minute, or a spent
   quota, ends the call at once. An image request, which is paid for, is not repeated after a gateway's timeout. JSON, a
@@ -266,6 +277,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ELEVENLABS_API_KEY` to elevenlabs.io only: an entry with another `base_url` names its `api_key`.
 - llm_elevenlabs: a clone cache that cannot be read for a moment is no longer written back empty, which took a further
   voice slot of the account for every clone. A clone's upload is repeated on 429, 503 and without a connection.
+- llm_router sends only role and text of the messages it is given. A model could name a file in another field of a
+  message, and the file went to the other model's provider. A failed, filtered or empty answer is an error of the tool
+  instead of an empty text, and one that was cut off says so, where the provider's client reports it.
+- llm_ollama: a tool call, text or thinking on the last line of a stream was lost. A stop ends the request while Ollama
+  loads a model or the model thinks unseen, instead of waiting for the next line or the timeout. Requests that are not
+  streamed are repeated after a 5xx or a dropped connection like the streamed ones, and a body that is no answer of
+  Ollama's is an error. In `openai_compat` mode developer notes go as system turns, which every chat template knows.
 - llm_decisions: an answer of another type than asked, a probability outside 0 to 1, a point outside the scale or an
   option that was not offered is an error instead of a decision.
 - The DeepSeek flash models over OpenRouter ask for answers of up to 131072 tokens. OpenRouter then leaves out the

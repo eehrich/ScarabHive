@@ -1,13 +1,9 @@
-"""The SDK client's non-streaming request retries a MALFORMED_FUNCTION_CALL
-with mode=ANY, as its streaming path and the REST client do; a 400 against
-mode=ANY sends the next attempt without it.
-
-Parts are SimpleNamespace, never MagicMock (see test_gemini_sdk_reasoning_content).
+"""The SDK client's request asks again with mode=ANY after a MALFORMED_FUNCTION_CALL; a 400 against
+mode=ANY sends the next attempt without it. Answers are the SDK's own types.
 """
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
-from google.genai import errors
+from google.genai import errors, types
 
 from plugins.llm_gemini.gemini_sdk_client import GeminiSDKClient
 from agent_system.llm.models import ChatMessage
@@ -24,11 +20,9 @@ def _client():
     return client
 
 
-def _response(parts, finish_reason="STOP"):
-    return SimpleNamespace(
-        candidates=[SimpleNamespace(content=SimpleNamespace(parts=parts), finish_reason=finish_reason)],
-        usage_metadata=SimpleNamespace(prompt_token_count=5, candidates_token_count=3,
-                                       total_token_count=8, cached_content_token_count=0))
+def _response(text, finish_reason="STOP"):
+    return types.GenerateContentResponse(candidates=[types.Candidate(
+        content=types.Content(role="model", parts=[types.Part(text=text)]), finish_reason=finish_reason)])
 
 
 def _modes(mock):
@@ -43,9 +37,9 @@ def _modes(mock):
 async def test_malformed_answer_is_asked_again_with_mode_any():
     client = _client()
     client._client.aio.models.generate_content = AsyncMock(side_effect=[
-        _response([SimpleNamespace(text="print(lookup())", thought=None, function_call=None)],
+        _response("print(lookup())",
                   finish_reason="MALFORMED_FUNCTION_CALL"),
-        _response([SimpleNamespace(text="done", thought=None, function_call=None)]),
+        _response("done"),
     ])
 
     result = await client.chat_tools([ChatMessage(role="user", content="Hi")], TOOLS)
@@ -58,12 +52,12 @@ async def test_malformed_answer_is_asked_again_with_mode_any():
 async def test_a_400_against_mode_any_sends_the_next_attempt_without_it():
     client = _client()
     client._client.aio.models.generate_content = AsyncMock(side_effect=[
-        _response([SimpleNamespace(text="x", thought=None, function_call=None)],
+        _response("x",
                   finish_reason="MALFORMED_FUNCTION_CALL"),
         # The SDK's own error: a 400 counts as a refusal unless it is the mode=ANY one.
         errors.ClientError(400, {"error": {"code": 400, "message": "Request contains an invalid argument.",
                                            "status": "INVALID_ARGUMENT"}}),
-        _response([SimpleNamespace(text="done", thought=None, function_call=None)]),
+        _response("done"),
     ])
 
     result = await client.chat_tools([ChatMessage(role="user", content="Hi")], TOOLS)

@@ -128,7 +128,8 @@ class ThinkingProgressTracker:
 # Gemini's finish reasons for an answer its safety filters stopped -- what OpenRouter
 # reports as finish_reason "content_filter" for the same model.
 _FILTER_FINISH_REASONS = frozenset({
-    "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY"})
+    "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII",
+    "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION"})
 
 
 def content_filter_reason(response: Any) -> Optional[str]:

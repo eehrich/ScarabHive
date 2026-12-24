@@ -10,6 +10,7 @@ import asyncio
 import inspect
 import json
 
+import google.genai  # noqa: F401 -- its first import can outlast the time limits below
 import httpx
 import pytest
 
@@ -17,6 +18,7 @@ from agent_system.config.models import LLMModelConfig
 from agent_system.core.cancellation import CancellationToken
 from agent_system.llm.models import (ChatMessage, LLMConnectionError, LLMQuotaExhaustedError,
                                      LLMRateLimitError, LLMServerError)
+from plugins.llm_common.tests.llm_upstream import Hooks, Upstream, ask, drain, silent, sse, status
 from plugins.llm_gemini.gemini_client import GeminiClient
 from plugins.llm_gemini.gemini_sdk_client import GeminiSDKClient
 from plugins.llm_gemini.gemini_stream import extract_usage_from_metadata
@@ -53,73 +55,6 @@ def _refusal(code: int, message: str) -> str:
     return json.dumps({"error": {"code": code, "message": message, "status": "X"}})
 
 
-def status(code: int, body: str = "{}"):
-    async def script(writer):
-        raw = body.encode()
-        writer.write(f"HTTP/1.1 {code} X\r\nContent-Type: application/json\r\n"
-                     f"Content-Length: {len(raw)}\r\nConnection: close\r\n\r\n".encode() + raw)
-        await writer.drain()
-    return script
-
-
-def sse(*events: bytes, then: str = "end", gap: float = 0.0):
-    """A chunked event stream, *gap* seconds between events; then end it, hang, or drop."""
-    async def script(writer):
-        writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
-                     b"Transfer-Encoding: chunked\r\n\r\n")
-        for event in events:
-            await asyncio.sleep(gap)
-            writer.write(f"{len(event):X}\r\n".encode() + event + b"\r\n")
-            await writer.drain()
-        if then == "hang":
-            await asyncio.sleep(3600)
-        elif then == "end":
-            writer.write(b"0\r\n\r\n")
-            await writer.drain()
-    return script
-
-
-def silent():
-    async def script(writer):
-        await asyncio.sleep(3600)
-    return script
-
-
-class Upstream:
-    """One script per connection, the last one repeated."""
-
-    def __init__(self, *scripts):
-        self.scripts = list(scripts)
-        self.hits = 0
-        self._tasks: set = set()
-
-    async def __aenter__(self):
-        self._server = await asyncio.start_server(self._serve, "127.0.0.1", 0)
-        self.port = self._server.sockets[0].getsockname()[1]
-        return self
-
-    async def __aexit__(self, *exc):
-        for task in self._tasks:
-            task.cancel()
-        self._server.close()
-
-    async def _serve(self, reader, writer):
-        self._tasks.add(asyncio.current_task())
-        try:
-            head = await reader.readuntil(b"\r\n\r\n")
-            length = next((int(line.split(b":")[1]) for line in head.split(b"\r\n")
-                           if line.lower().startswith(b"content-length:")), 0)
-            await reader.readexactly(length)
-        except (asyncio.IncompleteReadError, ConnectionError):
-            return
-        script = self.scripts[min(self.hits, len(self.scripts) - 1)]
-        self.hits += 1
-        try:
-            await script(writer)
-        finally:
-            writer.close()
-
-
 def rest_client(port: int, *, streaming: bool = True, read: float = 5.0, max_retries: int = 0):
     return GeminiClient(model="m", api_key="k", base_url=f"http://127.0.0.1:{port}/v1beta",
                         httpx_timeouts={"connect": 2.0, "read": read, "write": 2.0, "pool": 2.0},
@@ -128,50 +63,16 @@ def rest_client(port: int, *, streaming: bool = True, read: float = 5.0, max_ret
 
 def sdk_client(port: int, *, streaming: bool = True, read: float = 5.0, max_retries: int = 0,
                rate_limit_max_retries: int = 0):
-    from google import genai
-    from google.genai import types
-
-    client = GeminiSDKClient(model="m", api_key="k", request_timeout=read, max_retries=max_retries,
-                             rate_limit_max_retries=rate_limit_max_retries,
-                             capabilities={"streaming": streaming})
-    client._client = genai.Client(api_key="k", http_options=types.HttpOptions(
-        base_url=f"http://127.0.0.1:{port}/"))
-    return client
+    return GeminiSDKClient(model="m", api_key="k", base_url=f"http://127.0.0.1:{port}/v1beta", request_timeout=read,
+                           max_retries=max_retries, rate_limit_max_retries=rate_limit_max_retries,
+                           capabilities={"streaming": streaming})
 
 
 CLIENTS = pytest.mark.parametrize("make", [rest_client, sdk_client], ids=["rest", "sdk"])
 
 
-class Hooks:
-    def __init__(self, client, on_post=None):
-        self.pre: list = []
-        self.post: list = []
-
-        async def pre(info):
-            self.pre.append(info)
-
-        async def post(info):
-            self.post.append(info)
-            if on_post:
-                on_post(info)
-
-        client.set_llm_hooks(on_pre_request=pre, on_post_response=post)
-
-
 async def _ask(client, streaming: bool, **kw):
-    if not streaming:
-        return await client.chat_tools(MESSAGES, [], **kw)
-    final = None
-    async for chunk in client.chat_tools_streaming(MESSAGES, [], **kw):
-        if chunk["type"] == "final":
-            final = chunk
-    return final
-
-
-async def _drain(gen, on_chunk=None):
-    async for chunk in gen:
-        if on_chunk:
-            on_chunk(chunk)
+    return await ask(client, streaming, MESSAGES, **kw)
 
 
 # ------------------------------------------------------------- cancellation
@@ -184,7 +85,7 @@ async def test_a_stream_cancelled_by_its_token_is_reported_once(make):
         token = CancellationToken("req")
         gen = client.chat_tools_streaming(MESSAGES, [], cancellation_token=token)
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(_drain(gen, lambda chunk: token.cancel()), 10)
+            await asyncio.wait_for(drain(gen, lambda chunk: token.cancel()), 10)
     assert len(hooks.pre) == 1
     assert len(hooks.post) == 1, hooks.post
     assert "cancelled" in hooks.post[0]["error"] and hooks.post[0]["is_streaming"] is True
@@ -241,9 +142,8 @@ async def test_a_cancel_during_the_retry_wait_is_reported(make, streaming):
 @CLIENTS
 @pytest.mark.parametrize("streaming", [True, False], ids=["stream", "no stream"])
 async def test_a_rate_limit_retry_says_which_limit_google_named(make, streaming):
-    """Only Google's text says which limit a 429 is (a minute's throttle, a day's quota, the credits); a retry that
-    reports just "429" leaves nobody able to tell."""
-    async with Upstream(status(429, _refusal(429, "Quota exceeded for metric: requests_per_model_per_day"))) as upstream:
+    """Only Google's text says which limit a 429 is, a minute's requests or its tokens."""
+    async with Upstream(status(429, _refusal(429, "Quota exceeded for metric: requests_per_model_per_minute"))) as upstream:
         retries = {"rate_limit_max_retries": 1} if make is sdk_client else {"max_retries": 1}
         client = make(upstream.port, streaming=streaming, **retries)
         token = CancellationToken("req")
@@ -251,7 +151,7 @@ async def test_a_rate_limit_retry_says_which_limit_google_named(make, streaming)
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(_ask(client, streaming, cancellation_token=token), 10)
     assert hooks.post[0]["finish_reason"] == "retry", hooks.post
-    assert "requests_per_model_per_day" in hooks.post[0]["error"], hooks.post[0]["error"]
+    assert "requests_per_model_per_minute" in hooks.post[0]["error"], hooks.post[0]["error"]
 
 
 @CLIENTS
@@ -286,18 +186,6 @@ async def test_a_stream_the_caller_abandons_is_reported_and_closed_at_once(make)
         await gen.aclose()
         assert inspect.getasyncgenstate(inner[0]) == inspect.AGEN_CLOSED
     assert [info["error"] for info in hooks.post] == ["stream abandoned by the caller"]
-
-
-async def test_an_abandoned_sdk_stream_stops_reading_at_once():
-    async with Upstream(sse(_text("Hal"), then="hang")) as upstream:
-        client = sdk_client(upstream.port)
-        readers: list = []
-        read = client._cancellable_stream
-        client._cancellable_stream = lambda *args: readers.append(read(*args)) or readers[-1]
-        gen = client.chat_tools_streaming(MESSAGES, [])
-        await gen.__anext__()
-        await gen.aclose()
-        assert inspect.getasyncgenstate(readers[0]) == inspect.AGEN_CLOSED
 
 
 # -------------------------------------------------- refused after the retries

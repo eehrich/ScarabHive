@@ -4,9 +4,12 @@ this side got wrong."""
 from __future__ import annotations
 
 import ssl
+import sys
+import types
 
 import httpx
 
+from plugins.llm_common.errors import lost_connection
 from plugins.llm_common.network_errors import (
     failed_after,
     is_permanent_network_error,
@@ -53,3 +56,10 @@ def test_other_errors_are_not_network_errors():
     assert not is_transient_network_error(ValueError("bad json"))
     assert not is_transient_network_error(OSError("disk full"))
     assert not is_permanent_network_error(httpx.ConnectError("refused"))
+
+
+def test_a_half_imported_aiohttp_is_no_error(monkeypatch):
+    """Another thread imports it with the Google SDK while a client here loses its connection."""
+    monkeypatch.setitem(sys.modules, "aiohttp", types.ModuleType("aiohttp"))
+    assert is_transient_network_error(httpx.ReadError("reset"))
+    assert lost_connection(httpx.ReadError("reset"))

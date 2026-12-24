@@ -1,8 +1,11 @@
 """Tests for Gemini SDK Client system message merging functionality."""
+from unittest.mock import AsyncMock, MagicMock
+
 import pytest
 
+from agent_system.llm.models import ChatMessage, LLMConnectionError
 from plugins.llm_gemini.gemini_sdk_client import GeminiSDKClient
-from agent_system.llm.models import ChatMessage
+from plugins.llm_gemini.gemini_stream import ThinkingProgressTracker
 
 
 # The CRITICAL instruction is always prepended to system messages to prevent MALFORMED_FUNCTION_CALL
@@ -484,65 +487,23 @@ class TestGeminiSDKClientMultimodalMessages:
         assert isinstance(parts[1].inline_data.data, bytes)
 
 
-class TestGeminiSDKClientInfiniteThinkingLoop:
-    """Test detection and abort of infinite thinking loop (Gemini bug)."""
+async def test_a_model_that_only_thinks_is_stopped():
+    """Each thought is another one, so only their number gives the loop away."""
+    from google.genai import types
 
-    @pytest.mark.asyncio
-    async def test_streaming_infinite_thinking_loop_detection(self):
-        """Test that infinite thinking loop is detected and raises error.
-        
-        When Gemini sends only thought=True chunks without progress (tool calls, 
-        content, or finishReason), we detect this and abort after MAX_CONSECUTIVE_THOUGHT_CHUNKS.
-        """
-        from unittest.mock import AsyncMock, MagicMock, patch
-        
-        # Create client with no retries to simplify test
-        gemini_sdk_client = GeminiSDKClient(
-            model="gemini-2.5-flash",
-            api_key="test-api-key",
-            context_window=200000,
-            request_timeout=180,
-            max_retries=0  # No retries - fail immediately after detection
-        )
-        
-        messages = [ChatMessage(role="user", content="Hello")]
-        tools = []
-        
-        # Create mock parts that simulate thinking-only chunks
-        mock_thought_part = MagicMock()
-        mock_thought_part.thought = True
-        mock_thought_part.text = "Thinking..."
-        mock_thought_part.function_call = None
-        mock_thought_part.function_response = None
-        
-        mock_content = MagicMock()
-        mock_content.parts = [mock_thought_part]
-        
-        mock_candidate = MagicMock()
-        mock_candidate.content = mock_content
-        mock_candidate.finish_reason = None  # No finish reason - simulates the bug
-        
-        mock_chunk = MagicMock()
-        mock_chunk.candidates = [mock_candidate]
-        mock_chunk.usage_metadata = None
-        
-        # Create async generator that yields 150 thought-only chunks (exceeds 100 limit)
-        async def mock_stream():
-            for _ in range(150):
-                yield mock_chunk
-        
-        # Mock the client's generate_content_stream method
-        mock_generate = AsyncMock(return_value=mock_stream())
-        
-        with patch.object(gemini_sdk_client._client.aio.models, 'generate_content_stream', mock_generate):
-            # Should raise after detecting infinite loop
-            with pytest.raises(Exception) as exc_info:
-                async for _ in gemini_sdk_client.chat_tools_streaming(messages, tools):
-                    pass
-            
-            # Check error message indicates infinite thinking loop
-            error_msg = str(exc_info.value).lower()
-            assert "infinite thinking loop" in error_msg or "chunks without progress" in error_msg
+    client = GeminiSDKClient(model="gemini-2.5-flash", api_key="k", max_retries=0)
+
+    async def thoughts():
+        for sent in range(1, 1000):
+            yield types.GenerateContentResponse(candidates=[types.Candidate(content=types.Content(
+                role="model", parts=[types.Part(text=f"thought number {sent}", thought=True)]))])
+    client._client = MagicMock()
+    client._client.aio.models.generate_content_stream = AsyncMock(return_value=thoughts())
+    passed_on = []
+    with pytest.raises(LLMConnectionError, match="infinite thinking loop"):
+        async for chunk in client.chat_tools_streaming([ChatMessage(role="user", content="Hello")], []):
+            passed_on.append(chunk)
+    assert len(passed_on) == ThinkingProgressTracker().max_consecutive - 1
 
 
 class TestGeminiSDKClientThoughtSignatureRestoration:

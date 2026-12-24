@@ -41,13 +41,14 @@ from agent_system.llm.retry_utils import is_rate_limit_error, parse_retry_delay
 from plugins.llm_common.quota import quota_exhausted
 from plugins.llm_common.schema_sanitize import sanitize_schema_for_gemini
 
+from .gemini_sdk_common import sdk_options
 from .gemini_signatures import (
     current_turn_start, replay_signatures, signature_b64, signature_bytes, signed_call,
     text_signature, text_signature_details,
 )
 from .gemini_stream import extract_usage_from_metadata
 from .gemini_thinking import build_thinking_config
-from .gemini_tool_filter import extract_available_tool_names, filter_unavailable_tool_calls_dict
+from .gemini_tool_filter import extract_available_tool_names, filter_unavailable_tool_calls
 from .gemini_utils import function_response_body
 from typing import Callable, TypeVar
 
@@ -194,7 +195,7 @@ class GeminiBatchClient(BatchProviderClient):
         
         Args:
             api_key: Gemini API key
-            base_url: Base URL for Gemini API (not used in SDK mode)
+            base_url: Base URL for Gemini API
             timeout: Request timeout in seconds (not used in SDK mode)
             
         Raises:
@@ -211,7 +212,7 @@ class GeminiBatchClient(BatchProviderClient):
         self.timeout = timeout
         
         # Initialize SDK client
-        self._sdk_client = genai.Client(api_key=api_key)
+        self._sdk_client = genai.Client(api_key=api_key, http_options=sdk_options(self.base_url))
         logger.info("GeminiBatchClient initialized with SDK")
     
     async def close(self) -> None:
@@ -238,8 +239,8 @@ class GeminiBatchClient(BatchProviderClient):
         for req in job.requests:
             # Filter unavailable tool calls from history before conversion
             # This prevents UNEXPECTED_TOOL_CALL when session has tool calls from other agents
-            available_tool_names = extract_available_tool_names(req.tools) if req.tools else set()
-            filtered_messages = filter_unavailable_tool_calls_dict(req.messages, available_tool_names)
+            available_tool_names = extract_available_tool_names(req.tools)
+            filtered_messages = filter_unavailable_tool_calls(req.messages, available_tool_names)
             
             # Extract system instruction from messages
             system_instruction = self._extract_system_instruction(filtered_messages)

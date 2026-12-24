@@ -7,6 +7,7 @@ response at all. Driven against a scripted HTTP server on 127.0.0.1 (a random
 port, never a real Ollama) -- the real httpx path, no mocks of the client.
 """
 import asyncio
+import functools
 import json
 
 import httpx
@@ -16,6 +17,7 @@ from agent_system.core.cancellation import CancellationToken
 from agent_system.llm.models import (
     ChatMessage, LLMConnectionError, LLMRateLimitError, LLMServerError, abandon_report,
 )
+from plugins.llm_common.tests.llm_upstream import Hooks, Upstream, drain, silent, sse, status
 from plugins.llm_ollama.ollama_client import OllamaNativeAsyncClient
 
 MESSAGES = [ChatMessage(role="user", content="hi")]
@@ -31,90 +33,7 @@ def _content(text: str) -> bytes:
     return _line({"message": {"role": "assistant", "content": text}, "done": False})
 
 
-def status(code: int, body: str = "{}"):
-    async def script(writer):
-        raw = body.encode()
-        writer.write(f"HTTP/1.1 {code} X\r\nContent-Type: application/json\r\n"
-                     f"Content-Length: {len(raw)}\r\nConnection: close\r\n\r\n".encode() + raw)
-        await writer.drain()
-    return script
-
-
-def ndjson(*lines: bytes, then: str = "end"):
-    """A chunked NDJSON stream; after the lines: end it, hang, or drop the connection."""
-    async def script(writer):
-        writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n"
-                     b"Transfer-Encoding: chunked\r\n\r\n")
-        for line in lines:
-            writer.write(f"{len(line):X}\r\n".encode() + line + b"\r\n")
-            await writer.drain()
-        if then == "hang":
-            await asyncio.sleep(3600)
-        elif then == "end":
-            writer.write(b"0\r\n\r\n")
-            await writer.drain()
-    return script
-
-
-def silent():
-    async def script(writer):
-        await asyncio.sleep(3600)
-    return script
-
-
-class Upstream:
-    """One script per connection, the last one repeated."""
-
-    def __init__(self, *scripts):
-        self.scripts = list(scripts)
-        self.hits = 0
-        self.client_closed = asyncio.Event()  # the client hung up on a connection
-        self._tasks: set = set()
-
-    async def __aenter__(self):
-        self._server = await asyncio.start_server(self._serve, "127.0.0.1", 0)
-        self.url = f"http://127.0.0.1:{self._server.sockets[0].getsockname()[1]}"
-        return self
-
-    async def __aexit__(self, *exc):
-        for task in self._tasks:
-            task.cancel()
-        self._server.close()
-
-    async def _serve(self, reader, writer):
-        self._tasks.add(asyncio.current_task())
-        head = await reader.readuntil(b"\r\n\r\n")
-        length = next((int(line.split(b":")[1]) for line in head.split(b"\r\n")
-                       if line.lower().startswith(b"content-length:")), 0)
-        await reader.readexactly(length)
-        watch = asyncio.create_task(self._watch_close(reader))
-        self._tasks.add(watch)
-        script = self.scripts[min(self.hits, len(self.scripts) - 1)]
-        self.hits += 1
-        try:
-            await script(writer)
-        finally:
-            writer.close()
-
-    async def _watch_close(self, reader):
-        await reader.read()  # EOF: the client closed its side
-        self.client_closed.set()
-
-
-class Hooks:
-    def __init__(self, client, on_post=None):
-        self.pre: list = []
-        self.post: list = []
-
-        async def pre(info):
-            self.pre.append(info)
-
-        async def post(info):
-            self.post.append(info)
-            if on_post:
-                on_post(info)
-
-        client.set_llm_hooks(on_pre_request=pre, on_post_response=post)
+ndjson = functools.partial(sse, content_type="application/x-ndjson")
 
 
 def make_client(url: str, *, timeout: float = 5.0, max_retries: int = 0) -> OllamaNativeAsyncClient:
@@ -122,12 +41,6 @@ def make_client(url: str, *, timeout: float = 5.0, max_retries: int = 0) -> Olla
     client.max_retries = max_retries
     client.retry_backoff = 0
     return client
-
-
-async def _drain(gen, on_chunk=None):
-    async for chunk in gen:
-        if on_chunk:
-            on_chunk(chunk)
 
 
 async def _ask(client, streaming: bool, **kw):
@@ -161,7 +74,7 @@ async def test_a_stream_cancelled_by_its_token_is_reported_once():
         token = CancellationToken("req")
         gen = client.chat_tools_streaming(MESSAGES, [], cancellation_token=token)
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(_drain(gen, lambda chunk: token.cancel()), 10)
+            await asyncio.wait_for(drain(gen, lambda chunk: token.cancel()), 10)
     assert len(hooks.pre) == 1
     assert [(info["error"], info["is_streaming"]) for info in hooks.post] == [
         ("Request cancelled by user", True)]
@@ -172,7 +85,7 @@ async def test_a_stream_whose_task_is_cancelled_is_reported_and_stays_cancelled(
         client = make_client(upstream.url)
         hooks = Hooks(client)
         started = asyncio.Event()
-        task = asyncio.create_task(_drain(client.chat_tools_streaming(MESSAGES, []),
+        task = asyncio.create_task(drain(client.chat_tools_streaming(MESSAGES, []),
                                           lambda chunk: started.set()))
         await asyncio.wait_for(started.wait(), 10)
         task.cancel()
@@ -199,6 +112,46 @@ async def test_a_non_streaming_request_cancelled_while_out_is_reported(with_toke
             await asyncio.wait_for(task, 10)
     assert len(hooks.post) == 1 and hooks.post[0]["is_streaming"] is False
     assert "cancel" in hooks.post[0]["error"]
+
+
+@pytest.mark.parametrize("streaming", [True, False], ids=["stream", "no stream"])
+async def test_a_cancel_is_noticed_while_the_reason_of_a_refusal_is_read(streaming):
+    async def half_a_refusal(writer):
+        writer.write(b"HTTP/1.1 500 X\r\nContent-Length: 100\r\n\r\n{")
+        await writer.drain()
+        await asyncio.sleep(3600)
+
+    async with Upstream(half_a_refusal) as upstream:
+        client = make_client(upstream.url, timeout=60)
+        token = CancellationToken("req")
+        task = asyncio.create_task(_ask(client, streaming, cancellation_token=token))
+        while upstream.hits == 0:
+            await asyncio.sleep(0.02)
+        await asyncio.sleep(0.2)
+        token.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+
+
+@pytest.mark.parametrize("then", ["hang", "drop"])
+async def test_nothing_is_read_after_the_done_line(then):
+    async with Upstream(ndjson(_content("da"), _line(DONE), then=then)) as upstream:
+        client = make_client(upstream.url, timeout=60)
+        chunks = await asyncio.wait_for(_ask(client, True), 5)
+    assert chunks[-1]["finish_reason"] == "stop" and chunks[-1]["assistant"]["content"] == "da"
+
+
+async def test_a_retry_shows_in_the_status_line():
+    class Scope:
+        shown: list = []
+
+        async def progress(self, message):
+            self.shown.append(message)
+
+    async with Upstream(status(503, '{"error": "busy"}'), ndjson(_content("da"), _line(DONE))) as upstream:
+        client = make_client(upstream.url, max_retries=1)
+        await _ask(client, True, status_scope=Scope())
+    assert len(Scope.shown) == 1, "the retry was not shown"
 
 
 @pytest.mark.parametrize("streaming", [True, False], ids=["stream", "no stream"])
@@ -304,9 +257,9 @@ async def test_a_stream_closed_after_its_answer_reports_nothing_more():
 
 @pytest.mark.parametrize("streaming", [True, False], ids=["stream", "no stream"])
 @pytest.mark.parametrize("script, raised, error", [
-    (status(404, '{"error": "model \'m\' not found"}'), httpx.HTTPStatusError, "Ollama 404: model 'm' not found"),
-    (status(500, '{"error": "runner crashed"}'), LLMServerError, "Ollama 500: runner crashed"),
-    (status(429, '{"error": "slow down"}'), LLMRateLimitError, "Ollama 429: slow down"),
+    (status(404, '{"error": "model \'m\' not found"}'), httpx.HTTPStatusError, "HTTP 404: model 'm' not found"),
+    (status(500, '{"error": "runner crashed"}'), LLMServerError, "HTTP 500: runner crashed"),
+    (status(429, '{"error": "slow down"}'), LLMRateLimitError, "Rate limit exceeded: HTTP 429: slow down"),
     (silent(), LLMConnectionError, "Network/protocol error: "),
 ], ids=["4xx", "5xx", "429", "timeout"])
 async def test_a_refusal_is_raised_typed_and_reported_once(streaming, script, raised, error):
@@ -326,11 +279,11 @@ async def test_a_stream_that_keeps_dropping_is_a_connection_error_after_its_retr
     async with Upstream(ndjson(_content("Hal"), then="drop")) as upstream:
         client = make_client(upstream.url, max_retries=2)
         hooks = Hooks(client)
-        with pytest.raises(LLMConnectionError, match="Stream failed after 3 attempts"):
+        with pytest.raises(LLMConnectionError, match="Network/protocol error"):
             await _ask(client, True)
         assert upstream.hits == 3
     assert [info.get("finish_reason") for info in hooks.post] == ["retry", "retry", None]
-    assert hooks.post[-1]["error"].startswith("Stream failed after 3 attempts")
+    assert hooks.post[-1]["error"].startswith("Network/protocol error")
 
 
 async def test_a_5xx_is_retried_before_it_is_raised():

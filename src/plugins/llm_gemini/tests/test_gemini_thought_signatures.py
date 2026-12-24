@@ -6,12 +6,10 @@
 - The batch result dropped every signature, and the sync path behind a failed
   batch then sent the open turn's calls unsigned -- a sure 400.
 
-SDK parts are SimpleNamespace or real ``types.Part``, never MagicMock (a
-MagicMock answers every attribute, ``thought`` and ``function_call`` included).
+SDK answers are built from the SDK's own types.
 """
 import base64
 import json
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -138,27 +136,29 @@ class TestReplayOnTheSdkConverter:
         assert part.thought_signature is None
 
 
+#: Bytes the SDK's url-safe base64 writes with "-" and "_", where the REST API has "+" and "/".
+CALL_SIGNATURE, TEXT_SIGNATURE = b"\xfb\xff\xfe", b"\xff\xfb\xff"
+
+
 class TestCaptureOnTheSdkClient:
     @pytest.mark.asyncio
     async def test_each_part_keeps_its_own_signature_and_the_text_its_own(self):
         client = GeminiSDKClient(model="gemini-x", api_key="k", context_window=1000, request_timeout=10)
         client._client = MagicMock()
-        call = lambda name: SimpleNamespace(name=name, args={})  # noqa: E731
-        parts = [SimpleNamespace(text="let me look", thought=None, function_call=None, thought_signature=b"T"),
-                 SimpleNamespace(text=None, thought=None, function_call=call("a"), thought_signature=b"S"),
-                 SimpleNamespace(text=None, thought=None, function_call=call("b"), thought_signature=None)]
-        client._client.aio.models.generate_content = AsyncMock(return_value=SimpleNamespace(
-            candidates=[SimpleNamespace(content=SimpleNamespace(parts=parts), finish_reason=None)],
-            usage_metadata=SimpleNamespace(prompt_token_count=1, candidates_token_count=1,
-                                           total_token_count=2, cached_content_token_count=0)))
+        call = lambda name: types.FunctionCall(name=name, args={})  # noqa: E731
+        client._client.aio.models.generate_content = AsyncMock(return_value=types.GenerateContentResponse(
+            candidates=[types.Candidate(finish_reason="STOP", content=types.Content(role="model", parts=[
+                types.Part(text="let me look", thought_signature=TEXT_SIGNATURE),
+                types.Part(function_call=call("a"), thought_signature=CALL_SIGNATURE),
+                types.Part(function_call=call("b"))]))]))
 
         result = await client.chat_tools([ChatMessage(role="user", content="go")],
                                          [{"type": "function", "function": {"name": "a", "parameters": {}}}])
 
         calls = result["assistant"]["tool_calls"]
-        assert calls[0]["extra_content"] == {"google": {"thought_signature": base64.b64encode(b"S").decode()}}
+        assert calls[0]["extra_content"] == {"google": {"thought_signature": base64.b64encode(CALL_SIGNATURE).decode()}}
         assert "extra_content" not in calls[1]
-        assert result["assistant"]["reasoning_details"] == text_signature_details(base64.b64encode(b"T").decode())
+        assert result["assistant"]["reasoning_details"] == text_signature_details(base64.b64encode(TEXT_SIGNATURE).decode())
 
 
 class TestCaptureOnTheRestStream:

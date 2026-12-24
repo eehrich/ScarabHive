@@ -70,6 +70,8 @@ changes on the copy:
 @{tt}/v1@{utt}.
 @{bullet}@{tt}api_key@{utt}: as set, else the word @{tt}ollama@{utt}; Ollama
 checks none.
+@{bullet}@{tt}capabilities.developer_role@{utt}: as set, else @{tt}system@{utt} --
+a chat template drops a role it does not know.
 @{bullet}@{tt}thinking_level@{utt}, @{tt}thinking_budget@{utt},
 @{tt}include_thoughts@{utt} and @{tt}prompt_cache_key@{utt} are removed with
 a warning; @{tt}modalities@{utt} and @{tt}prompt_cache_mode@{utt} are removed
@@ -219,22 +221,21 @@ answer) and the token counts.
 
 @{h2}Retries
 
-Only the streaming path retries, and only these; the numbers are fixed in the
-code:
+Streamed or not, only these are repeated; the numbers are fixed in the code:
 
 @{table}
 What happened | What the client does
 HTTP 5xx | retry, then LLMServerError
-dropped connection, network or protocol error | retry, then LLMConnectionError
+dropped connection, network or protocol error | retry, then LLMConnectionError; at once for a failed certificate or a base_url that is none
 timeout, or no line for request_timeout | no retry: LLMConnectionError at once
-HTTP 429 | no retry: LLMRateLimitError at once
+HTTP 429 | no retry: LLMRateLimitError at once, LLMQuotaExhaustedError when a day's or month's quota is spent
 any other status (400, 404, ...) | no retry: httpx.HTTPStatusError
 @{body}
 
 Up to three retries (four attempts), after 1, 2 and 4 s. Every retry is
 reported to the post_llm_response hooks as its own row
-(@{tt}[RETRY n/4] Server error (503)@{utt},
-@{tt}[RETRY n/4] Stream interrupted: ...@{utt}; finish reason
+(@{tt}[RETRY n/4] Server error (503): ...@{utt},
+@{tt}[RETRY n/4] Connection lost: ...@{utt}; finish reason
 @{tt}retry@{utt}) and as a status line in the chat. A cancelled run
 interrupts every wait.
 
@@ -243,16 +244,15 @@ the failed attempt, the stream first sends one
 @{tt}{"type": "stream_restart"}@{utt} chunk, and the chat drops what it has
 shown of that attempt.
 
-The non-streaming path sends once; a failure is raised as the same types at
-once. Where the client stops, the agent server's fallback chain
+Where the client stops, the agent server's fallback chain
 (@{tt}llm_profile@{utt} with more than one profile) takes over; see
 @{" Writing an agent " link scarabhive/agentdev}.
 
 @{h2}Cancel
 
-A cancelled run stops before the client reads the next line, and a blocking
-request is abandoned at once; the cancel reaches the agent as a cancel, never
-as an answer. A caller that stops reading a stream closes its HTTP connection
+A cancelled run ends the request at once, also while Ollama loads the model or
+the model thinks unseen; the cancel reaches the agent as a cancel, never as an
+answer. A caller that stops reading a stream closes its HTTP connection
 at once.
 @endnode
 
@@ -274,8 +274,8 @@ the OpenTelemetry chat span and the cost figures are built from these reports
 The request ended with | post_llm_response carries
 an answer | usage and finish reason; a blocking request also the whole response body
 a retry | an error @{tt}[RETRY n/4] ...@{utt}, finish reason retry
-a refusal | the error of the exception raised: @{tt}Ollama 404: model 'x' not found@{utt} (Ollama's own reason), @{tt}Network/protocol error: ...@{utt}, @{tt}Stream failed after 4 attempts: ...@{utt}, @{tt}Ollama answered 200 with a body that is no JSON: ...@{utt}
-an error line in the stream | @{tt}Ollama: <reason>@{utt}
+a refusal | the error of the exception raised: @{tt}HTTP 404: model 'x' not found@{utt} (Ollama's own reason), @{tt}Network/protocol error: ...@{utt}, @{tt}Ollama answered 200 with a body that is no JSON: ...@{utt}
+an error after the 200 | @{tt}Ollama: <reason>@{utt}
 a cancel before it was sent, or while it was out | @{tt}Request cancelled by user@{utt} (@{tt}cancelled@{utt} when the run's task was cancelled)
 a cancel during a retry wait | @{tt}Request cancelled during retry wait@{utt}, after the retry's row
 a stream the caller stopped reading | @{tt}stream abandoned by the caller@{utt}; when the agent stopped it for a reasoning loop, that reason and finish reason @{tt}reasoning_loop_aborted@{utt} instead
@@ -306,10 +306,11 @@ and whether to block the model for a while
 
 @{table}
 Raised | When
-httpx.HTTPStatusError | a 4xx other than 429, at once. The message carries Ollama's reason: @{tt}Ollama 404: model 'x' not found@{utt}, @{tt}Ollama 400: ... does not support tools@{utt}
-LLMRateLimitError | a 429, at once
-LLMServerError | a 5xx (streaming: after the retries); @{tt}Ollama 503: ...@{utt}
-LLMConnectionError | the server is unreachable, times out, or the stream stalls; streaming: a dropped stream after the retries, or a stream that ends without Ollama's closing @{tt}done@{utt} line
+httpx.HTTPStatusError | a 4xx other than 429, at once. The message carries Ollama's reason: @{tt}HTTP 404: model 'x' not found@{utt}, @{tt}HTTP 400: ... does not support tools@{utt}
+LLMRateLimitError | a 429, at once, with the wait its @{tt}Retry-After@{utt} names
+LLMQuotaExhaustedError | a 429 that names a spent quota rather than a rate
+LLMServerError | a 5xx after the retries: @{tt}HTTP 503: ...@{utt}; at once an answer in a shape that is not Ollama's
+LLMConnectionError | the server times out or the stream stalls; after the retries: it is unreachable, the connection dropped, a stream ended without Ollama's closing @{tt}done@{utt} line, or the answer holds no message
 LLMConnectionError | an answer that is no JSON -- a proxy, a captive portal or a web UI answered instead of Ollama: @{tt}Ollama answered 200 with a body that is no JSON: <first 200 characters>@{utt}
 asyncio.CancelledError | the run was cancelled
 NotImplementedError at build time | capabilities.default_api_type is something other than chat_completions
@@ -319,21 +320,19 @@ NotImplementedError at build time | capabilities.default_api_type is something o
 
 @{table}
 Failure | Fallback | Block of the model
-5xx | next profile at once | none
+5xx, an answer in another shape | next profile at once | none
 timeout, unreachable, no JSON | next profile at once | none
 404 (also 401, 402, 403, e.g. behind an auth proxy) | next profile at once | for the agent's @{tt}fallback_recovery_seconds@{utt} (default 3600 s), for every agent
 400 (context too long, no tool support, ...) | next profile at once | none
-429 | next profile at once | a short rate-limit block that grows while it repeats
+429 | next profile at once | for the wait the answer names, else a short one that grows while it repeats; a spent quota for longer
 @{body}
 
 A block holds for this model on this @{tt}base_url@{utt} only: the same
-model name on another Ollama host stays available. Until 30.09.2026 a
-streamed failure came as an error answer instead -- the server asked the same
-model once more before it fell back, and blocked nothing.
+model name on another Ollama host stays available.
 
 @{h2}Errors that come as an answer
 
-When the stream has started (HTTP 200) and then sends an error line -- the
+When Ollama answers HTTP 200 and then says that it failed -- the
 model runner crashed or ran out of memory -- the answer is empty with an
 @{tt}error@{utt} of type @{tt}ollama_api_error@{utt} on the assistant
 message. The agent server asks the model once more, then falls back.
@@ -342,7 +341,8 @@ message. The agent server asks the model once more, then falls back.
 
 The plain text call (used by summaries, routers and other one-shot requests)
 goes through the blocking path, reports like it and returns the answer's
-text; the exceptions above are raised as they are.
+text. The exceptions above are raised as they are, and an answer that is an
+error, or was cut off before its first word, raises LLMServerError.
 @endnode
 
 @node model "What the model sees"
@@ -365,6 +365,8 @@ an image given as a web URL is dropped. Text files become
 @{tt}[File: name]@{utt} followed by their text. Audio and video are dropped.
 @{bullet}Images a tool returns follow the tool result as a user message; a
 model without @{tt}image_input@{utt} gets a text note in their place.
+@{bullet}A cache breakpoint in a text (the mark a task sets for providers that
+cache on request) is removed.
 @{bullet}Tool call arguments go back as objects, as Ollama expects; a stored
 argument string that is no valid JSON is repaired if possible, else sent as
 @{tt}{}@{utt}.

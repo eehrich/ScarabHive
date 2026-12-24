@@ -50,13 +50,15 @@ batch queue when the batch system runs, and the call waits for it.
 @{table}
 Name | Meaning
 profile | required; a profile name of @{tt}llm_system.profiles@{utt}. The schema lists them as an enum, but nothing checks the enum: an unknown name answers the error below
-messages | a list of @{tt}{role, content}@{utt} objects, the fields of a chat message; content may be a string or a list of content parts. Wins over @{tt}message@{utt}
+messages | a list of @{tt}{role, content}@{utt} objects: role system, user or assistant, content a string or a list of text parts. Wins over @{tt}message@{utt}
 message | one text, sent as a single user message; used when @{tt}messages@{utt} is missing, null or empty
 @{body}
 
 Text content goes through the core's sanitizer, which removes null
 bytes, control and zero-width characters; symbols, emoji and superscripts
-stay. Content parts are passed on unchanged. Other arguments are ignored.
+stay. Only text is sent: images, audio and files are refused, and the other
+fields of a message are left out, because one of them would let the calling
+model send any file of the machine. Other arguments are ignored.
 
 @{h2}Answer
 
@@ -70,18 +72,20 @@ content | the model's text answer
 profile | the profile asked for
 provider | the @{tt}provider@{utt} of the profile's model entry in llm.yaml
 model | the model id the client used
+finish_reason | only when the answer was cut off: @{tt}length@{utt} at the model's output limit, @{tt}incomplete_stream@{utt} when the connection ended before the answer did; a model whose @{tt}provider@{utt} is @{tt}gemini@{utt} (the REST client) does not report either
 @{body}
 
 @{h2}Errors
 
 @{table}
 Answer | When
-No message or messages provided | neither argument, or both empty; a message that is not a string
+No message or messages provided | neither argument, or a blank one; a message that is not a string
+A message is empty | one of several messages is blank
 messages must be a list of {role, content} objects | @{tt}messages@{utt} is not a list
-messages[i] is not a {role, content} object | item i has no role, is not an object, or has a field of the wrong type
+messages[i] is not a {role, content} object ... | item i is not an object, has another role, or content that is no text
 Profile parameter is required | no profile (checked after the messages)
 Chat failed with profile 'x': Failed to create LLM client for profile 'x': Profile 'x' not found in LLM system profiles | an unknown profile
-Chat failed with profile 'x': <error> | the client could not be built or the call failed; the error is the provider's
+Chat failed with profile 'x': <error> | the client could not be built, the call failed, a content filter stopped the answer, or it holds no text; the error is the provider's
 LLM routing request cancelled by user | the user cancelled the run; the answer also carries @{tt}cancelled: true@{utt} and @{tt}forced@{utt}
 @{body}
 
@@ -146,7 +150,8 @@ restart.
 @{h2}Status line
 
 @{tt}Chat request using profile 'x'@{utt} while the call runs, then
-@{tt}<n> chars via 'x' -- <model>@{utt}. A failed call shows its error.
+@{tt}<n> chars via 'x' -- <model>@{utt}, with @{tt}(cut off)@{utt} after the
+length when the answer has no proper end. A failed call shows its error.
 @{tt}llm_router_list_profiles@{utt} ends with
 @{tt}Retrieved <n> profile(s)@{utt}.
 
@@ -165,10 +170,8 @@ without an agent, the way the decisions and speech clients report theirs:
 the message debugger and OpenTelemetry see them, and the usage tracker
 books their cost once, under the provider's name (openai_httpx, ...) with a
 context window of 0, in the calling session. The calling agent's own
-totals do not include them. Every chat client reports its plain
-@{tt}chat()@{utt} call this way, the batch client (a model entry with
-@{tt}provider: batch@{utt}) included; a client without
-@{tt}set_llm_hooks@{utt} would simply not be reported.
+totals do not include them. The batch client (a model entry with
+@{tt}provider: batch@{utt}) reports the same way.
 @endnode
 
 @node setup "Setting it up"
@@ -197,8 +200,8 @@ agent_config:
 There are no server settings and no dependencies beyond the LLM provider
 plugins the profiles use, and the plugin stores nothing. The profiles are
 those of @{tt}llm_system.profiles@{utt}; which ones an agent can reach is
-not limited -- every profile in llm.yaml is offered. SSL verification
-follows @{tt}network.ssl_verify@{utt}.
+not limited -- every profile in llm.yaml is offered. Certificates are checked
+unless @{tt}network.ssl_verify@{utt} is false.
 
 @{h2}From the command line
 

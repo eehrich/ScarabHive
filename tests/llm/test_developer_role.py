@@ -694,6 +694,7 @@ def test_the_gemini_sdk_path_reads_the_declaration_too(caplog):
     with patch("plugins.llm_gemini.gemini_sdk_client.genai", MagicMock()):
         from plugins.llm_gemini.gemini_sdk_client import GeminiSDKClient
         client = GeminiSDKClient.__new__(GeminiSDKClient)
+        client.model = "gemini-3-pro-preview"
         client.capabilities = ModelCapabilitiesConfig(developer_role=DEVELOPER)
         _system, contents = client._convert_messages_to_sdk(history())
 

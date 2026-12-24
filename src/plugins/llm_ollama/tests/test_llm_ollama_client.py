@@ -1,747 +1,255 @@
-"""Unit tests for OllamaNativeAsyncClient."""
+"""The native Ollama client against a scripted server: what it asks, and what it makes of the answer."""
+import asyncio
+import json
+import ssl
+import time
 
+import httpx
 import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
+
+from agent_system.config.models import LLMModelConfig, ModelCapabilitiesConfig
+from agent_system.core.cancellation import CancellationToken
+from agent_system.llm.cache_key import CACHE_BP_SENTINEL
+from agent_system.llm.models import (
+    ChatMessage, LLMConnectionError, LLMQuotaExhaustedError, LLMRateLimitError, LLMServerError,
+)
+from plugins.llm_common.tests.llm_upstream import Hooks, Upstream, ask, drain, silent, sse, status
 from plugins.llm_ollama.ollama_client import OllamaNativeAsyncClient
-from agent_system.llm.models import ChatMessage
-
-
-class TestOllamaClientInitialization:
-    """Test client initialization and configuration."""
-
-    def test_basic_initialization(self):
-        """Test basic client initialization."""
-        with patch("httpx.AsyncClient"):
-            client = OllamaNativeAsyncClient(
-                model="llama2"
-            )
-            
-            assert client.model == "llama2"
-            assert client._base == "http://127.0.0.1:11434"
-            assert client._options == {}
-            assert client._timeout == 60.0
-            assert client._verify is True
-
-    def test_initialization_with_base_url(self):
-        """Test client initialization with custom base URL."""
-        with patch("httpx.AsyncClient"):
-            client = OllamaNativeAsyncClient(
-                model="mistral",
-                base_url="http://custom-host:8080/"
-            )
-            
-            assert client.model == "mistral"
-            # Should strip trailing slash
-            assert client._base == "http://custom-host:8080"
-
-    def test_initialization_with_options(self):
-        """Test client initialization with custom options."""
-        with patch("httpx.AsyncClient"):
-            options = {
-                "num_ctx": 4096,
-                "temperature": 0.8,
-                "top_p": 0.9
-            }
-            
-            client = OllamaNativeAsyncClient(
-                model="llama2",
-                options=options
-            )
-            
-            assert client._options == options
-
-    def test_initialization_with_timeout(self):
-        """Test client initialization with custom timeout."""
-        with patch("httpx.AsyncClient"):
-            client = OllamaNativeAsyncClient(
-                model="llama2",
-                timeout=120.0
-            )
-            
-            assert client._timeout == 120.0
-
-    def test_initialization_with_verify_false(self):
-        """Test client initialization with SSL verification disabled."""
-        with patch("httpx.AsyncClient"):
-            client = OllamaNativeAsyncClient(
-                model="llama2",
-                verify=False
-            )
-            
-            assert client._verify is False
-
-
-class TestOllamaClientMessageMapping:
-    """Test message format mapping."""
-
-    def test_map_simple_user_message(self):
-        """Test mapping simple user message."""
-        with patch("httpx.AsyncClient"):
-            client = OllamaNativeAsyncClient(model="llama2")
-            
-            messages = [
-                ChatMessage(role="user", content="Hello")
-            ]
-            
-            mapped = client._map_messages(messages)
-            
-            assert len(mapped) == 1
-            assert mapped[0]["role"] == "user"
-            assert mapped[0]["content"] == "Hello"
-
-    def test_map_system_and_user_messages(self):
-        """Test mapping system and user messages."""
-        with patch("httpx.AsyncClient"):
-            client = OllamaNativeAsyncClient(model="llama2")
-            
-            messages = [
-                ChatMessage(role="system", content="You are helpful."),
-                ChatMessage(role="user", content="Hi")
-            ]
-            
-            mapped = client._map_messages(messages)
-            
-            assert len(mapped) == 2
-            assert mapped[0]["role"] == "system"
-            assert mapped[0]["content"] == "You are helpful."
-            assert mapped[1]["role"] == "user"
-            assert mapped[1]["content"] == "Hi"
-
-    def test_map_tool_message(self):
-        """Test mapping tool message."""
-        with patch("httpx.AsyncClient"):
-            client = OllamaNativeAsyncClient(model="llama2")
-            
-            messages = [
-                ChatMessage(
-                    role="tool",
-                    content="Weather data",
-                    name="get_weather",
-                    tool_call_id="call_123"
-                )
-            ]
-            
-            mapped = client._map_messages(messages)
-            
-            assert len(mapped) == 1
-            assert mapped[0]["role"] == "tool"
-            assert mapped[0]["content"] == "Weather data"
-            assert mapped[0]["name"] == "get_weather"
-            assert mapped[0]["tool_call_id"] == "call_123"
-
-    def test_map_assistant_message_with_tool_calls(self):
-        """Test mapping assistant message with tool calls."""
-        with patch("httpx.AsyncClient"):
-            client = OllamaNativeAsyncClient(model="llama2")
-            
-            tool_calls = [{"id": "call_1", "function": {"name": "test"}}]
-            messages = [
-                ChatMessage(role="assistant", content=None, tool_calls=tool_calls)
-            ]
-            
-            mapped = client._map_messages(messages)
-            
-            assert len(mapped) == 1
-            assert mapped[0]["role"] == "assistant"
-            assert mapped[0]["tool_calls"] == tool_calls
-
-    def test_map_message_without_content(self):
-        """Test mapping message without content (None)."""
-        with patch("httpx.AsyncClient"):
-            client = OllamaNativeAsyncClient(model="llama2")
-            
-            messages = [
-                ChatMessage(role="assistant", content=None)
-            ]
-            
-            mapped = client._map_messages(messages)
-            
-            assert len(mapped) == 1
-            assert mapped[0]["role"] == "assistant"
-            # Ollama always expects content field, even if empty
-            assert mapped[0]["content"] == ""
-
-
-class TestOllamaClientChat:
-    """Test chat functionality."""
-
-    @pytest.mark.asyncio
-    async def test_chat_simple_message(self):
-        """Test sending a simple chat message."""
-        with patch("httpx.AsyncClient") as mock_async_client_class:
-            client = OllamaNativeAsyncClient(model="llama2")
-            
-            # Mock the async context manager and post response
-            mock_client_instance = MagicMock()
-            mock_response = MagicMock()
-            mock_response.json.return_value = {
-                "message": {"role": "assistant", "content": "Hello! How can I help?"}
-            }
-            mock_response.raise_for_status = MagicMock()
-            
-            mock_client_instance.__aenter__ = AsyncMock(return_value=mock_client_instance)
-            mock_client_instance.__aexit__ = AsyncMock()
-            mock_client_instance.post = AsyncMock(return_value=mock_response)
-            
-            mock_async_client_class.return_value = mock_client_instance
-            
-            messages = [
-                ChatMessage(role="user", content="Hello")
-            ]
-            
-            result = await client.chat(messages)
-            
-            assert result == "Hello! How can I help?"
-            mock_client_instance.post.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_chat_with_options(self):
-        """Test chat request includes options."""
-        with patch("httpx.AsyncClient") as mock_async_client_class:
-            client = OllamaNativeAsyncClient(
-                model="llama2",
-                options={"num_ctx": 4096, "temperature": 0.7}
-            )
-            
-            mock_client_instance = MagicMock()
-            mock_response = MagicMock()
-            mock_response.json.return_value = {
-                "message": {"role": "assistant", "content": "Response"}
-            }
-            mock_response.raise_for_status = MagicMock()
-            
-            mock_client_instance.__aenter__ = AsyncMock(return_value=mock_client_instance)
-            mock_client_instance.__aexit__ = AsyncMock()
-            mock_client_instance.post = AsyncMock(return_value=mock_response)
-            
-            mock_async_client_class.return_value = mock_client_instance
-            
-            messages = [ChatMessage(role="user", content="Test")]
-            
-            await client.chat(messages)
-            
-            # Check that options were included in request body
-            call_args = mock_client_instance.post.call_args
-            body = call_args[1]["json"]
-            assert "options" in body
-            assert body["options"]["num_ctx"] == 4096
-            assert body["options"]["temperature"] == 0.7
-
-    @pytest.mark.asyncio
-    async def test_chat_url_construction(self):
-        """Test that correct URL is constructed."""
-        with patch("httpx.AsyncClient") as mock_async_client_class:
-            client = OllamaNativeAsyncClient(
-                model="llama2",
-                base_url="http://localhost:11434"
-            )
-            
-            mock_client_instance = MagicMock()
-            mock_response = MagicMock()
-            mock_response.json.return_value = {
-                "message": {"role": "assistant", "content": "OK"}
-            }
-            mock_response.raise_for_status = MagicMock()
-            
-            mock_client_instance.__aenter__ = AsyncMock(return_value=mock_client_instance)
-            mock_client_instance.__aexit__ = AsyncMock()
-            mock_client_instance.post = AsyncMock(return_value=mock_response)
-            
-            mock_async_client_class.return_value = mock_client_instance
-            
-            messages = [ChatMessage(role="user", content="Test")]
-            
-            await client.chat(messages)
-            
-            # Check URL
-            call_args = mock_client_instance.post.call_args
-            url = call_args[0][0]
-            assert url == "http://localhost:11434/api/chat"
-
-    @pytest.mark.asyncio
-    async def test_chat_request_body_structure(self):
-        """Test that request body has correct structure."""
-        with patch("httpx.AsyncClient") as mock_async_client_class:
-            client = OllamaNativeAsyncClient(model="llama2")
-            
-            mock_client_instance = MagicMock()
-            mock_response = MagicMock()
-            mock_response.json.return_value = {
-                "message": {"role": "assistant", "content": "OK"}
-            }
-            mock_response.raise_for_status = MagicMock()
-            
-            mock_client_instance.__aenter__ = AsyncMock(return_value=mock_client_instance)
-            mock_client_instance.__aexit__ = AsyncMock()
-            mock_client_instance.post = AsyncMock(return_value=mock_response)
-            
-            mock_async_client_class.return_value = mock_client_instance
-            
-            messages = [
-                ChatMessage(role="system", content="Be helpful."),
-                ChatMessage(role="user", content="Test")
-            ]
-            
-            await client.chat(messages)
-            
-            call_args = mock_client_instance.post.call_args
-            body = call_args[1]["json"]
-            
-            assert body["model"] == "llama2"
-            assert body["stream"] is False
-            assert len(body["messages"]) == 2
-            assert body["messages"][0]["role"] == "system"
-            assert body["messages"][1]["role"] == "user"
-
-    @pytest.mark.asyncio
-    async def test_chat_response_with_empty_content(self):
-        """Test handling response with empty content."""
-        with patch("httpx.AsyncClient") as mock_async_client_class:
-            client = OllamaNativeAsyncClient(model="llama2")
-            
-            mock_client_instance = MagicMock()
-            mock_response = MagicMock()
-            
-            # Response with empty content
-            mock_response.json.return_value = {
-                "message": {
-                    "role": "assistant",
-                    "content": ""
-                }
-            }
-            mock_response.raise_for_status = MagicMock()
-            
-            mock_client_instance.__aenter__ = AsyncMock(return_value=mock_client_instance)
-            mock_client_instance.__aexit__ = AsyncMock()
-            mock_client_instance.post = AsyncMock(return_value=mock_response)
-            
-            mock_async_client_class.return_value = mock_client_instance
-            
-            messages = [ChatMessage(role="user", content="Test")]
-            
-            result = await client.chat(messages)
-            
-            # Should return empty string
-            assert result == ""
-
-    @pytest.mark.asyncio
-    async def test_chat_tools_usage_tracking(self):
-        """Test that usage information is tracked in non-streaming mode."""
-        with patch("httpx.AsyncClient") as mock_async_client_class:
-            client = OllamaNativeAsyncClient(model="llama2")
-            
-            mock_client_instance = MagicMock()
-            mock_response = MagicMock()
-            # Mock response with usage metadata (Ollama format)
-            mock_response.json.return_value = {
-                "message": {"role": "assistant", "content": "Test response"},
-                "prompt_eval_count": 12,  # prompt tokens
-                "eval_count": 18,         # completion tokens
-            }
-            mock_response.raise_for_status = MagicMock()
-            
-            mock_client_instance.__aenter__ = AsyncMock(return_value=mock_client_instance)
-            mock_client_instance.__aexit__ = AsyncMock()
-            mock_client_instance.post = AsyncMock(return_value=mock_response)
-            
-            mock_async_client_class.return_value = mock_client_instance
-            
-            messages = [ChatMessage(role="user", content="Test")]
-            tools = []
-            
-            result = await client.chat_tools(messages, tools)
-            
-            # Verify usage is included and normalized to standard format
-            assert "usage" in result
-            assert result["usage"]["prompt_tokens"] == 12
-            assert result["usage"]["completion_tokens"] == 18
-            assert result["usage"]["total_tokens"] == 30  # 12 + 18
-
-    @pytest.mark.asyncio
-    async def test_chat_tools_without_usage(self):
-        """Test that chat_tools works correctly when no usage data is provided."""
-        with patch("httpx.AsyncClient") as mock_async_client_class:
-            client = OllamaNativeAsyncClient(model="llama2")
-            
-            mock_client_instance = MagicMock()
-            mock_response = MagicMock()
-            # Mock response WITHOUT usage metadata
-            mock_response.json.return_value = {
-                "message": {"role": "assistant", "content": "Test response"}
-            }
-            mock_response.raise_for_status = MagicMock()
-            
-            mock_client_instance.__aenter__ = AsyncMock(return_value=mock_client_instance)
-            mock_client_instance.__aexit__ = AsyncMock()
-            mock_client_instance.post = AsyncMock(return_value=mock_response)
-            
-            mock_async_client_class.return_value = mock_client_instance
-            
-            messages = [ChatMessage(role="user", content="Test")]
-            tools = []
-            
-            result = await client.chat_tools(messages, tools)
-            
-            # Verify usage is NOT included
-            assert "usage" not in result
-            assert result["assistant"]["content"] == "Test response"
-
-
-class TestOllamaClientVerifyParameter:
-    """Test SSL verification parameter."""
-
-    @pytest.mark.asyncio
-    async def test_verify_parameter_passed_to_client(self):
-        """Test that verify parameter is passed to httpx client."""
-        with patch("httpx.AsyncClient") as mock_async_client_class:
-            client = OllamaNativeAsyncClient(
-                model="llama2",
-                verify=False
-            )
-            
-            mock_client_instance = MagicMock()
-            mock_response = MagicMock()
-            mock_response.json.return_value = {
-                "message": {"role": "assistant", "content": "OK"}
-            }
-            mock_response.raise_for_status = MagicMock()
-            
-            mock_client_instance.__aenter__ = AsyncMock(return_value=mock_client_instance)
-            mock_client_instance.__aexit__ = AsyncMock()
-            mock_client_instance.post = AsyncMock(return_value=mock_response)
-            
-            mock_async_client_class.return_value = mock_client_instance
-            
-            messages = [ChatMessage(role="user", content="Test")]
-            
-            await client.chat(messages)
-            
-            # Check that AsyncClient was called with verify=False
-            # Note: httpx.AsyncClient accepts verify parameter which may be converted to SSLContext
-            mock_async_client_class.assert_called()
-            call_kwargs = mock_async_client_class.call_args[1]
-            # The verify parameter might be an SSLContext or False depending on httpx internals
-            assert "verify" in call_kwargs
-
-
-class TestOllamaClientCancellation:
-    """Test cancellation support."""
-
-    @pytest.mark.asyncio
-    async def test_cancellation_token(self):
-        """Test chat with cancellation token."""
-        with patch("httpx.AsyncClient") as mock_async_client_class:
-            client = OllamaNativeAsyncClient(model="llama2")
-            
-            cancellation_token = MagicMock()
-            cancellation_token.is_cancelled = False
-            
-            mock_client_instance = MagicMock()
-            mock_response = MagicMock()
-            mock_response.json.return_value = {
-                "message": {"role": "assistant", "content": "Response"}
-            }
-            mock_response.raise_for_status = MagicMock()
-            
-            mock_client_instance.__aenter__ = AsyncMock(return_value=mock_client_instance)
-            mock_client_instance.__aexit__ = AsyncMock()
-            mock_client_instance.post = AsyncMock(return_value=mock_response)
-            
-            mock_async_client_class.return_value = mock_client_instance
-            
-            messages = [ChatMessage(role="user", content="Test")]
-            
-            result = await client.chat(messages, cancellation_token=cancellation_token)
-            
-            assert result == "Response"
-
-
-class TestOllamaClientStreamingUsageTracking:
-    """Test usage tracking in streaming mode."""
-
-    @pytest.mark.asyncio
-    async def test_streaming_usage_tracking(self):
-        """Test that usage information is tracked and returned in streaming mode."""
-        client = OllamaNativeAsyncClient(model="llama2")
-        
-        # Mock streaming response with usage in final chunk
-        streaming_data = [
-            '{"message": {"content": "Hello"}, "done": false}',
-            '{"message": {"content": " world"}, "done": false}',
-            '{"message": {"content": "!"}, "done": false}',
-            '{"done": true, "prompt_eval_count": 15, "eval_count": 25}',  # Final chunk with usage
-        ]
-        
-        mock_client_instance = MagicMock()
-        mock_response = MagicMock()
-        mock_response.raise_for_status = MagicMock()
-        mock_response.status_code = 200
-        
-        async def mock_aiter_lines():
-            for line in streaming_data:
-                yield line
-        
-        mock_response.aiter_lines = MagicMock(return_value=mock_aiter_lines())
-        
-        # Setup stream context manager
-        mock_stream_context = MagicMock()
-        mock_stream_context.__aenter__ = AsyncMock(return_value=mock_response)
-        mock_stream_context.__aexit__ = AsyncMock()
-        
-        # Setup client context manager
-        mock_client_instance.__aenter__ = AsyncMock(return_value=mock_client_instance)
-        mock_client_instance.__aexit__ = AsyncMock()
-        mock_client_instance.stream = MagicMock(return_value=mock_stream_context)
-        
-        # Patch the client's _httpx attribute directly
-        mock_httpx = MagicMock()
-        mock_httpx.AsyncClient.return_value = mock_client_instance
-        client._httpx = mock_httpx
-        
-        messages = [ChatMessage(role="user", content="Test")]
-        tools = []
-        
-        # Collect all events
-        events = []
-        async for event in client.chat_tools_streaming(messages, tools):
-            events.append(event)
-        
-        # Verify content deltas
-        content_deltas = [e for e in events if e.get("type") == "content_delta"]
-        assert len(content_deltas) == 3
-        assert content_deltas[0]["delta"] == "Hello"
-        assert content_deltas[1]["delta"] == " world"
-        assert content_deltas[2]["delta"] == "!"
-        
-        # Verify final event has usage (Ollama format: prompt_eval_count, eval_count)
-        final_event = [e for e in events if e.get("type") == "final"][0]
-        assert "usage" in final_event
-        assert final_event["usage"]["prompt_tokens"] == 15
-        assert final_event["usage"]["completion_tokens"] == 25
-        assert final_event["usage"]["total_tokens"] == 40  # 15 + 25
-        assert final_event["assistant"]["content"] == "Hello world!"
-
-    @pytest.mark.asyncio
-    async def test_streaming_without_usage(self):
-        """Test that streaming works correctly when no usage data is provided."""
-        client = OllamaNativeAsyncClient(model="llama2")
-        
-        # Mock streaming response WITHOUT usage metrics
-        streaming_data = [
-            '{"message": {"content": "Test"}, "done": false}',
-            '{"message": {"content": " response"}, "done": false}',
-            '{"done": true}',  # Final chunk WITHOUT usage
-        ]
-        
-        mock_client_instance = MagicMock()
-        mock_response = MagicMock()
-        mock_response.raise_for_status = MagicMock()
-        mock_response.status_code = 200
-        
-        async def mock_aiter_lines():
-            for line in streaming_data:
-                yield line
-        
-        mock_response.aiter_lines = MagicMock(return_value=mock_aiter_lines())
-        
-        # Setup stream context manager
-        mock_stream_context = MagicMock()
-        mock_stream_context.__aenter__ = AsyncMock(return_value=mock_response)
-        mock_stream_context.__aexit__ = AsyncMock()
-        
-        # Setup client context manager
-        mock_client_instance.__aenter__ = AsyncMock(return_value=mock_client_instance)
-        mock_client_instance.__aexit__ = AsyncMock()
-        mock_client_instance.stream = MagicMock(return_value=mock_stream_context)
-        
-        # Patch the client's _httpx attribute directly
-        mock_httpx = MagicMock()
-        mock_httpx.AsyncClient.return_value = mock_client_instance
-        client._httpx = mock_httpx
-        
-        messages = [ChatMessage(role="user", content="Test")]
-        tools = []
-        
-        # Collect all events
-        events = []
-        async for event in client.chat_tools_streaming(messages, tools):
-            events.append(event)
-        
-        # Verify final event does NOT have usage
-        final_event = [e for e in events if e.get("type") == "final"][0]
-        assert "usage" not in final_event
-        assert final_event["assistant"]["content"] == "Test response"
-
-
-class TestOllamaSaysWhyTheAnswerEnded:
-    """Ollama's done_reason ("length": cut at num_predict) reaches the agent
-    loop's truncation guard; the client used to drop it."""
-
-    @pytest.mark.asyncio
-    async def test_a_blocking_answer_carries_it(self):
-        with patch("httpx.AsyncClient") as client_class:
-            client = OllamaNativeAsyncClient(model="llama2")
-            response = MagicMock()
-            response.json.return_value = {"message": {"role": "assistant", "content": "Cut"},
-                                          "done": True, "done_reason": "length"}
-            response.raise_for_status = MagicMock()
-            http = MagicMock()
-            http.__aenter__ = AsyncMock(return_value=http)
-            http.__aexit__ = AsyncMock()
-            http.post = AsyncMock(return_value=response)
-            client_class.return_value = http
-
-            result = await client.chat_tools([ChatMessage(role="user", content="Test")], [])
-
-        assert result["finish_reason"] == "length"
-
-    @pytest.mark.asyncio
-    async def test_a_stream_carries_it(self):
-        client = OllamaNativeAsyncClient(model="llama2")
-        lines = ['{"message": {"content": "Cut"}, "done": false}',
-                 '{"done": true, "done_reason": "length", "prompt_eval_count": 3, "eval_count": 1}']
-
-        async def aiter_lines():
-            for line in lines:
-                yield line
-
-        response = MagicMock()
-        response.raise_for_status = MagicMock()
-        response.status_code = 200
-        response.aiter_lines = MagicMock(return_value=aiter_lines())
-        stream = MagicMock()
-        stream.__aenter__ = AsyncMock(return_value=response)
-        stream.__aexit__ = AsyncMock()
-        http = MagicMock()
-        http.__aenter__ = AsyncMock(return_value=http)
-        http.__aexit__ = AsyncMock()
-        http.stream = MagicMock(return_value=stream)
-        client._httpx = MagicMock()
-        client._httpx.AsyncClient.return_value = http
-
-        events = [event async for event in client.chat_tools_streaming([ChatMessage(role="user", content="Test")], [])]
-
-        final = next(event for event in events if event.get("type") == "final")
-        assert final["finish_reason"] == "length"
-
-
-class TestOllamaCancelAndErrorShape:
-    """What the agent server reads: a cancel as CancelledError, an error with message/type."""
-
-    @staticmethod
-    def _cancelled_token():
-        token = MagicMock()
-        token.is_cancelled = True
-        return token
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("call", ["chat", "chat_tools"], ids=["chat", "chat_tools"])
-    async def test_a_cancelled_request_is_not_sent(self, call):
-        import asyncio
-
-        with patch("httpx.AsyncClient") as mock_client_class:
-            client = OllamaNativeAsyncClient(model="llama2")
-            messages = [ChatMessage(role="user", content="Test")]
-
-            with pytest.raises(asyncio.CancelledError):
-                if call == "chat":
-                    await client.chat(messages, cancellation_token=self._cancelled_token())
-                else:
-                    await client.chat_tools(messages, [], cancellation_token=self._cancelled_token())
-
-            mock_client_class.return_value.post.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_a_cancelled_stream_is_not_started(self):
-        import asyncio
-
-        with patch("httpx.AsyncClient") as mock_client_class:
-            client = OllamaNativeAsyncClient(model="llama2")
-
-            with pytest.raises(asyncio.CancelledError):
-                async for _ in client.chat_tools_streaming(
-                        [ChatMessage(role="user", content="Test")], [],
-                        cancellation_token=self._cancelled_token()):
-                    pass
-
-            assert not mock_client_class.called, "the cancelled request opened a connection"
-
-    @pytest.mark.asyncio
-    async def test_a_cancel_mid_stream_ends_the_stream(self):
-        """Cancelled after the first line: the run must not read the rest."""
-        import asyncio
-
-        with patch("httpx.AsyncClient") as mock_client_class:
-            client = OllamaNativeAsyncClient(model="llama2")
-            token = MagicMock()
-            token.is_cancelled = False
-            lines_read = []
-
-            async def lines():
-                for chunk in ('{"message": {"content": "one"}}', '{"message": {"content": "two"}}'):
-                    lines_read.append(chunk)
-                    token.is_cancelled = True  # the user cancels while it streams
-                    yield chunk
-
-            response = MagicMock()
-            response.status_code = 200
-            response.raise_for_status = MagicMock()
-            response.aiter_lines = lines
-            stream = MagicMock()
-            stream.__aenter__ = AsyncMock(return_value=response)
-            stream.__aexit__ = AsyncMock(return_value=False)
-            instance = MagicMock()
-            instance.__aenter__ = AsyncMock(return_value=instance)
-            instance.__aexit__ = AsyncMock(return_value=False)
-            instance.stream = MagicMock(return_value=stream)
-            mock_client_class.return_value = instance
-
-            with pytest.raises(asyncio.CancelledError):
-                async for _ in client.chat_tools_streaming(
-                        [ChatMessage(role="user", content="Test")], [], cancellation_token=token):
-                    pass
-
-            assert lines_read == ['{"message": {"content": "one"}}'], "the cancelled stream kept reading"
-            assert stream.__aexit__.await_count == 1, "the stream was left open"
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("call", ["chat", "chat_tools"], ids=["chat", "chat_tools"])
-    async def test_a_cancel_during_the_call_is_a_cancel_too(self, call):
-        """The token is watched while the request runs (llm_common.cancellation)."""
-        import asyncio
-
-        with patch("httpx.AsyncClient") as mock_client_class:
-            client = OllamaNativeAsyncClient(model="llama2")
-            token = MagicMock()
-            token.is_cancelled = False
-
-            async def slow_answer(*args, **kwargs):
-                token.is_cancelled = True
-                await asyncio.sleep(30)  # only the cancel can end this
-
-            instance = MagicMock()
-            instance.__aenter__ = AsyncMock(return_value=instance)
-            # False, not a bare AsyncMock: a truthy __aexit__ swallows the cancel.
-            instance.__aexit__ = AsyncMock(return_value=False)
-            instance.post = AsyncMock(side_effect=slow_answer)
-            mock_client_class.return_value = instance
-
-            messages = [ChatMessage(role="user", content="Test")]
-            answer = (client.chat(messages, cancellation_token=token) if call == "chat"
-                      else client.chat_tools(messages, [], cancellation_token=token))
-
-            with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(answer, timeout=5)
-
-    @pytest.mark.asyncio
-    async def test_a_failed_stream_reports_an_error_the_server_can_read(self):
-        """agent_system/servers/agent/mixins/llm_loop/fallback.py reads error.message and error.type."""
-        with patch("httpx.AsyncClient") as mock_client_class:
-            client = OllamaNativeAsyncClient(model="llama2")
-            mock_client_class.side_effect = ValueError("boom")
-
-            events = [e async for e in client.chat_tools_streaming(
-                [ChatMessage(role="user", content="Test")], [])]
-
-            error = events[-1]["assistant"]["error"]
-            assert error["message"] == "boom" and error["type"] == "ollama_api_error"
+from plugins.llm_ollama.provider import build_ollama
+
+MESSAGES = [ChatMessage(role="user", content="hi")]
+END = {"done": True, "done_reason": "stop", "prompt_eval_count": 7, "eval_count": 3}
+CALL = {"function": {"name": "lookup", "arguments": {"q": "x"}}}
+STREAMING = pytest.mark.parametrize("streaming", [True, False], ids=["stream", "no stream"])
+
+
+def _client(upstream=None, **kwargs):
+    client = OllamaNativeAsyncClient(model="m", base_url=upstream.url if upstream else None, **{"timeout": 5.0, **kwargs})
+    client.max_retries, client.retry_backoff = 1, 0
+    return client
+
+
+def _message(**fields):
+    return {"message": {"role": "assistant", **fields}}
+
+
+def _script(streaming, *objects):
+    """The objects as the lines of a stream, or the last one as the whole answer."""
+    if streaming:
+        return sse(*(json.dumps(line).encode() + b"\n" for line in objects), content_type="application/x-ndjson")
+    return status(200, json.dumps(objects[-1]))
+
+
+# ------------------------------------------------------------------- requests
+
+async def test_the_request_is_the_entry_s():
+    async with Upstream(_script(False, {**_message(content="ok"), **END})) as upstream:
+        client = build_ollama(LLMModelConfig(
+            provider="ollama", model="m", ollama_mode="native", base_url=upstream.url + "/", context_window=4096,
+            temperature=0.5, max_tokens=99))
+        assert await client.chat(MESSAGES) == "ok"
+    assert upstream.targets == ["POST /api/chat HTTP/1.1"]
+    assert upstream.bodies == [{"model": "m", "messages": [{"role": "user", "content": "hi"}], "stream": False,
+                                "options": {"num_ctx": 4096, "temperature": 0.5, "num_predict": 99}}]
+
+
+def test_a_local_server_is_the_default():
+    assert _client().base_url == "http://127.0.0.1:11434"
+
+
+@pytest.mark.parametrize("message, sent", [
+    ({"role": "system", "content": "Be kind."}, {"role": "system", "content": "Be kind."}),
+    ({"role": "assistant", "content": None}, {"role": "assistant", "content": ""}),
+    ({"role": "tool", "content": "42", "name": "f", "tool_call_id": "c"},
+     {"role": "tool", "content": "42", "name": "f", "tool_name": "f", "tool_call_id": "c"}),
+    ({"role": "user", "content": f"a{CACHE_BP_SENTINEL}b"}, {"role": "user", "content": "ab"}),
+])
+def test_a_message_goes_out_in_ollama_s_form(message, sent):
+    assert _client()._map_messages([ChatMessage(**message)]) == [sent]
+
+
+@pytest.mark.parametrize("stored, sent", [('{"a": 1}', {"a": 1}), ({"a": 1}, {"a": 1}), ('{"a": 1', {"a": 1}), ("[1]", {})])
+def test_the_arguments_of_a_call_go_back_as_an_object(stored, sent):
+    call = {"id": "c", "type": "function", "function": {"name": "f", "arguments": stored}}
+    [mapped] = _client()._map_messages([ChatMessage(role="assistant", content=None, tool_calls=[call])])
+    assert mapped["tool_calls"][0]["function"]["arguments"] == sent
+
+
+def test_another_api_is_refused():
+    with pytest.raises(NotImplementedError, match="realtime"):
+        _client(capabilities=ModelCapabilitiesConfig(default_api_type="realtime"))
+
+
+# -------------------------------------------------------------------- answers
+
+@STREAMING
+@pytest.mark.parametrize("fields, expected", [
+    ({"content": "the end"}, {"content": "the end"}),
+    ({"thinking": "hm", "content": "a"}, {"content": "a", "reasoning_content": "hm"}),
+    ({"content": ""}, {"content": None}),
+])
+async def test_what_the_last_line_carries_belongs_to_the_answer(streaming, fields, expected):
+    async with Upstream(_script(streaming, {**_message(**fields), **END})) as upstream:
+        result = await ask(_client(upstream), streaming, MESSAGES)
+    assert result["assistant"] == {"role": "assistant", **expected}
+    assert result["finish_reason"] == "stop"
+    assert result["usage"] == {"cost": 0.0, "prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}
+
+
+@STREAMING
+async def test_a_call_is_whole_and_typed(streaming):
+    """Without its type the call, once in the history, is refused by the next provider."""
+    async with Upstream(_script(streaming, {**_message(tool_calls=[CALL, CALL]), **END})) as upstream:
+        result = await ask(_client(upstream), streaming, MESSAGES)
+    calls = result["assistant"]["tool_calls"]
+    assert [(call["type"], call["function"]) for call in calls] == [("function", CALL["function"])] * 2
+    assert len({call["id"] for call in calls}) == 2
+
+
+async def test_a_stream_brings_its_pieces_as_they_come():
+    lines = [_message(thinking="h"), _message(thinking="m"), _message(content="a"), _message(tool_calls=[CALL]), END]
+    async with Upstream(_script(True, *lines)) as upstream:
+        chunks = [chunk async for chunk in _client(upstream).chat_tools_streaming(MESSAGES, [])]
+    assert [(c["type"], c.get("delta")) for c in chunks] == [
+        ("thinking_delta", "h"), ("thinking_delta", "m"), ("content_delta", "a"), ("tool_call_delta", CALL), ("final", None)]
+
+
+async def test_an_answer_without_counts_has_no_usage():
+    async with Upstream(_script(True, _message(content="a"), {"done": True})) as upstream:
+        assert "usage" not in await ask(_client(upstream), True, MESSAGES)
+
+
+# --------------------------------------------------------------------- failures
+
+@STREAMING
+async def test_a_runner_that_died_is_an_error_answer(streaming):
+    """HTTP 200, then an error: the agent loop asks once more before it falls back."""
+    async with Upstream(_script(streaming, {"error": "runner terminated"})) as upstream:
+        client = _client(upstream)
+        hooks = Hooks(client)
+        result = await ask(client, streaming, MESSAGES)
+        with pytest.raises(LLMServerError, match="runner terminated"):
+            await client.chat(MESSAGES)
+    assert result["assistant"]["error"] == {"type": "ollama_api_error", "message": "Ollama: runner terminated"}
+    assert hooks.post[0]["error"] == "Ollama: runner terminated"
+
+
+@pytest.mark.parametrize("body", ["{}", "null", "[]", '"text"', "<html>log in</html>", ""])
+async def test_a_whole_answer_that_holds_none_is_no_success(body):
+    async with Upstream(status(200, body)) as upstream:
+        client = _client(upstream)
+        with pytest.raises(LLMConnectionError) as refused:
+            await client.chat_tools(MESSAGES, [])
+    assert (refused.value.provider, refused.value.model) == ("ollama", "m")
+
+
+@STREAMING
+@pytest.mark.parametrize("line", [{"message": "text", "done": True}, {"message": {"content": 5}, "done": True}])
+async def test_a_line_in_another_shape_lets_the_next_profile_answer(streaming, line):
+    """An error of another type would end the agent's run."""
+    async with Upstream(_script(streaming, line)) as upstream:
+        with pytest.raises(LLMServerError):
+            await ask(_client(upstream), streaming, MESSAGES)
+
+
+@STREAMING
+async def test_a_count_that_is_missing_costs_the_answer_nothing(streaming):
+    end = {**_message(content="ok"), "done": True, "prompt_eval_count": None, "eval_count": 3}
+    async with Upstream(_script(streaming, end)) as upstream:
+        result = await ask(_client(upstream), streaming, MESSAGES)
+    assert result["assistant"]["content"] == "ok" and result["usage"] == {"cost": 0.0, "completion_tokens": 3}
+
+
+@STREAMING
+@pytest.mark.parametrize("first", [status(503, '{"error": "busy"}'), sse(then="drop")], ids=["5xx", "dropped"])
+async def test_what_may_pass_is_asked_again(streaming, first):
+    async with Upstream(first, _script(streaming, {**_message(content="ok"), **END})) as upstream:
+        client = _client(upstream)
+        hooks = Hooks(client)
+        assert (await ask(client, streaming, MESSAGES))["assistant"]["content"] == "ok"
+    assert [info["finish_reason"] for info in hooks.post] == ["retry", "stop"]
+
+
+@STREAMING
+async def test_a_timeout_is_not_asked_again(streaming):
+    async with Upstream(silent()) as upstream:
+        started = time.monotonic()
+        with pytest.raises(LLMConnectionError):
+            await ask(_client(upstream, timeout=0.3), streaming, MESSAGES)
+        assert upstream.hits == 1 and time.monotonic() - started < 3, "the entry's timeout did not hold"
+
+
+@pytest.mark.parametrize("entry, ssl_verify, timeout, checked", [
+    ({"request_timeout": 30}, None, 30.0, True), ({"request_timeout": 600}, False, 600.0, False)])
+async def test_the_entry_s_timeout_and_the_tls_setting_reach_the_connection(monkeypatch, entry, ssl_verify, timeout,
+                                                                            checked):
+    built = []
+
+    class Recorded(httpx.AsyncClient):
+        def __init__(self, **options):
+            built.append(options)
+            super().__init__(**options)
+
+    monkeypatch.setattr(httpx, "AsyncClient", Recorded)
+    async with Upstream(_script(False, {**_message(content="ok"), **END})) as upstream:
+        client = build_ollama(LLMModelConfig(provider="ollama", model="m", ollama_mode="native",
+                                             base_url=upstream.url, **entry), ssl_verify=ssl_verify)
+        await client.chat_tools(MESSAGES, [])
+    [options] = built
+    assert options["timeout"] == timeout
+    assert options["verify"].verify_mode == (ssl.CERT_REQUIRED if checked else ssl.CERT_NONE)
+
+
+@pytest.mark.parametrize("text, wait, raised", [
+    ("slow down", 7, LLMRateLimitError), ("You have reached your monthly usage limit", 120, LLMQuotaExhaustedError)])
+async def test_a_429_says_how_long_and_whether_the_quota_is_spent(text, wait, raised):
+    async with Upstream(status(429, json.dumps({"error": text}), {"Retry-After": str(wait)})) as upstream:
+        with pytest.raises(LLMRateLimitError) as refused:
+            await ask(_client(upstream), True, MESSAGES)
+        assert upstream.hits == 1
+    assert type(refused.value) is raised and refused.value.retry_after == wait
+
+
+# ---------------------------------------------------------------------- cancel
+
+@pytest.mark.parametrize("script", [silent(), sse(json.dumps(_message(content="a")).encode() + b"\n", then="hang")],
+                         ids=["before the answer", "between two lines"])
+async def test_a_stop_does_not_wait_for_the_next_line(script):
+    """A model that is being loaded, or thinks unseen, sends nothing for minutes."""
+    async with Upstream(script) as upstream:
+        token = CancellationToken("r")
+        running = asyncio.ensure_future(drain(_client(upstream, timeout=60.0).chat_tools_streaming(
+            MESSAGES, [], cancellation_token=token)))
+        while not upstream.hits:
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.1)
+        token.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(running, 3)
+        await asyncio.wait_for(upstream.client_closed.wait(), 3)
+
+
+async def test_a_stop_does_not_wait_for_what_the_model_can():
+    """The question whether the model thinks goes ahead of the request."""
+    async with Upstream(silent()) as upstream:
+        client = _client(upstream, timeout=60.0)
+        client._think = "low"
+        token = CancellationToken("r")
+        running = asyncio.ensure_future(client.chat_tools(MESSAGES, [], cancellation_token=token))
+        while not upstream.hits:
+            await asyncio.sleep(0.01)
+        token.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(running, 3)
+    assert "/api/show" in upstream.targets[0]
+
+
+# ----------------------------------------------------------------- openai_compat
+
+@pytest.mark.parametrize("declared, sent", [(None, "system"), ("user", "user")])
+def test_openai_compat_sends_no_role_a_template_may_drop(declared, sent):
+    capabilities = ModelCapabilitiesConfig(developer_role=declared) if declared else None
+    client = build_ollama(LLMModelConfig(provider="ollama", model="m", capabilities=capabilities))
+    notes = client._apply_developer_rung([
+        {"role": "user", "content": "a"}, {"role": "developer", "content": "3 steps left"}, {"role": "user", "content": "b"}])
+    assert notes[1]["role"] == sent

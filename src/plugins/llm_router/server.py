@@ -1,289 +1,141 @@
+"""Tool server: one question to the model behind another LLM profile."""
 from __future__ import annotations
 
 import asyncio
 import inspect
 import logging
-from datetime import datetime, timezone
-from typing import Any, Dict, TYPE_CHECKING
+from typing import Any, TYPE_CHECKING
 
 from agent_system.llm.models import ChatMessage
-from agent_system.tools.schema_based import SchemaBasedToolServer
 from agent_system.llm.text_sanitizer import sanitize_for_llm
+from agent_system.llm.tls import network_ssl_verify
+from agent_system.tools.schema_based import SchemaBasedToolServer
 from plugins.llm_common.agentless import book_as_agentless
+from plugins.llm_common.answers import answer_text
+from plugins.llm_common.request_end import ending_error
 
 if TYPE_CHECKING:
     from agent_system.config.models import AgentSystemConfig, ToolServerConfig
 
 logger = logging.getLogger(__name__)
 
+_ROLES = ("system", "user", "assistant")
+
 
 class LLMRouterServer(SchemaBasedToolServer):
     def __init__(self, name: str, system_config: AgentSystemConfig, server_config: ToolServerConfig) -> None:
         super().__init__(name, system_config, server_config)
-        
-        # Store the full system config for LLM routing
         self.llm_config = system_config.llm_system
-        # NO self.agent_config alias here: it held the SYSTEM config under an
-        # agent name, and _resolve_profile_config duly handed it to
-        # resolve_llm_config_for_agent() as the first argument with a plain
-        # string as the second. The base class already exposes system_config.
-        # _make_client passes self.ssl_verify onward, but the base
-        # class never sets it - without this every chat() call raised
-        # AttributeError (swallowed by the broad except, so the tool was
-        # silently non-functional). Mirror basic_agent/server.py.
-        network_cfg = getattr(system_config, 'network', None)
-        self.ssl_verify = getattr(network_cfg, 'ssl_verify', True) if network_cfg else True
+        self.ssl_verify = network_ssl_verify(system_config)
 
-
-
-    def _make_serializable(self, obj) -> Any:
-        """Convert objects to JSON-serializable format."""
-        if hasattr(obj, 'model_dump'):
-            # Pydantic v2
-            return obj.model_dump()
-        elif hasattr(obj, 'dict'):
-            # Pydantic v1
-            return obj.dict()
-        elif isinstance(obj, dict):
-            # Recursively handle nested dictionaries
-            return {k: self._make_serializable(v) for k, v in obj.items()}
-        elif isinstance(obj, (list, tuple)):
-            # Recursively handle lists/tuples
-            return [self._make_serializable(item) for item in obj]
-        elif isinstance(obj, (str, int, float, bool, type(None))):
-            # Basic JSON-serializable types
-            return obj
-        else:
-            # Fallback to string representation for unknown objects
-            return str(obj)
-
-    def _get_profile_details(self) -> dict[str, Any]:
-        """Get detailed information about all available LLM profiles."""
-        if not self.llm_config:
-            raise ValueError("Profile-based routing requires LLM system configuration")
-        
-        profiles = self.llm_config.profiles or {}
-        models = self.llm_config.models or {}
-        
-        profile_details = {}
-        
-        for profile_name, profile_config in profiles.items():
-            # Make profile_config serializable early
-            serializable_config = self._make_serializable(profile_config)
-            
-            if isinstance(serializable_config, dict):
-                # Get model reference
-                model_ref = serializable_config.get('model_ref', 'unknown')
-                
-                # Look up model details
-                model_details: Dict[str, Any] = models.get(model_ref, {})
-                # Make model_details serializable too
-                serializable_model_details = self._make_serializable(model_details)
-                
-                if isinstance(serializable_model_details, dict):
-                    provider = serializable_model_details.get('provider', 'unknown')
-                    model_name = serializable_model_details.get('model', model_ref)
-                else:
-                    provider = 'unknown'
-                    model_name = model_ref
-                
-                profile_details[profile_name] = {
-                    'description': serializable_config.get('description', 'No description available'),
-                    'model_ref': model_ref,
-                    'provider': provider,
-                    'model': model_name,
-                }
-            else:
-                # Handle simple string descriptions
-                profile_details[profile_name] = {
-                    'description': str(serializable_config),
-                    'model_ref': 'unknown',
-                    'provider': 'unknown', 
-                    'model': 'unknown',
-                }
-        
-        return profile_details
-
-    def _provider_of(self, profile: str) -> str:
-        """The provider of the profile's model entry, as llm.yaml names it.
-
-        Not the client's own attribute: clients name themselves unevenly
-        (openai_httpx's says "openai", most say nothing). Never raises -- the
-        answer it labels has already been paid for.
-        """
-        try:
-            return self._get_profile_details()[profile]["provider"]
-        except Exception:
-            return "unknown"
-
-    def _make_client(self, profile: str):
-        """Create an LLM client for one profile.
-
-        create_llm_from_profile forwards every resolved field and handles
-        batch wrapping. The previous route resolved the config by hand - with
-        the arguments swapped, so it raised on every call - and then dropped
-        thinking_level, max_tokens, safety_settings, service_tier,
-        provider_routing and capabilities on the way to the client factory.
-        """
-        from agent_system.llm.factory import create_llm_from_profile
-
-        try:
-            return create_llm_from_profile(
-                self.system_config, profile, ssl_verify=self.ssl_verify)
-        except Exception as e:
-            raise ValueError(
-                f"Failed to create LLM client for profile '{profile}': {e}")
+    def get_template_vars(self) -> dict[str, Any]:
+        profiles = self.llm_config.profiles if self.llm_config else None
+        return {"name": self.name, "available_profiles": list(profiles or {})}
 
     async def chat(self, params: dict[str, Any]) -> dict[str, Any]:
-        """
-        Handle consultant-style chat requests via LLM profiles.
-        
-        Tool name: {{ name }}_chat → e.g., 'llm_router_chat'
-        Method called after dispatcher strips prefix → 'chat'
-        """
+        """Send the messages to the profile's model; answers with its text."""
         status = params["_status"]
-        
-        # Check for cancellation before LLM routing
-        cancellation_token = params.get("_cancellation_token")
-        if cancellation_token and cancellation_token.is_cancelled:
-            return {"error": "LLM routing request cancelled by user", "cancelled": True,
-                    "forced": cancellation_token.is_forced}
-
-        # Handle both message formats first. A malformed argument answers an
-        # error instead of raising, and an empty one counts as missing: it
-        # used to reach the provider as an empty prompt.
-        raw_messages = params.get("messages")
-        text = params.get("message")
-        if raw_messages:
-            if not isinstance(raw_messages, list):
-                return {"error": "messages must be a list of {role, content} objects"}
-            messages = []
-            for i, m in enumerate(raw_messages):
-                try:
-                    msg = ChatMessage(**m)
-                except (TypeError, ValueError):
-                    return {"error": f"messages[{i}] is not a {{role, content}} object"}
-                # Only text is sanitized: the sanitizer turns a list of
-                # content parts into an empty string.
-                if isinstance(msg.content, str):
-                    msg.content = sanitize_for_llm(msg.content)
-                messages.append(msg)
-        elif isinstance(text, str) and text:
-            messages = [ChatMessage(role="user", content=sanitize_for_llm(text), timestamp=datetime.now(timezone.utc))]
-        else:
-            return {"error": "No message or messages provided"}
-
-        # Extract profile parameter (required)
+        token = params.get("_cancellation_token")
+        if token and token.is_cancelled:
+            return _cancelled(token)
+        try:
+            messages = _messages(params)
+        except ValueError as problem:
+            return {"error": str(problem)}
         profile = params.get("profile")
         if not profile:
             return {"error": "Profile parameter is required"}
-
         try:
             await status.progress(f"Chat request using profile '{profile}'")
-
-            # Create client using profile-based configuration
-            client = self._make_client(profile=profile)
+            client = self._make_client(profile)
             book_as_agentless(client, params.get("_session_id") or "")
-
+            model = getattr(client, "model", "unknown")
             try:
-                content = await client.chat(messages, cancellation_token=cancellation_token)
+                result = await client.chat_tools(messages, [], cancellation_token=token)
             finally:
                 await _close_client(client)
-
-            # The end line repeated the progress line: neither the model
-            # that actually served the call nor the response size, although
-            # both are read two lines below.
-            # Outcome first: the model id can be long ("anthropic/claude-...")
-            # and the WebUI cuts the line on the right.
-            await status.end(
-                f"{len(content or '')} chars via '{profile}' "
-                f"-- {getattr(client, 'model', 'unknown')}")
-            return {
-                "content": content,
-                "profile": profile,
-                "provider": self._provider_of(profile),
-                "model": getattr(client, 'model', 'unknown')
-            }
+            content, reason = answer_text(result, model=model), result.get("finish_reason")
+            if not content.strip():
+                raise ValueError(f"the model answered without text (finish_reason: {reason})")
+            cut = reason in ("length", "incomplete_stream")
+            # Outcome first: the panel cuts a long line on the right.
+            await status.end(f"{len(content)} chars{' (cut off)' if cut else ''} via '{profile}' -- {model}")
+            return {"content": content, "profile": profile, "provider": self._entry_of(profile)["provider"],
+                    "model": model, **({"finish_reason": reason} if cut else {})}
         except asyncio.CancelledError:
-            # The user's cancel reaches the client as CancelledError. Letting
-            # it out of the tool makes the agent server answer the model with
-            # "force-cancelled", so it is answered here -- the same result as
-            # the check before the call, reported the same way: the scope stays
-            # open on purpose, and the tool base turns the error result into an
-            # error event (a cancel is not a completed call).
-            # The token here is the TOOL's (tool_execution.py), and a forced
-            # termination never marks it: the manager forces the MAIN token and
-            # cancels this task, so the kill arrives as an ordinary cancel with
-            # `is_forced` false. Answering it ends the tool right here -- the
-            # provider call is already gone with the same CancelledError -- so
-            # nothing survives the kill, which is what the rule protects.
-            if cancellation_token and cancellation_token.is_cancelled:
-                return {"error": "LLM routing request cancelled by user", "cancelled": True,
-                        "forced": cancellation_token.is_forced}
+            # Let out, the agent server would tell the model the tool was "force-cancelled". The status
+            # scope stays open: the tool base reports the error result, a cancel is no completed call.
+            if token and token.is_cancelled:
+                return _cancelled(token)
             raise
-        except Exception as e:
-            return {
-                "error": f"Chat failed with profile '{profile}': {str(e)}",
-                "profile": profile
-            }
+        except Exception as error:
+            return {"error": f"Chat failed with profile '{profile}': {ending_error(error)}", "profile": profile}
 
     async def list_profiles(self, params: dict[str, Any]) -> dict[str, Any]:
-        """
-        List available LLM profiles.
-        
-        Tool method - automatically called by generic dispatcher.
-        Method name matches tool name in schema.yaml.
-        """
+        """The profiles with their model entries."""
         status = params["_status"]
-        
+        if not self.llm_config:
+            return {"error": "Failed to list profiles: Profile-based routing requires LLM system configuration"}
+        await status.progress("Retrieving available LLM profiles")
+        profiles = {name: self._entry_of(name) for name in self.llm_config.profiles or {}}
+        await status.end(f"Retrieved {len(profiles)} profile(s)")
+        return {"profiles": profiles, "total_count": len(profiles)}
+
+    def _entry_of(self, name: str) -> dict[str, Any]:
+        """What llm.yaml says about a profile and its model."""
+        profile = (self.llm_config.profiles or {}).get(name) if self.llm_config else None
+        model_ref = _field(profile, "model_ref")
+        model = (self.llm_config.models or {}).get(model_ref) if self.llm_config else None
+        return {"description": _field(profile, "description"), "model_ref": model_ref,
+                "provider": _field(model, "provider") or "unknown", "model": _field(model, "model") or model_ref}
+
+    def _make_client(self, profile: str) -> Any:
+        """A client for one call, built as the core builds an agent's."""
+        from agent_system.llm.factory import create_llm_from_profile
+
         try:
-            await status.progress("Retrieving available LLM profiles")
-
-            profile_details = self._get_profile_details()
-
-            await status.end(f"Retrieved {len(profile_details)} profile(s)")
-            return {
-                "profiles": profile_details,
-                "total_count": len(profile_details)
-            }
-        except Exception as e:
-            return {"error": f"Failed to list profiles: {str(e)}"}
+            return create_llm_from_profile(self.system_config, profile, ssl_verify=self.ssl_verify)
+        except Exception as error:
+            raise ValueError(f"Failed to create LLM client for profile '{profile}': {error}") from error
 
 
-    def get_template_vars(self) -> dict[str, Any]:
-        """Provide custom template variables for LLM router schema."""
-        # Extract available profiles and models from parent LLM configuration
-        available_profiles = []
-        available_models = []
-        available_providers = []
-        
-        if self.llm_config:
-            llm_system = self.llm_config
-            
-            # Get available profiles
-            profiles = getattr(llm_system, 'profiles', {}) or {}
-            available_profiles = list(profiles.keys())
-            
-            # Get available models 
-            models = getattr(llm_system, 'models', {}) or {}
-            available_models = list(models.keys())
-            
-            # Get available providers from models
-            providers_set = set()
-            for model_config in models.values():
-                # LLMModelConfig objects (a dict only in hand-built configs)
-                provider = (model_config.get('provider') if isinstance(model_config, dict)
-                            else getattr(model_config, 'provider', None))
-                if provider:
-                    providers_set.add(provider)
-            available_providers = sorted(list(providers_set))
-        
-        return {
-            "name": self.name,
-            "available_profiles": available_profiles,
-            "available_models": available_models, 
-            "available_providers": available_providers
-        }
+def _messages(params: dict[str, Any]) -> list[ChatMessage]:
+    """The messages to send; ``ValueError`` says what is wrong with the arguments.
+
+    Only role and text are taken over. The other fields of a chat message are the core's: one of them
+    makes a client read a file of this machine and send it.
+    """
+    given = params.get("messages") or [{"role": "user", "content": params.get("message")}]
+    if not isinstance(given, list):
+        raise ValueError("messages must be a list of {role, content} objects")
+    messages = []
+    for position, message in enumerate(given):
+        role = message.get("role") if isinstance(message, dict) else None
+        text = _text(message.get("content")) if isinstance(message, dict) else None
+        if role not in _ROLES or (text is None and params.get("messages")):
+            raise ValueError(f"messages[{position}] is not a {{role, content}} object "
+                             f"with a role of {', '.join(_ROLES)} and text as its content")
+        messages.append(ChatMessage(role=role, content=sanitize_for_llm(text)))
+    if not all((message.content or "").strip() for message in messages):
+        raise ValueError("No message or messages provided" if len(messages) == 1 else "A message is empty")
+    return messages
+
+
+def _text(content: Any) -> str | None:
+    """The text of a content: a string, or a list of text parts. None for any other."""
+    if isinstance(content, list) and content:
+        parts = [part.get("text") if isinstance(part, dict) and part.get("type") == "text" else None
+                 for part in content]
+        return "\n".join(parts) if all(isinstance(part, str) for part in parts) else None
+    return content if isinstance(content, str) else None
+
+
+def _field(entry: Any, name: str) -> Any:
+    return entry.get(name) if isinstance(entry, dict) else getattr(entry, name, None)
+
+
+def _cancelled(token: Any) -> dict[str, Any]:
+    return {"error": "LLM routing request cancelled by user", "cancelled": True, "forced": token.is_forced}
 
 
 async def _close_client(client: Any) -> None:
@@ -295,7 +147,5 @@ async def _close_client(client: Any) -> None:
         result = close()
         if inspect.isawaitable(result):
             await result
-    except Exception as e:  # closing must not turn an answer into an error
-        logger.debug("llm_router: closing the client failed: %s", e)
-
-
+    except Exception as error:  # closing must not turn an answer into an error
+        logger.debug("llm_router: closing the client failed: %s", error)

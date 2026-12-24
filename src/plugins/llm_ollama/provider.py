@@ -1,17 +1,11 @@
-"""Provider factory for Ollama.
-
-Grew out of the former ``make_llm`` branch; native mode has since learned
-``think``, ``num_predict`` and the reasoning replay mode. The
-openai_compat mode used to construct ``OpenAIAsyncClient`` directly; that
-class now lives in the llm_openai plugin, so this factory delegates
-through the registry instead of importing across plugins.
-"""
+"""The factory of the Ollama provider: the native client, or llm_openai's on Ollama's ``/v1``."""
 from __future__ import annotations
 
 import logging
-
-from plugins.llm_common.model_dialects import DIALECT_KEYS, warn_unwired
 from typing import Any, Dict, Optional, TYPE_CHECKING
+
+from agent_system.config.models import ModelCapabilitiesConfig
+from plugins.llm_common.model_dialects import DIALECT_KEYS, warn_unwired
 
 from .ollama_client import OllamaNativeAsyncClient
 
@@ -33,6 +27,12 @@ def _think(cfg: "LLMModelConfig") -> Any:
     return cfg.include_thoughts  # None leaves it to the model
 
 
+def _without_developer_role(capabilities: Optional[ModelCapabilitiesConfig]) -> ModelCapabilitiesConfig:
+    """Developer notes as system turns unless the entry says otherwise: a chat template drops a role it does not know."""
+    capabilities = capabilities or ModelCapabilitiesConfig()
+    return capabilities.model_copy(update={"developer_role": capabilities.developer_role or "system"})
+
+
 def build_ollama(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None) -> "LLMClient":
     mode = (cfg.ollama_mode or "openai_compat").lower()
     warn_unwired(cfg, provider="ollama",
@@ -44,7 +44,6 @@ def build_ollama(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None) -> "L
             logger.warning(
                 "thinking_budget is ignored for provider=ollama (model=%s); "
                 "use thinking_level.", cfg.model)
-        base_native = cfg.base_url.rstrip("/") if cfg.base_url else "http://127.0.0.1:11434"
         options: Dict[str, Any] = {}
         if cfg.context_window:
             options["num_ctx"] = cfg.context_window
@@ -54,7 +53,7 @@ def build_ollama(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None) -> "L
             options["num_predict"] = cfg.max_tokens
         return OllamaNativeAsyncClient(
             model=cfg.model,
-            base_url=base_native,
+            base_url=cfg.base_url,
             options=options or None,
             timeout=float(cfg.request_timeout) if cfg.request_timeout else None,
             verify=ssl_verify,
@@ -64,10 +63,8 @@ def build_ollama(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None) -> "L
             reasoning_details_mode=cfg.reasoning_details_mode,
         )
 
-    # openai_compat mode: an OpenAI SDK client pointed at the Ollama
-    # OpenAI-compatible endpoint. Fields the ollama branch never forwarded
-    # (thinking, prompt cache, modalities) are cleared so the openai
-    # factory neither wires nor warns about them.
+    # openai_compat mode: the openai provider on Ollama's /v1. What that endpoint does not take is cleared, so
+    # that the openai factory neither wires it nor warns about it.
     if cfg.thinking_level or cfg.thinking_budget or cfg.include_thoughts is not None:
         logger.warning(
             "thinking_level/thinking_budget/include_thoughts are ignored for "
@@ -89,14 +86,10 @@ def build_ollama(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None) -> "L
         "modalities": None,
         "prompt_cache_key": None,
         "prompt_cache_mode": None,
-        # Warned about above, under this provider's name: the openai factory
-        # would warn a second time, naming a provider the entry never set.
-        **dict.fromkeys(DIALECT_KEYS),
+        "capabilities": _without_developer_role(cfg.capabilities),
+        **dict.fromkeys(DIALECT_KEYS),  # warned about above, under this provider's name
     })
-    # get_provider, not build_client: the delegation must reach the openai
-    # FACTORY even when the public build_client seam is replaced by a test
-    # fake — otherwise an ollama client built through the real path would
-    # come back with a fake inner client.
+    # get_provider, not build_client: a test that replaces build_client still gets the real inner client.
     from agent_system.llm.registry import get_provider
     return get_provider("openai")(delegated, ssl_verify=ssl_verify)
 

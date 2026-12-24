@@ -35,14 +35,7 @@ def _serve(client, handler, capabilities=("completion", "thinking"), show_status
         return handler(request)
 
     transport = httpx.MockTransport(record)
-    real = httpx.AsyncClient
-    client._httpx = SimpleNamespace(
-        AsyncClient=lambda **kw: real(transport=transport, **kw),
-        HTTPStatusError=httpx.HTTPStatusError,
-        RemoteProtocolError=httpx.RemoteProtocolError,
-        NetworkError=httpx.NetworkError,
-        ConnectError=httpx.ConnectError,
-    )
+    client._http = lambda timeout: httpx.AsyncClient(transport=transport, timeout=timeout)
     return sent
 
 
@@ -359,6 +352,6 @@ class TestADamagedTlsRecord:
             raise httpx.ConnectError(str(cert)) from cert
         except httpx.ConnectError as wrapped:
             client, calls = self._client(wrapped)
-        with pytest.raises(LLMConnectionError, match="certificate verification failed"):
+        with pytest.raises(LLMConnectionError, match="certificate verify failed"):
             [e async for e in client.chat_tools_streaming(ASK, [])]
         assert len(calls) == 1

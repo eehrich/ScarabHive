@@ -5,7 +5,6 @@ Real httpx behind a MockTransport, as in test_llm_ollama_wire.py.
 from __future__ import annotations
 
 import json
-from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -37,11 +36,7 @@ def _client(sent: list[dict], **capabilities) -> OllamaNativeAsyncClient:
         return httpx.Response(200, json={"message": message, "done": True, "done_reason": "stop"})
 
     transport = httpx.MockTransport(handler)
-    real = httpx.AsyncClient
-    client._httpx = SimpleNamespace(
-        AsyncClient=lambda **kw: real(transport=transport, **kw),
-        HTTPStatusError=httpx.HTTPStatusError, RemoteProtocolError=httpx.RemoteProtocolError,
-        NetworkError=httpx.NetworkError, ConnectError=httpx.ConnectError)
+    client._http = lambda timeout: httpx.AsyncClient(transport=transport, timeout=timeout)
     return client
 
 

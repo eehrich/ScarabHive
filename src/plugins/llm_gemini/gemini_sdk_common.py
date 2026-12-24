@@ -1,29 +1,19 @@
-"""What the parts of the SDK client share: the lazily imported SDK modules, and how much of a
-429's text is kept."""
-
+"""Google's SDK as the plugin uses it: imported on first use, its connection options, its answers in the REST shape."""
 from __future__ import annotations
 
 import importlib
-from typing import Any
+import os
+import re
+from typing import Any, Optional
 
-#: How much of a 429's text the log and the debugger keep: it says which limit was hit (a per-minute throttle, a
-#: day's quota, the account's credits) -- the only place that does.
-_REASON_CHARS = 600
+from agent_system.llm.tls import httpx_verify
 
-
-def _reason(error_str: str) -> str:
-    return " ".join(error_str.split())[:_REASON_CHARS]
+from .gemini_rest import DEFAULT_BASE_URL
 
 
-class _LazyModule:
-    """A module imported on first attribute access.
-
-    ``import google.genai`` costs about 1.1 s and 88 MB (measured 2026-09-04)
-    and used to run at module import -- i.e. while an agent with a gemini_sdk
-    profile was being BUILT, long before (and whether or not) it made a call.
-    Every ``genai.X`` (gemini_sdk_client) and ``types.X`` (gemini_sdk_convert) goes through
-    here; the annotations are strings (``from __future__ import annotations``) and never trigger it.
-    """
+class LazyModule:
+    """A module imported on first attribute access: ``google.genai`` costs a second and 90 MB, and most
+    agents that are built never call Gemini. Annotations are strings and do not trigger it."""
 
     def __init__(self, name: str) -> None:
         self._name = name
@@ -33,3 +23,34 @@ class _LazyModule:
         if self._module is None:
             self._module = importlib.import_module(self._name)
         return getattr(self._module, attr)
+
+
+genai = LazyModule("google.genai")
+types = LazyModule("google.genai.types")
+
+
+def sdk_options(base_url: Optional[str], ssl_verify: Any = True) -> Any:
+    """The SDK's ``HttpOptions`` for a model entry's *base_url*, whose last part names the API version."""
+    endpoint, version = (base_url or DEFAULT_BASE_URL).rstrip("/"), None
+    if endpoint == DEFAULT_BASE_URL and os.environ.get("GOOGLE_GENAI_USE_VERTEXAI", "").lower() in ("true", "1"):
+        endpoint = None  # Vertex has a host of its own, which the SDK knows
+    elif versioned := re.fullmatch(r"(.+)/(v\d\w*)", endpoint):
+        endpoint, version = versioned.groups()
+    context = httpx_verify(ssl_verify)
+    return types.HttpOptions(
+        base_url=f"{endpoint}/" if endpoint else None, api_version=version,
+        # `ssl` where the SDK runs on aiohttp, `verify` where on httpx; it drops the one it does not know
+        client_args={"verify": context}, async_client_args={"ssl": context, "verify": context})
+
+
+def rest_shape(response: Any) -> dict[str, Any]:
+    """An SDK response as the REST API writes it, signatures in the standard base64 alphabet."""
+    data = response.model_dump(mode="json", by_alias=True, exclude_none=True)
+    for candidate in data.get("candidates") or ():
+        for part in (candidate.get("content") or {}).get("parts") or ():
+            if signature := part.get("thoughtSignature"):
+                part["thoughtSignature"] = signature.translate(_STANDARD_ALPHABET)
+    return data
+
+
+_STANDARD_ALPHABET = str.maketrans("-_", "+/")

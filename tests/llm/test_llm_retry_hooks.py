@@ -13,7 +13,6 @@ Tests cover:
 4. GeminiSDKClient retry hooks
 5. AnthropicAsyncClient retry hooks  
 6. OpenAIAsyncClient retry hooks
-7. OllamaNativeAsyncClient retry hooks
 """
 
 import pytest
@@ -238,128 +237,6 @@ class TestOpenAIRetryHooks:
         assert hook_calls["post"][0]["provider"] == "openai"
         assert "duration_ms" in hook_calls["post"][0]
         assert hook_calls["post"][0]["finish_reason"] == "stop"
-
-
-# ─── Ollama Client retry hooks ─────────────────────────────────────────────
-
-
-class TestOllamaRetryHooks:
-    """Test that OllamaNativeAsyncClient fires hooks correctly."""
-
-    @pytest.mark.asyncio
-    async def test_pre_hook_fires(self):
-        """Pre-request hook should fire before streaming."""
-        from plugins.llm_ollama.ollama_client import OllamaNativeAsyncClient
-
-        hook_calls = {"pre": [], "post": []}
-
-        async def pre_hook(info):
-            hook_calls["pre"].append(info)
-
-        async def post_hook(info):
-            hook_calls["post"].append(info)
-
-        client = OllamaNativeAsyncClient(
-            model="llama3",
-            base_url="http://localhost:11434",
-            timeout=5.0,
-        )
-        client.set_llm_hooks(on_pre_request=pre_hook, on_post_response=post_hook)
-
-        # Mock httpx to return a successful streaming response
-
-        async def mock_stream_response():
-            """Simulate a streaming response with done=true."""
-            lines = [
-                '{"message": {"role": "assistant", "content": "Hi"}, "done": false}',
-                '{"message": {"role": "assistant", "content": "!"}, "done": true, "eval_count": 5, "prompt_eval_count": 10}',
-            ]
-            for line in lines:
-                yield line
-
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.raise_for_status = MagicMock()
-        mock_response.aiter_lines = mock_stream_response
-        mock_response.__aenter__ = AsyncMock(return_value=mock_response)
-        mock_response.__aexit__ = AsyncMock(return_value=False)
-
-        mock_client = MagicMock()
-        mock_client.stream = MagicMock(return_value=mock_response)
-        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock(return_value=False)
-
-        from agent_system.llm.models import ChatMessage
-        msgs = [ChatMessage(role="user", content="Hi")]
-
-        with patch("httpx.AsyncClient", return_value=mock_client):
-            chunks = []
-            async for chunk in client.chat_tools_streaming(msgs, []):
-                chunks.append(chunk)
-
-        assert len(hook_calls["pre"]) == 1
-        assert hook_calls["pre"][0]["provider"] == "ollama"
-        assert hook_calls["pre"][0]["is_streaming"] is True
-
-    @pytest.mark.asyncio
-    async def test_server_error_retry_fires_hook(self):
-        """5xx error should fire _notify_retry on Ollama client."""
-        from plugins.llm_ollama.ollama_client import OllamaNativeAsyncClient
-
-        retry_calls = []
-
-        async def post_hook(info):
-            retry_calls.append(info)
-
-        client = OllamaNativeAsyncClient(
-            model="llama3",
-            base_url="http://localhost:11434",
-            timeout=5.0,
-        )
-        client.set_llm_hooks(on_post_response=post_hook)
-
-
-
-        # First call: 500, second call: success
-        async def mock_stream_lines_success():
-            lines = [
-                '{"message": {"role": "assistant", "content": "ok"}, "done": true, "eval_count": 5, "prompt_eval_count": 10}',
-            ]
-            for line in lines:
-                yield line
-
-        mock_fail_resp = MagicMock()
-        mock_fail_resp.status_code = 500
-        mock_fail_resp.__aenter__ = AsyncMock(return_value=mock_fail_resp)
-        mock_fail_resp.__aexit__ = AsyncMock(return_value=False)
-
-        mock_ok_resp = MagicMock()
-        mock_ok_resp.status_code = 200
-        mock_ok_resp.raise_for_status = MagicMock()
-        mock_ok_resp.aiter_lines = mock_stream_lines_success
-        mock_ok_resp.__aenter__ = AsyncMock(return_value=mock_ok_resp)
-        mock_ok_resp.__aexit__ = AsyncMock(return_value=False)
-
-        mock_client = MagicMock()
-        responses = [mock_fail_resp, mock_ok_resp]
-        response_iter = iter(responses)
-        mock_client.stream = MagicMock(side_effect=lambda *a, **kw: next(response_iter))
-        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock(return_value=False)
-
-        from agent_system.llm.models import ChatMessage
-        msgs = [ChatMessage(role="user", content="Hi")]
-
-        with patch("httpx.AsyncClient", return_value=mock_client):
-            chunks = []
-            async for chunk in client.chat_tools_streaming(msgs, []):
-                chunks.append(chunk)
-
-        # Should have at least one retry notification
-        retry_notifications = [c for c in retry_calls if c.get("finish_reason") == "retry"]
-        assert len(retry_notifications) >= 1
-        assert "[RETRY 1/" in retry_notifications[0]["error"]
-        assert "500" in retry_notifications[0]["error"] or "Server error" in retry_notifications[0]["error"]
 
 
 # ─── GeminiClient retry hooks ──────────────────────────────────────────────

@@ -151,7 +151,7 @@ class AgentlessRequest:
                     if asked is None:
                         asked = parse_retry_delay(response.text)  # Google names it in the body
                     if (asked or 0) > MAX_RETRY_AFTER or (
-                            response.status_code == 429 and not asked and quota_exhausted(response.text)):
+                            response.status_code == 429 and quota_exhausted(response.text, asked or None)):
                         return response
                     why = refusal(response)
                 # a wait of nothing would spend every attempt at once

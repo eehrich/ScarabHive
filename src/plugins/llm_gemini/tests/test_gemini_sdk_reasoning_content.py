@@ -1,26 +1,8 @@
-"""The SDK client must keep the model's thinking, not discard it.
-
-Gemini marks thinking parts with ``thought=True``. The SDK client separated
-them from the answer correctly but then dropped them: they were collected for
-the live view and never reached the assistant message, so Gemini runs
-persisted no reasoning at all — no session, no debugger row, no later turn.
-
-NOTE ON THE MOCK: parts are built as SimpleNamespace, never MagicMock. A
-MagicMock answers ``hasattr`` for every name and is truthy, so ``part.thought``
-would be true for EVERY part and the test would pass without measuring
-anything.
-
-And every part carries ``thought`` explicitly, ``None`` included: in the real
-SDK it is a declared field (``thought: Optional[bool]``), so ``hasattr`` is
-ALWAYS true there and only its truthiness decides. A part built without the
-attribute would exercise a branch that does not exist in production — the
-guard could then be shortened to a bare ``hasattr`` check and these tests
-would stay green while every answer part turned into thinking.
-"""
-from types import SimpleNamespace
+"""The SDK client keeps the model's thinking apart from the answer, as reasoning_content."""
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from google.genai import types
 
 from plugins.llm_gemini.gemini_sdk_client import GeminiSDKClient
 from agent_system.llm.models import ChatMessage
@@ -39,19 +21,8 @@ def sdk_client():
 
 
 def _response(parts):
-    """A minimal SDK response object: candidates[0].content.parts."""
-    return SimpleNamespace(
-        candidates=[SimpleNamespace(
-            content=SimpleNamespace(parts=parts),
-            finish_reason=None,
-        )],
-        usage_metadata=SimpleNamespace(
-            prompt_token_count=5,
-            candidates_token_count=3,
-            total_token_count=8,
-            cached_content_token_count=0,
-        ),
-    )
+    return types.GenerateContentResponse(candidates=[types.Candidate(
+        content=types.Content(role="model", parts=parts), finish_reason="STOP")])
 
 
 @pytest.mark.asyncio
@@ -59,8 +30,8 @@ async def test_thought_parts_are_kept_as_reasoning_content(sdk_client):
     """The thinking lands in reasoning_content, the answer stays clean."""
     sdk_client._client.aio.models.generate_content = AsyncMock(
         return_value=_response([
-            SimpleNamespace(text="First I check the file.", thought=True),
-            SimpleNamespace(text="Hello there!", thought=None),
+            types.Part(text="First I check the file.", thought=True),
+            types.Part(text="Hello there!", thought=None),
         ]))
 
     result = await sdk_client.chat_tools([ChatMessage(role="user", content="Hi")], [])
@@ -73,7 +44,7 @@ async def test_thought_parts_are_kept_as_reasoning_content(sdk_client):
 async def test_answer_without_thinking_sets_no_reasoning_content(sdk_client):
     """No thought parts -> the field stays absent, not empty."""
     sdk_client._client.aio.models.generate_content = AsyncMock(
-        return_value=_response([SimpleNamespace(text="Hello there!", thought=None)]))
+        return_value=_response([types.Part(text="Hello there!", thought=None)]))
 
     result = await sdk_client.chat_tools([ChatMessage(role="user", content="Hi")], [])
 
