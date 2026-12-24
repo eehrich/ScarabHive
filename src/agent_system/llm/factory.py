@@ -253,6 +253,7 @@ def _build_client(
                         batch_provider_config=provider_config,
                         model_name=resolved.spec.model,
                         batch_provider=resolved.batch_provider,
+                        model_config=resolved.spec,
                     )
                     _stamp_profile(batch_client, resolved.profile_name)
                     return batch_client

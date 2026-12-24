@@ -69,7 +69,7 @@ async function refresh(event) {
   document.querySelector('pk-refresh').busy = queues.queues.some((queue) => queue.pending_requests
     || queue.jobs.some((job) => !FINISHED.includes(job.status)));
   drawStats(queues.queues, metrics);
-  drawQueues(queues);
+  drawQueues(queues.queues);
   $('updated').textContent = `Updated ${new Date().toLocaleTimeString()}`;
 }
 
@@ -100,25 +100,25 @@ function jobRow(queue, job) {
 }
 
 // requests collected for the next job: it is submitted when the collection window closes; nothing done, nothing elapsed
-function pendingRow(queue, window) {
+function pendingRow(queue) {
   return html`<tr data-pending="${queue.queue_key}">
     <td class="pk-mono">${queue.queue_key}</td>
     <td class="pk-muted">—</td>
     <td>${badge('pending')}</td>
     <td class="pk-num" data-sort-value="">${number(queue.pending_requests)} waiting</td>
     <td class="pk-num" data-sort-value="${queue.pending_estimated_tokens || ''}">${tokens(queue.pending_estimated_tokens)}</td>
-    <td class="pk-num pk-muted" data-sort-value="" title="Collection window">~${window}s</td>
+    <td class="pk-num pk-muted" data-sort-value="" title="Collection window">~${queue.collection_window_seconds}s</td>
   </tr>`;
 }
 
-function drawQueues({ queues, collection_window_seconds: window }) {
+function drawQueues(queues) {
   // the server lists the queues by key: the Queue column's order until the viewer picks another
   render($('queues'), queues.length
     ? html`<div class="pk-table-wrap"><table class="pk-table" data-pk-sort="jobs">
         <thead><tr><th aria-sort="ascending">Queue</th><th>Job</th><th>Status</th><th class="pk-num">Progress</th><th class="pk-num">Input tokens</th><th class="pk-num">Time</th></tr></thead>
         <tbody>${queues.map((queue) => [
           queue.jobs.map((job) => jobRow(queue, job)),
-          queue.pending_requests ? pendingRow(queue, window) : '',
+          queue.pending_requests ? pendingRow(queue) : '',
         ])}</tbody>
       </table></div>`
     : emptyState('layers', 'No batch jobs', 'Nothing is waiting, running or finished in the last three minutes.'));

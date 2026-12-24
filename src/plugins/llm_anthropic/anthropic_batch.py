@@ -32,8 +32,7 @@ from agent_system.utils.json_utils import repair_json
 from agent_system.utils.reasoning_artifacts import RD_ORPHANED_FLAG
 
 from agent_system.llm.batch.base import BatchProviderClient
-from agent_system.llm.batch.models import BatchJob, BatchStatus, TERMINAL_STATUSES
-from agent_system.llm.batch.job_tracker import get_job_tracker
+from agent_system.llm.batch.models import BatchJob, BatchStatus
 from . import anthropic_utils, thinking_layout
 
 logger = logging.getLogger(__name__)
@@ -664,62 +663,3 @@ class AnthropicBatchClient(BatchProviderClient):
             "status": mapping.get(processing, BatchStatus.SUBMITTED),
             "model": self.default_model or "unknown",
         }
-
-    async def cancel_all_pending_batches(self) -> int:
-        """Cancel only tracked batch jobs from this AgentSystem instance.
-        
-        Only cancels jobs that were submitted by this AgentSystem (tracked in
-        job_tracker), leaving jobs from other systems untouched.
-        
-        Returns:
-            Number of batches cancelled
-        """
-        tracker = get_job_tracker()
-        if not tracker:
-            logger.warning("No job tracker available, skipping batch cancellation")
-            return 0
-
-        # The name this client was REGISTERED under, not a literal: the
-        # tracker is keyed by the configured `batch_provider`, and hardcoding
-        # a name here loses every tracked job the moment the two differ
-        # (renaming openai -> openai_httpx did exactly that: startup
-        # cancellation found nothing and left paid jobs running).
-        provider_key = self._tracker_key()
-        if not provider_key:
-            logger.warning(
-                "%s batch client was never registered with a provider name — "
-                "skipping startup cancellation instead of guessing the "
-                "tracker key", type(self).__name__)
-            return 0
-
-        tracked_jobs = await tracker.get_tracked_jobs(provider_key)
-        if not tracked_jobs:
-            logger.debug("No tracked Anthropic batch jobs to cancel")
-            return 0
-        
-        logger.info(f"Found {len(tracked_jobs)} tracked Anthropic batch jobs to check")
-        cancelled = 0
-        
-        for job_id in tracked_jobs:
-            try:
-                # Get batch status
-                status_info = await self.get_batch_status(job_id)
-                status = status_info.get("status", "")
-                
-                # Everything not finished, same rule as the other providers:
-                # this used to check IN_PROGRESS only, so a SUBMITTED batch
-                # survived shutdown and kept billing.
-                if status not in TERMINAL_STATUSES:
-                    await self.cancel_batch(job_id)
-                    cancelled += 1
-                    logger.info(f"Cancelled tracked batch {job_id}")
-                
-                # Remove from tracker (job is done or cancelled)
-                await tracker.remove_job(provider_key, job_id)
-                
-            except Exception as e:
-                logger.warning(f"Failed to cancel tracked batch {job_id}: {e}")
-                # Still try to remove from tracker (job may not exist anymore)
-                await tracker.remove_job(provider_key, job_id)
-        
-        return cancelled

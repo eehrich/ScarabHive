@@ -70,7 +70,7 @@
     const unsubmitted = cells(byKey['job-new']).join('|') === 'openai:gpt-4o|job-new|pending|0 / 1|125|—';
     const waiting = cells(byKey['openai:gpt-4o']).join('|') === 'openai:gpt-4o|—|pending|2 waiting|250|~30s'
       && cells(byKey['anthropic:claude-x']).join('|') === 'anthropic:claude-x|—|pending|1 waiting|1.2K|~30s'
-      && cells(byKey['mistral:large']).join('|') === 'mistral:large|—|pending|1 waiting|1.00M|~30s';
+      && cells(byKey['mistral:large']).join('|') === 'mistral:large|—|pending|1 waiting|1.00M|~5s';
     // recovered after a restart: no requests known, so neither progress nor tokens
     const recovered = cells(byKey['job-rec']).join('|') === 'anthropic:claude-x|job-rec|submitted|—|—|—'
       && byKey['job-rec'].children[1].title === 'batches/rec-1';

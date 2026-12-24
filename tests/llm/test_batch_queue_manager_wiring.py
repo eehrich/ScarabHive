@@ -1,15 +1,13 @@
-"""What the queue manager does with per-provider config and listings.
+"""What the queue manager does with the settings of each provider, and under which
+name a client's jobs are tracked.
 
-Two defects lived here, both from naming providers in core code:
-
-* the per-provider settings were copied by NAME — `gemini` and `openai` only,
-  so `anthropic` (added later) never arrived, and any future provider would
-  have been forgotten the same way;
-* job recovery switched on the provider name to parse `list_batches()`
-  output, with an `else` branch that assumed OpenAI's keys.
+The core names no provider: every configured one arrives whatever it is called,
+and each job follows the settings of its own.
 """
 from __future__ import annotations
 
+import asyncio
+import json
 import sys
 from pathlib import Path
 
@@ -19,7 +17,8 @@ REPO_ROOT = Path(__file__).parents[2]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
 from agent_system.config.models import BatchProviderConfig, BatchSystemConfig
-from agent_system.llm.batch.models import BatchStatus
+from agent_system.llm.batch.base import BatchProviderClient
+from agent_system.llm.batch.job_tracker import BatchJobTracker, set_job_tracker
 from agent_system.llm.batch.queue_manager import BatchQueueManager
 
 
@@ -43,23 +42,18 @@ class TestEveryConfiguredProviderIsKept:
             "gemini", "openai_httpx", "anthropic", "some_future_provider"}
 
     def test_anthropic_is_not_dropped(self, tmp_path):
-        """The concrete regression: it was configured, enabled, and silently
-        absent from the manager.
-
-        Asserted through the EFFECT, not just the dict: the settings are
-        read to seed the polling defaults, so a provider that never arrives
-        leaves the manager on its hardcoded 10s instead of the configured
-        30s. Checking `_provider_configs` alone would stay green if the
-        name filter simply moved one function further down.
-        """
+        """Asserted on what the steps read, not on the dict alone: a provider that
+        does not arrive is served with the defaults."""
         manager = _manager(tmp_path, anthropic=BatchProviderConfig(
             poll_interval_seconds=30, max_requests_per_batch=7))
         assert "anthropic" in manager._provider_configs
-        assert manager._poll_interval == 30
-        assert manager._max_requests == 7
+        assert manager.settings_for("anthropic").poll_interval_seconds == 30
+        assert manager.settings_for("anthropic").max_requests_per_batch == 7
 
     def test_no_batch_config_is_not_a_crash(self, tmp_path):
-        assert BatchQueueManager(storage_path=tmp_path)._provider_configs == {}
+        manager = BatchQueueManager(storage_path=tmp_path)
+        assert manager._provider_configs == {}
+        assert manager.settings_for("gemini") == BatchProviderConfig()
 
 
 class TestTheTrackerKeyComesFromRegistration:
@@ -73,15 +67,7 @@ class TestTheTrackerKeyComesFromRegistration:
     """
 
     def test_registration_stamps_the_name_on_the_client(self, tmp_path):
-        from agent_system.llm.batch.base import BatchProviderClient
-
-        class _Client(BatchProviderClient):
-            async def submit_batch(self, *a, **k): ...
-            async def get_batch_status(self, *a, **k): ...
-            async def get_batch_results(self, *a, **k): ...
-            async def cancel_batch(self, *a, **k): ...
-
-        client = _Client()
+        client = _Provider()
         assert client._tracker_key() is None, (
             "an unregistered client must not claim a tracker key")
 
@@ -118,82 +104,75 @@ class TestTheTrackerKeyComesFromRegistration:
             f"{literals} instead of the name it was registered with")
 
 
-class _Client:
-    """A batch client that lists one open job and describes it itself."""
+class _Provider(BatchProviderClient):
+    """Never finishes a batch; counts what it is asked."""
 
-    def __init__(self, listing, described):
-        self.listing = listing
-        self.described = described
-        self.describe_calls = []
+    def __init__(self):
+        self.submitted = 0
+        self.asked = 0
+        self.state = "in_progress"
 
-    async def list_batches(self, limit=50):
-        return self.listing
+    async def submit_batch(self, job, storage_path):
+        self.submitted += 1
+        return f"job-{self.submitted}"
 
-    def describe_listed_batch(self, batch_info):
-        self.describe_calls.append(batch_info)
-        return self.described
+    async def get_batch_status(self, provider_job_id):
+        self.asked += 1
+        return {"status": self.state}
+
+    async def get_batch_results(self, job):
+        return []
+
+    async def cancel_batch(self, provider_job_id):
+        self.state = "cancelled"
 
 
-class TestRecoveryAsksTheClient:
-    @pytest.mark.asyncio
-    async def test_the_provider_describes_its_own_listing(self, tmp_path):
-        raw = {"whatever": "shape", "the": "provider uses"}
-        client = _Client([raw], {"job_id": "job-1",
-                                 "status": BatchStatus.IN_PROGRESS,
-                                 "model": "some-model"})
-        manager = _manager(tmp_path, weird=BatchProviderConfig())
-        manager.register_batch_client("weird", client)
+@pytest.mark.asyncio
+async def test_each_job_follows_the_settings_of_its_own_provider(tmp_path):
+    """The first entry of the config decides nothing for the second."""
+    never = 3600
+    manager = _manager(
+        tmp_path,
+        slow=BatchProviderConfig(enabled=False, collection_window_seconds=never, max_requests_per_batch=1,
+                                 poll_interval_seconds=never, max_wait_hours=24, max_retries=3),
+        quick=BatchProviderConfig(collection_window_seconds=0.01, max_requests_per_batch=100,
+                                  poll_interval_seconds=0.02, max_wait_hours=0.1 / 3600, max_retries=0),
+    )
+    slow, quick = _Provider(), _Provider()
+    manager.register_batch_client("slow", slow)
+    manager.register_batch_client("quick", quick)
+    await manager.start()
+    try:
+        # by its own max_requests_per_batch: its window never passes in this test
+        waiting = asyncio.create_task(manager.submit_request(model="m", provider="slow", messages=[]))
+        with pytest.raises(RuntimeError, match="expired"):
+            await asyncio.wait_for(manager.submit_request(model="m", provider="quick", messages=[]), 5)
 
-        recovered = await manager.recover_jobs()
+        assert (slow.submitted, quick.submitted) == (1, 1)
+        assert not waiting.done()
+        assert quick.asked > 1
+        assert slow.asked <= 1, "polled at the other provider's interval"
+    finally:
+        await manager.stop()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
 
-        assert client.describe_calls == [raw], (
-            "the queue manager parsed the listing itself instead of asking")
-        assert recovered == 1
-        job = next(iter(manager._active_jobs.values()))
-        assert job.provider_job_id == "job-1"
-        assert job.model == "some-model"
-        assert job.status == BatchStatus.IN_PROGRESS
 
-    @pytest.mark.asyncio
-    async def test_a_none_description_skips_the_entry(self, tmp_path):
-        """Finished (or unrecognized) jobs must not be tracked — the client
-        says so by returning None."""
-        client = _Client([{"id": "done"}], None)
-        manager = _manager(tmp_path, weird=BatchProviderConfig())
-        manager.register_batch_client("weird", client)
-
-        assert await manager.recover_jobs() == 0
-        assert manager._active_jobs == {}
-
-    @pytest.mark.asyncio
-    async def test_a_client_that_never_implemented_it_is_named_and_skipped(
-            self, tmp_path, caplog):
-        """The base implementation returns None for everything, so inheriting
-        it silently recovers nothing. Say which provider, once — and do not
-        let it stop the providers behind it in the loop."""
-        from agent_system.llm.batch.base import BatchProviderClient
-
-        class _Bare(BatchProviderClient):
-            async def submit_batch(self, *a, **k): ...
-            async def get_batch_status(self, *a, **k): ...
-            async def get_batch_results(self, *a, **k): ...
-            async def cancel_batch(self, *a, **k): ...
-
-            async def list_batches(self, limit=50):
-                return [{"id": "open-1"}, {"id": "open-2"}]
-
-        manager = _manager(tmp_path, bare=BatchProviderConfig(),
-                           weird=BatchProviderConfig())
-        manager.register_batch_client("bare", _Bare())
-        manager.register_batch_client("weird", _Client(
-            [{"id": "x"}], {"job_id": "job-1", "status": BatchStatus.IN_PROGRESS,
-                            "model": "m"}))
-
-        with caplog.at_level("WARNING"):
-            recovered = await manager.recover_jobs()
-
-        assert recovered == 1, "the second provider must still recover"
-        warnings = [r.getMessage() for r in caplog.records
-                    if r.levelname == "WARNING"
-                    and "describe_listed_batch" in r.getMessage()]
-        assert len(warnings) == 1 and "bare" in warnings[0], warnings
+@pytest.mark.asyncio
+async def test_left_jobs_are_settled_past_a_provider_without_a_client(tmp_path):
+    """One without an API key keeps its tracked jobs for a start that has one."""
+    tracker = BatchJobTracker(tmp_path)
+    left = {"keyless": ["job-0"], "quick": ["job-0"]}
+    (tmp_path / "tracked_batch_jobs.json").write_text(json.dumps(left), encoding="utf-8")
+    manager = _manager(tmp_path, keyless=BatchProviderConfig(), quick=BatchProviderConfig(cancel_on_startup=False))
+    manager.register_batch_client_factory("keyless", lambda: None)
+    manager.register_batch_client("quick", _Provider())
+    set_job_tracker(tracker)
+    try:
+        await manager.start()
+        await manager.settle_left_jobs()
+        assert [job.provider for job in manager.get_active_jobs()] == ["quick"]
+        assert await tracker.get_tracked_jobs("keyless") == {"job-0"}
+    finally:
+        await manager.stop()
+        set_job_tracker(None)

@@ -1,211 +1,140 @@
-"""`BatchQueueManager`: the parts put together, with its lifecycle and metrics.
-
-The class combines the mixins of this package over the state of
-`_BatchQueueCore` (see core.py for why mixins), and adds what concerns the
-manager as a whole: starting, recovering the jobs of an earlier process,
-stopping, and the read-only views the batch monitor and callers use.
+"""`BatchQueueManager`: the parts of this package put together, and what concerns it as a whole --
+starting, the jobs of processes that ended, stopping, and the views the batch monitor reads.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Dict, List, Optional
+from typing import Dict, Iterable, List, Set
 
 from agent_system.utils.id import short_id
-from ..base import BatchProviderClient
-from ..models import BatchJob, BatchMetrics
+from ..job_tracker import get_job_tracker
+from ..models import BatchJob, BatchMetrics, BatchRequest, BatchStatus
 from .outcome import _JobOutcome
 from .polling import _JobPolling
 from .submission import _QueueSubmission
 
 logger = logging.getLogger(__name__)
 
+#: How long a stop waits for the submits and cancels under way at the providers, in seconds: whoever told
+#: the process to stop kills it when it takes too long.
+STOP_WAIT_SECONDS = 5.0
+
+#: How often the manager shows its process alive and looks for left jobs: several times within
+#: run_events.ORPHAN_S, after which a process that the others cannot see counts as ended.
+UPKEEP_SECONDS = 60.0
+
 
 class BatchQueueManager(_QueueSubmission, _JobPolling, _JobOutcome):
-    """Manages batch request queuing, submission, and result distribution.
-    
-    This class is responsible for:
-    1. Collecting incoming LLM requests during a time window
-    2. Grouping requests by model/provider
-    3. Submitting batches when window expires or max_requests reached
-    4. Tracking batch job status
-    5. Distributing results back to waiting callers
-    
-    Usage:
-        manager = BatchQueueManager(config)
-        await manager.start()
-        
-        # Submit a request and wait for result
-        result = await manager.submit_request(
-            model="gpt-4o",
-            messages=[...],
-            tools=[...]
-        )
-        
-        await manager.stop()
+    """Collects the requests for each model over a time window, submits them as one batch job, and
+    gives every caller its own answer. One per process (llm/batch/initialization.py); how to use it:
+    docs/llm_batch_api.md.
     """
     
     async def start(self) -> None:
-        """Start the batch queue manager background tasks.
-        
-        Note: The polling task is now started lazily on first request
-        to ensure it runs in the correct event loop.
-        """
-        if self._running:
-            return
-        
+        """Take requests from now on, and settle the left jobs. The polling starts with the first request."""
         self._running = True
-        
-        # Note: Polling task is started lazily in _ensure_polling_started()
-        # to ensure it runs in the same event loop as the agent.
-        # This is necessary for CLI which uses multiple asyncio.run() calls.
-        
+        self._ensure_upkeep_started()
         logger.info("BatchQueueManager started")
     
-    async def recover_jobs(self, providers: Optional[set] = None) -> int:
-        """Recover active jobs from providers after server restart.
+    def _ensure_upkeep_started(self) -> None:
+        if not self._runs(self._upkeep_task):
+            self._upkeep_task = asyncio.create_task(self._upkeep(), name="batch_upkeep")
+    
+    async def _upkeep(self) -> None:
+        """Show the other processes that this one lives, and beside that settle the left jobs: at a provider
+        that does not answer, or in a poll that downloads a large batch, a task can take longer than the
+        others wait for the sign of life."""
+        while True:
+            tracker = get_job_tracker()
+            if tracker:
+                await tracker.show_life()
+                if not self._runs(self._settling_task):
+                    self._settling_task = asyncio.create_task(self.settle_left_jobs(), name="batch_settling")
+            await asyncio.sleep(UPKEEP_SECONDS)
+    
+    async def settle_left_jobs(self) -> None:
+        """See to the jobs that run at a provider and have nobody here: those that ended processes, or an
+        earlier manager of this one, left are cancelled, or without cancel_on_startup followed to their end;
+        this manager's own are there because their cancel failed, and are cancelled again. Without a client
+        for their provider they stay tracked."""
+        tracker = get_job_tracker()
+        if tracker is None:
+            return
+        for provider, job_ids in (await tracker.take_over()).items():
+            if self._client_for(provider) is None:
+                logger.warning("%d batch jobs of ended processes stay tracked, there is no client for %s",
+                               len(job_ids), provider)
+            elif not self.settings_for(provider).cancel_on_startup:
+                self.recover_jobs(provider, job_ids)
+        for provider in self.batch_providers():
+            left = self._without_a_job(provider, await tracker.get_tracked_jobs(provider))
+            client = self._client_for(provider) if left else None
+            if client:
+                cancelled = await client.cancel_all_pending_batches(left)
+                if cancelled:
+                    logger.info("Cancelled %d %s batch jobs nobody waits for", cancelled, provider)
+    
+    def _without_a_job(self, provider: str, tracked: Set[str]) -> Set[str]:
+        """Which of a provider's tracked jobs no active job stands for. Says none while a submit is in flight:
+        its id may be tracked already and the job not know it yet."""
+        active = {job.provider_job_id for job in self._active_jobs.values() if job.provider == provider}
+        return set() if None in active else tracked - active
+    
+    def recover_jobs(self, provider: str, job_ids: Iterable[str]) -> None:
+        """Follow the jobs of an ended process to their end: the polling loop asks for them like for any other.
         
-        This method queries each registered provider for their active batch jobs
-        and adds them to the internal tracking. This allows monitoring of jobs
-        that were submitted before a server restart.
-        
-        Note: Recovered jobs won't have their original request futures, so
-        results cannot be delivered to waiting callers. They will still be
-        polled and tracked for monitoring purposes.
-        
-        Args:
-            providers: Optional set of provider names to recover from.
-                      If None, recovers from all registered providers.
-        
-        Returns:
-            Number of jobs recovered
+        Their callers are gone, so nobody gets their results; they show in the batch monitor, are in no
+        figure of the metrics and leave the tracker once they are over.
         """
-        recovered_count = 0
-        
-        # Determine which providers to recover from
-        provider_names = [p for p in self.batch_providers() if not providers or p in providers]
-        logger.info(f"Starting job recovery, checking {len(provider_names)} providers: {provider_names}")
-
-        for provider in provider_names:
-            client = self._client_for(provider)
-            if client is None:
-                continue
-            try:
-                if not hasattr(client, 'list_batches'):
-                    logger.debug(f"Provider {provider} doesn't support list_batches")
-                    continue
-                
-                # The provider's own client knows its listing shape — this used
-                # to switch on the provider NAME here, with an `else` that read
-                # OpenAI's keys out of whatever came in. The base
-                # implementation always returns None, so a provider that never
-                # overrode it would silently recover nothing — a different
-                # problem from "this batch is finished", and worth saying once
-                # per provider rather than per entry.
-                #
-                # `is` holds here because both sides read a plain `def` off a
-                # CLASS, which hands out the same function object every time --
-                # a staticmethod does too. Make it a classmethod and each access
-                # builds a fresh binding: this would be False for everyone, the
-                # warning would stop, and a provider that never overrode it would
-                # go back to recovering nothing in silence. Measured on 3.12.5:
-                # def True, staticmethod True, classmethod False.
-                if getattr(type(client), "describe_listed_batch", None) is (
-                        BatchProviderClient.describe_listed_batch):
-                    logger.warning(
-                        "Batch provider %s lists batches but does not "
-                        "implement describe_listed_batch — no jobs can be "
-                        "recovered for it", provider)
-                    continue
-
-                logger.debug(f"Listing batches from {provider}...")
-                batches = await client.list_batches(limit=50)
-                logger.info(f"Found {len(batches)} batches from {provider}")
-
-                for batch_info in batches:
-                    logger.debug(f"Processing batch: {batch_info}")
-                    described = client.describe_listed_batch(batch_info)
-                    if not described:
-                        logger.debug(
-                            "Skipping finished %s batch: %s", provider, batch_info)
-                        continue
-                    job_id = described["job_id"]
-                    status = described["status"]
-                    model = described["model"]
-
-                    # Check if we're already tracking this job
-                    already_tracked = any(
-                        job.provider_job_id == job_id 
-                        for job in self._active_jobs.values()
-                    )
-                    if already_tracked:
-                        logger.debug(f"Skipping already tracked job: {job_id}")
-                        continue
-                    
-                    # Create a recovery job (no original requests/futures)
-                    from ..models import BatchJob
-                    recovery_job = BatchJob(
-                        job_id=f"rec_{short_id()}",
-                        provider=provider,
-                        model=model,
-                        status=status,
-                        requests=[],  # No original requests available
-                    )
-                    recovery_job.provider_job_id = job_id
-                    
-                    async with self._jobs_lock:
-                        self._active_jobs[recovery_job.job_id] = recovery_job
-                    
-                    recovered_count += 1
-                    logger.info(f"Recovered batch job from {provider}: {job_id} (status: {status.value})")
-                    
-            except Exception as e:
-                logger.warning(f"Failed to recover jobs from {provider}: {e}", exc_info=True)
-        
-        if recovered_count > 0:
-            logger.info(f"Recovered {recovered_count} active batch jobs from providers")
-            # Start polling if we have recovered jobs
-            self._ensure_polling_started()
-        else:
-            logger.info("No active batch jobs found to recover")
-        
-        return recovered_count
+        for provider_job_id in job_ids:
+            job = BatchJob(job_id=f"rec_{short_id()}", provider=provider, provider_job_id=provider_job_id,
+                           model="unknown", status=BatchStatus.SUBMITTED)
+            self._active_jobs[job.job_id] = job
+            logger.info("Following %s batch job %s of an ended process", provider, provider_job_id)
+        self._ensure_polling_started()
     
     async def stop(self) -> None:
-        """Stop the batch queue manager and cleanup."""
+        """Stop the background tasks, end every caller's wait and close the batch clients.
+        
+        The jobs nobody waits for then are cancelled at their providers. A submit in flight is waited for
+        first: its provider creates the job whatever happens here, and only its answer brings the id. After
+        STOP_WAIT_SECONDS the calls still under way go on alone, with their clients left open: a job whose
+        id arrives before the process ends is tracked, and left to the next start. One whose id does not
+        arrive runs on at the provider, and nothing here knows of it.
+        """
         self._running = False
-        
-        # Cancel submission tasks
-        for task in self._submission_tasks.values():
+        background = [task for task in (*self._submission_tasks.values(), *self._immediate_submit_tasks,
+                                        self._polling_task, self._upkeep_task, self._settling_task)
+                      if self._runs(task)]
+        for task in background:
             task.cancel()
-        for task in list(self._immediate_submit_tasks):
-            task.cancel()
+        await asyncio.gather(*background, return_exceptions=True)
+        self._polling_task = self._upkeep_task = self._settling_task = None
         
-        # Cancel polling task
-        if self._polling_task:
-            self._polling_task.cancel()
-            try:
-                await self._polling_task
-            except asyncio.CancelledError:
-                pass
-            self._polling_task = None
-        
-        # Cancel any waiting futures
-        for future in self._request_futures.values():
-            if not future.done():
-                future.cancel()
+        ending = [asyncio.create_task(self.cancel_request(request_id)) for request_id in list(self._request_futures)]
+        under_way = {*ending, *self._provider_calls}
+        unfinished = (await asyncio.wait(under_way, timeout=STOP_WAIT_SECONDS))[1] if under_way else ()
+        if unfinished:
+            logger.warning("%d submits or cancels of batch jobs are still under way at the stop", len(unfinished))
+        else:
+            await self._client_registry.close()
         
         logger.info("BatchQueueManager stopped")
     
     def get_metrics(self) -> BatchMetrics:
-        """Get current batch metrics."""
+        """What was counted since the start; the object lives on and keeps counting."""
         return self._metrics
     
     def get_active_jobs(self) -> List[BatchJob]:
-        """Get list of active batch jobs."""
+        """The jobs submitted or being submitted that have not ended."""
         return list(self._active_jobs.values())
     
-    def get_queue_sizes(self) -> Dict[str, int]:
-        """Get current queue sizes by model."""
-        return {k: len(v) for k, v in self._queues.items()}
+    def get_finished_jobs(self) -> List[BatchJob]:
+        """The jobs that ended last, the oldest first, without their messages."""
+        return list(self._completed_jobs.values())
+    
+    def get_queued_requests(self) -> Dict[str, List[BatchRequest]]:
+        """The requests waiting for their batch, by ``provider:model``; no key without one."""
+        return {queue_key: list(requests) for queue_key, requests in self._queues.items() if requests}

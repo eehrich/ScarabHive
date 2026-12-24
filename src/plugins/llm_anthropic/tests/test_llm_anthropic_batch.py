@@ -373,8 +373,7 @@ class TestAnthropicBatchSubmission:
             ]
         )
         
-        with patch('plugins.llm_anthropic.anthropic_batch.get_job_tracker', return_value=None):
-            batch_id = await anthropic_batch_client.submit_batch(job, Path("/tmp"))
+        batch_id = await anthropic_batch_client.submit_batch(job, Path("/tmp"))
         
         assert batch_id == "batch_abc123"
         anthropic_batch_client._client.post.assert_called_once()

@@ -91,7 +91,7 @@ async def initialize_system(config):
         registry, session_service = init_service.initialize_for_cli()
         logger.info(f"Initialization completed. Registry has {len(registry.list())} servers: {registry.list()}")
         
-        # Start batch queue manager async tasks (if it was created)
+        # Does nothing unless a model runs through the batch API
         await init_batch_system(config)
         
         return registry, session_service

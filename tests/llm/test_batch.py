@@ -20,7 +20,6 @@ import pytest
 from agent_system.llm.batch.models import (
     BatchJob,
     BatchRequest,
-    BatchResult,
     BatchStatus,
 )
 from agent_system.llm.batch.queue_manager import BatchQueueManager
@@ -145,41 +144,6 @@ class TestBatchJob:
         
         job.status = BatchStatus.EXPIRED
         assert job.is_terminal is True
-
-
-class TestBatchResult:
-    """Tests for BatchResult model."""
-    
-    def test_success_result(self):
-        """Test successful batch result."""
-        result = BatchResult(
-            request_id="req_123",
-            custom_id="custom_123",
-            response={
-                "choices": [{
-                    "message": {
-                        "role": "assistant",
-                        "content": "Hello!",
-                    }
-                }]
-            },
-        )
-        
-        assert result.request_id == "req_123"
-        assert result.response is not None
-        assert result.error is None
-    
-    def test_error_result(self):
-        """Test error batch result."""
-        result = BatchResult(
-            request_id="req_456",
-            custom_id="custom_456",
-            error={"message": "Rate limit exceeded"},
-        )
-        
-        assert result.request_id == "req_456"
-        assert result.response is None
-        assert result.error is not None
 
 
 # ==============================================================================
@@ -1304,7 +1268,7 @@ class TestBatchQueueManager:
         )
         job.provider_job_id = "batch_expired_max"
         job.status = BatchStatus.IN_PROGRESS
-        job.retry_count = 3  # Already at max (manager._max_retries is 3)
+        job.retry_count = 3  # Already at max (BatchProviderConfig.max_retries is 3)
         
         manager._active_jobs[job.job_id] = job
         
@@ -1335,11 +1299,10 @@ class TestBatchQueueManager:
 
     @pytest.mark.asyncio
     async def test_completed_job_results_download_failure(self, mock_config, tmp_path):
-        """Test that a completed job is properly finalized even if results download fails.
-        
-        This tests the fix for the bug where a job could get stuck in _active_jobs
-        with status=COMPLETED forever if get_batch_results() raised an exception.
-        """
+        """A completed job whose results cannot be fetched ends as failed after a number of polls:
+        neither at the first failure nor never."""
+        from agent_system.llm.batch.queue_manager.polling import RESULTS_ATTEMPTS
+
         mock_config.providers = MagicMock()
         mock_config.providers.gemini = None
         mock_config.providers.openai = MagicMock()
@@ -1385,7 +1348,9 @@ class TestBatchQueueManager:
         )
         manager.register_batch_client("openai", mock_client)
         
-        # Poll the job - should handle the error gracefully
+        for _ in range(RESULTS_ATTEMPTS - 1):
+            await manager._poll_job(job)
+        assert manager._active_jobs == {job.job_id: job} and not future.done()
         await manager._poll_job(job)
         
         # Verify job was moved to completed_jobs (not stuck in active_jobs)
@@ -1581,6 +1546,29 @@ class TestBatchLLMClient:
 
         assert result["finish_reason"] == "content_filter"
         assert result["usage"] == {"prompt_tokens": 3, "completion_tokens": 0}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("content", [None, ""])
+    async def test_chat_without_text_is_an_empty_answer(
+        self, mock_underlying_client, mock_queue_manager, batch_provider_config, content
+    ):
+        """An answer cut off while still thinking has no text; a caller of chat() writes what it
+        gets into a history or a summary."""
+        from agent_system.llm.batch.batch_client import BatchLLMClient
+        from agent_system.llm.models import ChatMessage
+
+        mock_queue_manager.submit_request = AsyncMock(return_value={
+            "choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": "length"}],
+        })
+        client = BatchLLMClient(
+            underlying_client=mock_underlying_client,
+            queue_manager=mock_queue_manager,
+            batch_provider_config=batch_provider_config,
+            model_name="gpt-4",
+            batch_provider="openai",
+        )
+
+        assert await client.chat([ChatMessage(role="user", content="Hello")]) == ""
 
     @pytest.mark.asyncio
     async def test_fallback_on_batch_failure(

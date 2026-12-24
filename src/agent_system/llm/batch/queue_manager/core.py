@@ -9,6 +9,10 @@ recovers a stalled queue), and the batch monitor and the tests read that state
 off the manager itself. This base holds it -- `__init__` -- together with the
 status reports to the waiting callers and the access to the batch clients,
 which every part needs.
+
+All of it runs on one event loop: between two awaits nothing else changes the
+state, so it needs no locks. After an await a job may have been ended by its
+callers (`BatchJob.cancel_requested`), so a step looks again before it goes on.
 """
 
 from __future__ import annotations
@@ -17,14 +21,16 @@ import asyncio
 import logging
 from collections import defaultdict
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set, TYPE_CHECKING
+from typing import Any, Callable, Coroutine, Dict, List, Optional, Set, TYPE_CHECKING
 
+from agent_system.config.models import BatchProviderConfig
 from agent_system.paths import data_path, resolve_data_path
+from ..job_tracker import get_job_tracker
 from ..models import BatchJob, BatchRequest, BatchMetrics
 from .clients import BatchClientRegistry
 
 if TYPE_CHECKING:
-    from agent_system.config.models import BatchSystemConfig, BatchProviderConfig
+    from agent_system.config.models import BatchSystemConfig
 
 logger = logging.getLogger(__name__)
 
@@ -37,18 +43,14 @@ class _BatchQueueCore:
         batch_system_config: Optional["BatchSystemConfig"] = None,
         storage_path: Optional[Path] = None,
     ):
-        """Initialize the batch queue manager.
-        
+        """
         Args:
-            batch_system_config: Global batch system configuration
-            storage_path: Path for storing batch files (overrides config.storage_path)
+            batch_system_config: The ``batch`` section; without one every provider has the defaults
+            storage_path: Directory for the batch files; comes before the config's
         """
         self.batch_system_config = batch_system_config
         
-        # Determine storage path
-        # Resolved either way: the callers pass Path(config.storage_path), and
-        # the model's own default ("data/batch_jobs") never passed the loader
-        # that moves configured paths.
+        # Resolved here too: the config loader moves configured paths, not the model's own default
         if storage_path:
             self.storage_path = resolve_data_path(storage_path)
         elif batch_system_config:
@@ -57,98 +59,60 @@ class _BatchQueueCore:
             self.storage_path = data_path("batch_jobs")
         self.storage_path.mkdir(parents=True, exist_ok=True)
         
-        # Per-provider configurations — every configured provider, whatever
-        # it is called. This used to copy `gemini` and `openai` by name, so
-        # `anthropic` (added later) never arrived here at all: the exact cost
-        # of naming providers in core code.
+        # Settings by batch provider name (settings_for)
         self._provider_configs: Dict[str, "BatchProviderConfig"] = dict(
             (batch_system_config.providers if batch_system_config else None) or {})
-
-        # Default configuration values (can be overridden per-provider)
-        # These are used for queue management and polling
-        self._collection_window = 10.0  # seconds
-        self._max_requests = 100
-        self._poll_interval = 10.0  # seconds
-        self._max_wait_hours = 24.0
-        self._max_retries = 3
-
-        # KNOWN GAP, not an oversight: these knobs are configured PER PROVIDER
-        # but applied GLOBALLY — one polling loop serves all providers, so the
-        # first entry's values win for everyone (anthropic's poll_interval of
-        # 30s never applies while gemini is configured). Closing it means
-        # per-provider timing in the polling loop, i.e. a change in production
-        # batch behaviour, not a rename. Left as it always was; the config
-        # comment says which entry decides.
-        for provider_config in self._provider_configs.values():
-            self._collection_window = provider_config.collection_window_seconds
-            self._max_requests = provider_config.max_requests_per_batch
-            self._poll_interval = provider_config.poll_interval_seconds
-            self._max_wait_hours = provider_config.max_wait_hours
-            self._max_retries = provider_config.max_retries
-            break
+        self._default_config = BatchProviderConfig()
         
-        # Request queues by model
+        # Requests waiting for their batch, by "provider:model"
         self._queues: Dict[str, List[BatchRequest]] = defaultdict(list)
-        self._queue_locks: Dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         
-        # Active batch jobs
+        # The jobs submitted or being submitted, by job_id
         self._active_jobs: Dict[str, BatchJob] = {}
-        self._jobs_lock = asyncio.Lock()
         
-        # Completed job results cache (LRU with max size to prevent memory leak)
+        # The jobs that ended last, for the batch monitor
         self._completed_jobs: Dict[str, BatchJob] = {}
-        self._max_completed_jobs = 100  # Keep last 100 completed jobs for debugging
+        self._max_completed_jobs = 100
         
-        # Request futures (for callers waiting on results)
+        # By request_id, each until the request ends: the future its caller waits on, the job that
+        # carries it, and where to report its progress
         self._request_futures: Dict[str, asyncio.Future] = {}
+        self._request_to_job: Dict[str, str] = {}
+        self._request_status_scopes: Dict[str, Any] = {}
         
-        # Request to job mapping (for cancellation)
-        self._request_to_job: Dict[str, str] = {}  # request_id -> job_id
-        
-        # Status scopes for requests (for progress reporting)
-        self._request_status_scopes: Dict[str, Any] = {}  # request_id -> status_scope
-        
-        # Background tasks
+        # The collecting tasks, by queue key
         self._submission_tasks: Dict[str, asyncio.Task] = {}
         # Immediate submissions (queue full): held so they are not collected mid-run
         self._immediate_submit_tasks: Set[asyncio.Task] = set()
+        # Submits and cancels under way at a provider (_see_through)
+        self._provider_calls: Set[asyncio.Task] = set()
         self._polling_task: Optional[asyncio.Task] = None
+        self._upkeep_task: Optional[asyncio.Task] = None
+        self._settling_task: Optional[asyncio.Task] = None
         self._running = False
         
-        # Batch clients by provider (set by register_batch_client and
-        # register_batch_client_factory)
         self._client_registry = BatchClientRegistry()
         
-        # Metrics
         self._metrics = BatchMetrics()
         
-        # Track last status per job to avoid duplicate messages
-        self._last_job_status: Dict[str, str] = {}  # job_id -> last_status_message
-        
-        logger.info(
-            f"BatchQueueManager initialized: "
-            f"window={self._collection_window}s, "
-            f"max_requests={self._max_requests}, "
-            f"poll_interval={self._poll_interval}s"
-        )
+        logger.info("BatchQueueManager initialized for providers: %s", list(self._provider_configs))
+    
+    def settings_for(self, provider: str) -> BatchProviderConfig:
+        """The batch settings of a provider (``batch.providers.<name>``); the defaults for one without an entry."""
+        return self._provider_configs.get(provider, self._default_config)
+    
+    @staticmethod
+    def _runs(task: Optional[asyncio.Task]) -> bool:
+        """Whether a background task still works. One left on an event loop that has ended does not, done or
+        not: a process may call asyncio.run more than once."""
+        return task is not None and not task.done() and task.get_loop() is asyncio.get_running_loop()
     
     async def _report_job_status(self, job: "BatchJob", message: str) -> None:
-        """Report status update for all requests in a job.
-        
-        Only sends if message changed since last update for this job.
-        
-        Args:
-            job: The batch job
-            message: Status message
-        """
-        # Skip duplicate messages
-        last_status = self._last_job_status.get(job.job_id)
-        if last_status == message:
+        """Tell everybody waiting for the job, unless it is what they were told last."""
+        if job.reported == message:
             return
-        self._last_job_status[job.job_id] = message
-        
-        # Send to all requests' status scopes
-        for request in (job.requests or []):
+        job.reported = message
+        for request in job.requests:
             status_scope = self._request_status_scopes.get(request.request_id)
             if status_scope:
                 try:
@@ -156,33 +120,53 @@ class _BatchQueueCore:
                 except Exception:
                     pass  # Never let status reporting break batch processing
 
-    def register_batch_client(self, provider: str, client: Any) -> None:
-        """Register a batch client for a batch provider name.
+    async def _see_through(self, work: Coroutine[Any, Any, None]) -> None:
+        """Await *work*, which goes on to its end even when the caller is cancelled meanwhile.
 
-        Args:
-            provider: Batch provider name as configured (`batch_provider:`)
-            client: Batch client instance from that provider's plugin
+        For what changes a job at its provider: once the call is out the provider acts on it, and
+        only its answer tells what is running there. `stop` waits for what is still under way.
         """
+        task = asyncio.create_task(work)
+        self._provider_calls.add(task)
+        task.add_done_callback(self._provider_calls.discard)
+        await asyncio.shield(task)
+
+    async def _cancel_at_provider(self, job: BatchJob) -> None:
+        """Cancel a job where it runs, unless that is done. It leaves the tracker only when the provider
+        confirmed it: one that may still run, and bill, stays there to be cancelled again
+        (`BatchQueueManager.settle_left_jobs`)."""
+        if job.cancel_confirmed:
+            return
+        try:
+            await self._client_for(job.provider).cancel_batch(job.provider_job_id)
+        except Exception as e:
+            logger.error("Failed to cancel batch job %s at %s, it stays tracked: %s",
+                         job.provider_job_id, job.provider, e)
+            return
+        job.cancel_confirmed = True
+        await self._untrack(job)
+
+    async def _untrack(self, job: BatchJob) -> None:
+        """Forget a job that is over at the provider: there is nothing left to cancel there."""
+        tracker = get_job_tracker()
+        if tracker:
+            await tracker.remove_job(job.provider, job.provider_job_id)
+
+    def register_batch_client(self, provider: str, client: Any) -> None:
+        """Register the client of a batch provider, named as configured (``batch_provider:``)."""
         self._client_registry.register(provider, client)
 
     def register_batch_client_factory(self, provider: str, factory: Callable[[], Any]) -> None:
-        """Register a batch provider whose client is built on first use.
+        """Register a batch provider whose client is built on first use: building it imports an SDK
+        (about a second), which a process without a batch request should not pay for.
 
-        Building a backend imports its SDK (google.genai: ~1.1 s, 88 MB) and
-        opens an HTTP client; done eagerly for every configured provider that
-        was paid at EVERY process start -- each ``agent-cli run`` included --
-        whether or not a batch request ever followed. ``factory`` returns the
-        client, or None when the provider cannot come up (no API key); the
-        first ``_client_for`` resolves it and registers it like
-        ``register_batch_client`` would.
+        ``factory`` returns the client, or None when the provider cannot come up (no API key).
         """
         self._client_registry.register_factory(provider, factory)
 
     def has_batch_client(self, provider: str) -> bool:
-        """Whether a request for ``provider`` can be served. Resolves the
-        client: a submit IS first use, and a provider whose factory declines
-        (no key) must be refused here, before the request is queued and sits
-        out the collection window."""
+        """Whether a request for ``provider`` can be served. Builds the client: one whose factory
+        declines must be refused before the request is queued and sits out the collection window."""
         return self._client_for(provider) is not None
 
     def batch_providers(self) -> list[str]:
@@ -190,20 +174,24 @@ class _BatchQueueCore:
         return self._client_registry.providers()
 
     def _client_for(self, provider: str) -> Any:
-        """The provider's client, built on first use; None if there is none
-        (`BatchClientRegistry.client_for`). Never raises."""
+        """The provider's client, built on first use; None if there is none. Never raises."""
         return self._client_registry.client_for(provider)
 
     if TYPE_CHECKING:
-        # The parts call each other through self. Declared for the type
-        # checker only; _QueueSubmission, _JobPolling and _JobOutcome implement them.
+        # The parts call each other through self: _QueueSubmission, _JobPolling and _JobOutcome
+        # implement these
         def _ensure_polling_started(self) -> None: ...
 
-        async def _check_stale_queues(self) -> None: ...
+        def _ensure_upkeep_started(self) -> None: ...
+
+        def _check_stale_queues(self) -> None: ...
+
+        async def _send_to_provider(self, job: BatchJob, announcement: str) -> None: ...
 
         async def _process_results(self, job: BatchJob, results: List[Dict[str, Any]]) -> None: ...
 
-        async def _complete_job(
-            self, job: BatchJob, propagate_error: Optional[Exception] = None) -> None: ...
+        async def _complete_job(self, job: BatchJob, cause: Optional[Exception] = None) -> None: ...
+
+        async def _end_cancelled(self, job: BatchJob) -> None: ...
 
         async def cancel_request(self, request_id: str) -> bool: ...

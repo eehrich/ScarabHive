@@ -25,9 +25,7 @@ class BatchClientRegistry:
     def register(self, provider: str, client: Any) -> None:
         """Register *client* under *provider* (`BatchQueueManager.register_batch_client`)."""
         self._clients[provider] = client
-        # The tracker is keyed by THIS name (add_job in _submit_batch), so the
-        # client must not carry its own idea of what it is called — startup
-        # cancellation looks its jobs up by exactly this key.
+        # The key of its jobs in the tracker (`BatchProviderClient.provider_name`)
         client.provider_name = provider
         logger.info(f"Registered batch client for provider: {provider}")
 
@@ -46,9 +44,7 @@ class BatchClientRegistry:
         outcome is logged once and the factory is forgotten, so neither the
         poll loop nor the next submit repeats the attempt every time.
 
-        Never raises: this runs inside _submit_batch, after the job is in
-        _active_jobs -- an exception there is swallowed by the collection
-        task and leaves the caller waiting for its full timeout."""
+        Never raises: every caller treats a provider without a client itself."""
         client = self._clients.get(provider)
         if client is not None:
             return client
@@ -66,3 +62,11 @@ class BatchClientRegistry:
         client.provider_name = provider
         self._clients[provider] = client
         return client
+
+    async def close(self) -> None:
+        """Close every client that was built. One that fails is logged and stops none of the others."""
+        for provider, client in self._clients.items():
+            try:
+                await client.close()
+            except Exception as e:
+                logger.warning("Closing the %s batch client failed: %s", provider, e)

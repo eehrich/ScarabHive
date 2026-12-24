@@ -48,7 +48,7 @@ async def test_finished_jobs_are_not_cancelled(client):
     client.get_batch_status = AsyncMock(side_effect=lambda job: statuses[job])
     client.cancel_batch = AsyncMock()
 
-    with patch("plugins.llm_gemini.gemini_batch.get_job_tracker",
+    with patch("agent_system.llm.batch.base.get_job_tracker",
                return_value=_tracker(statuses)):
         cancelled = await client.cancel_all_pending_batches()
 
@@ -68,7 +68,7 @@ async def test_running_jobs_are_still_cancelled(client):
     client.get_batch_status = AsyncMock(side_effect=lambda job: statuses[job])
     client.cancel_batch = AsyncMock()
 
-    with patch("plugins.llm_gemini.gemini_batch.get_job_tracker",
+    with patch("agent_system.llm.batch.base.get_job_tracker",
                return_value=_tracker(statuses)):
         cancelled = await client.cancel_all_pending_batches()
 
@@ -107,7 +107,7 @@ class TestTheContractBetweenTheTwoSides:
             return_value=self._job("JOB_STATE_RUNNING"))
         client.cancel_batch = AsyncMock()
 
-        with patch("plugins.llm_gemini.gemini_batch.get_job_tracker",
+        with patch("agent_system.llm.batch.base.get_job_tracker",
                    return_value=_tracker(["batches/x"])):
             cancelled = await client.cancel_all_pending_batches()
 
@@ -120,7 +120,7 @@ class TestTheContractBetweenTheTwoSides:
             return_value=self._job("JOB_STATE_SUCCEEDED"))
         client.cancel_batch = AsyncMock()
 
-        with patch("plugins.llm_gemini.gemini_batch.get_job_tracker",
+        with patch("agent_system.llm.batch.base.get_job_tracker",
                    return_value=_tracker(["batches/x"])):
             cancelled = await client.cancel_all_pending_batches()
 
@@ -137,7 +137,7 @@ async def test_every_job_leaves_the_tracker(client):
     client.cancel_batch = AsyncMock()
     tracker = _tracker(["a", "b"])
 
-    with patch("plugins.llm_gemini.gemini_batch.get_job_tracker",
+    with patch("agent_system.llm.batch.base.get_job_tracker",
                return_value=tracker):
         await client.cancel_all_pending_batches()
 

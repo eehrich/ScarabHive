@@ -7,6 +7,7 @@ from typing import Any
 
 import httpx
 
+from agent_system.llm.batch.base import BatchNotFoundError
 from agent_system.llm.models import LLMQuotaExhaustedError, LLMRateLimitError
 
 from .http_status import retry_after_seconds
@@ -31,7 +32,8 @@ def raise_for_batch_status(response: httpx.Response, operation: str, *,
     429 is LLMQuotaExhaustedError when the body names an account cap (quota_exhausted), else
     LLMRateLimitError with the Retry-After the server sent (seconds or an
     HTTP date; an unreadable one is no hint, never a ValueError that hides the
-    429). Anything else is a RuntimeError naming the operation.
+    429). 404 is BatchNotFoundError, a RuntimeError: the batch asked for is gone.
+    Anything else is a RuntimeError naming the operation.
     """
     if response.status_code == 200:
         return
@@ -43,4 +45,5 @@ def raise_for_batch_status(response: httpx.Response, operation: str, *,
             provider=provider, model=model,
             retry_after=retry_after_seconds(response.headers.get("retry-after")),
             message=f"{operation}: {response.text}")
-    raise RuntimeError(f"{operation}: {response.status_code} {response.text}")
+    kind = BatchNotFoundError if response.status_code == 404 else RuntimeError
+    raise kind(f"{operation}: {response.status_code} {response.text}")

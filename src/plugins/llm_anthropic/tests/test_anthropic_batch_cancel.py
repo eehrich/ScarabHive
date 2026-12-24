@@ -37,7 +37,7 @@ def _tracker(job_ids):
 async def _cancel_with(client, statuses):
     client.get_batch_status = AsyncMock(side_effect=lambda job: statuses[job])
     client.cancel_batch = AsyncMock()
-    with patch("plugins.llm_anthropic.anthropic_batch.get_job_tracker",
+    with patch("agent_system.llm.batch.base.get_job_tracker",
                return_value=_tracker(statuses)):
         cancelled = await client.cancel_all_pending_batches()
     return cancelled, client.cancel_batch
@@ -75,7 +75,7 @@ async def test_an_unregistered_client_does_not_guess_a_tracker_key(client):
     how the openai -> openai_httpx rename lost every tracked job."""
     client.provider_name = ""
     tracker = _tracker(["x"])
-    with patch("plugins.llm_anthropic.anthropic_batch.get_job_tracker",
+    with patch("agent_system.llm.batch.base.get_job_tracker",
                return_value=tracker):
         assert await client.cancel_all_pending_batches() == 0
     tracker.get_tracked_jobs.assert_not_awaited()

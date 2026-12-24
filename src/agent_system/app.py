@@ -44,7 +44,7 @@ from .tools.base import ToolServerRegistry
 from .utils.logging import setup_role_logging, unblock_console
 from .services.initialization_service import apply_ssl_verify_to_environment
 from .tools.integration import initialize_tools, shutdown_tools
-from .llm.batch.initialization import init_batch_system, shutdown_batch_system, start_batch_queue_manager
+from .llm.batch.initialization import init_batch_system, shutdown_batch_system
 
 # Import services
 from .services import ConfigService, ToolServerService, ToolService
@@ -140,20 +140,6 @@ from .llm.capabilities import capability_model_name  # noqa: E402,F401
 
 static_path = STATIC_DIR
 
-# Batch queue manager - uses centralized initialization from llm.batch.initialization
-
-
-async def _init_batch_queue_manager(config, logger):
-    """Initialize batch queue manager if any model has batch enabled.
-    
-    Delegates to the centralized init_batch_system() utility function
-    which can be reused by CLI and other entry points.
-    """
-    await init_batch_system(config, custom_logger=logger)
-
-
-# Note: _register_batch_clients is now in llm.batch.initialization module
-
 
 async def _stop_runs_at(stop: asyncio.Event) -> None:
     """Once ``stop`` is set (app_state.shutdown_event, set as the stop signal arrives): cancel every run with the
@@ -170,14 +156,6 @@ async def _stop_runs_at(stop: asyncio.Event) -> None:
     # look at its token is cut within shutdown_window, while uvicorn still waits for the request it answers.
     cancellation.cancel_new(SHUTDOWN, force_within=SHUTDOWN_FORCE_SECONDS)
     cancellation.cancel_all(SHUTDOWN, force_within=SHUTDOWN_FORCE_SECONDS)
-
-
-async def _shutdown_batch_queue_manager(logger):
-    """Stop the batch queue manager during shutdown.
-
-    Delegates to the centralized shutdown_batch_system() utility function.
-    """
-    await shutdown_batch_system(custom_logger=logger)
 
 
 def _build_entry_agent(entry_name: str, config, registry, session_service):
@@ -340,9 +318,7 @@ def build_app(config_path: Optional[str] = None) -> FastAPI:
         logger = logging.getLogger(__name__)
         logger.info("Starting tool integration initialization...")
         try:
-            # Start the Batch Queue Manager (async operations: register providers, start background tasks)
-            # The manager was already created and registered in build_app() sync section
-            await start_batch_queue_manager(config, custom_logger=logger)
+            await init_batch_system(config, custom_logger=logger)
             
             tool_integration = await initialize_tools(config, app)
             app_state.tool_integration = tool_integration
@@ -568,8 +544,7 @@ def build_app(config_path: Optional[str] = None) -> FastAPI:
                 await stop_memory_profiling()
                 logger.info("Memory profiling stopped")
             
-            # Shutdown batch queue manager first
-            await _shutdown_batch_queue_manager(logger)
+            await shutdown_batch_system(custom_logger=logger)
             
             await shutdown_tools()
             logger.info("tool integration shut down during lifespan")
@@ -634,7 +609,6 @@ def build_app(config_path: Optional[str] = None) -> FastAPI:
 
     # Bootstrap tool servers and plugin registry using InitializationService
     # This handles bootstrap_servers() and session_service injection
-    # Note: Batch queue manager is created lazily by get_batch_queue_manager() when first needed
     registry = ToolServerRegistry()
     if not app_state.tool_integration or not app_state.tool_integration.servers_bootstrapped:
         # Use InitializationService for consistent bootstrap + injection

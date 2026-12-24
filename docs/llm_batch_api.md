@@ -93,23 +93,56 @@ Models that use batch processing have `provider: batch` and specify which batch 
 | `poll_interval_seconds` | float | `10.0` | How often to check batch status |
 | `max_wait_hours` | float | `24.0` | Max time to wait for batch completion |
 | `max_retries` | int | `3` | Resubmits of a job the provider cancelled or expired, or that hit the local `max_wait_hours` -- the worst-case wait is `max_wait_hours × (max_retries + 1)` |
-| `cancel_on_startup` | bool | `true` | Cancel pending batches on system startup |
+| `cancel_on_startup` | bool | `true` | Cancel the jobs that ended processes left running at this provider; with `false` they are followed to their end instead (see "Jobs across restarts") |
 | `fallback_to_sync` | bool | `false` | Fall back to sync API if batch fails |
 
-**Known gap:** `collection_window_seconds`, `max_requests_per_batch`,
-`poll_interval_seconds`, `max_wait_hours` and `max_retries` are read per
-provider but applied globally: one polling loop serves every provider and
-the FIRST configured provider's values win (`queue_manager/core.py`). See
-`docs/refactoring_plan.md`.
+Each provider's jobs follow its own entry.
+
+An agent waits for one answer at most as long as its `llm_task_max_iterations`
+allow (24 hours by default): a batch that takes longer, retries included, needs
+a higher value there.
 
 #### Model Settings
 
 | Option | Type | Description |
 |--------|------|-------------|
 | `provider` | str | Must be `"batch"` for batch models |
-| `batch_provider` | str | Which batch API: `"gemini"`, `"openai"`, `"openai_httpx"` or `"anthropic"` |
+| `batch_provider` | str | Which batch API: `"gemini"`, `"openai"`, `"openai_httpx"`, `"openai_responses"` or `"anthropic"` |
 | `model` | str | The underlying model name |
 | `api_key` | str | API key for the provider |
+
+## What Becomes of a Job
+
+| What happens | What follows |
+|--------------|--------------|
+| The submit fails | A rate limit, a spent quota, a server error and an unreachable endpoint reach the agent loop as such, which changes to a fallback profile; any other failure is a `RuntimeError`. With `fallback_to_sync` everything but a rate limit, a spent quota and an endpoint known to be dead goes to the sync API first |
+| A status call fails | Nothing: it says nothing about the job, the next poll asks again |
+| The provider does not know the job any more (two 404s in a row) | Submitted again, up to `max_retries` |
+| The provider let it expire or cancelled it | The answers it got to are handed out; the other requests whose callers still wait are submitted again, up to `max_retries` |
+| It runs longer than `max_wait_hours` | Cancelled at the provider. Once that took effect it is treated like an expired one: the answers it got to are handed out, the rest is submitted again. Without an end, or any answer, half an hour later it is given up |
+| The provider says "failed" | Its callers get the error |
+| It is done, but fetching the results fails | Fetched again at the next polls, 10 times in all; polls whose status call fails do not count |
+| One caller gives up | The job goes on for the others; with the last one it is cancelled at the provider |
+
+### Jobs across restarts
+
+A job is tracked from the moment the provider named it until the provider
+confirmed its end. A cancel that did not arrive keeps it tracked, and is tried
+again every minute.
+
+Every process has a tracker file of its own in `storage_path`
+(`tracked_batch_jobs.<process>.json`), so the API server and any number of
+command-line runs share a data directory without touching each other's jobs.
+At its start, and every minute from then on, a process takes over the files of
+processes that have ended and cancels their jobs or follows them
+(`cancel_on_startup`). A process it cannot see, such as one in another container
+on the same volume, counts as ended once its file was not touched for five
+minutes. Batches that other systems run with the same API key are never touched.
+
+A stop cancels the jobs that callers still wait for. It waits a few seconds for
+submits and cancels under way; what does not get through stays tracked for the
+next start. A submit that the process does not live to see answered creates a job
+nobody here knows of: it runs to its end and is billed.
 
 ## API Reference
 
@@ -135,13 +168,12 @@ manager.register_batch_client("gemini", gemini_client)
 # Start background tasks
 await manager.start()
 
-# Submit request (returns Future)
+# Submit a request and wait for its answer
 result = await manager.submit_request(
     model="gpt-4o",
     provider="openai",  # batch_provider from config
     messages=[{"role": "user", "content": "Hello"}],
     tools=[...],  # optional
-    custom_id="my-request-1",  # optional
     timeout=3600,  # optional, in seconds
 )
 
@@ -199,7 +231,7 @@ results = await client.get_batch_results(job)
 ### Data Models
 
 ```python
-from agent_system.llm.batch import BatchRequest, BatchJob, BatchResult, BatchStatus
+from agent_system.llm.batch import BatchRequest, BatchJob, BatchStatus
 
 # Create a request
 request = BatchRequest(
@@ -229,7 +261,7 @@ BatchStatus.IN_PROGRESS   # Processing
 BatchStatus.COMPLETED     # Done successfully
 BatchStatus.FAILED        # Error occurred
 BatchStatus.EXPIRED       # Exceeded max_wait_hours
-BatchStatus.CANCELLED     # Manually cancelled
+BatchStatus.CANCELLED     # Given up by its callers, or cancelled by the provider
 ```
 
 ## OpenAI Batch API Details
@@ -274,20 +306,16 @@ Reference: https://ai.google.dev/gemini-api/docs/batch
 Process thousands of documents overnight:
 
 ```python
-# Configure batch model in llm.yaml
-# Use high collection_window for maximum batching
-
-results = []
-for doc in documents:
-    future = await manager.submit_request(
-        model="gpt-4o-batch",
+# submit_request returns the answer, not a future: requests that are to share a
+# batch must wait side by side. model is the provider's name for it.
+responses = await asyncio.gather(*(
+    manager.submit_request(
+        model="gpt-4o",
         provider="openai",
         messages=[{"role": "user", "content": f"Analyze: {doc}"}],
     )
-    results.append(future)
-
-# Wait for all results
-responses = await asyncio.gather(*results)
+    for doc in documents
+))
 ```
 
 ### Cost-Sensitive Workflows
@@ -298,34 +326,33 @@ Route non-urgent requests to batch:
 async def process_request(message, urgent=False):
     if urgent:
         # Use sync API
-        return await llm_client.chat(message)
+        return await llm_client.chat([message])
     else:
         # Use batch API (50% cheaper)
         return await batch_manager.submit_request(
-            model="gpt-4o-batch",
+            model="gpt-4o",
             provider="openai",
-            messages=[message],
+            messages=[message.model_dump(mode="json")],
         )
 ```
 
 ### Research and Data Pipeline
 
-Batch processing for research pipelines:
+Results are handed out as they complete; the manager shows what is under way:
 
 ```python
-# Submit all research queries
-for query in research_queries:
-    await manager.submit_request(
-        model="gemini-flash-batch",
+answers = [
+    asyncio.create_task(manager.submit_request(
+        model="gemini-2.5-flash",
         provider="gemini",
         messages=[{"role": "user", "content": query}],
-        custom_id=f"research-{query.id}",
-    )
+    ))
+    for query in research_queries
+]
 
-# Results distributed as they complete
-# Monitor via metrics
-while manager.get_active_jobs() or any(manager.get_queue_sizes().values()):
-    print(f"Waiting: {len(manager.get_active_jobs())} job(s) running")
+while not all(answer.done() for answer in answers):
+    queued = sum(len(requests) for requests in manager.get_queued_requests().values())
+    print(f"{len(manager.get_active_jobs())} job(s) running, {queued} request(s) waiting for their batch")
     await asyncio.sleep(60)
 ```
 
@@ -339,9 +366,13 @@ metrics = manager.get_metrics()
 print(f"Total Jobs: {metrics.total_jobs}")
 print(f"Completed: {metrics.completed_jobs}")
 print(f"Failed: {metrics.failed_jobs}")
-print(f"Pending Requests: {metrics.total_requests - metrics.completed_requests}")
-print(f"Token Usage: {metrics.total_prompt_tokens} prompt, {metrics.total_completion_tokens} completion")
+print(f"Given up by their callers: {metrics.cancelled_jobs}")
+print(f"Seconds per job: {metrics.mean_processing_time}")  # None before the first job ended
 ```
+
+An expired job, and one the provider cancelled, counts as failed once its
+retries are used up. A job taken over from an ended process is not counted. The
+tokens of an answer are in its `usage`.
 
 ### Logging
 
@@ -356,7 +387,7 @@ Key log messages:
 - `BatchQueueManager initialized` - Manager started
 - `Batch job <job_id> submitted to openai as batch_123` - Job submitted
 - `Batch job <job_id> completed with status <status>, completed=N, failed=M` - Job finished (DEBUG)
-- `Batch job <job_id> expired after 86400s` - Job timed out
+- `Batch job <job_id> expired: <reason>. Submitting it again (1/3)` - The provider let it expire, or `max_wait_hours` passed
 
 ## Error Handling
 
@@ -384,18 +415,15 @@ except asyncio.TimeoutError:
 
 ### Cancellation
 
-```python
-# Cancel all pending batches
-cancelled = await client.cancel_all_pending_batches()
-print(f"Cancelled {cancelled} batches")
-```
+A caller that is cancelled, or whose `cancellation_token` is, gives its request
+up; the job is cancelled at the provider with its last caller.
 
 ## File Structure
 
 ```
 src/agent_system/llm/batch/
 ├── __init__.py         # Module exports
-├── base.py             # BatchProviderClient base class
+├── base.py             # BatchProviderClient: what a provider's client implements, startup cancellation
 ├── models.py           # Data models (BatchRequest, BatchJob, etc.)
 ├── queue_manager/      # Central queue manager (BatchQueueManager)
 │   ├── manager.py      # BatchQueueManager: start, job recovery, stop, metrics
@@ -405,16 +433,16 @@ src/agent_system/llm/batch/
 │   ├── polling.py      # Polling loop, job status, retries
 │   └── outcome.py      # Results, job completion, cancellation
 ├── batch_client.py     # BatchLLMClient wrapper
-├── initialization.py
-└── job_tracker.py
+├── initialization.py   # init_batch_system / shutdown_batch_system, the one manager of the process
+└── job_tracker.py      # Which jobs this installation has running, one file per process
 
 src/plugins/llm_openai_compat/openai_batch.py   # OpenAI Batch API client
 src/plugins/llm_gemini/gemini_batch.py          # Gemini Batch API client
 src/plugins/llm_anthropic/anthropic_batch.py    # Anthropic Batch API client
 
 tests/llm/
-└── test_batch.py       # Unit tests
+└── test_batch*.py      # test_batch_job_lifecycle.py drives a job from the request to its end
 
 config/
-└── llm.yaml            # Batch configuration (per model)
+└── llm.yaml            # Batch configuration (per provider) and batch models
 ```

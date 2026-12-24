@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parents[3]))
@@ -42,7 +43,7 @@ async def _cancel_with(client, statuses):
     tracker = _tracker(statuses)
     client.get_batch_status = AsyncMock(side_effect=lambda job: statuses[job])
     client.cancel_batch = AsyncMock()
-    with patch("plugins.llm_openai_compat.openai_batch.get_job_tracker",
+    with patch("agent_system.llm.batch.base.get_job_tracker",
                return_value=tracker):
         cancelled = await client.cancel_all_pending_batches()
     return cancelled, client.cancel_batch, tracker
@@ -79,7 +80,35 @@ async def test_an_unregistered_client_does_not_guess_a_tracker_key(client):
     rename lost every tracked job."""
     client.provider_name = ""
     tracker = _tracker(["x"])
-    with patch("plugins.llm_openai_compat.openai_batch.get_job_tracker",
+    with patch("agent_system.llm.batch.base.get_job_tracker",
                return_value=tracker):
         assert await client.cancel_all_pending_batches() == 0
     tracker.get_tracked_jobs.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer, still_tracked", [
+    (httpx.Response(404, text="No batch with that id"), set()),
+    (httpx.Response(500, text="try later"), {"batch_1"}),
+    (httpx.ConnectError("no network"), {"batch_1"}),
+])
+async def test_a_batch_leaves_the_tracker_only_on_the_providers_word(tmp_path, answer, still_tracked):
+    """Dropped after any error, a start without network forgets jobs that run on and bill."""
+    from agent_system.llm.batch.job_tracker import BatchJobTracker
+
+    def respond(request):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    client = OpenAIBatchClient(api_key="k")
+    client.provider_name = "openai_httpx"
+    await client._client.aclose()
+    client._client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    tracker = BatchJobTracker(tmp_path)
+    await tracker.add_job("openai_httpx", "batch_1")
+    with patch("agent_system.llm.batch.base.get_job_tracker", return_value=tracker):
+        assert await client.cancel_all_pending_batches() == 0
+    await client.close()
+
+    assert await tracker.get_tracked_jobs("openai_httpx") == still_tracked

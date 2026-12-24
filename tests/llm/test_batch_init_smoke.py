@@ -1,16 +1,8 @@
-"""Every batch bootstrap entry point must survive the config shape.
+"""The start of the batch system against the shapes the config can have.
 
-`llm_system.batch.providers` became a Dict (the provider vocabulary belongs
-to the plugins, not to a model with one field per provider). Two of the three
-entry points in initialization.py were migrated with it, `init_batch_system`
-was not — and nothing here covered it, so a full green suite hid an
-AttributeError on every CLI and plugin bootstrap:
-
-    providers_config.gemini.enabled  ->  'dict' object has no attribute 'gemini'
-
-Six call sites reach that function, two of them (an audio pipeline
-and a polish pipeline of further plugins) with no exception handler,
-where it takes `bootstrap_servers` and the hook registration down with it.
+`llm_system.batch.providers` is a dict (the provider vocabulary belongs to the
+plugins). Some callers of `init_batch_system` have no exception handler: raised
+there, a mistake about that shape takes the whole bootstrap down.
 """
 from __future__ import annotations
 
@@ -52,71 +44,16 @@ def _config(tmp_path, *, with_batch_model=True, **providers):
     ))
 
 
-class TestEveryEntryPointSurvivesTheConfigShape:
-    """All three read `batch.providers` — they must agree on what it is."""
-
-    def test_sync_setup_runs(self, tmp_path):
-        with patch.object(initialization, "_register_batch_clients", AsyncMock()):
-            manager = initialization.setup_batch_queue_manager_sync(
-                _config(tmp_path, gemini=BatchProviderConfig(enabled=True)))
-        assert manager is not None
-
-    @pytest.mark.asyncio
-    async def test_start_runs(self, tmp_path):
-        """Starts an EXISTING manager (it creates none), so the manager is
-        registered first — otherwise the function returns before ever
-        touching batch.providers, and this would measure nothing."""
-        from agent_system.llm import factory
-
-        config = _config(tmp_path, gemini=BatchProviderConfig(
-            enabled=True, cancel_on_startup=False))
-        with patch.object(initialization, "_register_batch_clients", AsyncMock()):
-            manager = initialization.setup_batch_queue_manager_sync(config)
-        factory.set_batch_queue_manager(manager)
-        try:
-            with patch.object(initialization, "_register_batch_clients", AsyncMock()), \
-                 patch("agent_system.llm.batch.queue_manager.BatchQueueManager"
-                       ".start", AsyncMock()), \
-                 patch("agent_system.llm.batch.queue_manager.BatchQueueManager"
-                       ".recover_jobs", AsyncMock(return_value=0)) as recover:
-                await initialization.start_batch_queue_manager(config)
-            recover.assert_awaited()
-        finally:
-            factory.set_batch_queue_manager(None)
-
+class TestTheStartSurvivesTheConfigShape:
     @pytest.mark.asyncio
     async def test_init_batch_system_runs(self, tmp_path):
-        """The one that was forgotten."""
         with patch.object(initialization, "_register_batch_clients", AsyncMock()), \
              patch("agent_system.llm.batch.queue_manager.BatchQueueManager.start",
-                   AsyncMock()), \
-             patch("agent_system.llm.batch.queue_manager.BatchQueueManager"
-                   ".recover_jobs", AsyncMock(return_value=0)):
+                   AsyncMock()):
             manager = await initialization.init_batch_system(
                 _config(tmp_path, gemini=BatchProviderConfig(
                     enabled=True, cancel_on_startup=False)))
         assert manager is not None
-
-    @pytest.mark.asyncio
-    async def test_init_batch_system_reads_cancel_on_startup(self, tmp_path):
-        """Per-provider settings must be found under the provider's KEY.
-
-        `getattr(providers_dict, name, None)` returns None for every name, so
-        this stayed silently off even after the crash was fixed: no batch job
-        would ever be cancelled at startup.
-        """
-        cancelled = AsyncMock(return_value=0)
-        with patch.object(initialization, "_register_batch_clients", AsyncMock()), \
-             patch.object(initialization, "_cancel_provider_batches", cancelled), \
-             patch("agent_system.llm.batch.queue_manager.BatchQueueManager.start",
-                   AsyncMock()), \
-             patch("agent_system.llm.batch.queue_manager.BatchQueueManager"
-                   ".recover_jobs", AsyncMock(return_value=0)):
-            await initialization.init_batch_system(
-                _config(tmp_path, gemini=BatchProviderConfig(
-                    enabled=True, cancel_on_startup=True)))
-        cancelled.assert_awaited_once()
-        assert cancelled.await_args.args[1] == {"gemini"}
 
     @pytest.mark.asyncio
     async def test_no_enabled_provider_is_not_a_crash(self, tmp_path):
@@ -128,3 +65,38 @@ class TestEveryEntryPointSurvivesTheConfigShape:
         """A config that names no provider disables batch — the honest
         reading, and it must not raise on the way there."""
         assert await initialization.init_batch_system(_config(tmp_path)) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("takes", ["ssl_verify", "keywords", "entry only"])
+async def test_the_backend_gets_the_networks_ssl_verify(tmp_path, monkeypatch, takes):
+    """A plugin whose factory takes the model entry alone is built as before."""
+    from unittest.mock import MagicMock
+
+    from agent_system.config.models.system import NetworkConfig
+    from agent_system.llm import registry
+
+    built = []
+
+    def with_ssl_verify(cfg, ssl_verify=None):
+        built.append((cfg.model, ssl_verify))
+        return MagicMock(close=AsyncMock())
+
+    def with_keywords(cfg, **kwargs):
+        return with_ssl_verify(cfg, **kwargs)
+
+    def with_entry_only(cfg):
+        built.append((cfg.model,))
+        return MagicMock(close=AsyncMock())
+
+    factories = {"ssl_verify": with_ssl_verify, "keywords": with_keywords, "entry only": with_entry_only}
+    monkeypatch.setattr(registry, "get_batch_backend", lambda name: factories[takes])
+    config = _config(tmp_path, gemini=BatchProviderConfig(enabled=True))
+    config.network = NetworkConfig(ssl_verify=False)
+    manager = await initialization.init_batch_system(config)
+    try:
+        assert manager.has_batch_client("gemini")
+    finally:
+        await initialization.shutdown_batch_system()
+
+    assert built == ([("m",)] if takes == "entry only" else [("m", False)])

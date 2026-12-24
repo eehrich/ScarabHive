@@ -196,7 +196,8 @@ dependencies = ["my-sdk>=1.0"]
 ```
 
 - The module is always `<folder>/provider.py` with `PROVIDERS = {name: build_fn(cfg, ssl_verify)}`
-  (optional `BATCH_BACKENDS`, `TTS_PROVIDERS`). Only names declared in the manifest
+  (optional `BATCH_BACKENDS` with `build_fn(cfg)`, which gets `ssl_verify` when it has that
+  parameter, `TTS_PROVIDERS`). Only names declared in the manifest
   count; declared but not exported → `ProviderNotFoundError`.
 - Clients are built only via `create_llm_from_profile` (AST guard
   `tests/llm/test_plugin_llm_clients_full_path.py`). The core names no provider and

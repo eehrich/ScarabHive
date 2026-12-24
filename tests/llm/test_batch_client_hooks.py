@@ -175,11 +175,10 @@ async def test_a_batch_answer_is_priced_as_batch():
 
 
 @pytest.mark.asyncio
-async def test_a_streamed_sync_answer_is_priced_as_sync_with_its_latency():
+async def test_a_streaming_caller_gets_the_batch_answer():
+    """supports_streaming() says no; one who streams anyway gets the answer in one piece."""
     client, events = make_client({"assistant": {"content": "ok"}, "usage": USAGE})
-    await client.chat(MESSAGES)  # a batch answer first: the flag must turn
     chunks = [c async for c in client.chat_tools_streaming(MESSAGES, [])]
     assert chunks[-1]["type"] == "final"
-    assert client.last_was_batch is False
-    assert client._last_response_duration_ms == SYNC_LATENCY_MS
-    assert len(ends(events, "sync")) == 1
+    assert client.last_was_batch is True
+    assert len(ends(events, "batch_openai")) == 1

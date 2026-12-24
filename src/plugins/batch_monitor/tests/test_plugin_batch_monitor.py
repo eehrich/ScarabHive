@@ -49,8 +49,9 @@ async def test_without_a_batch_manager_the_endpoints_answer_503(factory, monkeyp
 @pytest.mark.asyncio
 async def test_queues_list_pending_running_and_recently_finished(factory, manager):
     answer = await factory.get_queues(None)
-    assert answer["collection_window_seconds"] == 30.0
     queues = {queue["queue_key"]: queue for queue in answer["queues"]}
+    windows = {key: queue["collection_window_seconds"] for key, queue in queues.items()}
+    assert (windows["anthropic:claude-x"], windows["mistral:large"]) == (30, 5), "not the window of its own provider"
     assert list(queues) == ["anthropic:claude-x", "gemini:flash", "mistral:large", "openai:gpt-4o"]
     assert [job["job_id"] for job in queues["anthropic:claude-x"]["jobs"]] == ["job-rec"]
     assert [job["job_id"] for job in queues["gemini:flash"]["jobs"]] == ["job-done"]
@@ -60,6 +61,15 @@ async def test_queues_list_pending_running_and_recently_finished(factory, manage
     assert unsubmitted["status"] == "pending" and unsubmitted["elapsed_seconds"] is None
     assert queues["gemini:flash"]["jobs"][0]["elapsed_seconds"] == 100
     assert queues["anthropic:claude-x"]["jobs"][0]["total_requests"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_job_taken_over_from_an_ended_process_shows_no_figures_of_its_own(factory, manager):
+    manager.recover_jobs("anthropic", ["batches/left"])
+    [job] = [job for queue in (await factory.get_queues(None))["queues"] for job in queue["jobs"]
+             if job["provider_job_id"] == "batches/left"]
+    assert job["job_id"].startswith("rec_")
+    assert (job["elapsed_seconds"], job["total_requests"], job["estimated_input_tokens"]) == (None, 0, 0)
 
 
 @pytest.mark.asyncio

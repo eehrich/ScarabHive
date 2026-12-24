@@ -20,7 +20,6 @@ import pytest
 REPO_ROOT = Path(__file__).parents[2]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from agent_system.llm.batch.base import BatchProviderClient
 from agent_system.llm.batch.models import BatchStatus
 
 
@@ -152,15 +151,3 @@ class TestUnusableEntries:
     def test_an_unknown_shape_is_not_guessed(self, anthropic):
         """A foreign payload must not be force-fitted into some shape."""
         assert anthropic.describe_listed_batch({"totally": "different"}) is None
-
-
-def test_the_base_class_skips_instead_of_guessing():
-    """A provider that lists batches but does not describe them loses
-    recovery — it does not get parsed by guesswork."""
-    class Bare(BatchProviderClient):
-        async def submit_batch(self, *a, **k): ...
-        async def get_batch_status(self, *a, **k): ...
-        async def get_batch_results(self, *a, **k): ...
-        async def cancel_batch(self, *a, **k): ...
-
-    assert Bare().describe_listed_batch({"id": "x", "status": "in_progress"}) is None

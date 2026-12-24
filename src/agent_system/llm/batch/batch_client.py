@@ -1,9 +1,4 @@
-"""Batch LLM Client Wrapper.
-
-Wraps a regular LLM client to route requests through the batch queue
-when batch processing is enabled. The wrapper is transparent to callers -
-they call the same methods but requests may be batched in the background.
-"""
+"""`BatchLLMClient`: an LLM client whose requests go through the batch queue."""
 
 from __future__ import annotations
 
@@ -13,10 +8,10 @@ import time
 from typing import Any, Dict, List, Optional, TYPE_CHECKING
 
 from ..models import (
-    CONVERTER_FIELDS, PRIVATE_MESSAGE_FIELDS, ChatMessage, LLMClient, LLMRateLimitError, LLMQuotaExhaustedError,
-    LLMConnectionError,
+    CONVERTER_FIELDS, PRIVATE_MESSAGE_FIELDS, ChatMessage, LLMClient, LLMConnectionError, LLMRateLimitError,
 )
 from ..status_mixin import LLMStatusMixin
+from .base import LOOP_ERRORS
 
 if TYPE_CHECKING:
     from .queue_manager import BatchQueueManager
@@ -27,31 +22,10 @@ logger = logging.getLogger(__name__)
 
 
 class BatchLLMClient(LLMClient, LLMStatusMixin):
-    """LLM client wrapper that routes requests through batch processing.
+    """Wraps the sync client of a model with ``provider: batch`` (built by llm.factory).
     
-    This wrapper intercepts LLM calls and:
-    1. Submits them to the BatchQueueManager
-    2. Waits for the batch to be processed
-    3. Returns the result when available
-    
-    For callers, this is transparent - they just see a longer response time.
-    The benefit is 50% cost reduction on API calls.
-    
-    Streaming is NOT supported in batch mode - we fall back to the underlying
-    client for streaming requests if fallback_to_sync is enabled.
-    
-    Usage:
-        # Created by the factory (llm.factory) when provider='batch'
-        client = BatchLLMClient(
-            underlying_client=regular_llm_client,
-            queue_manager=global_batch_manager,
-            batch_provider_config=provider_config,
-            model_name="gpt-4o",
-            batch_provider="openai"
-        )
-        
-        # Use like a normal client
-        result = await client.chat_tools(messages, tools)
+    To its caller it is a client like any other whose answers take up to hours. It does not
+    stream. With ``fallback_to_sync`` the sync client answers what the batch could not.
     """
     
     def __init__(
@@ -61,23 +35,26 @@ class BatchLLMClient(LLMClient, LLMStatusMixin):
         batch_provider_config: "BatchProviderConfig",
         model_name: str,
         batch_provider: str,
+        model_config: Any = None,
     ):
-        """Initialize the batch wrapper.
-        
+        """
         Args:
-            underlying_client: The real LLM client to use for fallback/streaming
-            queue_manager: Global batch queue manager
-            batch_provider_config: Batch provider configuration (from global batch.providers.*)
-            model_name: Name of the model (for grouping batch requests)
-            batch_provider: Batch provider name (openai, gemini)
+            underlying_client: The sync client, for the fallback
+            queue_manager: The one of the process (llm/batch/initialization.py)
+            batch_provider_config: The provider's entry under ``batch.providers``
+            model_name: The provider's name for the model; requests of one model share a batch
+            batch_provider: Batch provider name as configured (``batch_provider:``)
+            model_config: The resolved model entry (LLMModelConfig) *underlying_client* was
+                built from; travels with every request, for the batch client to build its line
+                from. Without it the requests go out with the provider's defaults
         """
         self.underlying_client = underlying_client
         self.queue_manager = queue_manager
         self.batch_provider_config = batch_provider_config
         self.model_name = model_name
         self.batch_provider = batch_provider
+        self.model_config = model_config
         
-        # Status tracking to avoid duplicate messages (LLMStatusMixin)
         self.reset_status_tracking()
 
         # Whether the last answer came from the batch attempt (False after the
@@ -85,7 +62,7 @@ class BatchLLMClient(LLMClient, LLMStatusMixin):
         # batch_provider only says what this client is, not who answered.
         self.last_was_batch = True
         
-        # Copy attributes from underlying client
+        # What others read off the client of a call
         if hasattr(underlying_client, 'context_window'):
             self.context_window = underlying_client.context_window
         if hasattr(underlying_client, 'model'):
@@ -95,7 +72,7 @@ class BatchLLMClient(LLMClient, LLMStatusMixin):
             self.prompt_cache_ttl_minutes = underlying_client.prompt_cache_ttl_minutes
 
     def set_app_title(self, title: str) -> None:
-        """Pass through to underlying client (if it supports it)."""
+        """Set it on the sync client too, which makes the fallback's requests."""
         super().set_app_title(title)
         if hasattr(self.underlying_client, "set_app_title"):
             self.underlying_client.set_app_title(title)
@@ -106,22 +83,12 @@ class BatchLLMClient(LLMClient, LLMStatusMixin):
         cancellation_token: Optional[Any] = None,
         status_scope: Optional["StatusScope"] = None
     ) -> str:
-        """Send a chat request through the batch queue.
-        
-        Args:
-            messages: Chat messages
-            cancellation_token: Optional cancellation token
-            status_scope: Optional status scope for progress reporting
-            
-        Returns:
-            Response text
-        """
-        self.reset_status_tracking()  # Reset for new request
+        """The text of the answer to *messages*, which go out with the next batch."""
+        self.reset_status_tracking()
 
         result = await self._submit_reported(messages, None, cancellation_token, status_scope)
 
         if result is None:
-            # Fallback to sync if batch failed
             if self.batch_provider_config.fallback_to_sync:
                 await self.report_status(status_scope, f"Fallback to sync: {self.model_name}")
                 answer = await self.underlying_client.chat(messages, cancellation_token)
@@ -129,53 +96,17 @@ class BatchLLMClient(LLMClient, LLMStatusMixin):
                 return answer
             raise RuntimeError("Batch request failed and fallback is disabled")
 
-        # Extract text from result - support both OpenAI batch format and native format
-        # Note: Status "Batch completed" already reported by queue_manager
-        return self._extract_content(result)
-    
-    def _extract_content(self, result: Any) -> str:
-        """Extract content from batch response.
-        
-        Supports both OpenAI batch format (choices[0].message.content)
-        and native format (assistant.content).
-        """
-        if isinstance(result, dict):
-            # Try OpenAI batch format first: {"choices": [{"message": {"content": "..."}}]}
-            choices = result.get("choices")
-            if choices and isinstance(choices, list) and len(choices) > 0:
-                message = choices[0].get("message", {})
-                content = message.get("content", "")
-                if content:
-                    return content if isinstance(content, str) else str(content)
-            
-            # Try native format: {"assistant": {"content": "..."}}
-            assistant = result.get("assistant", {})
-            if isinstance(assistant, dict):
-                content = assistant.get("content", "")
-                if content:
-                    return content if isinstance(content, str) else str(content)
-            
-            # Try direct content
-            content = result.get("content", "")
-            if content:
-                return content if isinstance(content, str) else str(content)
-                
-        return str(result) if result else ""
+        return self._convert_to_native_format(result).get("assistant", {}).get("content") or ""
     
     def _convert_to_native_format(self, result: Dict[str, Any]) -> Dict[str, Any]:
-        """Convert OpenAI batch format to native format expected by agent.
-        
-        OpenAI batch format: {"choices": [{"message": {"role": "assistant", "content": "..."}}], "usage": {...}}
-        Native format: {"assistant": {"role": "assistant", "content": "..."}, "usage": {...}}
-        """
+        """A batch client's answer in the shape the agent loop reads: ``{"assistant": message, "usage",
+        "finish_reason"}``. It comes in OpenAI's (``choices``), in this one already or as bare ``content``."""
         if not isinstance(result, dict):
             return {"assistant": {"role": "assistant", "content": str(result)}}
         
-        # Already in native format
         if "assistant" in result:
             return result
             
-        # Convert from OpenAI batch format
         choices = result.get("choices")
         if choices and isinstance(choices, list) and len(choices) > 0:
             message = choices[0].get("message", {})
@@ -183,20 +114,16 @@ class BatchLLMClient(LLMClient, LLMStatusMixin):
             # the loop's guards read it: a cut answer (length), a content filter
             if choices[0].get("finish_reason"):
                 native["finish_reason"] = choices[0]["finish_reason"]
-            # Preserve usage data if present
             if "usage" in result:
                 native["usage"] = result["usage"]
             return native
         
-        # If we have direct content, wrap it
         if "content" in result:
             native = {"assistant": {"role": "assistant", "content": result["content"]}}
-            # Preserve usage data if present
             if "usage" in result:
                 native["usage"] = result["usage"]
             return native
             
-        # Return as-is if we can't determine the format
         return result
     
     async def chat_tools(
@@ -206,23 +133,13 @@ class BatchLLMClient(LLMClient, LLMStatusMixin):
         cancellation_token: Optional[Any] = None,
         status_scope: Optional["StatusScope"] = None
     ) -> Dict[str, Any]:
-        """Send a chat request with tools through the batch queue.
-        
-        Args:
-            messages: Chat messages
-            tools: Tool definitions
-            cancellation_token: Optional cancellation token
-            status_scope: Optional status scope for progress reporting
-            
-        Returns:
-            Dict with 'assistant' key containing response
-        """
-        self.reset_status_tracking()  # Reset for new request
+        """The answer to *messages*, which go out with the next batch: ``assistant``, and where known
+        ``usage`` and ``finish_reason``."""
+        self.reset_status_tracking()
 
         result = await self._submit_reported(messages, tools, cancellation_token, status_scope)
 
         if result is None:
-            # Fallback to sync if batch failed
             if self.batch_provider_config.fallback_to_sync:
                 await self.report_status(status_scope, f"Fallback to sync: {self.model_name}")
                 answer = await self.underlying_client.chat_tools(
@@ -232,43 +149,10 @@ class BatchLLMClient(LLMClient, LLMStatusMixin):
                 return answer
             raise RuntimeError("Batch request failed and fallback is disabled")
 
-        # Convert from OpenAI batch format to native format
-        # Note: Status "Batch completed" already reported by queue_manager
         return self._convert_to_native_format(result)
     
-    async def chat_tools_streaming(
-        self,
-        messages: List[ChatMessage],
-        tools: List[Dict[str, Any]],
-        cancellation_token: Optional[Any] = None,
-        status_scope: Optional["StatusScope"] = None
-    ):
-        """Streaming is not supported in batch mode.
-        
-        Falls back to underlying client if fallback_to_sync is enabled,
-        otherwise uses batch and yields final result.
-        """
-        if self.batch_provider_config.fallback_to_sync:
-            # Use underlying client for streaming
-            self.last_was_batch = False
-            await self.report_status(status_scope, f"Streaming: {self.model_name}")
-            async for chunk in self.underlying_client.chat_tools_streaming(
-                messages, tools, cancellation_token
-            ):
-                yield chunk
-            self._take_sync_latency()
-        else:
-            # Use batch and yield final result
-            result = await self.chat_tools(messages, tools, cancellation_token, status_scope)
-            yield {"type": "final", "assistant": result.get("assistant", {})}
-    
     def supports_streaming(self) -> bool:
-        """Batch mode does not support streaming.
-        
-        Always returns False to ensure agent uses chat_tools() instead of
-        chat_tools_streaming(). The fallback_to_sync option is only used
-        when batch submission fails, not for enabling streaming.
-        """
+        """Never, also with ``fallback_to_sync``: the agent then calls chat_tools."""
         return False
     
     def _take_sync_latency(self) -> None:
@@ -278,12 +162,8 @@ class BatchLLMClient(LLMClient, LLMStatusMixin):
             self.underlying_client, "_last_response_duration_ms", None)
 
     def set_llm_hooks(self, on_pre_request: Any = None, on_post_response: Any = None) -> None:
-        """Wire the hooks here AND on the underlying client.
-
-        The sync fallback and the streaming path call the underlying client,
-        which then reports its own request. The batch attempt before it is a
-        request of its own, reported by this wrapper: two requests, one end each.
-        """
+        """Wire the hooks here and on the sync client: a batch attempt and the fallback after it are
+        two requests, each reported by the client that made it."""
         super().set_llm_hooks(on_pre_request, on_post_response)
         if hasattr(self.underlying_client, "set_llm_hooks"):
             self.underlying_client.set_llm_hooks(on_pre_request, on_post_response)
@@ -353,87 +233,51 @@ class BatchLLMClient(LLMClient, LLMStatusMixin):
         cancellation_token: Optional[Any] = None,
         status_scope: Optional["StatusScope"] = None
     ) -> Optional[Dict[str, Any]]:
-        """Submit a request to the batch queue and wait for result.
-        
-        Args:
-            messages: Chat messages
-            tools: Optional tool definitions
-            cancellation_token: Optional cancellation token
-            status_scope: Optional status scope for progress reporting
-            
-        Returns:
-            Result dict or None if failed
-        """
-        # Check cancellation before starting
+        """Queue a request and wait for its result. None when it failed in a way the sync route may
+        still answer; what the agent loop has to act on is raised."""
         if cancellation_token and cancellation_token.is_cancelled:
             logger.info("Batch request cancelled before submission")
             raise asyncio.CancelledError("Cancelled before batch submission")
         
         await self.report_status(status_scope, f"Queuing batch: {self.model_name}")
         
-        # Convert messages to JSON-serializable format
-        # Use mode='json' to ensure datetime objects are converted to ISO strings
-        messages_data = []
-        for msg in messages:
-            if hasattr(msg, 'model_dump'):
-                # Use mode='json' to convert datetime to ISO strings
-                msg_dict = msg.model_dump(mode='json')
-                for key in PRIVATE_MESSAGE_FIELDS - CONVERTER_FIELDS:  # ours, never the provider's
-                    msg_dict.pop(key, None)
-                messages_data.append(msg_dict)
-            elif hasattr(msg, 'dict'):
-                messages_data.append(msg.dict())
-            else:
-                messages_data.append({
-                    "role": msg.role,
-                    "content": msg.content,
-                })
+        # mode='json': datetimes as ISO strings. What is ours and no converter reads stays home.
+        messages_data = [
+            msg.model_dump(mode="json", exclude=set(PRIVATE_MESSAGE_FIELDS - CONVERTER_FIELDS)) for msg in messages
+        ]
         
-        # Get generation parameters from underlying client if available
-        max_tokens = getattr(self.underlying_client, 'max_tokens', None)
-        
-        # Thinking parameters from the underlying client's extra_params (Gemini).
-        # A thinking model thinks in a batch as well -- a Claude 5.x model
-        # whether asked or not -- and the answer's thinking goes back on the
-        # next step like on the chat route.
-        extra_params = getattr(self.underlying_client, 'extra_params', {})
-        thinking_budget = extra_params.get('thinking_budget')
-        thinking_level = extra_params.get('thinking_level')
-        safety_settings = getattr(self.underlying_client, 'safety_settings', None)
+        # From the entry, which has the agent's own settings applied: each client keeps them under
+        # attributes of its own.
+        entry = self.model_config
         
         try:
-            # Submit to queue and get future with cancellation support
-            # Status updates are reported by the queue_manager
-            result = await self.queue_manager.submit_request(
+            return await self.queue_manager.submit_request(
                 model=self.model_name,
                 provider=self.batch_provider,
                 messages=messages_data,
                 tools=tools,
-                max_tokens=max_tokens,
-                thinking_budget=thinking_budget,
-                thinking_level=thinking_level,
-                safety_settings=safety_settings,
+                max_tokens=getattr(entry, "max_tokens", None),
+                thinking_budget=getattr(entry, "thinking_budget", None),
+                thinking_level=getattr(entry, "thinking_level", None),
+                safety_settings=getattr(entry, "safety_settings", None),
+                model_config=entry,
                 cancellation_token=cancellation_token,
                 status_scope=status_scope,
             )
-            return result
-            
         except asyncio.CancelledError:
             logger.info("Batch request cancelled")
             raise
-        except (LLMRateLimitError, LLMQuotaExhaustedError, LLMConnectionError):
-            # Pass typed fallback errors through — the agent server
-            # switches the profile chain on them. The generic handler below
-            # (return None) would swallow LLMConnectionError and degrade to
-            # fallback_to_sync — against a dead endpoint the sync path of the
-            # same provider does not help. LLMServerError (5xx)
-            # stays DELIBERATELY with the sync fallback: the batch path can be
-            # broken while the sync path answers.
-            await self.report_status(status_scope, f"LLM error: {self.model_name}")
-            raise
         except Exception as e:
+            # What the agent loop changes the model on goes to it. With a sync fallback only what the
+            # sync path of the same provider cannot help against: a used-up limit, a dead endpoint. A
+            # 5xx or a broken upload can be the batch path's alone.
+            for_the_loop = isinstance(e, (LLMRateLimitError, LLMConnectionError)
+                                      if self.batch_provider_config.fallback_to_sync else LOOP_ERRORS)
             logger.error("Batch request failed: %s", e)
-            await self.report_status(status_scope, f"Batch failed: {self.model_name}")
+            await self.report_status(
+                status_scope, f"{'LLM error' if for_the_loop else 'Batch failed'}: {self.model_name}")
+            if for_the_loop:
+                raise
             return None
     
     def __repr__(self) -> str:

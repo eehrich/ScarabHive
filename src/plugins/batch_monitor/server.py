@@ -81,26 +81,27 @@ class BatchMonitorWebFactory:
         """Each queue with requests waiting to be batched or jobs running or finished a moment ago."""
         manager = self._get_batch_manager()
         now = datetime.now(timezone.utc)
-        recent = [job for job in manager._completed_jobs.values()
+        recent = [job for job in manager.get_finished_jobs()
                   if job.completed_at and (now - job.completed_at).total_seconds() <= FINISHED_JOB_RETENTION_SECONDS]
         jobs: dict[str, list[dict]] = {}
-        for job in [*manager._active_jobs.values(), *recent]:
+        for job in [*manager.get_active_jobs(), *recent]:
             jobs.setdefault(f"{job.provider}:{job.model}", []).append(job_row(job, now))
-        keys = set(jobs) | {key for key, pending in manager._queues.items() if pending}
+        waiting = manager.get_queued_requests()
         queues = []
-        for key in sorted(keys):
-            pending = manager._queues.get(key, [])
+        for key in sorted({*jobs, *waiting}):
+            pending = waiting.get(key, [])
             queues.append({
                 "queue_key": key,
+                "collection_window_seconds": manager.settings_for(key.partition(":")[0]).collection_window_seconds,
                 "pending_requests": len(pending),
                 "pending_estimated_tokens": sum(item.estimate_input_tokens() for item in pending),
                 "jobs": jobs.get(key, []),
             })
-        return {"queues": queues, "collection_window_seconds": manager._collection_window}
+        return {"queues": queues}
 
     async def get_metrics(self, request: Request) -> dict:
         """Totals since the manager started; they outlive the jobs they count."""
-        metrics = self._get_batch_manager()._metrics
+        metrics = self._get_batch_manager().get_metrics()
         rounded = lambda seconds: None if seconds is None else round(seconds, 1)  # noqa: E731
         return {
             "completed_jobs": metrics.completed_jobs,

@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Plugin authors:** batch provider plugins. `BatchProviderClient` cancels the tracked jobs itself: an override of
+  `cancel_all_pending_batches` without `job_ids` has to go. `list_batches` and `describe_listed_batch` are no longer
+  asked for, a 404 for a batch is a `BatchNotFoundError`, `config_for(request)` gives the model entry of a request, and
+  a `provides_batch` factory may take `ssl_verify`. `BatchMetrics` counts every ended job; its token sums and
+  `success_rate`, which nothing filled, are gone, and so are the functions of `llm/batch` that nothing called
+  (`start_batch_queue_manager`, `setup_batch_queue_manager_sync`, `is_batch_enabled`, `cancel_job`, `cancel_all_jobs`,
+  `get_queue_sizes`, `BatchResult`): `init_batch_system` and `shutdown_batch_system` are the way in and out.
+- Batch monitor: a job taken over from an ended process shows no time and is in none of the totals; the queues show
+  their own collection window.
 - Secure by default (auth). `config/config.yaml` ships no signing key: it names `${AUTH_SECRET_KEY}`, each
   installation's own in `config/local.env` (the install scripts write it). A published key stops the start
   (`auth.reject_default_secret_key` now defaults to true; false lets a development checkout start with an error). A
@@ -230,6 +239,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Batch system:
+  - A second process on the same data directory (a command-line run beside the server) no longer cancels the first
+    one's batch jobs when it starts. Each process keeps its jobs in a tracker file of its own; those of processes that
+    have ended are looked for at the start and every minute.
+  - A network that was away, or a laptop that slept past the limit, no longer costs a finished batch: a failed status
+    call, an unknown status or a single 404 changes nothing about a job, and results that could not be fetched are
+    fetched again.
+  - A job over `max_wait_hours` is cancelled at the provider before its open requests are submitted again; until now
+    both ran, and were billed, side by side. The answers a cancelled or expired batch had got to are handed out.
+  - A job is cancelled when its last caller gives up, also while the submit is still under way and when the process
+    stops. A cancel the provider did not confirm is tried again every minute.
+  - `collection_window_seconds`, `max_requests_per_batch`, `poll_interval_seconds`, `max_wait_hours` and `max_retries`
+    apply per provider; the first provider's values applied to all.
+  - An agent's own `thinking_level`, `max_tokens` and safety settings reach the batch request on every route.
+  - Server errors and unreachable endpoints lead to the profile fallback (with `fallback_to_sync` after a try of the
+    sync API). A job the provider cancelled ended the run as "cancelled by the user"; it is submitted again, and is an
+    error after the last try.
 - Speech, image and decision providers share one request path (`llm_common`: `agentless`, `speech`, `images`) and
   behave alike. A wait the provider names is kept, in the header or in the body; one over a minute, or a spent
   quota, ends the call at once. An image request, which is paid for, is not repeated after a gateway's timeout. JSON, a

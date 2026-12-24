@@ -41,14 +41,15 @@ whichever chat is open.
 Figure | Counts
 Queues | the queues in the table below
 Jobs running | the jobs listed that are not finished -- also one put together and not yet sent, and one being cancelled
-Jobs completed | jobs the provider finished since the server started; below it, how many failed
-Requests completed | requests answered in completed jobs; below it, how many failed -- in a failed job, every request counts as failed
+Jobs completed | jobs the provider finished since the server started; below it, how many failed -- also those that expired or that the provider cancelled, once their retries are used up
+Requests completed | requests the provider answered, also those in a job that failed in the end; below it, how many it answered with an error or not at all
 Processing time | the mean time from sending a job to its end, with the shortest and the longest below; a dash before the first job has ended
 @{body}
 
 The totals are kept in memory and start at zero with each server start.
-Jobs that expired or were cancelled are in neither count, but their time
-is in the processing time.
+A job whose callers all gave up, mostly because their runs were stopped, is in
+neither count, but its time is in the processing time. A job taken over from
+an earlier server process is in none of these figures.
 
 @{h2}The table
 
@@ -68,18 +69,19 @@ Input tokens | the estimate for all its requests, kept when the job finishes | t
 Time | since it was sent; for a finished job, how long it ran | the collection window, "~10s"
 @{body}
 
-A job the server found at a provider when it started -- sent before a
-restart, for a provider with @{tt}cancel_on_startup: false@{utt}; by
-default the server cancels the jobs it had sent instead -- has no requests of its own: its progress, tokens and time are
+A job left running by a process that has ended, such as the server before
+its restart, is listed only for a provider with
+@{tt}cancel_on_startup: false@{utt}; by default the server cancels such jobs.
+Nobody waits for its answers any more: its progress, tokens and time are
 dashes, and its id starts with @{tt}rec_@{utt}. A job that failed while
 being sent shows "0 / 5" and the failed status: its requests never reached
 the provider. A job sent again after the provider cancelled it or let it
 expire counts its time from the new start.
 
 The requests of a queue are sent when the collection window closes, or at
-once when there are as many as a job may hold. The window is the first
-provider's @{tt}collection_window_seconds@{utt} in @{tt}llm.yaml@{utt}; it
-applies to all queues.
+once when there are as many as a job may hold. The window is the
+@{tt}collection_window_seconds@{utt} of the queue's provider in
+@{tt}llm.yaml@{utt}.
 
 A click on a column head sorts the rows by it, a second click turns the
 order; the table starts sorted by queue. The order you pick holds through
@@ -112,7 +114,7 @@ for current.
 
 @{table}
 Call | Answers
-GET /plugins/batch_monitor/queues | queues and collection_window_seconds
+GET /plugins/batch_monitor/queues | the queues with their jobs
 GET /plugins/batch_monitor/metrics | the totals since the server started
 @{body}
 
@@ -122,7 +124,8 @@ Both answer 503 when the server runs no batch manager.
 
 @{tt}queues@{utt} lists the queues sorted by key; a queue with neither
 waiting requests nor listed jobs is left out. Each has
-@{tt}queue_key@{utt}, @{tt}pending_requests@{utt},
+@{tt}queue_key@{utt}, @{tt}collection_window_seconds@{utt},
+@{tt}pending_requests@{utt},
 @{tt}pending_estimated_tokens@{utt} and @{tt}jobs@{utt} -- the running
 jobs first, then those finished within the last 180 seconds. A job has
 @{tt}job_id@{utt}, @{tt}provider_job_id@{utt} (null until it is sent),
@@ -132,11 +135,11 @@ jobs first, then those finished within the last 180 seconds. A job has
 @{tt}estimated_input_tokens@{utt}.
 
 @{code json}
-{"queues": [{"queue_key": "openai_httpx:gpt-5.4", "pending_requests": 2, "pending_estimated_tokens": 240,
+{"queues": [{"queue_key": "openai_httpx:gpt-5.4", "collection_window_seconds": 10.0,
+             "pending_requests": 2, "pending_estimated_tokens": 240,
              "jobs": [{"job_id": "a1b2c3", "provider_job_id": "batch_abc", "status": "in_progress",
                        "total_requests": 5, "completed_count": 3, "failed_count": 1,
-                       "elapsed_seconds": 125, "estimated_input_tokens": 610}]}],
- "collection_window_seconds": 10.0}
+                       "elapsed_seconds": 125, "estimated_input_tokens": 610}]}]}
 @{body}
 
 @{h2}metrics

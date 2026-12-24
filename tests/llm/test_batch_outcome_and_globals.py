@@ -10,25 +10,33 @@
 - the queue-full immediate submission is held by the manager until it is done;
 - the batch queue manager is one global: the factory's lazy one is the one
   init_batch_system starts, not a second manager beside it;
-- the job tracker writes its file atomically;
+- the job tracker writes its file atomically, one file per process, and takes over those of ended processes;
 - is_rate_limit_error reads 429 as a status or a word, not as a substring.
 """
 from __future__ import annotations
 
 import asyncio
 import json
+import os
+import subprocess
+import sys
+import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import psutil
 import pytest
 
+from agent_system import run_events
 from agent_system.config.models import (
-    AgentSystemConfig, BatchProviderConfig, BatchSystemConfig, LLMModelConfig, LLMSystemConfig,
+    AgentSystemConfig, BatchProviderConfig, BatchSystemConfig, LLMModelConfig, LLMProfile, LLMSystemConfig,
 )
 from agent_system.llm import factory
-from agent_system.llm.batch import initialization
+from agent_system.llm.batch import initialization, job_tracker
+from agent_system.llm.batch.base import BatchProviderClient
 from agent_system.llm.batch.job_tracker import BatchJobTracker, set_job_tracker
 from agent_system.llm.batch.models import BatchJob, BatchRequest, BatchStatus
 from agent_system.llm.batch.queue_manager import BatchQueueManager
+from agent_system.llm.models import ChatMessage
 from agent_system.llm.retry_utils import is_rate_limit_error
 
 
@@ -109,7 +117,7 @@ async def test_cancelling_one_request_leaves_the_job_to_the_others(manager):
 
 @pytest.mark.asyncio
 async def test_the_immediate_submission_is_held_until_it_is_done(manager):
-    manager._max_requests = 1
+    manager._provider_configs["anthropic"] = BatchProviderConfig(max_requests_per_batch=1)
     manager._running = True
     release = asyncio.Event()
 
@@ -162,8 +170,7 @@ async def test_init_starts_the_manager_the_factory_created_lazily(tmp_path, clea
     assert lazy is not None, "fixture: the config enables batch"
 
     with patch.object(initialization, "_register_batch_clients", AsyncMock()), \
-         patch.object(BatchQueueManager, "start", AsyncMock()) as start, \
-         patch.object(BatchQueueManager, "recover_jobs", AsyncMock(return_value=0)):
+         patch.object(BatchQueueManager, "start", AsyncMock()) as start:
         started = await initialization.init_batch_system(config)
 
     assert started is lazy, "a second manager leaves the clients wrapped before init on a dead one"
@@ -172,6 +179,53 @@ async def test_init_starts_the_manager_the_factory_created_lazily(tmp_path, clea
 
     factory.set_batch_queue_manager(None)
     assert initialization._batch_queue_manager is None
+
+
+class _Recorder(BatchProviderClient):
+    """Keeps the entry each request's line would be built from; its batches are done at once."""
+
+    def __init__(self):
+        self.entries = []
+
+    async def submit_batch(self, job, storage_path):
+        self.entries += [(request, self.config_for(request)) for request in job.requests]
+        return "prov-1"
+
+    async def get_batch_status(self, provider_job_id):
+        return {"status": "completed"}
+
+    async def get_batch_results(self, job):
+        return [{"custom_id": r.custom_id, "response": {"choices": [{"message": {"content": "ok"}}]}}
+                for r in job.requests]
+
+    async def cancel_batch(self, provider_job_id): ...
+
+
+@pytest.mark.asyncio
+async def test_a_request_carries_the_entry_with_its_agents_settings(tmp_path, clean_globals):
+    """Two agents on one model share a batch, not their settings."""
+    config = AgentSystemConfig(llm_system=LLMSystemConfig(
+        profiles={"p": LLMProfile(model_ref="batched")},
+        models={"batched": LLMModelConfig(provider="batch", batch_provider="openai_responses", model="m",
+                                          api_key="k", temperature=0.5, thinking_level="medium")},
+        batch=BatchSystemConfig(storage_path=str(tmp_path), providers={"openai_responses": BatchProviderConfig(
+            collection_window_seconds=0.05, poll_interval_seconds=0.02)})))
+    factory.set_batch_config(config)
+    manager = factory.get_batch_queue_manager()
+    backend = _Recorder()
+    manager.register_batch_client("openai_responses", backend)
+    await manager.start()
+    try:
+        clients = [factory.create_llm_from_profile(config, "p", llm_params=params)
+                   for params in ({"thinking_level": "low"}, {"thinking_level": "high", "max_tokens": 77})]
+        messages = [ChatMessage(role="user", content="hi")]
+        assert await asyncio.gather(*(client.chat(messages) for client in clients)) == ["ok", "ok"]
+    finally:
+        await manager.stop()
+    assert [(e.model, e.thinking_level, e.temperature) for _, e in backend.entries] == [
+        ("m", "low", 0.5), ("m", "high", 0.5)]
+    # the single parameters, which the batch clients read
+    assert [(r.thinking_level, r.max_tokens) for r, _ in backend.entries] == [("low", None), ("high", 77)]
 
 
 @pytest.mark.asyncio
@@ -183,6 +237,105 @@ async def test_the_tracker_file_is_replaced_whole(tmp_path):
 
     await tracker.add_job("gemini", "batches/2")
     assert sorted(json.loads(tracker.tracker_file.read_text())["gemini"]) == ["batches/1", "batches/2"]
+
+
+def _owned_by(tmp_path, owner: str, **jobs):
+    """The tracker file of the process *owner*."""
+    with patch.object(run_events, "OWNER", owner):
+        path = BatchJobTracker(tmp_path).tracker_file
+    path.write_text(json.dumps(jobs), encoding="utf-8")
+    return path
+
+
+def _ended_process() -> str:
+    """The owner mark of a process of this machine that has ended."""
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    return f"{child.pid}:1.000:abcd1234:{run_events.NAMESPACE}"
+
+
+@pytest.mark.asyncio
+async def test_the_jobs_of_a_live_process_are_nobody_elses(tmp_path):
+    """Two processes on one data directory: neither sees, cancels or overwrites the other's jobs."""
+    parent = psutil.Process(os.getppid())
+    other = _owned_by(tmp_path, f"{parent.pid}:{parent.create_time():.3f}:abcd1234:{run_events.NAMESPACE}",
+                      gemini=["batches/theirs"])
+    tracker = BatchJobTracker(tmp_path)
+    await tracker.add_job("gemini", "batches/ours")
+
+    assert await tracker.take_over() == {}
+    assert await tracker.get_tracked_jobs("gemini") == {"batches/ours"}
+    assert json.loads(other.read_text()) == {"gemini": ["batches/theirs"]}
+
+
+@pytest.mark.asyncio
+async def test_the_jobs_of_ended_processes_are_taken_over_once(tmp_path):
+    ended = _owned_by(tmp_path, _ended_process(), gemini=["batches/1"], anthropic=["b-1"])
+    shared_before = tmp_path / "tracked_batch_jobs.json"  # the one file of all processes, names no owner
+    shared_before.write_text(json.dumps({"gemini": ["batches/2"]}), encoding="utf-8")
+
+    tracker = BatchJobTracker(tmp_path)
+    await tracker.add_job("gemini", "batches/ours")
+    assert await tracker.take_over() == {"gemini": {"batches/1", "batches/2"}, "anthropic": {"b-1"}}
+    assert await tracker.take_over() == {}
+    await tracker.remove_job("gemini", "batches/ours")
+    assert not ended.exists() and not shared_before.exists()
+    assert json.loads(tracker.tracker_file.read_text()) == {
+        "gemini": ["batches/1", "batches/2"], "anthropic": ["b-1"]}
+
+    for provider, job_id in (("gemini", "batches/1"), ("gemini", "batches/2"), ("anthropic", "b-1")):
+        await tracker.remove_job(provider, job_id)
+    assert list(tmp_path.iterdir()) == [], "a process that tracks nothing leaves no file"
+
+
+@pytest.mark.asyncio
+async def test_the_jobs_of_an_ended_process_stay_in_its_file_until_they_are_in_ours(tmp_path, monkeypatch):
+    """Deleted before that, a crash or a full disk loses jobs that run and are billed."""
+    ended = _owned_by(tmp_path, _ended_process(), gemini=["batches/1"])
+    write, full = job_tracker.atomic_write_json, True
+
+    def disk(path, data):
+        if full:
+            raise OSError(28, "No space left on device")
+        write(path, data)
+
+    monkeypatch.setattr(job_tracker, "atomic_write_json", disk)
+    tracker = BatchJobTracker(tmp_path)
+
+    assert await tracker.take_over() == {"gemini": {"batches/1"}}
+    assert ended.exists() and not tracker.tracker_file.exists()
+    assert await tracker.take_over() == {}, "the same job is followed twice"
+    full = False
+    assert await tracker.take_over() == {}
+    assert not ended.exists()
+    assert json.loads(tracker.tracker_file.read_text()) == {"gemini": ["batches/1"]}
+
+
+@pytest.mark.asyncio
+async def test_a_process_out_of_sight_counts_as_ended_after_its_last_sign_of_life(tmp_path):
+    """Another container on the same data directory: its process ids say nothing here."""
+    silent = _owned_by(tmp_path, "1:5.000:abcd1234:another-container", gemini=["batches/old"])
+    alive = _owned_by(tmp_path, "2:5.000:abcd1234:another-container", gemini=["batches/new"])
+    long_ago = time.time() - run_events.ORPHAN_S - 60
+    os.utime(silent, (long_ago, long_ago))
+
+    assert await BatchJobTracker(tmp_path).take_over() == {"gemini": {"batches/old"}}
+    assert alive.exists() and not silent.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content", ["{ not json", '["no", "providers"]'])
+async def test_a_tracker_file_that_cannot_be_read_is_not_lost(tmp_path, caplog, content):
+    """Taken for an empty one, it would be deleted with every job in it."""
+    broken = _owned_by(tmp_path, _ended_process())
+    broken.write_text(content, encoding="utf-8")
+    _owned_by(tmp_path, _ended_process(), gemini=["batches/1"])
+    tracker = BatchJobTracker(tmp_path)
+
+    assert await tracker.take_over() == {"gemini": {"batches/1"}}
+    assert await tracker.take_over() == {}
+    assert broken.read_text(encoding="utf-8") == content
+    assert len([r for r in caplog.records if "cannot be read" in r.getMessage()]) == 1
 
 
 class _StatusError(Exception):

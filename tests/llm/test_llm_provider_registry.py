@@ -419,8 +419,7 @@ class TestBatchRegistration:
         manager = SimpleNamespace(
             register_batch_client_factory=lambda name, factory: registered.__setitem__(name, factory))
         asyncio.run(_register_batch_clients(
-            manager, providers, batch_system_config=None,
-            log=logging.getLogger("test")))
+            manager, providers, log=logging.getLogger("test")))
         return registered
 
     def test_backends_reach_the_queue_manager_through_the_registry(self):

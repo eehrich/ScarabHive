@@ -34,7 +34,7 @@ def app_without_tools(tmp_path, monkeypatch):
         return None
 
     monkeypatch.setattr(app_mod, "initialize_tools", no_tools)
-    monkeypatch.setattr(app_mod, "start_batch_queue_manager", no_batch_manager)
+    monkeypatch.setattr(app_mod, "init_batch_system", no_batch_manager)
     monkeypatch.setenv("AGENT_SESSION_STORAGE_PATH", str(tmp_path))
     bjm.reset_background_job_manager()
     try:

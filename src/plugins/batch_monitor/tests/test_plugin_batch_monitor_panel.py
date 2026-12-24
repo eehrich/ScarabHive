@@ -1,7 +1,7 @@
 """The Batch Queues panel in a real browser, against the real plugin: its router, its static files, and a real batch
 queue manager holding jobs.
 
-Seeded (collection window 30 s): ``anthropic:claude-x`` with one request of 1216 tokens waiting and job ``job-rec``,
+Seeded (collection window 30 s, for ``mistral`` 5 s): ``anthropic:claude-x`` with one request of 1216 tokens waiting and job ``job-rec``,
 recovered after a restart (submitted, no requests, provider id ``batches/rec-1``); ``gemini:flash`` with job
 ``job-done`` completed a minute ago after 100 s (40 of 40 requests, 1212280 tokens), and ``job-old`` completed ten
 minutes ago; ``openai:gpt-4o`` with job ``job-run`` in progress for 125 s (3 of 5 requests done, 1 failed, provider id
@@ -23,6 +23,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from agent_system.config.models import BatchProviderConfig, BatchSystemConfig
 from agent_system.llm.batch import initialization
 from agent_system.llm.batch.models import BatchJob, BatchRequest, BatchStatus
 from agent_system.llm.batch.queue_manager import BatchQueueManager
@@ -44,8 +45,11 @@ def requests(count: int, model: str, chars: int = 400) -> list[BatchRequest]:
 
 def seeded_manager(storage: Path) -> BatchQueueManager:
     now = datetime.now(timezone.utc)
-    manager = BatchQueueManager(storage_path=storage / "seeded")
-    manager._collection_window = 30.0
+    windows = {"anthropic": 30, "gemini": 30, "openai": 30, "mistral": 5}
+    manager = BatchQueueManager(
+        BatchSystemConfig(providers={name: BatchProviderConfig(collection_window_seconds=window)
+                                     for name, window in windows.items()}),
+        storage_path=storage / "seeded")
     manager._queues["anthropic:claude-x"] = requests(1, "claude-x", 4000)
     manager._queues["openai:gpt-4o"] = requests(2, "gpt-4o")
     manager._queues["mistral:large"] = requests(1, "large", 3299888)

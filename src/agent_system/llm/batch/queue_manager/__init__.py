@@ -1,20 +1,13 @@
-"""Batch Queue Manager.
+"""`BatchQueueManager` collects LLM requests, submits them as batch jobs and hands the answers back.
 
-Manages the collection and grouping of LLM requests for batch processing.
-Requests are accumulated during a configurable time window, then submitted
-as batch jobs to the respective provider APIs.
+It is one object over one shared state (see ``core`` for why), its methods grouped by concern:
 
-`BatchQueueManager` is one object over one shared state -- the queues, the
-jobs, the callers' futures, the metrics -- and its methods are grouped by
-concern into the modules of this package:
-
-- ``core``: that state, the status reports to the waiting callers and the
-  access to the batch clients
+- ``core``: the state, the status reports to the waiting callers and the calls to the batch clients
 - ``clients``: `BatchClientRegistry`, which client serves which provider
 - ``submission``: queuing a request, the collection window, submitting a batch
 - ``polling``: the polling loop, a job's status, retries
 - ``outcome``: results, completing a job, cancellation
-- ``manager``: `BatchQueueManager` itself -- start, recovery, stop, metrics
+- ``manager``: `BatchQueueManager` itself -- start, the jobs of ended processes, stop, metrics
 """
 
 from .manager import BatchQueueManager

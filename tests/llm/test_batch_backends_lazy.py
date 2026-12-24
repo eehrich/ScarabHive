@@ -1,17 +1,15 @@
 """Batch backends are built on first use, not at every process start.
 
-Measured 2026-09-04: ``init_batch_system`` ran at every ``agent-cli run`` and
-API start, built all three configured backends (google.genai import 1.1 s,
-88 MB; three httpx clients with their own TLS contexts) and asked each to
-cancel its tracked jobs -- for a run that never touched batch. The startup
-cancellation is kept exactly where it matters: a TRACKED job still gets
-cancelled, and only then is the client built.
+A backend costs an SDK import and an HTTP client with its own TLS context, and
+most runs never touch batch. At the start one is built only for a provider that
+has a tracked job, which is cancelled or followed to its end.
 
 Driven through the real ``init_batch_system`` with a real tracker directory;
 only the provider plugin's factory is replaced by a counting fake.
 """
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -72,11 +70,21 @@ def counting_backend(monkeypatch):
     return built
 
 
+async def _start(config: AgentSystemConfig):
+    """The started manager, once it is through with the jobs left at the providers."""
+    manager = await initialization.init_batch_system(config)
+    assert manager is not None, "fixture: batch system did not come up"
+    async with asyncio.timeout(5):
+        while manager._settling_task is None:
+            await asyncio.sleep(0.005)
+        await manager._settling_task
+    return manager
+
+
 @pytest.mark.asyncio
 async def test_init_builds_no_backend_when_nothing_is_tracked(tmp_path, counting_backend):
-    manager = await initialization.init_batch_system(_config(tmp_path, cancel_on_startup=True))
+    manager = await _start(_config(tmp_path, cancel_on_startup=True))
 
-    assert manager is not None, "fixture: batch system did not come up"
     assert "gemini" in manager.batch_providers(), "provider must still be known"
     assert counting_backend == [], "backend was built at startup although nothing was tracked"
 
@@ -89,20 +97,15 @@ async def test_a_tracked_job_still_gets_cancelled_at_startup(tmp_path, counting_
     seed = BatchJobTracker(tmp_path)
     await seed.add_job("gemini", "batches/left-over")
 
-    manager = await initialization.init_batch_system(_config(tmp_path, cancel_on_startup=True))
+    manager = await _start(_config(tmp_path, cancel_on_startup=True))
 
-    assert manager is not None
     assert len(counting_backend) == 1, f"expected one build for the tracked job, got {len(counting_backend)}"
     manager._client_for("gemini").cancel_all_pending_batches.assert_awaited_once()
 
 
 @pytest.mark.asyncio
 async def test_first_use_builds_the_backend_once(tmp_path, counting_backend):
-    """cancel_on_startup=True so init itself builds nothing (with the flag
-    off, recovery has to list the provider's batches and therefore builds the
-    client at startup -- that is inherent, not lazy)."""
-    manager = await initialization.init_batch_system(_config(tmp_path, cancel_on_startup=True))
-    assert manager is not None
+    manager = await _start(_config(tmp_path, cancel_on_startup=True))
     assert counting_backend == [], "fixture: init already built the backend, first use cannot be measured"
 
     first = manager._client_for("gemini")
@@ -115,16 +118,14 @@ async def test_first_use_builds_the_backend_once(tmp_path, counting_backend):
 
 @pytest.mark.asyncio
 async def test_a_backend_that_fails_to_build_is_refused_at_submit(tmp_path, monkeypatch):
-    """The failure the old startup wrapper caught (SDK import, client
-    construction) now happens on first use -- and must surface to the caller
-    right away as 'no client', not strand a queued job until its timeout."""
+    """An SDK import or a client construction that fails must surface to the
+    caller right away as 'no client', not strand a queued job until its timeout."""
     def exploding_factory(model_config):
         raise RuntimeError("SDK exploded")
 
     monkeypatch.setattr(registry, "get_batch_backend", lambda provider: exploding_factory)
     try:
-        manager = await initialization.init_batch_system(_config(tmp_path, cancel_on_startup=True))
-        assert manager is not None
+        manager = await _start(_config(tmp_path, cancel_on_startup=True))
 
         with pytest.raises(ValueError, match="No batch client registered"):
             await manager.submit_request(model="m", provider="gemini", messages=[])
@@ -138,21 +139,18 @@ async def test_a_backend_that_fails_to_build_is_refused_at_submit(tmp_path, monk
 
 @pytest.mark.asyncio
 async def test_without_cancel_on_startup_nothing_is_cancelled(tmp_path, counting_backend):
-    """The other direction of the flag -- the one the filter in
-    ``_cancel_provider_batches`` exists for.
+    """The other direction of the flag.
 
     With cancel_on_startup off, a tracked job must survive the restart: it is
-    recovered, not cancelled. Recovery has to ask the provider what it has, so
-    here the client IS built at startup; that cost is inherent to recovery,
-    not the eager construction this change removed.
+    followed to its end, not cancelled. Somebody has to ask the provider for it,
+    so here the client is built at startup.
     """
     seed = BatchJobTracker(tmp_path)
     await seed.add_job("gemini", "batches/left-over")
 
-    manager = await initialization.init_batch_system(_config(tmp_path, cancel_on_startup=False))
+    manager = await _start(_config(tmp_path, cancel_on_startup=False))
 
-    assert manager is not None, "fixture: batch system did not come up"
-    assert len(counting_backend) == 1, "recovery must build the client it queries"
+    assert len(counting_backend) == 1, "the client that is asked for the job must be built"
     manager._client_for("gemini").cancel_all_pending_batches.assert_not_awaited()
     assert await seed.get_tracked_jobs("gemini") == {"batches/left-over"}, \
         "the tracked job was dropped although cancel_on_startup is off"

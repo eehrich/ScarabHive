@@ -125,6 +125,7 @@ hook integration's auto-sync to the session tracker. `utils/__init__.py` and `pl
 | O1 | Archive age read a stale index row | Every `SessionManager` write that sets `updated_at` refreshes the index row (at most once per session per 30 s); the archive keeps preferring the index time |
 | O3 | Hooks and tools resolved the user in opposite orders | One rule, `run_user`: the registered request owner first, session metadata only as fallback |
 | O4 | The capability gate read the default config, not the process's | Built from the live config in `InitializationService`, rebuilt on config reload |
+| O7 | Batch timings were per provider in config but global in the polling loop | Every job follows the settings of its own provider |
 | O8 | `anonymous_access.rate_limit_multiplier` not applied | Applied to requests without credentials while auth and anonymous access are on |
 | O10 | Live state never dropped at run end | Dropped when the session's last run and background job have ended |
 | 2.2-1 | Upward imports from `core/` | Session-id helpers in `core/session_ids.py`; `tests/test_import_layering.py` fails on new upward imports from `core/`/`utils/` (ten documented exceptions) |
@@ -139,7 +140,6 @@ hook integration's auto-sync to the session tracker. `utils/__init__.py` and `pl
 |---|---|---|
 | O2 | An archive pass that extends a zip left from an unfinished pass can leave newer members out of sync | Needs per-member mtime in the zip manifest |
 | O5 | Sync SQLite on the event loop for every authenticated request | Give the middleware a small dedicated executor; keep the token dependency synchronous (it relies on no await between check and write) |
-| O7 | Batch timings are per provider in config but global in the polling loop | Per-provider timing in the loop -- a change in production batch behaviour |
 
 ### 3.2 Structure (recommended order)
 
