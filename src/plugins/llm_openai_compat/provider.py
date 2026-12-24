@@ -154,11 +154,11 @@ def build_openai_responses(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = N
     )
 
 
-def build_openai_speech_tts(cfg):
+def build_openai_speech_tts(cfg, ssl_verify: Optional[bool] = None):
     """TTS factory (manifest key provides_tts); lazy import keeps the
     speech client out of LLM-only processes."""
     from .openai_speech_client import build_openai_speech
-    return build_openai_speech(cfg)
+    return build_openai_speech(cfg, ssl_verify=ssl_verify)
 
 
 def build_openrouter_image(cfg, ssl_verify: Optional[bool] = None):

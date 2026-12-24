@@ -230,6 +230,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Speech, image and decision providers share one request path (`llm_common`: `agentless`, `speech`, `images`) and
+  behave alike. A wait the provider names is kept, in the header or in the body; one over a minute, or a spent
+  quota, ends the call at once. An image request, which is paid for, is not repeated after a gateway's timeout. JSON, a
+  page or an MP3 in place of raw PCM is an error instead of noise in the recording, and so is Gemini speech that was
+  cut off. The usage of an unusable answer is reported. A password in a `base_url` no longer reaches the hooks.
+- `gemini_tts` talks plain HTTP like `gemini_image`, without the SDK, and follows the entry's `base_url`, which it used
+  to ignore. Both send `GEMINI_API_KEY` to Google's own HTTPS endpoint only, and llm_elevenlabs sends
+  `ELEVENLABS_API_KEY` to elevenlabs.io only: an entry with another `base_url` names its `api_key`.
+- llm_elevenlabs: a clone cache that cannot be read for a moment is no longer written back empty, which took a further
+  voice slot of the account for every clone. A clone's upload is repeated on 429, 503 and without a connection.
+- llm_decisions: an answer of another type than asked, a probability outside 0 to 1, a point outside the scale or an
+  option that was not offered is an error instead of a decision.
 - The DeepSeek flash models over OpenRouter ask for answers of up to 131072 tokens. OpenRouter then leaves out the
   providers that cannot answer that long. Sorted by price without it, a call could reach one that stops at 4096
   tokens, in the middle of the thinking, and every retry went there again.

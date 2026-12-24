@@ -21,6 +21,7 @@ openai_responses | chat | POST <base_url>/responses
 openai_httpx | batch | the OpenAI Batch API at api.openai.com, lines to /v1/chat/completions
 openai_responses | batch | the same, lines to /v1/responses
 openai_speech | text to speech | POST <base_url>/audio/speech
+openrouter_image | images | POST <base_url>/chat/completions with modalities image and text
 @{body}
 
 How models, profiles and fallback chains work in general is in
@@ -39,7 +40,7 @@ For users (the operator writing llm.yaml)
   @{"  OpenRouter routing  " link openrouter}
   @{"  Usage, cost and the hooks  " link usage}
   @{"  Errors  " link errors}
-  @{"  Batch and speech  " link batch}
+  @{"  Batch, speech and images  " link batch}
 
 For agents and developers
   @{"  What the model sees  " link model}
@@ -524,8 +525,8 @@ An answer cut off by its output cap has finish reason @{tt}length@{utt}
 it), a filtered Responses answer @{tt}content_filter@{utt}.
 @endnode
 
-@node batch "Batch and speech"
-@{h1}Batch and speech
+@node batch "Batch, speech and images"
+@{h1}Batch, speech and images
 
 @{h2}Batch
 
@@ -558,11 +559,12 @@ base_url | https://openrouter.ai/api/v1 | the endpoint; the key follows it as ab
 api_key | from the endpoint's variable |
 voice | none | the voice when the caller names none; a call without either fails
 request_timeout | 300 | seconds per attempt
-max_retries | 3 | retries on 429, 500, 502-504, 520-524, 529 and transport errors, after 2 s, 4 s, 6 s ...
+max_retries | 3 | retries on 429, 500, 502-504, 520-524, 529 and transport errors, after 2, 4, 6 ... s or the wait the answer names; a wait over a minute or a spent quota ends the call
 @{body}
 
 @{bullet}Audio comes back as raw PCM, 16 bit mono; the sample rate is read
-from the Content-Type, else 24000.
+from the Content-Type, else 24000. An answer that is JSON, text or a
+compressed format is an error.
 @{bullet}A voice with a reference sample is cloned: the sample (at most
 15 MiB; WAV, FLAC, OGG, AIFF, MP4/M4A or MP3) and its transcript travel in
 every request as @{tt}input_references@{utt}, and no voice name is sent.
@@ -571,6 +573,28 @@ OpenRouter answers 404 for a model that cannot clone.
 client warns once and ignores them.
 @{bullet}No usage is reported: the call appears in the message debugger,
 not in the token and cost figures.
+
+@{h2}Images
+
+@{tt}provider: openrouter_image@{utt} in @{tt}image_models@{utt} draws an image from a
+text, or from a text and up to 14 reference images. The usage and
+its cost are reported, also when no image came.
+
+@{table}
+Key | Default | Meaning
+model | -- | the image model
+base_url | https://openrouter.ai/api/v1 | the endpoint
+api_key | from the endpoint's variable |
+aspect_ratio, image_size | none | used when the caller names none
+request_timeout | 180 | seconds to wait for the image
+max_retries | 3 | retries on 429, 500, 502, 503, 520-523, 529 and when no connection stood
+@{body}
+
+@{bullet}An image is paid for, so a request that ran into a timeout, the client's
+or a gateway's (504, 524), is not sent again: raise @{tt}request_timeout@{utt} instead.
+@{bullet}An answer without an image is an error that quotes what the model said. An
+image must come as a data URI; an address the model names is not fetched.
+@{bullet}Images over 50 MiB are refused.
 @endnode
 
 @node model "What the model sees"
@@ -635,6 +659,7 @@ Manifest key | Names
 provides | openai_httpx, openai_responses
 provides_batch | openai_httpx, openai_responses
 provides_tts | openai_speech
+provides_image | openrouter_image
 default_base_url | openai_httpx: https://api.openai.com/v1, openai_responses: https://openrouter.ai/api/v1
 @{body}
 

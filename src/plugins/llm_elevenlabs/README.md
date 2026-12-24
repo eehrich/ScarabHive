@@ -9,7 +9,7 @@ ElevenLabs as a TTS provider of the LLM registry. An LLM provider plugin: no too
   a caller with a pronunciation dictionary can send the entries whose spoken form is IPA.
 
 Nothing to enable: name the provider in a TTS model entry of `config/llm.yaml` and point a profile at it. The key is
-the entry's `api_key`, else `ELEVENLABS_API_KEY`.
+the entry's `api_key`, else `ELEVENLABS_API_KEY` (for elevenlabs.io only).
 
 The manual -- entry keys, clones, what the hooks see, errors -- is the plugin's guide, `llm_elevenlabs.guide`, in the
 Help panel.

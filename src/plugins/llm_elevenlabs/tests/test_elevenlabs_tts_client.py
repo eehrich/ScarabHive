@@ -3,13 +3,15 @@ from __future__ import annotations
 
 import asyncio
 import json
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
 
+from agent_system.config.models import TTSModelConfig
 from agent_system.llm.tts import TTSVoice
-from plugins.llm_elevenlabs.elevenlabs_tts_client import ElevenLabsTTSClient
+from plugins.llm_common.agentless import RequestFailed
+from plugins.llm_elevenlabs.elevenlabs_tts_client import ElevenLabsTTSClient, build_elevenlabs
 
 SAMPLE = b"RIFF" + b"\x00" * 64
 
@@ -237,7 +239,7 @@ async def test_a_bad_record_mac_is_tried_again(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_a_failed_certificate_is_not_tried_again(tmp_path):
     patched, calls = _speaking(_certificate_failure())
-    with patched, pytest.raises(httpx.ConnectError):
+    with patched, pytest.raises(RequestFailed, match="ConnectError: .*certificate verify failed"):
         await _client(tmp_path, max_retries=2).synthesize("Eins.", voice=TTSVoice(name="abc"))
     assert len(calls) == 1
 
@@ -313,3 +315,71 @@ def test_credits_left_raises_when_the_account_does_not_answer(tmp_path):
         return httpx.Response(401, json={"detail": "invalid key"}, request=httpx.Request("GET", url))
     with patch.object(httpx.AsyncClient, "get", fake_get), pytest.raises(httpx.HTTPStatusError):
         asyncio.run(_client(tmp_path).credits_left())
+
+
+def test_the_key_from_the_environment_goes_to_elevenlabs_only(monkeypatch):
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "secret")
+    entry = {"provider": "elevenlabs", "model": "eleven_v4", "voice": "abc"}
+    assert build_elevenlabs(TTSModelConfig(**entry)).api_key == "secret"
+    assert build_elevenlabs(TTSModelConfig(**entry, base_url="https://api.us.elevenlabs.io")).api_key == "secret"
+    with pytest.raises(ValueError, match="no environment variable is configured"):
+        build_elevenlabs(TTSModelConfig(**entry, base_url="https://proxy.example"))
+    monkeypatch.setenv("OPENAI_API_KEY", "for the local chat server")
+    assert build_elevenlabs(TTSModelConfig(**entry, base_url="http://127.0.0.1:8080")).api_key == ""
+
+
+async def test_a_cache_that_cannot_be_read_costs_no_voice_slot(tmp_path, monkeypatch):
+    """Written back without its entries, it would make every other clone again."""
+    client = _client(tmp_path)
+    client.clone_cache.write_text('{"other": "voice"}', encoding="utf-8")
+
+    def locked(path):
+        raise PermissionError("held by a scanner")
+    monkeypatch.setattr("plugins.llm_elevenlabs.elevenlabs_tts_client.read_json_retrying", locked)
+    server = _Server()
+    with server.patch(), pytest.raises(PermissionError):
+        await client.synthesize("Eins.", voice=TTSVoice(name="egon", reference_audio=SAMPLE))
+    assert json.loads(client.clone_cache.read_text(encoding="utf-8")) == {"other": "voice"}
+    assert server.calls == []
+
+
+@pytest.mark.parametrize("first, uploads", [(429, 2), (503, 2), (502, 1), (httpx.ConnectError("no route"), 2),
+                                            (httpx.ReadTimeout("no answer"), 1)])
+async def test_an_upload_is_repeated_only_when_it_surely_made_no_voice(tmp_path, monkeypatch, first, uploads):
+    sent = []
+
+    async def post(self, url, **kwargs):
+        if url.endswith("/v1/voices/add"):
+            sent.append(kwargs["data"]["name"])
+            if len(sent) == 1 and isinstance(first, Exception):
+                raise first
+            return _response(first) if len(sent) == 1 else _response(body={"voice_id": "v1"})
+        return _response()
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(asyncio, "sleep", lambda delay: real_sleep(0))
+    speak = _client(tmp_path, max_retries=1).synthesize("Eins.", voice=TTSVoice(name="egon", reference_audio=SAMPLE))
+    if uploads == 1:
+        with pytest.raises(RuntimeError, match="502|ReadTimeout: no answer"):
+            await speak
+    else:
+        assert (await speak).metadata["voice_id"] == "v1"
+    assert len(sent) == uploads
+
+
+async def test_a_voice_id_stays_one_part_of_the_address(tmp_path):
+    patched, calls = _speaking()
+    with patched:
+        await _client(tmp_path).synthesize("Eins.", voice=TTSVoice(name="../voices/add?x=1#"))
+    assert calls == ["https://api.elevenlabs.io/v1/text-to-speech/..%2Fvoices%2Fadd%3Fx%3D1%23?output_format=pcm_24000"]
+
+
+async def test_an_upload_reaches_the_hooks_without_the_sample(tmp_path, monkeypatch):
+    monkeypatch.setattr("plugins.llm_common.speech.notify_tts_request", starts := AsyncMock())
+    monkeypatch.setattr("plugins.llm_common.speech.notify_tts_response", ends := AsyncMock())
+    with _Server().patch():
+        await _client(tmp_path).synthesize("Eins.", voice=TTSVoice(name="egon", reference_audio=SAMPLE))
+    upload, speech = [call.kwargs for call in starts.await_args_list]
+    assert upload["url"].endswith("/v1/voices/add") and upload["payload"]["reference_bytes"] == len(SAMPLE)
+    assert not any(isinstance(value, bytes) for value in upload["payload"].values())
+    assert [call.kwargs["url"] for call in ends.await_args_list] == [upload["url"], speech["url"]]

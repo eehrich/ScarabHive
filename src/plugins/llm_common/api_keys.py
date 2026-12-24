@@ -35,6 +35,7 @@ _HOST_KEYS = {
     "api.openai.com": "OPENAI_API_KEY",
     # the variable TypeSafe's own SDKs read (decision models, llm_decisions)
     "api.typesafe.ai": "TYPESAFE_API_KEY",
+    "elevenlabs.io": "ELEVENLABS_API_KEY",
 }
 #: Local endpoints (LM Studio, vLLM, llama.cpp, an Ollama box on the LAN)
 #: speak the OpenAI wire format and usually ignore the key entirely. Keeping
@@ -110,7 +111,7 @@ def targets_openai(base_url: Optional[str]) -> bool:
     return hostname == "api.openai.com"
 
 
-def _shown(url: str) -> str:
+def shown_url(url: str) -> str:
     """The url for an error message: a password in its userinfo is a secret too."""
     parts = urlparse(url)
     if parts.password is None:
@@ -149,7 +150,7 @@ def resolve_api_key(
     wanted = key_var_for(effective_url)
     if wanted is None:
         raise ValueError(
-            f"provider={provider} targets {_shown(effective_url)}, and no environment "
+            f"provider={provider} targets {shown_url(effective_url)}, and no environment "
             f"variable is configured for that host — set `api_key:` on the "
             f"model entry (e.g. api_key: ${{YOUR_PROVIDER_API_KEY}}). Falling "
             f"back to {_LOCAL_KEY_VAR} would send that secret there.")
@@ -157,5 +158,5 @@ def resolve_api_key(
     if not key:
         raise ValueError(
             f"{wanted} is required when provider={provider} targets "
-            f"{_shown(effective_url)}")
+            f"{shown_url(effective_url)}")
     return key, effective_url

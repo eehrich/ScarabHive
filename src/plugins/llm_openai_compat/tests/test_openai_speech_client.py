@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).parents[3]))
 
 from agent_system.config.models import TTSModelConfig
 from agent_system.llm.tts import TTSVoice
+from plugins.llm_common.agentless import RequestFailed
 from plugins.llm_openai_compat.openai_speech_client import (
     OpenAISpeechTTSClient,
     build_openai_speech,
@@ -99,7 +100,7 @@ class TestResponseParsing:
         """Review finding: a plain rate= regex also matched bitrate= and
         would write e.g. 128000 Hz into the WAV header (5x speed)."""
         with _respond(lambda *a: _response(
-                content_type="audio/mpeg; bitrate=128000")):
+                content_type="audio/pcm; bitrate=128000")):
             result = await _client().synthesize("x")
         assert result.sample_rate == 24000
 
@@ -175,25 +176,22 @@ class TestErrors:
             raise httpx.ConnectTimeout("no route")
 
         with _respond(handler):
-            with pytest.raises(httpx.ConnectTimeout, match="no route"):
+            with pytest.raises(RequestFailed, match="ConnectTimeout: no route"):
                 await _client(max_retries=1).synthesize("x")
 
     @pytest.mark.asyncio
     async def test_an_empty_body_is_an_error_not_silent_garbage(self):
-        """200 with no bytes used to become a zero-length "audio" result;
-        the Gemini client has always refused that."""
         with _respond(lambda *a: _response(content=b"")):
             with pytest.raises(RuntimeError, match="no audio"):
                 await _client().synthesize("x")
 
     @pytest.mark.asyncio
     async def test_a_redirect_is_not_audio(self):
-        """Anything below 400 counted as success, so a misconfigured
-        base_url could put an HTML body into the WAV header."""
+        """A misconfigured base_url must not put an HTML body into the WAV header."""
         with _respond(lambda *a: _response(
                 status=301, content=b"<html>moved</html>",
                 content_type="text/html")):
-            with pytest.raises(RuntimeError, match="no audio"):
+            with pytest.raises(httpx.HTTPStatusError, match="HTTP 301"):
                 await _client().synthesize("x")
 
     @pytest.mark.asyncio
@@ -395,7 +393,7 @@ class TestVoiceCloning:
             hooked.update(kwargs["payload"])
 
         with _respond(lambda u, j, h: _response()), \
-             patch("plugins.llm_openai_compat.openai_speech_client."
+             patch("plugins.llm_common.speech."
                    "notify_tts_request", fake_request):
             await _client().synthesize(
                 "Hallo", voice=TTSVoice(name="c", reference_audio=self.WAV))
@@ -446,7 +444,7 @@ class TestCheckVoice:
             hooked.update(kwargs["payload"])
 
         with _respond(lambda u, j, h: _response()), \
-             patch("plugins.llm_openai_compat.openai_speech_client."
+             patch("plugins.llm_common.speech."
                    "notify_tts_request", fake_request):
             result = await _client(default_voice="alloy").synthesize(
                 "x", voice=TTSVoice(name="", reference_audio=b"RIFF....WAVE"))
@@ -501,6 +499,6 @@ class TestADamagedTlsRecord:
             calls.append(1)
             raise _certificate_failure()
 
-        with _respond(handler), pytest.raises(httpx.ConnectError):
+        with _respond(handler), pytest.raises(RequestFailed, match="certificate verify failed"):
             await _client(max_retries=2).synthesize("x")
         assert len(calls) == 1

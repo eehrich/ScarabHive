@@ -14,7 +14,7 @@ API key is the entry's `api_key`, else `GEMINI_API_KEY` or `GOOGLE_API_KEY`. Unl
 providers honour `safety_settings`.
 
 The full manual -- which provider to take, every model entry key, timeouts and streaming, retries, thinking, what
-the hooks and cost figures see, errors, batch and speech -- is the plugin's guide, `llm_gemini.guide`, in the Help
+the hooks and cost figures see, errors, batch, speech and images -- is the plugin's guide, `llm_gemini.guide`, in the Help
 panel.
 
 ## License

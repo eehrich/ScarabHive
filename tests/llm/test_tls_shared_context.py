@@ -204,9 +204,7 @@ def test_every_async_client_on_the_llm_path_passes_verify():
     # would pull in mcp_client, whose verify=False is a deliberate
     # per-server opt-out and has nothing to do with this context.
     # llm_common is named by hand: it is the providers' shared code, and not
-    # a provider, so no manifest picks it -- the move to manifests dropped it
-    # from this scan without a word. It builds no client today; the first one
-    # it builds is what this line is for.
+    # a provider, so no manifest picks it.
     for pkg_root in [REPO / "src" / "agent_system", REPO / "src" / "plugins" / "llm_common",
                      *llm_provider_dirs()]:
         for py in pkg_root.rglob("*.py"):

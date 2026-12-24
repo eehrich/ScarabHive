@@ -20,11 +20,15 @@ import ssl
 
 import httpx
 
-__all__ = ["NETWORK_ERRORS", "failed_after", "is_permanent_network_error", "is_transient_network_error"]
+__all__ = ["NETWORK_ERRORS", "NEVER_SENT", "failed_after", "is_permanent_network_error", "is_transient_network_error"]
 
 #: What a dropped or damaged connection raises: for ``except`` clauses, which
 #: then ask :func:`is_transient_network_error` before they retry.
-NETWORK_ERRORS: tuple[type[BaseException], ...] = (httpx.TransportError, ssl.SSLError)
+NETWORK_ERRORS: tuple[type[BaseException], ...] = (httpx.TransportError, httpx.DecodingError, ssl.SSLError)
+
+#: The connection never stood, so the provider did nothing yet: what a request may be repeated after that
+#: costs too much to be made twice.
+NEVER_SENT: tuple[type[BaseException], ...] = (httpx.ConnectTimeout, httpx.ConnectError, httpx.PoolTimeout)
 
 _PERMANENT: tuple[type[BaseException], ...] = (
     ssl.SSLCertVerificationError, httpx.UnsupportedProtocol, httpx.LocalProtocolError)

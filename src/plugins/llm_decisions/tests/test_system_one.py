@@ -9,6 +9,8 @@ local laya-serve speak the same wire; what differs per host is the ``Host``.
 from __future__ import annotations
 
 import asyncio
+import json
+import ssl
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -312,9 +314,9 @@ async def test_an_answer_without_a_usable_value_is_reported(body, says):
 
 
 @pytest.mark.parametrize("body, says", [
-    ("null", "with NoneType, not an object"),
-    ("[1, 2]", "with list, not an object"),
-    ('"a string"', "with str, not an object"),
+    ("null", "with NoneType, not a JSON object"),
+    ("[1, 2]", "with list, not a JSON object"),
+    ('"a string"', "with str, not a JSON object"),
     ("<html>gateway timeout</html>", "with no JSON"),
     ("", "with no JSON"),
 ])
@@ -682,3 +684,62 @@ async def test_a_failed_certificate_is_not_tried_again():
         with pytest.raises(DecisionsError, match="CERTIFICATE_VERIFY_FAILED"):
             await _client(max_retries=2).decide(STATE, SAFE_TO_RUN)
     assert len(sent) == 1
+
+
+_ACT = {"act": {"type": "choice", "instructions": "?", "criteria": {True: "do it", "wait": "not yet"}}}
+_URGENCY = {"urgency": {"type": "score", "instructions": "?", "criteria": ["low", "mid", "high"]}}
+
+
+@pytest.mark.parametrize("questions, answer, value", [
+    (SAFE_TO_RUN, {"type": "noul", "noul": "0.25"}, 0.25),
+    (SAFE_TO_RUN, {"type": "noul", "noul": 1}, 1.0),
+    (SAFE_TO_RUN, {"type": "noul", "noul": 97}, None),
+    (SAFE_TO_RUN, {"type": "noul", "noul": "very likely"}, None),
+    (SAFE_TO_RUN, {"type": "noul", "noul": True}, None),
+    (SAFE_TO_RUN, {"type": "noul", "noul": float("nan")}, None),
+    (SAFE_TO_RUN, {"type": "score", "score": 0.5}, None),
+    (SAFE_TO_RUN, {"type": ["noul"], "noul": 0.5}, None),
+    (_ACT, {"type": "choice", "choice": "wait"}, "wait"),
+    (_ACT, {"type": "choice", "choice": "true"}, "true"),
+    (_ACT, {"type": "choice", "choice": "delete everything"}, None),
+    (_URGENCY, {"type": "score", "score": 1.99}, 1.99),
+    (_URGENCY, {"type": "score", "score": 3}, None),
+])
+async def test_an_answer_counts_only_when_it_answers_the_question(questions, answer, value):
+    """A caller compares it with a threshold or acts on the option: neither may get what was not on offer."""
+    [name] = questions
+    body = json.dumps({"model": "m", "answers": {name: answer}, "usage": {"cost": 0.5}})
+    with _respond(_response(text=body)):
+        if value is not None:
+            result = await _client().decide(STATE, questions)
+            assert result[name].value == value and type(result[name].value) is type(value)
+        else:
+            with pytest.raises(DecisionsError, match="no usable value") as refused:
+                await _client().decide(STATE, questions)
+            assert refused.value.usage["cost"] == 0.5
+
+
+async def test_an_error_in_a_200_body_is_told():
+    with _respond(_response(payload={"error": {"message": "model is loading"}})):
+        with pytest.raises(DecisionsError, match="model is loading"):
+            await _client().decide(STATE, SAFE_TO_RUN)
+
+
+async def test_an_answer_nobody_asked_for_is_left_out():
+    answers = {"extra": {"type": "noul", "noul": 1}, **{name: {"type": "noul", "noul": 0.5} for name in SAFE_TO_RUN}}
+    with _respond(_response(payload={"model": "m", "answers": answers})):
+        assert list((await _client().decide(STATE, SAFE_TO_RUN)).answers) == list(SAFE_TO_RUN)
+
+
+async def test_the_entry_s_timeout_and_tls_setting_reach_the_connection(monkeypatch):
+    connections = []
+    connect = httpx.AsyncClient.__init__
+
+    def init(self, **kwargs):
+        connections.append(kwargs)
+        connect(self, **kwargs)
+    monkeypatch.setattr(httpx.AsyncClient, "__init__", init)
+    with _respond(httpx.ReadTimeout("")), pytest.raises(DecisionsError, match="ReadTimeout"):
+        await _client(request_timeout=42, ssl_verify=False).decide(STATE, SAFE_TO_RUN)
+    [connection] = connections
+    assert connection["timeout"] == 42 and connection["verify"].verify_mode == ssl.CERT_NONE

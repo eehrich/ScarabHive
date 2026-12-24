@@ -89,11 +89,10 @@ def make_batch_backend(cfg: "LLMModelConfig") -> Optional["BatchProviderClient"]
     return GeminiBatchClient(api_key=api_key)
 
 
-def build_gemini_tts(cfg):
-    """TTS factory (manifest key provides_tts); lazy so the SDK only loads
-    when a gemini_tts model is actually built."""
+def build_gemini_tts(cfg, ssl_verify: Optional[bool] = None):
+    """Speech factory (manifest key provides_tts)."""
     from .gemini_tts_client import build_gemini_tts as _build
-    return _build(cfg)
+    return _build(cfg, ssl_verify=ssl_verify)
 
 
 def build_gemini_image(cfg, ssl_verify: Optional[bool] = None):

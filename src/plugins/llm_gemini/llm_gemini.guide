@@ -18,7 +18,8 @@ Provider name | Kind | Endpoint
 gemini | chat | POST <base_url>/models/<model>:streamGenerateContent (streamed) or :generateContent, over httpx
 gemini_sdk | chat | the same API through the google-genai SDK
 gemini | batch | the Gemini Batch API, through the SDK
-gemini_tts | text to speech | generateContent with an audio answer, through the SDK
+gemini_tts | text to speech | generateContent with an audio answer, plain HTTP
+gemini_image | images | generateContent with an image answer, plain HTTP
 @{body}
 
 How models, profiles and fallback chains work in general is in
@@ -376,10 +377,11 @@ Gemini TTS model.
 @{table}
 Key | Default | Meaning
 model | gemini-2.5-flash-preview-tts | the speech model
+base_url | https://generativelanguage.googleapis.com/v1beta | the endpoint, version included
 api_key | GEMINI_API_KEY, else GOOGLE_API_KEY | building the client fails without one
 voice | Kore | the voice when the caller names none; one of Gemini's 30 prebuilt voices
 request_timeout | 300 | seconds per attempt
-max_retries | 3 | retries on 5xx, 429 and transport errors, after 2, 4, 8 ... s (at most 30 s)
+max_retries | 3 | retries on 429, 500, 502-504, 520-524, 529 and transport errors, after 2, 4, 6 ... s or the wait the answer names; a wait over a minute or a spent quota ends the call
 @{body}
 
 @{bullet}Audio comes back as raw PCM, 24 kHz, 16 bit mono.
@@ -387,7 +389,32 @@ max_retries | 3 | retries on 5xx, 429 and transport errors, after 2, 4, 8 ... s 
 voice.
 @{bullet}A style prompt goes in front of the text: the TTS models refuse a
 system instruction.
-@{bullet}The usage is reported like a chat call's.
+@{bullet}The usage is reported like a chat call's, also when the audio was cut off
+or missing, which is an error.
+@{bullet}For another @{tt}base_url@{utt}, or Google's over plain HTTP, the entry must
+name its own @{tt}api_key@{utt}; the variables' keys go to Google only.
+
+@{h2}Images
+
+@{tt}provider: gemini_image@{utt} in @{tt}image_models@{utt} draws an image from a
+text, or from a text and up to 14 reference images. The usage is
+reported, also when no image came.
+
+@{table}
+Key | Default | Meaning
+model | -- | the image model
+base_url | https://generativelanguage.googleapis.com/v1beta | the endpoint
+api_key | GEMINI_API_KEY, else GOOGLE_API_KEY, for Google's endpoint only |
+aspect_ratio, image_size | none | used when the caller names none
+request_timeout | 180 | seconds to wait for the image
+max_retries | 3 | retries on 429, 500, 502, 503, 520-523, 529 and when no connection stood
+@{body}
+
+@{bullet}An image is paid for, so a request that ran into a timeout, the client's
+or a gateway's (504, 524), is not sent again: raise @{tt}request_timeout@{utt} instead.
+@{bullet}An answer without an image is an error that names the finish reason and
+quotes what the model said.
+@{bullet}Images over 50 MiB are refused.
 @endnode
 
 @node model "What the model sees"
@@ -470,14 +497,14 @@ Manifest key | Names
 provides | gemini, gemini_sdk
 provides_batch | gemini
 provides_tts | gemini_tts
+provides_image | gemini_image
 @{body}
 
 @{h2}Dependencies
 
-@{tt}google-genai@{utt} (1.50 or later) for gemini_sdk, the batch backend
-and speech; gemini_sdk imports it on its first call, not when the agent is
-built.
-gemini needs only @{tt}httpx@{utt}, which the core requires anyway.
+@{tt}google-genai@{utt} (1.50 or later) for gemini_sdk and the batch
+backend; gemini_sdk imports it on its first call, not when the agent is built.
+gemini, gemini_tts and gemini_image need only @{tt}httpx@{utt}, which the core requires anyway.
 
 @{h2}Where things live
 

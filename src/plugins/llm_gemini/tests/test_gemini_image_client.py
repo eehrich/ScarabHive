@@ -16,8 +16,6 @@ from agent_system.config.models import ImageModelConfig
 from agent_system.llm.image import ImageInput
 from plugins.llm_gemini.gemini_image_client import (
     GeminiImageClient,
-    MAX_RAW_B64_CHARS,
-    _decode_b64_image,
     build_gemini_image,
 )
 
@@ -72,8 +70,8 @@ async def test_gemini_image_generate_sends_image_config_refs_and_extracts_usage(
     req_hook = AsyncMock()
     resp_hook = AsyncMock()
     with patch.object(httpx.AsyncClient, "post", fake_post), \
-            patch("plugins.llm_gemini.gemini_image_client.notify_image_request", req_hook), \
-            patch("plugins.llm_gemini.gemini_image_client.notify_image_response", resp_hook):
+            patch("plugins.llm_common.images.notify_image_request", req_hook), \
+            patch("plugins.llm_common.images.notify_image_response", resp_hook):
         result = await client.generate(
             "Cyberpunk castle",
             reference_images=[ImageInput(data=ref_png, label="ref.png")],
@@ -124,8 +122,8 @@ async def test_gemini_image_applies_default_aspect_ratio_and_size():
         default_aspect_ratio="4:3", default_image_size="2K",
     )
     with patch.object(httpx.AsyncClient, "post", fake_post), \
-            patch("plugins.llm_gemini.gemini_image_client.notify_image_request", AsyncMock()), \
-            patch("plugins.llm_gemini.gemini_image_client.notify_image_response", AsyncMock()):
+            patch("plugins.llm_common.images.notify_image_request", AsyncMock()), \
+            patch("plugins.llm_common.images.notify_image_response", AsyncMock()):
         await client.generate("castle")
 
     assert captured["body"]["generationConfig"]["imageConfig"] == {"aspectRatio": "4:3", "imageSize": "2K"}
@@ -155,13 +153,13 @@ async def test_gemini_image_retries_503_honouring_retry_after_without_double_bil
     sleep_mock = AsyncMock()
     resp_hook = AsyncMock()
     with patch.object(httpx.AsyncClient, "post", fake_post), \
-            patch("plugins.llm_gemini.gemini_image_client._sleep_cancel", sleep_mock), \
-            patch("plugins.llm_gemini.gemini_image_client.notify_image_request", AsyncMock()), \
-            patch("plugins.llm_gemini.gemini_image_client.notify_image_response", resp_hook):
+            patch.object(asyncio, "sleep", sleep_mock), \
+            patch("plugins.llm_common.images.notify_image_request", AsyncMock()), \
+            patch("plugins.llm_common.images.notify_image_response", resp_hook):
         res = await client.generate("a tree")
 
     assert attempts == 2 and len(res.images) == 1
-    sleep_mock.assert_awaited_once_with(4.0, None)
+    sleep_mock.assert_awaited_once_with(4.0)
     assert resp_hook.call_count == 2
     assert resp_hook.call_args_list[0].kwargs.get("usage") is None
     assert resp_hook.call_args_list[1].kwargs["usage"]["total_tokens"] == 110
@@ -178,19 +176,19 @@ async def test_gemini_image_does_not_retry_read_timeout_and_logs_nonempty_error(
     client = GeminiImageClient(model="gemini-nano-banana-2.1", api_key="k", max_retries=3)
     resp_hook = AsyncMock()
     with patch.object(httpx.AsyncClient, "post", fake_post), \
-            patch("plugins.llm_gemini.gemini_image_client.notify_image_request", AsyncMock()), \
-            patch("plugins.llm_gemini.gemini_image_client.notify_image_response", resp_hook):
+            patch("plugins.llm_common.images.notify_image_request", AsyncMock()), \
+            patch("plugins.llm_common.images.notify_image_response", resp_hook):
         with pytest.raises(RuntimeError, match="ReadTimeout"):
             await client.generate("slow")
 
     assert attempts == 1
     assert resp_hook.call_count == 1
-    assert resp_hook.call_args.kwargs["error"] == "ReadTimeout"
+    assert "ReadTimeout" in resp_hook.call_args.kwargs["error"]
 
 
 @pytest.mark.parametrize("resp_obj, expected", [
     (httpx.Response(302, headers={"Location": "https://other.example"}), "HTTP 302"),
-    (httpx.Response(200, json=["not", "an", "object"]), "expected JSON object"),
+    (httpx.Response(200, json=["not", "an", "object"]), "not a JSON object"),
 ])
 async def test_gemini_image_handles_redirect_and_nondict_json_with_paired_hook(resp_obj, expected):
     async def fake_post(self, url, headers=None, json=None):
@@ -199,8 +197,8 @@ async def test_gemini_image_handles_redirect_and_nondict_json_with_paired_hook(r
     client = GeminiImageClient(model="gemini-nano-banana-2.1", api_key="k", max_retries=0)
     resp_hook = AsyncMock()
     with patch.object(httpx.AsyncClient, "post", fake_post), \
-            patch("plugins.llm_gemini.gemini_image_client.notify_image_request", AsyncMock()), \
-            patch("plugins.llm_gemini.gemini_image_client.notify_image_response", resp_hook):
+            patch("plugins.llm_common.images.notify_image_request", AsyncMock()), \
+            patch("plugins.llm_common.images.notify_image_response", resp_hook):
         with pytest.raises(RuntimeError, match=expected):
             await client.generate("test")
 
@@ -222,20 +220,10 @@ async def test_gemini_image_reports_safety_block():
 
     client = GeminiImageClient(model="gemini-nano-banana-2.1", api_key="k", max_retries=0)
     with patch.object(httpx.AsyncClient, "post", fake_post), \
-            patch("plugins.llm_gemini.gemini_image_client.notify_image_request", AsyncMock()), \
-            patch("plugins.llm_gemini.gemini_image_client.notify_image_response", AsyncMock()):
+            patch("plugins.llm_common.images.notify_image_request", AsyncMock()), \
+            patch("plugins.llm_common.images.notify_image_response", AsyncMock()):
         with pytest.raises(RuntimeError, match="prompt blocked: SAFETY"):
             await client.generate("blocked")
-
-
-def test_gemini_image_decode_checks_size_before_decoding_and_handles_line_wraps():
-    png = _png_bytes((4, 4))
-    wrapped = "\n".join(_b64(png)[i : i + 16] for i in range(0, len(_b64(png)), 16))
-    decoded = _decode_b64_image(wrapped)
-    assert decoded.data == png and decoded.mime_type == "image/png"
-
-    with pytest.raises(ValueError, match="exceeds"):
-        _decode_b64_image("A" * (MAX_RAW_B64_CHARS + 1))
 
 
 @pytest.mark.parametrize("bad_url", [

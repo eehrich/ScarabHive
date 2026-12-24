@@ -252,7 +252,7 @@ legend | a score: position to level name ({"0": "none", ...}); else None
 
 Jev sends a noul answer as the probability alone; confidence and
 probabilities come with choice and score. Answers to names that were not
-asked are kept; fields a host adds of its own (laya-serve's
+asked are left out; fields a host adds of its own (laya-serve's
 @{tt}answer_confidence@{utt}, @{tt}action@{utt}, @{tt}routing@{utt}) are
 not read. The recorded answers of OpenRouter and laya-serve are in the
 plugin's tests; Ollama's answer there is the one of its documentation.
@@ -269,14 +269,14 @@ A call makes at most @{tt}max_retries@{utt} + 1 attempts. Another attempt
 follows a connection error, a timeout, and the statuses 429, 500, 502, 503,
 504, 520 to 524 and 529. Before it the client waits:
 
-@{bullet}the host's @{tt}Retry-After@{utt}, when it is a number of seconds
-from 0 to 60;
-@{bullet}otherwise 2 seconds times the attempt number (2, 4, ...) -- also
-when @{tt}Retry-After@{utt} is a date, negative or not a number.
+@{bullet}what the host names in @{tt}Retry-After@{utt} (seconds, "20s" or a
+date) or in the body, at least one second;
+@{bullet}otherwise, also for a wait of 0, 2 seconds times the attempt number
+(2, 4, ...).
 
-A @{tt}Retry-After@{utt} above 60 seconds ends the call at once with "Decisions
-API busy (HTTP <status>), asks to retry after <n>s": sitting out the wait
-inside a tool call helps nobody. Any other status from 400 up, and an answer
+A wait above 60 seconds ends the call at once: sitting it out inside a tool
+call helps nobody. So does a 429 without a wait that says the account's quota
+is spent. Any other status from 400 up, and an answer
 this client cannot read, are not tried again.
 
 A cancel ends the call wherever it is: before an attempt (nothing is sent),
@@ -343,14 +343,14 @@ refused: the call was billed (its cost as in the result), and the
 
 @{table}
 Message begins | When | usage
-Decisions API error <status>: <body> | a status from 400 up that is not retried | none
-Decisions call failed: ... | the last attempt failed with a retryable status, a connection error or a timeout | none
-Decisions API busy (HTTP <status>), asks to retry after <n>s | a Retry-After above 60 seconds | none
-Decisions API answered <status> with no JSON | the body is not JSON | none
-Decisions API answered <status> with <type>, not an object | JSON, but not an object | none
+Decisions API error: HTTP <status>: <body> | any status that is no success, after the attempts it is worth; ", asks to retry after <n>s" follows the status when the host said so | none
+Decisions API error: <error> | a success whose body holds an error and no answers | when reported
+Decisions call failed: ... | the last attempt failed with a connection error or a timeout | none
+Decisions API answered HTTP <status> with no JSON | the body is not JSON | none
+Decisions API answered HTTP <status> with <type>, not a JSON object | JSON, but not an object | none
 Decisions API answered a usage this client cannot read | usage figures that are not numbers | none
 Decisions API answered <type> where the answers object belongs | answers is not an object | when reported
-Decisions answer '<name>' has type ... with no usable value | an answer of an unknown type, not an object, or without its value | when reported
+Decisions answer '<name>' has no usable value for a <type> question | another type than asked, no value, a probability outside 0 to 1, a point outside the scale, or an option that was not offered | when reported
 Decisions API left <names> unanswered | a question got no answer | when reported
 @{body}
 
