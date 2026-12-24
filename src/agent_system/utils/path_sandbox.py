@@ -279,6 +279,19 @@ def holds_secrets(directory: Path | str) -> bool:
                              *(os.path.dirname(file) for file in _private_files())))
 
 
+def is_way_to_secrets(entry: Path | str) -> bool:
+    """Whether *entry* is, or holds, a link one of the private places is reached over (``data`` leading to another
+    disk). Renamed or deleted, the place is looked for where it no longer is, and what the link led to is no longer
+    known as private."""
+    secrets, users_db, folders = private_places()
+    links = [link for place in (secrets, users_db, *folders, *private_files()) for link in links_on(place)]
+    if is_link(entry):   # compared as the entry it is: its name may be the 8.3 one, and resolved it is its target
+        own = os.lstat(entry)
+        return any(os.path.samestat(own, os.lstat(link)) for link in links)
+    full = _canonical(entry)
+    return full is not None and any(_within(_folded(_canonical(link.parent) or ""), _folded(full)) for link in links)
+
+
 def remote_outside(path: str, base: Path, roots: Iterable[Path]) -> bool:
     """Whether ``path`` names a host or a device (``\\\\host\\share``, ``//host/share``,
     ``\\\\?\\...``, ``\\\\.\\...``) that lies in no root -- judged on the text alone.

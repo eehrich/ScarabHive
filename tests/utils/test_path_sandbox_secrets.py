@@ -204,6 +204,45 @@ def test_the_code_asks_for_junctions_in_a_way_python_3_11_has():
     assert not used, used
 
 
+def test_a_link_on_the_way_to_a_private_place_is_known_and_no_other(install, tmp_path):
+    """data/ kept on another disk behind a link: renamed or deleted, the link would take the privacy along."""
+    repo, disk = install.parent, tmp_path / "disk"
+    os.rename(repo / "data", disk)
+    try:
+        for link in (repo / "data", repo / "shortcut"):
+            link.symlink_to(disk, target_is_directory=True)
+    except OSError:   # Windows gives symbolic links to administrators only, junctions to all
+        import _winapi
+
+        for link in (repo / "data", repo / "shortcut"):
+            _winapi.CreateJunction(str(disk), str(link))
+    assert is_secret(disk / "users.db"), "the store is not reached over the link -- this measures nothing"
+    assert path_sandbox.is_way_to_secrets(repo / "data")
+    assert path_sandbox.is_way_to_secrets(repo), "it goes with the folder it lies in"
+    for other in (repo / "shortcut", repo / "config", repo / "data2", disk / "workspace"):
+        assert not path_sandbox.is_way_to_secrets(other), other
+
+
+@pytest.mark.skipif(os.name != "nt", reason="8.3 names are Windows'")
+def test_a_link_to_a_private_place_is_known_by_its_short_name_too(install, tmp_path, monkeypatch):
+    import _winapi
+    import ctypes
+
+    repo, disk = install.parent, tmp_path / "disk"
+    os.rename(repo / "data", disk)
+    holder = repo / "folder of the link"
+    holder.mkdir()
+    _winapi.CreateJunction(str(disk), str(holder / "data directory"))
+    monkeypatch.setattr(path_sandbox, "private_places", lambda: (
+        repo / "config", holder / "data directory" / "users.db", (holder / "data directory" / "sessions",)))
+    for entry in (holder / "data directory", holder):
+        short = ctypes.create_unicode_buffer(1024)
+        ctypes.windll.kernel32.GetShortPathNameW(str(entry), short, 1024)
+        if os.path.basename(short.value).lower() == entry.name.lower():
+            pytest.skip("this disk keeps no 8.3 names")
+        assert path_sandbox.is_way_to_secrets(short.value), short.value
+
+
 @pytest.mark.parametrize("call", ["delete_file", "delete_dir", "delete_root", "move", "move_in", "rename"])
 def test_file_ops_will_not_delete_move_or_rename_a_secret(install, call):
     from plugins.file_ops.operations import FileOperations
