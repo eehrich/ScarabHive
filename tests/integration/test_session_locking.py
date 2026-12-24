@@ -2,7 +2,11 @@
 Test session-level locking to prevent race conditions in parallel requests.
 """
 import asyncio
+from types import SimpleNamespace
+
 import pytest
+
+from agent_system.api.session_writes import beside_the_runs
 from agent_system.servers.agent.components.session_tracking import SessionTracker
 
 
@@ -15,8 +19,8 @@ async def test_session_lock_prevents_parallel_access():
     request_id_2 = "req_002"
     
     # Register requests
-    request_entry_1 = {"cancel": asyncio.Event(), "message_event": asyncio.Event(), "appended": []}
-    request_entry_2 = {"cancel": asyncio.Event(), "message_event": asyncio.Event(), "appended": []}
+    request_entry_1 = {"cancel": asyncio.Event(), "appended": []}
+    request_entry_2 = {"cancel": asyncio.Event(), "appended": []}
     
     tracker.register_request(request_id_1, session_id, request_entry_1)
     tracker.register_request(request_id_2, session_id, request_entry_2)
@@ -57,7 +61,7 @@ async def test_session_lock_reentrant():
     session_id = "test_session_456"
     request_id = "req_003"
     
-    request_entry = {"cancel": asyncio.Event(), "message_event": asyncio.Event(), "appended": []}
+    request_entry = {"cancel": asyncio.Event(), "appended": []}
     tracker.register_request(request_id, session_id, request_entry)
     
     # First acquisition
@@ -79,7 +83,7 @@ async def test_session_lock_released_on_unregister():
     session_id = "test_session_789"
     request_id = "req_004"
     
-    request_entry = {"cancel": asyncio.Event(), "message_event": asyncio.Event(), "appended": []}
+    request_entry = {"cancel": asyncio.Event(), "appended": []}
     tracker.register_request(request_id, session_id, request_entry)
     
     # Acquire lock
@@ -109,8 +113,8 @@ async def test_parallel_requests_different_sessions():
     request_id_1 = "req_A"
     request_id_2 = "req_B"
     
-    request_entry_1 = {"cancel": asyncio.Event(), "message_event": asyncio.Event(), "appended": []}
-    request_entry_2 = {"cancel": asyncio.Event(), "message_event": asyncio.Event(), "appended": []}
+    request_entry_1 = {"cancel": asyncio.Event(), "appended": []}
+    request_entry_2 = {"cancel": asyncio.Event(), "appended": []}
     
     tracker.register_request(request_id_1, session_id_1, request_entry_1)
     tracker.register_request(request_id_2, session_id_2, request_entry_2)
@@ -144,8 +148,8 @@ async def test_session_lock_timeout_handling():
     request_id_1 = "req_timeout_1"
     request_id_2 = "req_timeout_2"
     
-    request_entry_1 = {"cancel": asyncio.Event(), "message_event": asyncio.Event(), "appended": []}
-    request_entry_2 = {"cancel": asyncio.Event(), "message_event": asyncio.Event(), "appended": []}
+    request_entry_1 = {"cancel": asyncio.Event(), "appended": []}
+    request_entry_2 = {"cancel": asyncio.Event(), "appended": []}
     
     tracker.register_request(request_id_1, session_id, request_entry_1)
     tracker.register_request(request_id_2, session_id, request_entry_2)
@@ -165,3 +169,41 @@ async def test_session_lock_timeout_handling():
     
     # Cleanup
     await tracker.release_session_lock(session_id, request_id_1)
+
+
+async def test_a_session_is_one_runs_whichever_agent_runs_it():
+    """Every agent has a tracker of its own. A lock taken for a run counts from its taking: an API turn and the
+    sub-agent manager hold it before their run is registered."""
+    one, other = SessionTracker(), SessionTracker()
+    assert await one.acquire_session_lock("shared", "run_of_one", timeout=1.0)
+
+    assert await other.acquire_session_lock("shared", "run_of_other", timeout=1.0) is False
+    assert other.check_session_locked("shared") == (False, None), "the refused request kept a lock"
+
+    await one.release_session_lock("shared", "run_of_one")
+    assert await other.acquire_session_lock("shared", "run_of_other", timeout=1.0)
+
+
+async def test_another_agents_writer_is_no_run():
+    """An append or an opening through another agent's tracker is over in a moment, and no reason to refuse a run;
+    nor does a run of another agent keep an opening from reading the session."""
+    one, other = SessionTracker(), SessionTracker()
+    assert await one.acquire_session_lock("shared", "write_1", writer=True)
+    assert await other.acquire_session_lock("shared", "run_1", timeout=1.0)
+
+    await one.release_session_lock("shared", "write_1")
+    assert await one.acquire_session_lock("shared", "open_1", writer=True)
+
+
+async def test_a_write_over_the_api_is_refused_while_another_agent_runs_the_session():
+    """An append or /undo's cut: the run saves its own copy at the end, and the write would be gone."""
+    one, other = SessionTracker(), SessionTracker()
+    assert await other.acquire_session_lock("shared", "run_of_other", timeout=1.0)
+
+    async with beside_the_runs(SimpleNamespace(_session_tracker=one), "shared") as running:
+        assert running == "run_of_other"
+    assert one.check_session_locked("shared") == (False, None), "the refused write kept the lock"
+
+    await other.release_session_lock("shared", "run_of_other")
+    async with beside_the_runs(SimpleNamespace(_session_tracker=one), "shared") as running:
+        assert running is None and one.held_by_a_writer("shared")

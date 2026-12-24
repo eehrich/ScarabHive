@@ -163,7 +163,7 @@ async def test_a_second_user_cannot_continue_an_agent_tools_session_of_the_first
     async def call_b_as(user):
         items = [item async for item in ToolExecutionManager(registry).execute_tools_streaming(
             tool_calls=[{"id": "t1", "function": {"name": "b", "arguments": json.dumps({"task": "time?"})}}],
-            tool_name_mapping={"b": "b"}, available_tools=["b"], step=1,
+            tool_name_mapping={"b": "b"}, step=1,
             request_id=f"parent-{user}", session_id="S", user_id=user)]
         release_request_user_tree(f"parent-{user}")
         [complete] = [item for item in items if item["type"] == "complete"]
@@ -215,7 +215,7 @@ async def test_a_call_without_a_request_id_is_its_injected_users_and_the_next_ca
     left_behind = set(request_user_map) - before
     items = [item async for item in ToolExecutionManager(registry).execute_tools_streaming(
         tool_calls=[{"id": "t1", "function": {"name": "b", "arguments": json.dumps({"task": "time?"})}}],
-        tool_name_mapping={"b": "b"}, available_tools=["b"], step=1,
+        tool_name_mapping={"b": "b"}, step=1,
         request_id="parent-alice", session_id="S", user_id="alice")]
     release_request_user_tree("parent-alice")
     [complete] = [item for item in items if item["type"] == "complete"]
@@ -299,7 +299,7 @@ async def test_a_preloaded_tool_runs_for_the_runs_user_and_the_models_next_call_
         pairs = await preload._execute_plan([(0, "b", {"task": "time?"})], context)
         items = [item async for item in ToolExecutionManager(registry).execute_tools_streaming(
             tool_calls=[{"id": "t1", "function": {"name": "b", "arguments": json.dumps({"task": "time?"})}}],
-            tool_name_mapping={"b": "b"}, available_tools=["b"], step=1,
+            tool_name_mapping={"b": "b"}, step=1,
             request_id=rid, session_id="S", user_id=caller.tool_user(rid, "S"))]
     finally:
         release_request_user_tree(rid)

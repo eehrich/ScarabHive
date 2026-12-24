@@ -205,10 +205,15 @@ The call does not run, and instead of a result the model reads:
 - Under `tool_script` the block becomes a `ToolDispatchError`, which arrives in
   the script as `ToolCallError` and can be caught there.
 
+**What a hook reads:** the arguments in the types the tool declares, the way the
+tool gets them: a model that sent `"false"` for a boolean shows up here as `False`
+([Typed arguments](tool_execution.md#1-the-calls-of-one-step)).
+
 **Changing arguments:** The hook writes `context.tool_call["arguments"] = {...}`
 (a dict) and returns `modified=True`. Nobody reads back `name`, `server` and
 `id`. Runtime parameters (`_session_id`, `_user_id`, …, `request_id`)
-are removed from the changed arguments, because only the framework sets them.
+are removed from the changed arguments, because only the framework sets them;
+for an external tool `request_id` is a parameter of its own and stays.
 
 **The history keeps what the model sent.** The assistant turn containing the
 call is not rewritten (cache prefix, see [Cache Safety](#cache-safety)),
@@ -363,7 +368,8 @@ async def on_post_tool_call(self, context: HookContext) -> HookResult:
 | Calls of a `tool_script` script (`Agent.dispatch_tool_call(..., hook_source="tool_script")`) | yes, `source: "tool_script"`, `id: None`, `step: 0`. No hook sees the secrets from `inject_params`: they are only added after the pre-hooks |
 | Sub-agents | The spawn is a call of the parent agent and runs through its hooks. The sub-agent's calls run through its own loop, with its hook configuration. A hook that wants to pass on the rules of the parent run finds it via the request ID (`<run>_003_sub_…` extends the caller's ID); `tool_approval` does this and treats a sub-agent without the hook as a separate case |
 | Slash commands, web buttons, `tool_preload`, stategraph activities, `Agent.call_tool` | no, because the caller is a person or the framework, not the model |
-| Calls that the framework rejects beforehand (broken JSON, unknown tool) | no, because they never run |
+| Calls that the framework rejects beforehand (broken JSON, a tool the model was not offered, one outside the run's tool scope) | no, because they never run |
+| Calls the run's tool bindings stop | only the pre-hooks: the bound values are put in after them, so no hook can ask for others |
 | blocked calls | only the pre-hooks up to the block, no post-hook |
 | Calls of a cancelled run that never started | none (or only the pre-hooks that ran before the cancellation), no post-hook |
 

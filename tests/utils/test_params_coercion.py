@@ -9,7 +9,7 @@ import math
 
 import pytest
 
-from agent_system.utils.params import as_bool, as_float, as_int, bool_param, flag_param
+from agent_system.utils.params import as_bool, as_float, as_int, bool_param, flag_param, typed_params
 
 
 class TestAsBool:
@@ -73,3 +73,60 @@ class TestAsFloat:
     @pytest.mark.parametrize("value", [True, "nan", math.inf, "x"])
     def test_unusable_is_the_default(self, value):
         assert as_float(value, 1.5) == 1.5
+
+
+BOOLEAN, INTEGER, NUMBER, STRING, ARRAY, OBJECT = (
+    {"type": kind} for kind in ("boolean", "integer", "number", "string", "array", "object"))
+
+
+@pytest.mark.parametrize("schema,sent,read", [
+    (BOOLEAN, "false", False), (BOOLEAN, " True", True), (BOOLEAN, "no", False), (BOOLEAN, "1", True),
+    (INTEGER, "20", 20), (INTEGER, "20.0", 20), (INTEGER, 20.0, 20), (INTEGER, "-3", -3),
+    (NUMBER, "0.5", 0.5), (NUMBER, "5", 5), (NUMBER, "1e3", 1000.0),
+    (ARRAY, '["a", 1]', ["a", 1]), (OBJECT, '{"a": "1"}', {"a": "1"}),
+    ({"type": "array", "items": INTEGER}, ["1", 2, "x"], [1, 2, "x"]),
+    ({"type": "array", "items": {"type": "object", "properties": {"on": BOOLEAN}}}, '[{"on": "false", "off": "false"}]',
+     [{"on": False, "off": "false"}]),
+    ({"type": "object", "properties": {"deep": {"type": "object", "properties": {"n": INTEGER}}}},
+     {"deep": '{"n": "7"}'}, {"deep": {"n": 7}}),
+    # anyOf that only says which parameters belong together: the declared types hold beside it
+    ({"type": "object", "properties": {"n": INTEGER}, "anyOf": [{"required": ["n"]}]}, {"n": "7"}, {"n": 7}),
+])
+def test_an_argument_is_read_in_its_declared_type(schema, sent, read):
+    got = typed_params({"value": sent}, {"type": "object", "properties": {"value": schema}})["value"]
+    assert (got, type(got)) == (read, type(read))
+
+
+@pytest.mark.parametrize("schema,sent", [
+    (BOOLEAN, "maybe"), (BOOLEAN, ""), (BOOLEAN, 1), (BOOLEAN, None), (BOOLEAN, "[1]"),
+    (INTEGER, "20.5"), (INTEGER, 20.5), (INTEGER, "007"), (INTEGER, "1_000"), (INTEGER, "true"), (INTEGER, True),
+    (INTEGER, ""), (INTEGER, "1e400"), (INTEGER, float("inf")),
+    (NUMBER, "NaN"), (NUMBER, "Infinity"), (NUMBER, "1e400"), (NUMBER, "about 5"), (NUMBER, "false"),
+    (STRING, "false"), (STRING, "5"), (STRING, "[1]"), (STRING, 5),
+    (ARRAY, "a, b"), (ARRAY, '{"a": 1}'), (ARRAY, '"a"'), pytest.param(ARRAY, "[" * 100_000, id="too deep"),
+    (OBJECT, "[1]"), (OBJECT, "{a: 1}"),
+    ({"type": ["integer", "null"]}, "5"), ({"anyOf": [INTEGER, STRING]}, "5"), ({"$ref": "#/$defs/n"}, "5"),
+    ({}, "5"), (None, "5"), ({"type": "array", "items": [INTEGER]}, ["5"]),
+])
+def test_what_is_no_plain_value_of_its_type_stays_for_the_tool_to_judge(schema, sent):
+    got = typed_params({"value": sent}, {"type": "object", "properties": {"value": schema}})["value"]
+    assert got is sent or (got, type(got)) == (sent, type(sent))
+
+
+def test_undeclared_arguments_stay_and_what_was_sent_is_not_changed():
+    sent = {"on": "false", "rows": [{"n": "1"}], "extra": "true"}
+    schema = {"type": "object", "properties": {"on": BOOLEAN, "rows": {"type": "array", "items": {
+        "type": "object", "properties": {"n": INTEGER}}}}}
+
+    assert typed_params(sent, schema) == {"on": False, "rows": [{"n": 1}], "extra": "true"}
+    assert sent == {"on": "false", "rows": [{"n": "1"}], "extra": "true"}
+    assert typed_params(sent, None) == sent and typed_params(sent, {}) == sent
+
+
+@pytest.mark.parametrize("schema", [
+    {"type": "object", "properties": ["on"]}, {"type": "object", "properties": "on"},
+    {"type": "object", "properties": {"on": ["boolean"]}},
+    {"type": "object", "properties": {"on": {"type": "object", "properties": ["n"]}}}])
+def test_a_malformed_schema_of_an_external_tool_leaves_the_arguments_alone(schema):
+    for sent in ({"on": "false"}, {"on": {"n": "1"}}):
+        assert typed_params(sent, schema) == sent

@@ -1,11 +1,8 @@
 """The sessions of every agent's tracker taken together: which run below which.
 
-An agent called as a tool runs on a session of its own below its caller's
-(Agent.tool_session_id); its metadata names the caller's session and agent as
-its parent. These queries walk that tree across every SessionTracker of the
-process, whichever agent's tracker holds each level. Kept apart from the
-tracker itself, which answers for one agent's sessions only; session_tracking
-still exports every name here.
+An agent called as a tool runs on a session of its own below its caller's (Agent.tool_session_id); its metadata names
+the caller's session and agent as its parent. These queries walk that tree across every SessionTracker of the process,
+whichever agent's tracker holds each level; a tracker answers for one agent's sessions only.
 """
 from __future__ import annotations
 
@@ -16,11 +13,7 @@ if TYPE_CHECKING:
     from .session_tracking import SessionTracker
 
 
-#: Every tracker of this process -- one per agent. A run's messages wait in the
-#: tracker of the agent that runs it, and a question asked in a sub-run (another
-#: agent) looks up whether the person wrote to a run above it (ask_user). A
-#: session discarded takes the sessions other agents run below it along
-#: (discard_session).
+#: Every tracker of this process, one per agent.
 _trackers: "weakref.WeakSet[SessionTracker]" = weakref.WeakSet()
 
 
@@ -32,8 +25,7 @@ def watch_appended_sessions() -> set[str]:
     """A set that collects the id of every session a message is appended to from now on, in any agent's tracker --
     beside its runs (append_to_session) or handed to a run of it (append_user_message) -- until
     unwatch_appended_sessions. For a request that puts back sessions it does not know yet: openai_api's turn, for
-    the sessions of the agents its run calls as tools (a message the person appended there is theirs). Kept only
-    while somebody watches."""
+    the sessions of the agents its run calls as tools (a message the person appended there is theirs)."""
     seen: set[str] = set()
     _append_watches.append(seen)
     return seen
@@ -92,6 +84,14 @@ def sessions_below(session_id: str, agent_name: Optional[str]) -> list[str]:
 def a_run_has(session_id: str) -> bool:
     """Whether a run of this process has *session_id* right now, in whichever agent's tracker (run_has)."""
     return any(tracker.run_has(session_id) for tracker in list(_trackers))
+
+
+def run_holding(session_id: str) -> Optional[str]:
+    """The request that has the lock of *session_id* for a run, in whichever agent's tracker; None for none, or for
+    a write no run makes. Unlike a_run_has also one whose run is not registered yet: an API turn and the sub-agent
+    manager take the lock before their run starts."""
+    return next((tracker._session_lock_owners[session_id] for tracker in list(_trackers)
+                 if session_id in tracker._session_lock_owners and not tracker.held_by_a_writer(session_id)), None)
 
 
 def _parent_held(metadata: dict) -> bool:

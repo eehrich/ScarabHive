@@ -11,7 +11,7 @@ The Agent System implements real-time streaming of status events during parallel
 1. **ToolExecutionManager** (`src/agent_system/servers/agent/components/tool_execution.py`)
    - Manages parallel tool execution
    - Streams status events in real-time via `execute_tools_streaming()`
-     (the sole production interface; the old `execute_tools()` wrapper was removed)
+     (the sole production interface)
    - Runs each single call through `ToolInvoker` (`components/tool_invocation.py`)
 
 2. **StatusEventForwarder** (`src/agent_system/servers/agent/components/status_forwarding.py`)
@@ -32,16 +32,16 @@ User Request → Agent.run_events()
 LLM Streaming (yields chunks)
   ↓
 ToolExecutionManager.execute_tools_streaming()
-  ├─ Check the calls (_check_calls)
-  ├─ pre_tool_call hooks, in call order (_ask_pre_hooks_in_call_order);
-  │  status events keep flowing while a hook waits
+  ├─ Check the calls and bring their arguments into the declared types (_check_calls)
+  ├─ pre_tool_call hooks and the run's bindings, in call order
+  │  (_settle_calls_in_call_order); status events keep flowing while a hook waits
   ├─ Start parallel tasks (asyncio.create_task) (_start_calls)
   ├─ Poll loop (50ms interval) (_stream_until_done):
   │  ├─ await asyncio.wait(tasks, timeout=0.05)
   │  ├─ Yield pending status events ← StatusEventForwarder
   │  └─ Process completed tasks
   ├─ post_tool_call hooks and answers, in call order (_answer_in_call_order)
-  └─ Yield final results
+  └─ Yield the tool messages
   ↓
 Continue conversation loop
 ```
@@ -101,7 +101,6 @@ Async generator that yields events during tool execution:
 async def execute_tools_streaming(
     tool_calls: List[Dict],
     tool_name_mapping: Dict[str, str],
-    available_tools: List[str],
     step: int,
     request_id: str | None = None,
     session_id: str | None = None,
@@ -113,15 +112,13 @@ async def execute_tools_streaming(
     Yields:
         {"type": "status", "event": {...}}          - Real-time status
         {"type": "tool_events", "events": [...]}    - Tool execution events
-        {"type": "complete", "messages": [...], "results": [...]} - Final results
+        {"type": "complete", "messages": [...]}     - The tool messages, in call order
     """
 ```
 
 ### Collected results (tests)
 
-The former `execute_tools()` legacy wrapper was removed (test-only production
-code). Tests that want the
-final tuple use the shared collector helper
+Tests that want the messages and events at once use the shared collector helper
 `tests/tool_execution_test_helpers.py::execute_tools_collect(manager, ...)`.
 
 ## Usage Example

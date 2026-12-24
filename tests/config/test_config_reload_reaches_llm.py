@@ -29,9 +29,12 @@ from agent_system.config.models import (
     ToolServerConfig,
 )
 from agent_system.config.models.agent import HooksConfig
-from agent_system.llm import factory
+from agent_system.hooks import HookResult, HookType, get_hook_registry
+from agent_system.hooks.plugin_hook import PluginHook
+from agent_system.llm import factory, registry
 from agent_system.llm.decisions import decision_fingerprint
 from agent_system.llm.factory import ProfileClients, chat_fingerprint, config_reloaded
+from agent_system.llm.models import LLMClient
 from agent_system.runtime import Runtime, ServerDecl
 from agent_system.servers.agent.server import Agent
 from agent_system.services.config_reload import reload_plugin_configs
@@ -127,6 +130,43 @@ class TestAgentFollowsTheReload:
         assert agent._hook_manager.is_enabled(), "fixture"
         agent.reload_config(_entry(hooks=HooksConfig(enabled=False)), system_config=_system())
         assert not agent._hook_manager.is_enabled()
+
+    @pytest.mark.parametrize("on", [True, False])
+    async def test_the_hook_switch_reaches_the_client_the_agent_keeps(self, on, monkeypatch):
+        """An unchanged profile keeps its client over the reload: whether that one tells the hooks is the switch's
+        word at each call, not at the time it was built."""
+        # the suite's stand-in client knows no hooks
+        monkeypatch.setattr(registry, "build_client", lambda spec, ssl_verify=None: LLMClient())
+
+        class _Seen(PluginHook):
+            async def on_pre_llm_request(self, context):
+                seen.append(context.hook_type)
+                return HookResult(success=True)
+
+            async def on_post_llm_response(self, context):
+                seen.append(context.hook_type)
+                return HookResult(success=True)
+
+        async def call(client):
+            seen.clear()
+            await client._notify_pre_request({"payload": {}, "provider": "p", "model": "m"})
+            await client._notify_post_response({"response_data": {}, "provider": "p", "model": "m"})
+            return list(seen)
+
+        seen, both = [], [HookType.PRE_LLM_REQUEST, HookType.POST_LLM_RESPONSE]
+        hooks, hook = get_hook_registry(), _Seen("reload.seen")
+        for kind in both:
+            await hooks.register_hook(kind, "reload.seen", hook)
+        try:
+            agent = _agent(hooks=HooksConfig(enabled=not on))
+            client = agent.llm
+            assert await call(client) == ([] if on else both), "fixture"
+            agent.reload_config(_entry(hooks=HooksConfig(enabled=on)), system_config=_system())
+            assert agent.llm is client, "fixture: the reload built a new client"
+            assert await call(client) == (both if on else [])
+        finally:
+            for kind in both:
+                await hooks.unregister_hook(kind, "reload.seen")
 
     def test_what_the_agent_offers_follows_the_reload(self):
         agent = _agent()

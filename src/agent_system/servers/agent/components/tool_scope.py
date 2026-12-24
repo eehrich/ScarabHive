@@ -1,21 +1,9 @@
 """Tool scope of a run: the tools its calls may reach, narrower than the agent's allowlist.
 
-A run may carry a scope (``Agent.run_events(tool_scope=...)``): a list of layers, each a list of tool patterns. A
-call of the run's model runs only when every layer has a pattern that matches the tool -- so a layer added on top
-(a follow-up that narrows further) can only take tools away. Patterns are the allowlist's
-(``tool_matches_patterns``: ``server/tool``, ``server/*``, a wildcard on the full path or the bare name), and the
-bare tool name besides. A pattern grants nothing: the allowlist stays the ceiling, and a tool it does not allow is
-refused as before.
-
-A refused call is answered like a call of a tool outside the allowlist, with the scope named; the model keeps seeing
-every tool its allowlist gives (schemas are shared by every session of an agent, for the prompt cache). The scope
-holds the run's own calls, whichever way they come: the model's tool loop (``ToolInvoker.execute_tool``),
-``dispatch_tool_call`` (scripts, hooks) and a coding CLI as the model (plugins/llm_coding_cli), which is handed only
-the tools the scope lets through.
-
-It is the run's and no other's: a run it starts -- a sub-agent through a SAM (only where a pattern lets the SAM's tool
-through), an agent or a machine called as a tool -- runs with its own allowlist. Every later run of the session must
-be handed it again; nothing reads it from the session (a stategraph machine keeps an instance's in its metadata).
+A list of layers, each a list of tool patterns (``Agent.run_events(tool_scope=...)``): a tool runs only when every
+layer has a pattern that matches it, so a layer added on top can only take tools away. It holds the run's own calls,
+whichever way they come, and not those of a run it starts; every later run of the session must be handed it again.
+Asked before the pre_tool_call hooks. The whole: docs/tool_execution.md, "Runs with fewer tools".
 """
 from __future__ import annotations
 

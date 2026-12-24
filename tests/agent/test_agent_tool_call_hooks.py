@@ -113,12 +113,12 @@ def _agent(probe: _Probe) -> Agent:
                  ToolServerConfig(type="agent", enabled=True, agent_config=agent_config), registry)
 
 
-async def _run(*rounds: list[dict[str, Any]]):
+async def _run(*rounds: list[dict[str, Any]], **run: Any):
     probe = _Probe()
     agent = _agent(probe)
     model = _Model(*rounds)
     agent.llm = model
-    events = [event async for event in agent.run_events("go", session_id="hooks-1")]
+    events = [event async for event in agent.run_events("go", session_id="hooks-1", **run)]
     return probe, model, events
 
 
@@ -715,3 +715,45 @@ class TestCallTiming:
         [result] = seen.post_results
         assert before <= result["started_at"] <= result["finished_at"] - 0.25
 
+
+class TestCallsThatNeverRan:
+    """What the run's scope or bindings refuse, or a stop cuts off before its start, does not run: no person is asked
+    about it for nothing, and no audit hook logs it as a call that ran."""
+
+    async def test_a_call_outside_the_runs_scope_reaches_no_hook(self, hooks):
+        audit = _Hook()
+        await hooks("tch.audit", audit)
+
+        probe, model, events = await _run([_call("call_1", "one")], tool_scope=[["other/*"]])
+
+        assert probe.received == [] and "narrowed" in model.tool_results()[0]["error"]
+        assert audit.pre_calls == [] and audit.post_contexts == []
+        [shown] = [event for event in events if event.get("type") == "tool_error"]
+        assert shown["blocked"] is True and shown["error"] == model.tool_results()[0]["error"]
+
+    async def test_a_call_the_runs_bindings_refuse_reaches_no_post_hook(self, hooks):
+        """Asked after the pre hooks, which may change the arguments."""
+        audit = _Hook()
+        await hooks("tch.audit", audit)
+
+        probe, model, events = await _run([_call("call_1", "one")], tool_bindings={"probe/*": {"text": "two"}})
+
+        assert probe.received == [] and "text is fixed to 'two'" in model.tool_results()[0]["error"]
+        assert len(audit.pre_calls) == 1 and audit.post_contexts == []
+        assert [event["blocked"] for event in events if event.get("type") == "tool_error"] == [True]
+
+    async def test_a_call_a_stop_cut_off_before_its_start_reaches_no_post_hook(self, hooks):
+        """The first call passed its hooks; the run is stopped while the second one's are asked."""
+        def stops_at_the_second(context):
+            if context.tool_call["arguments"]["text"] == "two":
+                context.cancellation_token.cancel()
+            return HookResult(success=True, context=context)
+
+        audit = _Hook(pre=stops_at_the_second)
+        await hooks("tch.audit", audit)
+
+        probe, _, events = await _run([_call("call_1", "one"), _call("call_2", "two")])
+
+        assert probe.received == [] and len(audit.pre_calls) == 2, "fixture: the stop came too early or too late"
+        assert audit.post_contexts == [], "a call that never ran was logged as one that ran"
+        assert [event["type"] for event in events].count("tool_cancelled") == 2

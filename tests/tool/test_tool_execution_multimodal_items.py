@@ -25,8 +25,8 @@ async def test_an_invalid_item_is_dropped_and_the_result_survives(tmp_path):
     registry.get.return_value = server
     tool_calls = [{"id": "call_1", "function": {"name": "comfyui", "arguments": "{}"}}]
 
-    messages, _, _ = await execute_tools_collect(
-        ToolExecutionManager(registry), tool_calls, {"comfyui": "comfyui"}, ["comfyui"], 1,
+    messages, _ = await execute_tools_collect(
+        ToolExecutionManager(registry), tool_calls, {"comfyui": "comfyui"}, 1,
         request_id="req_1",
     )
 

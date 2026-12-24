@@ -658,6 +658,9 @@ class TestErrorResultsReachTheStatusStream:
                 return {"status": "error",
                         "error": ["node %d exploded" % i for i in range(60)]}
 
+            async def cancelled_by_the_user(self, params):
+                return {"cancelled": True, "error": "stopped by the user"}
+
             async def fine(self, params):
                 return {"status": "success", "rows": 3}
 
@@ -759,6 +762,39 @@ class TestErrorResultsReachTheStatusStream:
         assert len(terminal) == 1, [(e.phase, e.message) for e in terminal]
         assert terminal[0].phase is getattr(StatusPhase, phase)
         assert terminal[0].message == message
+
+    @pytest.mark.parametrize("result,error", [
+        ({"status": "error", "error": "denied"}, "denied"),
+        ({"status": "error", "message": "denied"}, "denied"),
+        ({"status": "error"}, "failed"),
+        ({"error": "denied"}, "denied"),
+        ({"status": None, "error": "denied"}, "denied"),
+        ({"success": False, "error": "denied"}, "denied"),
+        ({"status": "ok", "success": False, "error": "denied"}, "denied"),
+        ({"cancelled": True, "error": "stopped by the user"}, "stopped by the user"),
+        ({"status": "failed", "error": "of the job asked about"}, None),
+        ({"success": True, "error": "one row skipped"}, None),
+        ({"success": False, "message": "was not connected"}, None),
+        ({"error": None, "value": 3}, None),
+        ([{"error": "denied"}], None),
+        ("error", None),
+    ])
+    def test_every_reader_of_a_result_tells_a_failure_alike(self, result, error):
+        """The post hook and the stuck counter, the status row and a script asked by three rules of their own: the
+        same result was a failure for one and a success for the next."""
+        from agent_system.servers.agent.components.tool_call_contract import tool_result_is_error
+        from agent_system.tools.base import tool_error_of
+
+        assert tool_error_of(result) == error
+        assert tool_result_is_error(result) is (error is not None)
+
+    @pytest.mark.asyncio
+    async def test_a_call_the_user_cancelled_gets_no_error_row(self, system_config, server_config):
+        from agent_system.tools.status import StatusPhase
+
+        server = self._server(system_config, server_config)
+        _, events = await self._events(server, "cancelled_by_the_user")
+        assert [e.phase for e in events] == [StatusPhase.START, StatusPhase.END]
 
 
 if __name__ == '__main__':

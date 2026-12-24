@@ -1,11 +1,7 @@
-"""A session's lock lives while somebody holds or waits on it, and no longer.
+"""A session's lock goes with the request that has it, however that request ends.
 
-SessionTracker kept one asyncio.Lock per session ever run -- a one-shot call's
-ephemeral session included, hundreds per pipeline run -- for the life of the process.
-The lock now goes with the last request that holds or waits on it. What must not
-break: while anybody holds it, waits on it or owns the session, a new request
-meets the SAME lock; two locks for one session would let two runs write it at
-once.
+Left behind, it refuses every later run of the session until the process restarts; and hundreds of one-shot calls per
+pipeline run, each on a session of its own, would leave one each.
 """
 from __future__ import annotations
 
@@ -26,8 +22,7 @@ def tracker_with(*request_ids: str) -> SessionTracker:
 
 
 def keeps_nothing(tracker: SessionTracker) -> bool:
-    return (SID not in tracker._session_locks and SID not in tracker._session_lock_users
-            and SID not in tracker._session_lock_owners)
+    return not (tracker._session_lock_owners or tracker._session_lock_writers or tracker._session_lock_written)
 
 
 async def test_a_released_session_keeps_no_lock():
@@ -49,128 +44,35 @@ async def test_a_run_that_ends_by_unregistering_keeps_no_lock():
     assert keeps_nothing(tracker)
 
 
-async def queue_up(tracker: SessionTracker, first: str, second: str, timeout: float = 5.0):
-    """Two requests for one session, the second WAITING on the lock the first holds.
-
-    A request refuses at once while another OWNS the session; it waits only in the
-    window between taking the lock and recording itself as owner. The tracker's own
-    lock, held for a moment here, puts both in that window: `first` takes the session
-    lock and queues for the tracker's lock behind `second`, which then waits on the
-    session lock `first` holds.
-    """
-    await tracker._lock.acquire()
-    taking = asyncio.ensure_future(tracker.acquire_session_lock(SID, first, timeout=5.0))
-    waiting = asyncio.ensure_future(tracker.acquire_session_lock(SID, second, timeout=timeout))
-    await asyncio.sleep(0.01)
-    tracker._lock.release()
-    return taking, waiting
-
-
-async def test_a_lock_somebody_waits_on_stays_the_same_lock():
-    tracker = tracker_with("r1", "r2", "r3")
-    taking, waiting = await queue_up(tracker, "r1", "r2")
-    assert await taking is True
-    await asyncio.sleep(0.01)
-    assert not waiting.done() and tracker._session_lock_users[SID] == 2, "fixture: r2 does not wait"
-    lock = tracker._session_locks[SID]
-
-    await tracker.release_session_lock(SID, "r1")
-    assert tracker._session_locks.get(SID) is lock, "the lock went while r2 still waited on it"
-
-    assert await waiting is True
-    # r2 owns it now: a third request meets the same lock and is kept out
-    assert await tracker.acquire_session_lock(SID, "r3", timeout=0.1) is False
-    assert tracker._session_locks.get(SID) is lock
-
-    await tracker.release_session_lock(SID, "r2")
-    assert keeps_nothing(tracker)
-
-
-@pytest.mark.parametrize("gives_up", ["timeout", "cancel"])
-async def test_a_waiter_that_gives_up_leaves_nothing_behind(gives_up):
-    tracker = tracker_with("r1", "r2")
-    taking, waiting = await queue_up(tracker, "r1", "r2", timeout=0.5 if gives_up == "timeout" else 5.0)
-    assert await taking is True
-    await asyncio.sleep(0.01)
-    assert not waiting.done(), "fixture: r2 does not wait"
-
-    if gives_up == "timeout":
-        assert await waiting is False
-    else:
-        waiting.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await waiting
-    await tracker.release_session_lock(SID, "r1")
-
-    assert keeps_nothing(tracker), "a waiter that gave up still counted as one"
-
-
-async def test_a_request_cancelled_before_it_owns_the_lock_does_not_keep_it():
-    """Between taking the lock and recording its owner the request can be cancelled
-    (a window nothing opens today; held open here through the tracker's own lock).
-    Taken and never owned, the lock would be released by nobody -- release goes by
-    the owner -- and every later run of the session would wait out its timeout."""
-    tracker = tracker_with("r1", "r2", "r3")
-    await tracker._lock.acquire()
-    taking = asyncio.ensure_future(tracker.acquire_session_lock(SID, "r1", timeout=5.0))
-    queued = asyncio.ensure_future(tracker.acquire_session_lock(SID, "r2", timeout=5.0))
-    await asyncio.sleep(0.01)
-    tracker._lock.release()
-    await asyncio.sleep(0)  # r1 takes the session lock and queues for the tracker's lock
-    assert tracker._session_locks[SID].locked() and SID not in tracker._session_lock_owners, \
-        "fixture: r1 is not between taking and owning"
-    taking.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await taking
-
-    assert await queued is True, "the session stayed locked by a request that was gone"
-    await tracker.release_session_lock(SID, "r2")
-    assert keeps_nothing(tracker)
-
-
-async def test_a_request_cancelled_after_its_lock_was_deleted_releases_nothing():
-    """delete_session releases the lock a request took but did not own yet. That
-    request's cancel must neither release it again (a RuntimeError in place of the
-    cancel, or another request's hold) nor let go of a count that is no longer its."""
-    tracker = tracker_with("r1", "r2", "r3")
-    await tracker._lock.acquire()
-    taking = asyncio.ensure_future(tracker.acquire_session_lock(SID, "r1", timeout=5.0))
-    queued = asyncio.ensure_future(tracker.acquire_session_lock(SID, "r2", timeout=5.0))
-    await asyncio.sleep(0.01)
-    tracker._lock.release()
-    await asyncio.sleep(0)
-    assert tracker._session_locks[SID].locked() and SID not in tracker._session_lock_owners, \
-        "fixture: r1 is not between taking and owning"
-
-    tracker.delete_session(SID)
-    taking.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await taking
-
-    assert await queued is True
-    assert tracker._session_lock_users.get(SID) == 1, \
-        "r1 let go of a count that belongs to the session's next lock"
-    assert await tracker.acquire_session_lock(SID, "r3", timeout=0.1) is False, "r2's hold was released"
-    await tracker.release_session_lock(SID, "r2")
-    assert keeps_nothing(tracker)
-
-
-async def test_a_session_deleted_while_it_runs_keeps_no_lock_afterwards():
-    """delete_session takes the lock away from a running request; that request's
-    release then finds no owner and forgets nothing."""
+async def test_a_refused_request_that_unregisters_leaves_the_run_its_session():
+    """Refused at the lock, a request is unregistered the same way as one whose run ended."""
     tracker = tracker_with("r1", "r2")
     assert await tracker.acquire_session_lock(SID, "r1", timeout=1.0)
+    assert await tracker.acquire_session_lock(SID, "r2", timeout=1.0) is False
 
-    tracker.delete_session(SID)
-    await tracker.release_session_lock(SID, "r1")
-    assert await tracker.acquire_session_lock(SID, "r2", timeout=1.0)
+    tracker.unregister_request("r2")
     await tracker.release_session_lock(SID, "r2")
 
-    assert keeps_nothing(tracker)
+    assert tracker.check_session_locked(SID) == (True, "r1")
+
+
+@pytest.mark.parametrize("ends", ["release", "unregister"])
+async def test_a_session_discarded_while_a_run_has_it_goes_when_the_run_lets_go(ends):
+    tracker = tracker_with("r1")
+    tracker.set_session_metadata(SID, {"user_id": "u1"})
+    assert await tracker.acquire_session_lock(SID, "r1", timeout=1.0)
+
+    tracker.discard_session(SID)
+    assert tracker.get_session_metadata(SID), "taken from under the run that saves it at its end"
+    if ends == "release":
+        await tracker.release_session_lock(SID, "r1")
+    else:
+        tracker.unregister_request("r1")
+
+    assert tracker.get_session_metadata(SID) is None and keeps_nothing(tracker)
 
 
 async def test_many_one_shot_sessions_leave_no_locks():
-    """What the leak looked like: one lock per session ever run."""
     tracker = SessionTracker({})
     for n in range(50):
         session_id, request_id = f"one-shot-{n}", f"req-{n}"
@@ -179,7 +81,7 @@ async def test_many_one_shot_sessions_leave_no_locks():
         tracker.unregister_request(request_id)
         tracker.discard_session(session_id)
 
-    assert tracker._session_locks == {} and tracker._session_lock_users == {}
+    assert keeps_nothing(tracker)
 
 
 class _Answers:
@@ -204,8 +106,7 @@ async def test_an_agent_run_leaves_no_lock_behind():
     for session_id in ("first", "second"):
         [event async for event in agent.run_events("hello", session_id=session_id)]
 
-    assert agent._session_tracker._session_locks == {}
-    assert agent._session_tracker._session_lock_users == {}
+    assert keeps_nothing(agent._session_tracker)
 
 
 async def test_a_cancel_landing_in_the_run_s_cleanup_still_lets_go_of_the_session():

@@ -57,7 +57,7 @@ class TestUnknownToolHandling:
     @pytest.mark.asyncio
     async def test_unknown_tool_returns_error_not_exception(self, tool_execution_manager):
         """Test that unknown tool returns error message instead of raising exception."""
-        # Simulate LLM hallucinating a tool "voice_studio"
+        # Simulate LLM calling a tool it was offered whose server is gone: "voice_studio"
         tool_calls = [{
             "id": "call_123",
             "function": {
@@ -67,13 +67,12 @@ class TestUnknownToolHandling:
         }]
         
         tool_name_mapping = {"voice_studio": "voice_studio"}
-        available_tools = ["voice_studio"]  # Tool is in available_tools but server doesn't exist
         step = 1
         request_id = "test_request_123"
         
         # Execute tools - should NOT raise exception
-        tool_messages, events, results = await execute_tools_collect(tool_execution_manager,
-            tool_calls, tool_name_mapping, available_tools, step, request_id
+        tool_messages, events = await execute_tools_collect(tool_execution_manager,
+            tool_calls, tool_name_mapping, step, request_id
         )
         
         # Verify we got an error message instead of an exception
@@ -129,13 +128,12 @@ class TestUnknownToolHandling:
             "fake_tool": "fake_tool",
             "nonexistent_plugin": "nonexistent_plugin"
         }
-        available_tools = ["voice_studio", "fake_tool", "nonexistent_plugin"]
         step = 1
         request_id = "test_request_multi"
         
         # Execute tools - should NOT raise exception
-        tool_messages, events, results = await execute_tools_collect(tool_execution_manager,
-            tool_calls, tool_name_mapping, available_tools, step, request_id
+        tool_messages, events = await execute_tools_collect(tool_execution_manager,
+            tool_calls, tool_name_mapping, step, request_id
         )
         
         # Verify we got error messages for all tools
@@ -153,9 +151,9 @@ class TestUnknownToolHandling:
         assert len(error_events) == 3
 
     @pytest.mark.asyncio
-    async def test_unknown_tool_not_in_available_tools(self, tool_execution_manager):
-        """Test that tool not in available_tools is also handled gracefully."""
-        # Simulate LLM hallucinating a tool that's not even in available_tools
+    async def test_unknown_tool_not_offered(self, tool_execution_manager):
+        """Test that a tool the model was not offered is also handled gracefully."""
+        # Simulate LLM hallucinating a tool that's not even in its tool list
         tool_calls = [{
             "id": "call_xyz",
             "function": {
@@ -164,14 +162,13 @@ class TestUnknownToolHandling:
             }
         }]
         
-        tool_name_mapping = {"completely_made_up_tool": "completely_made_up_tool"}
-        available_tools = []  # Tool is NOT in available_tools
+        tool_name_mapping = {}
         step = 1
         request_id = "test_request_not_available"
         
         # Execute tools - should NOT raise exception
-        tool_messages, events, results = await execute_tools_collect(tool_execution_manager,
-            tool_calls, tool_name_mapping, available_tools, step, request_id
+        tool_messages, events = await execute_tools_collect(tool_execution_manager,
+            tool_calls, tool_name_mapping, step, request_id
         )
         
         # Verify we got an error message
@@ -221,13 +218,12 @@ class TestUnknownToolHandling:
             "valid_tool": "valid_tool",
             "invalid_tool": "invalid_tool"
         }
-        available_tools = ["valid_tool", "invalid_tool"]
         step = 1
         request_id = "test_request_mixed"
         
         # Execute tools
-        tool_messages, events, results = await execute_tools_collect(tool_execution_manager,
-            tool_calls, tool_name_mapping, available_tools, step, request_id
+        tool_messages, events = await execute_tools_collect(tool_execution_manager,
+            tool_calls, tool_name_mapping, step, request_id
         )
         
         # Verify we got 2 messages: one success, one error
@@ -256,14 +252,13 @@ class TestUnknownToolHandling:
         }]
         
         tool_name_mapping = {"unknown_streaming_tool": "unknown_streaming_tool"}
-        available_tools = ["unknown_streaming_tool"]
         step = 1
         request_id = "test_request_stream"
         
         # Collect all streaming results
         results_list = []
         async for item in tool_execution_manager.execute_tools_streaming(
-            tool_calls, tool_name_mapping, available_tools, step, request_id
+            tool_calls, tool_name_mapping, step, request_id
         ):
             results_list.append(item)
         
@@ -290,12 +285,11 @@ class TestUnknownToolHandling:
         }]
         
         tool_name_mapping = {"hallucinated_tool": "hallucinated_tool"}
-        available_tools = ["hallucinated_tool"]
         step = 1
         request_id = "test_request_format"
         
-        tool_messages, events, results = await execute_tools_collect(tool_execution_manager,
-            tool_calls, tool_name_mapping, available_tools, step, request_id
+        tool_messages, events = await execute_tools_collect(tool_execution_manager,
+            tool_calls, tool_name_mapping, step, request_id
         )
         
         message = tool_messages[0]
@@ -318,11 +312,9 @@ class TestUnknownToolNamesTheOneMeant:
     carries for it; a name two servers share gets no guess."""
 
     @staticmethod
-    async def _error(manager, mapping):
-        calls = [{"id": "c1", "function": {"name": "browser_navigate", "arguments": '{"url": "https://example.com"}'}}]
-        # available_tools holds server names too, as in a run: a blocked server's among them is no tool to name
-        available = [*mapping.values(), "blocked_browser_navigate"]
-        messages, _events, _results = await execute_tools_collect(manager, calls, mapping, available, 1, "req_near")
+    async def _error(manager, mapping, called="browser_navigate"):
+        calls = [{"id": "c1", "function": {"name": called, "arguments": '{"url": "https://example.com"}'}}]
+        messages, _events = await execute_tools_collect(manager, calls, mapping, 1, "req_near")
         return json.loads(messages[0].content)["error"]
 
     @pytest.mark.asyncio
@@ -337,4 +329,20 @@ class TestUnknownToolNamesTheOneMeant:
         error = await self._error(tool_execution_manager, {
             "playwright_browser_navigate": "playwright.browser_navigate",
             "edge_browser_navigate": "edge.browser_navigate"})
+        assert "Did you mean" not in error and "check available tools" in error, error
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("called", ["playwright.browser_navigate", "researcher"])
+    async def test_a_servers_way_to_name_its_one_tool_is_answered_with_that_tool(self, tool_execution_manager, called):
+        """The dotted name, and the bare name of a server that offers one tool (an agent)."""
+        mapping = {"playwright_browser_navigate": "playwright.browser_navigate",
+                   "playwright_browser_snapshot": "playwright.browser_snapshot",
+                   "researcher_execute_task": "researcher"}
+        meant = next(name for name, target in mapping.items() if target == called)
+        error = await self._error(tool_execution_manager, mapping, called)
+        assert error.endswith(f"Did you mean '{meant}'?"), error
+
+    @pytest.mark.asyncio
+    async def test_a_server_with_several_tools_names_none(self, tool_execution_manager):
+        error = await self._error(tool_execution_manager, {"shell_execute": "shell", "shell_output": "shell"}, "shell")
         assert "Did you mean" not in error and "check available tools" in error, error

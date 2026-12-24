@@ -102,7 +102,7 @@ def world(tmp_path):
             items = [item async for item in ToolExecutionManager(registry).execute_tools_streaming(
                 tool_calls=[{"id": "t1", "function": {"name": agent.tool,
                                                       "arguments": json.dumps({"task": task, **model_arguments})}}],
-                tool_name_mapping={agent.tool: agent.name}, available_tools=[agent.name], step=1,
+                tool_name_mapping={agent.tool: agent.name}, step=1,
                 request_id=caller_request, session_id=caller_session, user_id=user)]
         finally:
             agent.run_events = real
@@ -852,27 +852,26 @@ async def test_a_put_back_leaves_a_session_a_run_has_and_all_below_it(world):
     assert {level1, level2} <= left, left
 
 
-async def test_a_session_deleted_or_cleared_is_no_orphan_any_more():
-    """A session below one discarded while its run had it waits to be dropped once that run lets go. Deleted
-    from the tracker meanwhile (or the tracker cleared), it waited on: the next run on the same id -- a new
-    call, opened anew -- dropped it when it let go."""
-    for how in ("delete_session", "clear"):
-        parent, child = SessionTracker(), SessionTracker()
-        parent.agent_name, child.agent_name = "p", "c"
-        parent.set_session_metadata("S", {"user_id": "alice"})
-        metadata = {"user_id": "alice", "parent_session_id": "S", "parent_agent": "p"}
-        child.set_session_metadata("S--c", dict(metadata))
-        assert await child.acquire_session_lock("S--c", "rq1")
+async def test_a_cleared_tracker_has_no_orphan_any_more():
+    """A session below one discarded while its run had it waits to be dropped once that run lets go. The
+    tracker cleared meanwhile, it waited on: the next run on the same id -- a new call, opened anew -- dropped
+    it when it let go."""
+    parent, child = SessionTracker(), SessionTracker()
+    parent.agent_name, child.agent_name = "p", "c"
+    parent.set_session_metadata("S", {"user_id": "alice"})
+    metadata = {"user_id": "alice", "parent_session_id": "S", "parent_agent": "p"}
+    child.set_session_metadata("S--c", dict(metadata))
+    assert await child.acquire_session_lock("S--c", "rq1")
 
-        parent.discard_session("S")
-        getattr(child, how)(*(("S--c",) if how == "delete_session" else ()))
-        orphans = set(child._orphans)
-        child.set_session_metadata("S--c", dict(metadata))
-        assert await child.acquire_session_lock("S--c", "rq2")
-        await child.release_session_lock("S--c", "rq2")
+    parent.discard_session("S")
+    child.clear()
+    orphans = set(child._orphans)
+    child.set_session_metadata("S--c", dict(metadata))
+    assert await child.acquire_session_lock("S--c", "rq2")
+    await child.release_session_lock("S--c", "rq2")
 
-        assert orphans == set(), (how, orphans)
-        assert child.get_session_metadata("S--c") is not None, how
+    assert orphans == set(), orphans
+    assert child.get_session_metadata("S--c") is not None
 
 
 @pytest.mark.parametrize("budget", [3, None])

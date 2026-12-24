@@ -14,9 +14,6 @@ commands (chat_routes):
 - what a request reads before it claims the session: ``session_record``,
   ``session_agent_name``, ``session_held``, and the agent whose tracker holds it
   (``settling_agent``, ``session_owner_agent``, ``resolve_agent_for_request``).
-
-They were closures in ``build_app`` and captured nothing of it but the entry
-agent, which ``append_and_persist`` takes as an argument.
 """
 from __future__ import annotations
 
@@ -29,6 +26,7 @@ from fastapi import HTTPException, Request
 from agent_system import app_state
 from agent_system.api.app_context import chat_agent, registered_agent, registry_of
 from agent_system.core.session_presence import SessionBusy, presence_for
+from agent_system.servers.agent.components.session_tree import run_holding
 from agent_system.services.background_job_manager import BackgroundJobManager, get_background_job_manager
 from agent_system.tools.base import ToolServerRegistry
 from agent_system.utils.id import short_id
@@ -133,17 +131,12 @@ def let_go(target_agent: Any, sid: Optional[str], user_id: str) -> None:
 @asynccontextmanager
 async def beside_the_runs(target_agent: Any, sid: str):
     """The agent's session lock for a write no run makes -- an append, /undo's cut -- from before it reads the
-    session until its save is done. Yields None while it holds it, else the request id of the run that has the
-    session ("" when it cannot be named): the lock refuses at once while one owns it.
+    session until its save is done. Yields None when the write may go ahead, else the request id of the run that
+    has the session, this agent's or another's ("" when it cannot be named).
 
-    Beside the runs, such a write raced what a run of this process does with the session after its own end:
-    openai_api's AgentTurn puts back a turn its client never got and drops the conversation from the tracker
-    -- over the write, or between the write and its save, which then found nothing to write -- and a run that
-    took the session meanwhile had it read back from under it. Session presence does not keep them apart
-    (holds nest inside a process), and it may be off.
-
-    Taken as a writer: a run, a turn's put back or another write that asks
-    for the lock meanwhile waits for it instead of being refused.
+    Session presence does not keep a write and a run of the same process apart: holds nest there, and it may be off.
+    Taken as a writer: a run, a turn's put back or another write that asks for the lock meanwhile waits for it instead
+    of being refused.
     """
     tracker = target_agent._session_tracker
     writer = f"write_{short_id()}"
@@ -151,7 +144,8 @@ async def beside_the_runs(target_agent: Any, sid: str):
         yield tracker.check_session_locked(sid)[1] or ""
         return
     try:
-        yield None
+        # Another agent's run has the conversation in a tracker of its own, and its save would erase the write.
+        yield run_holding(sid)
     finally:
         await tracker.release_session_lock(sid, writer)
 

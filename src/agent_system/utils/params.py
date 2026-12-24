@@ -1,7 +1,10 @@
 """Tool parameters and plugin settings as models and YAML send them.
 
-The framework does not check tool arguments against the schema, and YAML
-settings arrive as whatever the operator typed. One reading for every plugin:
+The framework gives a tool's arguments the types its schema declares where the
+value sent is plainly one of them (``typed_params``, for the calls of the model
+and Agent.dispatch_tool_call). It refuses nothing: what does not convert reaches
+the tool as it came, and so does every argument of a server called directly.
+YAML settings arrive as whatever the operator typed. One reading for every plugin:
 
 - ``as_bool``  -- true/false, 1/0, yes/no, on/off (any case); text is never
   truthy just for being non-empty (``"false"`` is a true value in Python).
@@ -15,6 +18,7 @@ is given but unusable, ``strict=True`` raises a ValueError naming ``name``
 """
 from __future__ import annotations
 
+import json
 import math
 from typing import Any, Dict, Optional, TypeVar
 
@@ -107,6 +111,51 @@ def as_float(value: Any, default: _D, *, low: Optional[float] = None,
     if number is None or not math.isfinite(number):
         return _unusable(name, "a finite number", value, strict, default)
     return _clamp(number, low, high)
+
+
+def typed_params(params: Dict[str, Any], schema: Any) -> Dict[str, Any]:
+    """*params* with each value in the type *schema* (a tool's declared ``parameters``) gives it, nested ones too.
+
+    Only what is plainly a value of the declared type: a yes/no word for a boolean, JSON text of exactly the type for
+    a number, an array or an object, a whole float for an integer. Everything else stays as it came -- an undeclared
+    argument, a declared string, a union, text that reads as nothing of the kind. *params* itself is not changed.
+    """
+    return _typed(params, {**schema, "type": "object"}) if isinstance(schema, dict) else params
+
+
+def _typed(value: Any, schema: Any) -> Any:
+    if not isinstance(schema, dict):
+        return value
+    kind = schema.get("type")  # none beside a union (anyOf, or a list of types): nothing converts there
+    if isinstance(value, str):
+        value = _from_text(value, kind)
+    elif kind == "integer" and isinstance(value, float) and value.is_integer():
+        return int(value)
+    if kind == "array" and isinstance(value, list):
+        return [_typed(item, schema.get("items")) for item in value]
+    if kind == "object" and isinstance(value, dict):
+        declared = schema.get("properties")
+        if isinstance(declared, dict):  # an external server may send anything
+            return {key: _typed(item, declared.get(key)) for key, item in value.items()}
+    return value
+
+
+def _from_text(text: str, kind: Any) -> Any:
+    """*text* as a JSON-schema *kind*, or *text* itself when it is none."""
+    if kind == "boolean":
+        word = text.strip().lower()
+        return word in _TRUE if word in _TRUE or word in _FALSE else text
+    if kind not in ("integer", "number", "array", "object"):
+        return text
+    try:
+        value = json.loads(text)
+    except (ValueError, RecursionError):
+        return text
+    if kind == "integer" and isinstance(value, float) and value.is_integer():
+        return int(value)
+    fits = {"integer": type(value) is int, "array": isinstance(value, list), "object": isinstance(value, dict),
+            "number": type(value) is int or (isinstance(value, float) and math.isfinite(value))}
+    return value if fits[kind] else text
 
 
 def bool_param(params: Dict[str, Any], key: str) -> bool:

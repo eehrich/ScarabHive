@@ -603,9 +603,10 @@ tools:
         additionalProperties: false
 ```
 
-The framework does not validate tool arguments against this schema — `required`,
-`enum`, `minimum` and `additionalProperties` are hints to the model. Validate in
-the handler (see [Parameter Validation](#parameter-validation)).
+The framework refuses no call over this schema — `required`, `enum`, `minimum`
+and `additionalProperties` are hints to the model. It does convert a value into
+the declared `type` where that is unambiguous. Validate in the handler (see
+[Parameter Validation](#parameter-validation)).
 
 ### Schema Template Variables
 
@@ -1814,7 +1815,20 @@ example: its `call()` holds the call's sandbox to `_bound["root"]`.
 
 The framework does no JSON-schema validation of tool arguments — it only rejects
 malformed JSON. `required`, `enum` and ranges in `schema.yaml` are hints to the
-model, so validate inputs before processing:
+model, so validate inputs before processing.
+
+What it does is give a value the type the schema declares, before the
+`pre_tool_call` hooks and your handler see it, for calls of the model and for
+`Agent.dispatch_tool_call`. Models send `"false"` for a boolean, and that text is
+true in Python. Converted is only what has one reading: a yes/no word for a
+`boolean`, `"5"` or `5.0` for an `integer`, text of a number for a `number`, JSON
+text of exactly the type for an `array` or `object`, nested `properties` and
+`items` included. A declared `string`, a union (`anyOf`, a list of types), an
+undeclared key and text that does not convert arrive as the model sent them. So
+declare the `type`, and still check it: `"maybe"` for a boolean arrives as text,
+and a server called directly (`Agent.call_tool`, a plugin's own web routes) gets
+what the caller passed. `agent_system.utils.params` has the readers for that
+(`as_bool`, `as_int`, `bool_param`, ...).
 
 ```python
 async def my_tool(self, params: dict):

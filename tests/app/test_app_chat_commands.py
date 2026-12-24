@@ -668,10 +668,10 @@ def vars_session(client):
     yield sid
     tracker = getattr(getattr(client.app.state, "agent", None), "_session_tracker", None)
     if tracker is not None:
-        # delete_session, not clear_session_template_vars: the ownership test
+        # discard_session, not clear_session_template_vars: the ownership test
         # also leaves METADATA behind, and a stray owner would make the next
         # test's session belong to somebody else.
-        tracker.delete_session(sid)
+        tracker.discard_session(sid)
 
 
 class TestVarsEndpoint:
@@ -840,7 +840,7 @@ class TestVarsEndpoint:
             assert agent._session_tracker.get_session_template_vars(
                 vars_session) == {"secret": "geheim"}
         finally:
-            agent._session_tracker.delete_session(vars_session)
+            agent._session_tracker.discard_session(vars_session)
 
     def test_an_unknown_agent_is_a_404_not_a_crash(self, client, auth_headers,
                                                    vars_session):

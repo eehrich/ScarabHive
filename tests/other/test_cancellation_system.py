@@ -273,7 +273,7 @@ class TestToolExecutionCancellation:
         tc = {"id": "test-call"}
         
         # Test graceful cancellation
-        message, events, results = tool_manager._create_cancelled_response(
+        message, events = tool_manager._create_cancelled_response(
             tc, "test_tool", "test_tool", "test-request", forced=False
         )
         
@@ -281,10 +281,9 @@ class TestToolExecutionCancellation:
         assert message.tool_call_id == "test-call"
         assert "cancelled" in message.content
         assert events[0]["type"] == "tool_cancelled"
-        assert results == []
         
         # Test forced cancellation
-        message, events, results = tool_manager._create_cancelled_response(
+        message, events = tool_manager._create_cancelled_response(
             tc, "test_tool", "test_tool", "test-request", forced=True
         )
         

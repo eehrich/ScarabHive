@@ -143,7 +143,7 @@ class MachineAgent(Agent):
                 "user_id": get_request_user(request_id), "agent_name": self.name,
                 "llm_profile": self.agent_config.default_llm_profile})
         text = task if isinstance(task, str) else task.get_text_content()
-        entry: dict[str, Any] = {"cancel": asyncio.Event(), "message_event": asyncio.Event(), "appended": []}
+        entry: dict[str, Any] = {"cancel": asyncio.Event()}
         self._request_manager.register_active_request(request_id, entry)
         self._session_tracker.register_request(request_id, session_id, entry)
         try:
@@ -160,6 +160,7 @@ class MachineAgent(Agent):
                    "message": f"session {session_id} is busy with another request; send again when it is done"}
             yield {"type": "end"}
             return
+        entry["appended"] = []  # from here on it takes messages (SessionTracker.append_user_message)
         cancellation = get_cancellation_manager()
         token = cancellation.create_token(request_id)  # a cancel of the caller's prefix reaches us here
         if stop_noted(request_id):   # stopped before there was a token to cancel

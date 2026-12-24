@@ -1,12 +1,9 @@
 """The framework's side of a tool call: what it owns in the arguments and how an answer reads.
 
-Which keys of a call's arguments belong to the framework (the runtime params
-it injects, the request ids it sets) and how a tool result or tool message
-reports an error, a call that never ran or multimodal items. The model's own
-loop (tool_execution.py, tool_invocation.py), programmatic dispatch
-(Agent.dispatch_tool_call, e.g. tool_script) and the hook integration all
-follow these rules, so they live here once and none of those callers has to
-import the execution manager to reach them.
+Which keys of a call's arguments belong to the framework (the runtime params it injects, the request ids it sets) and
+how a tool result or tool message reports an error, a call that never ran or multimodal items. The model's own loop
+(tool_execution.py, tool_invocation.py), programmatic dispatch (Agent.dispatch_tool_call) and the hook integration all
+follow these rules.
 """
 from __future__ import annotations
 
@@ -19,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from ....core.request_context import register_request_user
 from ....llm.models import ChatMessage
 from ....llm.text_sanitizer import sanitize_for_llm, sanitize_json_content
+from ....tools.base import tool_error_of
 from ..deferred_tools import NOT_LOADED_TYPE
 
 if TYPE_CHECKING:
@@ -26,7 +24,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Per-tool request ids the framework sets on every call (see execute_tools_streaming).
+# The call's own id, which the framework sets for every tool of this process (ToolExecutionManager._start_calls).
 FRAMEWORK_REQUEST_ID_KEYS = frozenset({"request_id", "requestId"})
 
 #: "type" of the result the model reads for a call a pre_tool_call hook blocked.
@@ -36,35 +34,31 @@ NEVER_RAN_TYPES = (BLOCKED_CALL_TYPE, NOT_LOADED_TYPE)
 
 
 class ToolDispatchError(Exception):
-    """Programmatic tool dispatch failed (unknown tool, not allowed, unsupported
-    tool type, blocked by a pre_tool_call hook). The message is agent-actionable
-    — callers (e.g. the tool_script plugin) surface it verbatim to the LLM."""
+    """A programmatic call did not run (unknown tool, not allowed, unsupported tool type, blocked by a pre_tool_call
+    hook). The message is written for a model: callers (e.g. the tool_script plugin) hand it on verbatim."""
 
 
-def drop_runtime_params(params: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
+def drop_runtime_params(params: Dict[str, Any], server: Optional[str] = None) -> Tuple[Dict[str, Any], List[str]]:
     """``params`` without the keys the framework owns, and the keys it dropped.
 
-    Runtime params (``_session_id``, ``_agent``, ... -- see inject_runtime_params)
-    identify the CALLER, and request_id/requestId route status and cancellation.
-    Whatever hands in arguments -- the model, a script, a pre_tool_call hook --
-    must not be able to supply them: a forged ``_session_id`` survives injection
-    whenever the run has none (injection only overwrites truthy values) and lets
-    a tool impersonate another agent.
+    Runtime params (``_session_id``, ``_agent``, ... -- see inject_runtime_params) say who calls, and
+    request_id/requestId route status and cancellation. Whatever hands in arguments -- the model, a script, a
+    pre_tool_call hook -- must not be able to supply them: a forged ``_session_id`` survives injection whenever the
+    run has none, and the tool then acts for another agent.
+
+    *server* as the tool name mapping gives it: for an external tool (``<server>.<tool>``) a ``request_id`` is
+    the tool's own parameter -- the framework sets none there.
     """
-    dropped = [k for k in params if str(k).startswith("_") or k in FRAMEWORK_REQUEST_ID_KEYS]
+    owned = frozenset() if "." in (server or "") else FRAMEWORK_REQUEST_ID_KEYS
+    dropped = [k for k in params if str(k).startswith("_") or k in owned]
     if not dropped:
         return params, []
     return {k: v for k, v in params.items() if k not in dropped}, dropped
 
 
 def tool_result_is_error(result: Any) -> bool:
-    """Whether a tool result reports a failure, in either shape tools use:
-    ``{"status": "error", ...}`` or a bare ``{"error": ...}`` without a status."""
-    if not isinstance(result, dict):
-        return False
-    if result.get("status") == "error":
-        return True
-    return "status" not in result and bool(result.get("error"))
+    """Whether a tool result reports a failure, in any of the shapes tools use (``tool_error_of``)."""
+    return tool_error_of(result) is not None
 
 
 def tool_message_never_ran(message: Any) -> bool:
@@ -85,16 +79,11 @@ def inject_runtime_params(params: Dict[str, Any], *,
                           user_id: Optional[str] = None,
                           request_id: Optional[str] = None,
                           agent: Optional["Agent"] = None) -> Dict[str, Any]:
-    """Return a copy of ``params`` with the runtime context params injected.
+    """A copy of ``params`` with the runtime params a tool of this process receives: _session_id, _user_id,
+    _request_id, _agent_name, _agent.
 
-    THE single place that defines which runtime params a tool call receives
-    (_session_id, _user_id, _request_id, _agent_name, _agent). Used by the LLM
-    tool path (ToolInvoker.execute_plugin_tool) and by programmatic dispatch
-    (Agent.dispatch_tool_call, e.g. tool-scripting) so the two can never drift.
-
-    Injection happens unconditionally for present values and OVERWRITES any
-    caller-supplied keys of the same name — callers outside the trusted path
-    (e.g. script-provided params) must not be able to forge runtime context.
+    A value that is given overwrites a key of the same name; one that is not leaves what stands there, so whatever a
+    caller sent has to go first (drop_runtime_params).
     """
     params = params.copy()
 
@@ -103,9 +92,7 @@ def inject_runtime_params(params: Dict[str, Any], *,
 
     if user_id:
         params["_user_id"] = user_id
-        # Register user_id for this request_id so sub-agents can find it:
-        # when a tool spawns a sub-agent, the sub-agent generates a new
-        # session and needs to know the user_id.
+        # A sub-agent the tool starts runs in a session of its own and finds its user by this id.
         if request_id:
             register_request_user(request_id, user_id)
 
@@ -115,8 +102,6 @@ def inject_runtime_params(params: Dict[str, Any], *,
     if agent is not None and hasattr(agent, 'name'):
         params["_agent_name"] = agent.name
 
-    # Inject the agent instance itself for tools that need it
-    # (session service, registry access, programmatic dispatch, ...)
     if agent is not None:
         params["_agent"] = agent
 
@@ -124,22 +109,16 @@ def inject_runtime_params(params: Dict[str, Any], *,
 
 
 def make_params_serializable(params: Dict[str, Any]) -> Dict[str, Any]:
-    """Create a JSON-serializable copy of params by excluding non-serializable objects.
-
-    This is needed because params may contain StatusScope objects or other non-JSON-serializable
-    objects that are added for internal use but shouldn't be included in event data.
-    """
+    """A copy for an event or an external server: without the framework's ``_`` keys and without what JSON cannot
+    hold."""
     serializable_params = {}
     for key, value in params.items():
-        # Skip parameters starting with "_" (internal objects)
         if key.startswith('_'):
             continue
-        # Try to serialize the value to check if it's JSON-serializable
         try:
             json.dumps(value)
             serializable_params[key] = value
         except (TypeError, ValueError):
-            # Skip non-serializable values
             continue
     return serializable_params
 
@@ -147,10 +126,8 @@ def make_params_serializable(params: Dict[str, Any]) -> Dict[str, Any]:
 def pop_multimodal_content(tool_result: Any, tool_name: str) -> Optional[List[Any]]:
     """Take ``_multimodal_content`` ([{type, path, mime_type, description}]) out of a result.
 
-    The items ride on the tool message as real image/audio parts; left in the
-    result they reach the model as a JSON list of paths. External MCP results
-    carry them too (mcp_client persists image blocks) -- that path used to
-    skip this, and a screenshot never reached a model as an image.
+    The items ride on the tool message as real image/audio parts; left in the result they reach the model as a JSON
+    list of paths. External MCP results carry them too (mcp_client persists image blocks).
     """
     if not isinstance(tool_result, dict):
         return None
@@ -160,8 +137,7 @@ def pop_multimodal_content(tool_result: Any, tool_name: str) -> Optional[List[An
     from pydantic import ValidationError
     from ....llm.models import MultimodalToolContent
     from ....utils.multimodal_media import content_sha256
-    # An invalid item is dropped on its own: raising here would replace the
-    # whole tool result -- a job that already ran -- with an error, and the
+    # An invalid item is dropped on its own: raising here would answer a job that already ran with an error, and the
     # model would run it again.
     multimodal_content: List[Any] = []
     items = raw_multimodal if isinstance(raw_multimodal, list) else [raw_multimodal]
@@ -193,9 +169,7 @@ def call_id_or(tc: Dict, fallback: str) -> str:
 
 
 def tool_error_message(call_id: str, openai_tool_name: str, error_content: str) -> ChatMessage:
-    """The tool message the model reads in place of a result -- the call failed,
-    was cancelled or blocked: ``error_content`` (JSON) under the call's id, name
-    and content sanitized."""
+    """The tool message the model reads in place of a result: ``error_content`` (JSON) under the call's id."""
     return ChatMessage(
         role="tool",
         tool_call_id=call_id,
@@ -205,11 +179,28 @@ def tool_error_message(call_id: str, openai_tool_name: str, error_content: str) 
     )
 
 
+def blocked_answer(tc: Dict, tool_name: str, openai_tool_name: str, reason: str) -> Tuple[ChatMessage, Dict[str, Any]]:
+    """What a call leaves that may not run -- a pre_tool_call hook, the run's scope or its bindings stopped it: the
+    error the model reads in place of the result, in the shape tools report one, and the event."""
+    message = tool_error_message(
+        call_id_or(tc, "blocked-call"), openai_tool_name,
+        json.dumps({"status": "error", "error": reason, "type": BLOCKED_CALL_TYPE}, ensure_ascii=False))
+    return message, {"type": "tool_error", "tool": tool_name, "error": reason, "blocked": True}
+
+
+def declared_parameters(schemas: List[Dict[str, Any]], tool_name: str) -> Optional[Dict[str, Any]]:
+    """The parameters schema of *tool_name* among the *schemas* a run sends, None when it is not there."""
+    for entry in schemas:
+        function = entry.get("function") if isinstance(entry, dict) else None
+        if isinstance(function, dict) and function.get("name") == tool_name:
+            return function.get("parameters") or {}
+    return None
+
+
 def execution_failed_message(tc: Dict, tool_name: str, openai_tool_name: str,
                              exc: BaseException) -> ChatMessage:
-    """The answer to a call that raised: ``{"error": "Tool '<tool>' execution
-    failed: ...", "type": <exception class>}``. A call with no answer leaves an
-    orphaned tool_call, which the LLM API rejects."""
+    """The answer to a call that raised outside its tool: ``{"error": "Tool '<tool>' execution failed: ...", "type":
+    <exception class>}``."""
     call_id = call_id_or(tc, "error-call")
     error_content = json.dumps({
         "error": f"Tool '{tool_name}' execution failed: {str(exc)}",

@@ -711,13 +711,18 @@ src/agent_system/servers/agent/
 │   └── access.py (role gate metadata.min_role, the user a session is held for)
 ├── schema_based.py (SchemaBasedAgent - schema.yaml tool loading)
 ├── components/
-│   ├── session_tracking.py (session & message management, session locks, compaction marker)
+│   ├── session_tracking.py (SessionTracker: messages, metadata and late messages of one agent's sessions)
+│   ├── session_locks.py (the session lock, a mixin of the tracker: one run or one short write per session)
+│   ├── session_tree.py (the sessions of every agent's tracker together: which run below which, who runs one)
 │   ├── request_manager.py (request lifecycle & cancellation)
 │   ├── hook_integration.py (hook execution at all lifecycle points, LLM transport hooks)
-│   ├── tool_integration.py (MCP protocol handling, external tool schemas)
-│   ├── tool_execution.py (tool call execution: parallel, cancellable, streaming)
+│   ├── tool_integration.py (which plugin and external servers the agent has, external tool schemas)
+│   ├── tool_execution.py (the tool calls of one step: checked, parallel, cancellable, streaming)
 │   ├── tool_invocation.py (one tool call on its server: plugin or external MCP, its tool message)
 │   ├── tool_call_contract.py (runtime params, result conventions, ToolDispatchError)
+│   ├── tool_scope.py (the tools a run may call, narrower than the agent's allowlist)
+│   ├── tool_bindings.py (parameters a run's tool calls are held to)
+│   ├── data_notice.py (what a result says about itself: content from outside, role markers)
 │   ├── server_resolution.py (shared server/tool-name resolution building blocks)
 │   ├── waiting.py (awaiting a task of the run while its status events go on)
 │   └── status_forwarding.py (status event streaming)
@@ -756,21 +761,29 @@ The entry points stay `_execute_llm_loop` and `_call_llm_with_streaming`.
 ### Core Components
 
 #### 1. SessionTracker (`session_tracking.py`)
-**Purpose:** Manages session lifecycle and message history
+**Purpose:** Manages session lifecycle and message history of one agent
 
 **Key Methods:**
-- `append_user_message(request_id, content)` - Append message to active request
+- `append_user_message(request_id, content)` - Append message to active request; refused until the run has its session
 - `append_to_session(session_id, content)` - Append to persisted session
 - `drain_appended_messages(request_id, messages)` - Consume pending messages
 - `get/set_session_messages(session_id)` - Session history access
 - `has_session(session_id)` - Check session existence
-- `delete_session(session_id)` - Remove session
+- `discard_session(session_id)` - Forget a session; one a run still has goes once that run lets go
 - `get_all_session_ids()` - List all sessions
+- `acquire_session_lock(session_id, request_id)` / `release_session_lock(...)` - the session lock
+  (`session_locks.py`)
 
 **Manages:**
 - `_sessions: Dict[str, List[ChatMessage]]` - Session message history
 - `_request_to_session: Dict[str, str]` - Request-to-session mapping
 - `_active_requests[request_id]["appended"]` - Pending message queue
+
+**One run per session, whichever agent.** Each agent has a tracker of its own, and a session can be run by any of
+them. A run asks the trackers of all agents (`session_tree.run_holding`) before it takes the lock in its own:
+otherwise two agents would work on one history, and the one that saves last would erase the other's turn. A run
+refused for it is told which request has the session. Short writes (an append, a clear) exclude each other and the
+runs only within one agent's tracker. The lock holds for one process; the store's ownership covers several.
 
 #### 2. AgentRequestManager (`request_manager.py`)
 **Purpose:** Manages active request lifecycle and cancellation
@@ -781,7 +794,6 @@ The entry points stay `_execute_llm_loop` and `_call_llm_with_streaming`.
 - `register_active_request(request_id, request_entry)` - Register new request
 - `unregister_active_request(request_id)` - Clean up completed request
 - `get_active_requests()` - List active request IDs
-- `get_request_entry(request_id)` - Get request metadata
 
 **Manages:**
 - `_active_requests: Dict[str, Dict]` - Active request registry (shared with SessionTracker)
@@ -813,8 +825,7 @@ async with agent._request_lock:
 
 # NEW (component API):
 agent._session_tracker.set_session_messages(session_id, messages)
-if agent._session_tracker.has_session(session_id):
-    agent._session_tracker.delete_session(session_id)
+agent._session_tracker.discard_session(session_id)
 ```
 
 **Request Management:**

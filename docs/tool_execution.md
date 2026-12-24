@@ -161,7 +161,7 @@ plugins:
 Three modules in `servers/agent/components/` share the work:
 
 - `tool_execution.py` -- `ToolExecutionManager`: runs the calls of one step in
-  phases (check the calls, pre_tool_call hooks in call order, start, stream
+  phases (check the calls, pre_tool_call hooks and bindings in call order, start, stream
   status until all are done, post_tool_call hooks and the answers in call
   order), each call under the cancellation system.
 - `tool_invocation.py` -- `ToolInvoker`: runs a single call on its server
@@ -175,229 +175,108 @@ Three modules in `servers/agent/components/` share the work:
   model reads. `tool_execution` re-exports the names other modules import
   from it.
 
-### 1. Execution Flow
+### 1. The calls of one step
+
+`ToolExecutionManager.execute_tools_streaming` is an async generator. It gets the model's calls, `tool_name_mapping`
+(what the model was offered: the name in its tool list -> the server, for an external tool `<server>.<tool>`), the
+step, and the request, session and user id, and runs these phases:
+
+1. `_check_calls` -- each call in turn; one that cannot run is answered at once and reaches no hook:
+   - The arguments are parsed (`utils.json_utils.parse_tool_arguments`). Broken JSON is not repaired
+     (`JSONParseError`).
+   - Keys that belong to the framework are dropped (`drop_runtime_params`): every `_` key and, for a tool of this
+     process, `request_id`/`requestId`. For an external tool a `request_id` is a parameter of its own and stays.
+   - `intercept` may answer the call itself: `tool_search`, and a deferred tool not loaded yet
+     (`docs/deferred_tools.md`).
+   - A name the model was not offered is answered with `ToolNotFoundError`. That includes the bare name of a server:
+     it would reach the server past the patterns written for its tools. If the name can only mean one tool of the
+     list, the answer names it.
+   - A tool outside the run's scope is refused (`tool_scope.py`).
+   - The arguments are brought into the types the tool declares (`utils.params.typed_params`), see below.
+2. `_settle_calls_in_call_order` -- one call after the other, before any of them starts: the `pre_tool_call` hooks,
+   then the run's bindings (`tool_bindings.py`). The bindings come last, so no hook can ask for another value.
+3. `_start_calls` -- each remaining call as a task of its own, under a request id of its own (see
+   [Parallel Execution](#parallel-execution)).
+4. `_stream_until_done` -- waits for the tasks and passes the run's status events on meanwhile.
+5. `_answer_in_call_order` -- the `post_tool_call` hooks, only for calls that started, and the answers sorted into
+   the order of the calls (Gemini refuses any other).
+
+It yields:
 
 ```python
-# The production interface is the streaming generator (abridged).
-async def execute_tools_streaming(
-    tool_calls: List[Dict],           # Tool calls from the LLM
-    tool_name_mapping: Dict[str, str], # OpenAI names → original names
-    available_tools: List[str],        # Available tools
-    step: int,                         # Current step
-    request_id: str | None = None,     # Request ID for tracking
-    session_id: str | None = None,     # injected as _session_id
-    user_id: str | None = None,        # injected as _user_id
-    status_forwarder: Optional[StatusEventForwarder] = None  # per request
-) -> AsyncGenerator[Dict[str, Any], None]:
-    """Execute all tool calls, streaming status/tool events + final results."""
-    
-    # 1. Parse and validate tool calls (_check_calls)
-    valid_tool_executions = []
-    for tc in tool_calls:
-        openai_name = tc["function"]["name"]
-        tool_name = tool_name_mapping.get(openai_name, openai_name)
-        
-        # Parse arguments (utils.json_utils.parse_tool_arguments). Broken
-        # JSON is not repaired: error message "JSONParseError", the call
-        # is NOT executed. No validation against the JSON schema.
-        params, parse_problem = parse_tool_arguments(tc["function"]["arguments"])
-        
-        # Runtime parameters supplied by the model ("_" keys, request_id/requestId) are discarded
-        params = {k: v for k, v in params.items()
-                  if not k.startswith("_") and k not in ("request_id", "requestId")}
-        
-        if tool_name not in available_tools:
-            # Error-Message "ToolNotFoundError"
-            continue
-        
-        valid_tool_executions.append((tc, tool_name, openai_name, params))
-    
-    # pre_tool_call hooks, one call after the other in call order, before
-    # any call starts (_ask_pre_hooks_in_call_order); a blocked call is
-    # answered there and does not start
-    
-    # 2. Start all tools as tasks (_start_calls)
-    tasks = []
-    for i, (tc, tool_name, openai_name, params) in enumerate(valid_tool_executions):
-        # Tool-specific request_id via the agent counter
-        tool_request_id = await self._agent.next_internal_tool_request_id(request_id)
-        params["request_id"] = params["requestId"] = tool_request_id
-        tasks.append(asyncio.create_task(self._execute_single_tool(
-            tc, tool_name, openai_name, params, step, tool_request_id,
-            session_id, user_id, main_request_id=request_id)))
-    
-    # 3. Poll (asyncio.wait, 50 ms) and pass status events through meanwhile
-    #    (_stream_until_done)
-    pending = set(tasks)
-    while pending:
-        done, pending = await asyncio.wait(pending, timeout=0.05,
-                                           return_when=asyncio.FIRST_COMPLETED)
-        for status_event in status_forwarder.get_pending_events():
-            yield {"type": "status", "event": status_event}
-        # collect finished tasks; Exception/CancelledError → error message
-    
-    # 4. Sort messages in call order (Gemini requires this); post_tool_call
-    #    hooks per message in that order, once all calls are done
-    #    (_answer_in_call_order)
-    yield {"type": "tool_events", "events": events}
-    yield {"type": "complete", "messages": tool_messages, "results": results}
+{"type": "status", "event": {...}}         # while hooks and tools run
+{"type": "tool_events", "events": [...]}   # tool_call, tool_result, tool_error, ...
+{"type": "complete", "messages": [...]}    # one tool message per call, in call order
 ```
 
-### 2. Single Tool Execution
+**Typed arguments.** Models send `"false"` for a boolean and `"5"` for an integer, and the text `"false"` is true in
+Python. What has exactly one reading becomes the declared type: text to boolean (the words of `as_bool`), text or a
+whole float to integer, text to number, JSON text to a declared array or object -- also inside `properties` and
+`items`. Everything else stays as it came, for the tool to judge: a parameter declared as a string or as one of
+several types, an undeclared key, a text that does not convert. The framework refuses nothing on that account. It
+happens before the `pre_tool_call` hooks, so a guard reads the value the tool gets, and for programmatic calls
+(`Agent.dispatch_tool_call`) as well.
 
-```python
-async def _execute_single_tool(
-    tc: Dict,
-    tool_name: str,
-    openai_tool_name: str,
-    params: Dict[str, Any],
-    step: int,
-    request_id: str | None = None
-) -> tuple[ChatMessage, List[Dict], List[Dict]]:
-    """Execute a single tool with cancellation support."""
-    
-    if request_id:
-        # With a request ID always via the cancellation path (see below)
-        return await self._execute_with_cancellation(...)
-    # ToolInvoker.execute_tool (tool_invocation.py): a dotted name is an
-    # external tool (execute_external_tool), anything else a plugin tool
-    # (execute_plugin_tool)
-    return await self._invoker.execute_tool(...)
-```
+### 2. A single call
 
-### 3. Plugin Tool Execution
+With a request id a call runs through `_execute_with_cancellation` (see
+[Cancellation Support](#cancellation-support)). `ToolInvoker.execute_tool` then only decides where it goes: a dotted
+server name is an external tool, anything else a plugin, a config agent or the agent's own tool.
 
-```python
-# ToolInvoker (tool_invocation.py)
-async def execute_plugin_tool(
-    tc: Dict,
-    tool_name: str,
-    openai_tool_name: str,
-    params: Dict[str, Any],
-    step: int,
-    request_id: str | None = None
-) -> tuple[ChatMessage, List[Dict], List[Dict]]:
-    """Execute a plugin tool."""
-    
-    # 1. Get the server from the registry (fallback: the agent's own tool)
-    server = self._agent._get_server_from_any_registry(tool_name)
-    
-    # 2. Inject runtime parameters (inject_runtime_params):
-    #    _session_id, _user_id, _request_id, _agent_name, _agent
-    params = inject_runtime_params(params, session_id=session_id,
-                                   user_id=user_id, request_id=request_id,
-                                   agent=self._agent)
-    
-    # 3. Execute the tool (call_with_status additionally injects _status)
-    result = await server.call_with_status(openai_tool_name, params)
-    
-    # 4. Extract _multimodal_content
-    multimodal_content = result.pop("_multimodal_content", None) if isinstance(result, dict) else None
-    
-    # 5. Create the response message
-    tool_call_id = tc.get("id") or f"{tool_name}-call-{timestamp}"
-    message = ChatMessage(
-        role="tool",
-        tool_call_id=tool_call_id,
-        name=openai_tool_name,
-        content=sanitize_json_content(json.dumps(result, ensure_ascii=False, default=str)),
-        multimodal_content=multimodal_content
-    )
-    
-    # 6. Create events for streaming
-    events = [
-        {"type": "tool_call", "step": step + 1, "server": tool_name, "action": openai_tool_name, ...},
-        {"type": "tool_result", "step": step + 1, "server": tool_name, "result": result, ...}
-    ]
-    
-    return message, events, [{"server": tool_name, "action": openai_tool_name, "result": result, ...}]
-```
+Both paths report a call the same way (`_CallReport` in `tool_invocation.py`): a `tool_call` event, then a
+`tool_result` event and the tool message, also when the tool raised.
 
-Besides the model arguments, a plugin tool thus sees (each only if the value is set): `request_id`/`requestId`, `_request_id`, `_session_id`, `_user_id`, `_agent_name`, `_agent`, `_status` and (if a request ID is present) `_cancellation_token`. `_` keys supplied by the model as well as `request_id`/`requestId` are discarded beforehand: the request ID belongs to the framework, otherwise cancellation and status routing would run on the model's value.
+**Plugin tools** (`execute_plugin_tool`): the server comes from the registry (fallback: the agent's own tool),
+`inject_runtime_params` adds the runtime parameters, and the call goes through `call_with_status`, which adds
+`_status`. A tool sees, besides the model's arguments and each only if there is a value: `request_id`/`requestId`,
+`_request_id`, `_session_id`, `_user_id`, `_agent_name`, `_agent`, `_status` and `_cancellation_token`.
 
-### 4. External Tool Execution
+**External tools** (`execute_external_tool`): the server gets the model's arguments and nothing else -- no runtime
+parameters, no request id, no status object, no token. The connection knows the call it works for from
+`current_external_call` (`core/request_context.py`); its `call_id` is the id its status lines go under.
 
-```python
-# ToolInvoker (tool_invocation.py)
-async def execute_external_tool(
-    tc: Dict,
-    tool_name: str,
-    openai_tool_name: str,
-    params: Dict[str, Any],
-    step: int,
-    request_id: str | None = None
-) -> tuple[ChatMessage, List[Dict], List[Dict]]:
-    """Execute an external tool."""
-    
-    # 1. Parse server name and tool name
-    server_name, actual_tool_name = tool_name.split(".", 1)
-    # e.g. "context7.resolve-library-id" → "context7", "resolve-library-id"
-    
-    # 2. Call external server via the agent's tool integration.
-    #    Only JSON-serializable parameters without "_" keys leave the
-    #    process -- no runtime parameters, no status object, no token.
-    serializable_params = make_params_serializable(params)
-    tool_integration = self._agent._tool_integration_manager.tool_integration
-    result = await tool_integration.call_tool(
-        server_name,
-        actual_tool_name,
-        serializable_params,
-        "external"
-    )
-    
-    # 3. Create the response (analogous to plugin tools, incl. _multimodal_content)
-    message = ChatMessage(...)
-    events = [
-        {"type": "tool_call", "step": step + 1, "server": tool_name, "action": actual_tool_name, ...},
-        {"type": "tool_result", "step": step + 1, "server": tool_name, "result": result, ...}
-    ]
-    
-    return message, events, [{"server": tool_name, "action": actual_tool_name, "result": result, ...}]
-```
+`_multimodal_content` is taken out of the result on both paths and rides on the tool message as image or audio parts.
+
+### 3. Runs with fewer tools: scope and bindings
+
+A run can be started with less than its agent may do. The allowlist stays the ceiling; both only narrow.
+
+**Scope** (`Agent.run_events(tool_scope=...)`, `components/tool_scope.py`): a list of layers, each a list of tool
+patterns. A tool runs only when every layer has a pattern that matches it, so a layer added on top can only take tools
+away. **Bindings** (`Agent.run_events(tool_bindings=...)`, `components/tool_bindings.py`): `{pattern: {parameter:
+value}}`. Every call of a tool a pattern matches gets those values and may ask for no other. A model fills optional
+parameters with an empty or null value; that asks for nothing and gets the bound one. An external MCP tool a pattern
+matches does not run, because nothing can be put into its call. A parameter a server takes only from bindings
+(`bound_only:`) is described in [Plugin Authoring](plugin_authoring.md#parameters-only-a-runs-caller-sets).
+
+- **Patterns** are the allowlist's (`server/tool`, `server/*`, a wildcard on the full path or the bare name), and the
+  bare tool name besides.
+- **What the model sees** stays the same: schemas are shared by every session of an agent, for the prompt cache. A
+  refused call is answered with the scope or the bound value named, so the model can do it right.
+- **They hold every call of the run**, whichever way it comes: the model's tool step, `dispatch_tool_call` (scripts,
+  hooks) and a coding CLI as the model, which is handed only the tools the scope lets through.
+- **Runs started by the run:** a scope is not passed on. Bindings are passed on to a sub-agent the sub-agent manager
+  spawns, which can add its own on top but not change them. A state machine refuses bindings, because its steps run
+  agents of their own. An agent called as a tool starts with none: a run that must stay inside its bindings gets no
+  such tool in its allowlist.
+- **Later runs of the session** must be handed both again; nothing reads them from the session. The sub-agent manager
+  keeps an instance's bindings in its metadata for its continues, a stategraph machine both. A run woken in a bound
+  session gets none.
 
 ## Parallel Execution
 
 ### Request ID Management
 
-Every tool call receives a unique request ID for tracking and cancellation:
-
-```python
-# Main request: "abc123"
-# Tool calls receive suffixes:
-# - "abc123_001" (first tool call)
-# - "abc123_002" (second tool call)
-# - "abc123_003" (third tool call)
-
-for i, (tc, tool_name, openai_name, params) in enumerate(valid_tool_executions):
-    tool_request_id = await agent.next_internal_tool_request_id(original_request_id)
-    # → counter per agent instance (lock-protected), keeps counting across steps;
-    #   without an agent: f"{original_request_id}_{i+1:03d}"
-    
-    params_with_id = params.copy()
-    params_with_id["request_id"] = tool_request_id
-    params_with_id["requestId"] = tool_request_id  # JS compatibility
-```
+Every call gets a request id of its own, for tracking and cancellation: `<request id>_001`, `_002`, ... from a counter
+of the agent (`Agent.next_internal_tool_request_id`), which keeps counting across the steps of a run. The assistant
+message carries them (`ChatMessage.tool_request_ids`), so a viewer who joins later finds the runs a call started.
 
 ### Parallel Tasks
 
-Tools run in parallel as `asyncio.create_task()`; the loop waits with `asyncio.wait(..., timeout=0.05, return_when=FIRST_COMPLETED)` so that status events (e.g. from sub-agents) are already streamed during execution. There is no iteration limit.
-
-```python
-pending = set(tasks)
-while pending:
-    done, pending = await asyncio.wait(pending, timeout=0.05, return_when=asyncio.FIRST_COMPLETED)
-    # Pass status events through ...
-    for task in done:
-        try:
-            tool_message, events, tool_results = task.result()
-        except asyncio.CancelledError:
-            # {"error": "Tool 'x' was cancelled."} + Event tool_cancelled
-        except Exception as e:
-            # {"error": "Tool 'x' execution failed: ...", "type": ...} + Event tool_error
-
-# Then sort by original index -- Gemini requires
-# function_response in the order of the function_calls.
-```
+The calls run in parallel as tasks. The loop waits with `asyncio.wait(..., timeout=0.05)`, so status events (of a
+sub-agent, for example) are streamed while the tools still run. There is no iteration limit. A task that raised or
+was cancelled is answered like any other call: a `tool_call` without an answer is refused by the LLM APIs. If the
+generator is closed before every call has ended, the remaining tasks are cancelled.
 
 ## Status Management
 
@@ -475,59 +354,19 @@ async def my_tool(self, params: Dict[str, Any]) -> Any:
 
 ### Cancellation Flow
 
-```python
-async def _execute_with_cancellation(
-    self,
-    tc: Dict,
-    tool_name: str,
-    openai_tool_name: str,
-    params: Dict[str, Any],
-    step: int,
-    request_id: str,                  # tool-specific ID ("abc123_001")
-    session_id: str | None = None,
-    user_id: str | None = None,
-    main_request_id: str | None = None  # root ID ("abc123")
-) -> tuple[ChatMessage, List[Dict], List[Dict]]:
-    """Execute tool with cancellation support."""
-    
-    cancellation_manager = get_cancellation_manager()
-    
-    # 1. Check main request cancellation -- the token lives under the root ID
-    main_token = cancellation_manager.get_token(main_request_id or request_id)
-    if main_token and main_token.is_cancelled:
-        return self._create_cancelled_response(tc, tool_name, ..., forced=main_token.is_forced)
-    
-    # 2. Create tool-specific cancellation context
-    #    cleanup_timeout from agent_config.timeouts.tool_cleanup_timeout (default 30s)
-    tool_request_id = f"{request_id}_{step:03d}"
-    async with cancellable_operation(tool_request_id, cleanup_timeout=cleanup_timeout) as tool_token:
-        
-        # 3. Add cancellation token to params
-        params_with_token = params.copy()
-        params_with_token["_cancellation_token"] = tool_token
-        
-        # 4. Execute tool (ToolInvoker.execute_tool: plugin or external)
-        task = asyncio.create_task(
-            self._invoker.execute_tool(tc, tool_name, openai_tool_name, params_with_token, step, request_id, session_id, user_id)
-        )
-        
-        # 5. Register task for forced cancellation
-        cancellation_manager.register_task(tool_request_id, task)
-        
-        # 6. Wait for completion or cancellation
-        try:
-            return await task
-        except asyncio.CancelledError:
-            # Forced cancellation
-            return self._create_cancelled_response(tc, tool_name, ..., forced=True)
-        except Exception as e:
-            # {"error": "Tool 'x' execution failed: ...", "type": ...}
-            ...
-```
+A call runs through `ToolExecutionManager._execute_with_cancellation`:
 
-`_create_cancelled_response` returns `{"error": "Tool 'x' was cancelled.", "cancelled": true, "forced": false}` (or `"was force-cancelled."`, `"forced": true`) and the event `tool_cancelled` or `tool_force_cancelled`.
+1. If the run is cancelled already, the call does not start and is answered as cancelled. The run's token lives under
+   the root request id (`abc123`), not under the call's (`abc123_001`).
+2. The call gets a token of its own (`cancellable_operation`, id `<call id>_<step>`), which the tool sees as
+   `_cancellation_token`. Its cleanup time is `timeouts.tool_cleanup_timeout` of the agent (default 30 s).
+3. The call runs as a task registered under that id.
+4. A cancelled run cancels every token below its id. A tool that watches its token cleans up and answers. The
+   `CancellationManager` (`agent_system.core.cancellation`) aborts the task of a tool that has not ended when its own
+   cleanup time is up; the shorter `cleanup_timeout` of the run does not cut it off earlier.
 
-The `CancellationManager` (`agent_system.core.cancellation`) periodically checks the tokens: once the `cleanup_timeout` has elapsed after `cancel()`, it sets `is_forced` and aborts all registered tasks with a matching ID or prefix via `task.cancel()`.
+A cancelled call is answered with `{"error": "Tool 'x' was cancelled.", "cancelled": true, "forced": false}` (or
+`"was force-cancelled."`, `"forced": true`) and the event `tool_cancelled` or `tool_force_cancelled`.
 
 ### Cancellation in Tools
 
@@ -556,72 +395,34 @@ No `raise CancellationError(...)` in the tool: the constructor requires `request
 
 ## Error Handling
 
-### Exception Types
+### What the model reads
 
-1. **Tool not available**
-```python
-if not tool_name or tool_name not in available_tools:
-    error_message = ChatMessage(
-        role="tool",
-        tool_call_id=tc.get("id"),
-        name=openai_tool_name,
-        content=json.dumps({
-            "error": f"Unknown tool: '{tool_name}'. The tool does not exist. Please check available tools and try again.",
-            "type": "ToolNotFoundError"
-        })
-    )
-```
+Every call is answered with one tool message, also one that failed:
 
-Invalid arguments (not valid JSON) analogously yield `{"error": "Invalid tool arguments for '...': ...", "type": "JSONParseError"}`; the call is not executed.
+| What happened | `content` |
+|---|---|
+| Arguments are no valid JSON object; the call did not run | `{"error": "Invalid tool arguments for ...", "type": "JSONParseError"}` |
+| A name the model was not offered | `{"error": "Unknown tool: ...", "type": "ToolNotFoundError"}` |
+| A deferred tool that is not loaded yet | `{"type": "ToolNotLoaded", "error": ...}` |
+| Stopped by a `pre_tool_call` hook, the run's scope or its bindings | `{"status": "error", "error": <reason>, "type": "ToolCallBlocked"}` |
+| The tool raised | plugin tool: `{"error": <text>}`; external tool: `{"error": "Tool invocation failed: <text>"}` |
+| Cancelled | see [Cancellation Flow](#cancellation-flow) |
 
-Before this check, `execute_tools_streaming` asks the optional `intercept`
-(deferred tools, `docs/deferred_tools.md`). It answers `tool_search`
-itself, and it answers a deferred tool that was called before being loaded
-with `{"type": "ToolNotLoaded", "error": ...}` without executing it. None of
-these calls reaches a hook, and `ToolNotLoaded`, like a blocked
-call, does not count toward the error streak of auto-escalation.
+The first four never ran. `ToolCallBlocked` and `ToolNotLoaded` do not count toward the error streak of
+auto-escalation.
 
-2. **Tool execution error**
-```python
-try:
-    result = await server.call_with_status(openai_tool_name, params)
-except Exception as e:
-    error_message = ChatMessage(
-        role="tool",
-        tool_call_id=tc.get("id"),
-        name=sanitize_for_llm(openai_tool_name),
-        # Plugin-Tools: {"error": sanitize_for_llm(str(e))}
-        # External tools: {"error": f"Tool invocation failed: {str(e)}"}
-        content=sanitize_json_content(json.dumps({"error": sanitize_for_llm(str(e))}))
-    )
-```
+### Which results are failures
 
-3. **Cancellation**
-```python
-if token.is_cancelled:
-    error_message = ChatMessage(
-        role="tool",
-        tool_call_id=tc.get("id"),
-        name=sanitize_for_llm(openai_tool_name),
-        content=json.dumps({
-            "error": f"Tool '{tool_name}' was cancelled.",  # or "was force-cancelled."
-            "cancelled": True,
-            "forced": forced
-        })
-    )
-```
+A tool that returns reports a failure by its result. One rule reads it (`tool_error_of` in `tools/base.py`), for the
+status row, the `post_tool_call` hooks (`is_error`), auto-escalation, scripts (`tool_script`) and the web UI
+(`resultIsError` in `static/js/chat/tool_details.js`, a copy in its own language):
 
-4. **GeneratorExit** (async generator tools)
-```python
-except GeneratorExit:
-    # Tool was closed prematurely
-    error_message = ChatMessage(
-        role="tool",
-        tool_call_id=tc.get("id"),
-        name=openai_tool_name,
-        content=json.dumps({"error": "Tool execution was cancelled (GeneratorExit)"})
-    )
-```
+- `{"status": "error", ...}`
+- `{"error": ...}` without a status, unless it says `"success": true`
+- `{"success": false, "error": ...}`
+
+An `error` beside another status is about the thing the tool looked at, and `"success": false` without an `error` is
+an answer. The status row shows no error for a call the user cancelled (`"cancelled": true`).
 
 ### Error Events
 
@@ -704,10 +505,9 @@ tool_calls = [
 
 # Collect the result (tests: shared helper; production consumes the stream)
 from tool_execution_test_helpers import execute_tools_collect
-messages, events, results = await execute_tools_collect(tool_execution_manager,
+messages, events = await execute_tools_collect(tool_execution_manager,
     tool_calls=tool_calls,
     tool_name_mapping={"datetime_operations": "datetime_operations"},
-    available_tools=["datetime_operations"],
     step=0,
     request_id="req_123"
 )
@@ -731,10 +531,9 @@ tool_calls = [
 ]
 
 # All tools are executed in parallel
-messages, events, results = await execute_tools_collect(tool_execution_manager,
+messages, events = await execute_tools_collect(tool_execution_manager,
     tool_calls=tool_calls,
     tool_name_mapping={...},
-    available_tools=["datetime_operations", "tavily_search_web_search", "context7.resolve-library-id"],
     step=0,
     request_id="req_456"
 )
@@ -765,7 +564,7 @@ tool_name_mapping = {
 }
 
 # Execution via tool integration
-messages, events, results = await execute_tools_collect(tool_execution_manager, ...)
+messages, events = await execute_tools_collect(tool_execution_manager, ...)
 
 # Internally this calls:
 # tool_integration.call_tool(
@@ -856,7 +655,7 @@ async def my_tool(self, params: Dict[str, Any]) -> Any:
 
 - **JSON-serializable**: All parameters must be JSON-serializable
 - **Clear names**: Use descriptive parameter names
-- **Validation**: Validate parameters early in the tool — the framework does not check arguments against the JSON schema
+- **Validation**: Validate parameters early in the tool — the framework converts what is unambiguous ([Typed arguments](#1-the-calls-of-one-step)) and refuses nothing
 - **Defaults**: Offer sensible default values
 
 ### 3. Performance
@@ -880,15 +679,14 @@ async def my_tool(self, params: Dict[str, Any]) -> Any:
 **Symptom**: `"Unknown tool: <tool_name>"`
 
 **Causes**:
-1. Tool is not in the `available_tools` list
+1. The model called a name that is not in its tool list, e.g. the bare name of a server
 2. Tool was blocked by a filter
 3. Tool name mapping is wrong
 
 **Solution**:
 ```python
 # Debug available tools
-logger.debug(f"Available tools: {available_tools}")
-logger.debug(f"Tool name mapping: {tool_name_mapping}")
+logger.debug("Tool name mapping: %s", tool_name_mapping)
 
 # Check filter configuration
 agent.agent_config.tools  # Allowed/blocked patterns

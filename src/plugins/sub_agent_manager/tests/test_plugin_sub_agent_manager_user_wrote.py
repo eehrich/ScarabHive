@@ -68,7 +68,7 @@ def call(server, **params):
 
 async def _written_to(run_id: str) -> SessionTracker:
     """The person wrote into the active run ``run_id``; the message waits for its next step."""
-    tracker = SessionTracker({run_id: {"message_event": asyncio.Event(), "appended": []}})
+    tracker = SessionTracker({run_id: {"appended": []}})
     assert await tracker.append_user_message(run_id, "stop, look at this first")
     return tracker
 

@@ -136,7 +136,6 @@ async def test_user_id_injection_in_tool_execution():
     async for item in manager.execute_tools_streaming(
         tool_calls=tool_calls,
         tool_name_mapping={"test_tool": "test_tool"},
-        available_tools=["test_tool"],
         step=1,
         session_id="test_session_456",
         user_id="test_user_123"

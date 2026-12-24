@@ -50,7 +50,6 @@ async def test_hallucinated_tool_example_voice_studio():
     }]
     
     tool_name_mapping = {"voice_studio": "voice_studio"}
-    available_tools = ["voice_studio"]  # Tool is listed but server doesn't exist
     step = 1
     request_id = "test_request_voice_studio"
     
@@ -58,8 +57,8 @@ async def test_hallucinated_tool_example_voice_studio():
     # Before fix: Would crash with RuntimeError("Server not found for tool: voice_studio")
     # After fix: Returns error message to LLM
     try:
-        tool_messages, events, results = await execute_tools_collect(manager,
-            tool_calls, tool_name_mapping, available_tools, step, request_id
+        tool_messages, events = await execute_tools_collect(manager,
+            tool_calls, tool_name_mapping, step, request_id
         )
         
         # Verify we got an error message, not an exception
@@ -128,11 +127,10 @@ async def test_multiple_hallucinated_tools_no_crash():
         "fake_tool_xyz": "fake_tool_xyz",
         "nonexistent": "nonexistent"
     }
-    available_tools = ["voice_studio", "fake_tool_xyz", "nonexistent"]
     
     # Should handle all gracefully
-    tool_messages, events, results = await execute_tools_collect(manager,
-        tool_calls, tool_name_mapping, available_tools, 1, "test_multi"
+    tool_messages, events = await execute_tools_collect(manager,
+        tool_calls, tool_name_mapping, 1, "test_multi"
     )
     
     # All should return error messages

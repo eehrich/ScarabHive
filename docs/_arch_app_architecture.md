@@ -230,8 +230,8 @@ the stream and may be asked (see `request_context.set_run_attended`).
    another process runs (an open `agent-cli chat`, a woken run) or one deleted
    in this process answers 409; `force=true` runs it anyway, for the lock of a
    hung process -- a dead process's lock is released by the OS. A second run of
-   the session inside this process is refused by the run itself (`refused` in
-   the result).
+   the session inside this process, of the same or of another agent, is refused
+   by the run itself (`refused` in the result).
 6. `collect_final_result` (`servers/agent/result_utils.py`) drives
    `Agent.run_events` and collects calls, summary and errors.
 7. `SessionService.save_session` stores the session; the JSON result goes back.
@@ -363,8 +363,9 @@ user store -- there is no list of keys in the configuration.
   [Fallbacks](config_based_agents.md#fallbacks)). There is no response cache.
 - An external tool server that fails at start logs a warning and the rest
   runs. A session that cannot be loaded starts as a new one -- except on a
-  permission error, which is raised. A failing tool call becomes a
-  `tool_error` event and the loop goes on.
+  permission error, which is raised. A failing tool call is answered to the
+  model as an error and the loop goes on; the stream carries it as `tool_result`
+  with the error, or as `tool_error` for a call that never reached its tool.
 
 ## 10. Design decisions
 

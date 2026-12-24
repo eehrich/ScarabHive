@@ -33,7 +33,7 @@ from ....tools.status import (
 )
 from ..components.data_notice import record_outside_content_in
 from ..components.session_tracking import new_user_message
-from ..components.session_tree import pauses_for_caller, stops_pausing
+from ..components.session_tree import pauses_for_caller, run_holding, stops_pausing
 from ..components.status_forwarding import StatusEventForwarder, relay_run_event, run_said
 from ..components.tool_bindings import form_problem as bindings_problem
 from ..components.tool_scope import form_problem as scope_problem, scope_of
@@ -322,12 +322,7 @@ class RunMixin:
         opening = initial_message or new_user_message(task)
         opening.request_id = request_id
 
-        # Before the start event: whoever gets that may append at once.
-        request_entry = {
-            "cancel": asyncio.Event(),
-            "message_event": asyncio.Event(),
-            "appended": []
-        }
+        request_entry: Dict[str, Any] = {"cancel": asyncio.Event()}
         self._request_manager.register_active_request(request_id, request_entry)
         self._session_tracker.register_request(request_id, session_id, request_entry)
 
@@ -341,7 +336,7 @@ class RunMixin:
             self._drop_request(request_id)
             raise
         if not lock_acquired:
-            is_locked, owner = self._session_tracker.check_session_locked(session_id)
+            owner = run_holding(session_id) or self._session_tracker.check_session_locked(session_id)[1]
             error_msg = f"Session {session_id} is currently locked by another request ({owner}). Please wait for that request to complete."
             logger.warning("Request %s failed to acquire lock for session %s (owner: %s)", 
                          request_id, session_id, owner)
@@ -350,6 +345,10 @@ class RunMixin:
             yield {"type": "error", "message": error_msg, "request_id": request_id, "error_type": SESSION_LOCKED}
             yield {"type": "end"}
             return
+
+        # Before the start event: whoever gets that may append at once. Not before the lock: a refused request would take
+        # the messages with it.
+        request_entry["appended"] = []
 
         # Before the status scopes open: a client knows its request id before the first status line.
         started = False

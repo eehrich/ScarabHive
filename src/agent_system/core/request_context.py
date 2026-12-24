@@ -113,6 +113,8 @@ class ExternalCall:
     (MCP elicitation, plugins/mcp_client/elicitation.py) needs to reach them: the external call's params
     carry none of it, they leave the process."""
 
+    #: The call's own id, as its events carry it: its status lines go by it.
+    call_id: str
     #: The id the tool call runs under (its cancellation id): whose run the
     #: question belongs to, and whether anybody reads it.
     request_id: str

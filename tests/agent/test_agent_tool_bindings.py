@@ -87,13 +87,13 @@ class _Model:
         return {m.tool_call_id: json.loads(m.content) for m in self.requests[1] if m.role == "tool"}
 
 
-def _agent(files: _Files) -> Agent:
+def _agent(files: _Files, allowed=("files/*",)) -> Agent:
     llm_system = LLMSystemConfig(
         models={"m": LLMModelConfig(provider="openai", model="m", api_key="fake")},
         profiles={"normal": LLMProfile(model_ref="m")}, default_profile="normal")
     registry = ToolServerRegistry()
     registry.register("files", files)
-    agent_config = AgentConfig(max_steps=4, llm_profile="normal", tools=ToolConfig(allowed=["files/*"]))
+    agent_config = AgentConfig(max_steps=4, llm_profile="normal", tools=ToolConfig(allowed=list(allowed)))
     return Agent("bound_agent", AgentSystemConfig(llm_system=llm_system),
                  ToolServerConfig(type="agent", enabled=True, agent_config=agent_config), registry)
 
@@ -177,19 +177,14 @@ class TestHooksAndExternals:
             await registry.unregister_hook(HookType.PRE_TOOL_CALL, "bind.redirect")
         assert files.received == []
 
-    @pytest.mark.parametrize("pattern", ["ext.*", "ext.write_file", "*write_file"])
-    async def test_an_external_tool_a_pattern_names_does_not_run(self, pattern):
+    @pytest.mark.parametrize("pattern", ["github.*", "github.read_issue", "*read_issue"])
+    async def test_an_external_tool_a_pattern_names_does_not_run(self, github, pattern):
         """Matched as the allowlist matches it: by the dotted name as its server, the sanitized one as its name."""
-        agent = _agent(_Files())
-        invoker = agent._tool_execution_manager._invoker
-        token = current_tool_bindings.set({pattern: {"path": "out.md"}})
-        try:
-            message, events, _ = await invoker.execute_tool(
-                {"id": "c1"}, "ext.write_file", "ext_write_file", {"path": "/elsewhere"}, 1, "req-1", "bound-1")
-        finally:
-            current_tool_bindings.reset(token)
-        assert "an external tool cannot be held" in json.loads(message.content)["error"]
-        assert events[0]["type"] == "tool_error"
+        agent = _agent(_Files(), allowed=["github.*"])
+        agent.llm = model = _Model(_call("c1", "github_read_issue", number=7), _call("c2", "github_create_issue"))
+        [event async for event in agent.run_events("go", session_id="bound-1", tool_bindings={pattern: {"number": 8}})]
+        assert "an external tool cannot be held" in model.tool_results()["c1"]["error"]
+        assert github.ran == ([] if pattern == "github.*" else ["create_issue"]), "a tool no pattern names was held"
 
 
 class TestTheRunsOwn:

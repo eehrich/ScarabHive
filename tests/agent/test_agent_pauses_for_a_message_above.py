@@ -5,8 +5,6 @@ now instead of when the run is done.
 Real are the agent, its loop and the session trackers the message waits in; the model is a stand-in that counts its
 calls.
 """
-import asyncio
-
 import pytest
 
 from agent_system.config.models import AgentConfig, ToolServerConfig
@@ -42,7 +40,7 @@ def _agent() -> Agent:
 async def _written_to(run_id: str) -> SessionTracker:
     """The person wrote into the active run ``run_id``: the message waits for its next step. Kept by the caller --
     the trackers are looked up weakly."""
-    tracker = SessionTracker({run_id: {"message_event": asyncio.Event(), "appended": []}})
+    tracker = SessionTracker({run_id: {"appended": []}})
     assert await tracker.append_user_message(run_id, "stop, look at this first")
     return tracker
 
@@ -140,7 +138,7 @@ async def test_the_live_view_shows_the_messages_waiting_for_the_next_step(paused
     """A chat loaded while the message waits shows it (session_live.serve_live_state -> pending_messages)."""
     from agent_system.api.session_live import serve_live_state
 
-    tracker = await _written_to("run_1") if paused else SessionTracker({"run_1": {"message_event": asyncio.Event()}})
+    tracker = await _written_to("run_1") if paused else SessionTracker({"run_1": {"appended": []}})
     tracker.check_session_locked = lambda session_id: (True, "run_1")
     tracker.get_session_template_vars = lambda session_id: None
 

@@ -372,7 +372,7 @@ async def test_a_message_does_not_start_an_agent_that_cannot_pause(sam):
     sam.agent.pauses_for_callers = False
     await _first_at_work(sam)
     run, instance = await _blocking_that_waits(sam, _request_id="machine_001")
-    tracker = SessionTracker({"machine": {"message_event": asyncio.Event(), "appended": []}})
+    tracker = SessionTracker({"machine": {"appended": []}})
     assert await tracker.append_user_message("machine", "look at this first")
     await asyncio.sleep(0.1)
     assert sam.server._blocking_runs[instance].get("queued") is True
@@ -383,7 +383,7 @@ async def test_a_message_does_not_start_an_agent_that_cannot_pause(sam):
 async def test_a_message_to_the_waiting_caller_frees_it(sam):
     await _first_at_work(sam)
     run, instance = await _blocking_that_waits(sam, _request_id="main_001")
-    tracker = SessionTracker({"main": {"message_event": asyncio.Event(), "appended": []}})
+    tracker = SessionTracker({"main": {"appended": []}})
     assert await tracker.append_user_message("main", "look at this first")
     ended = await asyncio.wait_for(run, 5)
     assert (ended.get("outcome"), ended["instance_id"]) == ("paused", instance), ended

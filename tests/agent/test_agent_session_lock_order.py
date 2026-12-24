@@ -21,6 +21,8 @@ from agent_system.tools.base import ToolServerRegistry
 
 CONFIG = Path(__file__).resolve().parents[2] / "config" / "config.yaml"
 
+pytestmark = pytest.mark.usefixtures("integration")
+
 
 class AnswersAtOnce:
     """An LLM override that answers without tools and does not stream."""
@@ -105,6 +107,46 @@ async def test_a_run_refused_at_the_lock_says_so(agent):
     errors = [event for event in events if event.get("type") == "error"]
     assert [event.get("error_type") for event in errors] == [SESSION_LOCKED], events
     assert events[-1]["type"] == "end"
+
+
+class AnswersWhenTold(AnswersAtOnce):
+    """One whose answer waits for ``may``; ``asked`` says that the run is at its model."""
+
+    def __init__(self):
+        self.asked, self.may = asyncio.Event(), asyncio.Event()
+
+    async def chat_tools(self, messages, tools, cancellation_token=None, status_scope=None):
+        self.asked.set()
+        await self.may.wait()
+        return {"assistant": {"content": "the first answer"}, "usage": {"total_tokens": 5}}
+
+
+async def test_a_session_another_agent_runs_is_refused_until_that_run_ends(agent):
+    """Each agent has a tracker of its own, so a lock of its own: both ran the session from the stored
+    conversation, and the one that saved last erased the other's turn."""
+    service = agent._session_service
+    other = Agent("another_agent", agent.system_config, agent.server_config, ToolServerRegistry())
+    other._session_service = service
+
+    async def turn(runner, task, request_id, llm):
+        await service.open_for_run(runner, "u1", "s1", "normal")
+        return [event async for event in runner.run_events(task, request_id=request_id, session_id="s1",
+                                                           llm_override=llm)]
+
+    first_model = AnswersWhenTold()
+    first = asyncio.ensure_future(turn(agent, "question one", "r1", first_model))
+    await asyncio.wait_for(first_model.asked.wait(), 30)
+    refused = await turn(other, "question two", "r2", AnswersAtOnce())
+    first_model.may.set()
+    await first
+
+    [error] = [event for event in refused if event.get("type") == "error"]
+    assert error["error_type"] == SESSION_LOCKED and "r1" in error["message"], error
+    later = await turn(other, "question three", "r3", AnswersAtOnce())
+    assert any(event.get("type") == "final" for event in later), later
+    record = await service.session_manager.load_session("u1", "s1")
+    assert [message["content"] for message in record["messages"] if message["role"] != "system"] == [
+        "question one", "the first answer", "question three", "the answer"]
 
 
 async def test_a_run_cancelled_while_it_waits_for_the_lock_leaves_no_request_behind(agent):

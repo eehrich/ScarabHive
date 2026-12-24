@@ -14,6 +14,7 @@ What is pinned:
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import os
 import sys
 import types
@@ -41,9 +42,9 @@ def _config():
         command=sys.executable, args=[PROBE], env={MARKER: os.environ[MARKER]})
 
 
-def _call(request_id: str = "run1_001", token=None) -> ExternalCall:
-    return ExternalCall(request_id=request_id, session_id="s1", user_id="alice", agent_name="coder",
-                        token=token or types.SimpleNamespace(is_cancelled=False))
+def _call(request_id: str = "run1_001_000", token=None) -> ExternalCall:
+    return ExternalCall(call_id=request_id.rsplit("_", 1)[0], request_id=request_id, session_id="s1", user_id="alice",
+                        agent_name="coder", token=token or types.SimpleNamespace(is_cancelled=False))
 
 
 async def _pool(elicit, timeout: float = 20) -> ExternalServerPool:
@@ -91,6 +92,26 @@ async def test_the_question_goes_to_the_call_in_flight_and_its_answer_to_the_ser
 
     assert result == "booked 3 seats, window=True", result
     assert asked == [("probe", call, "How many seats?")]
+
+
+@pytest.mark.parametrize("tool,ends", [("echo", "end"), ("boom", "error")])
+async def test_the_calls_status_lines_go_by_its_own_id(monkeypatch, tool, ends):
+    """From the call the core hands over, not from the arguments: those are the model's alone."""
+    lines = []
+
+    async def publish(server, message, *, request_id, phase, meta):
+        lines.append((phase.value, request_id))
+
+    monkeypatch.setattr("plugins.mcp_client.connection.publish_status", publish)
+    pool = await _pool(None)
+    try:
+        await _run(pool, _call("run1_001_000"), tool, {"text": "x", "request_id": "the model's"} if tool == "echo" else {})
+    except RuntimeError:
+        assert tool == "boom"
+    finally:
+        await pool.close_all()
+
+    assert lines == [("start", "run1_001"), (ends, "run1_001")]
 
 
 async def test_the_tool_invocation_hands_the_call_over():
@@ -142,7 +163,7 @@ async def test_with_two_calls_in_flight_nobody_is_asked():
     pool = await _pool(elicit)
     try:
         # The first call only sleeps -- in flight, asking nothing -- while the second asks.
-        first = asyncio.create_task(_run(pool, _call("run1_001"), "sleep", {"seconds": 3}))
+        first = asyncio.create_task(_run(pool, _call(), "sleep", {"seconds": 3}))
         await asyncio.sleep(1)
         second = await _run(pool, _call("run2_001"))
         await first
@@ -269,7 +290,7 @@ async def test_a_call_without_its_runs_token_asks_nobody(monkeypatch):
     _watched(monkeypatch)
     broker = ElicitBroker()
     asker = Elicitation("mcp_client", broker, "/plugins/mcp_client/answer", timeout=30)
-    call = ExternalCall(request_id="run1_001", session_id="s1", user_id="alice", agent_name="coder", token=None)
+    call = dataclasses.replace(_call(), token=None)
     params = types.SimpleNamespace(mode="form", message="How many?", requested_schema={})
 
     result = await asyncio.wait_for(asker.ask("probe", call, params), 5)

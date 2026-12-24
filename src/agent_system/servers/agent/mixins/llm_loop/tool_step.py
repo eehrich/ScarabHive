@@ -196,7 +196,6 @@ class ToolStepMixin:
         async with contextlib.aclosing(self._tool_execution_manager.execute_tools_streaming(
                 tool_calls=st.tool_calls,
                 tool_name_mapping=run.tool_name_mapping,
-                available_tools=context.available_tools,
                 step=st.step,
                 request_id=run.request_id,
                 session_id=run.session_id,

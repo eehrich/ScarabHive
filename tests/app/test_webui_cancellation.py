@@ -88,14 +88,13 @@ class TestWebUICancellation:
         }
         
         # Test cancelled response creation
-        message, events, results = tool_manager._create_cancelled_response(
+        message, events = tool_manager._create_cancelled_response(
             tc, "test_tool", "test_tool", "test-request", forced=False
         )
         
         assert message.tool_call_id == "test-call-123"
         assert "cancelled" in message.content.lower()
         assert events[0]["type"] == "tool_cancelled"
-        assert results == []
 
 
 class TestCancellationFlow:

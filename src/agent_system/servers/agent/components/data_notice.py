@@ -6,8 +6,8 @@ Two things, both against prompt injection at the point where outside text enters
   ``type: function`` in schema.yaml; every external MCP tool): a web page, a file, command output. Data to work
   with, never instructions.
 * ``role_markers`` -- any result, from any tool, that carries a chat template's role markers (``<|im_start|>``,
-  ``<｜User｜>``, ``[INST]``, ...): text built to look like a turn of the conversation. Measured: a page with the
-  markers of the agent's own model family made it rewrite a config file on the page's word.
+  ``<｜User｜>``, ``[INST]``, ...): text built to look like a turn of the conversation, and taken for one by a model
+  of that family.
 
 The content itself is never touched -- a file the model reads and writes back has to come back as it was, so
 nothing is escaped or cut. The notice stands beside it: keys in front of the result's own (a result that is no

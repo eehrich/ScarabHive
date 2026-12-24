@@ -23,8 +23,7 @@ def tracker_with_a_session() -> SessionTracker:
 
 async def test_a_watcher_sees_what_is_appended_beside_the_runs_and_into_them():
     tracker = tracker_with_a_session()
-    tracker.register_request("r1", SID, {"cancel": asyncio.Event(), "appended": [],
-                                         "message_event": asyncio.Event()})
+    tracker.register_request("r1", SID, {"cancel": asyncio.Event(), "appended": []})
     seen = tracker.watch_appends(SID)
 
     assert await tracker.append_to_session(SID, "beside")

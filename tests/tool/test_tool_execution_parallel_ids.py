@@ -51,7 +51,6 @@ async def test_parallel_tool_calls_get_unique_request_id_suffixes(tool_execution
         })
     
     tool_name_mapping = {"web_scraper": "web_scraper"}
-    available_tools = ["web_scraper"]
     step = 1
     
     # Track the actual params passed to call_with_status
@@ -66,8 +65,8 @@ async def test_parallel_tool_calls_get_unique_request_id_suffixes(tool_execution
     mock_server.call_with_status.side_effect = capture_call_with_status_params
     
     # Execute the tools under one request id
-    tool_messages, events, results = await execute_tools_collect(tool_execution_manager,
-        tool_calls, tool_name_mapping, available_tools, step, request_id="test_request_123"
+    tool_messages, events = await execute_tools_collect(tool_execution_manager,
+        tool_calls, tool_name_mapping, step, request_id="test_request_123"
     )
     
     print(f"Called params count: {len(called_params)}")
@@ -115,7 +114,6 @@ async def test_single_tool_call_gets_consistent_suffix(tool_execution_manager):
     }]
     
     tool_name_mapping = {"web_scraper": "web_scraper"}
-    available_tools = ["web_scraper"]
     step = 1
     
     # Track the actual params passed to call_with_status
@@ -129,8 +127,8 @@ async def test_single_tool_call_gets_consistent_suffix(tool_execution_manager):
     mock_server.call_with_status.side_effect = capture_call_with_status_params
     
     # Execute the tool
-    tool_messages, events, results = await execute_tools_collect(tool_execution_manager,
-        tool_calls, tool_name_mapping, available_tools, step, request_id="single_request_456"
+    tool_messages, events = await execute_tools_collect(tool_execution_manager,
+        tool_calls, tool_name_mapping, step, request_id="single_request_456"
     )
     
     # Verify single call was made  
@@ -163,7 +161,6 @@ async def test_no_request_id_in_params_handles_gracefully(tool_execution_manager
         })
     
     tool_name_mapping = {"web_scraper": "web_scraper"}
-    available_tools = ["web_scraper"]
     step = 1
     
     # Track the actual params passed to call_with_status
@@ -177,8 +174,8 @@ async def test_no_request_id_in_params_handles_gracefully(tool_execution_manager
     mock_server.call_with_status.side_effect = capture_call_with_status_params
     
     # Execute the tools
-    tool_messages, events, results = await execute_tools_collect(tool_execution_manager,
-        tool_calls, tool_name_mapping, available_tools, step
+    tool_messages, events = await execute_tools_collect(tool_execution_manager,
+        tool_calls, tool_name_mapping, step
     )
     
     # Verify all calls were made
@@ -216,7 +213,7 @@ async def test_a_model_supplied_request_id_is_dropped(tool_execution_manager, re
     tool_execution_manager.registry.get("web_scraper").call_with_status.side_effect = capture
 
     await execute_tools_collect(
-        tool_execution_manager, tool_calls, {"web_scraper": "web_scraper"}, ["web_scraper"], 1,
+        tool_execution_manager, tool_calls, {"web_scraper": "web_scraper"}, 1,
         request_id=request_id,
     )
 

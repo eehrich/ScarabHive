@@ -10,9 +10,7 @@ from the run's outer cleanup:
   later still -- the next run on the session had its loop stopped by the
   previous run's late cleanup;
 * a request refused in the moment between two runs registered a loop of its
-  own, and the next run went on without one once that request cleaned up;
-* an agent called as a tool on its caller's session (another Agent, the same
-  SessionService) stopped the caller's loop at its own end.
+  own, and the next run went on without one once that request cleaned up.
 
 Each time a run went on without checkpoints, for the rest of a run that may
 last hours.
@@ -24,6 +22,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from agent_system.servers.agent.refusals import SESSION_LOCKED
 from agent_system.services.session_manager import SessionManager
 from agent_system.services.session_service import SessionService
 from test_reasoning_loop_wiring import FINAL, _real_agent
@@ -214,34 +213,32 @@ async def test_a_run_closed_at_its_start_event_lets_go_of_the_session(tmp_path):
         await asyncio.sleep(0.01)
 
     assert agent._session_tracker.check_session_locked("S") == (False, None)
-    assert agent._session_tracker._session_locks == {}
     events = [event async for event in agent.run_events("again", session_id="S")]
     assert any(event.get("type") == "final" for event in events), "the session was refused"
 
 
-async def test_an_agent_called_on_its_caller_s_session_leaves_the_caller_s_loop_alone(tmp_path):
-    """Another Agent (its own tracker, so not refused) on the same session and the same
-    SessionService: its run found the caller's loop running, started none -- and stopped
-    the caller's at its end, by the session id."""
-    caller, service = _agent_with_service(tmp_path)
-    called = _real_agent()
-    called.llm = _Answers()
-    called._session_service = service
+async def test_another_agent_refused_on_the_session_leaves_the_run_s_loop_alone(tmp_path):
+    """Another Agent has a tracker of its own and the same SessionService, which knows a loop by its session id."""
+    agent, service = _agent_with_service(tmp_path)
+    other = _real_agent()
+    other.llm = _Answers()
+    other._session_service = service
 
-    run = caller.run_events("hello", session_id="S")
+    run = agent.run_events("hello", session_id="S")
     async for event in run:
         if event.get("type") == "start":
             break
-    await run.__anext__()  # past the start: the caller's loop is running
+    await run.__anext__()  # past the start: its loop is running
     loop = service._checkpoint_tasks.get("S")
-    assert loop is not None and not loop.done(), "fixture: the caller has no loop"
+    assert loop is not None and not loop.done(), "fixture: the run has no loop"
 
-    [event async for event in called.run_events("a tool call", session_id="S")]
+    events = [event async for event in other.run_events("me too", session_id="S")]
 
-    assert not loop.done(), "the called agent stopped its caller's checkpoint loop"
+    assert [event.get("error_type") for event in events if event.get("type") == "error"] == [SESSION_LOCKED]
+    assert not loop.done(), "the refused agent stopped the run's checkpoint loop"
     async for _ in run:
         pass
-    assert loop.done() and service._checkpoint_tasks == {}, "the caller's loop outlived its run"
+    assert loop.done() and service._checkpoint_tasks == {}, "the loop outlived its run"
 
 
 async def test_start_hands_back_the_loop_it_started(tmp_path):

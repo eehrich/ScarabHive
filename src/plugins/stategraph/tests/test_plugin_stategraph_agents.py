@@ -546,6 +546,31 @@ async def test_the_activity_ends_after_the_agent_run_it_stopped(harness, tmp_pat
     assert row["status"] == ("cancelled" if second_cancel else "failed"), row
 
 
+async def test_the_activity_waits_as_long_as_the_agents_tools_may_clean_up(harness, tmp_path, monkeypatch):
+    """The platform leaves a cancelled tool call the agent's ``tool_cleanup_timeout``, more than the run's own time:
+    the activity does not end while the agent still waits for such a tool."""
+    from agent_system.core import cancellation
+
+    quick = cancellation.CancellationManager(default_cleanup_timeout=0.1, monitor_interval=0.05)
+    monkeypatch.setattr(cancellation, "_cancellation_manager", quick)
+
+    async def answer(call: dict) -> str:
+        return await inside_a_tool_call(call, wind_down=1.6)
+
+    agent = FakeAgent("writer", answer)
+    agent.agent_config.timeouts = SimpleNamespace(tool_cleanup_timeout=2.0)
+    _, row = await run(harness, AgentHost(tmp_path / "sessions", agent), machine("""\
+        a:
+          do: {agent: writer, task: long, timeout: 0.2}
+          transitions: [{target: done}]
+        done: {type: final}
+        """))
+    await quick.shutdown()
+
+    assert agent.calls[0].get("ended"), "the activity ended while its agent run still worked"
+    assert row["status"] == "failed", row
+
+
 async def test_an_agent_run_that_outlives_its_grace_keeps_the_instance_busy(tmp_path, monkeypatch):
     from plugins.stategraph.engine import backend as backend_module
 

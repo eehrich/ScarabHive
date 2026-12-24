@@ -13,7 +13,10 @@ import time
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from ....tools.base import ToolServer
+from ....utils.params import typed_params
+from ....utils.redact import redact_secrets
 from ..components.server_resolution import resolve_registry_server, resolve_longest_prefix
+from ..components.tool_call_contract import declared_parameters
 from ..tool_discovery import ToolDiscoveryService
 from ..tool_schema_builder import ToolSchemaBuilder
 from ..deferred_tools import DeferredTools
@@ -22,6 +25,25 @@ if TYPE_CHECKING:
     from ..server import Agent
 
 logger = logging.getLogger(__name__)
+
+
+def _offered_name(server: Any, tool_name: str, server_name: Optional[str]) -> str:
+    """The name the patterns for *tool_name* are written for. An agent called by its bare name runs what its tool
+    list offers as ``<agent>_execute_task``; one that declares no such tool is offered by its name."""
+    offered = f"{tool_name}_execute_task"
+    names = getattr(server, "_get_available_tool_names", None) if tool_name == server_name else None
+    return offered if names is not None and offered in names() else tool_name
+
+
+async def _declared_by(server: Any, tool_name: str) -> Optional[Dict[str, Any]]:
+    """The parameters schema *server* declares for *tool_name*, None for none. Asked of the server, not of the
+    schema build: that lists every tool of the agent, and an external server that does not answer would hold up a
+    call of another."""
+    try:
+        tools = await server.list_tools()
+    except Exception:  # a server that cannot list its tools declares nothing: the arguments stay as they came
+        return None
+    return next((tool.input_schema for tool in tools if tool.name == tool_name), None)
 
 
 class UsableToolsMixin:
@@ -141,15 +163,10 @@ class UsableToolsMixin:
                                    session_id: Optional[str] = None) -> Optional[set[str]]:
         """The parameters *tool_name* declares, as the run of *session_id* was offered it, else as this agent's schema
         build shows it. None for a tool neither knows."""
-        def declared(schemas: list) -> Optional[set[str]]:
-            for entry in schemas:
-                function = entry.get("function") if isinstance(entry, dict) else None
-                if isinstance(function, dict) and function.get("name") == tool_name:
-                    return set((function.get("parameters") or {}).get("properties") or {})
-            return None
-
-        found = declared(self.get_run_tool_schemas(session_id))
-        return found if found is not None else declared(await self.build_llm_tool_schemas())
+        found = declared_parameters(self.get_run_tool_schemas(session_id), tool_name)
+        if found is None:
+            found = declared_parameters(await self.build_llm_tool_schemas(), tool_name)
+        return None if found is None else set(found.get("properties") or {})
 
     def tool_bound_only(self: Agent, tool_name: str) -> frozenset[str]:
         """The parameters *tool_name* takes only from a run's tool bindings: its server's ``bound_only_parameters``
@@ -170,7 +187,7 @@ class UsableToolsMixin:
     async def held_to_run_bindings(self: Agent, tool_name: str, server_name: Optional[str],
                                    params: Dict[str, Any], session_id: Optional[str] = None) -> Dict[str, Any]:
         """*params* held to the running agent's tool bindings (tool_bindings.hold), or ToolDispatchError with the
-        refusal. Every call that does not go through the model's tool step comes here: dispatch_tool_call and
+        refusal. Every call of a tool of this process comes here: the model's tool step, dispatch_tool_call and
         call_tool (a precondition, AgentCaller)."""
         from ....core.request_context import current_tool_bindings
         bindings = current_tool_bindings.get()
@@ -178,6 +195,7 @@ class UsableToolsMixin:
             return params
         from ..components.tool_bindings import hold, values_for
         from ..components.tool_execution import ToolDispatchError
+        tool_name = _offered_name(self._get_server_from_any_registry(tool_name), tool_name, server_name)
         values, conflict = values_for(bindings, tool_name, server_name)
         if not (values or conflict):
             return params
@@ -209,7 +227,7 @@ class UsableToolsMixin:
 
         Asked by ``dispatch_tool_call`` and by the chat's plugin commands before they list one, so /help offers
         nothing that is refused. The rules and the matcher of the schema build: allowed first, then blocked; no
-        allowlist denies everything.
+        allowlist denies everything. An agent's bare name is judged as the tool it runs (_offered_name).
         """
         from ..tool_schema_builder import tool_matches_patterns
 
@@ -217,11 +235,12 @@ class UsableToolsMixin:
             self, "agent_config", None) else None
         allowed_patterns = list(getattr(tools_config, "allowed", None) or [])
         blocked_patterns = list(getattr(tools_config, "blocked", None) or [])
+        judged = _offered_name(self._get_server_from_any_registry(server_name), tool_name, server_name)
         if not allowed_patterns or not tool_matches_patterns(
-                tool_name, server_name, allowed_patterns):
+                judged, server_name, allowed_patterns):
             return f"Tool '{tool_name}' is not in this agent's allowed tools."
         if blocked_patterns and tool_matches_patterns(
-                tool_name, server_name, blocked_patterns):
+                judged, server_name, blocked_patterns):
             return f"Tool '{tool_name}' is blocked for this agent."
         return None
 
@@ -235,7 +254,8 @@ class UsableToolsMixin:
         """Execute one tool call programmatically with this agent's authorization.
 
         The counterpart of the LLM tool path for every in-process caller (tool_script, slash commands, hooks): the
-        same server resolution, allow/block answer, runtime-param injection and dispatch.
+        same server resolution, allow/block answer, argument types (typed_params), runtime-param injection
+        and dispatch.
 
         ``hook_source`` names a caller that acts for the model (tool_script runs a script the model wrote). With
         it the pre_tool_call and post_tool_call hooks fire as for the model's own calls, with
@@ -275,7 +295,8 @@ class UsableToolsMixin:
         from ....core.request_context import current_tool_scope
         from ..components.tool_scope import refusal as scope_refusal
 
-        narrowed = scope_refusal(current_tool_scope.get(), tool_name, server_name)
+        offered = _offered_name(server, tool_name, server_name)
+        narrowed = scope_refusal(current_tool_scope.get(), offered, server_name)
         if narrowed is not None:
             raise ToolDispatchError(narrowed)
 
@@ -286,9 +307,11 @@ class UsableToolsMixin:
             logger.warning(
                 "Dropping caller-supplied runtime param(s) %s from programmatic "
                 "dispatch of %s", forged, tool_name)
+        params = typed_params(params, await _declared_by(server, offered))
 
         hooks = getattr(self, "_hook_manager", None) if hook_source else None
-        tool_call = {"id": None, "name": tool_name, "server": server_name,
+        # The offered name, as on the model's path: a hook that refuses by name must not be passed by an agent's bare one.
+        tool_call = {"id": None, "name": offered, "server": server_name,
                      "arguments": params, "source": hook_source}
         if hooks is not None and hooks.wants_hooks(HookType.PRE_TOOL_CALL):
             params, block = await hooks.execute_pre_tool_hooks(
@@ -347,7 +370,7 @@ class UsableToolsMixin:
                       "type": type(exc).__name__}
         finished_at = time.time()
         logger.info("Tool %s returned (programmatic dispatch): %s",
-                    tool_name, str(result)[:500])
+                    tool_name, str(redact_secrets(result))[:500])
         # This call reads outside content for the run as the model's own does: a tool that declares
         # untrusted_output, or an answer its tool marked or that carries role markers (record_dispatched).
         from ..components.data_notice import note_outside_content, record_dispatched

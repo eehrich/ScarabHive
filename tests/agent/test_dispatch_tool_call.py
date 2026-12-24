@@ -15,6 +15,7 @@ from typing import Any, Dict
 
 import pytest
 
+from agent_system.core.request_context import current_tool_bindings, current_tool_scope
 from agent_system.servers.agent.server import Agent
 from agent_system.servers.agent.tool_schema_builder import (
     ToolSchemaBuilder,
@@ -24,6 +25,8 @@ from agent_system.servers.agent.components.tool_execution import (
     ToolDispatchError,
     inject_runtime_params,
 )
+from agent_system.tools.base import ToolServerRegistry
+from test_agent_blocked_tools import _agent as real_agent, _Model
 
 
 # ---------------------------------------------------------------------------
@@ -378,3 +381,76 @@ class TestDispatchAppliesStagedCompaction:
         assert agent._session_tracker.get_session_messages("s1") == OLD_HISTORY
         assert agent.saved_sessions == []
 
+
+class TestAnAgentByItsBareName:
+    """A script may call an agent by its bare name, which runs what the tool list offers as ``<agent>_execute_task``:
+    the patterns written for that tool hold both."""
+
+    @pytest.fixture
+    def boss(self, integration):
+        from plugins.basic_agent.server import BasicAgent
+
+        def build(allowed, blocked=()):
+            registry = ToolServerRegistry()
+            helper = real_agent("helper", registry, _Model(), [], [], cls=BasicAgent)
+            helper._tool_visible = True
+            registry.register("helper", helper)
+            return real_agent("boss", registry, _Model(), list(allowed), list(blocked)), helper.llm
+
+        return build
+
+    @pytest.mark.parametrize("allowed,blocked", [
+        (["helper/*"], ["helper/helper_execute_task"]), (["*"], ["*_execute_task"]),
+        (["helper/helper_list_available_tools"], [])])
+    async def test_a_denial_of_the_agent_holds(self, boss, allowed, blocked):
+        agent, helper_model = boss(allowed, blocked)
+        for name in ("helper", "helper_execute_task"):
+            with pytest.raises(ToolDispatchError, match=f"'{name}' is (blocked|not in)"):
+                await agent.dispatch_tool_call(name, {"task": "go"})
+        assert helper_model.requests == []
+
+    async def test_a_binding_of_the_agent_holds(self, boss):
+        agent, helper_model = boss(["helper/*"])
+        token = current_tool_bindings.set({"helper/helper_execute_task": {"task": "count"}})
+        try:
+            with pytest.raises(ToolDispatchError, match="task is fixed to 'count'"):
+                await agent.dispatch_tool_call("helper", {"task": "delete"})
+        finally:
+            current_tool_bindings.reset(token)
+        assert helper_model.requests == []
+
+    async def test_the_hooks_see_the_offered_name(self, boss, monkeypatch):
+        """tool_approval's deny rules go by the name the hooks get."""
+        agent, helper_model = boss(["helper/*"])
+        seen = []
+
+        async def deny(tool_call, **_context):
+            seen.append(tool_call["name"])
+            return tool_call["arguments"], "denied"
+
+        monkeypatch.setattr(agent._hook_manager, "wants_hooks", lambda _kind: True)
+        monkeypatch.setattr(agent._hook_manager, "execute_pre_tool_hooks", deny)
+        for name in ("helper", "helper_execute_task"):
+            with pytest.raises(ToolDispatchError, match="denied"):
+                await agent.dispatch_tool_call(name, {"task": "go"}, hook_source="tool_script")
+        assert seen == ["helper_execute_task"] * 2 and helper_model.requests == []
+
+    @pytest.mark.parametrize("allowed", [["helper/helper_execute_task"], ["helper"]])
+    async def test_an_allowed_agent_runs_by_either_name(self, boss, allowed):
+        agent, helper_model = boss(allowed)
+        token = current_tool_scope.set((("helper/helper_execute_task",),))
+        try:
+            for name in ("helper", "helper_execute_task"):
+                await agent.dispatch_tool_call(name, {"task": "go"})
+        finally:
+            current_tool_scope.reset(token)
+        assert len(helper_model.requests) == 2
+
+    async def test_an_agent_that_offers_itself_by_its_bare_name_is_judged_by_that(self, integration):
+        """One without a schema of its own (a state machine): its tool carries its name."""
+        registry = ToolServerRegistry()
+        plain = real_agent("plain", registry, _Model(), [], [])
+        registry.register("plain", plain)
+        for blocked, denied in ((["plain/plain"], True), (["plain/plain_execute_task"], False)):
+            agent = real_agent("boss", registry, _Model(), ["plain/*"], blocked)
+            assert bool(agent.tool_dispatch_denial("plain", "plain")) is denied

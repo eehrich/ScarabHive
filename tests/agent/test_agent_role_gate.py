@@ -189,7 +189,7 @@ async def _call_as_a_tool(agent, user, tool=None, **model_arguments):
     items = [item async for item in ToolExecutionManager(registry).execute_tools_streaming(
         tool_calls=[{"id": "c1", "function": {"name": tool, "arguments": json.dumps({"task": "do it",
                                                                                    **model_arguments})}}],
-        tool_name_mapping={tool: agent.name}, available_tools=[agent.name], step=1,
+        tool_name_mapping={tool: agent.name}, step=1,
         request_id=f"parent-{user}", session_id=f"parent-s-{user}", user_id=user)]
     release_request_user_tree(f"parent-{user}")
     [complete] = [item for item in items if item["type"] == "complete"]

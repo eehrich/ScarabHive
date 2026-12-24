@@ -41,6 +41,7 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, TYPE_CHECKING
 
+from agent_system.tools.base import tool_error_of
 from agent_system.tools.schema_based import SchemaBasedToolServer
 from plugins.script_interpreter.config import ScriptInterpreterConfig
 from plugins.script_interpreter.executor import ScriptExecutor
@@ -516,25 +517,20 @@ class ToolScriptServer(SchemaBasedToolServer):
                     f"reference instead.")
             clean = json.loads(text)
 
-            # Tools signal failure by RETURN VALUE, in two shapes:
-            #   {"status": "error", "error": ...}   (json_store, SAM, ...)
-            #   {"error": ...}                      (debate_forum, ...)
-            # Both become a raised, catchable ToolCallError — a failed call must
-            # never look like success to a script.
-            if isinstance(clean, dict):
-                status_val = clean.get("status")
-                error_val = clean.get("error")
-                if status_val == "error" or (error_val and status_val is None):
-                    if cancelled():
-                        # A tool that watched the token returns on the cancel
-                        # (a build answers {"error": ..., "cancelled": true}):
-                        # the script's cancel, not a failed call to catch. A
-                        # call that succeeded stays ok -- its effect happened,
-                        # and the next statement ends the script.
-                        entry["error"] = "cancelled"
-                        raise ctx.abort(_CANCELLED_DURING_CALL)
-                    entry["error"] = _clip(str(error_val), _CALL_ERROR_LIMIT)
-                    raise ToolCallError(f"{name_s} -> {error_val}")
+            # A tool says by its return value that it failed; for a script that is a raised, catchable
+            # ToolCallError, so a failed call never looks like success.
+            error = tool_error_of(clean)
+            if error is not None:
+                if cancelled():
+                    # A tool that watched the token returns on the cancel
+                    # (a build answers {"error": ..., "cancelled": true}):
+                    # the script's cancel, not a failed call to catch. A
+                    # call that succeeded stays ok -- its effect happened,
+                    # and the next statement ends the script.
+                    entry["error"] = "cancelled"
+                    raise ctx.abort(_CANCELLED_DURING_CALL)
+                entry["error"] = _clip(error, _CALL_ERROR_LIMIT)
+                raise ToolCallError(f"{name_s} -> {error}")
 
             entry["ok"] = True
             logger.info("Tool %s returned via tool_script (%d chars)",

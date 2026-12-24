@@ -1391,13 +1391,14 @@ class TestImageReachesTheModel:
         plugin.pool.configure({"probe": make_config()})
         capabilities.register_provider(capabilities.EXTERNAL_TOOLS, plugin)
         integration = ToolServerIntegration(config=AgentSystemConfig())
-        agent = types.SimpleNamespace(_tool_integration_manager=types.SimpleNamespace(tool_integration=integration))
+        agent = types.SimpleNamespace(_tool_integration_manager=types.SimpleNamespace(tool_integration=integration),
+                                      get_run_tool_schemas=lambda session_id: [])
         try:
             await plugin.pool.connect("probe")
-            messages, _, _ = await execute_tools_collect(
+            messages, _ = await execute_tools_collect(
                 ToolExecutionManager(None, agent),
                 [{"id": "call_1", "function": {"name": "probe_picture", "arguments": "{}"}}],
-                {"probe_picture": "probe.picture"}, ["probe.picture"], 0,
+                {"probe_picture": "probe.picture"}, 0,
             )
             assert len(messages) == 1
             attached = messages[0].multimodal_content

@@ -885,6 +885,14 @@ def _reset_all_global_state():
     except ImportError:
         pass
 
+    # Sessions a test left locked: a run is refused while any agent's tracker holds its session for another run,
+    # and the tracker of an earlier test lives on until the garbage collector takes its agent
+    session_tree = sys.modules.get("agent_system.servers.agent.components.session_tree")
+    if session_tree is not None:
+        for tracker in list(session_tree._trackers):
+            tracker._session_lock_owners.clear()
+            tracker._session_lock_writers.clear()
+
     # Reset plugin registries.
     #
     # tools/integration.py aliases this registry at IMPORT time

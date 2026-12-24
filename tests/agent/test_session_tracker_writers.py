@@ -18,8 +18,7 @@ SID = "s1"
 
 
 def keeps_nothing(tracker: SessionTracker) -> bool:
-    return (SID not in tracker._session_locks and SID not in tracker._session_lock_users
-            and SID not in tracker._session_lock_owners and not tracker._session_lock_writers)
+    return not (tracker._session_lock_owners or tracker._session_lock_writers or tracker._session_lock_written)
 
 
 @pytest.mark.parametrize("asker", ["run", "writer"])
@@ -53,25 +52,31 @@ async def test_a_writer_that_meets_a_run_is_refused_at_once():
     assert keeps_nothing(tracker)
 
 
-async def test_one_that_gives_up_on_a_writer_leaves_nothing_behind():
+@pytest.mark.parametrize("gives_up", ["timeout", "cancel"])
+async def test_one_that_gives_up_on_a_writer_leaves_nothing_behind(gives_up):
     tracker = SessionTracker({})
     assert await tracker.acquire_session_lock(SID, "write_1", writer=True)
 
-    assert await tracker.acquire_session_lock(SID, "run_1", timeout=0.05) is False
+    if gives_up == "timeout":
+        assert await tracker.acquire_session_lock(SID, "run_1", timeout=0.05) is False
+    else:
+        waiting = asyncio.ensure_future(tracker.acquire_session_lock(SID, "run_1", timeout=5.0))
+        await asyncio.sleep(0.05)
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
     await tracker.release_session_lock(SID, "write_1")
 
     assert keeps_nothing(tracker)
 
 
-@pytest.mark.parametrize("ends", ["delete", "clear", "unregister"])
+@pytest.mark.parametrize("ends", ["clear", "unregister"])
 async def test_the_writer_mark_goes_with_the_lock(ends):
     tracker = SessionTracker({})
     tracker.register_request("write_1", SID, {"cancel": asyncio.Event(), "appended": []})
     assert await tracker.acquire_session_lock(SID, "write_1", writer=True)
 
-    if ends == "delete":
-        tracker.delete_session(SID)
-    elif ends == "clear":
+    if ends == "clear":
         tracker.clear()
     else:
         tracker.unregister_request("write_1")
@@ -98,7 +103,7 @@ async def test_what_waited_for_a_writer_is_refused_at_once_by_a_run_that_took_ov
     assert time.monotonic() - started < 1.0, "waited behind the run instead of being refused"
 
     await tracker.release_session_lock(SID, "run_1")
-    assert keeps_nothing(tracker) and tracker._session_lock_written == {}
+    assert keeps_nothing(tracker)
 
 
 async def test_a_free_lock_is_taken_whatever_time_is_left():

@@ -1,7 +1,6 @@
-"""
-Hook integration component for Agent lifecycle management.
-
-Provides centralized hook execution at agent lifecycle points.
+"""The agent's side of its hooks: builds the context of each hook type, asks the registry, and reads what the hooks
+left in it. Which hooks run for the agent is decided here too (``agent_config.hooks``). What a hook may do:
+docs/plugin_hooks.md.
 """
 
 from __future__ import annotations
@@ -22,17 +21,15 @@ logger = logging.getLogger(__name__)
 
 
 def _blocks(metadata: Dict[str, Any]) -> bool:
-    """Whether a hook blocked the call: it set ``block`` to anything but None or
-    False. An empty text blocks too -- a hook passing on a person's empty
-    comment on a "no" must not let the call run."""
+    """Whether a hook blocked the call: it set ``block`` to anything but None or False. An empty text blocks too -- a
+    person's "no" may come without a comment."""
     block = metadata.get("block")
     return block is not None and block is not False
 
 
 def _block_on_error(hook_name: str, metadata: Dict[str, Any], context: HookContext, reason: str) -> None:
-    """A pre_tool_call hook registered with ``on_error: block`` failed: the call
-    must not run on that account -- a policy hook that times out or crashes
-    would otherwise let through what it exists to stop."""
+    """Block the call when a pre_tool_call hook registered with ``on_error: block`` failed: a policy hook that times
+    out or crashes would otherwise let through what it exists to stop."""
     if metadata.get("on_error") == "block" and not _blocks(context.metadata):
         context.metadata["block"] = (
             f"The call did not run: the check '{hook_name}' that must pass first failed "
@@ -70,54 +67,24 @@ def hook_runs_for(hooks_config: Any, hook_name: str, default_enabled: bool) -> b
     return bool(_override_or_default(hooks_config, hook_name, default_enabled))
 
 
-# is_compaction_system_message lives in llm/message_roles.py (importable without
-# the agent server); imported here too, where plugins look for it.
-
-
 class HookIntegrationManager:
-    """
-    Manages hook execution integration with agent lifecycle.
-    
-    Provides methods to execute hooks at various lifecycle points
-    with proper context construction and error handling.
-    """
+    """Runs one agent's hooks, a method per point of its lifecycle."""
     
     def __init__(self, agent: Agent):
-        """
-        Initialize hook integration manager.
-        
-        Args:
-            agent: Agent instance this manager belongs to
-        """
         self.agent = agent
         self.registry = get_hook_registry()
-        self._enabled = True  # Can be disabled per-agent via config
-        self._hooks_config = None  # Cached hooks config from agent_config
+        self._hooks_config = None  # agent_config.hooks; None: every hook as registered
         
-        # Load hooks config from agent if available
         if hasattr(self.agent, 'agent_config') and hasattr(self.agent.agent_config, 'hooks'):
             self._hooks_config = self.agent.agent_config.hooks
     
     def is_enabled(self) -> bool:
-        """Check if hooks are globally enabled for this agent."""
-        if self._hooks_config is not None:
-            return self._hooks_config.enabled
-        return self._enabled
+        """Whether this agent runs hooks at all."""
+        return self._hooks_config is None or self._hooks_config.enabled
     
     def is_hook_enabled(self, hook_name: str, default_enabled: bool = True) -> bool:
-        """Check if a specific hook should execute for this agent.
-        
-        This method properly handles per-agent hook overrides:
-        - If agent has explicit override: use it (ignores everything else)
-        - If no override: use hook metadata default_enabled
-        
-        Args:
-            hook_name: Full hook name (e.g., 'todo_management.inject_todo_tasks')
-            default_enabled: Global enabled state from hook metadata (registry passes this)
-            
-        Returns:
-            True if hook should execute, False otherwise
-        """
+        """Whether the hook ``hook_name`` ('todo_management.inject_todo_tasks') runs for this agent: its own override,
+        else ``default_enabled``, the hook's state in the registry (which passes it)."""
         return _override_or_default(self._hooks_config, hook_name, default_enabled)
 
     def user_of(self, session_id: str, request_id: str) -> Optional[str]:
@@ -130,17 +97,9 @@ class HookIntegrationManager:
                         request_id=request_id)
 
     def wire_llm_hooks(self, llm_client: Any) -> None:
-        """Wire LLM-client-level hooks to the given LLM client.
-        
-        Sets up callback functions on the LLM client that fire
-        PRE_LLM_REQUEST and POST_LLM_RESPONSE hooks through the registry.
-        This captures the exact API payloads sent/received at the transport level.
-        
-        Args:
-            llm_client: An LLMClient instance to wire hooks into
-        """
-        if not self.is_enabled():
-            return
+        """Have ``llm_client`` run the PRE_LLM_REQUEST and POST_LLM_RESPONSE hooks around each request, with the
+        payloads as they are sent and received. Wired also while the agent's hooks are off: the client outlives a
+        config reload that turns them on or off, so each request asks."""
         if llm_client is None:
             return
         if not hasattr(llm_client, 'set_llm_hooks'):
@@ -161,8 +120,9 @@ class HookIntegrationManager:
 
         async def _on_pre_request(info: Dict[str, Any]) -> None:
             """Callback invoked by LLM client before API request."""
+            if not manager.is_enabled():
+                return
             try:
-                # Get current request_id from context var
                 from ....tools.status import current_request_id
                 req_id = current_request_id.get('') or ''
                 context = HookContext(
@@ -187,6 +147,8 @@ class HookIntegrationManager:
         
         async def _on_post_response(info: Dict[str, Any]) -> None:
             """Callback invoked by LLM client after API response."""
+            if not manager.is_enabled():
+                return
             try:
                 from ....tools.status import current_request_id
                 req_id = current_request_id.get('') or ''
@@ -208,8 +170,8 @@ class HookIntegrationManager:
                     llm_is_streaming=info.get("is_streaming", False),
                     metadata={
                         "timestamp_ms": info.get("timestamp_ms", time.time() * 1000),
-                        # The backend a gateway routed to (OpenRouter), as the
-                        # client read it: streamed answers have no response_data.
+                        # The backend a gateway routed to, as the client read it: a streamed answer has no
+                        # response_data.
                         "served_by": (info.get("routing") or {}).get("selected"),
                         # The agent never gets this answer (a call stopped or failed after it spent): no
                         # post_llm_call books it, so a ledger of spend has to here -- this usage, as the client
@@ -241,25 +203,12 @@ class HookIntegrationManager:
         max_steps: Optional[int] = None,
         final_call: bool = False,
     ) -> List[ChatMessage]:
-        """
-        Execute pre-LLM hooks.
-        
-        Args:
-            messages: Current conversation messages
-            step: Current execution step
-            request_id: Request identifier
-            session_id: Session identifier
-            llm: LLM client instance
-            cancellation_token: Optional cancellation token for graceful cancellation
-            
-        Returns:
-            Potentially modified messages list
-        """
+        """The messages the step calls the LLM with: ``messages``, or the list a hook left."""
         if not self.is_enabled():
             return messages
         
-        # Provide the per-session tool schema via the context so token-estimating
-        # hooks don't have to read the agent's (shared, racy) _current_tools_schema.
+        # This session's schema, for hooks that estimate tokens: the agent's _current_tools_schema is shared by its
+        # runs.
         tools_schema = None
         if hasattr(self.agent, "get_live_tools_schema"):
             tools_schema = self.agent.get_live_tools_schema(session_id)
@@ -290,8 +239,6 @@ class HookIntegrationManager:
         # ``messages`` (_select_llm_messages): what the run persists at its end.
         if modified_context.messages is not None:
             result_messages = modified_context.messages
-            # A list of their own: staged in the tracker too. The step loop clears the mark right after the hooks;
-            # only a run cut off between the two leaves it.
             if result_messages is not messages:
                 self._auto_sync_session_messages(session_id, result_messages)
             return result_messages
@@ -309,29 +256,13 @@ class HookIntegrationManager:
         final_call: bool = False,
         asked_again: bool = False,
     ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-        """
-        Execute post-LLM hooks.
+        """The answer as the hooks left it, and their metadata ('content_format' when one changed the format).
 
         ``asked_again``: the loop drops this answer and asks the step again (HookContext.asked_again).
-
-        
-        Args:
-            messages: Current conversation messages
-            llm_response: LLM response dictionary
-            step: Current execution step
-            request_id: Request identifier
-            session_id: Session identifier
-            llm: LLM client instance
-            
-        Returns:
-            Tuple of (potentially modified LLM response, metadata dict)
-            Metadata may include 'content_format' if hooks modified the output format
         """
         if not self.is_enabled():
             return llm_response, {}
 
-        # Same per-session schema as the PRE_LLM_CALL path: token-estimating
-        # post hooks (context_usage_tracker) read this field too.
         tools_schema = None
         if hasattr(self.agent, "get_live_tools_schema"):
             tools_schema = self.agent.get_live_tools_schema(session_id)
@@ -359,18 +290,13 @@ class HookIntegrationManager:
             hook_filter=self.is_hook_enabled
         )
         
-        # Return modified LLM response and metadata if hooks changed it
         if modified_context.llm_response is not None:
             return modified_context.llm_response, modified_context.metadata
         return llm_response, {}
     
     def wants_hooks(self, hook_type: HookType) -> bool:
-        """Whether any hook of this type would run for this agent.
-
-        Asked before building a context the hooks would need, so an agent no
-        hook of the type runs for pays nothing: no thinking collected for
-        llm_progress, no tool call or result copied for the tool hooks.
-        """
+        """Whether any hook of this type would run for this agent. Asked before building what the hooks would need,
+        so an agent without one pays nothing: no thinking collected, no tool call or result copied."""
         if not self.is_enabled():
             return False
         for name, _hook, _order, metadata in self.registry._hooks.get(hook_type, ()):
@@ -393,11 +319,8 @@ class HookIntegrationManager:
         session_id: str,
         llm: Optional[Any] = None
     ) -> None:
-        """Execute llm_progress hooks from inside a streaming call.
-
-        Deliberately without messages (see HookType.LLM_PROGRESS) and without
-        a return value: a hook cannot change a call that is already running.
-        """
+        """Tell the llm_progress hooks how far the thinking of a streaming call is. No messages (see
+        HookType.LLM_PROGRESS) and no return value: a hook cannot change a call that is already running."""
         if not self.is_enabled():
             return
         context = HookContext(
@@ -427,31 +350,23 @@ class HookIntegrationManager:
         session_id: str,
         cancellation_token: Optional[Any] = None,
     ) -> Tuple[Any, Optional[str]]:
-        """
-        Execute pre-tool hooks for one tool call, before it runs.
-
-        Callers ask ``wants_hooks(HookType.PRE_TOOL_CALL)`` first.
+        """Ask the pre_tool_call hooks about one call, before it runs. Callers ask
+        ``wants_hooks(HookType.PRE_TOOL_CALL)`` first.
 
         Args:
-            tool_call: ``{"id", "name", "server", "arguments", "source"}`` --
-                the provider's call id (None outside the model's loop), the
-                tool name the model called, the server that runs it (for an
-                external MCP tool ``"<server>.<tool>"``), the arguments as they
-                were sent, and who made the call ("model", or the in-process
-                caller acting for it, e.g. "tool_script")
-            step: Current execution step (0 outside the model's loop)
-            request_id: Request identifier
-            session_id: Session identifier
-            cancellation_token: The run's token -- a hook that waits (for a
-                person, say) stops waiting when the run is cancelled
+            tool_call: ``{"id", "name", "server", "arguments", "source"}`` -- the provider's call id (None outside
+                the model's loop), the tool name the model called, the server that runs it (for an external MCP tool
+                ``"<server>.<tool>"``), the arguments in the types the tool declares, and who made the call
+                ("model", or the in-process caller acting for it, e.g. "tool_script")
+            step: 0 outside the model's loop
+            cancellation_token: The run's token -- a hook that waits (for a person, say) stops waiting when the run
+                is cancelled
 
         Returns:
-            (arguments, block). ``arguments``: what the call runs with -- a
-            hook changes them by writing ``tool_call["arguments"]`` (a dict)
-            and returning ``modified=True``; the name and id are read-only.
-            ``block``: the text the model reads in place of a result when a
-            hook blocked the call with ``metadata={"block": "<what to do>"}``
-            (``True`` gets a default text), else None. The first hook that
+            (arguments, block). ``arguments``: what the call runs with -- a hook changes them by writing
+            ``tool_call["arguments"]`` (a dict) and returning ``modified=True``; the name and id are read-only.
+            ``block``: the text the model reads in place of a result when a hook blocked the call with
+            ``metadata={"block": "<what to do>"}`` (``True`` gets a default text), else None. The first hook that
             blocks ends the chain: a later one neither runs nor lifts it.
         """
         arguments = tool_call.get("arguments")
@@ -497,7 +412,7 @@ class HookIntegrationManager:
                 type(changed).__name__, name)
             return arguments, None
         # A hook passes values on; the runtime params stay the framework's.
-        changed, dropped = drop_runtime_params(changed)
+        changed, dropped = drop_runtime_params(changed, tool_call.get("server"))
         if dropped:
             logger.warning("Dropping runtime param(s) %s a pre_tool_call hook put into %s", dropped, name)
         return changed, None
@@ -513,33 +428,23 @@ class HookIntegrationManager:
         started_at: Optional[float] = None,
         finished_at: Optional[float] = None,
     ) -> Any:
-        """
-        Execute post-tool hooks for one call that ran.
-
-        Callers ask ``wants_hooks(HookType.POST_TOOL_CALL)`` first.
+        """Ask the post_tool_call hooks about one call that ran. Callers ask
+        ``wants_hooks(HookType.POST_TOOL_CALL)`` first.
 
         Args:
             tool_call: The call as it ran (see execute_pre_tool_hooks)
-            tool_result: What the caller reads: in the model's loop the
-                content of the result message, decoded -- the tool's result,
-                or the error the framework put in its place (failed,
-                cancelled); for tool_script the tool's return value
-            step: Current execution step (0 outside the model's loop)
-            request_id: Request identifier
-            session_id: Session identifier
-            cancellation_token: The run's token
-            started_at: When the call itself started (``time.time()``), None
-                if the caller did not measure it
-            finished_at: When it ended, likewise. In the model's loop the post
-                hooks run once ALL calls of the step are done, so the hook's
-                own clock says when the step ended, not when this call did.
+            tool_result: What the caller reads: in the model's loop the content of the result message, decoded --
+                the tool's result, or the error the framework put in its place (failed, cancelled); for tool_script
+                the tool's return value
+            step: 0 outside the model's loop
+            started_at, finished_at: When the call itself ran (``time.time()``), None if the caller did not measure
+                it. In the model's loop the post hooks run once all calls of the step are done, so a hook's own
+                clock says when the step ended.
 
         Returns:
-            The result the caller reads. The hooks see
-            ``context.tool_result = {"result": <value>, "is_error": <bool>,
-            "started_at": <float|None>, "finished_at": <float|None>}``;
-            a hook changes the result by writing ``tool_result["result"]`` and
-            returning ``modified=True`` -- the other keys are read-only.
+            The result the caller reads. The hooks see ``context.tool_result = {"result": <value>, "is_error":
+            <bool>, "started_at": <float|None>, "finished_at": <float|None>}``; a hook changes the result by writing
+            ``tool_result["result"]`` and returning ``modified=True`` -- the other keys are read-only.
         """
         if not self.is_enabled():
             return tool_result
@@ -574,17 +479,7 @@ class HookIntegrationManager:
         request_id: str,
         messages: Optional[List[ChatMessage]] = None
     ) -> Optional[List[ChatMessage]]:
-        """
-        Execute session-start hooks.
-        
-        Args:
-            session_id: Session identifier
-            request_id: Request identifier
-            messages: Optional initial messages
-            
-        Returns:
-            Potentially modified messages (for system prompt injection)
-        """
+        """The run's first messages as the session_start hooks left them (one may add to the system prompt)."""
         if not self.is_enabled():
             return messages
         
@@ -604,7 +499,6 @@ class HookIntegrationManager:
             hook_filter=self.is_hook_enabled
         )
         
-        # Return modified messages if hooks changed them
         return modified_context.messages
     
     async def execute_session_end_hooks(
@@ -617,21 +511,15 @@ class HookIntegrationManager:
         errors: Optional[List[str]] = None,
         completed: Optional[bool] = None,
     ) -> None:
-        """
-        Execute session-end hooks.
+        """Tell the session_end hooks that the run is over.
 
         Args:
-            session_id: Session identifier
-            request_id: Request identifier
-            messages: Optional final messages
-            persisted: Whether this request's conversation reached the session
-                file. A hook that counts what the request carried as delivered
-                may only do so when it did -- what an unsaved run was told is
-                gone with it. False unless the caller knows better.
+            persisted: Whether this request's conversation reached the session file. A hook that counts what the
+                request carried as delivered may only do so when it did -- what an unsaved run was told is gone with
+                it. False unless the caller knows better.
             cancelled: Whether the run's cancellation token was cancelled
             errors: The error messages the run reported, in order
-            completed: Whether the run reached a final answer; None when the
-                caller cannot tell
+            completed: Whether the run reached a final answer; None when the caller cannot tell
         """
         if not self.is_enabled():
             return
@@ -659,17 +547,9 @@ class HookIntegrationManager:
         session_id: str, 
         messages: List[ChatMessage]
     ) -> None:
-        """Automatically sync modified messages to session tracker.
-        
-        Called when pre_llm hooks modify the message list. This ensures:
-        - Modified messages are persisted at end of request
-        - Subsequent components see the updated state
-        - Plugins don't need to manually call set_compacted_messages()
-        
-        Args:
-            session_id: Session to update
-            messages: The modified messages (may include system messages)
-        """
+        """Stage the list the pre_llm_call hooks left in the session tracker (set_compacted_messages). The step loop
+        takes it over as the run's messages and clears the mark right after the hooks; a run cut off in between saves
+        the staged one."""
         if not hasattr(self.agent, '_session_tracker') or not self.agent._session_tracker:
             logger.debug(
                 f"[HookIntegration] No session tracker available, skipping auto-sync "
@@ -677,16 +557,13 @@ class HookIntegrationManager:
             )
             return
 
-        # Filter out system messages - session tracker stores conversation only.
-        # System messages are prepended fresh each turn from agent config; the
-        # ones that are actually compacted conversation must survive.
+        # The tracker holds conversation only: system messages are prepended anew each turn. Those that are compacted
+        # conversation must stay.
         conversation_msgs = [
             msg for msg in messages
             if msg.role != 'system' or is_compaction_system_message(msg)
         ]
         
-        # Use set_compacted_messages() which signals to _finalize_request 
-        # that hooks modified the conversation and this version should be persisted
         self.agent._session_tracker.set_compacted_messages(session_id, conversation_msgs)
         
         logger.debug(

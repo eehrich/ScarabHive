@@ -23,7 +23,9 @@ The agent system uses **two independent cancellation mechanisms** that work toge
 **Mechanism**:
 - Creates `CancellationToken` objects for each tool execution
 - Tools check `token.is_cancelled` during long operations
-- Grace period (10s default) before force-terminating
+- Grace period before force-terminating, each token's own: 10 s for a run, 30 s
+  for a tool call (`timeouts.tool_cleanup_timeout`). A run whose time is up does
+  not cut off a tool call that still has some of its own
 - Background monitor task (asyncio) for timeout enforcement
 
 **Usage**:

@@ -9,6 +9,8 @@ These tests verify:
 """
 
 import asyncio
+import json
+from types import SimpleNamespace
 from unittest.mock import MagicMock, AsyncMock
 
 import pytest
@@ -87,7 +89,6 @@ class TestStreamingToolExecution:
         async for item in manager.execute_tools_streaming(
             tool_calls=tool_calls,
             tool_name_mapping={"test_tool": "test_tool"},
-            available_tools=["test_tool"],
             step=1,
             request_id="test123",
             status_forwarder=forwarder
@@ -118,7 +119,6 @@ class TestStreamingToolExecution:
         async for item in manager.execute_tools_streaming(
             tool_calls=tool_calls,
             tool_name_mapping={"test_tool": "test_tool"},
-            available_tools=["test_tool"],
             step=1,
             request_id="test456",
             status_forwarder=forwarder
@@ -143,10 +143,9 @@ class TestStreamingToolExecution:
         }]
         
         # Call collector helper
-        messages, events, results = await execute_tools_collect(manager,
+        messages, events = await execute_tools_collect(manager,
             tool_calls=tool_calls,
             tool_name_mapping={"test_tool": "test_tool"},
-            available_tools=["test_tool"],
             step=1,
             request_id="test999"
         )
@@ -170,7 +169,6 @@ class TestStreamingToolExecution:
         async for item in manager.execute_tools_streaming(
             tool_calls=tool_calls,
             tool_name_mapping={"test_tool": "test_tool"},
-            available_tools=["test_tool"],
             step=1,
             request_id="req1",
             status_forwarder=forwarder
@@ -186,7 +184,6 @@ class TestStreamingToolExecution:
         async for item in manager.execute_tools_streaming(
             tool_calls=tool_calls,
             tool_name_mapping={"test_tool": "test_tool"},
-            available_tools=["test_tool"],
             step=1,
             request_id="req2",
             status_forwarder=forwarder
@@ -212,7 +209,6 @@ class TestStreamingToolExecution:
         async for item in manager.execute_tools_streaming(
             tool_calls=tool_calls,
             tool_name_mapping={"test_tool": "test_tool"},
-            available_tools=["test_tool"],
             step=1,
             request_id="stream_test",
             status_forwarder=forwarder
@@ -221,10 +217,9 @@ class TestStreamingToolExecution:
                 streaming_messages = item["messages"]
         
         # Collector helper
-        wrapper_messages, _, _ = await execute_tools_collect(manager,
+        wrapper_messages, _ = await execute_tools_collect(manager,
             tool_calls=tool_calls,
             tool_name_mapping={"test_tool": "test_tool"},
-            available_tools=["test_tool"],
             step=1,
             request_id="wrapper_test"
         )
@@ -263,7 +258,6 @@ class TestMalformedToolArguments:
         async for item in manager.execute_tools_streaming(
             tool_calls=tool_calls,
             tool_name_mapping={"test_tool": "test_tool"},
-            available_tools=["test_tool"],
             step=1,
             request_id="unwrap_test",
             status_forwarder=forwarder,
@@ -292,7 +286,6 @@ class TestMalformedToolArguments:
         async for item in manager.execute_tools_streaming(
             tool_calls=tool_calls,
             tool_name_mapping={"test_tool": "test_tool"},
-            available_tools=["test_tool"],
             step=1,
             request_id="parse_err_test",
             status_forwarder=forwarder,
@@ -325,7 +318,6 @@ class TestMalformedToolArguments:
         async for item in manager.execute_tools_streaming(
             tool_calls=tool_calls,
             tool_name_mapping={"test_tool": "test_tool"},
-            available_tools=["test_tool"],
             step=1,
             request_id="string_test",
             status_forwarder=forwarder,
@@ -344,7 +336,6 @@ async def _messages_of(manager, forwarder, raw_arguments, request_id):
     async for item in manager.execute_tools_streaming(
         tool_calls=tool_calls,
         tool_name_mapping={"test_tool": "test_tool"},
-        available_tools=["test_tool"],
         step=1,
         request_id=request_id,
         status_forwarder=forwarder,
@@ -417,3 +408,44 @@ class TestAToolResultAlwaysReachesTheModel:
 
         assert len(tool_messages) == 1
         assert "R01" in tool_messages[0].content
+
+
+class TestACallThatFails:
+    """A tool that raised leaves the record one leaves that returned an error: /run, agent-run, an agent called as a
+    tool and the call's details in the chat read the ``tool_result`` event, and nothing else says what went wrong."""
+
+    @staticmethod
+    def _agent(answer):
+        """An agent whose external servers answer with ``answer()``."""
+        async def call_tool(server, tool, params, kind):
+            return answer()
+
+        manager = SimpleNamespace(tool_integration=SimpleNamespace(call_tool=call_tool))
+        agent = MagicMock(_tool_integration_manager=manager, agent_config=None)
+        agent.name = "test_agent"
+        agent.next_internal_tool_request_id = AsyncMock(return_value="run1_001")
+        return agent
+
+    @pytest.mark.parametrize("target", ["test_tool", "github.read_issue"])
+    @pytest.mark.parametrize("ending", ["raises", "is closed", "answers with no JSON"])
+    async def test_it_leaves_one_result_the_one_the_model_reads(self, mock_registry, target, ending):
+        def answer():
+            if ending == "raises":
+                raise ValueError("disk full")
+            if ending == "is closed":
+                raise GeneratorExit
+            loop = {}
+            loop["itself"] = loop
+            return loop
+
+        async def call_with_status(action, params):
+            return answer()
+
+        mock_registry.get.return_value.call_with_status = call_with_status
+        manager = ToolExecutionManager(mock_registry, agent=None if target == "test_tool" else self._agent(answer))
+        messages, events = await execute_tools_collect(
+            manager, [{"id": "c1", "function": {"name": "the_tool", "arguments": "{}"}}], {"the_tool": target}, 0, "run1")
+
+        assert [event["type"] for event in events] == ["tool_call", "tool_result"], events
+        assert events[1]["result"]["error"] == json.loads(messages[0].content)["error"] != ""
+        assert events[0]["request_id"] == events[1]["request_id"] == "run1_001"

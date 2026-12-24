@@ -66,8 +66,8 @@ class LLMSelectionMixin:
 
     @staticmethod
     def _tool_message_is_error(message: "ChatMessage") -> bool:
-        """Whether a tool-result message reports a failure, in either shape tools use: {"status": "error", ...} or a
-        bare {"error": ...}. Content that is no JSON object is no error."""
+        """Whether a tool-result message reports a failure (``tool_result_is_error``);
+        content that is no JSON object reports none."""
         content = getattr(message, "content", None)
         if not isinstance(content, str) or not content:
             return False

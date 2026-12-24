@@ -291,8 +291,7 @@ async def test_an_append_hands_its_message_to_a_run_that_took_the_session_meanwh
 
     await _stored(api, messages=[{"role": "user", "content": "first question"}])
     tracker = api.app.state.agent._session_tracker
-    tracker.register_request("run_1", "s1", {"cancel": asyncio.Event(), "appended": [],
-                                             "message_event": asyncio.Event()})
+    tracker.register_request("run_1", "s1", {"cancel": asyncio.Event(), "appended": []})
     service = app_state.session_service
     load = service.load_and_restore_session
 

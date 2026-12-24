@@ -159,8 +159,9 @@ cfg = getattr(server_config, "config", None) or {}              # nested config:
   this" — context_engineer, OKF, tool_preload, agent_continuation count turns by it.
 - **The status end line names the result** (counts, ids), ≤140 chars, exactly one
   `end`/`error`. AST guard over all of `src/plugins`: `tests/plugins/test_status_end_lines.py`.
-- **Validate arguments yourself** — the framework does not check tool arguments
-  against the schema; `required`/`enum` are only hints to the model.
+- **Validate arguments yourself** — the framework converts what is unambiguous
+  (`"false"` for a declared boolean) and refuses nothing; `required`/`enum` are
+  only hints to the model.
 - **Return errors as `{"status": "error", "error": "<what to do>"}`.** A
   success-looking dict on failure is a silent failure.
 - **Bound tool results yourself.** Only context_engineer (Pre-Layer T) caps them,

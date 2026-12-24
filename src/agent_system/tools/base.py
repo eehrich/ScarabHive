@@ -67,30 +67,26 @@ def strip_server_prefix(server_name: str, tool_name: str) -> str:
 _STATUS_MESSAGE_LIMIT = 140
 
 
-def _error_result_message(result: Any) -> str | None:
-    """The error text of a failed tool result, or None if it is not one.
+def tool_error_of(result: Any) -> str | None:
+    """The error text of a failed tool result, None when *result* reports no failure.
 
-    THREE conventions live side by side in the plugin fleet, counted
-    2026-09-02 over ``src/plugins/**`` (tests excluded):
-
-    * ``{"status": "error", ...}`` -- 342 sites in 23 plugins
-    * ``{"error": ...}`` with no status at all -- 130 sites, debate_forum and
-      comfyui alone account for 53
-    * ``{"success": False, "error": ...}`` -- 35 sites in 5 plugins
-
-    The bare-``error`` rule is the one ``tool_script`` already applies when it
-    decides whether a scripted tool call failed (``server.py``, "Tools signal
-    failure by RETURN VALUE, in two shapes"): an ``error`` counts only when
-    there is no ``status`` beside it, so a result that says
-    ``{"status": "failed", "error": [...]}`` about the THING it queried is not
-    mistaken for a failed call.
-
-    ``success: False`` requires an ``error`` key for the same reason: on its
-    own the flag also carries legitimate negative ANSWERS, where the call did
-    its job and the answer is "no" -- ``mcp_client.disconnect`` returns
-    ``{"success": False, "message": "was not connected"}`` for a server that
-    was not connected.
+    Tools say it in three shapes: ``{"status": "error", ...}``, ``{"error": ...}`` without a status, and
+    ``{"success": False, "error": ...}``. An ``error`` beside another status is about the thing the tool looked at
+    (``{"status": "failed", "error": ...}`` of a queried job), and ``success: False`` without an ``error`` is an
+    answer: the call did its job and the answer is no.
     """
+    if not isinstance(result, dict):
+        return None
+    status, error, success = result.get("status"), result.get("error"), result.get("success")
+    if status == "error":
+        return str(error or result.get("message") or "failed")
+    if error and (success is False or (status is None and success is not True)):
+        return str(error)
+    return None
+
+
+def _error_result_message(result: Any) -> str | None:
+    """:func:`tool_error_of` as the status row of a call shows it: one line, and none for a call the user cancelled."""
     if not isinstance(result, dict):
         return None
     # A user cancellation is not a failure this net reports. The fleet is
@@ -104,22 +100,14 @@ def _error_result_message(result: Any) -> str | None:
     # cancelled call should look like, not a status-line repair.
     if result.get("cancelled") is True:
         return None
-    status = result.get("status")
-    error = result.get("error")
-    if status == "error":
-        message = error or result.get("message") or "failed"
-    elif error and status is None and result.get("success") is not True:
-        message = error
-    elif result.get("success") is False and error:
-        message = error
-    else:
+    text = tool_error_of(result)
+    if text is None:
         return None
     # Capped: the value is a tool's, and a structured `error` (a stack trace,
     # a list of node messages) would otherwise land whole in the status
     # stream. The status row is one line -- the full payload is in the result
     # the caller already has. This caps only what THIS net publishes; a plugin
     # that calls status.error itself is responsible for its own length.
-    text = str(message)
     return text if len(text) <= _STATUS_MESSAGE_LIMIT else text[:_STATUS_MESSAGE_LIMIT - 3] + "..."
 
 

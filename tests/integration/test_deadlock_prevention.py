@@ -167,13 +167,12 @@ class TestEdgeCases:
         # Execute with empty tool calls list
         tool_calls = []
         tool_name_mapping = {}
-        available_tools = []
         request_id = "req_empty_tools"
         step = 1
         
         results = []
         async for event in tool_manager.execute_tools_streaming(
-            tool_calls, tool_name_mapping, available_tools, step, request_id,
+            tool_calls, tool_name_mapping, step, request_id,
             status_forwarder=None
         ):
             results.append(event)

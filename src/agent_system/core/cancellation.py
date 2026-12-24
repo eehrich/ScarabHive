@@ -285,11 +285,15 @@ class CancellationManager:
         task.add_done_callback(let_go)
     
     def cancel_tasks_by_prefix(self, request_id_prefix: str) -> int:
-        """Cut the registered tasks of a request and its sub-requests; how many."""
+        """Cut the registered tasks of a request and its sub-requests, except one still within its own cleanup time: a
+        tool call may have more than its run, and its own token's deadline cuts it. How many were cut."""
         cancelled_count = 0
         
         for task_id, task in list(self._tasks.items()):
             if in_request_tree(task_id, request_id_prefix):
+                token = self._tokens.get(task_id)
+                if token is not None and token.is_cancelled and not token.should_force():
+                    continue
                 if not task.done():
                     task.cancel()
                     cancelled_count += 1

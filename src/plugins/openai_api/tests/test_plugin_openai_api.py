@@ -1513,7 +1513,7 @@ async def test_a_message_handed_to_the_run_of_a_failed_turn_stays(tmp_path):
         tracker = tracker_of["agent"]._session_tracker
         # as Agent.run_events registers its request: the queue an append to the run goes to
         tracker.register_request(call["request_id"], call["session"],
-                                 {"appended": [], "message_event": asyncio.Event()})
+                                 {"appended": []})
         assert await tracker.append_user_message(call["request_id"], "handed to the run")
         return RuntimeError("model down")
 

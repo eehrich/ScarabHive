@@ -156,11 +156,10 @@ class TestAgentSanitizationIntegration:
             "id": "test_call_1",
             "function": {"name": "test_tool", "arguments": "{}"}
         }]
-        tool_name_mapping = {}
-        available_tools = ["test_tool"]
+        tool_name_mapping = {"test_tool": "test_tool"}
 
-        tool_messages, events, results = await execute_tools_collect(agent._tool_execution_manager,
-            tool_calls, tool_name_mapping, available_tools, step=0, request_id="req1"
+        tool_messages, events = await execute_tools_collect(agent._tool_execution_manager,
+            tool_calls, tool_name_mapping, step=0, request_id="req1"
         )
 
         assert len(tool_messages) >= 1, "Expected at least one tool message from execute_tools"

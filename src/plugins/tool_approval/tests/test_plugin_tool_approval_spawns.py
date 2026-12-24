@@ -595,7 +595,7 @@ def test_whether_the_hook_runs_for_an_agent_is_the_managers_answer(hooks, defaul
 
     name = "tool_approval.check_tool_call"
     manager = HookIntegrationManager.__new__(HookIntegrationManager)
-    manager._hooks_config, manager._enabled = hooks, True
+    manager._hooks_config = hooks
     manager.agent = SimpleNamespace()
     managers = manager.is_enabled() and bool(manager.is_hook_enabled(name, default))
 

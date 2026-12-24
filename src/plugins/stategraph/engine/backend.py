@@ -40,21 +40,21 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 #: After a timeout or terminate cancelled its token, how long an agent run gets to stop before the
-#: activity ends without it. None: until the CancellationManager force-cancels what a cancelled
-#: request left running (its cleanup timeout plus one monitor round), and a second more.
+#: activity ends without it. None: until the CancellationManager has force-cancelled what a cancelled
+#: request left running (the run's cleanup time or its tool calls', whichever is longer, plus one
+#: monitor round), and a second more.
 AGENT_STOP_GRACE: Optional[float] = None
 
 
-def _stop_grace() -> float:
+def _stop_grace(agent: Any) -> float:
     if AGENT_STOP_GRACE is not None:
         return AGENT_STOP_GRACE
-    try:
-        from agent_system.core.cancellation import get_cancellation_manager
+    from agent_system.core.cancellation import get_cancellation_manager
 
-        manager = get_cancellation_manager()
-        return float(manager.default_cleanup_timeout) + float(manager.monitor_interval) + 1.0
-    except Exception:
-        return 12.0
+    manager = get_cancellation_manager()
+    timeouts = getattr(agent.agent_config, "timeouts", None)
+    cleanup = max(manager.default_cleanup_timeout, getattr(timeouts, "tool_cleanup_timeout", 0.0))
+    return cleanup + manager.monitor_interval + 1.0
 
 
 #: Raised inside ``_answer`` when the process stops (SHUTDOWN) so ``_guarded`` can mark the run stopping
@@ -311,7 +311,7 @@ class ScarabHiveBackend(RunTranscript):
                 work = asyncio.ensure_future(self._answer(agent, instance_id, message, request_id, advanced, spend,
                                                           *llm, grants=grants))
             try:
-                text = await self._guarded(act, agent.name, work)
+                text = await self._guarded(act, agent, work)
             except asyncio.CancelledError:  # a timeout, a terminate, a failed parallel sibling
                 await self._show_answer(request_id, "Stopped before it answered: timed out or the run was stopped")
                 raise
@@ -374,11 +374,11 @@ class ScarabHiveBackend(RunTranscript):
             raise RuntimeError("the agent ended without an answer")
         return text
 
-    async def _guarded(self, act: "ActivityRun", agent: str, work: "asyncio.Future[Any]") -> Any:
+    async def _guarded(self, act: "ActivityRun", agent: Any, work: "asyncio.Future[Any]") -> Any:
         """Await the agent run, a task of its own, so that a timeout or terminate reaches the run's token
         first. A cancel that reaches the run itself can land in one of its tool calls, which turns it into a
         "cancelled" tool result -- and the agent runs on. The token is what it stops at: cancelled while the
-        run still holds it, then the task, and the run gets ``_stop_grace()`` to wind down -- also when a
+        run still holds it, then the task, and the run gets ``_stop_grace`` to wind down -- also when a
         second cancel comes meanwhile (a terminate after a timeout)."""
         work.add_done_callback(lambda done: done.cancelled() or done.exception())  # retrieved, whoever waits
         try:
@@ -395,15 +395,16 @@ class ScarabHiveBackend(RunTranscript):
                     logger.debug("cancel_request(%s) failed", request_id, exc_info=True)
             work.cancel()
             loop = asyncio.get_running_loop()
-            deadline = loop.time() + _stop_grace()
+            grace = _stop_grace(agent)
+            deadline = loop.time() + grace
             while not work.done() and loop.time() < deadline:
                 try:
                     await asyncio.wait({work}, timeout=deadline - loop.time())
                 except asyncio.CancelledError:
                     continue  # it is stopping already; the first cancel is the one that ends the activity
             if not work.done():
-                logger.warning("stategraph: agent run %s of %s did not stop within %.0fs", request_id, agent,
-                               _stop_grace())
+                logger.warning("stategraph: agent run %s of %s did not stop within %.0fs", request_id, agent.name,
+                               grace)
             raise
         except _ProcessStopping as exc:
             run = getattr(act, "run", None)
@@ -413,7 +414,7 @@ class ScarabHiveBackend(RunTranscript):
         except ActivityError:
             raise
         except Exception as exc:
-            raise ActivityError("agent_failed", f"{agent}: {exc}") from exc
+            raise ActivityError("agent_failed", f"{agent.name}: {exc}") from exc
 
     async def agent_create(self, act: "ActivityRun", *, agent: str, task: str, advanced: bool,
                            vars: dict[str, Any], llm_profile: Optional[str] = None,

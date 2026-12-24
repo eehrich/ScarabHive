@@ -1,10 +1,9 @@
-"""
-Status Event Forwarding for Agent Server
+"""What a run's stream carries besides its own events: status lines and the events of the runs started under it.
 
-Simplified architecture: Direct synchronous handler without background task.
-Events are pushed directly to the list by the StatusBus handler - no queue, no task, no race conditions.
-The run events of runs started under this one are appended to the same list, as `sub_run`
-envelopes, by relay_run_event (called from Agent.run_events).
+A StatusEventForwarder per run: a handler on the status bus appends the lines of the run and of everything below it
+to the forwarder's list, relay_run_event (called from Agent.run_events) the events of the runs below, as `sub_run`
+envelopes. The run empties the list into its stream. The forwarder also keeps the status lines of the run's own
+steps for the session read back, and RunSaid what a sub-agent's run said, for a viewer who joins it.
 """
 import asyncio
 import json
@@ -19,8 +18,7 @@ from ....utils.tree_hierarchy import parse_request_id_hierarchy
 
 logger = logging.getLogger(__name__)
 
-# Every forwarder that is streaming a run right now, for the run events of the runs
-# started under it (see relay_run_event).
+#: Every forwarder that is streaming a run right now.
 _live_forwarders: Set["StatusEventForwarder"] = set()
 
 #: The status lines a step keeps for the session read back, at most; a line's text at most this long.
@@ -62,26 +60,19 @@ def of_a_run_kept_nowhere(event: Any) -> bool:
     # its own calls, not a run started under it: that one keeps (and is shown from) its own session
     return any(not _RUN_BELOW.search(run_id, len(kept)) for kept in _homeless_above(run_id))
 
-# Not relayed: status lines reach every ancestor over the status bus already, a
-# sub_run envelope was relayed by the run that produced it, and a heartbeat only
-# keeps ONE connection alive.
+# Status lines reach every ancestor over the status bus already, a sub_run envelope was relayed by the run that
+# produced it, and a heartbeat only keeps one connection alive.
 _NOT_RELAYED = frozenset({"status", "sub_run", "heartbeat"})
 
 
 def relay_run_event(forwarder: "StatusEventForwarder", event: Dict[str, Any], agent_name: str) -> None:
     """Hand one event of a run to the runs streaming above it (the run's `forwarder.listeners`).
 
-    A sub-agent's run is consumed by whoever started it (sub_agent_manager reads it
-    for its activity line and its answer), so its thinking, its steps and its tool
-    calls never reached the stream of the run the viewer watches -- only its status
-    lines did, because those travel over the process-wide status bus. This is the
-    same path for the rest: the prefix a sub-run's id carries is the one the status
-    handler already filters by.
-
-    Said by the run itself rather than by the plugin that started it, so it holds for
-    whatever starts runs under a run, and at any depth. Who is above was settled when
-    the run started (StatusEventForwarder.start_forwarding), so it still holds for the
-    run's last events, which come after its forwarder has stopped.
+    A sub-agent's run is consumed by whoever started it, so its thinking, its steps and its tool calls reach the
+    stream a viewer watches only this way. Said by the run itself rather than by the plugin that started it, so it
+    holds for whatever starts runs under a run, and at any depth. Who is above was settled when the run started
+    (StatusEventForwarder.start_forwarding), so it still holds for the run's last events, which come after its
+    forwarder has stopped.
     """
     if not forwarder.request_id or event.get("type") in _NOT_RELAYED:
         return
@@ -140,9 +131,8 @@ def run_is_live(request_id: str) -> bool:
 
 
 def run_streams(request_id: str) -> bool:
-    """Whether the run ``request_id`` ITSELF streams now -- unlike run_is_live,
-    not counting runs whose ids merely extend it: a client may name its next
-    run "job_002" after "job", and that one streaming says nothing about "job"."""
+    """Whether the run ``request_id`` itself streams now -- unlike run_is_live, not counting runs whose ids merely
+    extend it: a client may name its next run "job_002" after "job"."""
     return bool(request_id) and any(f.request_id == request_id for f in list(_live_forwarders))
 
 
@@ -156,12 +146,10 @@ _said: Dict[str, "RunSaid"] = {}
 class RunSaid:
     """What a sub-agent's run has said on its own stream, for a viewer of its session to follow (api/event_routes).
 
-    Such a run has no job of its own. While its caller's turn streams, its events reach that stream as boxes; once
-    the caller has ended its turn -- it started the run with blocking=false and was to be woken -- nothing streamed
-    them at all, and the sub-agent's session showed a run at work and nothing of it. Kept here as the run yields
-    them, numbered like a job's events: a session load counts how many it has shown (session_live), a viewer reads
-    on from there. Whose it is and where it works are kept with it: the trackers forget an ended run before its
-    record goes.
+    Such a run has no job of its own, and once its caller has ended its turn (blocking=false) no stream carries its
+    events. Kept here as the run yields them, numbered like a job's events: a session load counts how many it has
+    shown (session_live), a viewer reads on from there. Whose it is and where it works are kept with it, because the
+    trackers forget an ended run before its record goes.
     """
 
     def __init__(self, run_id: str, session_id: str = "", agent: str = "", user_id: Optional[str] = None) -> None:
@@ -253,11 +241,10 @@ def report_dispatched_call(request_id: str, action: str, arguments: Any, result:
     """What a call made in process (Agent.dispatch_tool_call: a script's call) was asked and answered, to the
     run it was made in, as ``dispatched_call`` -- the page shows it as it shows the model's own calls.
 
-    Its status line reached the stream over the status bus, its arguments and result went nowhere: the line
-    of a script's call opened nothing. Said after the call, as the loop says the model's, so the line is
-    there to hang them on. Queued with the nearest run streaming now whose id ``request_id`` extends -- the
-    one that keeps the call's line (keep_line); its stream relays them further up -- and kept on that line,
-    cut to MAX_CALL_CHARS, for the session read back, where the call is in no message's tool_calls.
+    Said after the call, so its status line is there to hang them on. Queued with the nearest run streaming now
+    whose id ``request_id`` extends -- the one that keeps the call's line (keep_line); its stream relays them
+    further up -- and kept on that line, cut to MAX_CALL_CHARS, for the session read back, where the call is in no
+    message's tool_calls.
     """
     if not request_id:
         return
@@ -265,7 +252,7 @@ def report_dispatched_call(request_id: str, action: str, arguments: Any, result:
                     key=lambda f: len(f.request_id or ""), default=None)
     if forwarder is None:
         return
-    # A type of its own, not tool_call/tool_result: those the run's readers count as the MODEL's calls
+    # A type of its own, not tool_call/tool_result: those the run's readers count as the model's calls
     # (result["calls"], an eval's tool_calls, a sub-agent's activity), and a script is one call of the model.
     forwarder.status_events_to_forward.append(
         {"type": "dispatched_call", "action": action, "params": arguments, "result": result, "request_id": request_id})
@@ -278,7 +265,7 @@ def _is_above(forwarder: "StatusEventForwarder", request_id: str) -> bool:
 
 
 class DirectStatusHandler(StatusHandler):
-    """Handler that directly appends events to a list (no queue, no task)."""
+    """Appends the status events of a run and of everything below it to a list, while they are published."""
     
     def __init__(self, request_id: str, events_list: List[Dict[str, Any]],
                  keep: Optional[Callable[[Dict[str, Any]], None]] = None):
@@ -287,17 +274,14 @@ class DirectStatusHandler(StatusHandler):
         self.keep = keep
     
     async def process(self, event: StatusEvent) -> None:
-        """Directly append matching events to the list."""
-        # Filter: only events for this request (exact match or prefix for sub-requests).
-        # One that names no request is nobody's and is dropped: let through, it reached
-        # every run's stream in the process, whoever that run belonged to.
+        # An event that names no request is nobody's: let through, it would reach every run's stream in the process,
+        # whoever that run belongs to.
         event_request_id = event.request_id
         if not event_request_id:
             return
         if self.request_id and not in_request_tree(event_request_id, self.request_id):
-            return  # Not our event
-        
-        # Convert to SSE format and append directly
+            return
+
         status_sse_event = {
             "type": "status",
             "server": event.server,
@@ -307,11 +291,7 @@ class DirectStatusHandler(StatusHandler):
             "level": event.level,
             "timestamp": event.timestamp.isoformat(),
             "meta": event.meta or {},
-            # The same tree SSEStatusHandler sends. Without it the page never learns
-            # that one operation ran under another: a sub-agent's lines sat flat
-            # between the parent's own, and the whole nesting half of the status
-            # display (depth, connectors, collapsing a sub-tree) was inert, because
-            # this is the handler the run's own stream goes through.
+            # what the page nests a sub-agent's lines by (SSEStatusHandler sends the same)
             "tree": {
                 "parent_id": event.parent_id,
                 "depth_level": event.depth_level,
@@ -324,16 +304,11 @@ class DirectStatusHandler(StatusHandler):
             self.keep(status_sse_event)
 
 class StatusEventForwarder:
-    """Manages forwarding of status events to SSE streams.
-    
-    Simplified design: Uses a direct handler that synchronously appends to the events list.
-    No background task, no queue, no race conditions.
-    """
+    """What one run's stream still has to send, and the status lines of its steps (keep_line). One per run."""
 
     def __init__(self):
         self.request_id: Optional[str] = None
-        # The streams this run's events are relayed to, settled when it starts.
-        self.listeners: List["StatusEventForwarder"] = []
+        self.listeners: List["StatusEventForwarder"] = []  # the streams this run's events are relayed to
         self.status_events_to_forward: List[Dict[str, Any]] = []
         self._handler: Optional[DirectStatusHandler] = None
         # run id -> that run's token-delta envelope still in the queue, the one the
@@ -351,20 +326,14 @@ class StatusEventForwarder:
     def keep_line(self, event: Dict[str, Any]) -> None:
         """Keep a status line of this run's own work for the session read back.
 
-        What a tool did and how it ended went out on the run's stream and nowhere else:
-        a session opened again showed its calls without their outcome, and a model call
-        that ran tools by itself (a coding CLI as the model) as if nothing had been
-        called. Kept is the last line of each operation, with the step it began in
-        (``stamp`` puts a step's lines on its message, ChatMessage.status_lines); an
-        operation still going changes its line there. One that began before the run's
-        first step is the run's own frame (its coordinator and worker lines) and no
-        step's: read back, a row "step 3/30" still going.
+        Kept is the last line of each operation, with the step it began in (``stamp`` puts a step's lines on its
+        message, ChatMessage.status_lines); an operation still going changes its line there. One that began before
+        the run's first step is the run's own frame (its coordinator and worker lines) and no step's.
 
-        Not the lines of a run started under this one: that run keeps its own, in its
-        own session -- one that streams now (an agent called as a tool, whose id is its
-        call's), and one whose id says so (``_sub_``, ``_async_`` ...), streaming or
-        not: a coding CLI's view lets go of its stream at once. Unless nothing else
-        keeps them (``lines_stay_with_the_caller``).
+        Not the lines of a run started under this one, which keeps them in its own session: one that streams now (an
+        agent called as a tool, whose id is its call's), and one whose id says so (``_sub_``, ``_async_`` ...),
+        streaming or not -- a coding CLI's view lets go of its stream at once. Unless nothing else keeps them
+        (``lines_stay_with_the_caller``).
         """
         request_id = event["request_id"]
         if any(f.request_id and _is_above(self, f.request_id) and in_request_tree(request_id, f.request_id)
@@ -415,18 +384,17 @@ class StatusEventForwarder:
         self._step = step
 
     def stamp(self, messages: Optional[List[Any]]) -> None:
-        """Put each step's lines on the message of that step as the run holds it NOW.
+        """Put each step's lines on the message of that step as the run holds it now.
 
-        Not given to a message once and for all: hooks hand the run copies of its messages -- a compaction
-        rebuilds every one, a pre-LLM hook that changes the list gets a deep copy of it -- and a copy held the
-        lines as they were at that moment: an operation still going never ended on it, and what the step's tools
-        said after it was missing. So the lines stay here, by step, and are put on whatever message carries
-        that step's number: when the step's message is made, when the next step begins, and before the run's
-        last save. From the end back to where this run began: the message that opened it (it carries the run's
-        id, ChatMessage.request_id; in a session older than that, the one a person typed) or a step numbered
-        higher than the one after it -- what stands before is the run before this one, whose steps are numbered
-        from one as well. A message that holds more lines than its step's (two messages merged into one) keeps
-        them.
+        More than once, because hooks hand the run copies of its messages (a compaction, a changed list before an LLM
+        call), and a copy holds the lines as they were at that moment. So the lines stay here, by step, and are put
+        on whatever message carries that step's number: when the step's message is made, when the next step begins,
+        and before the run's last save.
+
+        From the end back to where this run began: the message that opened it (it carries the run's id,
+        ChatMessage.request_id; in an older session, the one a person typed) or a step numbered higher than the one
+        after it -- before that stands another run, whose steps are numbered from one as well. A message that holds
+        more lines than its step's (two messages merged into one) keeps them.
         """
         self._messages = messages
         after: Optional[int] = None
@@ -450,29 +418,23 @@ class StatusEventForwarder:
                             del _HOMELESS[kept]
 
     async def start_forwarding(self, request_id: str) -> None:
-        """Start forwarding status events for a specific request."""
         self.request_id = request_id
         self._lines, self._step, self._open_lines, self._messages = {}, None, {}, None
-        # Above this run: the nearest run streaming now whose id it extends, and the
-        # runs above that one. Settled now, not per event, because "above" is a
-        # question of when as much as of ids: a stream begun later under an id this
-        # one extends is another run -- a job queue dispatches a job again under its
-        # old id while a sub-agent of the old run is still at work, and neither that
-        # sub-agent nor anything it starts afterwards is the new run's.
+        # Above this run: the nearest run streaming now whose id it extends, and the runs above that one. Settled
+        # now, not per event: a stream begun later under an id this one extends is another run -- a job queue
+        # dispatches a job again under its old id while a sub-agent of the old run is still at work.
         nearest = max((f for f in _live_forwarders if _is_above(f, request_id)),
                       key=lambda f: len(f.request_id or ""), default=None)
         self.listeners = [*nearest.listeners, nearest] if nearest else []
         self.status_events_to_forward.clear()
         self._open_deltas.clear()
         
-        # Create and register direct handler
         self._handler = DirectStatusHandler(request_id, self.status_events_to_forward, keep=self.keep_line)
         status_bus.add_handler(self._handler)
         _live_forwarders.add(self)
         logger.debug("Request %s registered direct status handler", request_id)
 
     async def stop_forwarding(self) -> None:
-        """Stop forwarding and cleanup."""
         _live_forwarders.discard(self)
         if self.request_id:    # the runs kept nowhere under this one: nobody joins its stream again
             for kept in [k for k in list(_HOMELESS) if k.startswith(f"{self.request_id}_")]:
@@ -493,14 +455,11 @@ class StatusEventForwarder:
         run where it was started, not where its events happen to arrive: an async
         sub-agent's lines are delivered while the parent waits for it, steps later.
 
-        Token streams are folded into the run's own delta still in the queue: three
-        sub-agents reasoning at once would otherwise put one queued event per token
-        into the stream. Per run, not "the last entry": sub-agents running side by side
-        take turns token by token, and with a single last entry nothing would ever
-        fold. A reasoning delta extends the previous one of the same call; an answer
-        delta carries the whole answer so far, so the newest replaces the one before.
-        Anything else the run says closes its delta, so nothing it says later is moved
-        in front of what it said in between.
+        Token streams are folded into the run's own delta still in the queue, instead of one queued event per token.
+        Per run, not into the last entry: sub-agents running side by side take turns token by token. A reasoning
+        delta extends the previous one of the same call; an answer delta carries the whole answer so far, so the
+        newest replaces the one before. Anything else the run says closes its delta, so nothing it says later is
+        moved in front of what it said in between.
         """
         kind = event.get("type")
         open_delta = self._open_deltas.get(run_id)
@@ -534,23 +493,9 @@ class StatusEventForwarder:
             self._open_deltas.pop(run_id, None)
 
     def get_pending_events(self) -> List[Dict[str, Any]]:
-        """Get and clear all pending status events.
-        
-        This is now reliable - events are added synchronously by the handler
-        during StatusBus.publish(), so they're immediately available.
-        """
+        """What is still to be sent, in order; the list is empty afterwards. What a tool published is in it already:
+        the handler appends while StatusBus.publish() runs."""
         events = self.status_events_to_forward.copy()
         self.status_events_to_forward.clear()
         self._open_deltas.clear()  # handed on: what follows is folded into nothing sent already
         return events
-
-    async def drain_pending_events(self, max_wait_ms: float = 100) -> List[Dict[str, Any]]:
-        """Drain all pending events.
-
-        With the direct handler design, events are immediately available.
-        This method is kept for API compatibility but simply returns get_pending_events().
-        """
-        # Small yield to let any in-flight publish() calls complete
-        import asyncio
-        await asyncio.sleep(0.001)
-        return self.get_pending_events()

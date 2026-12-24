@@ -113,7 +113,7 @@ async def test_a_run_no_job_names_reaches_the_agent_that_runs_it():
     from agent_system.services.background_job_manager import BackgroundJobManager
 
     owner, other = _build_real_agent("files_agent"), _build_real_agent("basic_agent")
-    owner._request_manager.register_active_request("files1", {"session_id": "s1"})
+    owner._request_manager.register_active_request("files1", {"session_id": "s1", "appended": []})
     registry = ToolServerRegistry()
     registry.register("files_agent", owner)
     manager = BackgroundJobManager()

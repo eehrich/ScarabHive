@@ -276,6 +276,18 @@ class TestErrorContract:
         assert res["status"] == "ok" and res["result"] == [7, 3]
 
     @pytest.mark.asyncio
+    async def test_a_result_that_names_its_success_is_taken_at_its_word(self, agent):
+        """The script asked by a rule of its own: a call that said it failed was a success because a status stood
+        beside it, and one that succeeded with a note was raised."""
+        agent.add_tool("refuses", lambda p: {"status": "done", "success": False, "error": "host unreachable"})
+        agent.add_tool("notes", lambda p: {"success": True, "error": "1 row skipped", "rows": 3})
+        server = make_server()
+        noted = await run(server, agent, 'result = call_tool("notes")["rows"]')
+        refused = await run(server, agent, 'result = call_tool("refuses")')
+        assert (noted["status"], noted.get("result")) == ("ok", 3), noted
+        assert refused["status"] == "error" and "host unreachable" in refused["error"], refused
+
+    @pytest.mark.asyncio
     async def test_tool_error_catchable_in_script(self, agent):
         server = make_server()
         res = await run(server, agent, (

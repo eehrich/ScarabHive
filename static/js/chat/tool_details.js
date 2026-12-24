@@ -393,11 +393,13 @@
     return row;
   }
 
-  /** Whether what a tool answered reports a failure, in either shape tools use (tool_call_contract.py). */
+  /** Whether what a tool answered reports a failure: the shapes of `tool_error_of` (agent_system/tools/base.py) and
+   * the one a coding CLI's tool results are kept in (is_error). */
   function resultIsError(result) {
     if (!result || typeof result !== 'object' || Array.isArray(result)) return false;
-    // ... or the one a coding CLI's tool results are kept in (is_error)
-    return result.status === 'error' || result.is_error === true || (!('status' in result) && Boolean(result.error));
+    if (result.status === 'error' || result.is_error === true) return true;
+    const noStatus = result.status === undefined || result.status === null;
+    return Boolean(result.error) && (result.success === false || (noStatus && result.success !== true));
   }
 
   /** How a call read back without a status line ended, in front of its name.

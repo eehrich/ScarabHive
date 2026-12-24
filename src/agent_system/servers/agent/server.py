@@ -293,9 +293,6 @@ class Agent(
 
         self._derive_from_config()
 
-        # Set agent reference in tool integration for cancellation support
-        self._set_agent_reference_in_mcp()
-
     def _derive_from_config(self) -> None:
         """What the agent reads once from its config into objects of its own -- at start and after a reload.
 
@@ -485,18 +482,6 @@ class Agent(
         if changes:
             logger.info("[%s] config reload applied: %s", self.name, sorted(changes))
         return changes
-
-    def _set_agent_reference_in_mcp(self) -> None:
-        """Set agent reference in tool integration for cancellation support."""
-        try:
-            # Set agent reference in tool integration manager
-            self._tool_integration_manager._agent_ref = self
-
-            # Try to set agent reference in tool integration when it's available
-            if hasattr(self._tool_integration_manager, 'tool_integration') and self._tool_integration_manager.tool_integration:
-                self._tool_integration_manager.tool_integration.main_agent_ref = self
-        except Exception as e:
-            logger.debug("Failed to set agent reference in tool integration: %s", e)
 
     @property
     def description(self) -> str:

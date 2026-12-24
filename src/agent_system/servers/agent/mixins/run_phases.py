@@ -158,7 +158,7 @@ class RunPhasesMixin:
 
         return ConversationContext(
             messages=messages,
-            available_tools=usable_tools,
+            available_tools=usable_tools,  # what the prompt's `tools` lists: tool names and server names
             tools_schema=tools_schema,
             tool_name_mapping=tool_name_mapping,
             max_steps=max_steps,

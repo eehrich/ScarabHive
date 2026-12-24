@@ -149,17 +149,6 @@ class TestTheStartHooks:
         assert _started(agent) == ["tmp", "tmp"]
 
     @pytest.mark.asyncio
-    async def test_a_deleted_session_starts_anew(self):
-        agent = _agent()
-        await _turn(agent, "gone")
-
-        assert agent._session_tracker.delete_session("gone")
-
-        assert "gone" not in agent._session_tracker._held
-        await _turn(agent, "gone")
-        assert _started(agent) == ["gone", "gone"]
-
-    @pytest.mark.asyncio
     async def test_clearing_the_tracker_forgets_every_session(self):
         agent = _agent()
         await _turn(agent, "s1")

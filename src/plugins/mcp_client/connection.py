@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional
 
+from agent_system.core.request_context import current_external_call
 from agent_system.paths import data_path
 from agent_system.tools.base import ToolDef
 from agent_system.tools.status import StatusPhase, publish_status
@@ -733,7 +734,8 @@ class ServerConnection:
         falling back to the structured result. Changing the shape here would
         ripple into every consumer of an external tool.
         """
-        request_id = arguments.get("request_id") or arguments.get("requestId")
+        call = current_external_call.get()
+        request_id = call.call_id if call is not None else None
         await self._publish(
             f"Starting tool call: {name}", StatusPhase.START, request_id,
             {"tool": name, "server": self.name, "arguments": _preview_arguments(arguments)},

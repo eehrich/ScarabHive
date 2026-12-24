@@ -1,9 +1,10 @@
 """A message handed to a run stays in the session, however the run ends.
 
-The run registers its request -- from then on an append goes to it (append_user_message) -- and builds its
-conversation after that. When that fails, _finalize_request has no conversation to take late messages into, and the
-message went with the request entry: answered "appended", and gone. A tool that replaces the history (compact) puts a
-second list beside the run's own until its step is over: what is saved is that one, so late messages belong into it.
+The run has its session -- from then on an append goes to it (append_user_message) -- and builds its conversation
+after that. When that fails, _finalize_request has no conversation to take late messages into, and the message went
+with the request entry: answered "appended", and gone. A request refused its session takes no message at all. A tool
+that replaces the history (compact) puts a second list beside the run's own until its step is over: what is saved is
+that one, so late messages belong into it.
 """
 from __future__ import annotations
 
@@ -142,3 +143,31 @@ async def test_an_error_on_the_way_to_the_last_save_does_not_cost_it(broken, mon
     assert "final" in events, "fixture: the run did not get to its answer"
     assert events[-1] == "end" and saved[-1] == ["go", "Hallo"]
     assert "not to be had" in caplog.text
+
+
+async def test_a_request_that_waits_for_its_session_takes_no_message():
+    """Refused the session, it ends; whoever writes to it must hear that nobody took the message."""
+    agent = _real_agent()
+    agent.agent_config.timeouts.session_lock_timeout = 0.2
+    tracker = agent._session_tracker
+    assert await tracker.acquire_session_lock("s1", "write_1", writer=True), "fixture: an append being saved"
+
+    async def run():
+        return [event async for event in agent.run_events("hello", session_id="s1", request_id="run_1")]
+
+    task = asyncio.ensure_future(run())
+    await asyncio.sleep(0.05)
+    assert await tracker.is_request_active("run_1"), "fixture: the request is not waiting yet"
+    taken = await agent.append_user_message("run_1", "and this")
+    events = await task
+
+    assert any(event.get("error_type") == "session_locked" for event in events), f"fixture: not refused: {events}"
+    assert taken is False
+
+
+async def test_a_run_takes_messages_from_its_first_event_on():
+    agent = _real_agent()
+    async for event in agent.run_events("hello", session_id="s1", request_id="run_1"):
+        assert event["type"] == "start"
+        assert await agent.append_user_message("run_1", "and this")
+        break

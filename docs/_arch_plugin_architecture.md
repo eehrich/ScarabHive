@@ -715,7 +715,7 @@ Continue Agent Loop
 
 **DO:**
 - ✅ Use minimal base class (don't inherit `ToolServer` if you don't provide tools)
-- ✅ Validate tool arguments yourself -- the framework does not check them against the schema
+- ✅ Validate tool arguments yourself -- the framework converts them to the declared types where that is unambiguous, and refuses none
 - ✅ Handle errors gracefully: return `{"status": "error", "error": "<what to do>"}`, don't raise
 - ✅ Define tools in `schema.yaml`, metadata in `plugin.toml`
 - ✅ Write unit tests for plugin logic

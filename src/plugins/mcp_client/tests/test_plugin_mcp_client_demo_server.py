@@ -35,8 +35,8 @@ async def _ask_through(tool: str, arguments: dict, person) -> str:
     pool = ExternalServerPool(timeout=20, elicit=Elicitation("mcp_client", broker, "/x/answer", timeout=30).ask)
     pool.configure({"demo": _config()})
     await pool.connect("demo")
-    call = ExternalCall(request_id="run1_001", session_id="s1", user_id="alice", agent_name="feature_demo_agent",
-                        token=types.SimpleNamespace(is_cancelled=False))
+    call = ExternalCall(call_id="run1_001", request_id="run1_001_000", session_id="s1", user_id="alice",
+                        agent_name="feature_demo_agent", token=types.SimpleNamespace(is_cancelled=False))
     token = current_external_call.set(call)
     try:
         # gather: a failed check of the person's fails the test at once, not behind the call's timeout
