@@ -11,8 +11,8 @@ Windows interop on; Windows once `agent-cli sandbox setup` ran, which is optiona
 - **Tools** `terminal_execute` (foreground or background), `terminal_get_output`, `terminal_kill_process`. A timeout,
   a stopped run or a kill ends the command at once, with what it started -- except, on Linux and macOS, a process that
   detaches into a group of its own. Output is capped at 60 KB per answer; background processes are limited per session.
-- Credentials the server read from its secrets files are left out of the commands' environment (not a boundary: the
-  file stays readable).
+- Credentials the server read from its secrets files are left out of the commands' environment (not a boundary: an
+  unconfined command can still read the file).
 - No hooks, no panel.
 
 Enable it in `config/plugins.yaml` (`terminal: {type: terminal, enabled: true}`) and allow `+terminal/*` in an

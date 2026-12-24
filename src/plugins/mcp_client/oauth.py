@@ -221,6 +221,8 @@ class OAuthBroker:
         must not hold every call of the connection for a browser nobody was sent to."""
         from mcp.shared.auth import AuthorizationCodeResult, OAuthClientMetadata
 
+        # There before the first token is: the process sandbox can hide from a command only what exists as it starts.
+        (self._directory or _tokens_dir()).mkdir(parents=True, exist_ok=True)
         url = getattr(config, "url", "")
         auth = getattr(config, "auth", None)
         storage = storage or FileTokenStorage(server, auth, redirect_uri, self._directory)

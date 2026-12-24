@@ -112,7 +112,9 @@ jobs:
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libcairo2-dev pkg-config
+          sudo apt-get install -y --no-install-recommends libcairo2-dev pkg-config bubblewrap
+          # Ubuntu 24.04 keeps user namespaces from programs without an AppArmor profile of their own.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Install
         run: |
           python -m pip install --upgrade pip "setuptools>=77" wheel
@@ -139,6 +141,9 @@ jobs:
       # The root conftest.py ends only processes carrying its own session's
       # marker, and orphans of sessions that provably ended.
       - name: Pytest (CI subset)
+        env:
+          # tests/utils/test_process_sandbox_live.py fails, instead of being skipped, where no sandbox starts.
+          AGENTSYSTEM_TEST_SANDBOX: "1"
         run: |
           python -m pytest $CI_TEST_PATHS $CI_TEST_SKIP
 

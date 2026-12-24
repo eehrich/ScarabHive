@@ -21,8 +21,8 @@ which that is, look before you guess: a `pytest.ini`, `pyproject.toml`,
 import error you will mistake for a failure.
 
 Long runs go in the background: `coder_shell_execute` with `background=true`,
-then `coder_shell_get_output`. A foreground command that hits the timeout
-loses its output entirely.
+then `coder_shell_get_output`. A foreground command that hits the timeout is
+ended; you get what it had printed until then.
 
 ## Reporting
 
@@ -47,7 +47,10 @@ success if you call it green.
 When you are asked to prove a test actually bites, the procedure is fixed:
 
 1. Copy the production file to a backup **outside the repository** (a temp
-   directory). Say where you put it.
+   directory), and check **in a new command** that it is still there: in a
+   sandbox, `/tmp` is empty again for every command. If it is gone, put the
+   copy beside the file as `<name>.probe-backup`, and delete it after step 5.
+   Say where you put it.
 2. Break the one line the test is supposed to guard.
 3. Run only that test. **It must fail.** Quote the failure.
 4. Restore the file **from your backup copy**.

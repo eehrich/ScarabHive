@@ -191,7 +191,7 @@ class RunRequest:
                 raise _Refused(f"resume: run {prior['run_id']}'s workdir {workdir!r} is no "
                                "workdir any more -- start a new run", code=CODE_RESUME)
             patterns = ", ".join(self._pattern_names)
-            left = f" ({workdir!r} matches more than one repository or is no plain name)" \
+            left = f" ({workdir!r} matches more than one repository, is no plain name or lies behind a link)" \
                 if isinstance(workdir, str) and workdir.lower() in self._ambiguous else ""
             raise _Refused(f"workdir: one of {', '.join(sorted(workdirs))}{left}" if workdirs
                            else f"workdir: no git repository matches {patterns} yet{left}")

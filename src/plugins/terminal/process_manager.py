@@ -281,7 +281,6 @@ class ProcessManager:
                 await kill_tree(process)
             else:
                 signal_tree(process, signal.SIGTERM)
-                process.terminate()
 
             # Wait for process to die (with timeout)
             try:

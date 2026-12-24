@@ -11,7 +11,7 @@ before it was changed. Part 1 lists what changed with the review, Part 2
 the second round on the decisions taken, Part 3 what is still open.
 
 **Not taken yet, each waits for a decision:** zero-based `$N` in skills, the
-sandbox's `.git` metadata (`commondir`, placeholders), admin checks inside the
+sandbox's `.git` metadata a repository does not have yet (placeholders), admin checks inside the
 routes on top of `config/security.yaml`. Session presence stays on the event
 loop: its release runs in the run's last `finally`, under the client's cancel,
 where an await would never reach it. The hook integration's auto-sync stays,

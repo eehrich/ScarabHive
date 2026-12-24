@@ -12,7 +12,8 @@ what runs there later and ends it. Every command runs in a fresh
 @{tt}bash -c@{utt} -- Git Bash on Windows. A plain terminal runs whatever
 the agent asks for, with the rights and the environment of the server;
 a whitelist narrows it to named commands, and confinement keeps its
-writes inside one directory on Linux and macOS. Read
+writes inside its workspace: by default on Linux with bubblewrap, on
+Windows after a setup, on macOS when asked for. Read
 @{" What an agent can run " link security} before you give an agent one.
 
 @{code}
@@ -95,7 +96,9 @@ the output.
 "Everything it started" has two exceptions: on Linux and macOS a process
 that leaves the command's process group (@{tt}setsid@{utt}, a daemon that
 detaches itself), and on Windows a child the shell starts in the instant
-before it is put into its job object.
+before it is put into its job object. A command confined on Linux or
+Windows has neither: whatever it started ends with it, also when it ends by
+itself.
 
 @{h2}Errors
 
@@ -108,7 +111,7 @@ InvalidTimeout | timeout is no number, or less than 1
 TimeoutExceeded | timeout above max_timeout_seconds
 TimeoutError | the command ran longer than its timeout
 Cancelled | the agent's run was stopped while the command ran (status: cancelled)
-SandboxUnavailable | a confinement mode is set and this host cannot enforce it
+SandboxUnavailable | a confinement mode is set and this host cannot enforce it, or could not check it just now
 @{body}
 
 A refused call starts nothing. Any other failure to start (a missing
@@ -134,7 +137,9 @@ applies: the process runs until it ends, is killed, or the server stops.
 Stopping the plugin kills every background process whose shell still runs,
 with what it started. A process whose shell has already ended is skipped,
 so what it left running (@{tt}nohup ... &@{utt}, a detached daemon)
-survives the server.
+survives the server -- where commands run unconfined, or on macOS. Confined
+on Linux or Windows nothing outlives the shell: run a server as the
+background command itself, not with @{tt}&@{utt} inside one.
 
 @{h2}Limits
 
@@ -272,6 +277,10 @@ on, key or not. The list the server keeps of the file's variables
 its value, enough to confirm a guessed short secret) is left out too.
 @{tt}security.pass_secrets_env: true@{utt} passes all of them, as before.
 
+In a sandbox on Linux and macOS the values of @{tt}env_vars@{utt} stand on a
+command line, as the command itself does: every user of the machine can read
+both while it runs (@{tt}ps@{utt}). Pass a secret in a file there.
+
 This keeps keys out of @{tt}env@{utt} output, out of a build log that
 prints its environment and out of the model's context by accident. It is
 not a boundary by itself: unconfined, @{tt}cat config/secrets.env@{utt} still
@@ -401,6 +410,8 @@ Setup panel switches it): @{tt}auto@{utt}, the default, runs commands in
 @{tt}workspace-write@{utt} where the host can -- Linux with a
 working bubblewrap, or Windows once it was set up -- and elsewhere unconfined, saying once in the log and
 in the Setup panel what is missing; @{tt}off@{utt} runs them unconfined.
+On Ubuntu 24.04 an installed bubblewrap does not work until its AppArmor profile
+is loaded; INSTALLATION.md has the commands.
 WSL with Windows interop on counts as no backend: a command there starts
 Windows programs outside any sandbox (measured), so turn interop off in
 @{tt}/etc/wsl.conf@{utt} to confine.
@@ -418,7 +429,7 @@ makes @{tt}data/@{utt} a mount of its own: @{tt}mv@{utt} across its edge copies,
 @{tt}git mv@{utt} and a program's plain rename there fail with "Invalid
 cross-device link". Such a workspace is no boundary against the
 installation itself: whoever may write its code decides what the next start
-runs. Give an agent you do not trust a project folder.
+runs, that of a woken session or an MCP server included. Give an agent you do not trust a project folder.
 
 @{tt}sandbox.writable_roots@{utt} adds folders a command may write, each held
 like the workspace: private places in it stay hidden, its @{tt}.git@{utt} is
@@ -473,8 +484,13 @@ why a confined command only reads the workspace's @{tt}.git@{utt}:
 @{tt}add@{utt}, @{tt}commit@{utt}, @{tt}checkout@{utt}, @{tt}stash@{utt} and
 @{tt}fetch@{utt} fail. @{tt}sandbox.git_writable: true@{utt} opens it for an
 agent that has to commit (the coder's shell ships so). Hooks and config stay
-read-only then, but only in their place: a command can still write a
-@{tt}.git/commondir@{utt} that sends git to a prepared directory (measured).
+read-only then, but only in their place and only where they exist: a command
+can still write a @{tt}.git/commondir@{utt} that sends git to a prepared
+directory, or a @{tt}hooks@{utt} folder where the repository has none (both
+measured). git runs what lies there, for whoever calls it next. Where the
+workspace is ScarabHive's own checkout, add files by path: the closed
+credential files are no regular files in there, and @{tt}git add -A@{utt}
+stops at one that is tracked.
 In a linked worktree or a submodule nothing can be committed even so: its
 git directory lies outside the workspace. On Linux, list that one
 (@{tt}/srv/main/.git@{utt}) in @{tt}writable_roots@{utt}; its hooks and config
@@ -484,7 +500,11 @@ there, nor for one in a subfolder, which stays writable so that
 @{tt}git clone@{utt} works. A submodule is one in a subfolder: a plain
 @{tt}git status@{utt} in the workspace folder looks into it too, and runs
 what its config names (measured). A @{tt}.git@{utt} that is a link refuses every
-command: the link could be replaced; so does a @{tt}.git/commondir@{utt}. Write a file instead that holds
+command: the link could be replaced; so does a @{tt}.git/commondir@{utt}, and under
+@{tt}git_writable@{utt} a hooks folder or config that is a link (name the
+folder with @{tt}core.hooksPath@{utt} instead), and a @{tt}.git@{utt} or a private
+place that cannot be looked at (a command may have closed the folder above it
+with @{tt}chmod@{utt}): give the folder its rights back. Write a file instead that holds
 @{tt}gitdir: <folder>@{utt}; a folder inside the workspace is then
 protected the same way.
 
@@ -541,7 +561,8 @@ same @{tt}--config@{utt} here, before @{tt}sandbox@{utt}, and an
 @{tt}AGENT_SESSION_STORAGE_PATH@{utt} set only for its service has to be set in
 this console too. Restart ScarabHive afterwards. A terminal whose start
 directory is the project folder, or lies in it, then runs its commands as
-that account.
+that account -- which may write the whole project, also from a terminal that
+starts further down. To keep two agents apart, set up a folder for each.
 
 @{table}
 Option | Meaning
@@ -558,7 +579,23 @@ command. @{tt}sandbox.mode: danger-full-access@{utt} exempts one terminal,
 
 Running setup again for a project gives it exactly the folders named then: one
 left out loses its rights. A project inside another one's folder is closed to
-the outer project.
+the outer project, whose commands can no longer move the folders that lead to
+it. With a second project, setup looks through the folders of both: files another
+project's commands made there get the server's user as their owner, and entries
+that let such a project in go -- the only change @{tt}remove@{utt} does not take
+back. For 100,000 files that takes about a minute.
+
+What could not be changed is listed as @{tt}LEFT@{utt}. Where that concerns a
+project's own folders, its commands are refused, and the command ends with exit
+code 1 and names the one to repeat.
+
+@{tt}status@{utt} also looks for what was lost since: an account, a password,
+the rights on a folder, a file open to every user directly in a private place. The setup
+belongs to the installation's folder: run @{tt}remove --all@{utt} before you
+move, rename or delete that one. Afterwards ScarabHive finds no setup, commands
+run unconfined, and accounts and rights stay behind. A private
+folder that was deleted and made again, or moved, is open to the sandbox; until
+setup has closed it, every confined command is refused.
 
 The commands have a home folder and a temp directory of their own, not the
 server user's: no saved logins, no ssh keys. The name and address git signs
@@ -579,9 +616,27 @@ that is still running can get around.
 @{bullet}A command may change the rights of files it made itself. A folder it
 makes private, as Python's tempfile does, is closed to the server's user
 too.
-@{bullet}A file the server moves from one project into another keeps its
-old rights.
-@{bullet}The server has to run as a user, not as SYSTEM.
+@{bullet}A file moved from one project into another keeps its old rights: the
+new project's commands do not reach it, the old one's do. Run setup again for the
+new project.
+@{bullet}A file or folder with an entry of its own that lets every user read
+(@{tt}icacls ... /grant Users:R /T@{utt}) stays readable to every project's
+commands: Windows takes such an entry before those of the folder around it.
+Setup names what it finds in the project's folders, once there is a second
+project; it does not change it, for you may have wanted it.
+@{bullet}Files two projects share as hard links (uv, pnpm, conda) have one set
+of rights: the last setup wins, and what a command writes into one changes it
+everywhere. Let the package manager copy (@{tt}UV_LINK_MODE=copy@{utt},
+@{tt}package-import-method=copy@{utt}).
+@{bullet}In a user's profile (@{tt}C:\\Users\\you\\...@{utt}) the account
+cannot see the folders above the project. Node and @{tt}powershell -File@{utt}
+look at them: the one fails, the other works in @{tt}C:\\@{utt} instead. Keep
+such a project outside the profile.
+@{bullet}Of ScarabHive's own folder only the private places are closed, and
+with them every file directly in @{tt}config/@{utt} and beside the user store:
+a command cannot read @{tt}config/config.yaml@{utt}, the file tools can. An @{tt}.env@{utt} beside them is read by commands if the
+installation itself is a project.
+@{bullet}The server has to run as a user, not as SYSTEM or a service account.
 @{bullet}Measured on Windows 10 with local accounts; not on Windows Server,
 nor in a domain.
 
@@ -600,7 +655,8 @@ macOS, and in a job object on Windows, so a timeout, a cancel or
 kill_process ends what it started. On Linux and macOS this also takes it
 off the server's terminal: a Ctrl+C there no longer reaches it directly,
 and it has no controlling terminal to read from. There, a process that leaves its
-group (@{tt}setsid@{utt}, a daemon) is not reached.
+group (@{tt}setsid@{utt}, a daemon) is not reached, unless its command was
+confined on Linux.
 @endnode
 
 @node model "What the model sees"
@@ -683,14 +739,14 @@ read one stream at a time.
 @{bullet}A call the framework force-cancels ends without an answer, so the
 output of its command is lost. Run a long command in the background to
 keep what it wrote whatever happens to the call.
-@{bullet}A foreground answer keeps the start of a long output, get_output
-the end.
+@{bullet}A foreground answer keeps the start and the end of a long output,
+get_output only the end.
 @{bullet}Finished background processes stay in memory until the server
 stops or their id is reused.
 @{bullet}The pattern lists are not a boundary, and a whitelist is only as
 narrow as its patterns.
 @{bullet}Credentials set by the real environment reach every command, and
-the secrets file stays readable to it.
+the secrets file stays readable to one that is not confined.
 @{bullet}On Windows nothing is confined until an administrator sets it up.
 @endnode
 

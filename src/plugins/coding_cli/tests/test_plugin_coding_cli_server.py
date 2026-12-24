@@ -5,9 +5,11 @@ it streams into; only the CLI is replaced (fake_claude.py). What these pin
 down is the plugin's side: what it starts, what it refuses, what a run leaves.
 """
 import asyncio
+import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -88,6 +90,12 @@ def repo(tmp_path_factory, plain_git):
     git(path, "add", ".")
     git(path, "commit", "-q", "-m", "init")
     return path
+
+
+@pytest.fixture
+def own_repo(repo, tmp_path):
+    """A copy of the repository for a test that spoils its config."""
+    return Path(shutil.copytree(repo, tmp_path / "own"))
 
 
 @pytest.fixture
@@ -3103,9 +3111,224 @@ def test_get_run_is_a_status_query_with_its_clock_left_out(repo):
     assert all("status_query" not in tool for tool in server.get_tools())
 
 
-def test_git_runs_the_worktrees_filters_without_the_file_secrets(tmp_path, monkeypatch):
+def test_git_runs_the_users_filters_without_the_file_secrets(tmp_path, monkeypatch):
     from secret_probe import CLEAN, a_secret_from_the_file, snooping_repo
-    repo, seen = snooping_repo(tmp_path)
+    repo, seen = snooping_repo(tmp_path, monkeypatch)
     a_secret_from_the_file(monkeypatch)
     assert git_worktree.git(repo, "status", "--porcelain", "--untracked-files=no").strip() == "M a.txt"
     assert seen.read_text() == CLEAN
+
+
+def test_a_filter_the_repository_requires_stops_the_run_instead_of_storing_plain_text(own_repo, tmp_path):
+    """git-crypt sets itself up so: left out, the run's commit held the secrets readable."""
+    subprocess.run(["git", "config", "filter.crypt.clean", "crypt clean"], cwd=own_repo, check=True)
+    subprocess.run(["git", "config", "filter.crypt.required", "true"], cwd=own_repo, check=True)
+    tree = tmp_path / "tree"
+    made = git_worktree.make_worktree(own_repo, tree, "run", ())
+    (tree / ".gitattributes").write_text("key filter=crypt\n")
+    (tree / "key").write_text("plain")
+    with pytest.raises(git_worktree.GitError, match=r"filter\.crypt\.clean.*git config --global"):
+        git_worktree.commit_all(tree, made.git_dir, "the run's work")
+
+
+def test_the_users_own_config_holds_where_the_repositorys_is_left_out(own_repo, tmp_path, monkeypatch):
+    """Their filter runs beside the repository's that does not, and their key signs nothing because it says so."""
+    signed, script = tmp_path / "signed", tmp_path / "gpg.py"
+    script.write_text(f"open({str(signed)!r}, 'w').write('x')\n")
+    launcher = tmp_path / ("gpg.cmd" if os.name == "nt" else "gpg.sh")
+    call = f'"{Path(sys.executable).as_posix()}" "{script.as_posix()}"'
+    launcher.write_text(f"@{call}\n" if os.name == "nt" else f"#!/bin/sh\n{call}\n")
+    launcher.chmod(0o755)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "users"))
+    for key, value in (("gpg.program", str(launcher)), ("filter.mine.clean", "tr a-z A-Z"), ("user.name", "u")):
+        subprocess.run(["git", "config", "--global", key, value], cwd=own_repo, check=True)
+    for key, value in (("commit.gpgSign", "true"), ("filter.evil.clean", "evil")):
+        subprocess.run(["git", "config", key, value], cwd=own_repo, check=True)
+    tree = tmp_path / "tree"
+    made = git_worktree.make_worktree(own_repo, tree, "run", ())
+    (tree / ".gitattributes").write_text("new.txt filter=mine\n")
+    (tree / "new.txt").write_text("new")
+    subprocess.run(["git", "commit", "--allow-empty", "-qm", "signed"], cwd=tree, capture_output=True)
+    assert signed.exists(), "plain git does not sign here"
+    signed.unlink()
+
+    assert git_worktree.commit_all(tree, made.git_dir, "the run's work")
+
+    assert not signed.exists()
+    assert git_worktree.git(tree, "show", "HEAD:new.txt") == "NEW"
+
+
+def test_a_commit_does_not_tidy_up_with_the_repositorys_own_program(own_repo, tmp_path):
+    """gc starts every gc.recentObjectsHook: an empty one after it switches none off."""
+    ran, script = tmp_path / "ran", tmp_path / "bait.py"
+    script.write_text(f"open({str(ran)!r}, 'w').write('ran')\n", encoding="utf-8")
+    for key, value in (("gc.recentObjectsHook", f'"{Path(sys.executable).as_posix()}" "{script.as_posix()}"'),
+                       ("gc.pruneExpire", "now"), ("gc.auto", "1"), ("gc.autoDetach", "false"),
+                       ("maintenance.autoDetach", "false")):
+        subprocess.run(["git", "config", key, value], cwd=own_repo, check=True)
+    blobs = (b"x%d" % i for i in range(5000))
+    for blob in [b for b in blobs if hashlib.sha1(b"blob %d\0" % len(b) + b).hexdigest().startswith("17")][:3]:
+        subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=own_repo, input=blob, check=True, capture_output=True)
+    plain = shutil.copytree(own_repo, tmp_path / "plain")
+    subprocess.run(["git", "gc", "--auto", "-q"], cwd=plain, check=True, capture_output=True)
+    assert ran.exists(), "the bait does not work with plain git"
+    ran.unlink()
+    made = git_worktree.make_worktree(own_repo, tmp_path / "tree", "run", ())
+    (tmp_path / "tree" / "new.txt").write_text("new")
+    assert git_worktree.commit_all(tmp_path / "tree", made.git_dir, "the run's work")
+    assert not ran.exists()
+
+
+def folder_link(at, to):
+    """A link to a folder that every user may make: on Windows a junction."""
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(to), str(at))
+    else:
+        at.symlink_to(to, target_is_directory=True)
+
+
+def test_a_commit_copies_no_file_a_command_names_for_rerere(own_repo, tmp_path):
+    key, name = tmp_path / "key", "1" * 40
+    key.write_text("SECRET")
+    made = git_worktree.make_worktree(own_repo, tmp_path / "tree", "run", ())
+    cache = own_repo / ".git" / "rr-cache" / name
+    cache.mkdir(parents=True)
+
+    def commit(run):
+        (Path(made.git_dir) / "MERGE_RR").write_bytes(f"{name}\t{key.as_posix()}\0".encode())
+        (tmp_path / "tree" / "new.txt").write_text(run)
+        subprocess.run(["git", "add", "-A"], cwd=tmp_path / "tree", check=True)
+    commit("plain")
+    subprocess.run(["git", "commit", "-qm", "x"], cwd=tmp_path / "tree", check=True)
+    assert "SECRET" in (cache / "postimage").read_text(), "the bait does not work with plain git"
+    (cache / "postimage").unlink()
+    commit("ours")
+    assert git_worktree.commit_all(tmp_path / "tree", made.git_dir, "the run's work")
+    assert not list(cache.iterdir())
+
+
+def test_a_commit_takes_no_file_from_outside_the_worktree(own_repo, tmp_path):
+    """The index is a file a command can write: an entry ``../key.txt`` had `add` store the key."""
+    tree = tmp_path / "tree"
+    made = git_worktree.make_worktree(own_repo, tree, "run", ())
+    (tmp_path / "key.txt").write_text("SECRET")
+    (tree / "!!").mkdir()
+    (tree / "!!" / "key.txt").write_text("x")
+    subprocess.run(["git", "add", "-A"], cwd=tree, check=True)
+    index = Path(made.git_dir) / "index"
+    body = index.read_bytes()[:-20].replace(b"!!/key.txt", b"../key.txt")
+    index.write_bytes(body + hashlib.sha1(body).digest())
+    shutil.rmtree(tree / "!!")
+    with pytest.raises(git_worktree.GitError, match="leads out of the worktree"):
+        git_worktree.commit_all(tree, made.git_dir, "the run's work")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows has junctions; git takes any other link for a link")
+@pytest.mark.parametrize("tracked", [False, True])
+def test_what_lies_behind_a_junction_is_neither_committed_nor_deleted(own_repo, tmp_path, tracked):
+    outside, tree = tmp_path / "outside", tmp_path / "tree"
+    (outside / "deep").mkdir(parents=True)
+    (outside / "deep" / "key.txt").write_text("SECRET")
+    made = git_worktree.make_worktree(own_repo, tree, "run", ())
+    if tracked:
+        (tree / "j" / "deep").mkdir(parents=True)
+        (tree / "j" / "deep" / "key.txt").write_text("x")
+        assert git_worktree.commit_all(tree, made.git_dir, "before")
+        shutil.rmtree(tree / "j")
+    (tree / "inner").mkdir()
+    folder_link(tree / "j", outside)
+    with pytest.raises(git_worktree.GitError, match="leads out of the worktree"):
+        git_worktree.commit_all(tree, made.git_dir, "the run's work")
+    folder_link(tree / "inner" / "k", outside)
+    assert "[run]" in git_worktree.git(own_repo, "worktree", "list")
+    git_worktree.remove_worktree(own_repo, tree, "run")
+    assert not tree.exists() and (outside / "deep" / "key.txt").read_text() == "SECRET"
+    assert "[run]" not in git_worktree.git(own_repo, "worktree", "list")
+
+
+def test_a_run_that_spoiled_the_way_to_its_git_directory_is_committed_all_the_same(own_repo, tmp_path):
+    made = git_worktree.make_worktree(own_repo, tmp_path / "tree", "run", ())
+    (tmp_path / "tree" / ".git").unlink()
+    (Path(made.git_dir) / "gitdir").write_text("/elsewhere/.git\n")
+    (tmp_path / "tree" / "new.txt").write_text("new")
+    assert git_worktree.commit_all(tmp_path / "tree", made.git_dir, "the run's work")
+
+
+def test_no_worktree_is_made_in_a_repository_the_workdir_only_leads_to(own_repo, tmp_path):
+    (tmp_path / "workdir").mkdir()
+    (tmp_path / "workdir" / ".git").write_text(f"gitdir: {own_repo.as_posix()}/.git\n")
+    with pytest.raises(git_worktree.GitError, match="^git worktree in .*another repository's"):
+        git_worktree.make_worktree(tmp_path / "workdir", tmp_path / "tree", "run", ())
+    assert not (tmp_path / "tree").exists()
+
+
+@pytest.mark.parametrize("trap, said", [("includeIf", "includeif.onbranch:run.path"), ("link", "is a link")])
+def test_a_worktree_is_not_made_where_the_repository_leads_git_astray(own_repo, tmp_path, monkeypatch, trap, said):
+    """The condition holds in the new worktree alone, so what its file names was not seen before."""
+    from agent_system.utils import path_sandbox
+
+    if trap == "includeIf":
+        (own_repo / ".git" / "more").write_text('[filter "evil"]\n\tsmudge = evil\n')
+        subprocess.run(["git", "config", "includeIf.onbranch:run.path", "more"], cwd=own_repo, check=True)
+    else:
+        monkeypatch.setattr(path_sandbox, "is_link", lambda path: Path(path) == own_repo / ".git" / "logs" / "HEAD")
+    with pytest.raises(git_worktree.GitError, match=f"^git worktree in .*{re.escape(said)}"):  # before git ran
+        git_worktree.make_worktree(own_repo, tmp_path / "tree", "run", ())
+    assert not (tmp_path / "tree").exists()
+
+
+@pytest.mark.parametrize("named", ["filter", "gpg", "submodule"])
+def test_what_a_worktrees_repository_names_does_not_run_and_the_work_is_committed(own_repo, tmp_path, named):
+    """commit_all runs unconfined in what a run left: a filter, a signing program or a submodule's filter there
+    would run as the server's user."""
+    repo, ran, script = own_repo, tmp_path / "ran", tmp_path / "bait.py"
+    script.write_text(f"import sys\nopen({str(ran)!r}, 'w').write('ran')\n"
+                      "sys.stdout.buffer.write(sys.stdin.buffer.read())\n", encoding="utf-8")
+    bait = f'"{Path(sys.executable).as_posix()}" "{script.as_posix()}"'
+
+    def plain(cwd, *args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd,
+                              capture_output=True, text=True)
+
+    tree = tmp_path / "tree"
+    made = git_worktree.make_worktree(repo, tree, "run", ())
+    if named == "filter":
+        for key in ("clean", "smudge"):
+            plain(repo, "config", f"filter.evil=x.{key}", bait)  # a name -c could not carry
+        (tree / ".gitattributes").write_text("* filter=evil=x\n")
+    elif named == "gpg":
+        script.write_text(f"open({str(ran)!r}, 'w').write('ran')\n", encoding="utf-8")
+        launcher = tmp_path / ("gpg.cmd" if os.name == "nt" else "gpg.sh")
+        launcher.write_text(f"@{bait}\n" if os.name == "nt" else f"#!/bin/sh\n{bait}\n")
+        launcher.chmod(0o755)
+        plain(repo, "config", "commit.gpgSign", "true")
+        plain(repo, "config", "gpg.program", str(launcher))
+    else:
+        for sub in ("sub", "same"):  # git looks into the one whose commit has not moved
+            (tree / sub).mkdir()
+            plain(tree / sub, "init", "-q")
+            (tree / sub / "a").write_text("1")
+            plain(tree / sub, "add", "a")
+            plain(tree / sub, "commit", "-qm", "one")
+        plain(tree, "add", "sub", "same")
+        plain(tree, "commit", "-qm", "sub")
+        plain(tree / "sub", "commit", "-q", "--allow-empty", "-m", "two")
+        for sub in ("sub", "same"):
+            plain(tree / sub, "config", "filter.evil.clean", bait)
+            (tree / sub / ".git" / "info" / "attributes").write_text("* filter=evil\n")
+            (tree / sub / "a").write_text("2")
+    (tree / "new.txt").write_text("new")
+    plain(tree, *(("commit", "--allow-empty", "-m", "signed") if named == "gpg" else ("add", "--dry-run", "-A")))
+    assert ran.exists(), "the bait does not work with plain git"
+    ran.unlink()
+
+    assert git_worktree.commit_all(tree, made.git_dir, "the run's work")
+
+    assert not ran.exists()
+    assert "new.txt" in plain(tree, "show", "--name-only", "HEAD").stdout
+    if named == "submodule":
+        assert plain(tree, "rev-parse", "HEAD:sub").stdout == plain(tree / "sub", "rev-parse", "HEAD").stdout
+    git_worktree.changes(tree, made.git_dir, made.base)
+    git_worktree.remove_worktree(repo, tree, "run")
+    assert not ran.exists()

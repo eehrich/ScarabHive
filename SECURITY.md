@@ -73,8 +73,16 @@ make it use the tools it has been granted. Which tools an agent gets is configur
   accidents and is documented as not being a security boundary
   (`src/plugins/terminal/security.py`); the boundary is whether an agent is
   granted the tool at all.
-- Commands running unconfined under the process sandbox mode
-  `danger-full-access`, which is the default.
+- Commands running unconfined where nothing confines them: under the process
+  sandbox mode `danger-full-access`, with `processes.sandbox: off`, and with
+  the default `auto` on a host without a working backend (macOS, Windows
+  before its setup, Linux without a working bubblewrap). The log names the
+  last of these, the Setup panel also `processes.sandbox: off`; a terminal
+  whose own configuration says `danger-full-access` is named by neither.
+- On Windows, git that ScarabHive runs in an agent's folder opening a network
+  share the repository's config or `.git` file names: Windows signs in there as
+  the server's user. Block outgoing SMB (port 445) where agents work on
+  repositories you do not trust.
 - Anything that requires admin rights: administrators can change the
   configuration and enable any tool.
 - Deployments that keep the development values of the shipped
@@ -112,7 +120,7 @@ The shipped configuration gates every agent with a shell (`terminal`,
 (`blender_execute`, `godot_script`) or file access to the whole checkout at
 `admin`: `blender_agent`, `claude_code_agent`, `coder`,
 `coder_explorer`, `coder_reviewer`, `coder_tester`, `file_ops_test_agent`,
-`gamedev`, `gamedev_tester`, `godot_agent`, `skills_agent`,
+`coder_ultra`, `gamedev`, `gamedev_tester`, `godot_agent`, `skills_agent`,
 `skills_agent_multimodal`, `sysadmin_agent`. `state_graph_agent` and
 `state_graph_agent_ui` carry a terminal that a whitelist restricts to one
 analysis script (`state_graph_terminal`: one command per call, started in the
@@ -174,6 +182,12 @@ Remaining limits:
   whose users you would also give a shell. In the provided container, what
   they can reach on disk is the container and what is mounted into it; their
   network access is not restricted.
+- On Linux install bubblewrap (`apt install bubblewrap`): the terminals then
+  confine their commands to the workspace. Without it they run with all the
+  server's user may do. On Windows that takes `agent-cli sandbox setup`, on
+  macOS a `sandbox.mode` of the terminal's own. The Terminal sandbox card of the
+  Setup panel shows what holds; details in the terminal plugin's guide, "What
+  an agent can run". Run the server as a user of its own, not as root.
 
 ## Removing data and decommissioning
 
@@ -214,7 +228,11 @@ Kept by the server, not by person, and not removed with an account:
 - Images and audio files `comfyui` generated: its output folder is shared. The jobs
   with their prompts are removed.
 
-To take an installation out of service, stop the server and delete:
+To take an installation out of service, stop the server. On Windows, if
+`agent-cli sandbox setup` ever ran, run `agent-cli sandbox remove --all` as
+administrator first: it removes the accounts, their passwords and the rights on
+the project folders, and finds them only while the installation is where it was.
+Then delete:
 
 1. the data directory (`data/` or `paths.data_dir` / `AGENT_DATA_DIR`): users,
    sessions, archive, every plugin's stores;

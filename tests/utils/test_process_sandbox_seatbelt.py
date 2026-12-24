@@ -13,6 +13,7 @@ The selection tests at the bottom run everywhere; the rest need macOS.
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import shutil
 import uuid
@@ -61,7 +62,7 @@ def short(path: Path) -> str:
 
 def run(box: ProcessSandbox, *argv: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
     confined = box.confine(list(argv))
-    return subprocess.run(confined.argv, capture_output=True, text=True,
+    return subprocess.run(confined.argv, env=confined.env, capture_output=True, text=True,
                           timeout=60, cwd=cwd)
 
 
@@ -598,7 +599,7 @@ class TestFailClosed:
         stand_in.mkdir()
         backend = sandbox_seatbelt._Seatbelt(sandbox_seatbelt._SANDBOX_EXEC, str(stand_in))
         confined = backend.wrap(ProcessSandbox(mode="read-only"),
-                                ("/bin/sh", "-c", f"rmdir '{stand_in}'"), None)
+                                ("/bin/sh", "-c", f"rmdir '{stand_in}'"), None, os.environ)
         result = subprocess.run(confined.argv, capture_output=True, text=True, timeout=60)
         assert result.returncode != 0
         assert stand_in.is_dir()
@@ -632,6 +633,60 @@ class TestFailClosed:
 
 
 
+class TestTheProfileText:
+    """What needs no Mac: which rules a sandbox gets, and what their patterns match."""
+
+    @pytest.fixture
+    def profile(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(sandbox_seatbelt, "_kernel_path", lambda p: str(p))
+        monkeypatch.setattr(sandbox_seatbelt, "_case_sensitive_ancestor", lambda p: None)
+
+        def of(temp, **settings):
+            argv = sandbox_seatbelt._Seatbelt("/usr/bin/sandbox-exec", str(temp)).wrap(
+                ProcessSandbox(**settings), ("x",), None, {}).argv
+            return argv[argv.index("-p") + 1], [argv[i + 1] for i, a in enumerate(argv) if a == "-D"]
+        return of
+
+    @pytest.mark.parametrize(("below", "denied"), [(True, True), (False, False)])
+    def test_a_read_only_workspace_in_the_temp_directory_is_read_only(self, tmp_path, profile, below, denied):
+        temp = tmp_path / "T"
+        root = temp / "checkout" if below else tmp_path / "checkout"
+        text, params = profile(temp, mode="read-only", workspace_root=root)
+        rule = '(deny file-write* (subpath (param "WORKSPACE_ROOT")))'
+        assert (rule in text, f"WORKSPACE_ROOT={root}" in params) == (denied, denied)
+        assert not denied or text.index(rule) > text.index('(subpath (param "TEMP_DIR"))')
+
+    @pytest.mark.parametrize(("path", "denied"), [
+        ("config", True), ("hooks/pre-commit", True), ("commondir", True), ("modules/lib/commondir", True),
+        ("modules/lib/config", True), ("worktrees/w/config.worktree", True),
+        ("worktrees/w/commondir", False),  # git worktree add writes it
+        ("refs/heads/config", False), ("modules/lib/refs/heads/config", False),
+        ("modules/lib/logs/refs/heads/feature/hooks", False), ("index", False),
+    ])
+    def test_what_a_command_that_may_commit_can_write_in_git(self, tmp_path, profile, path, denied):
+        text, _ = profile(tmp_path / "T", mode="workspace-write", workspace_root=tmp_path / "ws", git_writable=True)
+        block = text[text.index('(literal (param "WORKSPACE_GIT"))'):]
+        held, but, commondir = re.findall(r'regex #"(.+?)"', block)[:3]
+        full = f"/ws/.git/{path}"
+        assert bool(re.search(held, full) and not re.search(but, full) or re.search(commondir, full)) is denied
+
+    def test_the_probe_does_not_trip_over_a_git_file_left_in_the_temp_directory(self, tmp_path, monkeypatch):
+        """Any command may write there; the refusal would stop every later process from confining anything."""
+        temp = tmp_path / "T"
+        (temp / ".git").mkdir(parents=True)
+        (temp / ".git" / "commondir").write_text("elsewhere")
+        ran = []
+        monkeypatch.setattr(sandbox_seatbelt, "_SANDBOX_EXEC", sys.executable)  # any file that is there
+        monkeypatch.setattr(os, "confstr", lambda name: str(temp), raising=False)
+        monkeypatch.setattr(sandbox_seatbelt, "_probe_scratch_parent", lambda: str(tmp_path))
+        monkeypatch.setattr(sandbox_seatbelt, "_kernel_path", lambda p: str(p))
+        monkeypatch.setattr(sandbox_seatbelt, "_case_sensitive_ancestor", lambda p: None)
+        monkeypatch.setattr(sandbox_seatbelt.subprocess, "run", lambda argv, **_: ran.append(argv) or
+                            subprocess.CompletedProcess(argv, 0, b"WROTE\n", b""))
+        assert sandbox_seatbelt._probe_seatbelt() is not None and ran
+        assert [p.name for p in temp.iterdir()] == [".git"], "the probe's own folder stayed"
+
+
 class TestTheFirstConfineIsLogged:
     """``enforcement`` has to reach somebody: the operator, once."""
 
@@ -641,8 +696,8 @@ class TestTheFirstConfineIsLogged:
         def __init__(self, enforcement):
             self.enforcement = enforcement
 
-        def wrap(self, sandbox, argv, cwd):
-            return sandbox_core.ConfinedCommand(argv=("stub", *argv), enforcement=self.enforcement,
+        def wrap(self, sandbox, argv, cwd, env):
+            return sandbox_core.ConfinedCommand(argv=("stub", *argv), env=env, enforcement=self.enforcement,
                                       backend=self.name)
 
     @pytest.fixture(autouse=True)
@@ -667,6 +722,26 @@ class TestTheFirstConfineIsLogged:
         records = [r for r in caplog.records if "process sandbox" in r.getMessage()]
         assert [r.levelname for r in records] == ["INFO"]
         assert "enforcement full" in records[0].getMessage()
+
+
+@pytest.mark.parametrize("mode, named", [("read-only", False), ("workspace-write", True)])
+def test_the_model_reads_what_happens_to_a_repository_macos_cannot_protect(tmp_path, monkeypatch, mode, named):
+    """Told "refused" where the command ran, and "sandboxed" where it was refused."""
+    monkeypatch.setattr(ps, "_host", lambda: "macos")
+    monkeypatch.setattr(sandbox_seatbelt, "_kernel_path", str)
+    bare = tmp_path / ".bare"
+    (bare / "objects").mkdir(parents=True)
+    (bare / "refs").mkdir()
+    (bare / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (tmp_path / ".git").write_text("gitdir: ./.bare\n", encoding="utf-8")
+    sandbox = ProcessSandbox.from_config({"mode": mode}, base=tmp_path)
+    backend = sandbox_seatbelt._Seatbelt("/usr/bin/sandbox-exec", str(tmp_path / "t"))
+    assert sandbox.describe_for_model().startswith("Commands are refused here") is named
+    if named:
+        with pytest.raises(SandboxUnavailable, match="names one inside it"):
+            backend.wrap(sandbox, ("true",), None, {})
+    else:
+        assert backend.wrap(sandbox, ("true",), None, {}).argv
 
 
 class TestSelectionFollowsThePlatform:

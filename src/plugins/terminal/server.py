@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -95,6 +96,33 @@ def _output_size(result: dict[str, Any]) -> str:
     return f"{lines} line{plural}"
 
 
+def _refuse_a_misplaced_sandbox(server_config: ToolServerConfig) -> None:
+    """Unknown keys of a server are ignored. Not this one: a sandbox block nobody reads would leave the terminal
+    unconfined on a host that cannot confine, where the mode it names refuses every command."""
+    def meant(key: object) -> bool:
+        return SequenceMatcher(None, str(key).casefold(), "sandbox").ratio() > 0.8
+
+    for name in ("config", "security", "platform", "limits"):
+        block = getattr(server_config, name, None)
+        for key in block if isinstance(block, dict) else ():
+            if meant(key):
+                raise ValueError(f"{name}.{key} is not read: the sandbox block of a terminal stands beside {name}, "
+                                 f"not in it")
+    for key in getattr(server_config, "model_extra", None) or {}:
+        if key != "sandbox" and meant(key):
+            raise ValueError(f"unknown key {key!r}; did you mean sandbox?")
+
+
+def _switch(block: dict, name: str, default: bool) -> bool:
+    """A quoted "false", or one from a ${VARIABLE}, is a text, and every text counts as true."""
+    value = block.get(name)
+    if value is None:
+        return default
+    if not isinstance(value, bool):
+        raise ValueError(f"security.{name} must be true or false, not {value!r}")
+    return value
+
+
 class TerminalServer(SchemaBasedToolServer):
     """Terminal tool server for executing shell commands, each in its own ``bash -c``.
 
@@ -118,14 +146,16 @@ class TerminalServer(SchemaBasedToolServer):
         """
         super().__init__(name, system_config, server_config)
 
+        _refuse_a_misplaced_sandbox(server_config)
+
         # Extract security configuration
         security_config = getattr(server_config, 'security', {})
         if isinstance(security_config, dict):
             whitelist = security_config.get('whitelist')
             blacklist = security_config.get('blacklist')
-            allow_command_chains = security_config.get('allow_command_chains', True)
+            allow_command_chains = _switch(security_config, 'allow_command_chains', True)
             extra_dangerous_patterns = security_config.get('dangerous_patterns')
-            pass_secrets_env = bool(security_config.get('pass_secrets_env', False))
+            pass_secrets_env = _switch(security_config, 'pass_secrets_env', False)
         else:
             whitelist = None
             blacklist = None
@@ -161,7 +191,10 @@ class TerminalServer(SchemaBasedToolServer):
         # that segment into the cage path twice, so resolve it once, here --
         # the sandbox gets it as written as well: over a link, that is the path
         # the person names in a prompt, and it has to exist in there.
-        if initial_cwd:
+        if initial_cwd is not None:
+            if not str(initial_cwd).strip():
+                raise ValueError("platform.initial_cwd is empty (an unset ${VARIABLE}?); name a folder, or leave the "
+                                 "key out for the one the server was started in")
             start = Path(initial_cwd).absolute()
             initial_cwd = str(start.resolve())
         else:

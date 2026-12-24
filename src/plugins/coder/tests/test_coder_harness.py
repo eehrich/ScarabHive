@@ -628,6 +628,7 @@ def test_the_coders_shell_can_commit_where_it_is_confined(config, monkeypatch):
     monkeypatch.setattr(server, "configured_default", lambda path=None: "auto")
     monkeypatch.setattr(process_sandbox, "_select_backend", lambda: sandbox_bwrap._Bubblewrap("/usr/bin/bwrap"))
     monkeypatch.setattr(process_sandbox, "_host", lambda: "linux")
+    monkeypatch.setattr("agent_system.utils.sandbox_bwrap._is_out_of_the_question", lambda: False)
     shell = TERMINAL(name="coder_shell", system_config=config,
                      server_config=get_tool_server_config("coder_shell", config))
     assert (shell.sandbox.mode, shell.sandbox.git_writable) == ("workspace-write", True)

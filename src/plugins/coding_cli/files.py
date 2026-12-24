@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+from agent_system.utils import safe_git
 from agent_system.utils.proctree import run_bounded
 from agent_system.paths import data_path
 from .constants import SAVE_ATTEMPTS
@@ -180,7 +181,7 @@ def _init_repo(path: Path, message: str) -> bool:
     # No template, hook, fsmonitor or signing of the operator's git (run._pinned): they would run programs in this
     # process, with its keys, or wait for a passphrase.
     git = ["git", "-c", "user.name=coding_cli", "-c", "user.email=coding_cli@localhost", "-c", "commit.gpgsign=false",
-           "-c", f"core.hooksPath={path / '.git' / 'coding_cli-no-hooks'}", "-c", "core.fsmonitor=false",
+           *safe_git.PINS,
            "-C", str(path)]
     try:
         for args in (["init", "-q", "--template="], ["commit", "-q", "--allow-empty", "-m", message]):

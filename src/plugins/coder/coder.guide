@@ -79,7 +79,9 @@ every other plugin -- so one relative path names the
 same file in both. On Linux with bubblewrap the shell writes only below that
 directory, its repository included (@{tt}sandbox.git_writable@{utt}, so that
 the coder can commit when asked; started in a linked worktree it needs the main repository's .git in
-@{tt}sandbox.writable_roots@{utt}). Elsewhere it is not sandboxed: it
+@{tt}sandbox.writable_roots@{utt}). So it does on Windows once
+@{tt}agent-cli sandbox setup@{utt} ran, in the folders set up; in any other its
+commands are refused then. Elsewhere it is not sandboxed: it
 runs what an admin could run there. Its blacklist (@{tt}rm -rf /@{utt},
 @{tt}git push@{utt}, @{tt}git reset --hard@{utt}, @{tt}git checkout --@{utt},
 @{tt}git clean -@{utt} and a few more) is a guard against typos, not a
@@ -459,7 +461,7 @@ Key | Value | Default in code
 platform.initial_cwd | null (where the command was started) | where the command was started
 security.blacklist | rm -rf /, dd if=, mkfs, chmod 777, git push, git reset --hard, git checkout --, git clean - | none
 security.allow_command_chains | true | true
-sandbox.git_writable | true: where the shell is confined (Linux with bubblewrap) it can still commit | false
+sandbox.git_writable | true: where the shell is confined (Linux with bubblewrap, Windows after a setup) it can still commit | false
 limits.max_output_size_kb | 60 | 60
 limits.default_timeout_seconds | 300 | 300
 limits.max_timeout_seconds | 1800 | 3600

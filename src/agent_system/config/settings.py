@@ -166,6 +166,7 @@ def load_settings(config_path: Optional[str] = None) -> AgentSystemConfig:
         raise
     cfg._source_path = str(cfg_path)
     environment.user_store = cfg.auth.database_path
+    environment.session_archive = str(cfg.session_archive.archive_path or "")
     if AUTH_REQUIRED_BY_WAKER:
         cfg.auth.enabled = True  # a woken run judges its user as the API that woke it does
     _report_dropped_llm_params(data, cfg)

@@ -133,7 +133,7 @@ function renderSandbox(sandbox, writable) {
         : html`${badge('danger', 'Fix')} ${sandbox.missing}`;
   update($('sandbox'), html`<p>${state}</p>
   <p class="pk-help">A terminal whose configuration names its own sandbox mode keeps it. The running API
-    applies a change at its next restart, a new agent-cli run at once.</p>
+    applies a change, and what was installed on this machine for it, at its next restart; a new agent-cli run at once.</p>
   ${writable === false ? '' : html`<div><button type="button" class="pk-btn pk-btn--sm" id="sandboxSwitch"
     data-setting="${off ? 'auto' : 'off'}">${off ? 'Turn the sandbox on' : 'Turn the sandbox off'}</button></div>`}`);
 }

@@ -64,8 +64,10 @@ taught the model this machine's paths, which no prompt can carry.
 from __future__ import annotations
 
 import functools
+import json
 import logging
 import os
+import re
 import stat
 import sys
 from dataclasses import dataclass, replace
@@ -79,19 +81,40 @@ logger = logging.getLogger(__name__)
 #: The installation's private files. No plugin path reaches them, whatever the
 #: roots allow -- a root on the repository (".") or above it would otherwise
 #: hand them out:
-#:   config/*.env               the secrets (local.env, secrets.env)
+#:   config/*.env*              the secrets (local.env, secrets.env), their backups and temp files (credential_name)
+#:   .env*                      in the installation's own folder: docker compose's and direnv's
 #:   paths.secrets_file         the installation's own secrets file outside the checkout (private_files)
 #:   data/users.db              the user store (password hashes), with its -wal/-shm/-journal
 #:                              -- or wherever auth keeps it
 #:   data/sessions/             every user's conversations (AGENT_SESSION_STORAGE_PATH when set)
 #:   data/session_archive/      the same, archived (beside the sessions)
+#:   data/session_files/        what agents handed to a person in a session (beside the sessions)
 #:   data/message_debugger/     every LLM request and answer of every user
+#:   data/run_events/           what every run was asked and answered, in short
+#:   data/file_checkpoints/     what files held before a run changed them (beside the sessions)
+#:   data/mcp_client/oauth/     the sign-ins at remote MCP servers
+#:   data/coding_cli/agy_home/  the home of a coding CLI: its sign-in and conversations
 SECRETS_DIR = PROJECT_ROOT / "config"
 USERS_DB = Path("users.db")
 SESSIONS_DIR = Path("sessions")
 ARCHIVE_DIR = Path("session_archive")
+SESSION_FILES_DIR = Path("session_files")
+CHECKPOINTS_DIR = Path("file_checkpoints")
 DEBUGGER_DIR = Path("message_debugger")
 _DB_COMPANIONS = ("", "-wal", "-shm", "-journal")
+#: Private folders of plugins and of the core that have no setting of their own.
+_MORE_IN_DATA = (Path("run_events"), Path("mcp_client", "oauth"))
+#: The private places of a process that started this one with another data directory (hand_on_places).
+HANDED_ON_ENV = "HIVE_PRIVATE_PLACES"
+_TEMPLATES = (".example", ".sample", ".template", ".dist")
+_CREDENTIALS = re.compile(r"\.env(?!ironment)")  # not prod.environments.yaml
+
+
+def credential_name(name: str) -> bool:
+    """Whether a file of this name in config/ holds credentials: local.env, but also local.env.bak, local.env~ and
+    the atomic writer's .local.env.<hex>.tmp. Not a template (secrets.env.example)."""
+    name = name.lower()
+    return _CREDENTIALS.search(name) is not None and not name.endswith(_TEMPLATES)
 
 
 #: Reparse points that lead elsewhere: a symlink, and a junction -- which ``is_symlink()`` does not report
@@ -100,10 +123,10 @@ _LINK_TAGS = frozenset(getattr(stat, name) for name in ("IO_REPARSE_TAG_SYMLINK"
                        if hasattr(stat, name))
 
 
-def is_link(path: Path | str) -> bool:
+def is_link(path: Path | str | os.DirEntry[str]) -> bool:
     """Whether ``path`` itself is a symlink or a junction; False when it is not there."""
-    try:
-        info = os.lstat(path)
+    try:  # Windows answers for an entry of a listing from the listing
+        info = path.stat(follow_symlinks=False) if isinstance(path, os.DirEntry) else os.lstat(path)
     except (OSError, ValueError):
         return False
     return stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) in _LINK_TAGS
@@ -183,29 +206,102 @@ def private_places() -> tuple[Path, Path, tuple[Path, ...]]:
     call: the data directory, the session store and the user store's place are
     configurable. A message_debugger db_path set outside its folder is not known
     here (its config lives with the plugin)."""
+    from agent_system.config import environment
+
     data = PROJECT_ROOT / data_path()
     sessions = Path(os.getenv("AGENT_SESSION_STORAGE_PATH") or data / SESSIONS_DIR)
-    folders = (sessions, sessions.parent / ARCHIVE_DIR, data / SESSIONS_DIR, data / ARCHIVE_DIR, data / DEBUGGER_DIR)
+    folders = tuple(home / name for home in (sessions.parent, data)
+                    for name in (ARCHIVE_DIR, SESSION_FILES_DIR, CHECKPOINTS_DIR))
+    folders += (sessions, data / SESSIONS_DIR, data / DEBUGGER_DIR, *(data / name for name in _MORE_IN_DATA))
+    if environment.session_archive:
+        folders += (PROJECT_ROOT / resolve_data_path(environment.session_archive),)
+    coding_cli = os.path.expanduser(os.getenv("CODING_CLI_DATA_ROOT", "").strip()) or data / "coding_cli"
+    folders += (PROJECT_ROOT / coding_cli / "agy_home", *handed_on_places()[0])
     if os.name == "nt":  # the passwords of the Windows sandbox's accounts, which the server's user can read
         from agent_system.utils.windows_sandbox import keys_dir
+        keys = keys_dir()
         # os.path, not Path.is_dir: that raises for a user whom the state directory is closed to
-        folders += (keys_dir(),) if os.path.isdir(keys_dir()) else ()  # only where it was set up
+        folders += (keys,) if os.path.isdir(keys) else ()  # only where it was set up
     return SECRETS_DIR, _user_store(), tuple(dict.fromkeys(folders))
 
 
 def private_files() -> tuple[Path, ...]:
-    """The secrets files outside config/ (``paths.secrets_file``) this process was told of -- private as long as it
-    runs, since it holds their values."""
+    """The secrets files outside config/ this process was told of (``paths.secrets_file``, those beside a master
+    config kept elsewhere) -- private as long as it runs, since it holds their values -- and those handed on."""
     from agent_system.config import environment  # lazily, as the auth package above
 
-    return environment.named_secrets_files()
+    return tuple(dict.fromkeys((*environment.named_secrets_files(), *environment.other_secrets_files(),
+                                *handed_on_places()[1])))
+
+
+def _copy_of(name: str, private: str) -> bool:
+    """Whether a file of this *name* beside the credential file *private* is a backup or a temp file of it."""
+    return credential_name(private) and private.lower() in name.lower() and credential_name(name)
+
+
+def _names_in(folder: Path) -> list[str]:
+    try:
+        return os.listdir(folder)
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+
+
+def copies_beside(file: Path) -> tuple[Path, ...]:
+    """The backups and temp files of the credential file *file* that are there now. Raises where its folder does not
+    list."""
+    names = _names_in(file.parent) if credential_name(file.name) else []
+    return tuple(file.parent / name for name in sorted(names) if name != file.name and _copy_of(name, file.name))
+
+
+def installation_env_files() -> tuple[Path, ...]:
+    """The ``.env``, ``.envrc`` and their kin in the installation's own folder that are there now. Raises where it
+    does not list."""
+    return tuple(PROJECT_ROOT / name for name in sorted(_names_in(PROJECT_ROOT))
+                 if _installation_env(name) and (PROJECT_ROOT / name).is_file())
+
+
+def _installation_env(name: str) -> bool:
+    return name.lower().startswith(".env") and credential_name(name)
+
+
+def hand_on_places() -> str:
+    """This process's private places for HANDED_ON_ENV of a process that gets another data directory: there they
+    would be ordinary files, and an agent in it could read the installation's users and conversations."""
+    _, users_db, folders = private_places()
+    files = (*(f"{users_db}{suffix}" for suffix in _DB_COMPANIONS), *private_files())
+    return json.dumps([[os.path.abspath(p) for p in folders], [os.path.abspath(p) for p in files]])
+
+
+def handed_on_places() -> tuple[tuple[Path, ...], tuple[Path, ...]]:
+    """(folders, files) from HANDED_ON_ENV; both empty where nothing was handed on."""
+    return _parsed_places(os.environ.get(HANDED_ON_ENV, ""))
+
+
+@functools.lru_cache(maxsize=2)
+def _parsed_places(text: str) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
+    if not text:
+        return (), ()
+    folders, files = json.loads(text)  # raises where it is damaged: better no command than an open store
+    return tuple(map(Path, folders)), tuple(map(Path, files))
+
+
+def _private_names() -> frozenset[str]:
+    """The names the private places go by, as configured and as resolved. might_be_private runs for every entry of
+    a walk, so they are worked out once per state of the settings they come from."""
+    from agent_system.auth import database
+    from agent_system.config import environment
+
+    return _names_for((PROJECT_ROOT, str(data_path()), os.environ.get("AGENT_SESSION_STORAGE_PATH"),
+                       os.environ.get("CODING_CLI_DATA_ROOT"), os.environ.get(HANDED_ON_ENV),
+                       getattr(database._db, "db_path", None), environment.user_store, environment.session_archive,
+                       tuple(environment._named_files), tuple(environment._other_files)))
 
 
 @functools.lru_cache(maxsize=8)
-def _private_file_names(files: tuple[str, ...]) -> frozenset[str]:
-    """The names a private file goes by, as named and as resolved -- once per set of files: might_be_private runs
-    for every entry of a walk."""
-    return frozenset(os.path.basename(f).lower() for f in (*files, *(_canonical(f) or f for f in files)))
+def _names_for(settings: tuple[object, ...]) -> frozenset[str]:
+    _, _, folders = private_places()
+    places = [str(place) for place in (*folders, *private_files())]
+    return frozenset(os.path.basename(p).lower() for p in (*places, *(_canonical(p) or p for p in places)))
 
 
 def _private_files() -> tuple[str, ...]:
@@ -229,12 +325,15 @@ def private_folders() -> tuple[str, ...]:
 def might_be_private(name: str) -> bool:
     """A cheap test on one name of a directory walk: only these can be private,
     so only these are resolved (is_secret)."""
-    name = name.lower()
-    if ".env" in name or name.startswith(USERS_DB.name) or name in (SESSIONS_DIR.name, ARCHIVE_DIR.name, DEBUGGER_DIR.name, "keys"):
-        return True
-    if name in _private_file_names(tuple(map(str, private_files()))):
+    name = _bare(name.lower())
+    if ".env" in name or name.startswith(USERS_DB.name) or name in _private_names():
         return True
     return name.startswith(_user_store().name.lower())  # one auth keeps under a name of its own
+
+
+def _bare(part: str) -> str:
+    """A part of a path as Windows opens it: ``local.env.``, ``local.env `` and ``local.env::$DATA`` are local.env."""
+    return part.split(":", 1)[0].rstrip(" .")
 
 
 def _folded(path: str) -> str:
@@ -249,21 +348,25 @@ def is_secret(path: Path | str) -> bool:
     lies in one of the private directories.
 
     Judged on the canonical path, so a symlink, ``..`` or an 8.3 short name
-    pointing at one counts. Windows opens ``local.env.``, ``local.env `` and
-    ``local.env::$DATA`` as local.env: trailing dots and spaces and a stream
-    suffix are dropped before the name is read.
+    pointing at one counts. Resolving also cleans the parts of a Windows path
+    that are there; ``_bare`` those that are not (``session_archive./x``).
     """
     full = _canonical(path)
     if full is None:
         return False
-    parent, name = os.path.split(_folded(full))
-    name = name.split(":", 1)[0].rstrip(" .")
+    drive, below = os.path.splitdrive(_folded(full))
+    parts = below.split(os.sep)
+    first = 1 if os.name == "nt" else len(parts) - 1
+    parent, name = os.path.split(drive + os.sep.join([*parts[:first], *map(_bare, parts[first:])]))
     secrets, users_db, folders = _private_places()
     secrets, users_db, folders = _folded(secrets), _folded(users_db), tuple(map(_folded, folders))
     cleaned = os.path.join(parent, name)
-    return ((parent == secrets and name.endswith(".env"))
+    return ((parent == secrets and credential_name(name))
+            or (_installation_env(name) and parent == _folded(_canonical(PROJECT_ROOT) or "")
+                and not os.path.isdir(cleaned))  # a virtual environment may be called .env
             or any(cleaned == users_db + suffix for suffix in _DB_COMPANIONS)
-            or any(cleaned == _folded(file) for file in _private_files())
+            or any(cleaned == file or (parent == os.path.dirname(file) and _copy_of(name, os.path.basename(file)))
+                   for file in map(_folded, _private_files()))
             or any(_within(cleaned, folder) for folder in folders))
 
 

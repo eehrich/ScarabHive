@@ -81,6 +81,19 @@ def user_path(value: str | os.PathLike[str]) -> Path:
     return path if path.is_absolute() else launch_dir() / path
 
 
+def use_config(path: str) -> None:
+    """``--config``: every load in this process that names no config of its own reads *path* from here on, and so do
+    the processes it starts."""
+    os.environ["AGENT_CONFIG_PATH"] = path
+
+
+def python_path(*first: str | os.PathLike[str]) -> str:
+    """PYTHONPATH for a Python that starts in a folder agents write: *first*, then this process's own. Python takes an
+    empty or relative entry from the folder it starts in, ahead of its own library; here it stays where it led."""
+    own = os.environ.get("PYTHONPATH", "").split(os.pathsep)
+    return os.pathsep.join([*map(str, first), *(str(launch_dir() / entry) for entry in own if entry)])
+
+
 def enter_project() -> Path:
     """Run the rest of the process from the repository; return where it began.
 

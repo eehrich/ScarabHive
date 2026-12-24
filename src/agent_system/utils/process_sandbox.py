@@ -10,8 +10,9 @@ correct, and it leaves only two settings: the tool is granted or it is not.
 This adds the third: granted AND confined. Not by inspecting the command —
 by handing the kernel a process that cannot reach outside its workspace.
 
-The contract, one line: ``confine(argv)`` returns the argv to spawn INSTEAD of
-yours, wrapped so the process and everything it spawns runs confined. When no
+The contract, one line: ``confine(argv, env=...)`` returns the argv and the
+environment to spawn INSTEAD of yours, wrapped so the process and everything it
+spawns runs confined. When no
 backend can enforce the requested mode it RAISES. It never returns the argv
 unconfined — a sandbox that silently degrades is worse than none, because the
 caller stops checking.
@@ -21,7 +22,7 @@ Modes describe file effects only. The network stays open unless
 namespace of its own per command, loopback only, plus a seccomp filter that
 refuses every socket family a network namespace does not separate (AF_VSOCK
 reached the VM host through ``--unshare-net``, measured). Linux on x86_64 and
-aarch64 so far; refused on macOS.
+aarch64 so far; refused on macOS and Windows.
 No syscall or device restrictions are expressed here; claiming them would be a
 lie the vocabulary cannot keep. Reads stay allowed everywhere unless ``readable_roots`` lists where -- except
 the installation's private places (``path_sandbox.private_places``: the
@@ -37,8 +38,8 @@ them is refused, not confined loosely.
 ``readable_roots`` narrows reads in both confining modes, as Codex does: the
 process then reads the system's own directories (``sandbox_bwrap._PLATFORM_READ_ROOTS``,
 what a shell and its tools need to start), the workspace, and these roots --
-nothing else. Not set, it reads everywhere as before. Linux only so far; on
-macOS it is refused (see ``sandbox_seatbelt._Seatbelt.wrap``).
+nothing else. Not set, it reads everywhere as before. Linux only so far;
+refused on macOS and Windows (``unsupported_settings`` of each backend).
 
 Both confining modes leave the process what it needs to run at all: the
 harmless devices (``/dev/null`` and friends, its terminal, pseudo-terminals it
@@ -64,15 +65,15 @@ backends do close: the ``.git`` of the workspace, whose hooks and config the
 next unconfined ``git`` would run, is read-only as a whole, so a confined
 command reads the repository and does not commit. ``git_writable: true`` opens
 it for a consumer that has to commit; then only the hooks and config stay
-read-only, in their place, and that is no boundary: a ``.git/commondir`` a
-command writes sends the next git to a directory of the command's own
-(measured). Repositories below the workspace root are not covered either way.
+read-only, in their place, and under bubblewrap that is no boundary: a
+``.git/commondir`` a command writes sends the next git to a directory of the
+command's own (measured). Repositories below the workspace root are not covered either way.
 What the modes hold is the process and everything it spawns.
 
 **The default** -- a ``sandbox:`` block that names no mode, or none at all --
 is ``processes.sandbox`` in the master config (``default_mode``): ``auto``
-confines in ``workspace-write`` where a backend holds fully (Linux with a
-working bubblewrap), and elsewhere runs the command unconfined and says once,
+confines in ``workspace-write`` on Linux with a working bubblewrap and on
+Windows once it was set up, and elsewhere runs the command unconfined and says once,
 in the log and in the Setup panel, what is missing. ``off`` runs unconfined
 without saying so: the installation chose it. A mode a block names is never
 downgraded: no backend, the command is refused. The default does not refuse,
@@ -84,6 +85,11 @@ Layout: ``sandbox_core`` (the shared types, the private places, why no backend
 is usable) ← ``sandbox_git`` (the ``.git`` rules) ← ``sandbox_bwrap`` and
 ``sandbox_seatbelt`` (one backend each, with its probe) ← this module
 (``ProcessSandbox``, the defaults, the backend choice).
+
+A caller builds its sandbox with ``ProcessSandbox.from_config`` (the constructor resolves and checks nothing), gives
+``default`` the setting of the config it runs with, logs ``unconfined_because`` (``warn_once``), and spawns what
+``confine`` returns: its argv with its environment, the same ``cwd``, in a process group of its own. ``confine`` may
+probe the host and read files -- not on an event loop.
 
 Policy travels with the call, not with the backend: two callers may confine
 under different modes at the same instant, and an approved escalation is just
@@ -105,13 +111,14 @@ from .sandbox_core import (
     SANDBOX_MODES,
     ConfinedCommand,
     Enforcement,
+    ProbeDidNotRun,
     SandboxMode,
     SandboxUnavailable,
     _refuse_sandbox_owned,
     _unusable,
     _within,
 )
-from .sandbox_git import _git_is_writable, _is_git_directory
+from .sandbox_git import _git_access, _is_git_directory
 from .sandbox_seatbelt import _Seatbelt
 
 logger = logging.getLogger(__name__)
@@ -237,7 +244,10 @@ class ProcessSandbox:
         if not network and mode == "danger-full-access":
             raise ValueError("network_access: false needs a confining mode (read-only or "
                              "workspace-write); under danger-full-access it would hold nothing")
-        root = resolved(start / str(cfg.get("workspace_root") or "."))
+        named = cfg.get("workspace_root")
+        if named is not None and not (isinstance(named, str) and named.strip()):
+            raise ValueError(f"workspace_root must be a folder, not {named!r} (an unset ${{VARIABLE}}?)")
+        root = resolved(start / (named or "."))
         writable = listed("writable_roots") if cfg.get("writable_roots") is not None else ()
         if any(folder == Path(folder.anchor) for folder in writable):
             raise ValueError("writable_roots may not hold the root of the file system; list the folders in it")
@@ -309,18 +319,24 @@ class ProcessSandbox:
                     f"of them could turn it elsewhere. Refusing to run the command. It leads to {real} now: if that is the "
                     f"folder you mean, configure that path.")
 
-    def confine(self, argv: Sequence[str], *, cwd: Path | str | None = None) -> ConfinedCommand:
-        """Return the argv to spawn instead of ``argv``.
+    def confine(self, argv: Sequence[str], *, cwd: Path | str | None = None,
+                env: Mapping[str, str] | None = None) -> ConfinedCommand:
+        """Return the argv and the environment to spawn instead of ``argv`` and *env* (None: this process's own).
 
         Raises:
             SandboxUnavailable: the mode requires enforcement and no backend
                 on this host can provide it.
         """
         argv = tuple(argv)
+        env = dict(os.environ if env is None else env)
         if not self.confines:
-            return ConfinedCommand(argv=argv, enforcement="none", backend="none")
+            return ConfinedCommand(argv=argv, env=env, enforcement="none", backend="none")
 
-        backend = _select_backend()
+        try:
+            backend = _select_backend()
+        except ProbeDidNotRun as exc:
+            raise SandboxUnavailable(f"whether this host can confine a command could not be checked ({exc}); refusing "
+                                     f"to run it unconfined. The next command checks again.") from exc
         if backend is None:
             why = f" ({sandbox_core._backend_problem})" if sandbox_core._backend_problem else ""
             raise SandboxUnavailable(
@@ -336,7 +352,7 @@ class ProcessSandbox:
                     f"network_access: false is set, but this host cannot cut the network: {problem}; "
                     f"refusing to run the command.")
         self._check_folders()
-        confined = backend.wrap(self, argv, cwd)
+        confined = backend.wrap(self, argv, cwd, env)
         _announce(confined, self.mode)
         return confined
 
@@ -355,26 +371,26 @@ class ProcessSandbox:
             return (f"Commands are refused here: sandbox mode {self.mode} is set, and "
                     f"this host has no sandbox backend.")
         windows = _host() == "windows"
+        denied = 'fail ("Read-only file system")' if enforcement == "full" else "fail with a permission error"
         temp = ("the temp directory (TEMP), which the project's commands share" if windows else
                 "$TMPDIR, which is shared with the user's other programs (partial "
-                "confinement)" if enforcement == "partial" else "a private /tmp")
+                "confinement)" if enforcement == "partial" else "a private /tmp, empty for every command")
         hidden = (" This installation's credential files, user store and session "
                   "stores are hidden from them.")
+        if _host() != "macos":  # its processes are in no namespace and no job
+            hidden += " What a command leaves running ends with it; run a server as a background command."
+        writable = list(map(str, self.writable))
         if windows:
-            from agent_system.utils.windows_sandbox import unsupported_settings
+            from agent_system.utils.windows_sandbox import unsupported_settings, writable_folders
+            writable = writable_folders(self)
             if refused := unsupported_settings(self):
                 return (f"Commands are refused here: the Windows sandbox does not support "
                         f"{' and '.join(refused)} yet.")
-            hidden += (" They run as a Windows account of their own: the user's profile, registry and credentials are "
+            hidden += (" So is every other file directly in the installation's config folder and beside its user store. "
+                       "They run as a Windows account of their own: the user's profile, registry and credentials are "
                        "not theirs, HOME is a folder of the sandbox.")
-        unsupported = [name for name, set_ in (("readable_roots", self.readable_roots is not None),
-                                                ("network_access: false", not self.network_access),
-                                                ("a git directory in writable_roots", bool(self.git_directories)))
-                       if set_]
-        if unsupported and _host() == "macos":
-            return (f"Commands are refused here: {' and '.join(unsupported)} "
-                    f"{'are' if len(unsupported) > 1 else 'is'} set, and this host's "
-                    "sandbox backend (macOS) does not support it yet.")
+        if _host() == "macos" and (refused := sandbox_seatbelt.unsupported_settings(self)):
+            return f"Commands are refused here: the macOS sandbox does not support {' and '.join(refused)} yet."
         if not self.network_access:
             hidden += (" They have no network access: each command has a loopback of its own, so a "
                        "server one command starts is unreachable from the next.")
@@ -384,24 +400,29 @@ class ProcessSandbox:
                        + "; other paths do not exist for them.")
         if self.mode == "read-only":
             return (f"Commands run sandboxed (read-only): they cannot modify files "
-                    f"except in {temp}; writes fail with a permission error.{hidden}")
-        git = ("the git hooks and config of the workspace's repository"
-               if _git_is_writable(self) else
-               "the workspace's .git (git reads there, but add, commit, checkout and stash fail)")
+                    f"except in {temp}; other writes {denied}.{hidden}")
+        git = {"held": ", and so do writes to the git hooks and config of the workspace's repository.",
+               "open": ".",
+               "read": (", and so do writes to the .git of the workspace's repository (git reads there, but add, "
+                        "commit, checkout and stash fail)."),
+               "none": ". The .git of the workspace's repository does not exist for them: git does not work there.",
+               }[_git_access(self)]
         return (f"Commands run sandboxed (workspace-write): they can modify files "
-                f"only under {', '.join(map(str, self.writable))} and in {temp}; other writes fail "
-                f"with a permission error, and so do writes to {git}.{hidden}")
+                f"only under {', '.join(writable)} and in {temp}; other writes "
+                f"{denied}{git}{hidden}")
 
 
 def expected_enforcement() -> "Enforcement | None":
     """The enforcement a confining mode gets on this host, without probing.
 
-    By platform, like the backend choice itself. A backend that then fails
-    its probe refuses every command -- it never runs one less confined than
-    this says.
+    By platform, like the backend choice itself, and None where a look tells
+    that there is none. A backend that then fails its probe refuses every
+    command -- it never runs one less confined than this says.
     """
     if _host() == "windows":
         return "partial" if _select_backend() is not None else None  # reads one file
+    if _host() == "linux" and sandbox_bwrap._is_out_of_the_question():
+        return None
     return {"macos": _Seatbelt.enforcement,
             "linux": _Bubblewrap.enforcement}.get(_host())
 
@@ -415,8 +436,12 @@ def configured_default(config_path: Path | str | None = None) -> str:
     (a plugin's agents/*.yaml) cannot turn confinement off. ``auto`` where it is not set or the config
     does not read: the stricter of the two."""
     try:
+        from agent_system.config.environment import environment_at_restart, expand_env
         from agent_system.config.layers import master_path, master_section
-        section = master_section(master_path(str(config_path) if config_path else None), "processes")
+        path = master_path(str(config_path) if config_path else None)
+        section = master_section(path, "processes")
+        if "${" in str(section):
+            section = expand_env(section, environ=environment_at_restart(str(path)))
     except Exception:  # noqa: BLE001 - the start reports a broken config; here the stricter default holds
         logger.debug("processes.sandbox not read, auto holds", exc_info=True)
         return "auto"
@@ -433,7 +458,10 @@ def default_mode(setting: str) -> tuple[SandboxMode, str]:
     if setting == "off":
         return "danger-full-access", ""
     host = _host()
-    if host in ("linux", "windows") and _select_backend() is not None:
+    try:
+        if host in ("linux", "windows") and _select_backend() is not None:
+            return "workspace-write", ""
+    except ProbeDidNotRun:  # each command asks again, and is refused as long as the check cannot run
         return "workspace-write", ""
     if host in ("linux", "windows"):
         missing = sandbox_core._backend_problem or "no sandbox backend"
@@ -467,8 +495,7 @@ def _announce(confined: ConfinedCommand, mode: str) -> None:
     _announced.add(key)
     if confined.enforcement == "partial":
         logger.warning(
-            "process sandbox: %s confines %s with PARTIAL enforcement -- see the "
-            "backend's differences in agent_system/utils/process_sandbox.py",
+            "process sandbox: %s confines %s with PARTIAL enforcement -- see Confinement in the terminal's guide",
             confined.backend, mode)
     else:
         logger.info("process sandbox: %s confines %s, enforcement %s",
@@ -513,7 +540,8 @@ def _select_backend():
 
 
 def reset_backend_cache() -> None:
-    """Forget the probed backend. For tests, and after installing one."""
+    """Forget the probed backend. For tests: one installed later is taken at the next start, by terminals that are
+    built then."""
     global _backend_cache
     _backend_cache = ...
     sandbox_core._backend_problem = ""

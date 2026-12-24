@@ -16,7 +16,7 @@ from typing import List, Optional
 from fastapi import HTTPException, Request
 from pydantic import BaseModel
 
-from agent_system.paths import PROJECT_ROOT
+from agent_system.paths import PROJECT_ROOT, python_path
 from agent_system.plugins.schema_router import create_schema_router
 from agent_system.ui.resources import ui_templates
 
@@ -41,7 +41,7 @@ def spawn_run(suite_path: str, run_id: str, arms: Optional[List[str]], system_co
     for arm in arms or []:
         args += ["--arm", arm]
     env = dict(os.environ)
-    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(PROJECT_ROOT / "src"), env.get("PYTHONPATH")]))
+    env["PYTHONPATH"] = python_path(PROJECT_ROOT / "src")
     # The configuration this API runs on, also when it was named on its command line: the runner and its
     # agent runs must read the same one -- and store the run where this panel reads it.
     source = getattr(system_config, "_source_path", None)

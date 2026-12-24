@@ -320,6 +320,40 @@ class TestSubAgentSessions:
         assert spawned == []
 
 
+@pytest.mark.parametrize("own", [True, False])
+def test_a_woken_run_works_where_and_with_what_its_session_did(store, tmp_path, monkeypatch, own):
+    """Started in the checkout, its terminals had the whole installation for a workspace, under another config. A
+    session another process ran is not moved into this one's folder; which config it had is not recorded, so it gets
+    the one named here, not the default, which may allow more."""
+    from agent_system import paths
+    from agent_system.core.session_presence import process
+    started = {}
+
+    def popen(command, **options):
+        started.update(options, command=command)
+        raise OSError("not in a test")
+    monkeypatch.setattr(process.own_console, "popen_outliving", popen)
+    monkeypatch.setattr(process, "_wake_log", lambda: subprocess.DEVNULL)
+    monkeypatch.setattr(process, "launch_dir", lambda: tmp_path)
+    monkeypatch.setattr(process, "_ran_here", set())
+    monkeypatch.setenv("AGENT_CONFIG_PATH", "/etc/hive/config.yaml")
+    monkeypatch.setenv("PYTHONPATH", os.pathsep + "lib")
+    paths.use_config("/etc/hive/strict.yaml")
+    if own:
+        assert store.hold("s1", USER, "coder")
+        store.release("s1", USER)
+    with pytest.raises(OSError, match="not in a test"):
+        process.spawn_wake("s1", USER, 0)
+    assert started["cwd"] == (tmp_path if own else process.PROJECT_ROOT)
+    assert started["env"]["AGENT_CONFIG_PATH"] == "/etc/hive/strict.yaml"
+    assert os.path.isabs(started["env"]["PYTHONPATH"]) and os.pathsep not in started["env"]["PYTHONPATH"]
+    assert started["command"].index("-P") < started["command"].index("-m"), "its folder is one commands write"
+    monkeypatch.setattr(process, "launch_dir", lambda: tmp_path / "gone")
+    with pytest.raises(OSError):
+        process.spawn_wake("s1", USER, 0)
+    assert started["cwd"] == process.PROJECT_ROOT
+
+
 def test_the_suite_never_starts_a_real_wake(store, tmp_path):
     # Waking means starting agent-cli: a real run with real LLM calls. The
     # guard for that sits in the root conftest, over every test in the suite;

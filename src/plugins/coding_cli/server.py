@@ -221,6 +221,9 @@ class CodingCliServer(RunRequest, RunSweep, RunRecords, RunLifecycle, RunEnding,
         # project made after the start is a workdir at once, without a line of configuration for each.
         self.workdirs: dict[str, dict] = {}
         self._workdir_patterns: list[tuple[str, dict]] = []
+        # Where the folders led at the start: an agent that works beside or above one can put a link in its place.
+        self._opened: dict[str, Path] = {}
+        self._pattern_roots: dict[str, tuple[Path, Path]] = {}
         self._ambiguous: set[str] = set()       # names warned about once
         self._pattern_names: list[str] = []     # the patterns as configured: what the model and the errors show
         for wname, entry in (getattr(server_config, "workdirs", None) or {}).items():
@@ -232,7 +235,9 @@ class CodingCliServer(RunRequest, RunSweep, RunRecords, RunLifecycle, RunEnding,
             if "*" in raw:
                 pattern = (Path(raw) if Path(raw).is_absolute() else PROJECT_ROOT / raw).as_posix()
                 # only the * is a wildcard: a [ or ? in the installation's own path matched nothing
-                self._workdir_patterns.append(("*".join(glob.escape(part) for part in pattern.split("*")), spec))
+                escaped, root = "*".join(map(glob.escape, pattern.split("*"))), Path(pattern.split("*")[0] + "x").parent
+                self._workdir_patterns.append((escaped, spec))
+                self._pattern_roots[escaped] = root, root.resolve()
                 self._pattern_names.append(Path(raw).as_posix())
                 continue
             path = Path(raw)
@@ -241,6 +246,7 @@ class CodingCliServer(RunRequest, RunSweep, RunRecords, RunLifecycle, RunEnding,
                 logger.warning("coding_cli: workdir %r skipped -- a plain name and a git repository are needed", wname)
                 continue
             self.workdirs[str(wname)] = {"path": path, **spec}
+            self._opened[str(wname)] = path
 
     def _configure_env(self, name: str, server_config: ToolServerConfig) -> None:
         """What a run's process gets of this one's environment (pass_env) and beside it (env)."""
@@ -291,10 +297,15 @@ class CodingCliServer(RunRequest, RunSweep, RunRecords, RunLifecycle, RunEnding,
         names = {name.lower(): w for name, w in self.workdirs.items()}
         matched: dict[str, list[dict]] = {}
         for pattern, spec in self._workdir_patterns:
+            root, real_root = self._pattern_roots[pattern]
             for path in sorted(glob.glob(pattern)):
                 name = Path(path).name.lower()
                 resolved = Path(path).resolve()
                 if not (Path(path) / ".git").exists() or _identity(resolved) in taken:
+                    continue
+                if resolved != real_root / Path(path).relative_to(root):
+                    self._warn_once(name, f"workdir {name!r} left out -- a link leads to it, at {resolved}: a pattern "
+                                          "opens only what lies in its folder, name this one in workdirs")
                     continue
                 if name in names:
                     self._warn_once(name, f"workdir {name!r} at {resolved} left out -- a configured workdir has "
@@ -305,7 +316,13 @@ class CodingCliServer(RunRequest, RunSweep, RunRecords, RunLifecycle, RunEnding,
                                           "and -, at most 40")
                     continue
                 matched.setdefault(name, []).append({"path": resolved, **spec})
-        found = dict(self.workdirs)
+        found = {}
+        for name, spec in self.workdirs.items():
+            if spec.get("path") == (place := self._opened.get(name)) and place and place.resolve() != place:
+                self._warn_once(name, f"workdir {name!r} left out -- {place} leads to {place.resolve()} since the start; "
+                                      "restart ScarabHive if it is to")
+            else:
+                found[name] = spec
         for name, specs in matched.items():
             # Foo and foo, or one name under two patterns: which one a run would open is a guess -- neither
             if len(specs) == 1:

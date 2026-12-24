@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from agent_system.paths import data_path, resolve_data_path
 from agent_system.servers.agent.components.data_notice import STORED_MARK
 from agent_system.tools.schema_based import SchemaBasedToolServer
-from agent_system.utils.path_sandbox import remote_outside
+from agent_system.utils.path_sandbox import is_secret, might_be_private, remote_outside
 
 from . import core
 
@@ -217,7 +217,7 @@ class OkfBase(SchemaBasedToolServer):
             raise ValueError(
                 f"bundle '{bundle}' is outside the allowed OKF directories")
         for root in self._roots:
-            if p == root or root in p.parents:
+            if (p == root or root in p.parents) and not is_secret(p):
                 return p
         # Don't echo the server's absolute install paths to the LLM/transcript;
         # log them server-side only.
@@ -237,6 +237,8 @@ class OkfBase(SchemaBasedToolServer):
         p = (bundle_root / rel).resolve()
         if p != bundle_root and bundle_root not in p.parents:
             raise ValueError(f"concept path '{rel_path}' escapes the bundle")
+        if is_secret(p):
+            raise ValueError(f"concept path '{rel_path}' is one of ScarabHive's private files (credentials, user data)")
         return p
 
     @staticmethod
@@ -291,6 +293,8 @@ class OkfBase(SchemaBasedToolServer):
                 real = md.resolve()
                 if real != bundle_root and bundle_root not in real.parents:
                     logger.warning("okf: skipping symlink escaping bundle: %s", rel)
+                    continue
+                if any(map(might_be_private, real.relative_to(bundle_root).parts)) and is_secret(real):
                     continue
                 if md.stat().st_size > max_bytes:
                     logger.warning("okf: skipping oversized concept %s (> %d KB)",

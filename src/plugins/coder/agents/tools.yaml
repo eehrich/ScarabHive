@@ -126,9 +126,9 @@ plugins:
     # Shell for the coder and the test runner.
     #
     # Confined by the kernel only where processes.sandbox: auto finds a
-    # backend (Linux with bubblewrap): no `sandbox.mode` here, because on
-    # Windows every command in a named confining mode fails with
-    # SANDBOX_UNAVAILABLE. Elsewhere the blacklist below is a speed bump against
+    # backend (Linux with bubblewrap, Windows after `agent-cli sandbox setup`):
+    # no `sandbox.mode` here, because without one every command in a named
+    # confining mode fails with SandboxUnavailable. Elsewhere the blacklist below is a speed bump against
     # typos and nothing more — a pattern list cannot bound what `bash -c` can
     # do. The enforced boundary in this harness is coder_fs, not this shell.
     # Read that as: do not hand this instance to an agent you would not trust

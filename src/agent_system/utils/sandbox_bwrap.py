@@ -10,8 +10,9 @@ import stat
 import struct
 import subprocess
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Sequence
 
 from . import sandbox_core, sandbox_git
 from .sandbox_core import (
@@ -19,11 +20,14 @@ from .sandbox_core import (
     Enforcement,
     SandboxUnavailable,
     _first_line,
+    _no_run,
     _posix,
     _refuse_a_private_workspace,
     _refuse_sandbox_owned,
+    _split_environment,
     _unusable,
     _within,
+    looked_at,
 )
 from .sandbox_git import _git_binds, _pinned
 
@@ -103,8 +107,8 @@ class _Bubblewrap:
         scratch = tempfile.mkdtemp(prefix="scarabhive-sandbox-probe-")
         try:
             confined = self.wrap(ProcessSandbox(mode="read-only", workspace_root=Path(scratch),
-                                                network_access=False), ("/bin/sh", "-c", ":"), None)
-            ran = subprocess.run(confined.argv, capture_output=True, timeout=10)
+                                                network_access=False), ("/bin/sh", "-c", ":"), None, os.environ)
+            ran = subprocess.run(confined.argv, env=confined.env, capture_output=True, timeout=10)
         except SandboxUnavailable as exc:  # no filter for this architecture: that does not change
             self._network_problem = str(exc)
             return self._network_problem
@@ -117,7 +121,14 @@ class _Bubblewrap:
         return self._network_problem
 
     def wrap(self, sandbox: "ProcessSandbox", argv: tuple[str, ...],
-             cwd: Path | str | None) -> ConfinedCommand:
+             cwd: Path | str | None, env: Mapping[str, str]) -> ConfinedCommand:
+        # The launcher and bwrap itself start outside the sandbox: what the caller chose for the command goes in as
+        # --setenv, which bwrap applies to itself only once it runs.
+        outside, inside = _split_environment(env)
+        # The server's own temp folder does not exist in there, or cannot be written; one the call names stays.
+        inside = {**{name: "/tmp" for name in ("TMPDIR", "TMP", "TEMP")  # noqa: S108 -- the sandbox's private one
+                     if name in outside and not any(_within(Path(outside[name]), folder) for folder in sandbox.writable)},
+                  **inside}
         # Without network: bwrap reads the seccomp filter from fd 9, which a shell opens for it and replaces
         # itself with bwrap (same pid, so a kill still reaches bwrap).
         launcher = [] if sandbox.network_access else [
@@ -125,7 +136,8 @@ class _Bubblewrap:
         wrapped: list[str] = [
             *launcher,
             self.executable,
-            "--new-session", "--die-with-parent", "--unshare-pid", "--cap-drop", "ALL",
+            # The ipc namespace: System V shared memory has no path a mount could hide, only an owner.
+            "--new-session", "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--cap-drop", "ALL",
             *(["--unshare-user", "--disable-userns"] if sandbox_git._is_root() else []),
             # A network namespace of its own: loopback only, the host's (and the local API's) ports unreachable;
             # the filter closes the socket families no network namespace separates.
@@ -150,6 +162,7 @@ class _Bubblewrap:
         # meant to expose — `cat` inside the workspace failed. Binding it back
         # (read-only or writable, per mode) restores it in either case.
         root = str(sandbox.workspace_root)
+        hidden = _hidden_places()
         if sandbox.mode == "workspace-write":
             if sandbox_git._is_root():
                 for folder in sandbox.writable:
@@ -159,8 +172,7 @@ class _Bubblewrap:
                      if not any(f != other and _within(f, other) for other in sandbox.writable)]
             for folder in outer:
                 wrapped += ["--bind", str(folder), str(folder)]
-            secrets, stores, folders = sandbox_core._private_places()
-            held: list[Path] = [secrets, *stores, *folders]
+            held: list[Path] = [hidden[0], *hidden[1], *hidden[2]]
             git_binds: list[str] = []
             locks: list[Path] = []
             # The outer first: a git directory named as a root of its own goes over the lock of the one above it.
@@ -178,17 +190,19 @@ class _Bubblewrap:
         else:
             wrapped += ["--ro-bind", root, root]
         wrapped += self._as_written(sandbox)
-        wrapped += self._masks(sandbox)
+        wrapped += self._masks(sandbox, hidden)
         if sandbox.readable_roots is not None:
             # Last: the empty root holds the mount points made above; read-only after them. Not recursive, so the
             # binds keep their own mode.
             wrapped += ["--remount-ro", "/"]
+        for name, value in inside.items():
+            wrapped += ["--setenv", name, value]
         if cwd is not None:
             wrapped += ["--chdir", str(cwd)]
         wrapped += ["--"]
         wrapped += list(argv)
-        return ConfinedCommand(argv=tuple(wrapped), enforcement=self.enforcement,
-                               backend=self.name)
+        return ConfinedCommand(argv=tuple(wrapped), env=outside, enforcement=self.enforcement,
+                               backend=self.name, own_session=True)
 
     @staticmethod
     def _kernel_settings() -> list[str]:
@@ -296,19 +310,21 @@ class _Bubblewrap:
         return list(dict.fromkeys(found))
 
     @staticmethod
-    def _masks(sandbox: "ProcessSandbox") -> list[str]:
+    def _masks(sandbox: "ProcessSandbox", hidden: tuple[Path, tuple[Path, ...], tuple[Path, ...]]) -> list[str]:
         """The private places hidden, after every bind above (a workspace that holds one would expose it again).
 
         The secrets directory gets a tmpfs with its other entries bound back, so a ``.env`` written AFTER the
         spawn (the Setup panel's) stays hidden as well; the directory is read-only then, its entries as the
         workspace makes them. A private directory becomes an empty read-only tmpfs. The private files (the user
-        store's, ``paths.secrets_file``) get /dev/null bound over them, which bwrap mounts without device access, so opening one fails with
-        "Permission denied" for reading and writing (measured). Only those that exist at spawn time: a
+        store's, ``paths.secrets_file``, those in config/) get /dev/null bound over them, which bwrap mounts without device
+        access, so opening one fails with "Permission denied" for reading and writing (measured). Only those that exist at spawn time: a
         companion SQLite creates after the spawn (a ``-journal`` during a write, a ``-wal`` when the store is
         opened again) is not covered. Hiding it would take a tmpfs over its whole directory, the data
         directory, where anything a command wrote would vanish without an error.
         """
-        raw_secrets, raw_stores, raw_folders = sandbox_core._private_places()
+        from agent_system.utils.path_sandbox import credential_name  # lazily: it reads the configuration
+
+        raw_secrets, raw_stores, raw_folders = hidden
         secrets = Path(os.path.realpath(raw_secrets))
         folders = tuple(Path(os.path.realpath(f)) for f in raw_folders)
         roots = [Path(os.path.realpath(f)) for f in (sandbox.workspace_root, *sandbox.writable_roots)]
@@ -322,8 +338,18 @@ class _Bubblewrap:
             lies in it. Masking one nobody sees would make its path appear (measured: config/'s other files)."""
             return visible is None or any(_within(place, v) or _within(v, place) for v in visible)
 
+        def is_a(kind: int, place: Path) -> bool:
+            try:
+                return looked_at(place) == kind
+            except OSError as exc:
+                if not sandbox_core.closed_by_us(place):
+                    return False
+                raise SandboxUnavailable(
+                    f"{place} cannot be looked at ({exc.strerror}), so it cannot be hidden from the command either; "
+                    f"refusing to run it. Give the folders above it their rights back.") from exc
+
         args: list[str] = []
-        hidden_by_tmpfs = secrets.is_dir() and shown(secrets)
+        hidden_by_tmpfs = is_a(stat.S_IFDIR, secrets) and shown(secrets)
         back: list[Path] = []
         if hidden_by_tmpfs:
             args += ["--tmpfs", str(secrets)]
@@ -335,11 +361,14 @@ class _Bubblewrap:
                 entries = sorted(v for v in visible if v != secrets and _within(v, secrets))
             for entry in entries:
                 name = "/".join(entry.relative_to(secrets).parts).lower()
-                # Every name holding .env (path_sandbox.might_be_private), and every write in progress: the
-                # atomic writer's temp file becomes the file it replaces (.local.env.<hex>.tmp is local.env
-                # after the rename -- measured: bound back, it showed the live credentials), and it may be
-                # gone by the time bwrap mounts it, which fails the command and, in the probe, the backend.
-                if ".env" in name or _WRITE_IN_PROGRESS.match(name):
+                # A write in progress: the atomic writer's temp file becomes the file it replaces
+                # (.local.env.<hex>.tmp is local.env after the rename -- measured: bound back, it showed the live
+                # credentials), and it may be gone by the time bwrap mounts it, which fails the command.
+                if _WRITE_IN_PROGRESS.match(name):
+                    continue
+                if credential_name(name):
+                    # Closed rather than missing: git would record a tracked one as deleted.
+                    args += ["--ro-bind", "/dev/null", str(entry)]
                     continue
                 if entry.is_symlink():
                     # Recreated, not bound: a bind mounts the target under the link's name, beyond the
@@ -347,7 +376,7 @@ class _Bubblewrap:
                     # one to the sessions readable). Recreated, it resolves inside the sandbox.
                     args += ["--symlink", os.readlink(entry), str(entry)]
                     continue
-                if not entry.exists():
+                if not os.path.exists(entry):
                     continue
                 writable = sandbox.mode == "workspace-write" and any(_within(entry, root) for root in roots)
                 # -try: an entry deleted before bwrap mounts it is skipped, not a failed command (or probe).
@@ -358,12 +387,55 @@ class _Bubblewrap:
             # Gone with the tmpfs already (local.env -> prod.env): no place left to mount over, and bwrap would
             # refuse every command.
             gone = hidden_by_tmpfs and _within(store, secrets) and not any(_within(store, entry) for entry in back)
-            if os.path.isfile(store) and shown(store) and not gone:
+            if is_a(stat.S_IFREG, store) and shown(store) and not gone:
                 args += ["--ro-bind", "/dev/null", str(store)]
         for folder in dict.fromkeys(folders):
-            if folder.is_dir() and shown(folder):
+            if is_a(stat.S_IFDIR, folder) and shown(folder):
                 args += ["--tmpfs", str(folder), "--remount-ro", str(folder)]
         return args
+
+
+#: Where the kernel lists the mounts this process sees.
+_MOUNTINFO = Path("/proc/self/mountinfo")
+
+
+def _hidden_places() -> tuple[Path, tuple[Path, ...], tuple[Path, ...]]:
+    """The private places (``sandbox_core._private_places``) and every other path the file system shows them under:
+    a data directory bound in from another disk keeps its path there, which no mask of the bound one reaches."""
+    secrets, stores, folders = sandbox_core._private_places()
+    return secrets, (*stores, *_other_names(stores)), (*folders, *_other_names((secrets, *folders)))
+
+
+def _other_names(places: Sequence[Path]) -> list[Path]:
+    try:
+        lines = _MOUNTINFO.read_text(encoding="utf-8", errors="surrogateescape").splitlines()
+    except OSError:
+        return []
+    # (file system, the folder of it that is mounted, where), both without the last slash; the last one mounted first.
+    # As text, not Path: a container host has a thousand of them, and this runs for every command.
+    mounts = []
+    for fields in (line.split(" ") for line in reversed(lines)):
+        folder, point = (re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), field).rstrip("/") for field in fields[3:5])
+        mounts.append((fields[2], folder, point))
+
+    def below(path: str, folder: str) -> bool:
+        return path == folder or path.startswith(folder + "/")
+
+    def showing(path: str) -> tuple[str, str, str] | None:
+        return max((m for m in mounts if below(path, m[2])), key=lambda m: len(m[2]), default=None)
+
+    found = []
+    for place in dict.fromkeys(Path(os.path.realpath(p)).as_posix() for p in places):
+        own = showing(place)
+        if own is None:
+            continue
+        inside = own[1] + place[len(own[2]):]
+        for mount in mounts:
+            if mount is not own and mount[0] == own[0] and below(inside, mount[1]):
+                other = mount[2] + inside[len(mount[1]):]
+                if showing(other) is mount:  # not covered by a later mount
+                    found.append(Path(other))
+    return found
 
 
 #: The temp file of ``utils.io``'s atomic writer: ``.<name>.<8 hex>.tmp`` beside the file it replaces.
@@ -375,9 +447,12 @@ _WRITE_IN_PROGRESS = re.compile(r"^\..+\.[0-9a-f]{8}\.tmp$")
 #: ``.venv/bin`` comes first there, and the checkout is the service user's, so
 #: anything that may write the checkout could name its own "bwrap" and have
 #: every command run unconfined while the sandbox reported "full". Ubuntu's
-#: AppArmor grants user namespaces to /usr/bin/bwrap by that path (the reason
-#: Codex prefers it, codex#14963).
+#: AppArmor profile, where it is loaded, grants user namespaces to
+#: /usr/bin/bwrap by that path (the reason Codex prefers it, codex#14963).
 _BWRAP_PLACES = ("/usr/bin/bwrap", "/usr/local/bin/bwrap")
+
+#: "1": only programs whose AppArmor profile says so get user namespaces. Ubuntu 24.04 ships none for bwrap that is on.
+_APPARMOR_USERNS = Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
 
 
 def _not_ours_to_trust(executable: str) -> str:
@@ -405,6 +480,11 @@ def _not_ours_to_trust(executable: str) -> str:
 _BINFMT_MISC = Path("/proc/sys/fs/binfmt_misc")
 #: Names the kernel; a WSL kernel says "microsoft".
 _OSRELEASE = Path("/proc/sys/kernel/osrelease")
+
+
+def _is_out_of_the_question() -> bool:
+    """Whether no command can be confined here, told without a try."""
+    return not any(map(os.path.exists, _BWRAP_PLACES)) or bool(_wsl_interop())
 
 
 def _wsl_interop() -> str:
@@ -438,6 +518,13 @@ def _wsl_interop() -> str:
             "appendWindowsPath=false) and restart the distro (wsl --terminate <distro>)")
 
 
+def _apparmor_restricts() -> bool:
+    try:
+        return _APPARMOR_USERNS.read_text().strip() == "1"
+    except OSError:
+        return False
+
+
 def _probe_bubblewrap() -> "_Bubblewrap | None":
     """Find a bwrap that confines -- presence is not enough, nor is running.
 
@@ -454,7 +541,7 @@ def _probe_bubblewrap() -> "_Bubblewrap | None":
     found = [place for place in _BWRAP_PLACES if os.path.exists(place)]
     if not found:
         return _unusable(f"bwrap is not installed (looked for {', '.join(_BWRAP_PLACES)}); install "
-                         f"bubblewrap (apt install bubblewrap, dnf install bubblewrap)")
+                         f"bubblewrap (apt install bubblewrap, dnf install bubblewrap) and restart ScarabHive")
     # The resolved file runs, the one the check looked at: a link in a directory others may write could be
     # turned elsewhere after the check.
     executable = os.path.realpath(found[0])
@@ -468,27 +555,35 @@ def _probe_bubblewrap() -> "_Bubblewrap | None":
         scratch = tempfile.mkdtemp(prefix="scarabhive-sandbox-probe-",
                                    dir="/var/tmp" if os.path.isdir("/var/tmp") else None)  # noqa: S108 -- tempfile makes the name
     except OSError as exc:
-        return _unusable(f"no scratch directory for the probe: {exc}")
+        return _no_run("no scratch directory for the probe", exc)
     try:
         workspace = Path(scratch) / "workspace"
-        workspace.mkdir()
+        try:
+            workspace.mkdir()
+        except OSError as exc:
+            return _no_run("no scratch directory for the probe", exc)
         inside, outside = workspace / "inside", Path(scratch) / "escaped"
         confined = backend.wrap(
             ProcessSandbox(mode="workspace-write", workspace_root=workspace),
-            ("/bin/sh", "-c", ': > "$0"; : > "$1"', str(inside), str(outside)), None)
+            ("/bin/sh", "-c", ': > "$0"; : > "$1"', str(inside), str(outside)), None, os.environ)
         try:
-            ran = subprocess.run(confined.argv, capture_output=True, timeout=10)
+            ran = subprocess.run(confined.argv, env=confined.env, capture_output=True, timeout=10)
         except (OSError, subprocess.SubprocessError) as exc:
-            return _unusable(f"bwrap at {executable} does not start: {exc}")
+            return _no_run(f"bwrap at {executable} does not start", exc)
         if os.path.lexists(outside):
             return _unusable(f"bwrap at {executable} runs but does not enforce: a "
                              f"write outside the workspace went through")
         if not inside.exists():
             # As root bwrap runs without root's privileges (--unshare-user): it cannot pass another user's
             # private folder to hide what lies in it.
-            advice = (". The server runs as root: its commands then go without root's privileges, "
-                      "which needs bubblewrap 0.8 and an installation that does not lie in another user's private "
-                      "folder; better run the server as the user it belongs to" if sandbox_git._is_root() else "")
+            advice = ""
+            if sandbox_git._is_root():
+                advice = (". The server runs as root: its commands then go without root's privileges, "
+                          "which needs bubblewrap 0.8 and an installation that does not lie in another user's private "
+                          "folder; better run the server as the user it belongs to")
+            elif _apparmor_restricts():
+                advice = (". AppArmor keeps user namespaces from bwrap here (Ubuntu from 24.04): load its profile as "
+                          "INSTALLATION.md says and restart ScarabHive")
             return _unusable(f"bwrap at {executable} failed its probe (exit "
                              f"{ran.returncode}): {_first_line(ran.stderr)}{advice}")
         return backend

@@ -427,6 +427,18 @@ external_servers:
       timeout: 30
 ```
 
+### Processes Started for Tools
+
+```yaml
+processes:
+  sandbox: auto          # auto | off
+  memory_limit_gb: 20    # per process; 0 = no limit
+```
+
+`sandbox` decides for every terminal that names no `sandbox.mode` of its own. `auto` confines its commands to the terminal's workspace on Linux with a working bubblewrap (Ubuntu 24.04 needs its AppArmor profile loaded, see `INSTALLATION.md`), and on Windows once an administrator ran `agent-cli sandbox setup`; elsewhere they run unconfined, and the log says what is missing. `off` confines nothing. A terminal's own `sandbox` block (`mode`, `writable_roots`, `readable_roots`, `network_access`, `git_writable`) goes further; see the terminal plugin's guide, "What an agent can run".
+
+`memory_limit_gb` holds terminal commands and coding CLIs, each process on its own (Linux and Windows). Set both in `config/local.yaml` for one machine; they need a restart. The Setup panel's *Terminal sandbox* card switches the first and shows what holds.
+
 ### Session Storage
 
 Session storage is handled automatically. Sessions are stored in `data/sessions/{user_id}/` by default. The storage path is managed by the system and doesn't require explicit configuration in `config.yaml`.

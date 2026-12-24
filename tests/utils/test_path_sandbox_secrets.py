@@ -48,8 +48,11 @@ def install(tmp_path: Path, monkeypatch) -> Path:
     from agent_system.config import environment
     monkeypatch.setattr(database, "_db", None)
     monkeypatch.setattr(environment, "_named_files", {})
+    monkeypatch.setattr(environment, "_other_files", {})
     monkeypatch.setattr(environment, "user_store", "")
-    monkeypatch.delenv("AGENT_SESSION_STORAGE_PATH", raising=False)
+    monkeypatch.setattr(environment, "session_archive", "")
+    for name in ("AGENT_SESSION_STORAGE_PATH", "CODING_CLI_DATA_ROOT", path_sandbox.HANDED_ON_ENV):
+        monkeypatch.delenv(name, raising=False)
     return config
 
 
@@ -110,6 +113,104 @@ def test_a_secret_is_refused_however_it_is_spelled(sandbox, install, spelling):
 def test_the_user_store_and_the_sessions_are_refused(sandbox, spelling):
     with pytest.raises(PathSandboxDenied, match="private files"):
         sandbox.resolve(spelling)
+
+
+@pytest.mark.parametrize("path", [
+    "config/local.env.bak", "config/local.env~", "config/.local.env.0123abcd.tmp", "config/.env.production",
+    "config/local.envbak", "config/local.env1", ".envlocal", ".env", ".env.local", ".envrc",
+    "data/session_files/alice/s1/photo.png", "data/run_events/run_events.db", "data/file_checkpoints/x/blob",
+    "data/mcp_client/oauth/notion.json", "data/coding_cli/agy_home/alice/.gemini/login",
+])
+def test_every_copy_of_a_credential_and_every_store_of_conversations_is_refused(sandbox, path):
+    with pytest.raises(PathSandboxDenied, match="private files"):
+        sandbox.resolve(f"repo/{path}")
+    assert any(path_sandbox.might_be_private(part) for part in path.split("/")), "a walk would list it"
+
+
+def test_the_copies_of_a_credential_file_kept_elsewhere_are_private_too(install, tmp_path, monkeypatch):
+    from agent_system.config import environment
+
+    beside = tmp_path / "etc"
+    beside.mkdir()
+    for name in ("local.env", ".local.env.0123abcd.tmp", "local.env.bak", "local.env.example", "other.env", "config.yaml"):
+        (beside / name).write_text("KEY=x")
+    monkeypatch.setattr(environment, "_other_files", {str(beside / "local.env"): None})
+    private = {".local.env.0123abcd.tmp", "local.env.bak"}
+    assert {file.name for file in beside.iterdir() if is_secret(file)} == {"local.env", *private}
+    assert {file.name for file in path_sandbox.copies_beside(beside / "local.env")} == private
+
+
+@pytest.mark.parametrize("path", ["config/prod.environments.yaml", ".environment", "config/secrets.env.example", ".env.example", ".env/pyvenv.cfg", "sub/.env",
+                                  "data/coding_cli/runs/r1.jsonl", "data/mcp_client/tools.json"])
+def test_templates_and_the_neighbours_stay_readable(sandbox, install, path):
+    (install.parent / ".env").mkdir()  # a virtual environment of that name
+    assert sandbox.resolve(f"repo/{path}")
+    assert sandbox.resolve("repo/.env")
+
+
+def test_a_walk_leaves_out_a_store_moved_to_a_name_of_its_own(install, monkeypatch):
+    """The walk asks for the name first; a store called "chats" passed that test and was searched."""
+    from agent_system.config import environment
+    from plugins.file_ops.file_walk import walk_files
+
+    repo = install.parent
+    monkeypatch.setenv("AGENT_SESSION_STORAGE_PATH", str(repo / "storage" / "chats"))
+    monkeypatch.setattr(environment, "session_archive", str(repo / "storage" / "old"))
+    monkeypatch.setenv("CODING_CLI_DATA_ROOT", str(repo / "storage" / "cli"))
+    for file in ("chats/alice/s1.json", "old/alice.zip", "cli/agy_home/alice/login", "open.md"):
+        (repo / "storage" / file).parent.mkdir(parents=True, exist_ok=True)
+        (repo / "storage" / file).write_text("{}")
+    found = [p.name for p in walk_files(repo / "storage", (), include_hidden=True)]
+    assert found == ["open.md"]
+
+
+def test_another_data_directory_leaves_the_installations_places_private(install, tmp_path, monkeypatch):
+    """An eval run's child: its own data directory is fresh, the installation's users and sessions stay closed."""
+    from agent_system.paths import DATA_DIR_ENV
+
+    data = install.parent / "data"
+    handed_on = path_sandbox.hand_on_places()
+    monkeypatch.setenv(DATA_DIR_ENV, str(tmp_path / "fresh"))
+    assert not is_secret(data / "users.db"), "the fixture shows no difference"
+    monkeypatch.setenv(path_sandbox.HANDED_ON_ENV, handed_on)
+    assert is_secret(data / "users.db") and is_secret(data / "users.db-wal")
+    assert is_secret(data / "sessions" / "alice" / "s1.json") and is_secret(data / "message_debugger")
+    assert is_secret(tmp_path / "fresh" / "sessions")
+
+
+def test_the_credentials_beside_a_config_kept_elsewhere_are_private(install, tmp_path):
+    """AGENT_CONFIG_PATH=/etc/agent_system/config.yaml: local.env and secrets.env are read beside it."""
+    from agent_system.config import load_settings
+
+    config = tmp_path / "etc" / "config.yaml"
+    config.parent.mkdir()
+    config.write_text(f"session_archive:\n  archive_path: '{(tmp_path / 'old').as_posix()}'\n", encoding="utf-8")
+    assert not is_secret(config.parent / "local.env")
+    load_settings(str(config))
+    assert is_secret(config.parent / "local.env") and is_secret(config.parent / "secrets.env")
+    assert not is_secret(config) and is_secret(tmp_path / "old" / "alice.zip")
+
+
+def test_the_target_of_a_linked_credential_file_is_private(install, tmp_path, monkeypatch):
+    from agent_system.config import environment
+
+    (install / "local.env").unlink()
+    target = tmp_path / "keys" / "prod"
+    target.parent.mkdir()
+    target.write_text("TOKEN=secret")
+    try:
+        os.symlink(target, install / "local.env")
+    except OSError:  # this host may not: what resolving the link would say
+        real, link = os.path.realpath, str(install / "local.env")
+        monkeypatch.setattr(os.path, "realpath", lambda p, **kw: real(target if str(p) == link else p, **kw))
+    environment.secrets_files(install / "config.yaml")
+    assert is_secret(target) and is_secret(install / "local.env") and path_sandbox.might_be_private("prod")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows drops trailing dots and stream names")
+@pytest.mark.parametrize("folder", ["run_events.", "run_events::$INDEX_ALLOCATION", "run_events "])
+def test_a_private_folder_that_is_not_there_yet_is_refused_in_every_spelling(install, folder):
+    assert is_secret(f"{install.parent / 'data'}\\{folder}\\planted.db")
 
 
 def test_the_rest_of_data_stays_readable(sandbox, install):
@@ -272,14 +373,16 @@ def test_coding_cli_denies_the_secrets_to_claude_code(install):
         return f"/{text[0].lower()}{text[2:]}" if text[1:3] == ":/" else text
 
     data = install.parent / "data"
-    assert denied == [f"{tool}(/{pattern})" for pattern in (
-        f"{spelled(install)}/*.env", f"{spelled(data / 'users.db')}*", f"{spelled(data / 'sessions')}/**",
-        f"{spelled(data / 'session_archive')}/**", f"{spelled(data / 'message_debugger')}/**")
-        for tool in ("Read", "Edit")]
+    assert {f"{tool}(/{pattern})" for pattern in (
+        f"{spelled(install)}/*.env*", f"{spelled(install.parent)}/.env*", f"{spelled(data / 'users.db')}*",
+        f"{spelled(data / 'sessions')}/**", f"{spelled(data / 'session_archive')}/**",
+        f"{spelled(data / 'message_debugger')}/**", f"{spelled(data / 'mcp_client' / 'oauth')}/**")
+        for tool in ("Read", "Edit")} <= set(denied)
 
 
 def test_a_session_store_and_a_user_store_kept_elsewhere_are_refused(install, tmp_path, monkeypatch):
-    """AGENT_SESSION_STORAGE_PATH moves the sessions (their archive lies beside them), auth's db_path the user
+    """AGENT_SESSION_STORAGE_PATH moves the sessions (their archive, the handed-over files and the checkpoints lie
+    beside them), auth's db_path the user
     store: both stay private where they are."""
     from agent_system.auth import database
 
@@ -292,7 +395,9 @@ def test_a_session_store_and_a_user_store_kept_elsewhere_are_refused(install, tm
     users.write_text("hashes")
     monkeypatch.setenv("AGENT_SESSION_STORAGE_PATH", str(store))
     monkeypatch.setattr(database, "_db", type("Db", (), {"db_path": users})())
-    assert is_secret(store / "bob" / "s2.json") and is_secret(store.parent / "session_archive")
+    assert is_secret(store / "bob" / "s2.json")
+    for name in ("session_archive", "session_files", "file_checkpoints"):
+        assert is_secret(store.parent / name / "x"), name
     assert is_secret(users) and is_secret(str(users) + "-wal")
     assert path_sandbox.might_be_private("accounts.db")
     assert holds_secrets(tmp_path / "elsewhere") and not holds_secrets(tmp_path / "auth" / "nothing")

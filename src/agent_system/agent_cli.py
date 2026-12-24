@@ -15,7 +15,7 @@ import sys
 from typing import List, Optional
 
 from .config.settings import load_settings
-from .paths import enter_project, user_path
+from .paths import enter_project, use_config, user_path
 from .config.models import AgentSystemConfig
 from .cli_utils.common import set_color_mode
 from .cli_utils.agent_runner import run_as_local_operator
@@ -145,6 +145,8 @@ def _main() -> None:
             # run path resolves further down never reaches it, and the same
             # flag would have named two different files.
             config_path = str(user_path(ns_before.config)) if ns_before.config else None
+            if config_path:
+                use_config(config_path)
             if orig_args[at] == "sandbox":
                 from .cli_utils.commands.sandbox import run_sandbox_command
                 sys.exit(run_sandbox_command(orig_args[at + 1:], config_path))
@@ -187,6 +189,8 @@ def _main() -> None:
     vprint("[cli] verbose mode on")
     # A --config is typed where the person stands, not where the process runs.
     cfg_arg = str(user_path(args.config)) if args.config else None
+    if cfg_arg:
+        use_config(cfg_arg)
     vprint(f"[cli] loading config: {cfg_arg or os.environ.get('AGENT_CONFIG_PATH') or 'config/config.yaml'}")
     config = load_settings(cfg_arg)
     # `chat coder` names the agent: which word is one, only the config knows.

@@ -7,6 +7,9 @@ A mode the configuration names is never downgraded.
 """
 from __future__ import annotations
 
+import errno
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -100,6 +103,68 @@ class TestFromConfig:
         assert ProcessSandbox.from_config(None, base=tmp_path).mode == mode
 
 
+@pytest.mark.parametrize("empty", ["", "  ", False])
+def test_an_empty_workspace_is_not_the_start_directory(tmp_path, empty):
+    """From an unset ${VARIABLE}, say: the installation would become writable instead of the project."""
+    with pytest.raises(ValueError, match="workspace_root"):
+        ProcessSandbox.from_config({"mode": "workspace-write", "workspace_root": empty}, base=tmp_path)
+    assert ProcessSandbox.from_config({"mode": "workspace-write", "workspace_root": None},
+                                      base=tmp_path).workspace_root == tmp_path.resolve()
+
+
+@pytest.mark.parametrize("places, interop, refused", [
+    ((), "", True), ((sys.executable,), "WSL", True), ((sys.executable,), "", False)])
+def test_the_model_is_not_told_of_a_sandbox_linux_does_not_have(tmp_path, monkeypatch, places, interop, refused):
+    monkeypatch.setattr(ps, "_host", lambda: "linux")
+    monkeypatch.setattr(sandbox_bwrap, "_BWRAP_PLACES", places)
+    monkeypatch.setattr(sandbox_bwrap, "_wsl_interop", lambda: interop)
+    text = ProcessSandbox(mode="read-only", workspace_root=tmp_path).describe_for_model()
+    assert text.startswith("Commands are refused here") is refused
+
+
+class TestAProbeThatCouldNotRun:
+    """No verdict on the host. Kept as one, a timeout under load left every later command unconfined -- and a full
+    disk or a used-up process table is something a confined command can bring about before the next start."""
+
+    @pytest.fixture(autouse=True)
+    def linux(self, monkeypatch):
+        monkeypatch.setattr(ps, "_host", lambda: "linux")
+        monkeypatch.setattr(sandbox_bwrap, "_wsl_interop", lambda: "")
+        monkeypatch.setattr(sandbox_bwrap, "_BWRAP_PLACES", (sys.executable,))
+        monkeypatch.setattr(sandbox_bwrap, "_not_ours_to_trust", lambda executable: "")
+        ps.reset_backend_cache()
+        yield
+        ps.reset_backend_cache()
+
+    @staticmethod
+    def _failing(monkeypatch, where: str, failure: Exception):
+        def fail(*args, **kwargs):
+            raise failure
+        monkeypatch.setattr({"run": sandbox_bwrap.subprocess, "mkdtemp": sandbox_bwrap.tempfile}[where], where, fail)
+
+    @pytest.mark.parametrize("where, failure", [
+        ("run", subprocess.TimeoutExpired("bwrap", 10)), ("run", OSError(errno.EAGAIN, "no process left")),
+        ("mkdtemp", OSError(errno.ENOSPC, "no space left"))], ids=["timeout", "no-process", "full-disk"])
+    def test_refuses_the_command_and_the_next_one_asks_again(self, monkeypatch, tmp_path, where, failure):
+        with monkeypatch.context() as now:
+            self._failing(now, where, failure)
+            sandbox = ProcessSandbox.from_config(None, base=tmp_path, default="auto")
+            assert (sandbox.mode, sandbox.unconfined_because) == ("workspace-write", "")
+            with pytest.raises(sandbox_core.SandboxUnavailable, match="could not be checked"):
+                sandbox.confine(["true"])
+        monkeypatch.setattr(sandbox_bwrap, "_probe_bubblewrap", lambda: sandbox_bwrap._Bubblewrap("/usr/bin/bwrap"))
+        assert sandbox.confine(["true"]).backend == "bubblewrap"
+
+    @pytest.mark.parametrize("where, failure", [("run", PermissionError(errno.EACCES, "not executable")),
+                                                ("mkdtemp", OSError(errno.EROFS, "read-only"))])
+    def test_what_does_not_pass_is_a_verdict(self, monkeypatch, where, failure):
+        self._failing(monkeypatch, where, failure)
+        mode, missing = default_mode("auto")
+        assert mode == "danger-full-access" and failure.strerror in missing
+        monkeypatch.setattr(sandbox_bwrap, "_probe_bubblewrap", lambda: pytest.fail("asked a second time"))
+        assert default_mode("auto")[0] == mode
+
+
 class TestConfiguredDefault:
     def write(self, folder: Path, master: str, local: str | None = None) -> Path:
         (folder / "config.yaml").write_text(master, encoding="utf-8")
@@ -123,6 +188,12 @@ class TestConfiguredDefault:
 
     def test_a_config_that_does_not_read_keeps_the_stricter_default(self, tmp_path):
         assert configured_default(tmp_path / "missing.yaml") == "auto"
+
+    def test_a_variable_is_read_as_the_loader_reads_it(self, tmp_path, monkeypatch):
+        """Every terminal without a mode of its own failed to start over it, in a config that loaded."""
+        monkeypatch.setenv("HIVE_TEST_SANDBOX", "off")
+        path = self.write(tmp_path, "processes:\n  sandbox: ${HIVE_TEST_SANDBOX}\n")
+        assert configured_default(path) == load_settings(str(path)).processes.sandbox == "off"
 
     @pytest.mark.parametrize("written, setting", [("off", "off"), ("on", "auto")])
     def test_an_unquoted_yaml_boolean_reads_as_the_setting(self, tmp_path, written, setting):

@@ -940,7 +940,7 @@ def test_git_runs_the_repositorys_filters_without_the_file_secrets(tmp_path, mon
     """A snapshot asks git about a repository the agent may have configured: its filters get no LLM key."""
     from secret_probe import CLEAN, a_secret_from_the_file, snooping_repo
     from plugins.file_checkpoints import snapshot
-    repo, seen = snooping_repo(tmp_path)
+    repo, seen = snooping_repo(tmp_path, monkeypatch)
     a_secret_from_the_file(monkeypatch)
     assert repo / "a.txt" in snapshot._status(repo, [])[0]
     assert seen.read_text() == CLEAN

@@ -280,6 +280,17 @@ async def test_the_tools_find_read_and_write_with_a_dry_run_first(server, tree):
     assert no_yaml["status"] == "error" and "YAML" in no_yaml["error"], no_yaml
 
 
+async def test_what_a_reload_does_not_reach_is_said(server):
+    """An administrator who confined a terminal read that a reload is enough; it went on unconfined."""
+    async def note(path):
+        answer = await server.call_with_status("setup_config_write", {
+            "path": path, "value": "'off'", "target": "local", "dry_run": False})
+        return answer["note"]
+    assert "restart" in await note(["processes", "sandbox"])
+    assert await note(["plugins", "servers", "some_terminal", "note"]) == module.RESTART_NOTE
+    assert await note(["llm", "note"]) == module.WRITTEN_NOTE
+
+
 async def test_the_price_tool_reads_without_a_price_and_writes_with_one(server, prices):
     read = await server.call_with_status("setup_llm_price", {"model": "vendor/m-1"})
     written = await server.call_with_status("setup_llm_price", {"model": "vendor/m-1", "dry_run": False,

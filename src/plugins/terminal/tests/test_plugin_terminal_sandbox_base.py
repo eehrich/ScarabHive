@@ -72,15 +72,14 @@ class TestNoInitialCwd:
         assert server.sandbox.workspace_root == tmp_path.resolve()
 
 
-async def test_a_backend_that_hands_the_environment_over_gets_to(server_config_with_relative_cwd, monkeypatch, tmp_path):
-    """Windows: what is spawned is the server user's launcher, which the command's variables may not steer."""
+async def test_what_is_spawned_gets_the_environment_the_backend_names(server_config_with_relative_cwd, monkeypatch, tmp_path):
+    """What starts first is a program of the server's user, which the command's variables may not steer."""
     server_config_with_relative_cwd.platform = {'bash_path': 'auto', 'initial_cwd': str(tmp_path)}
     server = TerminalServer("test", MagicMock(spec=AgentSystemConfig), server_config_with_relative_cwd)
 
     class Launcher:
-        def confine(self, argv, cwd=None):
-            return ConfinedCommand(tuple(argv), "partial", "stand-in",
-                                   hand_over=lambda env: {**env, "chosen": "by the launcher"})
+        def confine(self, argv, cwd=None, env=None):
+            return ConfinedCommand(tuple(argv), {**env, "chosen": "by the launcher"}, "partial", "stand-in")
 
     monkeypatch.setattr(server.executor, "sandbox", Launcher())
     asked = ("echo $chosen-$given", None)

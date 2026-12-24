@@ -28,7 +28,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence
 
-from agent_system.paths import DATA_DIR_ENV, PROJECT_ROOT, data_path
+from agent_system.paths import DATA_DIR_ENV, PROJECT_ROOT, data_path, python_path
+from agent_system.utils import path_sandbox
 
 from . import store
 from .checks import product_of, run_check
@@ -299,10 +300,12 @@ def _setup(suite: Suite, task: Task, run_id: str, progress: Callable[[str], None
 def child_env(suite: Suite, data: Path) -> Dict[str, str]:
     """The environment of a run's child or a task's setup. With a fresh data directory everything the run
     stores goes there -- its sessions too, so a session store named by AGENT_SESSION_STORAGE_PATH (the API
-    hands it to processes it starts) must not pull them back into the installation's own."""
+    hands it to processes it starts) must not pull them back into the installation's own. That one's private
+    places stay private there."""
     env = dict(os.environ)
-    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(PROJECT_ROOT / "src"), env.get("PYTHONPATH")]))
+    env["PYTHONPATH"] = python_path(PROJECT_ROOT / "src")
     if suite.data == "fresh":
+        env[path_sandbox.HANDED_ON_ENV] = path_sandbox.hand_on_places()
         env[DATA_DIR_ENV] = str(data)
         env.pop(SESSION_STORE_ENV, None)
     return env
@@ -456,7 +459,8 @@ def _child(suite: Suite, job: Dict[str, Any], jdir: Path, name: str, workspace: 
     log = jdir / f"child-{name}.log"
     started_at = time.time()
     started = datetime.fromtimestamp(started_at, timezone.utc).isoformat(timespec="milliseconds")
-    exit_code = run_bounded([sys.executable, "-m", "plugins.agent_eval.child", str(job_file)], cwd=workspace,
+    # -P: the workspace is the agent's; a module of one of our names in it must not be what an unconfined child imports.
+    exit_code = run_bounded([sys.executable, "-P", "-m", "plugins.agent_eval.child", str(job_file)], cwd=workspace,
                             log=log, timeout=timeout, env=child_env(suite, data))
     # From the usage store, not from the child: a run killed at its timeout wrote nothing, and is often the
     # costliest one. With it what a check reads the run's products from: the data directory (its stores) and the

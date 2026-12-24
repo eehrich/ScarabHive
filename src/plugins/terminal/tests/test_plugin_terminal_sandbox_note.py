@@ -44,6 +44,7 @@ def test_a_partial_sandbox_says_so(tmp_path, monkeypatch):
 def test_the_model_learns_whether_it_can_commit(tmp_path, monkeypatch, writable):
     """Else it retries a commit that cannot work, or does not try one that would."""
     monkeypatch.setattr(ps, "_host", lambda: "linux")
+    monkeypatch.setattr("agent_system.utils.sandbox_bwrap._is_out_of_the_question", lambda: False)
     text = description(tmp_path, "workspace-write", git_writable=writable)
     assert ("commit" in text) is not writable
     assert ("git hooks and config" in text) is writable
@@ -51,6 +52,7 @@ def test_the_model_learns_whether_it_can_commit(tmp_path, monkeypatch, writable)
 
 def test_a_full_sandbox_does_not_claim_partial(tmp_path, monkeypatch):
     monkeypatch.setattr(ps, "_host", lambda: "linux")
+    monkeypatch.setattr("agent_system.utils.sandbox_bwrap._is_out_of_the_question", lambda: False)
     text = description(tmp_path, "read-only")
     assert "Commands run sandboxed (read-only)" in text
     assert "private /tmp" in text and "partial" not in text

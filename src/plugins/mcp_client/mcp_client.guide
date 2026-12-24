@@ -318,7 +318,8 @@ version fetches whatever is newest on every start.
 Authorization) or @{tt}basic@{utt}. With @{tt}oauth@{utt} a person
 authorizes once in a browser; the access and refresh token are then kept
 in @{tt}mcp_client/oauth/<server>.json@{utt} in the data directory and
-refreshed without anyone. On Linux and macOS the file is readable by the
+refreshed without anyone. Neither the file tools nor a sandboxed command
+reaches that folder. On Linux and macOS the file is readable by the
 server's user only; on Windows it takes the rights of the data folder,
 which on a default install every signed-in user of the machine may read
 and change -- restrict that folder there. Two processes (the API and an

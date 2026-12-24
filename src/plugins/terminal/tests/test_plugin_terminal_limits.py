@@ -117,6 +117,31 @@ async def test_a_timeout_ends_what_the_shell_started():
         await server.cleanup()
 
 
+@pytest.mark.parametrize("own_session, sig, groups, signalled", [
+    (False, "SIGTERM", {1}, [1]),
+    (True, "SIGTERM", {1, 2}, [2]),   # bwrap (1) would end on it, and the command (2) with it by SIGKILL
+    (True, "SIGTERM", {1}, [2, 1]),   # not set up yet: no session of the command
+    (True, "SIGKILL", {1, 2}, [1]),   # bwrap takes everything along
+])
+def test_a_request_to_end_goes_to_the_command_not_to_its_sandbox(monkeypatch, own_session, sig, groups, signalled):
+    from agent_system import process_limits
+    numbers, asked = {"SIGTERM": executor_module.signal.SIGTERM, "SIGKILL": 9}, []
+
+    def killpg(group, number):
+        asked.append(group)
+        assert number == numbers[sig]
+        if group not in groups:
+            raise ProcessLookupError
+    monkeypatch.setattr(executor_module.os, "killpg", killpg, raising=False)
+    monkeypatch.setattr(process_limits, "children", lambda pid: {1: [2]}[pid])
+    monkeypatch.setattr(process_limits, "confine", lambda pid: True)
+    process = MagicMock(pid=1)
+    monkeypatch.setattr(executor_module.os, "name", "posix")
+    executor_module._contain(process, own_session)
+    executor_module.signal_tree(process, numbers[sig])
+    assert asked == signalled
+
+
 @pytest.mark.asyncio
 async def test_kill_process_ends_what_the_shell_started():
     server = _server()

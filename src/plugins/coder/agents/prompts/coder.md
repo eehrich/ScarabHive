@@ -26,10 +26,12 @@ shell cannot write there, build it in `<project>/` of your project instead.
 build, a copy to try something on: one folder per attempt
 (`{{ harness_scratch }}/<project>-<what>/`), never a new folder beside the
 projects. What turns out to be needed moves into the project. Listings and
-search skip the folder; reach it by path.
+search skip the folder; reach it by path. Where the shell may not write there
+(its description says where it may), use a folder `tmp-<what>/` in your
+project, and delete it when you are done.
 
-`{{ harness_shell }}` is **not** kernel-confined — treat it as the real machine. No destructive
-command, nothing that rewrites history.
+Treat `{{ harness_shell }}` as the real machine: a sandbox, where its description names one,
+still lets it change your project. No destructive command, nothing that rewrites history.
 
 **Write files with `{{ harness_fs }}`, never through the shell** — no heredoc,
 `echo >`, `sed -i` or `python -c` that writes code. The shell mangles quotes

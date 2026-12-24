@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -14,7 +15,9 @@ from .sandbox_core import (
     Enforcement,
     SandboxUnavailable,
     _first_line,
+    _no_run,
     _refuse_a_private_workspace,
+    _split_environment,
     _unusable,
 )
 from .sandbox_git import _git_binds
@@ -65,13 +68,18 @@ _SEATBELT_HEAD = r"""(version 1)
 _SEATBELT_WORKSPACE = r"""(allow file-write* (subpath (param "WORKSPACE_ROOT")))
 (deny file-write-unlink (literal (param "WORKSPACE_ROOT")))
 """
+#: read-only, for a workspace inside the temp directory the head opens
+_SEATBELT_READ_ONLY = r"""(deny file-write* (subpath (param "WORKSPACE_ROOT")))
+"""
 _SEATBELT_GIT_LOCKED = r"""(deny file-write* (subpath (param "WORKSPACE_GIT")))
 """
 _SEATBELT_GIT_WRITABLE = r"""(deny file-write*
     (literal (param "WORKSPACE_GIT"))
     (require-all
         (subpath (param "WORKSPACE_GIT"))
-        (regex #"/\.git/(modules/.+/|worktrees/[^/]+/)?(hooks|config|config\.worktree)(/|$)")))
+        (regex #"/\.git/(modules/.+/|worktrees/[^/]+/)?(hooks|config|config\.worktree)(/|$)")
+        (require-not (regex #"/\.git/modules/.+/refs/(heads|remotes|tags)/")))
+    (regex #"/\.git/(modules/.+/)?commondir$"))
 """
 _SEATBELT_TAIL = r"""(deny file-write-unlink (literal (param "TEMP_DIR")))
 (deny file-ioctl (ioctl-command TIOCSTI))
@@ -88,6 +96,22 @@ _SEATBELT_TAIL = r"""(deny file-write-unlink (literal (param "TEMP_DIR")))
 (deny signal)
 (allow signal (target same-sandbox))
 """
+
+
+def unsupported_settings(sandbox: "ProcessSandbox") -> list[str]:
+    """What this backend cannot hold yet, for the refusal and for the text the model reads. Codex's list of readable
+    folders rests on a deny-default profile and a list of system services this one does not have; that and the
+    network are untried without a Mac, so refused rather than left open."""
+    found = [name for name, used in (("readable_roots", sandbox.readable_roots is not None),
+                                     ("network_access: false", not sandbox.network_access)) if used]
+    for folder in dict.fromkeys(sandbox.writable):
+        try:
+            git, _ = _git_binds(folder, sandbox.git_writable)
+        except SandboxUnavailable:  # refused with a reason of its own
+            continue
+        if git not in (None, folder / ".git") or folder in sandbox.git_directories:
+            found.append(f"protecting {folder}, which is a git directory or names one inside it")
+    return found
 
 
 class _Seatbelt:
@@ -123,7 +147,9 @@ class _Seatbelt:
       Under ``git_writable`` its hooks and config stay read-only: ``.git`` itself may not be
       created, renamed or removed, nor anything named hooks, config or
       config.worktree directly below it, below a submodule's git directory
-      in ``.git/modules`` or a worktree's in ``.git/worktrees``. Measured:
+      in ``.git/modules`` or a worktree's in ``.git/worktrees``; nor a
+      ``commondir``, which would send git elsewhere for both (that rule has
+      not run on macOS either). Measured:
       commits, branches and checkouts work; writing the config, a hook, a
       submodule's config, replacing ``.git`` or the config by rename, and
       reaching the config through a hard or symbolic link are refused. So is
@@ -225,21 +251,17 @@ class _Seatbelt:
         self.temp_dir = temp_dir
 
     def wrap(self, sandbox: "ProcessSandbox", argv: tuple[str, ...],
-             cwd: Path | str | None) -> ConfinedCommand:
-        if sandbox.readable_roots is not None:
-            # Codex's macOS list rests on a deny-default profile and a list of system services this one does not
-            # have; untried without a Mac, so refused rather than run with reads open.
-            raise SandboxUnavailable(
-                "readable_roots is not supported on macOS yet; refusing to run the "
-                "command with reads unrestricted. Remove readable_roots, or run "
-                "the consumer on Linux.")
-        if not sandbox.network_access:
-            # Untried without a Mac, like readable_roots: refused rather than run with the network open.
-            raise SandboxUnavailable(
-                "network_access: false is not supported on macOS yet; refusing to run the "
-                "command with the network open. Remove it, or run the consumer on Linux.")
+             cwd: Path | str | None, env: Mapping[str, str]) -> ConfinedCommand:
+        if unsupported := unsupported_settings(sandbox):
+            raise SandboxUnavailable(f"{' and '.join(unsupported)}: not supported on macOS yet; refusing to run the "
+                                     f"command without it. Change the setting, or run the consumer on Linux.")
         profile = _SEATBELT_HEAD
         params = ["-D", f"TEMP_DIR={self.temp_dir}"]
+        if sandbox.mode == "read-only":
+            root = _kernel_path(sandbox.workspace_root)
+            if Path(self.temp_dir.lower()) in Path(root.lower()).parents:
+                profile += _SEATBELT_READ_ONLY
+                params += ["-D", f"WORKSPACE_ROOT={root}"]
         if sandbox.mode == "workspace-write":
             allow, deny = "", ""
             for i, folder in enumerate(dict.fromkeys(sandbox.writable)):
@@ -254,11 +276,7 @@ class _Seatbelt:
                         f"confine loosely -- put the workspace on a "
                         f"case-insensitive volume, or switch the consumer to "
                         f"danger-full-access.")
-                git, _ = _git_binds(folder, sandbox.git_writable)
-                if git not in (None, folder / ".git") or folder in sandbox.git_directories:
-                    raise SandboxUnavailable(
-                        f"{folder} is a git directory or names one inside it, which is not protected on macOS yet; "
-                        f"refusing to run the command.")
+                _git_binds(folder, sandbox.git_writable)  # refuses what it cannot protect, a linked .git say
                 # The templates once per folder, under parameter names of its own; every .git rule after every allow.
                 names = [("WORKSPACE_ROOT", f"WORKSPACE_ROOT_{i}"), ("WORKSPACE_GIT", f"WORKSPACE_GIT_{i}")] if i else []
                 rules = (_SEATBELT_WORKSPACE, _SEATBELT_GIT_WRITABLE if sandbox.git_writable else _SEATBELT_GIT_LOCKED)
@@ -278,13 +296,17 @@ class _Seatbelt:
         privacy, private_params = _seatbelt_privacy(sandbox)
         profile += privacy + _SEATBELT_TAIL
         params += private_params
+        # sandbox-exec itself starts outside the sandbox: what the caller chose for the command is set inside, by env.
+        outside, inside = _split_environment(env)
+        if inside:
+            argv = ("/usr/bin/env", "--", *(f"{name}={value}" for name, value in inside.items()), *argv)
         wrapped = [self.executable, "-p", profile, *params, "--", *argv]
-        return ConfinedCommand(argv=tuple(wrapped), enforcement=self.enforcement,
+        return ConfinedCommand(argv=tuple(wrapped), env=outside, enforcement=self.enforcement,
                                backend=self.name)
 
 
 def _seatbelt_privacy(sandbox: "ProcessSandbox") -> tuple[str, list[str]]:
-    """The private places denied for reading and writing, by path -- so a ``.env`` or a user store companion
+    """The private places denied for reading and writing, by path -- so a user store companion
     created after the spawn is covered too, unlike under bubblewrap. Last in the profile but the tail, so the
     workspace's allow does not win over them. Text built from indices only; every path is a parameter. Paths
     folded by case, as Seatbelt compares them, can only deny more. Not yet run on macOS (no Mac at hand,
@@ -295,7 +317,10 @@ def _seatbelt_privacy(sandbox: "ProcessSandbox") -> tuple[str, list[str]]:
         _refuse_a_private_workspace(Path(_kernel_path(root)), Path(_kernel_path(secrets)),
                                     [Path(_kernel_path(folder)) for folder in folders])
     params = ["-D", f"SECRETS_DIR={_kernel_path(secrets)}"]
-    rules = ['    (require-all (subpath (param "SECRETS_DIR")) (regex #"\\.env$"))']
+    # path_sandbox.credential_name (and .environment, which this kind of regex cannot leave out), on the last part of
+    # the path: a folder above may be called .envs
+    rules = ['    (require-all (subpath (param "SECRETS_DIR")) (regex #"\\.env[^/]*$")\n'
+             '        (require-not (regex #"\\.(example|sample|template|dist)$")))']
     for i, store in enumerate(stores):
         params += ["-D", f"USER_STORE_{i}={_kernel_path(store)}"]
         rules.append(f'    (literal (param "USER_STORE_{i}"))')
@@ -409,20 +434,26 @@ def _probe_seatbelt() -> "_Seatbelt | None":
         scratch = tempfile.mkdtemp(prefix="scarabhive-sandbox-probe-",
                                    dir=_probe_scratch_parent())
     except OSError as exc:
-        return _unusable(f"no scratch directory for the probe: {exc}")
+        return _no_run("no scratch directory for the probe", exc)
+    try:
+        # A workspace of its own: any command may leave a .git in the temp directory itself, which would be refused.
+        workspace = tempfile.mkdtemp(prefix="scarabhive-sandbox-probe-", dir=temp_dir)
+    except OSError as exc:
+        shutil.rmtree(scratch, ignore_errors=True)
+        return _no_run("no scratch directory for the probe", exc)
     try:
         target = os.path.join(scratch, "escaped")
         # The REAL profile, in workspace-write so every part of it compiles:
         # /dev/null must go through, a file outside the temp directory and
         # the workspace must not.
         confined = backend.wrap(
-            ProcessSandbox(mode="workspace-write", workspace_root=Path(temp_dir)),
+            ProcessSandbox(mode="workspace-write", workspace_root=Path(workspace)),
             ("/bin/sh", "-c", ': > /dev/null && echo WROTE; : > "$0" && echo ESCAPED',
-             target), None)
+             target), None, os.environ)
         try:
-            ran = subprocess.run(confined.argv, capture_output=True, timeout=10)
+            ran = subprocess.run(confined.argv, env=confined.env, capture_output=True, timeout=10)
         except (OSError, subprocess.SubprocessError) as exc:
-            return _unusable(f"{_SANDBOX_EXEC} does not start: {exc}")
+            return _no_run(f"{_SANDBOX_EXEC} does not start", exc)
         if os.path.lexists(target) or b"ESCAPED" in ran.stdout:
             return _unusable(f"{_SANDBOX_EXEC} runs but does not enforce: a write "
                              f"outside the workspace went through")
@@ -432,6 +463,7 @@ def _probe_seatbelt() -> "_Seatbelt | None":
         return backend
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
+        shutil.rmtree(workspace, ignore_errors=True)
 
 
 def _probe_scratch_parent() -> str:

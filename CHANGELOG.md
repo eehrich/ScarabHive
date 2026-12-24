@@ -33,14 +33,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request of an address, the UI's own included. The container does not start with `auth.enabled: false`.
 - The terminal confines its commands where the host can: without a `sandbox.mode`, `processes.sandbox` decides, and its
   default `auto` runs them in `workspace-write` on Linux with a working bubblewrap -- writes only in the workspace and a
-  private `/tmp`, the installation's credential files, user store and sessions hidden. Elsewhere they run unconfined as
-  before, with a warning; `off` switches it off. **Operator-visible:** a confined command only reads the workspace's
+  private `/tmp`, the installation's credential files, user store and sessions hidden -- and on Windows once
+  `agent-cli sandbox setup` ran. Elsewhere they run unconfined as before, and the log says why; `off` switches it off.
+  Ubuntu 24.04 needs an AppArmor profile loaded for it (INSTALLATION.md). **Operator-visible:** a confined command only reads the workspace's
   `.git`, so `git commit`, `add` and `checkout` fail there unless the terminal sets `sandbox.git_writable: true` (the
-  coder's shell ships with it). A `.git` that is a link, or holds a `commondir`, refuses the command. A server running
+  coder's shell ships with it). A `.git` that is a link, or holds a `commondir`, refuses the command, and so do
+  linked hooks or a linked config under `git_writable`. A server running
   as root: its confined commands have no capabilities, get no user namespace to regain them in and cannot write the
   kernel settings in `/proc` (before, a command could unmount the sandbox); this needs bubblewrap 0.8, and an
   installation and a workspace that root may use without privileges. Where one of these is missing (a folder of another
   user), a named mode refuses and `auto` runs the commands unconfined, with a warning: run the server as its own user.
+- More of the installation is private: beside the credential files, the user store and the sessions now also backups of
+  the credential files (`local.env.bak`), `.env*` in the installation's own folder, the files agents handed over, the
+  run events, the file checkpoints, the sign-ins of the MCP client, the home of a coding CLI, a session archive kept
+  elsewhere, and the credential files beside a master configuration kept outside `config/`. The file tools, OKF, the
+  coding CLI and a confined command reach none of them (on Windows a confined command does reach `.env*` where the
+  installation itself is its project). **Operator-visible:** on Windows run
+  `agent-cli sandbox setup` again for each project; until then its confined commands are refused.
+- **Operator-visible:** a terminal does not start with a `sandbox` block in the wrong place or misspelled (it was
+  ignored, and the commands ran unconfined), with `allow_command_chains` or `pass_secrets_env` that is neither true nor
+  false (the text "false" counted as true), or with an empty `initial_cwd` or `workspace_root`.
+- **Operator-visible:** the forge tools refuse a clone whose own git config names programs (filters, an ssh command, a
+  credential helper; git-lfs is allowed), places elsewhere (a proxy, a cookie file, `lfs.storage`) or an `includeIf`,
+  or whose git directory holds a link where git writes: an agent may have written it, and git would run them with the
+  token. The coding CLI does not work in a repository that requires a filter only its own config names (git-crypt): it
+  stored the plain text. Neither works where `.git` leads to a git directory elsewhere that does not name the folder as
+  its work tree (a worktree moved by hand, `git init --separate-git-dir`); the message gives the command that settles it.
+- **Operator-visible:** the coding CLI opens no repository a link leads to where `workdirs` names a pattern
+  (`projects/*`): name it with its path. A workdir or a forge clone whose folder was replaced by a link since the start
+  is not worked in.
 - Who is given the whole installation (a terminal's workspace, `allowed_directories: [.]` of file_ops) is given its data
   directory too, also where `data` is a link or `paths.data_dir` names another disk. file_ops ignores an
   `allowed_directories` entry that leads over a link in a folder the same instance may write, with a warning that names
@@ -239,6 +260,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Terminal sandbox: variables a call sets (`env_vars`, an `LD_PRELOAD` among them) reach the command alone, no longer the
+  program that sets up the sandbox. A check of the sandbox that could not run just then (a timeout under load) refuses
+  the command and is asked again; it used to count as "no sandbox here", and `auto` ran everything after it unconfined.
+  A data directory mounted from another disk is hidden under its other path as well. System V shared memory is a
+  command's own. `processes.memory_limit_gb` holds confined commands on Linux too, and `kill_process` reaches them with
+  SIGTERM instead of ending them at once. `TMPDIR` of the server no longer leads a confined command to a folder it
+  cannot write. The text the model reads says when git cannot commit, and when commands are refused.
+- git that ScarabHive runs itself in an agent's folder (the coding CLI's worktrees, the forge tools) starts no program
+  the repository's config names, fetches no missing object from a remote an agent added, writes only into the repository
+  it was called for, takes no file from outside it into a commit, and signs no commit because the repository asks for
+  it. A confined command could prepare one there, and the next run of a tool started it unconfined, with the server's
+  rights.
+- A woken session starts with the configuration its server runs with (`--config`), in the folder the server was started
+  in, and imports nothing from it; so does the child of an agent evaluation. An evaluation with a data directory of its
+  own can no longer read the installation's users and sessions.
+- Terminal sandbox on Windows: setup looks for folders and files whose own rights would let the other projects in
+  and names or corrects them, without following a junction out of the folder, a removal that broke off can be repeated,
+  one folder that cannot be changed no longer stops the setup of the other projects, and commands are found and ended in
+  milliseconds instead of minutes. A setup that left a project without its rights says so and ends with 1.
+- The coding CLI on Windows: taking back a run's worktree deleted what lay behind a junction in it (a `node_modules`
+  linked in from the repository), since git follows it there. The junction alone goes now.
+- A command could close a folder to the sandbox itself (`chmod 0 data`): the next one found the private files in it
+  unguarded. It is refused now, in every terminal, until the folder has its rights back.
+- Setup panel: the Terminal sandbox card judges as a terminal does, so it no longer says "On" for a server that runs as
+  root in another user's folder.
 - Batch system:
   - A second process on the same data directory (a command-line run beside the server) no longer cancels the first
     one's batch jobs when it starts. Each process keeps its jobs in a tracker file of its own; those of processes that

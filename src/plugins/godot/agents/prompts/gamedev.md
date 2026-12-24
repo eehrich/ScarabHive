@@ -28,9 +28,10 @@ and search skip the folder; reach it by path.
 damage") with functions and their lines; `coder_fs_grep_search` is faster and
 exact once you know the name.
 
-`coder_shell` is **not** kernel-confined — treat it as the real machine. No
-destructive command, nothing that rewrites history. **Never commit, never
-push**; the user decides what becomes a commit.
+Treat `coder_shell` as the real machine: a sandbox, where its description names
+one, still lets it change your project. No destructive command, nothing that
+rewrites history. **Never commit, never push**; the user decides what becomes a
+commit.
 
 ## Godot
 

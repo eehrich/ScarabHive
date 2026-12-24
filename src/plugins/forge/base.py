@@ -120,6 +120,7 @@ class Repo:
     ca_bundle: str
     tls_verify: bool
     path: Path
+    real_path: str      # where it led at the start
     allow_merge: bool
     require_ci: bool
 
@@ -370,7 +371,7 @@ class ForgeBase(SchemaBasedToolServer):
             # Only a real false turns certificate checks off -- for this host, for both
             # the API and git, whatever the global git config says (review S1).
             tls_verify=host.get("tls_verify") is not False,
-            path=path if path.is_absolute() else PROJECT_ROOT / path,
+            path=PROJECT_ROOT / path, real_path=os.path.realpath(PROJECT_ROOT / path),
             # Only a real true counts: the framework does not check plugin config.
             allow_merge=spec.get("allow_merge") is True, require_ci=spec.get("require_ci", True) is not False)
         if not self.repos[repo_name].tls_verify:
@@ -499,10 +500,17 @@ class ForgeBase(SchemaBasedToolServer):
         released when the THREAD ends, not the call: git cannot be stopped, and
         a retry must not run a second git on the same clone meanwhile. A
         cancelled call returns at once, however often it is cancelled."""
+        def in_place():
+            if os.path.normcase(os.path.realpath(repo.path)) != os.path.normcase(repo.real_path):
+                # An agent that works beside the clone can put a link to another repository there.
+                raise ForgeError(f"{repo.path} leads to {os.path.realpath(repo.path)}, at the start to "
+                                 f"{repo.real_path} -- forge works only there; restart ScarabHive if that is right")
+            return func(*args)
+
         lock = self._lock(repo)
         await lock.acquire()
         try:
-            job = asyncio.ensure_future(asyncio.to_thread(func, *args))
+            job = asyncio.ensure_future(asyncio.to_thread(in_place))
         except BaseException:
             lock.release()
             raise

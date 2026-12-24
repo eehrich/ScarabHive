@@ -21,7 +21,7 @@ import psutil
 
 from ... import own_console
 from ...config import settings as config_settings
-from ...paths import PROJECT_ROOT
+from ...paths import PROJECT_ROOT, launch_dir, python_path
 from ..request_context import run_value
 
 if os.name == "nt":
@@ -119,11 +119,21 @@ def wake_depth() -> int:
         return 0
 
 
+#: (session id, user) of every session this process has run.
+_ran_here: set[tuple[str, str]] = set()
+
+
+def runs_here(session_id: str, user_id: str) -> None:
+    """This process runs the session: woken again from here, it goes on in this one's folder."""
+    _ran_here.add((session_id, user_id))
+
+
 def wake_command(session_id: str, user_id: str) -> list[str]:
     """agent-cli continuing the session from its file, on its stored agent and
     profile. --woken is what lets it step aside quietly when the session turns
     out to be taken: nobody typed this command, so nobody is waiting for it."""
-    return [sys.executable, "-m", "agent_system.agent_cli", "--raw", "run", WAKE_TASK,
+    # -P: not the folder it starts in first on the module path, which its commands may write.
+    return [sys.executable, "-P", "-m", "agent_system.agent_cli", "--raw", "run", WAKE_TASK,
             "--session", session_id, "--session-user", user_id, "--woken"]
 
 
@@ -199,11 +209,16 @@ def spawn_wake(session_id: str, user_id: str, depth: int) -> tuple[int, float]:
         # (until a restart): it acts for a user of this API and judges them as the API does (config.settings).
         # A run such an API woke passes it on to the runs it wakes.
         env[config_settings.AUTH_REQUIRED_ENV] = "1"
+    if env.get("PYTHONPATH"):
+        env["PYTHONPATH"] = python_path()
+    # The woken run's relative paths, and the workspace of its terminals. A session another process ran (a message
+    # from one agent to another) was not working in this one's folder; where it was is not recorded.
+    start = launch_dir() if (session_id, user_id) in _ran_here else PROJECT_ROOT
     errors = _wake_log()
     try:
         # out of the job an API on a console of its own dies with (own_console)
         process = own_console.popen_outliving(
-            wake_command(session_id, user_id), cwd=PROJECT_ROOT,
+            wake_command(session_id, user_id), cwd=start if start.is_dir() else PROJECT_ROOT,
             env=env,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors,
             memory_limited=False,   # an agent run, as unlimited as the API that woke it

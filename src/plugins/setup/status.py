@@ -17,8 +17,9 @@ from agent_system.auth.security import PUBLISHED_SIGNING_KEYS
 from agent_system.config.local_layer import signing_key_at_restart
 from agent_system.config.settings import (_ENV_PLACEHOLDER, LOCAL_CONFIG, config_files, local_text,
                                           set_before_local_env)
+from agent_system.paths import launch_dir
 from agent_system.utils import yaml_io
-from agent_system.utils.process_sandbox import DEFAULT_SETTINGS, configured_default, default_mode
+from agent_system.utils.process_sandbox import DEFAULT_SETTINGS, ProcessSandbox, configured_default
 
 logger = logging.getLogger(__name__)
 
@@ -233,6 +234,7 @@ def sandbox_status(config_path: Optional[str] = None) -> dict[str, Any]:
     setting = configured_default(config_path)
     if setting not in DEFAULT_SETTINGS:  # the start refuses such a config; the panel says so instead of guessing
         return {"setting": setting, "confines": None, "missing": f"processes.sandbox {setting!r} is neither auto nor off"}
-    mode, missing = default_mode(setting)
-    return {"setting": setting, "confines": mode != "danger-full-access", "missing": missing,
+    # As a terminal builds it: where the server runs as root, the owner of the workspace decides too.
+    sandbox = ProcessSandbox.from_config(None, base=launch_dir(), default=setting)
+    return {"setting": setting, "confines": sandbox.confines, "missing": sandbox.unconfined_because,
             "optional": os.name == "nt"}

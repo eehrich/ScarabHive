@@ -544,7 +544,7 @@ def platform(tmp_path, monkeypatch):
     sh(seed, "add", "a.txt")
     sh(seed, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "a")
     sh(seed, "push", "-q", "origin", "main")
-    monkeypatch.setattr(server_module.gitops, "auth_env", lambda url, user, token, ca="", **kw: None)
+    monkeypatch.setattr(server_module.gitops, "auth_env", lambda url, user, token, ca="", **kw: dict(os.environ))
     server = make_server(tmp_path, monkeypatch)
     server._backends["app"].clone_url = str(bare)
     return server, bare
@@ -565,6 +565,24 @@ async def test_checkout_push_round_trip(platform, tmp_path):
     pushed, line = await call(server, "push", branch="scarabhive/1-x")
     assert sh(bare, "rev-parse", "refs/heads/scarabhive/1-x") == sh(clone, "rev-parse", "HEAD")
     assert pushed["next"].startswith("pr create") and "pushed scarabhive/1-x" in line
+
+
+async def test_a_link_put_in_the_clones_place_is_not_worked_in(platform, tmp_path):
+    """An agent that works beside the clone could have forge switch and push the user's own checkout."""
+    server, bare = platform
+    result, _ = await call(server, "checkout", branch="scarabhive/1-x")
+    clone, users = Path(result["path"]), tmp_path / "users"
+    sh(tmp_path, "clone", "-q", str(bare), str(users))
+    clone.rename(tmp_path / "away")
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(users), str(clone))
+    else:
+        clone.symlink_to(users, target_is_directory=True)
+    for tool in ("checkout", "push"):
+        result, _ = await call(server, tool, branch="scarabhive/1-x")
+        assert result["status"] == "error" and "at the start to" in result["error"], result
+    assert sh(users, "branch", "--show-current") == "main"
 
 
 @pytest.mark.parametrize("params,reason", [
@@ -602,8 +620,8 @@ async def test_every_checkout_git_call_gets_the_token_environment(platform, monk
                         or real_switch(path, branch, start, None))
     monkeypatch.setattr(server_module.gitops, "sync",
                         lambda path, ref, env=None: seen.append(("sync", env)) or real_sync(path, ref, None))
-    monkeypatch.setattr(server_module.gitops, "clone", lambda url, path, env, default, **kw: real_clone(url, path, None, default, **kw))
-    monkeypatch.setattr(server_module.gitops, "fetch", lambda path, url, env: real_fetch(path, url, None))
+    monkeypatch.setattr(server_module.gitops, "clone", lambda url, path, env, default, **kw: real_clone(url, path, env, default, **kw))
+    monkeypatch.setattr(server_module.gitops, "fetch", lambda path, url, env: real_fetch(path, url, env))
     await call(server, "checkout")
     await call(server, "checkout", branch="scarabhive/2-z")
     await call(server, "checkout", branch="main")

@@ -5,6 +5,7 @@ import argparse
 import getpass
 import os
 import sys
+from collections.abc import Sequence
 
 from ...config import load_settings
 from ...paths import user_path
@@ -68,6 +69,9 @@ def _set_up(args: argparse.Namespace) -> int:
     for folder in (*known.writable, *known.readable) if known else ():
         if folder not in (*folders, *reads):
             print(f"  - no rights any more on {folder}, which this command does not name")
+    if state is not None and state.projects:
+        print(f"  - in the folders of every project that were not looked through yet, what another project's commands made\n"
+              f"    or opened: {server} as its owner, and no entry for that project")
     for place, whole in ws.private_places().items():
         print(f"  - closed to the sandbox's accounts: {place}{'' if whole else ' (the files directly in it)'}")
     print(f"  - a Python of the sandbox's own, the passwords and a home folder in {ws.state_dir()}\n"
@@ -80,9 +84,25 @@ def _set_up(args: argparse.Namespace) -> int:
     print("\nOther rights stay as they are. Undo: agent-cli sandbox remove")
     if not _confirmed(args.yes):
         return 1
-    ws.set_up(folders[0], folders[1:], reads, server, say=lambda line: print(f"  {line}", flush=True))
-    print("\nDone. Restart ScarabHive: its terminals take it at their next start.")
-    return 0
+    after = ws.set_up(folders[0], folders[1:], reads, server, say=lambda line: print(f"  {line}", flush=True))
+    return _ended(after, ws.not_looked_through(after))
+
+
+def _ended(state: ws.State | None, still_open: Sequence[str] = ()) -> int:
+    broken = [project for project in state.projects if not project.ready] if state else []
+    stayed = [*(state.released if state else ()), *still_open]
+    for project in broken:
+        print(f"\nNOT DONE: commands in {project.root} are refused: "
+              f"{'LEFT above says why' if project.made else 'an earlier setup broke off'}. Then: {project.setup}",
+              file=sys.stderr)
+    if still_open:
+        print(f"\nNOT DONE: another project's commands may open files in {', '.join(still_open)}; LEFT above names them. "
+              f"Take their rights back, then repeat the setup.", file=sys.stderr)
+    if state and state.released:
+        print(f"\nNOT DONE: entries stayed on {', '.join(state.released)}; LEFT above says why. The next setup or remove tries "
+              f"again.", file=sys.stderr)
+    print(f"\n{'' if broken or stayed else 'Done. '}Restart ScarabHive: its terminals take it at their next start.")
+    return 1 if broken or stayed else 0
 
 
 def _status() -> int:
@@ -112,9 +132,8 @@ def _remove(args: argparse.Namespace) -> int:
           f"the folders and their home folders. The projects stay.")
     if not _confirmed(args.yes):
         return 1
-    ws.remove(None if args.all else str(user_path(args.folder)), say=lambda line: print(f"  {line}", flush=True))
-    print("\nDone. Restart ScarabHive.")
-    return 0
+    return _ended(ws.remove(None if args.all else str(user_path(args.folder)),
+                            say=lambda line: print(f"  {line}", flush=True)))
 
 
 def run_sandbox_command(argv: list[str], config_path: str | None = None) -> int:

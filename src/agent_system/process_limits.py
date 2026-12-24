@@ -22,6 +22,7 @@ import functools
 import logging
 import os
 import sys
+from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +30,7 @@ DEFAULT_LIMIT_GB = 20.0
 _PROCESS_MEMORY = 0x100          # JOB_OBJECT_LIMIT_PROCESS_MEMORY
 _EXTENDED_LIMITS = 9             # JobObjectExtendedLimitInformation
 _SET_QUOTA_AND_TERMINATE = 0x0100 | 0x0001
+_PROC = Path("/proc")
 
 
 @functools.lru_cache(maxsize=1)
@@ -36,8 +38,12 @@ def memory_limit_bytes() -> int:
     """The limit in bytes, 0 for none. A config that does not read leaves the default in force."""
     gb = DEFAULT_LIMIT_GB
     try:
+        from agent_system.config.environment import environment_at_restart, expand_env
         from agent_system.config.layers import master_path, master_section
-        section = master_section(master_path(), "processes")
+        path = master_path()
+        section = master_section(path, "processes")
+        if "${" in str(section):
+            section = expand_env(section, environ=environment_at_restart(str(path)))
         if isinstance(section, dict) and section.get("memory_limit_gb") is not None:
             gb = float(section["memory_limit_gb"])
     except Exception:  # noqa: BLE001 - the start reports a broken config; here the default holds
@@ -86,7 +92,8 @@ def confine(pid: int, limit_gb: float | None = None) -> bool:
     """Hold process *pid*, and all it starts from now, to the limit; whether it is held. *limit_gb*: a lower limit
     for a program known to run away, in force also where the installation sets none.
 
-    A process it started before this call escapes, and one that cannot be held runs without the limit, as before.
+    What it started before this call escapes on Windows and is held on Linux: a sandboxed command is the child of
+    a program that starts it at once. One that cannot be held runs without the limit, as before.
     """
     if not _limit(limit_gb):
         return False
@@ -97,12 +104,33 @@ def confine(pid: int, limit_gb: float | None = None) -> bool:
     return False
 
 
+def children(pid: int) -> list[int]:
+    """The processes *pid* has started and that are still its own (Linux; empty where the kernel does not say)."""
+    found: list[int] = []
+    try:
+        for thread in (_PROC / str(pid) / "task").iterdir():
+            found += map(int, (thread / "children").read_text().split())
+    except OSError:  # gone meanwhile
+        pass
+    return found
+
+
 def _confine_by_rlimit(pid: int, limit_gb: float | None = None) -> bool:
-    """RLIMIT_DATA of *pid*, never above the hard limit it has: raising that needs privileges it should not."""
+    """RLIMIT_DATA of *pid* and of what it started, never above the hard limit each has: raising that needs
+    privileges it should not. Each before its children are asked for: one started later inherits the limit."""
+    limit, pending, held = _limit(limit_gb), [pid], set()
+    while pending:
+        current = pending.pop()
+        if _set_rlimit(current, limit):
+            held.add(current)
+            pending += [child for child in children(current) if child not in held]
+    return pid in held
+
+
+def _set_rlimit(pid: int, limit: int) -> bool:
     if not sys.platform.startswith("linux"):   # also tells mypy that resource.prlimit exists below
         return False
     import resource  # type: ignore[unreachable,unused-ignore]  # mypy on Windows sees the rest as dead
-    limit = _limit(limit_gb)
     try:
         _soft, hard = resource.prlimit(pid, resource.RLIMIT_DATA)
         if hard != resource.RLIM_INFINITY:

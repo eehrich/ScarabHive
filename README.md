@@ -244,8 +244,9 @@ walk-through, `plugin.toml` included: [docs/plugin_authoring.md](docs/plugin_aut
 
 ## What ships with it
 
-- **Files and shell**: file operations confined to configured folders; a terminal (unrestricted
-  by default -- a command whitelist, or write confinement on Linux and macOS, narrows it); file
+- **Files and shell**: file operations confined to configured folders; a terminal (its
+  commands write only in the workspace on Linux with bubblewrap, on Windows after a setup and on
+  macOS when asked to; elsewhere they are unrestricted unless a whitelist narrows them); file
   checkpoints with undo, SSH to remote machines, SQLite queries.
 - **Web**: search (Tavily, DuckDuckGo), page scraping, a research agent that answers with sources.
 - **Knowledge**: memory, a todo list, lessons an agent learns from its runs, skills, OKF bundles.

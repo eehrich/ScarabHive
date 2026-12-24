@@ -35,6 +35,7 @@ FAILED = 126
 
 _SPEC, _GIVEN = "SCARAB_SANDBOX_", "SCARAB_COMMAND_ENV_"
 _CHUNK = 30000  # one variable holds at most 32767 characters
+_SIGN_IN_LIMIT = 32768  # characters of the whole block the secondary logon service takes
 
 _NO_WINDOW, _SUSPENDED, _UNICODE = 0x08000000, 0x4, 0x400
 _KILL_ON_CLOSE, _PROCESS_MEMORY = 0x2000, 0x100
@@ -164,15 +165,15 @@ def _environment_block(values: dict[str, str]) -> Any:
     return C.create_unicode_buffer("\0".join(lines) + "\0\0")
 
 
-def command_environment(given: dict[str, str], home: str) -> dict[str, str]:
+def command_environment(given: dict[str, str], home: str, account: str) -> dict[str, str]:
     """*given* with the places a program writes of its own accord led to the project's home: the server's user's are
-    closed to the account. Windows names variables without regard to case."""
+    closed to the account. And with the account's own name. Windows names variables without regard to case."""
+    once = {name.upper(): (name, value) for name, value in given.items() if name and "=" not in name}  # the last wins
     own = {"USERPROFILE": home, "HOME": home, "HOMEDRIVE": home[:2], "HOMEPATH": home[2:],
            "APPDATA": rf"{home}\AppData\Roaming", "LOCALAPPDATA": rf"{home}\AppData\Local",
-           "TEMP": rf"{home}\tmp", "TMP": rf"{home}\tmp", "TMPDIR": rf"{home}\tmp"}
-    taken = {*own, "USERNAME", "USERDOMAIN"}
-    once = {name.upper(): (name, value) for name, value in given.items() if name and "=" not in name}  # the last wins
-    return {**dict(pair for upper, pair in once.items() if upper not in taken), **own}
+           "TEMP": rf"{home}\tmp", "TMP": rf"{home}\tmp", "TMPDIR": rf"{home}\tmp",
+           "USERNAME": account, "USERDOMAIN": once.get("COMPUTERNAME", ("", "."))[1]}  # a local account's domain
+    return {**dict(pair for upper, pair in once.items() if upper not in own), **own}
 
 
 def _desktop(w: _Windows, spec: dict[str, Any]) -> str:
@@ -239,6 +240,13 @@ def _job(w: _Windows, process: Any, memory: int) -> None:
     w.check(w.k.AssignProcessToJobObject(job, process), "put the command into the job")
 
 
+def _sign_in_failed(account: str, characters: int) -> str:
+    if characters > _SIGN_IN_LIMIT:
+        return (f"the command line and environment take {characters} characters and Windows passes at most "
+                f"{_SIGN_IN_LIMIT} to another account; put large values into a file")
+    return f"sign in as {account} (run `agent-cli sandbox status` as administrator)"
+
+
 def launch(spec: dict[str, Any], argv: list[str]) -> int:
     w = _Windows()
     with open(spec["key"], encoding="utf-8") as file:
@@ -252,10 +260,11 @@ def launch(spec: dict[str, Any], argv: list[str]) -> int:
     _open_named_objects(w, spec)
     line = C.create_unicode_buffer(subprocess.list2cmdline([sys.executable, "-I", os.path.abspath(__file__), "start"]))
     # No profile (flag 0): the registry a command could leave something in for the next start is then not its own.
+    block = _environment_block(fixed)
     if not w.a.CreateProcessWithLogonW(spec["account"], ".", password, 0, None, line,
-                                       _NO_WINDOW | _SUSPENDED | _UNICODE, _environment_block(fixed),
+                                       _NO_WINDOW | _SUSPENDED | _UNICODE, block,
                                        os.path.dirname(os.path.abspath(__file__)), C.byref(startup), C.byref(process)):
-        w.check(False, f"sign in as {spec['account']} (run `agent-cli sandbox status` as administrator)")
+        w.check(False, _sign_in_failed(spec["account"], len(block)))
     try:
         # OW: without it the account, being the owner, could write itself back into the list.
         closed = w.descriptor(f"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;{spec['server_sid']})(A;;RC;;;OW)")
@@ -326,7 +335,7 @@ def start() -> int:
     line = C.create_unicode_buffer(subprocess.list2cmdline(message["argv"]))
     w.check(w.a.CreateProcessAsUserW(
         token, None, line, None, None, True, _UNICODE,
-        _environment_block(command_environment(message["env"], spec["home"])), message["cwd"],
+        _environment_block(command_environment(message["env"], spec["home"], spec["account"])), message["cwd"],
         C.byref(startup), C.byref(process)), f"start {message['argv'][0]} in {message['cwd']}")
     return w.wait(process.process)
 

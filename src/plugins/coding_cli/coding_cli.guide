@@ -157,8 +157,27 @@ failed | an error result, or no result at all (its stderr goes into @{tt}details
 @{body}
 
 For this commit the plugin's git keeps to the git directory the worktree was
-made with and runs no hook and no fsmonitor: the run could have rewritten the
-worktree's @{tt}.git@{utt} file or planted a hook.
+made with and starts no program the repository's config names: no hook, no
+fsmonitor, no filter, no signing. The run could have rewritten the worktree's
+@{tt}.git@{utt} file or named a program of its own. What your own git config names (git-lfs, for
+one) still runs. The log says which programs were left out.
+
+Some things in the repository stop a run before it starts, or keep its work
+uncommitted in the worktree, with a message that names them:
+
+@{bullet}a filter it marks as @{tt}required@{utt} (git-crypt does: without it, git would
+store the plain text; put the filter into your own config)
+@{bullet}a config it takes in on a condition (@{tt}includeIf@{utt})
+@{bullet}a link in its git directory where git writes
+@{bullet}on Windows a junction in the worktree that git does not ignore: git would
+commit what lies behind it. Ignored ones (@{tt}node_modules@{utt}) are fine
+@{bullet}a file in the index that lies outside the worktree
+@{bullet}a @{tt}.git@{utt} that leads to a git directory elsewhere which does not name
+the workdir as its work tree. A linked worktree and a submodule are fine; for a
+worktree that was moved, and a repository made with
+@{tt}--separate-git-dir@{utt}, the message gives the command that settles it
+
+Nor does git fetch an object the repository does not have, as in a partial clone.
 
 @{h2}Who watches a run
 
@@ -899,7 +918,7 @@ All flat in the server entry, read once when the instance is made.
 Key | Default | Meaning
 cli | claude | which CLI runs: @{tt}claude@{utt} (Claude Code) or @{tt}antigravity@{utt} (agy, see above); any other value: a warning, and the instance offers no tools
 command | claude | the CLI's executable, a name on the PATH or a path; @{tt}agy@{utt} for an Antigravity instance
-workdirs | none | name -> @{tt}{path, exclude}@{utt} or just a path; name of letters, digits, _ and -, at most 40; path relative to the project, must hold @{tt}.git@{utt} -- otherwise skipped with a warning. A path with a @{tt}*@{utt} (@{tt}data/workspace/*@{utt}) names every git repository it matches, looked up at each call: a repository made after the start is a workdir at once, named by its folder in lower case, with the entry's settings; a workdir of that name configured or added by a caller wins. The tool then names the pattern and the repositories found at the start instead of a fixed choice. A name two repositories give (@{tt}Foo@{utt} and @{tt}foo@{utt}, or one under two patterns) opens neither, with a warning in the log. A repository a configured workdir already opens is not matched again, nor a configured name in another case. The workdir parameter takes the folder's own spelling too. Whoever can write into the pattern's folder decides which repository a run works in (a @{tt}.git@{utt} that points elsewhere), and its filters (a smudge command in its config) run in this process when the worktree is made -- its hooks and fsmonitor do not, for any workdir: put a pattern over a folder only trusted callers write into
+workdirs | none | name -> @{tt}{path, exclude}@{utt} or just a path; name of letters, digits, _ and -, at most 40; path relative to the project, must hold @{tt}.git@{utt} -- otherwise skipped with a warning. A path with a @{tt}*@{utt} (@{tt}data/workspace/*@{utt}) names every git repository it matches, looked up at each call: a repository made after the start is a workdir at once, named by its folder in lower case, with the entry's settings; a workdir of that name configured or added by a caller wins. The tool then names the pattern and the repositories found at the start instead of a fixed choice. A name two repositories give (@{tt}Foo@{utt} and @{tt}foo@{utt}, or one under two patterns) opens neither, with a warning in the log. A repository a configured workdir already opens is not matched again, nor a configured name in another case. The workdir parameter takes the folder's own spelling too. A repository a link leads to is not matched, with a warning in the log: name it with its path. Whoever can write into the pattern's folder adds repositories a run may be started in; what their configs name does not run (see @{" How a run goes " link run})
 workdirs.<name>.exclude | none | tracked files a run never sees (see @{" What a run may do " link lockdown})
 workdirs.<name>.web | false | true: the workdir's runs search and read the web with Claude Code's @{tt}WebSearch@{utt} and @{tt}WebFetch@{utt}, approved, in either mode, and get no shell unless @{tt}web_with_shell@{utt}; with @{tt}mcp_servers@{utt} as well the workdir is skipped with a warning; anything else than true: neither
 workdirs.<name>.gateway | none | @{tt}{tools, pin, allowed, read_only, confined, caller, with_web, instance}@{utt}: tools of this installation through the MCP gateway (see @{" What a run may do " link lockdown}). @{tt}tools@{utt} a list of name patterns; @{tt}pin@{utt} @{tt}{tool pattern: [parameters]}@{utt}, the bindings each run must bring; @{tt}allowed@{utt} as the gateway takes it; @{tt}read_only@{utt} true where the tools only read, @{tt}confined@{utt} true where the bindings hold every write to the run's own file (one of them needed beside web); @{tt}caller@{utt} true: the tools are those of the agent that made the call, run by that agent (@{tt}tools@{utt} then optional; read_only and confined are refused beside it, and beside web it needs @{tt}with_web: true@{utt}); @{tt}instance@{utt} the gateway plugin's, default @{tt}mcp_gateway@{utt}. Malformed, beside web with none of them, or with an @{tt}mcp_servers@{utt} entry named @{tt}gateway@{utt}: the workdir is skipped with a warning

@@ -1,8 +1,8 @@
 """A workdir whose path holds a *: every git repository it matches, found at each call -- a project made after the
 start is a workdir without a line of configuration and without a restart."""
 
-from plugins.coding_cli.tests.test_plugin_coding_cli_server import (call, data_root, fresh_repo, git,  # noqa: F401
-                                                                    make_server, plain_git)
+from plugins.coding_cli.tests.test_plugin_coding_cli_server import (call, data_root, folder_link, fresh_repo,  # noqa: F401
+                                                                    git, make_server, plain_git)
 
 
 def projects(tmp_path):
@@ -56,6 +56,21 @@ async def test_a_workdir_a_caller_adds_at_run_time_stays_beside_a_pattern(tmp_pa
     server.workdirs["clone"] = {**server._live_workdirs()["first"], "path": clone.resolve()}
     result, _ = await call(server, "run_task", task="WRITE b.txt hello", workdir="clone")
     assert result["state"] == "done" and git(clone, "show", f"{result['branch']}:b.txt") == "hello", result
+
+
+def test_a_link_put_in_a_workdirs_place_opens_nothing(tmp_path, caplog):
+    """An agent that works in the folder of the projects could open any repository of the user's that way."""
+    root, private = projects(tmp_path), fresh_repo(tmp_path / "private")
+    server = make_server(root / "First", workdirs={
+        "projects": {"path": str(root / "*")}, "deeper": {"path": str(root / "*" / "*")}, "one": {"path": str(root / "First")}})
+    assert "one" in server._live_workdirs()
+    folder_link(root / "linked", private)
+    folder_link(root / "above", tmp_path)
+    assert set(server._live_workdirs()) == {"one"}
+    (root / "First").rename(root / "Second")
+    folder_link(root / "First", private)
+    assert set(server._live_workdirs()) == {"second"}
+    assert "linked" in caplog.text and "since the start" in caplog.text
 
 
 GATEWAY = {"tools": ["probe_*"], "pin": {"probe_*": ["scope_id"]}}

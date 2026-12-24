@@ -565,6 +565,23 @@ class TestSymlinkSafety:
         assert all("leak" not in r["path"] for r in s["results"])  # not exfiltrated
 
 
+async def test_the_installations_private_files_are_no_concepts(mock_system_config, tmp_path, monkeypatch):
+    """A root may be as wide as the project; what the file tools refuse there is refused here too."""
+    monkeypatch.setenv("AGENT_DATA_DIR", str(tmp_path / "data"))
+    kept = tmp_path / "data" / "session_archive"
+    kept.mkdir(parents=True)
+    (kept / "talk.md").write_text("---\ntype: Talk\n---\n\nPRIVATE WORDS\n", encoding="utf-8")
+    (tmp_path / "data" / "open.md").write_text("---\ntype: Note\n---\n\nopen words\n", encoding="utf-8")
+    server = OkfServer("okf", mock_system_config, ToolServerConfig(
+        type="okf", enabled=True, config={"allowed_directories": [str(tmp_path)]}))
+    bundle = str(tmp_path / "data")
+
+    assert [c["path"] for c in (await server.list({"bundle": bundle}))["concepts"]] == ["/open.md"]
+    assert "private files" in str(await server.read_concept({"bundle": bundle, "path": "/session_archive/talk.md"}))
+    refused = await server.list({"bundle": str(kept)})
+    assert refused["status"] == "error" and "talk" not in str(refused)
+
+
 class TestReadOnly:
     @pytest.mark.asyncio
     async def test_write_blocked(self, mock_system_config, tmp_path, bundle):

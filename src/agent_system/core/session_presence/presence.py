@@ -32,7 +32,7 @@ from ...paths import PROJECT_ROOT, data_path
 from ..request_context import in_request_tree
 from ..session_ids import SESSION_ID_PATTERN, user_dir_of
 from .lockfile import _BINARY, _drop, _lock, _open_locked, _read, _unlink, _unlock_and_close, _write
-from .process import INPUT_WAITING, _own_start, alive, spawn_wake, wake_depth
+from .process import INPUT_WAITING, _own_start, alive, runs_here, spawn_wake, wake_depth
 
 logger = logging.getLogger(__name__)
 
@@ -276,6 +276,7 @@ class SessionPresence:
             except OSError:
                 pass  # the lock is what counts; the content only names the agent
             self._held[path] = _Hold(fd, last_run=run, runs={run} if run else set())
+            runs_here(session_id, user_id)
             return True
 
     def held_here(self, session_id: str, user_id: str) -> bool:

@@ -125,9 +125,29 @@ _named_files: dict[str, None] = {}
 user_store: str = ""
 
 
+#: ``session_archive.archive_path`` of the same configuration, private likewise.
+session_archive: str = ""
+
+#: Credential files the rule on config/ does not reach (path_sandbox.private_files): beside a master config kept
+#: elsewhere, and where a linked local.env leads.
+_other_files: dict[str, None] = {}
+
+
 def named_secrets_files() -> tuple[Path, ...]:
     """The secrets files outside the config folder ``paths.secrets_file`` named in this process."""
-    return tuple(map(Path, _named_files))
+    return tuple(map(Path, list(_named_files)))
+
+
+def other_secrets_files() -> tuple[Path, ...]:
+    return tuple(map(Path, list(_other_files)))
+
+
+def _note_where_it_lies(path: Path) -> None:
+    from agent_system.utils.path_sandbox import SECRETS_DIR  # lazily: it reads this module
+
+    for place in dict.fromkeys((os.path.abspath(path), os.path.realpath(path))):
+        if os.path.normcase(os.path.realpath(os.path.dirname(place))) != os.path.normcase(os.path.realpath(SECRETS_DIR)):
+            _other_files.setdefault(place)
 
 
 def _named_secrets_file(cfg_path: Path) -> Optional[Path]:
@@ -163,7 +183,10 @@ def secrets_files(cfg_path: Path) -> list[Path]:
     named = _named_secrets_file(cfg_path)
     if named is not None:
         _named_files.setdefault(str(named))
-    return [*([named] if named is not None else []), cfg_path.parent / LOCAL_SECRETS, cfg_path.parent / "secrets.env"]
+    beside = [cfg_path.parent / LOCAL_SECRETS, cfg_path.parent / "secrets.env"]
+    for path in beside:
+        _note_where_it_lies(path)
+    return [*([named] if named is not None else []), *beside]
 
 
 def environment_at_restart(config_path: str) -> dict[str, str]:

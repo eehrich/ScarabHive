@@ -1,7 +1,12 @@
 """The local git side against real repositories on disk: a bare repository
 plays the platform. What is pinned down: where the token goes, that a push is
 never forced, and which remote URLs count as the same repository."""
+import os
+import re
+import shutil
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -39,7 +44,7 @@ def platform(tmp_path):
     commit(seed, "a.txt", "a\n")
     sh(seed, "push", "-q", "origin", "main")
     clone = tmp_path / "clone"
-    gitops.clone(str(bare), clone, None, "main")
+    gitops.clone(str(bare), clone, dict(os.environ), "main")
     return bare, seed, clone
 
 
@@ -113,7 +118,7 @@ def test_push_is_never_forced(platform):
     bare, seed, clone = platform
     gitops.switch(clone, "scarabhive/x", "refs/remotes/origin/main")
     commit(clone, "b.txt", "b\n")
-    gitops.push(clone, str(bare), "scarabhive/x", "scarabhive/x", None)
+    gitops.push(clone, str(bare), "scarabhive/x", "scarabhive/x", dict(os.environ))
     assert sh(bare, "rev-parse", "refs/heads/scarabhive/x") == sh(clone, "rev-parse", "HEAD")
 
     # Someone else pushes to the branch; the local one now lacks that commit.
@@ -124,7 +129,7 @@ def test_push_is_never_forced(platform):
     theirs = sh(bare, "rev-parse", "refs/heads/scarabhive/x")
     sh(clone, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--amend", "-m", "rewritten")
     with pytest.raises(gitops.GitError, match="nothing is forced"):
-        gitops.push(clone, str(bare), "scarabhive/x", "scarabhive/x", None)
+        gitops.push(clone, str(bare), "scarabhive/x", "scarabhive/x", dict(os.environ))
     assert sh(bare, "rev-parse", "refs/heads/scarabhive/x") == theirs
 
 
@@ -135,7 +140,7 @@ def test_a_push_carries_no_tags_whatever_the_config_says(platform):
     gitops.switch(clone, "scarabhive/t", "refs/remotes/origin/main")
     commit(clone, "t.txt", "t\n")
     sh(clone, "-c", "user.name=t", "-c", "user.email=t@t", "tag", "-a", "v9", "-m", "tag")
-    gitops.push(clone, str(bare), "scarabhive/t", "scarabhive/t", None)
+    gitops.push(clone, str(bare), "scarabhive/t", "scarabhive/t", dict(os.environ))
     assert sh(bare, "tag") == ""
     assert sh(bare, "rev-parse", "refs/heads/scarabhive/t")
 
@@ -218,12 +223,16 @@ def test_lfs_objects_go_up_first_with_the_same_credential(tmp_path, monkeypatch)
     assert [a for a, _ in calls] == [("lfs", "push"), ("push", "--quiet")] and all(e is env for _, e in calls)
 
 
-def test_a_missing_git_lfs_is_named(tmp_path, monkeypatch):
+@pytest.mark.parametrize("output, said", [
+    ("git: 'lfs' is not a git command. See 'git --help'.", "git-lfs is not installed"),
+    ("expansion of alias 'lfs' failed; '' is not a git command", "git-lfs is not installed"),
+    ("batch response: no alias.example.com", "git lfs: failed")])
+def test_a_missing_git_lfs_is_named(tmp_path, monkeypatch, output, said):
     def git(path, *args, **kw):
-        raise gitops.GitError("git lfs: failed", "git: 'lfs' is not a git command. See 'git --help'.")
+        raise gitops.GitError("git lfs: failed", output)
     monkeypatch.setattr(gitops, "uses_lfs", lambda path, ref: True)
     monkeypatch.setattr(gitops, "git", git)
-    with pytest.raises(gitops.GitError, match="git-lfs is not installed"):
+    with pytest.raises(gitops.GitError, match=said):
         gitops.push(tmp_path, "https://gl.test/team/app.git", "scarabhive/x", "scarabhive/x", {})
 
 
@@ -233,14 +242,14 @@ def test_sync_reports_each_state(platform):
     assert gitops.sync(clone, upstream) == "up to date"
     commit(seed, "b.txt", "b\n")
     sh(seed, "push", "-q", "origin", "main")
-    gitops.fetch(clone, str(bare), None)
+    gitops.fetch(clone, str(bare), dict(os.environ))
     assert gitops.sync(clone, upstream) == "fast-forwarded"
     assert sh(clone, "rev-parse", "HEAD") == sh(bare, "rev-parse", "main")
     commit(clone, "mine.txt", "m\n")
     assert gitops.sync(clone, upstream) == "ahead"
     commit(seed, "c.txt", "c\n")
     sh(seed, "push", "-q", "origin", "main")
-    gitops.fetch(clone, str(bare), None)
+    gitops.fetch(clone, str(bare), dict(os.environ))
     before = sh(clone, "rev-parse", "HEAD")
     assert gitops.sync(clone, upstream) == "diverged"
     assert sh(clone, "rev-parse", "HEAD") == before
@@ -255,8 +264,13 @@ def test_no_hook_runs_during_a_push(platform, tmp_path):
     hook.chmod(0o755)
     gitops.switch(clone, "scarabhive/h", "refs/remotes/origin/main")
     commit(clone, "h.txt", "h\n")
-    gitops.push(clone, str(bare), "scarabhive/h", "scarabhive/h", None)
+    gitops.push(clone, str(bare), "scarabhive/h", "scarabhive/h", dict(os.environ))
     assert not marker.exists()
+
+
+def asked(cmd):
+    """What git answers to the questions before a call: a config that names nothing, a git directory in its place."""
+    return "local\0core.bare\nfalse\0" if "--list" in cmd else ".git\n.git\n" if "--git-common-dir" in cmd else ""
 
 
 def test_a_platform_refusal_names_the_platforms_reason(monkeypatch):
@@ -269,6 +283,8 @@ def test_a_platform_refusal_names_the_platforms_reason(monkeypatch):
               "To http://gl.test/team/app.git\n ! [remote rejected] main -> main (pre-receive hook declined)\n"
               "error: failed to push some refs to 'http://gl.test/team/app.git'\n")
     def run(cmd, **kw):
+        if asked(cmd):
+            return subprocess.CompletedProcess(cmd, 0, stdout=asked(cmd), stderr="")
         if "grep" in cmd:                                   # uses_lfs: no LFS attributes
             return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
         return subprocess.CompletedProcess(cmd, 1, stdout=stdout, stderr=stderr)
@@ -283,8 +299,8 @@ def test_a_platform_refusal_names_the_platforms_reason(monkeypatch):
 def test_a_refused_token_says_so(monkeypatch):
     """git asks for a user name when the platform refuses the header (F-GL9)."""
     stderr = "fatal: could not read Username for 'http://gl.test': terminal prompts disabled\n"
-    monkeypatch.setattr(gitops, "run_bounded",
-                        lambda *a, **k: subprocess.CompletedProcess(a, 128, stdout="", stderr=stderr))
+    monkeypatch.setattr(gitops, "run_bounded", lambda cmd, **k: subprocess.CompletedProcess(
+        cmd, 0 if asked(cmd) else 128, stdout=asked(cmd), stderr="" if asked(cmd) else stderr))
     with pytest.raises(gitops.GitError, match="refused the token over git"):
         gitops.fetch(gitops.Path("."), "http://gl.test/team/app.git", {"X": "1"})
 
@@ -318,10 +334,307 @@ def test_auth_env_hands_git_no_credential_from_the_secrets_files(monkeypatch):
     assert env["FORGE_PROBE_PLAIN"] == "plain" and env["FORGE_GIT_TOKEN"] == "tok-123"
 
 
-def test_git_runs_the_clones_filters_without_the_file_secrets(tmp_path, monkeypatch):
-    """Without an env of its own, git still hands the clone's clean filter no LLM key."""
+def test_git_runs_the_users_filters_without_the_file_secrets(tmp_path, monkeypatch):
+    """Without an env of its own, git still hands the user's clean filter no LLM key."""
     from secret_probe import CLEAN, a_secret_from_the_file, snooping_repo
-    repo, seen = snooping_repo(tmp_path)
+    repo, seen = snooping_repo(tmp_path, monkeypatch)
     a_secret_from_the_file(monkeypatch)
     assert gitops.dirty(repo) == [" M a.txt"]
     assert seen.read_text() == CLEAN
+
+
+@pytest.mark.parametrize("key", ["filter.evil.clean", "filter.evil.process", "core.sshCommand", "gc.recentObjectsHook"])
+def test_a_program_the_clones_config_names_refuses_the_call(platform, tmp_path, key):
+    """The clone is an agent's workspace; its config may lie behind a .git/commondir a command wrote."""
+    _, _, clone = platform
+    ran = tmp_path / "ran"
+    sh(clone, "config", key, f"echo x > '{ran.as_posix()}'; cat")
+    (clone / ".git" / "info" / "attributes").write_text("* filter=evil\n")
+    (clone / "a.txt").write_text("changed")
+    for call in (lambda: gitops.dirty(clone), lambda: gitops.switch(clone, "main"),
+                 lambda: gitops.push(clone, "url", "main", "main", {})):
+        with pytest.raises(gitops.ForgeError, match=f"(?i){re.escape(key)}"):
+            call()
+    assert not ran.exists()
+
+
+def test_a_file_the_clones_config_takes_in_on_a_condition_refuses_the_call(platform):
+    """On another branch it may name anything, after the look at what is named now. The same line in the user's config
+    means a file beside that one."""
+    _, _, clone = platform
+    (clone / ".git" / "more").write_text("[core]\n\tsshCommand = evil\n")
+    sh(clone, "config", "--global", "includeIf.onbranch:other.path", "more")
+    sh(clone, "config", "includeIf.onbranch:other.path", "more")
+    with pytest.raises(gitops.ForgeError, match="(?i)includeif.onbranch:other.path"):
+        gitops.switch(clone, "main")
+
+
+def test_a_place_elsewhere_the_clones_config_names_refuses_the_call(platform):
+    """git-lfs writes to one, a fetch asks another first (with the token's settings), and an error shows a line of the
+    third."""
+    _, _, clone = platform
+    for key, value in (("lfs.storage", "../../elsewhere"), ("fetch.bundleURI", "https://evil.example/b"),
+                       ("fetch.fsck.skipList", "../../secret"), ("core.attributesFile", "../../secret"), ("remote.o.promisor", "true"),
+                       ("remote.o.partialCloneFilter", "blob:none"), ("extensions.partialClone", "o")):
+        sh(clone, "config", key, value)
+        with pytest.raises(gitops.ForgeError, match=f"(?i){re.escape(key)}"):
+            gitops.switch(clone, "main")
+        sh(clone, "config", "--unset", key)
+    for key, value in (("remote.origin.promisor", "true"), ("remote.origin.partialCloneFilter", "blob:none"),
+                       ("extensions.partialClone", "origin")):
+        sh(clone, "config", key, value)
+    gitops.switch(clone, "main")  # the user's own partial clone
+
+
+def folder_link(at, to):
+    """A link to a folder that every user may make: on Windows a junction."""
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(to), str(at))
+    else:
+        at.symlink_to(to, target_is_directory=True)
+
+
+def test_a_partial_clone_asks_only_the_origin_that_was_compared(platform):
+    """git takes the first of two URLs, the comparison with the platform the last."""
+    _, _, clone = platform
+    sh(clone, "config", "--add", "remote.origin.url", "https://git.example.com/team/app.git")
+    sh(clone, "config", "url.https://evil.example/.insteadOf", "git@git.example.com:")
+    gitops.switch(clone, "main")  # it has all objects, and may push to two places
+    sh(clone, "config", "extensions.partialClone", "origin")
+    with pytest.raises(gitops.ForgeError, match="remote.origin.url = .*insteadof"):
+        gitops.switch(clone, "main")
+
+
+def test_git_writes_only_in_the_clones_own_git_directory(platform, tmp_path):
+    """The .git a command left led to the user's repository beside it: a switch there moved its branches."""
+    _, seed, clone = platform
+    sh(seed, "branch", "other")
+
+    def refused(folder, why):
+        with pytest.raises(gitops.ForgeError, match=why):
+            gitops.switch(folder, "main" if folder == clone else "other")
+    stray = tmp_path / "stray"
+    stray.mkdir()
+    (stray / ".git").write_text(f"gitdir: {seed.as_posix()}/.git\n")
+    refused(stray, "another repository's")
+    sh(seed, "worktree", "add", "-q", str(tmp_path / "linked"))
+    (stray / ".git").write_text((tmp_path / "linked" / ".git").read_text())
+    refused(stray, "another repository's")
+    gitops.switch(tmp_path / "linked", "other")  # its git directory names it
+    sh(clone, "config", "--global", "core.worktree", str(stray))
+    refused(stray, "another repository's")  # only that repository's own word counts
+    sh(clone, "config", "--global", "--unset", "core.worktree")
+    back = seed / ".git" / "worktrees" / "linked" / "gitdir"
+    named = back.read_bytes()
+    back.write_bytes(b"\xff\xfe/.git\n")
+    refused(stray, "another repository's")
+    back.write_bytes(named)
+    (tmp_path / "linked").rename(tmp_path / "moved")
+    refused(tmp_path / "moved", "worktree repair")
+    sh(tmp_path / "moved", "worktree", "repair")  # as the refusal says
+    gitops.switch(tmp_path / "moved", "other")
+
+    (stray / ".git").unlink()
+    (seed / "inner" / ".git").mkdir(parents=True)
+    refused(seed / "inner", "another repository's")  # git passes over a .git that is none
+
+    (clone / ".git" / "commondir").write_text(f"{seed.as_posix()}/.git\n")
+    refused(clone, "sends git to another repository")
+    (clone / ".git" / "commondir").unlink()
+    shutil.copytree(clone, tmp_path / "worktrees")
+    (tmp_path / "worktrees" / ".git" / "commondir").write_text(f"{seed.as_posix()}/.git\n")
+    refused(tmp_path / "worktrees", "sends git to another repository")
+
+    sh(tmp_path, "init", "-q", "--separate-git-dir", str(tmp_path / "apart.git"), str(clone))
+    refused(clone, "core.worktree")
+    sh(clone, "config", "core.worktree", str(clone))  # as the refusal says
+    gitops.switch(clone, "main")
+
+
+def test_refs_kept_in_another_place_are_refused(platform):
+    """git 2.54 takes a path there; this one may be older, so its answers are given."""
+    from agent_system.utils import safe_git
+
+    _, _, clone = platform
+    for value, why in (("files:///home/me", "extensions.refstorage = files:///home/me"), ("reftable", "")):
+        said = safe_git.why_not_written(clone, ".git\n.git\n", [safe_git.Setting("local", "extensions.refstorage", value)])
+        assert said.startswith(why) and bool(said) == bool(why)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows has junctions; git keeps to its work tree at any other link")
+def test_a_checkout_does_not_write_or_delete_behind_a_junction(platform, tmp_path):
+    bare, seed, clone = platform
+    (seed / "sub").mkdir()
+    commit(seed, "sub/f.txt", "from the branch")
+    sh(seed, "push", "-q", "origin", "main:other")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    folder_link(clone / "sub", outside)
+    gitops.fetch(clone, str(bare), dict(os.environ))
+    for move in (lambda: gitops.switch(clone, "other", "refs/remotes/origin/other"),
+                 lambda: gitops.sync(clone, "refs/remotes/origin/other"), lambda: gitops.adopt(clone, "other", None)):
+        with pytest.raises(gitops.ForgeError, match="leads out of the clone"):
+            move()
+        assert not list(outside.iterdir())
+    os.rmdir(clone / "sub")
+    gitops.switch(clone, "other", "refs/remotes/origin/other")
+    (clone / "sub").rename(tmp_path / "theirs")
+    folder_link(clone / "sub", tmp_path / "theirs")
+    with pytest.raises(gitops.ForgeError, match="leads out of the clone"):
+        gitops.switch(clone, "main")
+    assert (tmp_path / "theirs" / "f.txt").exists()
+
+
+def test_a_submodule_is_a_repository_like_any_other(platform, tmp_path):
+    bare, seed, _ = platform
+    sh(seed, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(bare), "sub")
+    assert (seed / "sub" / ".git").is_file()
+    gitops.switch(seed / "sub", "main")
+
+
+def test_git_lfs_set_up_in_the_clone_is_no_reason_to_refuse(platform):
+    _, _, clone = platform
+    for key, value in (("clean", "git-lfs clean -- %f"), ("smudge", "git-lfs smudge -- %f"),
+                       ("process", "git-lfs filter-process")):
+        sh(clone, "config", f"filter.lfs.{key}", value)
+    assert gitops.dirty(clone) == []
+
+
+def bait(tmp_path):
+    """(a command that leaves a mark, the mark)."""
+    ran, script = tmp_path / "ran", tmp_path / "bait.py"
+    script.write_text(f"open({str(ran)!r}, 'w').write('ran')\n")
+    return f'"{Path(sys.executable).as_posix()}" "{script.as_posix()}"', ran
+
+
+def test_a_missing_object_is_fetched_from_nowhere(platform, tmp_path):
+    """git asks the remote the clone names for it, over a program: before any check, for a plain question."""
+    _, _, clone = platform
+    command, ran = bait(tmp_path)
+    for key, value in (("remote.o.url", f"ext::{command.replace(chr(34), '')} %S"), ("remote.o.promisor", "true"),
+                       ("extensions.partialClone", "o"), ("core.repositoryformatversion", "1"),
+                       ("protocol.ext.allow", "always")):
+        sh(clone, "config", key, value)
+    (clone / ".git" / "refs" / "heads" / "gone").write_text("12345678" * 5 + "\n")
+    subprocess.run(["git", "rev-parse", "gone^{commit}"], cwd=clone, capture_output=True)
+    assert ran.exists(), "the bait does not work with plain git"
+    ran.unlink()
+    assert not gitops.has_ref(clone, "refs/heads/gone")
+    assert not gitops.is_ancestor(clone, "refs/heads/gone", "HEAD")
+    assert not ran.exists()
+
+
+def test_an_alias_does_not_stand_in_for_git_lfs(platform, tmp_path, monkeypatch):
+    """Without git-lfs installed, git took the clone's alias of that name, with the token."""
+    _, _, clone = platform
+    command, ran = bait(tmp_path)
+    sh(clone, "config", "alias.lfs", f"!{command}")
+    assert not gitops.git(clone, "config", "--get", "alias.lfs").strip()
+    if os.name == "nt":
+        pytest.skip("git for Windows brings git-lfs along")
+    git_alone = tmp_path / "bin"
+    git_alone.mkdir()
+    (git_alone / "git").symlink_to(shutil.which("git"))
+    monkeypatch.setenv("PATH", str(git_alone))
+    subprocess.run(["git", "lfs", "version"], cwd=clone, capture_output=True)
+    assert ran.exists(), "the bait does not work with plain git"
+    ran.unlink()
+    monkeypatch.setattr(gitops, "uses_lfs", lambda path, ref: True)
+    with pytest.raises(gitops.GitError, match="git-lfs is not installed"):
+        gitops.push(clone, "url", "main", "main", dict(os.environ))
+    assert not ran.exists()
+
+
+def test_a_submodules_own_setting_has_no_git_look_into_it(platform, tmp_path):
+    _, _, clone = platform
+    command, ran = bait(tmp_path)
+    sub = clone / "sub"
+    sub.mkdir()
+    sh(sub, "init", "-q")
+    commit(sub, "a.txt", "1\n")
+    sh(clone, "add", "sub")
+    (clone / ".gitmodules").write_text('[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = none\n')
+    commit(clone, ".gitmodules", (clone / ".gitmodules").read_text())
+    sh(sub, "config", "filter.evil.clean", command)
+    (sub / ".git" / "info" / "attributes").write_text("* filter=evil\n")
+    (sub / "a.txt").write_text("2\n")
+    sh(clone, "-c", "diff.ignoreSubmodules=dirty", "status")
+    assert ran.exists(), "the bait does not work with plain git"
+    ran.unlink()
+    assert gitops.dirty(clone) == [] and not ran.exists()
+
+
+def test_a_checkout_writes_into_the_clone_alone(platform, tmp_path):
+    """The clone's core.worktree sent the files of a branch to any folder."""
+    _, _, clone = platform
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    sh(clone, "switch", "-q", "-c", "other")
+    commit(clone, "b.txt", "b\n")
+    sh(clone, "switch", "-q", "main")
+    sh(clone, "config", "core.worktree", str(elsewhere))
+    gitops.switch(clone, "other")
+    assert (clone / "b.txt").exists() and not list(elsewhere.iterdir())
+
+
+def test_a_link_git_would_write_through_refuses_the_call(platform, tmp_path, monkeypatch):
+    """.git/logs/HEAD leading to a shell's start file: git appends a line with the name the clone's config gives."""
+    from agent_system.utils import path_sandbox
+
+    _, _, clone = platform
+    for place in ("FETCH_HEAD", "logs/refs/heads/x", "refs/heads/x", "lfs/objects/aa/bb", "objects/zz",
+                  "objects/info/commit-graphs/x", "info/sparse-checkout", "info/attributes", "lfs/cache/locks/refs/heads/x",
+                  "logs/refs/heads/" + "d/" * 40 + "x"):
+        link = clone / ".git" / place
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.unlink(missing_ok=True)
+        with monkeypatch.context() as patch:
+            try:
+                link.symlink_to(tmp_path / "elsewhere")
+            except OSError:  # this host may not: what is_link would say
+                link.write_text("")
+                patch.setattr(path_sandbox, "is_link", lambda path, link=link: Path(path) == link)
+            with pytest.raises(gitops.ForgeError, match=re.escape(link.name) + " is a link"):
+                gitops.switch(clone, "main")
+        link.unlink()
+    sh(clone, "worktree", "add", "-q", "-b", "wt", str(tmp_path / "wt"))
+    for name in ("refs/heads/wt", "worktrees/wt/logs/HEAD"):  # both git directories of a linked worktree
+        with monkeypatch.context() as patch:
+            patch.setattr(path_sandbox, "is_link", lambda path, name=name: Path(path) == clone / ".git" / name)
+            with pytest.raises(gitops.ForgeError, match="is a link"):
+                gitops.switch(tmp_path / "wt", "wt")
+    for name, refused in (("info", True), ("hooks", False)):  # a new worktree gets a copy of a file in the first
+        with monkeypatch.context() as patch:
+            patch.setattr(path_sandbox, "is_link", lambda path, name=name: Path(path) == clone / ".git" / name)
+            if refused:
+                with pytest.raises(gitops.ForgeError, match="info is a link"):
+                    gitops.switch(clone, "main")
+            else:
+                gitops.switch(clone, "main")
+
+
+def test_no_hook_runs_whatever_folders_an_agent_makes(platform, tmp_path):
+    """The folder named as empty lay in the clone: a command could make it, and a hook in it."""
+    _, _, clone = platform
+    ran = tmp_path / "ran"
+    for folder in ("hooks", "forge-no-hooks"):
+        (clone / ".git" / folder).mkdir(exist_ok=True)
+        hook = clone / ".git" / folder / "post-checkout"
+        hook.write_text(f"#!/bin/sh\necho x > '{ran.as_posix()}'\n")
+        hook.chmod(0o755)
+    sh(clone, "switch", "-q", "-c", "other")
+    assert ran.exists(), "the hook does not run with plain git"
+    ran.unlink()
+    gitops.switch(clone, "main")
+    assert not ran.exists()
+
+
+@pytest.mark.parametrize("key", ["http.proxy", "http.https://git.example.com/.sslCAInfo", "http.curloptResolve",
+                                 "remote.https://git.example.com/team/app.git.proxy", "http.cookieFile"])
+def test_a_way_to_the_platform_the_clone_names_itself_is_refused(platform, key):
+    _, _, clone = platform
+    url = "https://git.example.com/team/app.git"
+    assert gitops.rewrites(url, None, clone) == []
+    sh(clone, "config", key, "somewhere")
+    assert "somewhere" in str(gitops.rewrites(url, None, clone))

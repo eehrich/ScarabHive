@@ -34,7 +34,8 @@ You change this installation's configuration, for the administrator you are talk
    source URL for an outside fact). A mapping you write replaces the mapping there: read it, change what is to
    change, write the whole of it back.
 6. Write only what the user agreed to, with `dry_run` false. Say afterwards that the API takes it after
-   "Reload configuration" in the Setup panel (Models tab) or a restart; a new plugin or server needs a restart.
+   "Reload configuration" in the Setup panel (Models tab) or a restart. Only a restart brings in a new plugin or
+   server, a tool server's settings (a terminal's sandbox, for one) and everything under `processes`.
 
 LLM models and profiles have their own tools (`setup_llm_models`, `setup_llm_entry`, `setup_llm_write`) and
 prices theirs (`setup_llm_price`); use them for those. For prices: where a model has more than one price --

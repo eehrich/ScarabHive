@@ -333,6 +333,13 @@ async def test_a_moved_callback_address_keeps_the_refresh_and_registers_anew_whe
             await moved.close_all()
 
 
+def test_the_token_folder_is_there_before_a_token_is(tmp_path):
+    """A sandboxed command that is running when the first token is written has only what existed hidden from it."""
+    config = type("Config", (), {"url": "http://127.0.0.1:1/mcp", "auth": None})()
+    OAuthBroker(tmp_path / "oauth").provider("srv", config, REDIRECT, interactive=False)
+    assert (tmp_path / "oauth").is_dir()
+
+
 @pytest.mark.asyncio
 async def test_the_message_names_the_tool_of_this_instance(tmp_path):
     with oauth_probe() as port:

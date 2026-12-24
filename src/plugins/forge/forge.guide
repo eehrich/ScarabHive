@@ -147,11 +147,28 @@ only, never the text someone wrote.
 The token reaches git only as a credential for the platform's own origin,
 through the environment -- never in a remote URL, the clone's config or a
 command line. Your credential helpers, hooks and fsmonitor do not run for
-these calls, and redirects are not followed. Certificates are checked for
+these calls, and redirects are not followed. A program the clone's own config
+names -- a filter, an ssh command, a signing program -- refuses the call, and so
+does a config it takes in on a condition (@{tt}includeIf@{utt}): git
+would start it outside the sandbox, and a command in the clone may have
+written it there. Remove it, or put the one you want into your own config
+(@{tt}git config --global@{utt}); git-lfs may stay. The same goes for a place the
+clone's config sends git to (@{tt}lfs.storage@{utt}, @{tt}fetch.bundleURI@{utt},
+@{tt}fetch.fsck.skipList@{utt}, @{tt}core.attributesFile@{utt}; in a partial clone
+a remote for missing objects other than @{tt}origin@{utt} or a second URL of it),
+for a link in the git directory where git writes (@{tt}logs@{utt},
+@{tt}refs@{utt}, @{tt}objects@{utt}, @{tt}FETCH_HEAD@{utt}), and on Windows for a
+junction in the clone where the branch has a folder. A @{tt}.git@{utt} that leads to
+a git directory elsewhere is refused unless that one names the clone as its work
+tree: a linked worktree and a submodule do; after moving a worktree, or for a
+repository made with @{tt}--separate-git-dir@{utt}, the refusal gives you the
+command that settles it. A clone whose folder was replaced by a link since the
+start is not worked in. Certificates are checked for
 the platform even where your git config says @{tt}http.sslVerify
 false@{utt}. A git config that sends the platform's URL elsewhere
 (@{tt}insteadOf@{utt}, @{tt}pushInsteadOf@{utt}, a remote named by that
-URL) or turns the certificate check off for it is refused, not worked
+URL; in the clone's own config also a proxy, a cookie file or a certificate
+authority) or turns the certificate check off for it is refused, not worked
 around:
 
 @{code}
@@ -998,9 +1015,10 @@ repository, only with their environment set; the rest runs against fakes.
 platform cannot tell them apart. The tools stay in the tool list of users
 who are not listed -- they are refused when they call one, but for repo
 status, which tells them why.
-@{bullet}@{b}The token is no secret from the coder's shell.@{ub} It lives
-in @{tt}config/secrets.env@{utt}, which the coder's shell can read like any
-file. What forge guarantees is narrower: its own git calls carry the token
+@{bullet}@{b}Without the sandbox the token is no secret from the coder's
+shell.@{ub} It lives in @{tt}config/secrets.env@{utt}. The process sandbox hides
+that file from commands; where none confines them (@{tt}sandbox: off@{utt}, or
+@{tt}auto@{utt} on a machine that has none), they read it like any file. What forge guarantees is narrower: its own git calls carry the token
 only as a credential for the platform's origin, and push one branch under
 the prefix, unforced. The binding limit is the token's role on the
 platform.

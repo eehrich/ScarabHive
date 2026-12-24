@@ -747,6 +747,24 @@ class TestTheSandboxSwitch:
         assert client.post("/plugins/setup/sandbox", json={"setting": "auto"}).status_code == 200
         assert configured_default(master) == "auto"
 
+    def test_the_state_is_the_one_a_terminal_gets(self, monkeypatch, tmp_path):
+        """A server that runs as root does not confine in a workspace of another user; the panel said On."""
+        from agent_system.utils import process_sandbox, sandbox_bwrap, sandbox_git
+        monkeypatch.setattr(process_sandbox, "_host", lambda: "linux")
+        monkeypatch.setattr(process_sandbox, "_select_backend", lambda: sandbox_bwrap._Bubblewrap("/usr/bin/bwrap"))
+        monkeypatch.setattr(status, "configured_default", lambda path: "auto")
+        monkeypatch.setattr(status, "launch_dir", lambda: tmp_path)
+        monkeypatch.setattr(sandbox_git, "_is_root", lambda: False)
+        assert status.sandbox_status()["confines"] is True
+        monkeypatch.setattr(sandbox_git, "_is_root", lambda: True)
+
+        def foreign(folder):
+            assert folder == tmp_path.resolve()
+            raise sandbox_git.SandboxUnavailable("belongs to another user")
+        monkeypatch.setattr(sandbox_git, "_refuse_a_foreign_workspace", foreign)
+        shown = status.sandbox_status()
+        assert shown["confines"] is False and "belongs to another user" in shown["missing"]
+
     @pytest.mark.parametrize("body", [{"setting": "of"}, {"setting": None}, {}, ["off"]])
     def test_anything_but_auto_or_off_is_refused_and_nothing_written(self, machine, body):
         app, master = machine

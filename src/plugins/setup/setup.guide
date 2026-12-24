@@ -130,6 +130,25 @@ API's environment (which wins over any file), when
 @{tt}config/local.yaml@{utt} sets the key itself, or when the auth section
 does not load.
 
+@{h2}Terminal sandbox
+
+What a terminal that names no @{tt}sandbox.mode@{utt} of its own gets at the
+next start (@{tt}processes.sandbox@{utt}):
+
+@{table}
+Badge | Meaning
+On | its commands can change files only in the terminal's workspace; on Windows in the folders that were set up, and in others they are refused
+Not available | this host cannot confine them, with what is missing (on Linux usually bubblewrap); they run unconfined
+Optional, not set up | Windows before @{tt}agent-cli sandbox setup@{utt}; they run unconfined
+Off | this installation turned the sandbox off
+Fix | the setting is neither auto nor off, and the next start refuses it
+@{body}
+
+The button writes @{tt}auto@{utt} or @{tt}off@{utt} into
+@{tt}config/local.yaml@{utt} and asks before it turns the sandbox off. It
+applies after a restart. What the sandbox holds is in the terminal's guide,
+@{" What an agent can run " link terminal/security}.
+
 @{h2}API keys
 
 Every key the configuration names, one row each, and the variable the
@@ -296,6 +315,7 @@ GET /state | keys, chat, auth: the fields of setup_status (the signing key as ab
 POST /probe | the chat test through the default agent's first profile; the body is ignored | as setup_probe_chat without the status field
 POST /key | writes one key: {"name": ..., "value": ...} | {"name", "reload_error", "state"}
 POST /signing-key | an own signing key in the local layer | {"message", "state"}
+POST /sandbox | writes processes.sandbox to the local layer: {"setting": "auto" or "off"}; a restart applies it | {"state"}
 GET /llm | every model and profile: resolved fields, defining files, local flag, the service (host, else provider), a model's price and the profiles on it, a profile's servers; the chat's agent and profile; whether the curator can be asked | {"models", "profiles", "curator": {"name", "available", "reason"}, "chat": {"agent", "profile"}, "thinking_levels"}
 GET /llm/entry?section=&name= | one entry as config file and local layer hold it, also as YAML | the fields of setup_llm_entry plus config_yaml, local_yaml, resolved_yaml
 POST /llm/entry | writes one entry: {"section", "name", "target", "dry_run", "create", "changed"} and either "entry" (the fields; null takes it out) or "yaml" (empty takes it out); a dry run is refused as the write would be; create true refuses a name there is (409); changed names the fields the form set; a real write reloads the config | {"file", "diff"}, plus "reload_error" after a real write

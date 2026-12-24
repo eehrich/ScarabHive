@@ -1,10 +1,14 @@
 """Process sandbox: the types every backend shares, the private places no confined command may see, and why the last probe found no backend."""
 from __future__ import annotations
 
+import contextlib
+import errno
 import logging
 import os
 import posixpath
-from collections.abc import Callable, Mapping
+import stat
+import subprocess
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Sequence
@@ -34,20 +38,38 @@ class SandboxUnavailable(Exception):
     """
 
 
+class ProbeDidNotRun(Exception):
+    """The backend's probe could not run just now: no verdict on this host, so none is kept."""
+
+
+#: What keeps a probe from running and passes: no process, memory, descriptor or space -- a command can bring it about.
+_PASSING = frozenset({errno.EAGAIN, errno.ENOMEM, errno.EMFILE, errno.ENFILE, errno.ENOSPC, errno.EDQUOT, errno.EINTR})
+
+
 @dataclass(frozen=True)
 class ConfinedCommand:
-    """What to spawn, and how well it is actually held."""
+    """What to spawn, with which environment, and how well it is actually held."""
 
     argv: tuple[str, ...]
+    #: Spawn ``argv`` with exactly this. What starts first is a program of the server's user outside the sandbox;
+    #: given the command's own environment, an LD_PRELOAD in it would run a library from the workspace there.
+    env: Mapping[str, str]
     enforcement: Enforcement
     backend: str
-    #: Hands the command's environment over where what is spawned is not the command itself but a program of the
-    #: server's user, which it may not steer (Windows).
-    hand_over: Callable[[Mapping[str, str]], dict[str, str]] | None = None
+    #: The command leads a session of its own below what is spawned (bwrap): a signal to the spawned process ends that
+    #: one, and the command with it, unasked.
+    own_session: bool = False
 
-    def environment(self, env: Mapping[str, str]) -> dict[str, str]:
-        """What to spawn ``argv`` with, so that the command gets *env*."""
-        return dict(env) if self.hand_over is None else self.hand_over(env)
+
+def _split_environment(env: Mapping[str, str]) -> tuple[dict[str, str], dict[str, str]]:
+    """*env* in two parts: what the program outside the sandbox may start with, and what only the command gets.
+
+    Outside goes what the server has itself, unchanged; the caller chose the rest for the command. Not the loader's
+    own variables: a folder they name may be one the commands write. The rest ends in an argv, which every user of
+    the machine can read, as it can the command's own text -- so no more than has to."""
+    outside = {name: value for name, value in env.items()
+               if os.environ.get(name) == value and not name.startswith(("LD_", "DYLD_"))}
+    return outside, {name: value for name, value in env.items() if name not in outside}
 
 
 def _posix(root: object) -> str:
@@ -80,14 +102,20 @@ def _private_places() -> tuple[Path, tuple[Path, ...], tuple[Path, ...]]:
     from agent_system.utils import path_sandbox  # lazily: it reads the configuration
 
     secrets, users_db, folders = path_sandbox.private_places()
-    stores = (*(Path(f"{users_db}{suffix}") for suffix in path_sandbox._DB_COMPANIONS), *path_sandbox.private_files())
-    # A credential file kept elsewhere and linked in: the link itself is hidden with config/. Remembered from the
-    # first question only: in a replaced config/ a command may make up any number of them.
-    linked = (tuple(entry for entry in sorted(secrets.iterdir()) if ".env" in entry.name.lower() and entry.is_symlink())
-              if secrets.is_dir() else ())
-    for place in (*stores, *(() if _first_folders else linked)):
+    # SQLite keeps the companions beside the real file, also where the configured one is a link to it.
+    files = path_sandbox.private_files()
+    stores = (*(Path(f"{base}{suffix}") for base in dict.fromkeys((str(users_db), os.path.realpath(users_db)))
+                for suffix in path_sandbox._DB_COMPANIONS), *files)
+    # What is found by looking: credential files kept elsewhere and linked into config/ (the link itself is hidden
+    # with it), the installation's .env files, copies of the others. Remembered from the first question only: a
+    # command may make up any number of them.
+    found = (*(entry for entry in _listed(lambda: [secrets / name for name in path_sandbox._names_in(secrets)])
+               if path_sandbox.credential_name(entry.name) and entry.is_symlink()),
+             *_listed(path_sandbox.installation_env_files),
+             *(copy for file in files for copy in _listed(lambda: path_sandbox.copies_beside(file))))  # noqa: B023
+    for place in (*stores, *(() if _first_folders else found)):
         _first_files.setdefault(str(place), os.path.realpath(place))
-    stores += linked
+    stores += found
     for place in (secrets, *folders):
         _first_folders.setdefault(str(place), os.path.realpath(place))
     # list(): confine runs in worker threads. A secrets directory that was replaced is hidden whole: none of its
@@ -98,6 +126,26 @@ def _private_places() -> tuple[Path, tuple[Path, ...], tuple[Path, ...]]:
     return secrets, stores, folders
 
 
+def _listed(look: Callable[[], Iterable[Path]]) -> tuple[Path, ...]:
+    try:
+        return tuple(sorted(look()))
+    except OSError as exc:
+        if not closed_by_us(Path(exc.filename) / "x"):
+            return ()  # a command cannot list it either, nor add to it
+        raise SandboxUnavailable(
+            f"{exc.filename} does not list ({exc.strerror}), so private files in it cannot be hidden from the command; "
+            f"refusing to run it. Give the folder its rights back.") from exc
+
+
+def closed_by_us(place: Path) -> bool:
+    """Of a place that cannot be looked at: whether the folder that keeps it so is this process's own user's. Then a
+    command may have closed it, and any other can open it again. Another user's is closed to them as well."""
+    for folder in place.parents:
+        with contextlib.suppress(OSError):
+            return os.stat(folder).st_uid == getattr(os, "geteuid", lambda: 0)()
+    return False
+
+
 #: Each private file and folder, as configured, and where it led when this process first asked.
 _first_files: dict[str, str] = {}
 _first_folders: dict[str, str] = {}
@@ -105,6 +153,16 @@ _first_folders: dict[str, str] = {}
 
 def _within(path: Path, place: Path) -> bool:
     return path == place or place in path.parents
+
+
+def looked_at(path: Path | str) -> int:
+    """What *path* leads to (``stat.S_IFMT``), 0 where nothing is there. Raises where it cannot be looked at: a
+    command may have taken the right away (``chmod 0 data``) for the next one to find it unguarded, and
+    ``Path.exists`` answers no there (from Python 3.14 on; ``os.path.exists`` always did)."""
+    try:
+        return stat.S_IFMT(os.stat(path).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return 0
 
 
 def _refuse_a_private_workspace(root: Path, secrets: Path, folders: Sequence[Path]) -> None:
@@ -129,6 +187,13 @@ def _unusable(reason: str) -> Any:  # None, typed Any so a probe can `return _un
     _backend_problem = reason
     logger.info("process sandbox: %s", reason)
     return None
+
+
+def _no_run(what: str, exc: Exception) -> Any:
+    """The probe's answer where running it failed with *exc*: a verdict (``_unusable``), unless it passes."""
+    if isinstance(exc, subprocess.TimeoutExpired) or getattr(exc, "errno", None) in _PASSING:
+        raise ProbeDidNotRun(f"{what}: {exc}") from exc
+    return _unusable(f"{what}: {exc}")
 
 
 def _first_line(raw: bytes) -> str:

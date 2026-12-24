@@ -69,4 +69,4 @@ plugins:
         tags: ["coding", "review", "read-only", "adversarial"]
         category: "Development"
         visibility: "tool"
-        min_role: "admin"  # role gate (auth/agent_access.py): reads the whole checkout, config/secrets.env and data/users.db included
+        min_role: "admin"  # role gate (auth/agent_access.py): reads the whole checkout but ScarabHive's private files

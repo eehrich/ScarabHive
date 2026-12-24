@@ -64,6 +64,20 @@ The script:
    Linux without a desktop (no `DISPLAY` or `WAYLAND_DISPLAY`) it only prints the address. How to
    log in stands below the API's start-up lines.
 
+On Linux also install bubblewrap (`sudo apt-get install bubblewrap`, `sudo dnf install bubblewrap`)
+before you start the API: the terminal then confines an agent's commands to its workspace. Without
+it they run with all your rights, and the log says so. Whether it holds is on the *Terminal sandbox*
+card of the Setup panel; for Windows and macOS see the terminal plugin's guide in the Help panel.
+
+Ubuntu 24.04 keeps bubblewrap from working until its AppArmor profile is loaded (the card then says
+`setting up uid map: Permission denied`):
+
+```bash
+sudo apt-get install apparmor-profiles
+sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+```
+
 Running the script again installs what a `git pull` added and starts the API; stop a running
 API first. To start the API later without the script, run `.venv\Scripts\agent-api.exe` (Windows) or `.venv/bin/agent-api`
 (Linux/macOS). Stop it with Ctrl+C.

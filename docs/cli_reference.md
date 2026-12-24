@@ -39,6 +39,7 @@ Options:
 | `hooks` | Inspect registered hooks |
 | `users` | User management (direct database access) |
 | `reload` | Reload the running server's config |
+| `sandbox` | Set up, show and undo the optional terminal sandbox on Windows |
 
 ---
 
@@ -592,6 +593,21 @@ was started with, and reports a change on disk in the report
 
 ---
 
+## `agent-cli sandbox` — The terminal sandbox on Windows
+
+```bash
+agent-cli sandbox setup FOLDER [--write FOLDER ...] [--read FOLDER ...] [--server-user NAME] [--yes]
+agent-cli sandbox status
+agent-cli sandbox remove FOLDER | --all [--yes]
+```
+
+Windows only, and optional: `setup` gives a project folder a Windows account of its own, as which its terminals
+then run their commands. `setup` and `remove` need an administrator's console and show what they will do before they
+ask. `--config` goes **before** `sandbox`. On Linux there is nothing to set up: bubblewrap is enough. What it holds and
+what not is in the terminal plugin's guide ("What an agent can run").
+
+---
+
 ## Environment variables
 
 | Variable | Effect |
@@ -674,6 +690,7 @@ agent-cli mcp list | status [SERVER] | test SERVER | tools SERVER
 agent-cli hooks list | inspect NAME
 agent-cli users list | info | create | update | delete | generate-api-key | revoke-api-key
 agent-cli reload
+agent-cli sandbox setup FOLDER | status | remove FOLDER   # Windows, optional
 
 agent-cli --verbose run "task"                  # progress
 agent-cli --show-tools run "task"               # tool calls in detail

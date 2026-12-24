@@ -24,6 +24,16 @@ def unentered(monkeypatch):
     return paths
 
 
+def test_a_python_path_leads_where_it_did_here(tmp_path, unentered, monkeypatch):
+    """Python takes an empty or relative entry from the folder it starts in: a json.py an agent left there."""
+    unentered._launch_dir = tmp_path
+    absolute = str(tmp_path / "lib")
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(["", "src", absolute]))
+    assert paths.python_path("first").split(os.pathsep) == ["first", str(tmp_path / "src"), absolute]
+    monkeypatch.delenv("PYTHONPATH")
+    assert paths.python_path() == ""
+
+
 class TestProjectRoot:
     def test_it_is_the_repository_and_not_the_working_directory(self, tmp_path,
                                                                 monkeypatch):
@@ -170,6 +180,34 @@ class TestTheCliWiring:
         finally:
             os.chdir(paths.PROJECT_ROOT)
 
+        assert seen == [str(Path(tmp_path).resolve() / "mine.yaml")]
+
+    @pytest.mark.parametrize("before", [None, "other.yaml"])
+    @pytest.mark.parametrize("command", [["users", "list"], ["sandbox", "status"], ["run", "task"]], ids=lambda c: c[0])
+    def test_a_config_named_there_holds_for_the_whole_process(self, tmp_path, unentered, monkeypatch, command, before):
+        """A load that names no config read the default one: other private places, another user store."""
+        import sys
+
+        import agent_system.agent_cli as cli
+        from agent_system.cli_utils.commands import sandbox
+
+        if before:
+            before = str(Path(tmp_path).resolve() / before)
+            monkeypatch.setenv("AGENT_CONFIG_PATH", before)
+        seen = []
+
+        def stop(*args):
+            seen.append(os.environ["AGENT_CONFIG_PATH"])
+            raise SystemExit
+        for module, name in ((cli, "_run_users_cli"), (sandbox, "run_sandbox_command"), (cli, "load_settings")):
+            monkeypatch.setattr(module, name, stop)
+        monkeypatch.setattr(sys, "argv", ["agent-cli", "--config", "mine.yaml", *command])
+        monkeypatch.chdir(tmp_path)
+        try:
+            with pytest.raises(SystemExit):
+                cli.main()
+        finally:
+            os.chdir(paths.PROJECT_ROOT)
         assert seen == [str(Path(tmp_path).resolve() / "mine.yaml")]
 
     def test_agent_run_enters_the_project_as_well(self, monkeypatch):

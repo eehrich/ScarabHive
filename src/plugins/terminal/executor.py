@@ -7,8 +7,10 @@ import os
 import signal
 import time
 import weakref
+from pathlib import Path
 from typing import Dict, Optional
 
+from agent_system.utils.path_sandbox import remote_outside
 from agent_system.utils.process_sandbox import ProcessSandbox
 from agent_system.utils.sandbox_core import SandboxUnavailable
 from .security import CommandSecurityValidator
@@ -94,7 +96,7 @@ _SPAWN_OPTIONS = {"stdin": asyncio.subprocess.DEVNULL,
                   **({} if os.name == "nt" else {"start_new_session": True})}
 
 
-def _contain(process) -> None:
+def _contain(process, own_session: bool = False) -> None:
     """On Windows, put a spawned shell into a job object of its own, so kill_tree can end
     everything it starts.
 
@@ -107,8 +109,11 @@ def _contain(process) -> None:
 
     On Windows and Linux the shell and all it starts are held to processes.memory_limit_gb, each process on its own: one
     that runs away fails alone instead of filling RAM and swap until the machine stalls (process_limits).
+
+    *own_session*: ConfinedCommand's, kept for signal_tree.
     """
     from agent_system import process_limits
+    process._terminal_own_session = own_session
     if os.name != "nt":
         process_limits.confine(process.pid)
         return
@@ -152,13 +157,22 @@ def signal_tree(process, sig: int) -> None:
     ``echo a; sleep 32; echo b`` with timeout 1 left the sleep behind). The
     group is signalled even when the shell has already ended: a command it
     put in the background may still hold the group.
+
+    Under a sandbox that gives the command a session of its own, a signal that asks goes there: bwrap itself would
+    end on it and take the command along with SIGKILL, before it could close anything.
     """
-    try:
-        os.killpg(process.pid, sig)
-    except (ProcessLookupError, PermissionError):
-        pass  # the group is gone
-    except AttributeError:  # no killpg (Windows)
-        pass
+    groups = [process.pid]
+    if sig == signal.SIGTERM and getattr(process, "_terminal_own_session", False):
+        from agent_system import process_limits
+        groups = [*process_limits.children(process.pid), process.pid]
+    for group in groups:
+        try:
+            os.killpg(group, sig)
+            return
+        except (ProcessLookupError, PermissionError):
+            pass  # the group is gone, or not made yet: nothing of the command runs
+        except AttributeError:  # no killpg (Windows)
+            return
 
 
 def release_job(process) -> None:
@@ -304,6 +318,17 @@ class CommandExecutor:
                     "error_type": "ConfiguredOnly",
                     "command": command
                 }
+        # The server's user would open it before the sandbox starts: a sign-in at the host with that user's name.
+        if cwd and self.sandbox.confines and remote_outside(
+                cwd, Path(self.initial_cwd), (Path(self.initial_cwd), *self.sandbox.writable,
+                                              *(self.sandbox.readable_roots or ()))):
+            return {
+                "status": "error",
+                "error": f"cwd {cwd} names another computer, which this terminal's sandbox has no folder on. Send the "
+                         f"command again with a folder of this one.",
+                "error_type": "SecurityError",
+                "command": command
+            }
         return None
 
     async def execute(
@@ -346,16 +371,16 @@ class CommandExecutor:
             # synchronous subprocess.run (up to 10s); that must not freeze the loop.
             confined = await asyncio.to_thread(
                 self.sandbox.confine,
-                [self.bash_path, "-c", command], cwd=cwd)
+                [self.bash_path, "-c", command], cwd=cwd, env=exec_env)
             process = await asyncio.create_subprocess_exec(
                 *confined.argv,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,  # Merge for interleaved output
                 cwd=cwd,
-                env=confined.environment(exec_env),
+                env=confined.env,
                 **_SPAWN_OPTIONS,
             )
-            _contain(process)
+            _contain(process, confined.own_session)
 
             if is_background:
                 # Return process for background execution
@@ -477,7 +502,7 @@ class CommandExecutor:
             # synchronous subprocess.run (up to 10s); that must not freeze the loop.
             confined = await asyncio.to_thread(
                 self.sandbox.confine,
-                [self.bash_path, "-c", command], cwd=cwd)
+                [self.bash_path, "-c", command], cwd=cwd, env=exec_env)
             # An input that stays open and that nobody writes to: a watcher
             # that stops once its input closes (esbuild, tailwind --watch)
             # keeps running, and what the person types reaches it no more than
@@ -489,7 +514,7 @@ class CommandExecutor:
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                     cwd=cwd,
-                    env=confined.environment(exec_env),
+                    env=confined.env,
                     **{**_SPAWN_OPTIONS, "stdin": reading},
                 )
             except BaseException:
@@ -498,7 +523,7 @@ class CommandExecutor:
             finally:
                 os.close(reading)
             process._terminal_input = weakref.finalize(process, os.close, writing)
-            _contain(process)
+            _contain(process, confined.own_session)
 
             # Best effort -- the child may reset the console mode a moment
             # AFTER this returns; the chat renderer re-asserts per line.

@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
 from typing import TYPE_CHECKING, Sequence
 
-from .sandbox_core import SandboxUnavailable, _within
+from .sandbox_core import SandboxUnavailable, _within, looked_at
 
 if TYPE_CHECKING:  # process_sandbox imports this module
     from .process_sandbox import ProcessSandbox
@@ -29,15 +30,16 @@ def _git_directory(root: Path) -> Path | None:
     if is_link(git):  # on Windows a junction too, which a command may make
         raise SandboxUnavailable(
             f"{git} is a link (to {os.readlink(git)}), which a command could replace by a repository of its own; "
-            f"refusing to run the command. Make it a file holding 'gitdir: <folder>', which git reads the same "
-            f"way, or remove it.")
-    if git.is_dir():
+            f"refusing to run the command. Move the folder it leads to here in its place, or remove it. (Except on "
+            f"macOS a file holding 'gitdir: <folder>' will do too: git reads it the same way.)")
+    kind = looked_at(git)
+    if kind == stat.S_IFDIR:
         if os.path.lexists(git / "commondir"):
             raise SandboxUnavailable(
                 f"{git / 'commondir'} sends git to another directory for its config and hooks, which a command may "
                 f"have prepared; refusing to run the command. Look where it points, and remove it.")
         return git
-    if not git.is_file():  # none -- or a pipe, where open would wait for ever (a command may make one)
+    if kind != stat.S_IFREG:  # none -- or a pipe, where open would wait for ever (a command may make one)
         return None
     with git.open("rb") as file:
         head = file.read(4096 + 8)
@@ -57,12 +59,13 @@ def _git_directory(root: Path) -> Path | None:
     target = Path(os.path.realpath(written))
     if Path(top) not in (target, *target.parents) and Path(top) not in Path(written).parents:
         return None
-    if str(target) != written or str(target) == top or os.path.lexists(target / "commondir"):
+    same = os.path.normcase  # a drive letter in either case names the same folder
+    if same(target) != same(written) or same(target) == same(top) or os.path.lexists(target / "commondir"):
         raise SandboxUnavailable(
             f"{git} names {written}, inside the workspace but behind a link or as a worktree of another repository "
             f"there, where a command could change what git runs; refusing to run the command. Choose a workspace "
             f"whose .git is a folder.")
-    return target if target.is_dir() else None
+    return target if looked_at(target) == stat.S_IFDIR else None
 
 
 def _is_git_directory(folder: Path) -> bool:
@@ -74,27 +77,43 @@ def _is_git_directory(folder: Path) -> bool:
                 and ((folder / "objects").is_dir() or os.path.lexists(folder / "commondir"))))
 
 
-def _git_is_writable(sandbox: "ProcessSandbox") -> bool:
-    """Whether a commit in the workspace can work. A linked worktree or a submodule has its git directory elsewhere
-    (a worktree's objects in the repository's, which ``commondir`` names): there it takes that one in a writable
-    root, and no lock of another root's .git over it -- which a root named inside that .git lifts."""
-    root = sandbox.workspace_root
-    try:
-        git = _git_directory(root)
-        if git is None and (root / ".git").is_file():
-            named = (root / ".git").read_bytes()[:4096].removeprefix(b"gitdir: ").rstrip(b"\r\n")
-            git = Path(os.path.realpath(root / os.fsdecode(named)))
+def _repository(root: Path) -> Path | None:
+    """The git directory git would find from *root*: up the parents, over a gitfile, and for a linked worktree the
+    repository's, which holds the objects (``commondir``)."""
+    for folder in (root, *root.parents):
+        dot_git = folder / ".git"
+        if dot_git.is_dir():
+            return Path(os.path.realpath(dot_git))
+        if dot_git.is_file():
+            named = dot_git.read_bytes()[:4096].removeprefix(b"gitdir: ").rstrip(b"\r\n")
+            git = Path(os.path.realpath(folder / os.fsdecode(named)))
             if (git / "commondir").is_file():
                 git = Path(os.path.realpath(git / (git / "commondir").read_text(encoding="utf-8").strip()))
+            return git
+    return None
+
+
+def _git_access(sandbox: "ProcessSandbox") -> str:
+    """What a command may do with the workspace's repository: ``held`` (commit, but not change what git runs),
+    ``open`` (all of it: the repository lies deeper in a writable root, where nothing protects it), ``read``, or
+    ``none`` (under readable_roots, not visible). A lock of a root's .git holds unless a root named inside it
+    lifts it."""
+    default = "held" if sandbox.git_writable else "read"
+    try:
+        git = _repository(sandbox.workspace_root)
         if git is None:
-            return sandbox.git_writable
+            return default
+        if sandbox.readable_roots is not None and not any(
+                _within(git, folder) for folder in (*sandbox.writable, sandbox.workspace_root, *sandbox.readable_roots)):
+            return "none"
         opened = [folder for folder in sandbox.writable if _within(git, folder)]
-        locks = [] if sandbox.git_writable else [
-            lock for folder in sandbox.writable if (lock := _git_directory(folder)) is not None and _within(git, lock)]
-        return bool(opened) and all(any(_within(folder, lock) for folder in opened) for lock in locks)
+        locks = [lock for folder in sandbox.writable if (lock := _git_directory(folder)) is not None and _within(git, lock)]
+        if not opened or (not sandbox.git_writable and not all(
+                any(_within(folder, lock) for folder in opened) for lock in locks)):
+            return "read"
+        return "held" if git in locks or git in sandbox.git_directories else "open"
     except (SandboxUnavailable, OSError, ValueError):
-        pass  # the command is refused, with the reason
-    return sandbox.git_writable
+        return default  # the command is refused, with the reason
 
 
 def _git_binds(root: Path, git_writable: bool, is_git: bool = False,
@@ -115,18 +134,31 @@ def _git_binds(root: Path, git_writable: bool, is_git: bool = False,
                     f"its repository instead.")
             if any(_within(root, lock) for lock in locks):  # only there: elsewhere it would cover a lock inside it
                 binds += ["--bind", str(root), str(root)]
-            for path in _git_protected(root):
+            for path in _held_in_place(root):
                 binds += ["--ro-bind", str(path), str(path)]
         if git is not None:
             binds += ["--bind" if git_writable else "--ro-bind", str(git), str(git)]
-            for path in _git_protected(git) if git_writable else ():
+            for path in _held_in_place(git) if git_writable else ():
                 binds += ["--ro-bind", str(path), str(path)]
-        if git != dot_git and dot_git.exists():
+        if git != dot_git and looked_at(dot_git):
             # A gitfile names the git directory: re-pointing it is the same escape as rewriting a config.
             binds += ["--ro-bind", str(dot_git), str(dot_git)]
     except (OSError, ValueError) as exc:  # ValueError: a NUL in the name
         raise SandboxUnavailable(f"{dot_git} cannot be read ({exc}); refusing to run the command.") from exc
     return git, binds
+
+
+def _held_in_place(git: Path) -> list[Path]:
+    """``_git_protected``, refused where one is a link: a mount holds what it leads to, a command could replace it."""
+    from agent_system.utils.path_sandbox import is_link  # lazily: it reads the configuration
+    found = _git_protected(git)
+    for path in found:
+        if is_link(path):
+            raise SandboxUnavailable(
+                f"{path} is a link (to {os.readlink(path)}), which a command that may write the repository could turn "
+                f"to hooks or a config of its own; refusing to run the command. Put the real file or folder there, "
+                f"name the folder with core.hooksPath, or remove git_writable.")
+    return found
 
 
 def _is_root() -> bool:
@@ -158,22 +190,22 @@ def _git_protected(git: Path) -> list[Path]:
     """
     from agent_system.utils.path_sandbox import is_link  # lazily: it reads the configuration
     found = [git / name for name in _GIT_EXECUTABLE_METADATA
-             if (git / name).exists() or (git / name).is_symlink()]
+             if (git / name).is_symlink() or looked_at(git / name)]
     worktrees = git / "worktrees"
-    if worktrees.is_dir() and not is_link(worktrees):
+    if not is_link(worktrees) and looked_at(worktrees) == stat.S_IFDIR:
         found += [w / "config.worktree" for w in sorted(worktrees.iterdir())
-                  if (w / "config.worktree").exists()]
+                  if looked_at(w / "config.worktree")]
     pending = [git / "modules"]
     while pending:
         current = pending.pop()
-        if not current.is_dir() or is_link(current):
+        if is_link(current) or looked_at(current) != stat.S_IFDIR:
             continue
         for child in sorted(current.iterdir()):
-            if not child.is_dir() or is_link(child):
+            if is_link(child) or looked_at(child) != stat.S_IFDIR:
                 continue
-            if (child / "HEAD").exists():  # a submodule's git directory
+            if looked_at(child / "HEAD"):  # a submodule's git directory
                 found += [child / name for name in _GIT_EXECUTABLE_METADATA
-                          if (child / name).exists()]
+                          if looked_at(child / name)]
                 pending.append(child / "modules")
             else:  # part of a submodule name with a slash
                 pending.append(child)
@@ -189,5 +221,5 @@ def _pinned(root: Path, places: Sequence[Path]) -> list[str]:
     .git: a writable bind follows a link a command left in its source (measured: .git/worktrees as a link made
     the folder above the workspace writable), and any command may make those."""
     between = {above for place in places for above in place.parents if root in above.parents}
-    return [arg for directory in sorted(between, key=lambda p: (len(p.parts), str(p))) if directory.is_dir()
+    return [arg for directory in sorted(between, key=lambda p: (len(p.parts), str(p))) if os.path.isdir(directory)
             for arg in ("--bind", str(directory), str(directory))]

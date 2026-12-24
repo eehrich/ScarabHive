@@ -12,17 +12,21 @@ Fetch and push name the URL the platform gave, not the ``origin`` remote a
 shell may have rewritten; an ``insteadOf`` rule that sends it elsewhere finds
 no credential, as the helper is bound to the origin. Redirects on the
 origin are not followed (a URL-specific config may still turn them on; the
-credential stays with the origin), and no hook or fsmonitor runs -- they would
-be programs started with the token in their environment.
+credential stays with the origin), and no program the clone's config names
+runs -- it would start with the token in its environment, outside the sandbox:
+hooks and fsmonitor are switched off, a filter or an ssh command refuses the
+call, as does a git directory that leads elsewhere (``_refuse_traps``).
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from pathlib import Path
 from typing import Optional
 from urllib.parse import urlsplit
 from agent_system.config.settings import without_file_secrets
+from agent_system.utils import safe_git
 from agent_system.utils.proctree import run_bounded
 
 from .http import ForgeError
@@ -33,6 +37,11 @@ _BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
 _SCP_LIKE = re.compile(r"^(?:[^@/]+@)?([^:/]+):(?!//)(.+)$")
 _AUTH_REFUSED = ("could not read Username", "could not read Password", "Authentication failed",
                  "HTTP Basic: Access denied", "returned error: 401", "returned error: 403")
+# Settings that decide whom git reaches under a URL, whom it believes, and which file it keeps cookies in.
+_WAY = re.compile(r"(http|remote)\.(.*\.)?proxy|http\.(.*\.)?(curloptresolve|sslcainfo|sslcapath|proxysslcainfo"
+                  r"|cookiefile|savecookies)", re.S)
+# What makes a remote one that git asks for missing objects.
+_PROMISOR = re.compile(r"remote\.(.*)\.(?:promisor|partialclonefilter)", re.S)
 # The credential helper: shell code git runs through its sh. It names the
 # variables, never their values; it answers every action (get, store, erase),
 # git reads only the answer to get.
@@ -97,27 +106,75 @@ def auth_env(clone_url: str, user: str, token: str, ca_bundle: str = "", *, veri
         config.append((f"http.{origin}/.sslCAInfo", ca_bundle))
     # No credential from the secrets files: git runs the filters of the repository it works in.
     env = {key: value for key, value in without_file_secrets().items() if key != "GIT_SSL_NO_VERIFY"}
-    env.update({"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never", "GIT_CONFIG_COUNT": str(len(config)),
+    env.update({"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "GCM_INTERACTIVE": "never",
+                "GIT_ALLOW_PROTOCOL": "http:https", "GIT_CONFIG_COUNT": str(len(config)),
                 "FORGE_GIT_USER": user, "FORGE_GIT_TOKEN": token})
     for i, (key, value) in enumerate(config):
         env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"] = key, value
     return env
 
 
-def _pinned(path: Optional[Path]) -> list[str]:
-    no_hooks = (path or Path(".")) / ".git" / "forge-no-hooks"      # never created: no hook runs
-    return ["-c", f"core.hooksPath={no_hooks}", "-c", "core.fsmonitor=false"]
+def _refuse_traps(path: Path) -> None:
+    """The clone is an agent's: what its config names would run as the server's user, outside the sandbox, and a
+    link in its git directory has git write where it leads."""
+    settings = safe_git.parse_settings(git(path, *safe_git.LIST_SETTINGS))
+    try:
+        why = safe_git.why_not_written(path, git(path, *safe_git.DIRECTORIES), settings)
+    except OSError as exc:
+        raise ForgeError(f"the git directory of {path} cannot be looked through: {exc}") from exc
+    if why:
+        raise ForgeError(f"{why}. Put it right there first")
+    found = safe_git.repository_commands(settings)
+    found |= _asked_for_objects([s for s in settings if s.is_the_repositorys])
+    if found:
+        raise ForgeError(f"the config of the repository {path} names programs git would start outside the sandbox, or "
+                         f"places it would use: "
+                         f"{'; '.join(f'{key} = {value}' for key, value in found.items())[:400]} -- remove them "
+                         f"there; one the user wants goes into the user's own config (git config --global)")
+
+
+def _asked_for_objects(settings: list[safe_git.Setting]) -> dict[str, str]:
+    """What sends git for a missing object to a place nobody compared with the platform: another remote than origin,
+    a second URL of it (git asks the first, ``origin_url`` tells the last), a URL written anew."""
+    partial, found = False, {}
+    for s in settings:
+        match = _PROMISOR.fullmatch(s.key)
+        remote = s.value if s.key == "extensions.partialclone" else match[1] if match else None
+        partial |= remote is not None
+        if remote not in (None, "origin"):
+            found[s.key] = s.value
+    if partial:
+        urls = [s.value for s in settings if s.key == "remote.origin.url"]
+        found |= {"remote.origin.url": " and ".join(urls)} if len(urls) > 1 else {}
+        found |= {s.key: s.value for s in settings if s.key.startswith("url.") and s.key.endswith(".insteadof")}
+    return found
+
+
+def _refuse_ways_out(path: Path, ref: str) -> None:
+    """Before the files of *ref* take the place of those there now."""
+    if os.name != "nt":
+        return  # git itself writes through no link and into no ..; a junction it takes for a folder
+    names = [name for args in (("ls-files", "-z"), ("ls-tree", "-r", "-z", "--name-only", ref))
+             for name in git(path, *args).split("\0") if name]
+    if way := safe_git.way_out(path, names):
+        raise ForgeError(f"{way} leads out of the clone, to {os.path.realpath(way)}, and git would write there -- "
+                         f"remove it first")
 
 
 def git(path: Optional[Path], *args: str, env: Optional[dict] = None, timeout: float = 120,
         ok: tuple[int, ...] = (0,)) -> str:
-    cmd = ["git", *_pinned(path), *(["-C", str(path)] if path is not None else []), *args]
+    if path is not None and args[0] in safe_git.STARTING:
+        _refuse_traps(path)
+    # The work tree by name: the clone's core.worktree could have a checkout write its files anywhere.
+    cmd = safe_git.command(*args, options=() if path is None else (
+        "-C", str(path), "--work-tree", os.path.abspath(path)))
     try:
         # The whole tree on a timeout: git-remote-https or a credential helper
         # outlived a plain subprocess.run kill (and held its pipes on Windows).
         # No credential from the secrets files: the clone's filters (clean on status, smudge on a checkout)
         # and git-lfs run in this process.
-        done = run_bounded(cmd, timeout=timeout, env=env if env is not None else without_file_secrets())
+        done = run_bounded(cmd, timeout=timeout,
+                           env=env if env is not None else {**without_file_secrets(), **safe_git.LOCAL})
     except subprocess.TimeoutExpired:
         raise GitError(f"git {args[0]} took longer than {timeout:g} s") from None
     except OSError as exc:
@@ -161,6 +218,7 @@ def clone(url: str, path: Path, env: dict, default_branch: str, *, verify: bool 
 def adopt(path: Path, branch: str, env: dict) -> None:
     """The platform's ``branch`` checked out as the local one, tracking it --
     the last step of a clone."""
+    _refuse_ways_out(path, f"refs/remotes/origin/{branch}")
     git(path, "checkout", "--quiet", "-B", branch, "--track", f"refs/remotes/origin/{branch}", env=env, timeout=900)
 
 
@@ -194,6 +252,7 @@ def dirty(path: Path) -> list[str]:
 def switch(path: Path, branch: str, start: Optional[str] = None, env: Optional[dict] = None) -> None:
     """``env``: a checkout runs git-lfs's smudge filter, which downloads with
     the credential it is given -- without it, it asks the user's helpers."""
+    _refuse_ways_out(path, start or f"refs/heads/{branch}")
     if start is None:
         git(path, "switch", "--quiet", branch, env=env, timeout=900)
     else:
@@ -217,6 +276,7 @@ def sync(path: Path, ref: str, env: Optional[dict] = None) -> str:
     if is_ancestor(path, ref, "HEAD"):
         return "ahead"
     if is_ancestor(path, "HEAD", ref):
+        _refuse_ways_out(path, ref)
         git(path, "merge", "--ff-only", "--quiet", ref, env=env, timeout=900)
         return "fast-forwarded"
     return "diverged"
@@ -227,7 +287,8 @@ def rewrites(url: str, env: Optional[dict], path: Optional[Path] = None, *, veri
     ``url.<x>.insteadOf``/``pushInsteadOf`` rule -- e.g. to SSH, where git
     talks with the user's own identity instead of the bot's token (fix-round
     review); a remote named by the URL itself, whose ``url``/``pushurl`` git
-    takes instead; and, while certificates are to be checked, whatever makes
+    takes instead; a proxy, address or certificate authority the clone's own
+    config names; and, while certificates are to be checked, whatever makes
     git skip the check for the URL or a path below it (git-lfs asks
     ``<url>/info/lfs/...``). Which ``sslVerify`` applies to the URL git decides
     itself -- its rules for specificity, wildcards and boolean spellings are
@@ -242,6 +303,10 @@ def rewrites(url: str, env: Optional[dict], path: Optional[Path] = None, *, veri
             found.append(f"{key} = {value}")
         elif name.startswith("remote.") and key[len("remote."):key.rindex(".")] == url:
             found.append(f"{key} = {value}")
+    if path is not None:
+        settings = safe_git.parse_settings(git(path, *safe_git.LIST_SETTINGS, env=env))
+        found += [f"{s.key} = {s.value} (in {path})" for s in settings
+                  if s.is_the_repositorys and _WAY.fullmatch(s.key)]
     if verify and url.lower().startswith("https://"):
         applies = git(path, "config", "--type=bool", "--get-urlmatch", "http.sslverify", url, env=env,
                       ok=(0, 1)).strip()

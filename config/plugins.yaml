@@ -1394,8 +1394,8 @@ plugins:
         # dangerous_patterns:
         #   - "shutdown\\s"
         # config/*.env by name or as a wildcard: a hand brake, not a boundary
-        # (a shell reaches the files by other spellings; Windows has no
-        # process sandbox backend). The file tools refuse them for real.
+        # (a shell reaches the files by other spellings). The file tools and
+        # the process sandbox, where commands are confined, refuse them for real.
         dangerous_patterns:
           - "(?i)(local|secrets)\\.env"
           - "(?i)config[\\\\/]+\\*"

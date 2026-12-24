@@ -291,7 +291,8 @@ class SetupServer(SchemaBasedToolServer):
         except StoreError as error:
             await status.error(f"config_write {shown}: {str(error)}"[:140])
             return {"status": "error", "error": str(error)}
-        return await written(status, shown, result, dry_run, WRITTEN_NOTE)
+        restart = path[:1] == ["processes"] or path[:2] == ["plugins", "servers"]
+        return await written(status, shown, result, dry_run, RESTART_NOTE if restart else WRITTEN_NOTE)
 
     def _config_path_or_error(self) -> Path:
         path = getattr(self.system_config, "source_path", None)
@@ -503,6 +504,12 @@ class SetupServer(SchemaBasedToolServer):
 
 WRITTEN_NOTE = ("written; the API takes it with its next config reload (Setup panel: Reload configuration) or restart "
                 "-- agent-cli runs and newly started runs read it at their start")
+
+
+#: For processes.* and the entries of the servers: a reload reaches agents, and the few tool servers that take one.
+RESTART_NOTE = ("written; an agent's own settings apply with the next config reload (Setup panel: Reload "
+                "configuration), those of a tool server (a terminal and its sandbox, say) and of processes only after "
+                "a restart of the API -- agent-cli runs and newly started runs read it at their start")
 
 
 async def written(status: Any, name: str, result: dict[str, Any], dry_run: bool, note: str) -> dict[str, Any]:

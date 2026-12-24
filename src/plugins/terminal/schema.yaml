@@ -89,7 +89,8 @@ config:
     # dangerous_patterns: []   # added to the built-in list
     allow_command_chains: true
     # true: commands also get the variables the server read from its secrets
-    # files. Leaving them out is no boundary: the files stay readable.
+    # files. Leaving them out is no boundary: an unconfined command can read
+    # the files.
     pass_secrets_env: false
   limits:
     # Output size matches GitHub Copilot's run_in_terminal limit (60KB)
@@ -109,7 +110,7 @@ config:
   #
   # Requires a backend: bubblewrap on Linux, Seatbelt (sandbox-exec) on
   # macOS, the setup on Windows. Where none is usable a confining mode makes every
-  # command fail with SANDBOX_UNAVAILABLE rather than run unconfined.
+  # command fail with SandboxUnavailable rather than run unconfined.
   sandbox:
     # mode: workspace-write    # read-only | workspace-write | danger-full-access
     # workspace_root: .        # what workspace-write may write to; default = initial_cwd
