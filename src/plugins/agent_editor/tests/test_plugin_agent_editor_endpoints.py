@@ -855,6 +855,16 @@ def test_managers_list_their_lists_and_the_agents_they_start(web):
     assert found["child_sam"]["spawns"] == ["critic", "helper", "writer"]
 
 
+def test_a_manager_whose_list_names_no_agent_is_listed_with_the_reason(web, tmp_path):
+    path = plugins_file(tmp_path)
+    path.write_text(path.read_text(encoding="utf-8").replace("blocked_agents: [critic]", "blocked_agents: {critic}"),
+                    encoding="utf-8")
+    forget_snapshots(web)
+    broken = managers(web)["open_sam"]
+    assert broken["spawns"] == [] and not broken["editable"], broken
+    assert broken["readonly_reason"].startswith("blocked_agents: ") and "write a list" in broken["readonly_reason"]
+
+
 def test_a_manager_is_saved_through_its_own_entry(web, tmp_path):
     team = managers(web)["team_sam"]
     entry = {**team["own"], "max_nesting_depth": 2}

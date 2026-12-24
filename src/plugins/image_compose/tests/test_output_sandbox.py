@@ -83,3 +83,42 @@ async def test_without_the_setting_writes_go_wherever_they_are_told(tmp_path):
     assert server.output_directories == []
     result = await render(server, output_path="elsewhere/free.png")
     assert result["status"] == "success" and (tmp_path / "elsewhere" / "free.png").is_file()
+
+
+async def test_a_single_output_directory_may_stand_there_bare(tmp_path):
+    """Read letter by letter, a path holds ``/`` or its backslash: the root of the drive, everything allowed."""
+    allowed = tmp_path / "allowed"
+    server = PLUGIN_FACTORY(name="images", system_config=AgentSystemConfig(), server_config=ToolServerConfig(
+        type="image_compose", enabled=True, fonts_dir=str(tmp_path / "fonts"), output_directories=str(allowed)))
+    outside = await render(server, output_path=str(tmp_path / "elsewhere" / "x.png"))
+    inside = await render(server, output_path=str(allowed / "x.png"))
+    assert outside["status"] == "error" and not (tmp_path / "elsewhere").exists()
+    assert inside["status"] == "success", inside
+
+
+async def test_a_blank_output_directory_is_no_permission_to_write_anywhere(tmp_path):
+    """A ``${VAR}`` nobody set: the operator named a limit, so nothing is written rather than everything."""
+    server = PLUGIN_FACTORY(name="images", system_config=AgentSystemConfig(), server_config=ToolServerConfig(
+        type="image_compose", enabled=True, fonts_dir=str(tmp_path / "fonts"), output_directories=[""]))
+    result = await render(server, output_path=str(tmp_path / "x.png"))
+    assert result["status"] == "error" and not (tmp_path / "x.png").exists()
+
+
+@pytest.mark.parametrize("confined", [False, True])
+@pytest.mark.parametrize("what", ["output_path", "spec_path", "layers_dir"])
+async def test_the_private_files_of_the_installation_are_never_written(tmp_path, monkeypatch, confined, what):
+    """Writing anywhere is the default, the secrets and other people's sessions excepted: the spec would replace
+    them with its JSON."""
+    from agent_system.utils import path_sandbox
+    server, allowed = make_server(tmp_path, confined)
+    sessions = allowed / "sessions"
+    (sessions / "alice").mkdir(parents=True)
+    (sessions / "alice" / "s1.png").write_text("a conversation")
+    monkeypatch.setenv("AGENT_SESSION_STORAGE_PATH", str(sessions))
+    assert path_sandbox.is_secret(sessions / "alice" / "s1.png"), "fixture: not a private place"
+    paths = {"output_path": "allowed/free/ok.png",
+             what: "allowed/sessions/alice" + ("" if what == "layers_dir" else "/s1.png")}
+    result = await render(server, **paths)
+    assert result["status"] == "error" and "private files" in result["error"], result
+    assert (sessions / "alice" / "s1.png").read_text() == "a conversation"
+    assert [p.name for p in (sessions / "alice").iterdir()] == ["s1.png"]

@@ -30,10 +30,15 @@ def machine_dirs(server_config: Any) -> tuple[list[str], list[str]]:
     """A stategraph instance's machine roots and its writable ones: its config's, else its own data folder and the
     machines the plugins ship (the server's, and the stategraph_machine type's offer)."""
     from agent_system.paths import data_path
+    from agent_system.utils.path_sandbox import opened_folders
+
+    def named(key: str) -> Optional[list[str]]:
+        return opened_folders(getattr(server_config, key, None), key)
 
     own = str(data_path("stategraph", "machines"))
-    return (list(getattr(server_config, "machine_dirs", None) or (own, "src/plugins*/*/machines")),
-            list(getattr(server_config, "writable_machine_dirs", None) or (own,)))
+    return named("machine_dirs") or [own, "src/plugins*/*/machines"], named("writable_machine_dirs") or [own]
+
+
 LAYOUT_SUFFIX = ".layout.json"
 
 

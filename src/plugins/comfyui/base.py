@@ -17,6 +17,7 @@ from agent_system.paths import data_path
 from agent_system.services.user_data import register_user_data_holder
 from agent_system.tools.schema_based import SchemaBasedToolServer
 from agent_system.utils.media_types import MEDIA_TYPES, audio_mime
+from agent_system.utils.path_sandbox import opened_folders
 
 from .comfyui_client import ComfyUIClient
 from .job_tracker import ComfyUIJobTracker
@@ -112,26 +113,21 @@ class ComfyUIBase(SchemaBasedToolServer):
         # would re-open the confused-deputy class the allowlist was
         # introduced to close. Operators who need broader access opt in
         # explicitly via the ``upload_source_dirs`` config.
-        raw_allowlist = getattr(server_config, 'upload_source_dirs', None)
-        if raw_allowlist is None:
-            raw_allowlist = [
+        allowlist = opened_folders(getattr(server_config, 'upload_source_dirs', None), "upload_source_dirs")
+        if allowlist is None:
+            allowlist = [
                 str(self._output_dir_base),
                 str(data_path("comfyui")),
             ]
-        # Normalise a string config to a single-entry list so a misset
-        # YAML value (e.g. upload_source_dirs: "data/img") doesn't get
-        # iterated character-by-character into a silently-empty list.
-        if isinstance(raw_allowlist, (str, Path)):
-            raw_allowlist = [raw_allowlist]
         self._upload_source_dirs: list[Path] = []
         # the roots as configured too: a file named through a link to a root is judged against these before the file
         # system is asked (see _lexically_inside)
         self._upload_source_roots_as_named: list[Path] = []
-        for p in raw_allowlist:
+        for p in allowlist:
             try:
                 self._upload_source_dirs.append(Path(p).resolve())
                 self._upload_source_roots_as_named.append(Path(os.path.abspath(p)))
-            except (TypeError, OSError) as e:
+            except OSError as e:
                 logger.warning(
                     "Skipping invalid comfyui.upload_source_dirs entry %r: %s", p, e,
                 )

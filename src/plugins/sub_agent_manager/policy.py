@@ -3,17 +3,41 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any, List, Optional
+from typing import TYPE_CHECKING, Any, List, NamedTuple, Optional
 
-from agent_system.auth.agent_access import agent_allowed
+from agent_system.auth.agent_access import agent_allowed, manager_lists
 from agent_system.llm.model_tiers import ADVANCED, MODEL_TIERS, NORMAL, own_tier
-from agent_system.utils.params import as_bool
+from agent_system.utils.params import as_bool, name_list
 from plugins.sub_agent_manager.manager import CallerMistake
 
 if TYPE_CHECKING:
     from .server import SubAgentManagerServer
 
 logger = logging.getLogger(__name__)
+
+
+class Guards(NamedTuple):
+    """What limits the caller's spawns, as the constructor and a reload read it."""
+
+    allowed_agents: list[str]
+    blocked_agents: list[str]
+    allow_advanced_model: bool
+    advanced_create_only_agents: set[str]
+    advanced_continue_only_agents: set[str]
+    phase_agents: dict[str, list[str]]
+
+    @classmethod
+    def read(cls, server_config: Any) -> Guards:
+        """Raises ValueError for a list with an entry that is no name."""
+        def names(key: str) -> set[str]:
+            return set(name_list(getattr(server_config, key, None), key))
+
+        phases = (getattr(server_config, "phase_filtering", None) or {}).get("phase_agents") or {}
+
+        # Without the key the caller may ask; what is there and no clear yes, an unset ${VAR} too, is a no.
+        return cls(*manager_lists(server_config), as_bool(getattr(server_config, "allow_advanced_model", True)),
+                   names("advanced_create_only_agents"), names("advanced_continue_only_agents"),
+                   {phase: name_list(agents, f"phase_agents.{phase}") for phase, agents in phases.items()})
 
 
 class AgentPolicy:

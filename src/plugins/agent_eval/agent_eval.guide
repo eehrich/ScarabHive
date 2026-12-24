@@ -283,7 +283,9 @@ arms:
 A layer over the configuration, laid as @{tt}config/local.yaml@{utt} lays
 its own -- section by section, over everything -- in this suite's runner and
 in every one of its runs, never on disk: a plugin instance, an LLM profile or
-model entry an arm runs on, without touching the installation's files. A
+model entry an arm runs on, without touching the installation's files. Its
+@{tt}processes.memory_limit_gb@{utt} holds what the suite starts, setup and
+checks included. A
 @{tt}./@{utt} template path in it means the suite's directory.
 @{tt}paths@{utt} (the data directory is @{tt}data:@{utt}), @{tt}auth@{utt},
 @{tt}includes@{utt} and @{tt}files@{utt} are refused.
@@ -761,10 +763,9 @@ ids of its sub-requests -- so a run killed at its timeout is charged too.
 Without that plugin, or with its store moved, they are unknown.
 @{bullet}@{tt}budget_usd@{utt} is checked before each agent run starts:
 with @{tt}parallel@{utt} the runs already in flight may still go over it.
-@{bullet}A run over @{tt}timeout_s@{utt} is killed with its process group.
-A process that left the group on purpose -- a terminal command in a
-session or job of its own -- can outlive it. Stop only keeps new runs from
-starting.
+@{bullet}A run over @{tt}timeout_s@{utt} is killed with everything it
+started. On Linux and macOS a process in a session of its own -- a terminal
+command has one -- can outlive it. Stop only keeps new runs from starting.
 @{bullet}A failure of the runner itself in one agent run (a locked file, a
 broken result) becomes that run's @{tt}error@{utt} record; the suite goes
 on.

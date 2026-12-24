@@ -1,44 +1,12 @@
-"""The Godot child process: read its pipes with a cap, kill its whole tree."""
+"""The Godot child process: read its pipes with a cap."""
 
 from __future__ import annotations
 
-import subprocess
 from typing import Any
-
-import psutil
 
 #: Same budget as the blender plugin: a scene tree or a log dump is unbounded.
 #: The most output one run keeps per stream in memory (see _drain).
 DRAIN_CAP_BYTES = 8 * 1024 * 1024
-
-
-def _kill_tree(proc: subprocess.Popen, wait_s: float = 5) -> None:
-    """The process and everything it started, and back once they are gone
-    (at most ``wait_s``). Only while the Popen is not reaped: after that its
-    pid may already belong to another process."""
-    if proc.returncode is not None:
-        return
-    try:
-        children = psutil.Process(proc.pid).children(recursive=True)
-    except psutil.Error:
-        children = []
-    for p in children:
-        try:
-            p.kill()
-        except psutil.Error:
-            pass
-    try:
-        proc.kill()
-    except OSError:
-        pass
-    # The root through the Popen, not wait_procs: psutil would reap it behind
-    # the Popen's back (POSIX), returncode would stay None and the guard above
-    # would no longer hold.
-    try:
-        proc.wait(timeout=wait_s)
-    except subprocess.TimeoutExpired:
-        pass
-    psutil.wait_procs(children, timeout=wait_s)
 
 
 def _drain(stream: Any, sink: list[bytes], cap: int = 0) -> None:

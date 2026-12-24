@@ -432,6 +432,13 @@ async def test_a_cancelled_run_kills_the_binary(server, project):
     assert _gone(pid), "the binary outlived the cancelled call"
 
 
+async def test_a_timeout_ends_what_has_lost_its_parent(server, project):
+    """A walk over the children does not find it, and it runs on with the scene's files open."""
+    result, _ = await run_tool(server, "godot_run", {"project": "shmup", "scene": "orphan.tscn", "timeout": 4})
+    assert result["timed_out"] is True
+    assert _gone(int((project / "orphan.pid").read_text(encoding="utf-8")))
+
+
 async def test_a_timeout_keeps_what_was_printed_when_an_orphan_holds_the_pipes(server, project):
     """The tree kill cannot reach a process whose parent already ended. On
     Windows communicate() then timed out once more and raised WITHOUT the
@@ -474,21 +481,10 @@ async def test_a_run_whose_orphan_keeps_the_pipes_answers_within_one_grace_perio
     assert time.monotonic() - began < 8.5
 
 
-def test_the_tree_kill_reaps_through_the_popen():
-    """psutil's wait would reap the root behind the Popen's back (POSIX): its
-    returncode stayed None and the reaped-process guard no longer held."""
-    import subprocess
-
-    from plugins.godot import process as mod
-    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"])
-    mod._kill_tree(proc)
-    assert proc.returncode is not None
-
-
 def test_the_binary_gets_no_stdin(server, project, monkeypatch):
     import subprocess
 
-    from plugins.godot import process as mod
+    from plugins.godot import runner as mod
     seen = {}
     real = subprocess.Popen
 
@@ -508,21 +504,6 @@ def test_a_character_split_across_two_reads_is_decoded_whole():
     assert mod._text(chunks) == "Größe ✓"
 
 
-def test_the_tree_kill_leaves_a_reaped_process_alone(monkeypatch):
-    """Once reaped, the pid may belong to someone else (POSIX reuses it)."""
-    import subprocess
-
-    import psutil
-
-    from plugins.godot import process as mod
-    proc = subprocess.Popen([sys.executable, "-c", "pass"])
-    proc.wait()
-    touched = []
-    monkeypatch.setattr(psutil, "Process", lambda pid: touched.append(pid))
-    mod._kill_tree(proc)
-    assert not touched
-
-
 async def test_a_cancelled_status_kills_the_version_probe(server, tmp_path, monkeypatch):
     pid_file = tmp_path / "version.pid"
     monkeypatch.setenv("GODOT_STUB_HANG_VERSION", str(pid_file))
@@ -536,17 +517,6 @@ async def test_a_cancelled_status_kills_the_version_probe(server, tmp_path, monk
     with pytest.raises(asyncio.CancelledError):
         await task
     assert _gone(pid), "--version outlived the cancelled status call"
-
-
-async def test_a_cancel_that_comes_before_the_binary_started_still_kills_it(server, project):
-    """The cancel can land while the thread has not started the process yet;
-    it leaves a None in the list, and the process kills itself on arrival."""
-    import time
-    began = time.monotonic()
-    raw = await asyncio.to_thread(server._run_binary,
-                                  ["--path", str(project), "hang.tscn"], 25, [None])
-    assert raw["timed_out"] is False and raw["exit"] != 0
-    assert time.monotonic() - began < 10, "the process ran on after the cancel"
 
 
 # ── script ───────────────────────────────────────────────────────────────

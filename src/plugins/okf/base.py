@@ -12,7 +12,8 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from agent_system.paths import data_path, resolve_data_path
 from agent_system.servers.agent.components.data_notice import STORED_MARK
 from agent_system.tools.schema_based import SchemaBasedToolServer
-from agent_system.utils.path_sandbox import is_secret, might_be_private, remote_outside
+from agent_system.utils.path_sandbox import (PathSandbox, PathSandboxDenied, folder_list, is_secret,
+                                             might_be_private, refuse_untouchable, remote_outside)
 
 from . import core
 
@@ -148,25 +149,18 @@ class OkfBase(SchemaBasedToolServer):
         sub = getattr(server_config, "config", None) or {}
         cfg = {**top_level, **sub}
 
-        # Sandbox roots — same contract as file_ops: relative paths resolve
-        # against the project root; every bundle/concept path a tool touches
-        # MUST resolve inside one of these.
-        allowed = cfg.get("allowed_directories") or [str(data_path("okf"))]
+        # The folders bundles may lie in, the same contract as file_ops: only a
+        # missing key is the default folder, an empty list opens nothing.
         project_root = Path.cwd()
-        self._roots: List[Path] = []
-        for d in allowed:
-            p = Path(d)
-            self._roots.append(p.resolve() if p.is_absolute()
-                               else (project_root / p).resolve())
+        allowed = cfg.get("allowed_directories")
+        self._sandbox = PathSandbox.from_config(
+            [str(data_path("okf"))] if allowed is None else allowed, base=project_root)
 
         # Carve-outs inside the roots: a bundle another instance owns. Resolved
         # like the roots. A bundle inside one is refused, and so is a bundle
         # that contains one -- its concept paths and reindex would reach in.
-        self._excluded: List[Path] = []
-        for d in cfg.get("excluded_directories") or []:
-            p = Path(d)
-            self._excluded.append(p.resolve() if p.is_absolute()
-                                  else (project_root / p).resolve())
+        excluded = folder_list(cfg.get("excluded_directories"), "excluded_directories") or []
+        self._excluded: List[Path] = [(project_root / resolve_data_path(d)).resolve() for d in excluded]
 
         self._read_only: bool = bool(cfg.get("read_only", False))
         # Resource bounds — a bundle is walked/read fully per call, so cap it.
@@ -188,7 +182,7 @@ class OkfBase(SchemaBasedToolServer):
         self._cache: Dict[str, Any] = {}
 
         logger.info("OkfServer '%s' initialized: %d sandbox root(s), read_only=%s",
-                    name, len(self._roots), self._read_only)
+                    name, len(self._sandbox.roots), self._read_only)
 
     def get_template_vars(self) -> Dict[str, Any]:
         v = super().get_template_vars()
@@ -204,27 +198,22 @@ class OkfBase(SchemaBasedToolServer):
         Raises ValueError with an agent-actionable message otherwise."""
         if not bundle:
             raise ValueError("missing 'bundle' path")
-        # A host path would be opened by resolve() below -- a connection to the
-        # host with the user's credentials -- before containment could refuse it.
-        if remote_outside(str(bundle), Path.cwd(), self._roots):
+        try:
+            # write: a bundle is never looked for behind an imagined root. Its
+            # tools would list and search a folder the caller did not name.
+            p = self._sandbox.resolve(str(bundle), write=True)
+        except PathSandboxDenied as exc:
+            # Don't echo the server's absolute install paths to the LLM/transcript;
+            # log them server-side only.
+            logger.warning("okf: rejected bundle %r: %s (roots=%s)",
+                           bundle, exc, [str(r) for r in self._sandbox.roots])
             raise ValueError(
-                f"bundle '{bundle}' is outside the allowed OKF directories")
-        # data/... lands in the data directory (agent_system/paths.py)
-        p = resolve_data_path(bundle)
-        p = p.resolve() if p.is_absolute() else (Path.cwd() / p).resolve()
+                f"bundle '{bundle}' is outside the allowed OKF directories") from exc
         if any(p == ex or ex in p.parents or p in ex.parents for ex in self._excluded):
             logger.warning("okf: rejected bundle %r overlapping an excluded directory", bundle)
             raise ValueError(
                 f"bundle '{bundle}' is outside the allowed OKF directories")
-        for root in self._roots:
-            if (p == root or root in p.parents) and not is_secret(p):
-                return p
-        # Don't echo the server's absolute install paths to the LLM/transcript;
-        # log them server-side only.
-        logger.warning("okf: rejected out-of-sandbox bundle %r (roots=%s)",
-                       bundle, [str(r) for r in self._roots])
-        raise ValueError(
-            f"bundle '{bundle}' is outside the allowed OKF directories")
+        return p
 
     def _resolve_concept(self, bundle_root: Path, rel_path: str) -> Path:
         """Resolve a bundle-relative concept path (``/tables/x.md``) to an
@@ -237,8 +226,10 @@ class OkfBase(SchemaBasedToolServer):
         p = (bundle_root / rel).resolve()
         if p != bundle_root and bundle_root not in p.parents:
             raise ValueError(f"concept path '{rel_path}' escapes the bundle")
-        if is_secret(p):
-            raise ValueError(f"concept path '{rel_path}' is one of ScarabHive's private files (credentials, user data)")
+        try:
+            refuse_untouchable(p, rel_path, write=True)  # write: a concept is never a stream of a file either
+        except PathSandboxDenied as exc:
+            raise ValueError(f"concept path '{rel_path}': {exc}") from exc
         return p
 
     @staticmethod

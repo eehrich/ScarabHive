@@ -389,3 +389,21 @@ class TestChecks:
         while psutil.pid_exists(sleeper) and time.monotonic() < deadline:
             time.sleep(0.1)
         assert not psutil.pid_exists(sleeper), "the process the check left behind still runs"
+
+    def test_a_check_past_its_timeout_ends_what_has_lost_its_parent(self, tmp_path):
+        """What a chain in Git Bash leaves: a process no walk over the children finds."""
+        import sys
+        import time
+        import psutil
+        script, pid_file = tmp_path / "chain.py", tmp_path / "sleeper.pid"
+        parent = ("import subprocess, sys; p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+                  f"open({str(pid_file)!r}, 'w').write(str(p.pid))")
+        script.write_text(f"import subprocess, sys, time\nsubprocess.run([sys.executable, '-c', {parent!r}])\n"
+                          "time.sleep(60)\n", encoding="utf-8")
+        suite, task, ws = self._task_suite(tmp_path, f'{{command: \'"{sys.executable}" "{script}"\', timeout_s: 6}}')
+        assert "timed out" in run_check(task.check, suite, task, ws, {})["detail"]
+        sleeper = int(pid_file.read_text())
+        deadline = time.monotonic() + 5
+        while psutil.pid_exists(sleeper) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert not psutil.pid_exists(sleeper)

@@ -8,6 +8,7 @@ import logging
 from typing import Any
 
 from agent_system.utils.params import bool_param
+from agent_system.utils.proctree import in_thread
 
 from . import envelope as envelopes
 from .base import AudioOpsBase
@@ -163,7 +164,7 @@ class MixTools(AudioOpsBase):
                     envelopes.mix_with_factor, audio1, audio2, validated_factor)
             
             # Export
-            await asyncio.to_thread(self._export, mixed_result, dest_path, dest_format)
+            await in_thread(self._export, mixed_result, dest_path, dest_format)
             
             result_duration = len(mixed_result) / 1000.0
             
@@ -349,7 +350,7 @@ class MixTools(AudioOpsBase):
                     result = result - peak_amplitude  # Boost to 0 dB peak
             
             # Export
-            await asyncio.to_thread(self._export, result, dest_path, dest_format)
+            await in_thread(self._export, result, dest_path, dest_format)
             
             result_duration = len(result) / 1000.0
             

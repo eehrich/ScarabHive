@@ -765,12 +765,15 @@ that missed an edge case the shared version handles.
 | Need | Use |
 |---|---|
 | yes/no or number from a tool argument or a setting | `agent_system.utils.params`: `as_bool`, `as_int`, `as_float`, `bool_param`, `flag_param` |
+| a setting that is a list, or one value without the list | `agent_system.utils.params.as_list`; for a list of names that guards something (agents, users, hosts, tools) `name_list`, which refuses what is no text |
+| the same for folders; a list that opens them, where a blank entry opens nothing | `agent_system.utils.path_sandbox`: `folder_list`; `opened_folders` |
 | a path the model chose, for reading or writing | `agent_system.utils.path_sandbox.PathSandbox`; `is_secret` for anything found by walking |
 | writing a file other readers or processes see | `agent_system.utils.io`: `atomic_write_text`, `atomic_write_json` |
 | bounding a result or a status line | `agent_system.utils.clip`: `clip_value`, `middle_cut` |
 | TLS for an HTTP client | `agent_system.llm.tls`: `httpx_verify(network_ssl_verify(system_config))` |
 | may this manager spawn that agent | `agent_system.auth.agent_access.agent_allowed` |
-| a subprocess whose timeout must end everything it started | `agent_system.utils.proctree.run_bounded` (`kill_tree`) |
+| a subprocess whose timeout must end everything it started | `agent_system.utils.proctree`: `run_bounded`; `popen` and `end_tree` for one you wait for yourself |
+| waiting for such a subprocess in a worker thread, so that a stopped call ends it | `agent_system.utils.proctree`: `in_thread` instead of `asyncio.to_thread`; `uninterrupted` around a clean-up or a step that does harm half done |
 | which tool results belong to which assistant turn | `agent_system.llm.tool_pairs`: `tool_call_owners`, `tool_call_units` |
 | will an attached file reach the model | `agent_system.utils.multimodal_media.attach_problem` |
 | LLM providers: request end text, Retry-After, batch status, the key for an endpoint | `plugins.llm_common`: `request_end`, `http_status`, `batch_http`, `api_keys` |

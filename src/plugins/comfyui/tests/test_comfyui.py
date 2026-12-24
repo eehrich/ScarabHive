@@ -1271,6 +1271,19 @@ class TestUploadImageSecurity:
         result = await server._op_upload_image({"file_path": str(f)}, status=None)
         assert result.get("status") == "uploaded"
 
+    async def test_a_blank_entry_opens_nothing(
+        self, mock_system_config: MagicMock, tmp_path: Path, monkeypatch,
+    ) -> None:
+        """A ``${VAR}`` nobody set: pathlib reads "" as ".", every image of the project."""
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "img.png").write_bytes(b"PNG")
+        server = self._make_server(mock_system_config, tmp_path, [""])
+        server.client.upload_image = AsyncMock()  # type: ignore[assignment]
+
+        result = await server._op_upload_image({"file_path": str(tmp_path / "img.png")}, status=None)
+        assert "disabled" in result["error"]
+        server.client.upload_image.assert_not_called()
+
     def test_default_allowlist_excludes_bare_data_dir(
         self, mock_system_config: MagicMock, tmp_path: Path,
     ) -> None:

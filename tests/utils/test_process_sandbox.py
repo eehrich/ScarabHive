@@ -1256,6 +1256,12 @@ class TestReadableRoots:
         assert argv[at:at + 3] == ["--ro-bind", "/", "/"]
         assert ["--remount-ro", "/"] not in [argv[i:i + 2] for i in range(len(argv))]
 
+    @pytest.mark.parametrize("block", [{"readable_roots": None}, {"mode": "workspace-write", "readable_roots": None}])
+    def test_a_list_left_without_a_value_is_refused(self, tmp_path, block):
+        """What is left when its last entry is commented out: read as not set, it opened every folder for reading."""
+        with pytest.raises(ValueError, match=r"readable_roots has no value.*\[\]"):
+            ProcessSandbox.from_config(block, base=tmp_path)
+
     @pytest.mark.parametrize("key", ["readable_roots", "writable_roots"])
     def test_relative_roots_count_as_in_allowed_directories(self, tmp_path, monkeypatch, key):
         """From the installation, data/... in the data directory, "." where the terminal starts."""

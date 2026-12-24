@@ -33,6 +33,8 @@ import sqlite3
 from contextlib import closing, contextmanager
 from typing import Any, Iterator, List, Optional
 
+from agent_system.utils.params import name_list
+
 logger = logging.getLogger(__name__)
 
 #: The identity agent-cli and agent-run run under by default (``--session-user``).
@@ -239,6 +241,13 @@ def agent_min_role(registry: Any, name: str) -> Optional[str]:
     if isinstance(instance, Agent):
         return getattr(instance, "min_role", None)
     return None
+
+
+def manager_lists(config: Any) -> tuple[List[str], List[str]]:
+    """``allowed_agents`` and ``blocked_agents`` of a sub-agent manager's configuration, for ``agent_allowed``.
+    Without the key every agent is allowed, with an empty list none. Raises ValueError for what is no name."""
+    return (name_list(getattr(config, "allowed_agents", ["*"]), "allowed_agents"),
+            name_list(getattr(config, "blocked_agents", None), "blocked_agents"))
 
 
 def agent_allowed(agent_name: str, allowed: List[str], blocked: List[str]) -> bool:

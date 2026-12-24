@@ -1,22 +1,17 @@
-"""The machine stays awake while this process runs agent work.
+"""The machine stays awake while this process runs agent work: standby stops an agent with it -- no step, no heartbeat,
+a lease that runs out. On Windows with Modern Standby the screen turning off for idleness is enough.
 
-A laptop that goes to standby while an agent works stops the work with it: no step, no heartbeat, a lease that runs
-out -- and to its person the run looks slow, or hung, for as long as the lid was shut or the screen was off. On
-Windows with Modern Standby the screen turning off for idleness is enough: the machine sleeps as it goes dark.
-
-Every run this process holds (``run_events.RunReporter``: a panel's task, a chat's turn, a sub-agent, background
-work) holds the machine awake from its start to its end; when the last one ends the machine may sleep again. Done on
-Windows through ``SetThreadExecutionState``, by one thread of its own (the state belongs to the thread that set it).
-Elsewhere nothing is done.
+Every run this process holds (``run_events.RunReporter``) holds the machine awake from its start to its end. Done on
+Windows through ``SetThreadExecutionState``, by one thread of its own (the state belongs to the thread that set it);
+elsewhere nothing is done.
 
 ``AGENT_KEEP_AWAKE``:
-  ``display`` (the default on Windows) -- the system and the screen stay on: on a Modern Standby machine the screen
-  going dark is what puts it to sleep. The screen still locks as configured.
-  ``system`` -- the system stays on, the screen may go dark (enough where standby is S3, not Modern Standby).
+  ``display`` (the default on Windows) -- the system and the screen stay on. The screen still locks as configured.
+  ``system`` -- the screen may go dark: enough where standby is S3, not Modern Standby.
   ``off`` -- nothing is held.
 
 Nothing keeps a machine awake whose lid is shut (as its power settings say) or whose battery saver puts it to sleep.
-A keeper never raises into the run that holds it: what fails is logged once, and the run goes on.
+A keeper never raises into the run that holds it: what fails is logged once.
 """
 
 from __future__ import annotations
@@ -68,7 +63,7 @@ def _windows_setter() -> Optional[Callable[[int], int]]:
         call.argtypes = [ctypes.c_uint]
         call.restype = ctypes.c_uint
         return call
-    except Exception:  # noqa: BLE001 - no such call here: nothing is held
+    except Exception:  # no such call here: nothing is held
         logger.warning("keep_awake: SetThreadExecutionState is not available; the machine may sleep during runs")
         return None
 
@@ -113,11 +108,11 @@ class Keeper:
                 if before == after:
                     return
                 how = self._how()
-                if how == OFF and after:
+                if how == OFF and (after or self._thread is None):  # switched off while held: the release still counts
                     return
                 self._start()
                 self._wanted.put(flags_for(after, how))
-        except Exception:  # noqa: BLE001 - see the module docstring
+        except Exception:  # never into the run
             logger.exception("keep_awake: the machine's state was not changed")
 
     def _start(self) -> None:
@@ -136,7 +131,7 @@ class Keeper:
                         self._failed = True
                         logger.warning("keep_awake: SetThreadExecutionState(%#x) refused", flags)
                     self._said = flags
-            except Exception:  # noqa: BLE001 - see the module docstring
+            except Exception:  # the thread goes on: a release may still get through
                 if not self._failed:
                     self._failed = True
                     logger.exception("keep_awake: the machine's state was not set")

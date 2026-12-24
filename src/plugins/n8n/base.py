@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from agent_system.plugins.cache import PluginCache
 from agent_system.tools.schema_based import SchemaBasedToolServer
-from agent_system.utils.params import as_int, flag_param
+from agent_system.utils.params import as_int, flag_param, name_list
 
 from .client import N8nClient, N8nError, N8nNotFound, mcp_error
 from .validate import (
@@ -294,12 +294,14 @@ class N8nBase(SchemaBasedToolServer):
         self.public_url = str(getattr(server_config, "public_url", "") or os.environ.get("N8N_PUBLIC_URL", "")
                               or self.base_url).rstrip("/")
         self.managed_tag = str(getattr(server_config, "managed_tag", "") or "scarabhive")
-        self.allowed_hosts = frozenset(getattr(server_config, "allowed_hosts", None) or ())
-        self.live_node_types = normalized(getattr(server_config, "live_node_types", None) or ())
-        self.blocked = normalized(getattr(server_config, "blocked_node_types", None)
-                                  or DEFAULT_BLOCKED_NODE_TYPES)
-        self.review = normalized(getattr(server_config, "review_node_types", None)
-                                 or DEFAULT_REVIEW_NODE_TYPES)
+
+        def names(key: str) -> list[str]:
+            return name_list(getattr(server_config, key, None) or None, key)
+
+        self.allowed_hosts = frozenset(names("allowed_hosts"))
+        self.live_node_types = normalized(names("live_node_types"))
+        self.blocked = normalized(names("blocked_node_types") or DEFAULT_BLOCKED_NODE_TYPES)
+        self.review = normalized(names("review_node_types") or DEFAULT_REVIEW_NODE_TYPES)
         self.timeout = float(getattr(server_config, "timeout", 60) or 60)
         # Publishing, unpublishing, archiving a published workflow (design E4).
         # Only a real true counts: the framework does not check plugin config.

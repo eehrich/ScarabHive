@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Sequence
 
-logger = logging.getLogger("agent_system.utils.process_sandbox")  # one logger for the whole sandbox, as before the split
+logger = logging.getLogger("agent_system.utils.process_sandbox")  # one for the whole sandbox
 
 
 SandboxMode = Literal["read-only", "workspace-write", "danger-full-access"]
@@ -23,19 +23,13 @@ SANDBOX_MODES: tuple[SandboxMode, ...] = (
     "read-only", "workspace-write", "danger-full-access")
 
 
-#: Enforcement completeness a backend claims. "none" is only ever reported for
-#: danger-full-access, so a caller can tell "not confined" from "confined by a
-#: mechanism that covers part of the surface".
+#: How complete a backend's enforcement is; "none" for danger-full-access only.
 Enforcement = Literal["full", "partial", "none"]
 
 
 class SandboxUnavailable(Exception):
-    """No backend can enforce the requested mode on this host.
-
-    Deliberately an exception rather than a falsy return: the one failure mode
-    that must never be quietly ignored is running unconfined while believing
-    otherwise.
-    """
+    """No backend can enforce the requested mode on this host. An exception, not a falsy return: nobody may run a command
+    unconfined while believing otherwise."""
 
 
 class ProbeDidNotRun(Exception):
@@ -83,22 +77,21 @@ def _refuse_sandbox_owned(root: object, error: type[Exception] = SandboxUnavaila
     """A listed root the sandbox mounts its own over (/dev, /proc, the private /tmp) is refused: bound before
     those mounts it is covered, after them it replaces them -- a root of /proc showed the host's processes."""
     posix = _posix(root)
-    if posix in ("/tmp", "/dev", "/proc") or posix.startswith(("/dev/", "/proc/")):  # noqa: S108 -- a path compared, not used
+    if posix in ("/tmp", "/dev", "/proc") or posix.startswith(("/dev/", "/proc/")):  # noqa: S108
         raise error(
             f"the folder {root} lies where the sandbox mounts its own /dev, /proc "
             f"or private /tmp; list the folders inside it instead (a folder below /tmp is fine).")
 
 
-# ── private places ─
-
 def _private_places() -> tuple[Path, tuple[Path, ...], tuple[Path, ...]]:
     """The installation's private places (``path_sandbox.private_places``), read at each wrap -- they are
     configurable: the secrets directory (its ``*.env`` files are the private ones), the private files -- the user
     store with its companion files, and ``paths.secrets_file`` (path_sandbox.private_files) -- and the private
-    directories. Where each place led when this process first asked stays in the answer: where the data directory
-    is a link in the workspace, a command can replace the link, and the next one would otherwise find the old
-    target unhidden (measured: ``rm data && mkdir data``, then the user store read). The first target only: one a
-    command made up must not stay hidden, or refuse another terminal's workspace, after it is gone."""
+    directories.
+
+    Where each place led when this process first asked stays in the answer: where the data directory is a link in the
+    workspace, a command can replace the link (``rm data && mkdir data``), and the next one would find the old target
+    unhidden. The first target only: one a command made up must not stay hidden after it is gone."""
     from agent_system.utils import path_sandbox  # lazily: it reads the configuration
 
     secrets, users_db, folders = path_sandbox.private_places()
@@ -176,8 +169,7 @@ def _refuse_a_private_workspace(root: Path, secrets: Path, folders: Sequence[Pat
                 f"process; choose a workspace outside it.")
 
 
-#: Why the last probe found nothing usable -- named in the refusal, so the
-#: operator reads the cause, not only the verdict.
+#: Why the last probe found nothing usable; named in the refusal.
 _backend_problem: str = ""
 
 

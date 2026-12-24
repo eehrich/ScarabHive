@@ -12,6 +12,7 @@ from typing import Dict, Optional
 
 from agent_system.utils.path_sandbox import remote_outside
 from agent_system.utils.process_sandbox import ProcessSandbox
+from agent_system.utils.proctree import SPAWN_OPTIONS, ProcessTree
 from agent_system.utils.sandbox_core import SandboxUnavailable
 from .security import CommandSecurityValidator
 
@@ -80,11 +81,7 @@ def _restore_console_mode() -> None:
         logger.debug("Could not restore console mode", exc_info=True)
 
 
-#: POSIX: every shell in a session of its own, so that signal_tree reaches all
-#: it starts. It also takes the command off the terminal the server runs in:
-#: a Ctrl+C there no longer reaches it directly (the cancelled tool call kills
-#: it), and it cannot read that terminal (/dev/tty) any more.
-#: Everywhere: nothing to read on stdin (a background command: an input that
+#: Besides a session of its own (SPAWN_OPTIONS): nothing to read on stdin (a background command: an input that
 #: stays open, see execute_background). A command that asks reads the end of
 #: its input at once instead of prompting in the terminal agent-cli runs in,
 #: where it took the person's keys, Ctrl+C included (measured: PowerShell's
@@ -92,101 +89,33 @@ def _restore_console_mode() -> None:
 #: and `set /p` answer empty, and a [Y/n] prompt takes its default. Not a
 #: console of its own on Windows: its codepage is the OEM one (850, not the
 #: terminal's 65001), and a native tool's output would change with it.
-_SPAWN_OPTIONS = {"stdin": asyncio.subprocess.DEVNULL,
-                  **({} if os.name == "nt" else {"start_new_session": True})}
+_SPAWN_OPTIONS = {"stdin": asyncio.subprocess.DEVNULL, **SPAWN_OPTIONS}
 
 
 def _contain(process, own_session: bool = False) -> None:
-    """On Windows, put a spawned shell into a job object of its own, so kill_tree can end
-    everything it starts.
+    """Hold a spawned shell and all it starts to the memory limit, and together, so that kill_tree ends all of it.
 
-    Ending bash.exe alone leaves what Git Bash started running, and taskkill /T
-    does not reach it either: in a chain or a pipeline the Windows parent of
-    the command is an intermediate process that is already gone (measured).
-    Every descendant joins the job, though. The shell may start a child in the
-    moment before it is assigned; that child escapes, as all of them did
-    before. A failure leaves the process without a job, i.e. as before.
-
-    On Windows and Linux the shell and all it starts are held to processes.memory_limit_gb, each process on its own: one
-    that runs away fails alone instead of filling RAM and swap until the machine stalls (process_limits).
-
-    *own_session*: ConfinedCommand's, kept for signal_tree.
+    *own_session*: ConfinedCommand's, for signal_tree.
     """
-    from agent_system import process_limits
-    process._terminal_own_session = own_session
-    if os.name != "nt":
-        process_limits.confine(process.pid)
-        return
-    try:
-        import ctypes
-        from ctypes import wintypes
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
-        kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
-        kernel32.OpenProcess.restype = wintypes.HANDLE
-        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-        kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
-        kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
-        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-        job = kernel32.CreateJobObjectW(None, None)
-        if not job:
-            return
-        # PROCESS_SET_QUOTA | PROCESS_TERMINATE
-        handle = kernel32.OpenProcess(0x0100 | 0x0001, False, process.pid)
-        assigned = bool(handle) and kernel32.AssignProcessToJobObject(job, handle)
-        if handle:
-            kernel32.CloseHandle(handle)
-        if not assigned:
-            kernel32.CloseHandle(job)
-            return
-        process_limits.limit_job(job)
-        # Closing the handle does not end the job's processes; it goes with
-        # the process object, or earlier with release_job.
-        close = weakref.finalize(process, kernel32.CloseHandle, job)
-        process._terminal_job = (kernel32, job, close)
-    except Exception:  # noqa: BLE001 - without a job the process runs as before
-        logger.debug("Could not put process %s into a job object", process.pid, exc_info=True)
+    process._terminal_job = ProcessTree(process.pid, own_session=own_session)
 
 
-def signal_tree(process, sig: int) -> None:
-    """Send *sig* to the shell and everything it started (POSIX).
-
-    Every shell is spawned in a session of its own (_SPAWN_OPTIONS), so its
-    pid is the process group of all it starts. Signalling the shell alone left
-    a chain's or a pipeline's commands running (measured on Linux:
-    ``echo a; sleep 32; echo b`` with timeout 1 left the sleep behind). The
-    group is signalled even when the shell has already ended: a command it
-    put in the background may still hold the group.
-
-    Under a sandbox that gives the command a session of its own, a signal that asks goes there: bwrap itself would
-    end on it and take the command along with SIGKILL, before it could close anything.
-    """
-    groups = [process.pid]
-    if sig == signal.SIGTERM and getattr(process, "_terminal_own_session", False):
-        from agent_system import process_limits
-        groups = [*process_limits.children(process.pid), process.pid]
-    for group in groups:
-        try:
-            os.killpg(group, sig)
-            return
-        except (ProcessLookupError, PermissionError):
-            pass  # the group is gone, or not made yet: nothing of the command runs
-        except AttributeError:  # no killpg (Windows)
-            return
+def signal_tree(process, sig: int | signal.Signals) -> None:
+    """Send *sig* to the shell and everything it started (POSIX)."""
+    process._terminal_job.signal(sig)
 
 
 def release_job(process) -> None:
     """Close the job handle and the input of a process whose shell has ended.
 
-    A finished background entry stays in the registry, and so did its handle
-    (measured: one more per entry). What the shell left running is not ended
-    by this -- it was not before the job object either; it reads the end of
+    A finished background entry stays in the registry, and its handle would
+    too. What the shell left running is not ended by this; it reads the end of
     its input from now on.
     """
-    job = getattr(process, "_terminal_job", None)
-    if job is not None:
+    tree = getattr(process, "_terminal_job", None)
+    if tree is not None:
         del process._terminal_job
-        job[2]()  # the finalizer: closes once, never again at collection
+        tree.release()
     held = getattr(process, "_terminal_input", None)
     if held is not None:
         del process._terminal_input
@@ -195,20 +124,12 @@ def release_job(process) -> None:
 
 async def kill_tree(process) -> None:
     """Kill *process* and every process it started, and wait for it, at most
-    five seconds.
-
-    Measured before: on Windows a 1 s timeout on ``sleep 8`` answered after
-    8 s and the sleep ran on -- the wait after the kill also waits for the
-    pipes the orphan still held; on Linux the same for a chain or a pipeline.
-    The wait is bounded so that a child still holding the pipes cannot hold up
-    the answer.
+    five seconds: a child that escaped and still holds the pipes must not hold
+    up the answer.
     """
-    job = getattr(process, "_terminal_job", None)
-    if job is not None:
-        kernel32, handle, _close = job
-        kernel32.TerminateJobObject(handle, 1)
-    if os.name != "nt":
-        signal_tree(process, signal.SIGKILL)
+    tree = getattr(process, "_terminal_job", None)
+    if tree is not None:
+        tree.kill()
     try:
         process.kill()
     except (ProcessLookupError, OSError):

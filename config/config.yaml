@@ -59,8 +59,9 @@ network:
   disable_cache: true
   cli_request_timeout: 5.0  # Timeout for CLI HTTP requests (seconds)
 
-# Processes started for tools (terminal commands, coding CLIs and what they run, plugin tools): each may use
-# this much memory, the processes it starts each as much again. Windows counts committed memory, Linux writable
+# Processes started for tools (terminal commands, coding CLIs and what they run, git calls, Godot, ffmpeg, the
+# processes of an eval; not every program a plugin starts): each may use this much memory, the processes it
+# starts each as much again. Windows counts committed memory, Linux writable
 # address space (RLIMIT_DATA) -- a sanitizer build (ASan, go test -race) reserves terabytes of it and does not
 # start under any limit; set 0 for such work. macOS: no limit. Past it the allocation fails and the
 # process ends with its own out-of-memory error -- instead of filling RAM and page file until the whole machine

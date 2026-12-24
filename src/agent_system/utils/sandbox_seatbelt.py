@@ -25,8 +25,7 @@ from .sandbox_git import _git_binds
 if TYPE_CHECKING:  # process_sandbox imports this module
     from .process_sandbox import ProcessSandbox
 
-#: The only sandbox-exec we run. Absolute, never looked up on PATH: a
-#: ``sandbox-exec`` earlier on PATH could be anything, and SIP protects this one.
+#: Absolute, never looked up on PATH: a ``sandbox-exec`` earlier there could be anything, and SIP protects this one.
 _SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 
 
@@ -44,16 +43,11 @@ _PC_CASE_SENSITIVE = 11
 _MAXPATHLEN = 1024
 
 
-# The profile is CONSTANT text. Every path reaches it as a parameter
-# (``sandbox-exec -D NAME=value``, read with ``(param "NAME")``), never by
-# splicing it into the text -- so no directory name can change the profile's
-# syntax. Measured on macOS 27: spliced in, a workspace named
-# ``x")) (allow file-write* (subpath "/")) (allow file-write* (subpath "y``
-# rewrites the profile; passed as a parameter it is just a directory.
+# The profile is constant text. Every path reaches it as a parameter (``-D NAME=value``, read with ``(param "NAME")``):
+# spliced in, a workspace named ``x")) (allow file-write* (subpath "/")) ...`` would rewrite the profile.
 #
-# SBPL precedence, measured, because the rules below rely on it: among rules
-# WITH a filter the last match wins; a rule without a filter only sets the
-# default for its operation. So the specific denies come last.
+# Among rules with a filter the last match wins; a rule without one only sets the default for its operation. So the
+# specific denials come last.
 _SEATBELT_HEAD = r"""(version 1)
 (allow default)
 (deny file-write*)
@@ -99,9 +93,8 @@ _SEATBELT_TAIL = r"""(deny file-write-unlink (literal (param "TEMP_DIR")))
 
 
 def unsupported_settings(sandbox: "ProcessSandbox") -> list[str]:
-    """What this backend cannot hold yet, for the refusal and for the text the model reads. Codex's list of readable
-    folders rests on a deny-default profile and a list of system services this one does not have; that and the
-    network are untried without a Mac, so refused rather than left open."""
+    """What this backend cannot hold yet, for the refusal and for the text the model reads. Readable folders need a
+    deny-default profile with a list of system services, which this one does not have."""
     found = [name for name, used in (("readable_roots", sandbox.readable_roots is not None),
                                      ("network_access: false", not sandbox.network_access)) if used]
     for folder in dict.fromkeys(sandbox.writable):
@@ -115,130 +108,13 @@ def unsupported_settings(sandbox: "ProcessSandbox") -> list[str]:
 
 
 class _Seatbelt:
-    """macOS confinement via ``sandbox-exec`` and a generated SBPL profile.
+    """macOS confinement via ``sandbox-exec`` and a generated SBPL profile: what bubblewrap does, as far as Seatbelt
+    can, and denials for the channels Linux does not have (preferences, LaunchServices, AppleEvents, signals to other
+    processes). Partial: the temp directory that stays writable is the user's own, shared with the user's other
+    processes. Why each rule is there and what differs from bubblewrap: docs/_arch_process_sandbox.md.
 
-    Mirrors ``sandbox_bwrap._Bubblewrap`` rule for rule, as far as Seatbelt can:
-
-    * ``(allow default)`` and a denial of ``file-write*`` -- the same surface
-      bubblewrap restricts with its read-only root. Network, IPC, process
-      creation and reads stay as they were; bubblewrap unshares the process
-      table, and the network where ``network_access`` is false.
-    * ``--dev /dev`` becomes writes to /dev/null, zero, random, urandom, the
-      process's terminal (/dev/tty), its own descriptors (/dev/fd, so
-      /dev/stdout) and pseudo-terminals. bubblewrap gives the process a private
-      devpts, so it can reach only ptys it opened. Here the
-      ``com.apple.sandbox.pty`` extension marks the ptys the process opened,
-      and every other ``/dev/ttys*`` is closed to it for opening, reading and
-      revoke -- measured: without the read rule a confined process read the
-      pending input of a pty somebody else had open, and revoke() would have
-      hung up the user's other terminals. Descriptors it inherited (a terminal
-      as stdin) keep working, ioctls included, as under bubblewrap; only their
-      name cannot be looked up, so ``tty`` answers "not a tty" (measured).
-    * ``--new-session`` becomes a denial of the TIOCSTI ioctl. The process
-      stays in the caller's session -- sandbox-exec has no setsid, and a new
-      session would change who gets the terminal's Ctrl+C -- but it can no
-      longer push keystrokes into the terminal (measured: via /dev/tty and via
-      an inherited stdin, both refused; before, both went through).
-    * The workspace root, writable in workspace-write; bubblewrap's writable
-      bind. Its mount point cannot be removed there (EBUSY), so the root itself
-      may not be unlinked here either.
-    * The workspace's ``.git`` is read-only, like bubblewrap's read-only bind
-      over it (the rule for it came 2026-12-16 and has not run on macOS).
-      Under ``git_writable`` its hooks and config stay read-only: ``.git`` itself may not be
-      created, renamed or removed, nor anything named hooks, config or
-      config.worktree directly below it, below a submodule's git directory
-      in ``.git/modules`` or a worktree's in ``.git/worktrees``; nor a
-      ``commondir``, which would send git elsewhere for both (that rule has
-      not run on macOS either). Measured:
-      commits, branches and checkouts work; writing the config, a hook, a
-      submodule's config, replacing ``.git`` or the config by rename, and
-      reaching the config through a hard or symbolic link are refused. So is
-      ``git init`` at the root; nested repositories are not covered (on
-      either backend -- protecting them would forbid ``git clone`` in the
-      workspace), nor is a bare repository planted anywhere in it. This
-      covers git's own places only: a config that already points hooks or
-      fsmonitor into the workspace (``core.hooksPath = scripts/hooks``) makes
-      those files as writable as any other code there (measured) -- and all
-      of the workspace is code the user may run unconfined later: a
-      Makefile, package.json scripts, direnv's .envrc.
-
-    Beyond bubblewrap, because macOS offers channels Linux does not (all
-    measured on macOS 27, each refused only with its rule):
-
-    * ``F_SETPROTECTIONCLASS`` -- an fcntl on a descriptor opened READ-ONLY
-      changes a file's data-protection class, and a class the user's session
-      cannot open locks the user out of that file (EPERM on every open).
-      ``file-write*`` does not cover it; ``system-fcntl`` with that command
-      does, the form Apple's own profiles use. The other fcntls that change
-      a file need a writable descriptor, and ``setattrlist`` is a
-      ``file-write*`` already.
-    * cfprefsd writes a preference domain for any client that asks
-      (``defaults write`` landed in ~/Library/Preferences, even in
-      read-only): ``user-preference-write`` is denied.
-    * LaunchServices starts applications for any client, unconfined
-      (``open -a`` ran a throwaway app outside the sandbox). With
-      launchservicesd and quarantine-resolver refused -- one alone is not
-      enough, it falls back to the other -- the app's code no longer runs,
-      but launchd still spawns it, suspended; refusing RunningBoard as well
-      stops that spawn. AppleEvents are denied too; that rule is NOT
-      measured, since that would have meant sending events to the user's
-      applications -- so opening a document in an application that is
-      ALREADY running is not shown to be closed.
-    * Signals go only to processes of the same sandbox. Before, a confined
-      process could resume that suspended app with SIGCONT, and it ran
-      unconfined (measured); it could also stop or kill any process of the
-      user, ScarabHive included. bubblewrap's private pid namespace hides
-      them in the same way. The price, measured: a confined command cannot
-      signal a background process that an EARLIER confined command started
-      -- every sandbox-exec is a sandbox of its own; the terminal's
-      kill_process tool, which runs unconfined, still can.
-    * launchd refuses ``launchctl submit`` and ``bootstrap`` from a
-      sandboxed client on its own (measured against an unconfined control);
-      no rule of ours is needed there.
-
-    Differences, each measured on macOS 27 and none of them hidden:
-
-    * **The temp directory is the user's own, not a private one.** bubblewrap
-      mounts a fresh tmpfs on /tmp that vanishes with the process. Seatbelt
-      cannot mount anything. What stays writable is the per-user temp
-      directory macOS assigns (``getconf DARWIN_USER_TEMP_DIR``, where TMPDIR
-      points): ``mktemp(1)`` writes there whatever TMPDIR says, and Python's
-      tempfile, pip, pytest and the compilers follow TMPDIR there. A private
-      directory passed as TMPDIR would not reach mktemp(1). That directory is
-      shared with the user's other processes, which a confined process can
-      therefore disturb there -- ScarabHive's own included: the API stages
-      multipart uploads there (``tempfile.mkdtemp`` in ``api/run_routes.py``), so under
-      the API a confined command can alter another request's upload while it
-      is being processed. That is why this backend reports
-      ``enforcement="partial"``.
-    * **/tmp and /var/tmp stay read-only.** Opening them would open host-wide
-      directories (bubblewrap keeps /var/tmp read-only as well, and its /tmp
-      is private). The cost, measured: ``/bin/bash`` 3.2 -- what the terminal
-      runs on a Mac unless another bash comes first on PATH -- writes
-      here-documents to /var/tmp or /tmp and falls back to the working
-      directory. Under workspace-write with the
-      working directory inside the workspace (the terminal's default) they
-      work; in read-only mode, or from a directory outside, ``cat <<EOF``
-      fails with "cannot create temp file for here document". zsh puts its
-      here-documents in /tmp and fails either way, as does any tool that
-      hard-codes /tmp. Under bubblewrap all of that works, in private.
-    * **The host's /tmp stays visible** -- readable, and its sockets
-      connectable (bubblewrap's private /tmp hides both).
-    * **Paths are compared without regard to case**, even on a case-sensitive
-      volume (measured, for ``subpath`` and ``regex`` alike). Where two
-      spellings can name two directories, a case variant of the workspace
-      would be writable too; see ``_case_sensitive_ancestor``, which refuses
-      that situation instead of confining loosely.
-    * **No sandbox inside the sandbox.** A confined process cannot apply a
-      Seatbelt profile of its own (``sandbox_apply: Operation not
-      permitted``), so tools that sandbox their own children (Claude Code's
-      shell sandbox, SwiftPM) fail inside. For the same reason this backend is
-      unusable when ScarabHive itself already runs sandboxed; the probe finds
-      that out.
-
-    ``cwd`` is not part of the argv: sandbox-exec starts the command where it
-    was started itself, so the caller's spawn ``cwd`` carries over -- the
-    terminal passes the same directory to both.
+    ``cwd`` is not part of the argv: sandbox-exec starts the command where it was started itself, so the caller's spawn
+    ``cwd`` carries over.
     """
 
     name = "seatbelt"
@@ -246,8 +122,7 @@ class _Seatbelt:
 
     def __init__(self, executable: str, temp_dir: str) -> None:
         self.executable = executable
-        # Already the kernel's spelling, and already checked against case
-        # sensitivity -- by the probe, which owns that decision.
+        # In the kernel's spelling, and checked against case sensitivity: by the probe.
         self.temp_dir = temp_dir
 
     def wrap(self, sandbox: "ProcessSandbox", argv: tuple[str, ...],
@@ -306,12 +181,9 @@ class _Seatbelt:
 
 
 def _seatbelt_privacy(sandbox: "ProcessSandbox") -> tuple[str, list[str]]:
-    """The private places denied for reading and writing, by path -- so a user store companion
-    created after the spawn is covered too, unlike under bubblewrap. Last in the profile but the tail, so the
-    workspace's allow does not win over them. Text built from indices only; every path is a parameter. Paths
-    folded by case, as Seatbelt compares them, can only deny more. Not yet run on macOS (no Mac at hand,
-    2026-12-15): a rule that does not compile fails the probe, so the backend refuses commands rather than
-    run them unconfined."""
+    """The private places denied for reading and writing, by path -- so a user store companion created after the spawn
+    is covered too, unlike under bubblewrap. Last in the profile but the tail, so the workspace's allow does not win
+    over them. The text is built from indices only; every path is a parameter."""
     secrets, stores, folders = sandbox_core._private_places()
     for root in (sandbox.workspace_root, *sandbox.writable_roots):
         _refuse_a_private_workspace(Path(_kernel_path(root)), Path(_kernel_path(secrets)),
@@ -327,10 +199,9 @@ def _seatbelt_privacy(sandbox: "ProcessSandbox") -> tuple[str, list[str]]:
     for i, folder in enumerate(dict.fromkeys(_kernel_path(f) for f in folders)):
         params += ["-D", f"PRIVATE_DIR_{i}={folder}"]
         rules.append(f'    (subpath (param "PRIVATE_DIR_{i}"))')
-    # A rule by path holds only while the path does: renaming config/ or data/ (or any directory above) would
-    # carry the files out from under it -- ``mv config c2; cat c2/local.env``. So those directories themselves
-    # may not be written: renamed, removed, their attributes changed. Creating files in them stays allowed,
-    # as with the literal rule on the workspace's .git, which commits pass (measured there).
+    # A rule by path holds only while the path does: renaming config/ or data/ (or any directory above) would carry the
+    # files out from under it (``mv config c2; cat c2/local.env``). So those directories themselves may not be renamed,
+    # removed or changed; creating files in them stays allowed.
     anchors = (_kernel_path(secrets), *(_kernel_path(store.parent) for store in stores),
                *(_kernel_path(f) for f in folders))
     above = dict.fromkeys(str(p) for anchor in anchors for p in (Path(anchor), *Path(anchor).parents))
@@ -343,19 +214,10 @@ def _seatbelt_privacy(sandbox: "ProcessSandbox") -> tuple[str, list[str]]:
 
 
 def _kernel_path(path: Path | str) -> str:
-    """The spelling Seatbelt compares against: the kernel's path of the vnode.
-
-    Seatbelt matches the path the kernel resolved, not the one the process
-    typed -- measured: ``/tmp/x`` is ``/private/tmp/x`` to it, and
-    ``/System/Volumes/Data/private/tmp/x`` (the firmlinked data volume) is
-    ``/private/tmp/x`` as well. A profile naming another spelling never
-    matches, and the workspace is not writable at all. ``realpath`` resolves
-    symlinks but not firmlinks; ``F_GETPATH`` asks the kernel for exactly its
-    own spelling.
-
-    A root that does not exist yet keeps its missing tail below the deepest
-    ancestor that does.
-    """
+    """The spelling Seatbelt compares against: the kernel's path of the vnode, ``/private/tmp/x`` for ``/tmp/x`` and for
+    ``/System/Volumes/Data/private/tmp/x``. A rule with another spelling never matches. ``realpath`` resolves symlinks
+    but not firmlinks; ``F_GETPATH`` asks the kernel. A path that does not exist yet keeps its missing tail below the
+    deepest ancestor that does."""
     import fcntl  # POSIX only; this module is also imported on Windows
 
     resolved = Path(os.path.realpath(path))
@@ -381,20 +243,14 @@ def _kernel_path(path: Path | str) -> str:
 
 
 def _case_sensitive_ancestor(path: str) -> str | None:
-    """The nearest directory above ``path`` that tells names apart by case.
+    """The nearest directory above ``path`` that tells names apart by case, or None.
 
-    Seatbelt folds case when it matches a path (measured on a case-sensitive
-    APFS image: with the workspace ``.../ws``, a sibling ``.../WS`` was
-    writable). A case variant of ``path`` differs from it in some component,
-    so it lives in one of the directories ABOVE ``path`` -- and only a
-    directory on a case-sensitive file system can hold such a variant beside
-    the original. None of them may be one. A directory that cannot answer
-    counts as one: unknown is not safe.
+    Seatbelt folds case also on a case-sensitive volume: with the workspace ``.../ws`` a sibling ``.../WS`` would be
+    writable. Only a directory above ``path`` on such a volume can hold a case variant beside the original. One that
+    cannot answer counts as one.
     """
     for ancestor in Path(path).parents:
-        if not ancestor.exists():
-            # Below the deepest existing ancestor nothing is mounted yet; that
-            # one decides, and it comes up further along this loop.
+        if not ancestor.exists():  # the deepest one that does decides
             continue
         try:
             if os.pathconf(ancestor, _PC_CASE_SENSITIVE) != 0:
@@ -405,15 +261,10 @@ def _case_sensitive_ancestor(path: str) -> str | None:
 
 
 def _probe_seatbelt() -> "_Seatbelt | None":
-    """Find a sandbox-exec that confines — presence is not enough here either.
-
-    It is deprecated and might one day be removed, or turned into something
-    that starts the command without applying anything. And it fails at exec
-    time when this process is already sandboxed. So one run of the REAL
-    profile: it must let a write to /dev/null through (it compiles, applies,
-    and allows what it should) and refuse to create a file in a throwaway
-    directory outside everything it opens (it enforces).
-    """
+    """Find a sandbox-exec that confines. It is deprecated, so it may one day start the command without applying
+    anything, and it fails at exec time when this process is already sandboxed. So one run of the real profile, in
+    workspace-write so that every part of it compiles: a write to /dev/null must go through, and a file in a throwaway
+    directory outside everything it opens must not appear."""
     from .process_sandbox import ProcessSandbox  # at run time: process_sandbox imports this module
     if not os.path.exists(_SANDBOX_EXEC):
         return _unusable(f"{_SANDBOX_EXEC} does not exist")
@@ -443,9 +294,6 @@ def _probe_seatbelt() -> "_Seatbelt | None":
         return _no_run("no scratch directory for the probe", exc)
     try:
         target = os.path.join(scratch, "escaped")
-        # The REAL profile, in workspace-write so every part of it compiles:
-        # /dev/null must go through, a file outside the temp directory and
-        # the workspace must not.
         confined = backend.wrap(
             ProcessSandbox(mode="workspace-write", workspace_root=Path(workspace)),
             ("/bin/sh", "-c", ': > /dev/null && echo WROTE; : > "$0" && echo ESCAPED',
@@ -467,9 +315,6 @@ def _probe_seatbelt() -> "_Seatbelt | None":
 
 
 def _probe_scratch_parent() -> str:
-    """Where the probe tries its forbidden write: the user's cache directory.
-
-    It must lie outside everything the profile opens -- the user temp
-    directory above all -- and belong to the user alone.
-    """
+    """Where the probe tries its forbidden write: the user's cache directory, which lies outside everything the profile
+    opens and belongs to the user alone."""
     return os.confstr(_CS_DARWIN_USER_CACHE_DIR)

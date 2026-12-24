@@ -19,6 +19,7 @@ call, as does a git directory that leads elsewhere (``_refuse_traps``).
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import subprocess
@@ -27,7 +28,7 @@ from typing import Optional
 from urllib.parse import urlsplit
 from agent_system.config.settings import without_file_secrets
 from agent_system.utils import safe_git
-from agent_system.utils.proctree import run_bounded
+from agent_system.utils.proctree import run_bounded, uninterrupted
 
 from .http import ForgeError
 
@@ -168,6 +169,11 @@ def _refuse_ways_out(path: Path, ref: str) -> None:
                          f"remove it first")
 
 
+#: What a cancelled call ends. The rest runs to its end: a checkout stopped half way leaves a lock file, and files the
+#: next call takes for uncommitted work.
+_OVER_THE_NETWORK = frozenset({"fetch", "lfs", "push"})
+
+
 def git(path: Optional[Path], *args: str, env: Optional[dict] = None, timeout: float = 120,
         ok: tuple[int, ...] = (0,)) -> str:
     if path is not None and args[0] in safe_git.STARTING:
@@ -180,8 +186,9 @@ def git(path: Optional[Path], *args: str, env: Optional[dict] = None, timeout: f
         # outlived a plain subprocess.run kill (and held its pipes on Windows).
         # No credential from the secrets files: the clone's filters (clean on status, smudge on a checkout)
         # and git-lfs run in this process.
-        done = run_bounded(cmd, timeout=timeout,
-                           env=env if env is not None else {**without_file_secrets(), **safe_git.LOCAL})
+        with contextlib.nullcontext() if args[0] in _OVER_THE_NETWORK else uninterrupted():
+            done = run_bounded(cmd, timeout=timeout,
+                               env=env if env is not None else {**without_file_secrets(), **safe_git.LOCAL})
     except subprocess.TimeoutExpired:
         raise GitError(f"git {args[0]} took longer than {timeout:g} s") from None
     except OSError as exc:

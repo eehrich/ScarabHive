@@ -505,6 +505,15 @@ class TestSecurityAndCaps:
         assert "allowed_tools" in res["error"]
 
     @pytest.mark.asyncio
+    async def test_a_single_pattern_without_brackets_is_one_pattern(self, agent):
+        """Read letter by letter, ``store_*`` holds ``*``: every tool."""
+        for config, refusal in (({"allowed_tools": "store_*"}, "outside"), ({"blocked_tools": "forum_post"}, "blocked")):
+            res = await run(make_server(**config), agent, 'call_tool("forum_post", content="x")\nresult = 1')
+            assert res["status"] == "error" and refusal in res["error"], (config, res)
+        with pytest.raises(ValueError, match="^blocked_tools: "):
+            make_server(blocked_tools={"forum_post": None})
+
+    @pytest.mark.asyncio
     async def test_blocked_tools(self, agent):
         server = make_server(blocked_tools=["forum_*"])
         res = await run(server, agent,

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Dict
 
 from agent_system.paths import data_path, resolve_data_path
 from agent_system.tools.schema_based import SchemaBasedToolServer
+from agent_system.utils.path_sandbox import PathSandbox, PathSandboxDenied, folder_list, refuse_untouchable
 
 from .canvas import DEFAULT_TIMEOUT, CanvasError, find_browser
 from .analysis import analyze_image, find_text_region
@@ -48,17 +49,16 @@ class ImageComposeServer(SchemaBasedToolServer):
         aliases_cfg = getattr(server_config, "font_aliases", {}) or {}
         self.font_aliases: dict[str, str] = dict(aliases_cfg) if isinstance(aliases_cfg, dict) else {}
 
-        # Optional write sandbox. Empty (the default) keeps the historical
-        # behaviour -- the composite, its layer directory and the spec land
-        # wherever output_path says, which callers that pick their own paths
-        # rely on. A non-empty list confines all three to those directories, so an
-        # instance handed to a sub-agent cannot write into another agent's
-        # tree on a model-chosen path.
-        dirs_cfg = getattr(server_config, "output_directories", None) or []
-        self.output_directories: list[Path] = [
-            (project_root / d).resolve() if not Path(d).is_absolute() else Path(d).resolve()
-            for d in dirs_cfg
-        ]
+        # Optional write sandbox. No folder named (the default): the composite,
+        # its layer directory and the spec land wherever output_path says, which
+        # callers that pick their own paths rely on. A folder named confines all
+        # three, so an instance handed to a sub-agent cannot write into another
+        # agent's tree on a model-chosen path. A blank entry confines too, to
+        # nothing: the operator asked for a limit.
+        named = folder_list(getattr(server_config, "output_directories", None), "output_directories")
+        self._confined = bool(named)
+        self.output_directories: list[Path] = (
+            list(PathSandbox.from_config(named, base=project_root).roots) if named else [])
 
         # Inter-layer overlap check (text/svg pairs only). Defaults match the
         # cover_artist prompt's HARTE REGEL #7. Plugin users with different
@@ -91,7 +91,7 @@ class ImageComposeServer(SchemaBasedToolServer):
         logger.info(
             "ImageComposeServer initialized — fonts_dir=%s, write_sandbox=%s, aliases=%d, "
             "overlap_check=%s (min_gap=%dpx)",
-            self.fonts_dir, self.output_directories or "unrestricted", len(self.font_aliases),
+            self.fonts_dir, self.output_directories if self._confined else "unrestricted", len(self.font_aliases),
             self.overlap_check_enabled, self.overlap_min_gap_px,
         )
         # Said at start, so the operator reads it before a model meets it in
@@ -297,18 +297,19 @@ class ImageComposeServer(SchemaBasedToolServer):
         return full
 
     def _confine(self, path: Path, what: str) -> Path:
-        """``path`` if it lies inside one of ``output_directories`` (or the
-        sandbox is off); raises CompositionError otherwise, BEFORE anything
-        is created on disk."""
-        if not self.output_directories:
-            return path
+        """``path`` resolved, if it may be written: inside one of ``output_directories``, or
+        anywhere when none is set -- the installation's private files never. Raises
+        CompositionError otherwise, BEFORE anything is created on disk."""
         resolved = path.resolve()
-        for root in self.output_directories:
-            if resolved == root or root in resolved.parents:
-                return resolved
-        allowed = ", ".join(str(r) for r in self.output_directories)
-        raise CompositionError(
-            f"{what} {path} lies outside the allowed output directories ({allowed})")
+        if self._confined and not any(resolved == root or root in resolved.parents for root in self.output_directories):
+            allowed = ", ".join(str(r) for r in self.output_directories)
+            raise CompositionError(
+                f"{what} {path} lies outside the allowed output directories ({allowed})")
+        try:
+            refuse_untouchable(resolved, path, write=True)
+        except PathSandboxDenied as exc:
+            raise CompositionError(f"{what}: {exc}") from exc
+        return resolved
 
     async def analyze(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Measure brightness/colour/edges of an image (optionally a region).

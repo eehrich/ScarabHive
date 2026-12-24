@@ -2,48 +2,41 @@
 
 from __future__ import annotations
 
-import asyncio
 import subprocess
 import threading
 import time
 from typing import Any
 
 from agent_system.config.settings import without_file_secrets
+from agent_system.utils.proctree import end_tree, in_thread, popen
 
 from .base import GodotBase, GodotNotReachable
-from .process import _drain, _kill_tree, _text
+from .process import _drain, _text
 from .stderr import _clean_stdout, _is_addon_noise, dedupe_load_failures, split_godot_stderr
 
 
 class GodotRunner(GodotBase):
     """Running the Godot binary headless."""
 
-    def _run_binary(self, args: list[str], timeout: float,
-                    started: list[subprocess.Popen | None] | None = None) -> dict[str, Any]:
+    def _run_binary(self, args: list[str], timeout: float) -> dict[str, Any]:
         """The binary, blocking, in a thread. ``timed_out`` keeps partial output.
 
         A timeout kills the whole process tree, not just the binary: the
         Windows ``_console.exe`` is a wrapper around the real exe, and a game
         or script may start processes of its own. Killing only the direct
         child left those running, and the wait for the pipes they still held
-        kept the call from answering until they ended. ``started`` receives
-        the process so a cancelled call can kill it too; a ``None`` in it is
-        that cancel, arrived before the process was there to kill.
+        kept the call from answering until they ended.
         """
         cmd = [*self._godot, *args]
         try:
             # The project's scripts run in it: no credential from the secrets files.
-            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, env=without_file_secrets(),
-                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            proc = popen(cmd, stdin=subprocess.DEVNULL, env=without_file_secrets(),
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         except OSError as exc:
             raise GodotNotReachable(
                 f"cannot start the Godot binary {self._godot[0]!r} ({exc}). "
                 "Set `godot_binary` in the plugin config to the console executable."
             ) from exc
-        if started is not None:
-            started.append(proc)
-            if None in started:
-                _kill_tree(proc)
         # Own readers rather than communicate(): on Windows a communicate()
         # that times out raises without the output read so far, so an orphan
         # still holding the pipes after the kill took everything printed.
@@ -58,7 +51,7 @@ class GodotRunner(GodotBase):
             proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             timed_out = True
-            _kill_tree(proc)
+            end_tree(proc, wait_s=5)
         # Bounded, one deadline for both: a process outside the tree may hold
         # the pipes open for good.
         deadline = time.monotonic() + 5
@@ -69,17 +62,7 @@ class GodotRunner(GodotBase):
 
     async def _run_raw(self, args: list[str], timeout: float) -> dict[str, Any]:
         """``_run_binary`` in a thread; a cancelled call kills the process."""
-        started: list[subprocess.Popen | None] = []
-        try:
-            return await asyncio.to_thread(self._run_binary, args, timeout, started)
-        except asyncio.CancelledError:
-            # The thread cannot be cancelled; the process can. Without this a
-            # stopped call left the run going until its timeout.
-            # Not waited for: this runs on the event loop.
-            started.append(None)
-            for proc in [p for p in started if p is not None]:
-                _kill_tree(proc, wait_s=0)
-            raise
+        return await in_thread(self._run_binary, args, timeout)
 
     async def _godot_run(self, args: list[str], timeout: float | None = None) -> dict[str, Any]:
         timeout = timeout or self._long_timeout

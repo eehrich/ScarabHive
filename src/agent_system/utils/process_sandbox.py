@@ -1,99 +1,12 @@
-"""Confinement for child processes — one vocabulary, swappable backends.
+"""Confinement for child processes: ``confine(argv, env=...)`` returns the argv and the environment to spawn instead.
 
-``PathSandbox`` governs paths WE resolve. This governs what a process we spawn
-can reach, which is a different problem: once ``bash -c`` runs, no argument
-check can bind it. ``terminal/security.py`` says so about itself — a pattern
-list "can never contain what an agent is able to do: everything below is
-reachable through ``sh -c``, a pipe, ``xargs`` or ``python -c``". That is
-correct, and it leaves only two settings: the tool is granted or it is not.
+Once ``bash -c`` runs, no check of its arguments binds it any more; this hands the kernel a process that cannot reach
+outside its workspace. Where no backend can enforce the mode it raises, never returning the argv unconfined: the caller
+would stop checking. The modes, what no backend binds, and how to call it: docs/_arch_process_sandbox.md.
 
-This adds the third: granted AND confined. Not by inspecting the command —
-by handing the kernel a process that cannot reach outside its workspace.
-
-The contract, one line: ``confine(argv, env=...)`` returns the argv and the
-environment to spawn INSTEAD of yours, wrapped so the process and everything it
-spawns runs confined. When no
-backend can enforce the requested mode it RAISES. It never returns the argv
-unconfined — a sandbox that silently degrades is worse than none, because the
-caller stops checking.
-
-Modes describe file effects only. The network stays open unless
-``network_access: false`` cuts it (Codex's setting of that name): a network
-namespace of its own per command, loopback only, plus a seccomp filter that
-refuses every socket family a network namespace does not separate (AF_VSOCK
-reached the VM host through ``--unshare-net``, measured). Linux on x86_64 and
-aarch64 so far; refused on macOS and Windows.
-No syscall or device restrictions are expressed here; claiming them would be a
-lie the vocabulary cannot keep. Reads stay allowed everywhere unless ``readable_roots`` lists where -- except
-the installation's private places (``path_sandbox.private_places``: the
-credential files, the user store, the sessions and the message debugger's
-store), which both confining modes hide, for reading and for writing; the
-same places file_ops and the coding CLI refuse. A workspace inside one of
-them is refused, not confined loosely.
-
-    read-only            the process may not modify files
-    workspace-write      it may modify files under the workspace root
-    danger-full-access   no restriction (what the plugin did before)
-
-``readable_roots`` narrows reads in both confining modes, as Codex does: the
-process then reads the system's own directories (``sandbox_bwrap._PLATFORM_READ_ROOTS``,
-what a shell and its tools need to start), the workspace, and these roots --
-nothing else. Not set, it reads everywhere as before. Linux only so far;
-refused on macOS and Windows (``unsupported_settings`` of each backend).
-
-Both confining modes leave the process what it needs to run at all: the
-harmless devices (``/dev/null`` and friends, its terminal, pseudo-terminals it
-opens itself) and a temp directory. Which temp directory differs per backend,
-see ``sandbox_bwrap`` and ``sandbox_seatbelt``.
-
-Backends, chosen by platform — never by configuration, so a config cannot ask
-for a weaker one:
-
-    Linux    bubblewrap (``bwrap``), enforcement "full"
-    macOS    Seatbelt (``/usr/bin/sandbox-exec``), enforcement "partial"
-    Windows  an account per project (windows_sandbox.py), enforcement "partial"; optional, and only after an
-             administrator set it up (``agent-cli sandbox setup``) — before that a confining mode raises
-
-What neither backend binds in general: a confined process may still ASK an
-unconfined one to act for it — a tmux server, an ssh agent, an editor over its
-socket (measured under Seatbelt: a unix socket outside the workspace
-connects), systemd over D-Bus. That is IPC, and the vocabulary does not claim
-it; the Seatbelt profile closes the macOS channels it can name (see ``sandbox_seatbelt``).
-Nor does it bind an unconfined tool that writes into the workspace and
-follows a symlink a confined process left there. One deferred channel both
-backends do close: the ``.git`` of the workspace, whose hooks and config the
-next unconfined ``git`` would run, is read-only as a whole, so a confined
-command reads the repository and does not commit. ``git_writable: true`` opens
-it for a consumer that has to commit; then only the hooks and config stay
-read-only, in their place, and under bubblewrap that is no boundary: a
-``.git/commondir`` a command writes sends the next git to a directory of the
-command's own (measured). Repositories below the workspace root are not covered either way.
-What the modes hold is the process and everything it spawns.
-
-**The default** -- a ``sandbox:`` block that names no mode, or none at all --
-is ``processes.sandbox`` in the master config (``default_mode``): ``auto``
-confines in ``workspace-write`` on Linux with a working bubblewrap and on
-Windows once it was set up, and elsewhere runs the command unconfined and says once,
-in the log and in the Setup panel, what is missing. ``off`` runs unconfined
-without saying so: the installation chose it. A mode a block names is never
-downgraded: no backend, the command is refused. The default does not refuse,
-because then ScarabHive would not run a command on Windows (where the sandbox is
-something one sets up), in most containers (no user namespaces) or on macOS (Seatbelt is partial and
-unmeasured, so it confines only when asked).
-
-Layout: ``sandbox_core`` (the shared types, the private places, why no backend
-is usable) ← ``sandbox_git`` (the ``.git`` rules) ← ``sandbox_bwrap`` and
-``sandbox_seatbelt`` (one backend each, with its probe) ← this module
-(``ProcessSandbox``, the defaults, the backend choice).
-
-A caller builds its sandbox with ``ProcessSandbox.from_config`` (the constructor resolves and checks nothing), gives
-``default`` the setting of the config it runs with, logs ``unconfined_because`` (``warn_once``), and spawns what
-``confine`` returns: its argv with its environment, the same ``cwd``, in a process group of its own. ``confine`` may
-probe the host and read files -- not on an event loop.
-
-Policy travels with the call, not with the backend: two callers may confine
-under different modes at the same instant, and an approved escalation is just
-another call with a wider mode.
+Layout: ``sandbox_core`` (the shared types, the private places) <- ``sandbox_git`` (the ``.git`` rules) <-
+``sandbox_bwrap`` and ``sandbox_seatbelt`` (one backend each, with its probe) <- this module (``ProcessSandbox``, the
+defaults, the choice of the backend: by platform, never by configuration). Windows: ``windows_sandbox``.
 """
 from __future__ import annotations
 
@@ -148,7 +61,7 @@ class ProcessSandbox:
     #: The installation's data directory, where a folder above holds the whole installation (``data_dir_of``).
     data_dir: Path | None = None
     #: Those of the writable folders that are a git directory (or lie in one), as found at the start: a command may
-    #: move what one is told by, HEAD or objects, and the next one would no longer keep its config (measured).
+    #: move what one is told by, HEAD or objects, and the next command would no longer find its config held.
     git_directories: tuple[Path, ...] = ()
     #: Set where the default left commands unconfined because this host cannot confine them: what is missing.
     unconfined_because: str = ""
@@ -158,110 +71,29 @@ class ProcessSandbox:
                     default: str | None = None) -> "ProcessSandbox":
         """Build from a plugin's ``sandbox:`` block.
 
-        Anything that is not exactly a known setting is refused at load rather
-        than silently downgraded -- a typo must not become "no confinement".
-        That covers an unknown mode, a misspelled key (``mod:``) and a bare
-        value (``sandbox: workspace-write``), which once read as an empty block
-        and so as danger-full-access. The refusal costs this server alone: a
-        server that fails to build is logged and skipped (``runtime.py``).
+        Anything that is not exactly a known setting raises ValueError: a typo (``mod:``) or a bare value
+        (``sandbox: workspace-write``) must not become "no confinement".
 
-        A block without ``mode`` takes *default* (``processes.sandbox``, see
-        ``default_mode``; read from this installation's config when not
-        given) -- unless it lists ``readable_roots`` or sets
-        ``network_access: false``: that asks for confinement, so it gets
-        workspace-write and the refusal where no backend holds, on every host
-        alike. ``writable_roots`` ask for nothing: they widen what a confined
-        command may do.
+        A block without ``mode`` takes *default* (``default_mode``; None: ``processes.sandbox`` of this installation's
+        config) -- unless it lists ``readable_roots`` or sets ``network_access: false``: that asks for confinement, so
+        it gets workspace-write and the refusal where no backend holds. ``writable_roots`` ask for nothing: they widen
+        what a confined command may do.
 
-        Every folder is resolved here, once. A relative one of the two lists
-        counts as in ``allowed_directories``: from the installation,
-        ``data/...`` in the data directory, ``.`` is *base*. A relative
-        ``workspace_root`` counts from *base*.
+        Every folder is resolved here, once. A relative one of the two lists counts as in ``allowed_directories``:
+        from the installation, ``data/...`` in the data directory, ``.`` is *base*. A relative ``workspace_root``
+        counts from *base*.
         """
-        from agent_system.paths import PROJECT_ROOT, resolve_data_path
-        from agent_system.utils.path_sandbox import (
-            data_dir_of,  # lazily: they read the configuration
-        )
-
-        if config is None:
-            config = {}
-        if not isinstance(config, Mapping):
-            raise ValueError(
-                f"the sandbox setting must be a block such as "
-                f"{{mode: workspace-write}}, not {config!r}")
-        unknown = sorted(str(key) for key in config if key not in _CONFIG_KEYS)
-        if unknown:
-            raise ValueError(
-                f"unknown sandbox setting(s) {', '.join(unknown)}; expected "
-                f"{', '.join(sorted(_CONFIG_KEYS))}")
-        cfg = config
-        unconfined_because = ""
-        network = cfg.get("network_access", True)
-        if not isinstance(network, bool):
-            raise ValueError(f"network_access must be true or false, not {network!r}")
-        git_writable = cfg.get("git_writable", False)
-        if not isinstance(git_writable, bool):
-            raise ValueError(f"git_writable must be true or false, not {git_writable!r}")
-        if "mode" in cfg:
-            mode = cfg["mode"]
-        elif cfg.get("readable_roots") is not None or not network:
-            mode = "workspace-write"
-        else:
-            mode, unconfined_because = default_mode(configured_default() if default is None else default)
-        if mode not in SANDBOX_MODES:
-            raise ValueError(
-                f"unknown sandbox mode {mode!r}; expected one of "
-                f"{', '.join(SANDBOX_MODES)}")
-        start = Path(base).absolute()
-        linked: dict[str, str] = {}
-
-        def resolved(written: Path) -> Path:
-            real = Path(os.path.realpath(written))  # resolve() raises on a loop of links; _check_folders names it
-            if str(real) != str(written):
-                linked[str(written)] = str(real)
-            return real
-
-        def listed(key: str) -> tuple[Path, ...]:
-            entries = cfg.get(key)
-            if not isinstance(entries, (list, tuple)) or not all(
-                    isinstance(entry, str) and entry.strip() for entry in entries):
-                raise ValueError(f"{key} must be a list of folders, not {entries!r}")
-            folders = []
-            for entry in entries:
-                written = start if Path(entry) == Path(".") else PROJECT_ROOT / resolve_data_path(entry)
-                for path in (entry, os.path.realpath(written)):  # as written, and as resolved (a link to /proc)
-                    _refuse_sandbox_owned(path, ValueError)
-                folders.append(resolved(written))
-            return tuple(dict.fromkeys(folders))
-
-        readable = cfg.get("readable_roots")
-        if readable is not None:
-            if mode == "danger-full-access":
-                raise ValueError(
-                    "readable_roots needs a confining mode (read-only or "
-                    "workspace-write); under danger-full-access it would hold nothing")
-            readable = listed("readable_roots")
+        cfg = _checked_block(config)
+        network, git_writable = _flag(cfg, "network_access", True), _flag(cfg, "git_writable", False)
+        mode, unconfined_because = _mode_of(cfg, network, default)
+        folders = _Folders(Path(base).absolute())
+        readable = _readable_roots(cfg, mode, folders)
         if not network and mode == "danger-full-access":
             raise ValueError("network_access: false needs a confining mode (read-only or "
                              "workspace-write); under danger-full-access it would hold nothing")
-        named = cfg.get("workspace_root")
-        if named is not None and not (isinstance(named, str) and named.strip()):
-            raise ValueError(f"workspace_root must be a folder, not {named!r} (an unset ${{VARIABLE}}?)")
-        root = resolved(start / (named or "."))
-        writable = listed("writable_roots") if cfg.get("writable_roots") is not None else ()
-        if any(folder == Path(folder.anchor) for folder in writable):
-            raise ValueError("writable_roots may not hold the root of the file system; list the folders in it")
-        if writable and mode == "read-only":
-            raise ValueError("writable_roots needs workspace-write; under read-only no folder is written")
-        data_dir = data_dir_of((root, *writable, *(readable or ())))
-        if data_dir is not None:
-            if mode == "workspace-write" and data_dir_of((root, *writable)):
-                writable += () if any(_within(data_dir, folder) for folder in (root, *writable)) else (data_dir,)
-            elif readable is not None and not any(_within(data_dir, folder) for folder in (root, *readable)):
-                readable += (data_dir,)
-            name = str(PROJECT_ROOT / "data")  # not-the-data-dir: the name a link to it may go by
-            if os.path.realpath(name) == str(data_dir) != name:
-                linked.setdefault(name, str(data_dir))
+        root = folders.workspace(cfg.get("workspace_root"))
+        writable = _writable_roots(cfg, mode, folders)
+        data_dir, writable, readable = _with_data_directory(mode, root, writable, readable, folders.linked)
         if mode == "workspace-write" and "mode" not in cfg and readable is None and network and sandbox_git._is_root():
             try:  # the default confines where it can; a mode that was asked for refuses instead (wrap)
                 for folder in (root, *writable):
@@ -270,7 +102,7 @@ class ProcessSandbox:
                 mode, unconfined_because = "danger-full-access", f"terminal commands run unconfined: {exc}"
         return cls(mode=mode, workspace_root=root, writable_roots=writable,
                    readable_roots=readable, network_access=network,
-                   git_writable=git_writable, linked=tuple(linked.items()), data_dir=data_dir,
+                   git_writable=git_writable, linked=tuple(folders.linked.items()), data_dir=data_dir,
                    git_directories=tuple(f for f in dict.fromkeys((root, *writable)) if _is_git_directory(f)),
                    unconfined_because=unconfined_because)
 
@@ -286,9 +118,9 @@ class ProcessSandbox:
 
     def _check_folders(self) -> None:
         """Before each command: every folder still is the one resolved at the start, and no command of this sandbox
-        could have chosen it. A bind follows a link in its source, so a folder replaced by a link between two
-        commands made the link's target writable (measured); and a link a command may turn decides what the next
-        start resolves to -- but for the data directory of an installation these commands may write whole."""
+        could have chosen it. A bind follows a link in its source: a folder replaced by a link between two commands
+        makes the link's target writable; and a link a command may turn decides what the next start resolves to -- but
+        for the data directory of an installation these commands may write whole."""
         from agent_system.utils.path_sandbox import changeable_link, is_link
 
         if self.workspace_root.anchor and self.workspace_root == Path(self.workspace_root.anchor):
@@ -307,7 +139,7 @@ class ProcessSandbox:
                 raise SandboxUnavailable(
                     f"{folder} was a folder when this terminal started and now leads to {now} over a link; refusing "
                     f"to run the command. Restore it, or configure the folder that is meant and restart.")
-        # Readable only, the data directory is no exemption: a link turned to a folder in it opened that for writing.
+        # Readable only, the data directory is no exemption: a link turned to a folder in it opens that for writing.
         data_is_writable = self.data_dir is not None and any(_within(self.data_dir, f) for f in self.writable)
         for written, real in self.linked:
             if data_is_writable and self.data_dir is not None and _within(Path(real), self.data_dir):
@@ -357,13 +189,8 @@ class ProcessSandbox:
         return confined
 
     def describe_for_model(self) -> str:
-        """One sentence for a tool description: what the sandbox does to commands.
-
-        Empty for danger-full-access, so an unconfined deployment's tool text
-        stays exactly as it was. Decided without probing (see
-        ``expected_enforcement``), and the same for every call -- it belongs in
-        a description that is rendered once, not in results.
-        """
+        """What the sandbox does to commands, for a tool description; empty for danger-full-access. Decided without
+        probing (``expected_enforcement``) and the same for every call: a description is rendered once."""
         if not self.confines:
             return ""
         enforcement = expected_enforcement()
@@ -412,13 +239,126 @@ class ProcessSandbox:
                 f"{denied}{git}{hidden}")
 
 
-def expected_enforcement() -> "Enforcement | None":
-    """The enforcement a confining mode gets on this host, without probing.
+def _checked_block(config: object) -> Mapping:
+    """The ``sandbox:`` block, empty for none; anything but a block of known keys is refused."""
+    if config is None:
+        return {}
+    if not isinstance(config, Mapping):
+        raise ValueError(
+            f"the sandbox setting must be a block such as "
+            f"{{mode: workspace-write}}, not {config!r}")
+    unknown = sorted(str(key) for key in config if key not in _CONFIG_KEYS)
+    if unknown:
+        raise ValueError(
+            f"unknown sandbox setting(s) {', '.join(unknown)}; expected "
+            f"{', '.join(sorted(_CONFIG_KEYS))}")
+    return config
 
-    By platform, like the backend choice itself, and None where a look tells
-    that there is none. A backend that then fails its probe refuses every
-    command -- it never runs one less confined than this says.
-    """
+
+def _flag(cfg: Mapping, key: str, default: bool) -> bool:
+    value = cfg.get(key, default)
+    if not isinstance(value, bool):
+        raise ValueError(f"{key} must be true or false, not {value!r}")
+    return value
+
+
+def _mode_of(cfg: Mapping, network: bool, default: str | None) -> tuple[SandboxMode, str]:
+    """The block's mode, and why it confines nothing where the default leaves it so (see from_config)."""
+    unconfined_because = ""
+    if "mode" in cfg:
+        mode = cfg["mode"]
+    elif "readable_roots" in cfg or not network:
+        mode = "workspace-write"
+    else:
+        mode, unconfined_because = default_mode(configured_default() if default is None else default)
+    if mode not in SANDBOX_MODES:
+        raise ValueError(
+            f"unknown sandbox mode {mode!r}; expected one of "
+            f"{', '.join(SANDBOX_MODES)}")
+    return mode, unconfined_because
+
+
+class _Folders:
+    """Resolves the folders a block names, and keeps those whose path leads over a link (ProcessSandbox.linked)."""
+
+    def __init__(self, start: Path) -> None:
+        self.start = start
+        self.linked: dict[str, str] = {}
+
+    def _resolved(self, written: Path) -> Path:
+        real = Path(os.path.realpath(written))  # resolve() raises on a loop of links; _check_folders names it
+        if str(real) != str(written):
+            self.linked[str(written)] = str(real)
+        return real
+
+    def workspace(self, named: object) -> Path:
+        if named is not None and not (isinstance(named, str) and named.strip()):
+            raise ValueError(f"workspace_root must be a folder, not {named!r} (an unset ${{VARIABLE}}?)")
+        return self._resolved(self.start / (named or "."))
+
+    def listed(self, key: str, entries: object) -> tuple[Path, ...]:
+        from agent_system.paths import PROJECT_ROOT, resolve_data_path
+
+        if not isinstance(entries, (list, tuple)) or not all(
+                isinstance(entry, str) and entry.strip() for entry in entries):
+            raise ValueError(f"{key} must be a list of folders, not {entries!r}")
+        folders = []
+        for entry in entries:
+            written = self.start if Path(entry) == Path(".") else PROJECT_ROOT / resolve_data_path(entry)
+            for path in (entry, os.path.realpath(written)):  # as written, and as resolved (a link to /proc)
+                _refuse_sandbox_owned(path, ValueError)
+            folders.append(self._resolved(written))
+        return tuple(dict.fromkeys(folders))
+
+
+def _readable_roots(cfg: Mapping, mode: SandboxMode, folders: _Folders) -> tuple[Path, ...] | None:
+    if "readable_roots" not in cfg:
+        return None
+    if cfg["readable_roots"] is None:  # what is left when its last entry is commented out
+        raise ValueError("readable_roots has no value: list the folders, or write [] to open none besides the "
+                         "system's and the workspace; without the key commands read everywhere")
+    if mode == "danger-full-access":
+        raise ValueError(
+            "readable_roots needs a confining mode (read-only or "
+            "workspace-write); under danger-full-access it would hold nothing")
+    return folders.listed("readable_roots", cfg["readable_roots"])
+
+
+def _writable_roots(cfg: Mapping, mode: SandboxMode, folders: _Folders) -> tuple[Path, ...]:
+    if cfg.get("writable_roots") is None:
+        return ()
+    writable = folders.listed("writable_roots", cfg["writable_roots"])
+    if any(folder == Path(folder.anchor) for folder in writable):
+        raise ValueError("writable_roots may not hold the root of the file system; list the folders in it")
+    if writable and mode == "read-only":
+        raise ValueError("writable_roots needs workspace-write; under read-only no folder is written")
+    return writable
+
+
+def _with_data_directory(
+        mode: SandboxMode, root: Path, writable: tuple[Path, ...], readable: tuple[Path, ...] | None,
+        linked: dict[str, str]) -> tuple[Path | None, tuple[Path, ...], tuple[Path, ...] | None]:
+    """The data directory of an installation one of the folders holds whole (``data_dir_of``; None: none does), and
+    the two lists with it opened as that folder is."""
+    from agent_system.paths import PROJECT_ROOT
+    from agent_system.utils.path_sandbox import data_dir_of  # lazily: it reads the configuration
+
+    data_dir = data_dir_of((root, *writable, *(readable or ())))
+    if data_dir is None:
+        return None, writable, readable
+    if mode == "workspace-write" and data_dir_of((root, *writable)):
+        writable += () if any(_within(data_dir, folder) for folder in (root, *writable)) else (data_dir,)
+    elif readable is not None and not any(_within(data_dir, folder) for folder in (root, *readable)):
+        readable += (data_dir,)
+    name = str(PROJECT_ROOT / "data")  # not-the-data-dir: the name a link to it may go by
+    if os.path.realpath(name) == str(data_dir) != name:
+        linked.setdefault(name, str(data_dir))
+    return data_dir, writable, readable
+
+
+def expected_enforcement() -> "Enforcement | None":
+    """The enforcement a confining mode gets on this host, without probing: by platform, None where a look tells that
+    there is none. A backend that then fails its probe refuses every command."""
     if _host() == "windows":
         return "partial" if _select_backend() is not None else None  # reads one file
     if _host() == "linux" and sandbox_bwrap._is_out_of_the_question():
@@ -442,7 +382,7 @@ def configured_default(config_path: Path | str | None = None) -> str:
         section = master_section(path, "processes")
         if "${" in str(section):
             section = expand_env(section, environ=environment_at_restart(str(path)))
-    except Exception:  # noqa: BLE001 - the start reports a broken config; here the stricter default holds
+    except Exception:  # the start reports a broken config; here the stricter default holds
         logger.debug("processes.sandbox not read, auto holds", exc_info=True)
         return "auto"
     setting = section.get("sandbox", "auto") if isinstance(section, dict) else "auto"
@@ -483,8 +423,7 @@ def warn_once(message: str) -> None:
         logger.log(logging.INFO if _host() == "windows" else logging.WARNING, "process sandbox: %s", message)
 
 
-#: (backend, mode) pairs already logged: once per process is information,
-#: once per command is noise.
+#: (backend, mode) pairs already logged, once per process.
 _announced: set[tuple[str, str]] = set()
 
 
@@ -502,19 +441,13 @@ def _announce(confined: ConfinedCommand, mode: str) -> None:
                     confined.backend, mode, confined.enforcement)
 
 
-# ── selection ───────────────────────────────────────────────────────────
-
-#: Cached backend selection. A probe spawns a process; doing that per command
-#: would cost more than the command itself.
+#: The probed backend, None where there is none, ... before the first probe: one spawns a process.
 _backend_cache: object = ...
 
 
 def _host() -> str:
-    """Which backend family this host gets: ``macos``, ``windows`` or ``linux``.
-
-    Linux stands for every other POSIX host: bwrap exists nowhere else, and
-    its probe then says so.
-    """
+    """Which backend family this host gets: ``macos``, ``windows`` or ``linux``, which stands for every other POSIX
+    host: the probe of bwrap then says that there is none."""
     if sys.platform == "darwin":
         return "macos"
     if os.name == "nt":

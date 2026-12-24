@@ -328,8 +328,9 @@ Operations @{tt}status@{utt}, @{tt}checkout@{utt} and @{tt}push@{utt}.
 @{tt}status@{utt} takes nothing else (@{" /forge and the panel " link status}).
 
 checkout and push work on the repository's local clone and hold a lock
-per repository while git runs. A cancelled call returns at once, but the
-lock is held until git ends: git is not stopped half way. Each git call has its own
+per repository while git runs. A cancelled call returns at once and ends a
+fetch, a push or an LFS transfer; any other git step is not stopped half
+way, and the lock is held until it ends. Each git call has its own
 limit: fetch and push 600 s, a checkout 900 s, an LFS push 1,800 s, the
 rest 120 s.
 

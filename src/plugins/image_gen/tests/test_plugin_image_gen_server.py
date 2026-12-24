@@ -231,3 +231,15 @@ async def test_empty_output_directories_fails_closed(tmp_path):
         {"prompt": "x", "output_path": str(tmp_path / "out" / "a.png")},
     )
     assert res["status"] == "error" and "outside" in res["error"].lower()
+
+
+async def test_a_blank_output_directory_opens_nothing(tmp_path, monkeypatch):
+    """A ``${VAR}`` nobody set: pathlib reads "" as ".", the whole project."""
+    monkeypatch.chdir(tmp_path)
+    server = _make_server(tmp_path, output_directories="", input_directories=[""], default_profile="or-nano-banana")
+    factory = MagicMock()
+    with patch("plugins.image_gen.server.create_image_from_profile", factory):
+        res = await server.call_with_status(
+            "image_gen_generate", {"prompt": "x", "output_path": str(tmp_path / "out" / "a.png")})
+    assert res["status"] == "error" and "outside" in res["error"].lower()
+    factory.assert_not_called()

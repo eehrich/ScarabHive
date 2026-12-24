@@ -28,6 +28,7 @@ from agent_system.config.merging import overlay_section
 from agent_system.config.models import AgentSystemConfig, ToolServerConfig
 from agent_system.config.settings import config_files, get_tool_server_config, load_settings
 from agent_system.utils import yaml_io
+from agent_system.utils.params import as_list
 
 from .config_view import (
     MANAGER_TYPE,
@@ -37,7 +38,7 @@ from .config_view import (
     _secret_names,
     catalog_for,
     jsonable,
-    manager_lists,
+    manager_rule,
     parent_of,
     quiet_loader,
     resolve_with,
@@ -246,11 +247,12 @@ class Store:
         snap = snap or self.snapshot()
         rows = []
         for sam in self.sams(snap):
-            allowed, blocked = manager_lists(snap.resolved[sam])
+            allowed, blocked, problem = manager_rule(snap.resolved[sam])
             files = self.files_of(sam, snap)
             rows.append({"sam": sam, "file": self.rel(files[0]) if files else None,
                          "editable": self.readonly_reason(sam, snap) is None, "version": self.version(sam, snap),
-                         "allowed": agent_allowed(name, allowed, blocked), "rule": spawn_rule(name, allowed, blocked)})
+                         "allowed": agent_allowed(name, allowed, blocked),
+                         "rule": problem or spawn_rule(name, allowed, blocked)})
         return rows
 
     # ------------------------------------------------------------------ writing
@@ -271,7 +273,8 @@ class Store:
             if children:
                 raise StoreError(400, f"{name} cannot be deleted while other entries inherit from it: {', '.join(children)}")
             notes = [f"{sam} still lists {name} in allowed_agents" for sam in self.sams(snap)
-                     if {name, f"+{name}"} & set((self.own(sam, snap) or {}).get("allowed_agents") or [])]
+                     if any(item in (name, f"+{name}")
+                            for item in as_list((self.own(sam, snap) or {}).get("allowed_agents")))]
             return {"deleted_file": False, **self._change(path, version, name, None, dry_run), "notes": notes}
 
     def set_spawnable(self, name: str, sam: str, allow: bool, version: str, dry_run: bool) -> dict:
@@ -296,7 +299,9 @@ class Store:
 
             def decision() -> tuple[bool, bool, str]:
                 entry = {**{k: v for k, v in own.items() if k not in lists}, **{k: v for k, v in lists.items() if v is not None}}
-                allowed, blocked = manager_lists(resolve_with(config, sam, entry))
+                allowed, blocked, problem = manager_rule(resolve_with(config, sam, entry))
+                if problem:
+                    raise StoreError(400, f"{sam}: {problem}")
                 return (agent_allowed(name, allowed, blocked), not agent_allowed(name, ["*"], blocked),
                         spawn_rule(name, allowed, blocked))
 

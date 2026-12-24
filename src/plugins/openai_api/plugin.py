@@ -35,7 +35,7 @@ from fastapi.background import BackgroundTasks
 from agent_system.paths import data_path, resolve_data_path
 from agent_system.plugins.web_base import SchemaBasedPluginWebInterface
 from agent_system.services.user_data import register_user_data_holder
-from agent_system.utils.params import as_bool
+from agent_system.utils.params import as_bool, name_list
 
 from agent_system.llm.structured_output import STRUCTURED_OUTPUT_INVALID, STRUCTURED_OUTPUT_UNAVAILABLE
 
@@ -168,8 +168,8 @@ def _failed(exc: BaseException, model: Optional[str] = None) -> JSONResponse:
 class OpenAIApiPlugin(SchemaBasedPluginWebInterface):
     def __init__(self, name: str, system_config: "AgentSystemConfig", server_config: "ToolServerConfig"):
         super().__init__(name, system_config, server_config)
-        self.agent_patterns = [str(p) for p in (getattr(server_config, "agents", None) or [])]
-        self.blocked_patterns = [str(p) for p in (getattr(server_config, "blocked_agents", None) or [])]
+        self.agent_patterns = name_list(getattr(server_config, "agents", None), "agents")
+        self.blocked_patterns = name_list(getattr(server_config, "blocked_agents", None), "blocked_agents")
         self.responses_db = str(resolve_data_path(
             getattr(server_config, "responses_db", None) or data_path("openai_api", "responses.db")))
         # Clients with function calling on (Open WebUI's native mode, n8n, LibreChat) send their own tools with every

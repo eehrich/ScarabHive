@@ -38,6 +38,7 @@ from agent_system.core.session_presence import alive
 from agent_system.paths import PROJECT_ROOT, data_path
 from agent_system.services.user_data import last_change, register_user_data_holder
 from agent_system.tools.schema_based import SchemaBasedToolServer
+from agent_system.utils.params import name_list
 
 from . import cli_agy, cli_claude, cli_quota, git_worktree
 from . import run as cli
@@ -80,10 +81,10 @@ class CodingCliServer(RunRequest, RunSweep, RunRecords, RunLifecycle, RunEnding,
         remote = getattr(getattr(system_config, "external_servers", None), "remote_servers", None) or {}
         self._configure_workdirs(server_config, remote)
         # The subscription belongs to one person (concept §7).
-        users = getattr(server_config, "allowed_users", None) or ()
-        # `allowed_users: admin` is one user, not five letters.
-        self.allowed_users = frozenset([users] if isinstance(users, str) else map(str, users))
-        self.allowed_commands = [str(c) for c in getattr(server_config, "allowed_commands", None) or ()]
+        # A blank entry, an unset ${VAR}, is no user: a call that names none has a blank id.
+        self.allowed_users = frozenset(filter(None, name_list(getattr(server_config, "allowed_users", None),
+                                                              "allowed_users")))
+        self.allowed_commands = name_list(getattr(server_config, "allowed_commands", None) or None, "allowed_commands")
         # A web workdir's runs keep their shell only when the operator says so: a page could steer it.
         self.web_with_shell = getattr(server_config, "web_with_shell", False) is True
         # Runs with a gateway (Claude Code, agy) get a tool to search what they saw before compacting (transcript.py).
@@ -250,7 +251,7 @@ class CodingCliServer(RunRequest, RunSweep, RunRecords, RunLifecycle, RunEnding,
 
     def _configure_env(self, name: str, server_config: ToolServerConfig) -> None:
         """What a run's process gets of this one's environment (pass_env) and beside it (env)."""
-        self.pass_env = [str(v) for v in getattr(server_config, "pass_env", None) or ()]
+        self.pass_env = name_list(getattr(server_config, "pass_env", None) or None, "pass_env")
         # Values this instance's runs get (e.g. a CLI's output limits): set before the plugin's own, which win.
         env = getattr(server_config, "env", None) or {}
         env = env if isinstance(env, dict) else {}

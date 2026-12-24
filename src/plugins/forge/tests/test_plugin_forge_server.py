@@ -302,6 +302,8 @@ async def test_a_single_name_without_brackets_is_one_user(tmp_path, monkeypatch)
     server = make_server(tmp_path, monkeypatch, allowed_users="tester")
     result, _ = await call(server, "pr_get", number=7)
     assert result["status"] == "success"
+    with pytest.raises(ValueError, match="^allowed_users: .* write a list"):
+        make_server(tmp_path, monkeypatch, allowed_users={"tester": None})
 
 
 @pytest.mark.parametrize("listed, warned", [(["tester"], True), (["admin"], False)])
@@ -1026,6 +1028,35 @@ async def test_a_cancelled_call_keeps_the_lock_until_git_is_done(tmp_path, monke
     release.set()
     await second
     assert order == ["first done", "second"]
+
+
+@pytest.mark.parametrize("step, ends", [("fetch", True), ("switch", False)])
+async def test_a_cancelled_call_ends_git_only_where_it_does_no_harm(platform, tmp_path, monkeypatch, step, ends):
+    """A fetch may hang for minutes; a switch stopped half way leaves a lock file and half a work tree."""
+    import asyncio
+    import sys
+    server, _ = platform
+    await call(server, "checkout", branch="scarabhive/1-x")
+    run, begun, finished = server_module.gitops.run_bounded, tmp_path / "begun", tmp_path / "finished"
+
+    def slow(cmd, **options):
+        if step in cmd:
+            code = (f"import time; open({str(begun)!r}, 'w').close(); time.sleep({40 if ends else 2}); "
+                    f"open({str(finished)!r}, 'w').close()")
+            run([sys.executable, "-c", code], **options)
+        return run(cmd, **options)
+
+    monkeypatch.setattr(server_module.gitops, "run_bounded", slow)
+    first = asyncio.ensure_future(call(server, "checkout", branch="scarabhive/2-y"))
+    while not begun.exists():
+        await asyncio.sleep(0.05)
+    first.cancel()
+    await asyncio.wait({first}, timeout=1)
+    assert first.cancelled()
+    monkeypatch.setattr(server_module.gitops, "run_bounded", run)
+    result, _ = await asyncio.wait_for(call(server, "checkout", branch="scarabhive/2-y"), 20)   # the lock is free again
+    assert result["status"] == "success" and result["branch"] == "scarabhive/2-y"
+    assert finished.exists() is not ends
 
 
 async def test_a_push_stands_when_the_request_lookup_fails(platform):

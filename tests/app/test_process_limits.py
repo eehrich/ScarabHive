@@ -84,6 +84,40 @@ def test_what_a_process_started_before_is_held_on_linux(small_limit, monkeypatch
     assert not process_limits._confine_by_rlimit(10), "a process that is gone is not held"
 
 
+@pytest.fixture(autouse=True)
+def nothing_loaded(monkeypatch):
+    """No other test's load_settings decides here, and none of these outlasts its test."""
+    monkeypatch.setattr(process_limits, "_loaded_gb", None)
+
+
+@pytest.fixture
+def config(tmp_path, monkeypatch):
+    """A master config to write; the limit is read anew in each test and after it."""
+    monkeypatch.setenv("AGENT_CONFIG_PATH", str(tmp_path / "config.yaml"))
+    process_limits.memory_limit_bytes.cache_clear()
+    yield tmp_path / "config.yaml"
+    process_limits.memory_limit_bytes.cache_clear()
+
+
+def test_a_limit_set_in_an_include_holds_once_the_configuration_is_loaded(config):
+    """Reading the master file alone, it was shown in the loaded configuration and not in force."""
+    from agent_system.config import load_settings
+
+    (config.parent / "more.yaml").write_text("processes:\n  memory_limit_gb: 3\n", encoding="utf-8")
+    config.write_text("includes: [more.yaml]\n", encoding="utf-8")
+    assert load_settings(str(config)).processes.memory_limit_gb == 3, "fixture: the include is not read"
+    assert process_limits.memory_limit_bytes() == 3 * 2**30
+
+
+def test_infinity_is_refused_with_what_to_write_and_never_breaks_a_start(config):
+    from agent_system.config import load_settings
+
+    config.write_text("processes:\n  memory_limit_gb: .inf\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="memory_limit_gb must be .* write 0 for no limit"):
+        load_settings(str(config))
+    assert process_limits.memory_limit_bytes() == 0, "read from the file: a process that loaded nothing"
+
+
 def test_the_limit_comes_from_the_config_and_zero_means_none(tmp_path, monkeypatch):
     config = tmp_path / "config.yaml"
     monkeypatch.setenv("AGENT_CONFIG_PATH", str(config))

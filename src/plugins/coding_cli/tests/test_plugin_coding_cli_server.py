@@ -125,6 +125,14 @@ def test_a_single_name_without_brackets_is_one_user(tmp_path):
     assert make_server(tmp_path, allowed_users="admin").allowed_users == {"admin"}
 
 
+async def test_a_single_command_without_brackets_is_one_command(repo, log):
+    """Read letter by letter, ``pytest *`` allows ``*``: every command."""
+    server = make_server(repo, allowed_commands="pytest *", pass_env="FAKE_CLAUDE_LOG")
+    await call(server, "run_task", task="test it")
+    argv = log()["argv"]
+    assert argv[argv.index("--allowedTools") + 1] == f"{cli_claude.shell_tool()}(pytest *)"
+
+
 @pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0, reason="root writes a read-only file all the same")
 def test_an_instance_says_when_claude_code_could_not_renew_its_login(tmp_path, monkeypatch, caplog):
     """A login file Claude Code may not write holds until its token expires, then every run fails: said at the start,
@@ -737,6 +745,18 @@ async def test_only_listed_users_start_runs(repo, data_root):
     result, status = await call(server, "run_task", user="bob", task="x")
     assert "allowed_users" in result["error"] and status.closing[0][0] == "error"
     assert not (data_root / "runs").exists()
+
+
+async def test_a_blank_entry_opens_the_subscription_to_nobody(repo, data_root):
+    """An unset ${VAR} in allowed_users, and a call that names no user."""
+    result, _ = await call(make_server(repo, allowed_users=["", "admin"]), "run_task", user="", task="x")
+    assert "allowed_users" in result["error"] and not (data_root / "runs").exists()
+
+
+@pytest.mark.parametrize("key", ["allowed_users", "allowed_commands", "pass_env"])
+def test_a_list_with_what_is_no_name_is_refused_by_its_key(tmp_path, key):
+    with pytest.raises(ValueError, match=f"^{key}: .* write a list"):
+        make_server(tmp_path, **{key: {"admin": None}})
 
 
 async def test_a_missing_claude_code_is_named_not_a_type_error(repo, data_root):
@@ -1782,20 +1802,21 @@ async def test_a_subscription_that_refuses_stops_new_runs(repo):
 
 
 @pytest.mark.parametrize("cancels", [1, 2, "every task"])
-async def test_a_stop_while_the_worktree_is_made_stops_the_run(repo, monkeypatch, cancels):
-    """The worktree takes seconds (git-lfs); a turn stopped in that time must
-    not leave a run behind that nobody watches -- nor when it is cancelled
-    again while it waits for the start (a second Ctrl+C, a loop's teardown)."""
-    made = git_worktree.make_worktree
+async def test_a_stop_while_the_process_is_started_stops_the_run(repo, monkeypatch, cancels):
+    """A turn stopped in that time must not leave a run behind that nobody
+    watches -- nor when it is cancelled again while it waits for the start (a
+    second Ctrl+C, a loop's teardown)."""
+    launch, launching = cli.launch, threading.Event()
 
     def slow(*args):
+        launching.set()
         time.sleep(1.0)
-        return made(*args)
+        return launch(*args)
 
-    monkeypatch.setattr(git_worktree, "make_worktree", slow)
+    monkeypatch.setattr(cli, "launch", slow)
     server = make_server(repo)
     call_task = asyncio.create_task(call(server, "run_task", task="SLEEP 30"))
-    await asyncio.sleep(0.3)
+    assert await asyncio.to_thread(launching.wait, 60)
     if cancels == "every task":       # as a loop's teardown does
         for other in asyncio.all_tasks():
             if other is not asyncio.current_task():
@@ -1810,6 +1831,29 @@ async def test_a_stop_while_the_worktree_is_made_stops_the_run(repo, monkeypatch
     await gone(record["pid"])
     result, _ = await call(server, "get_run", run_id=record["run_id"], wait_s=20)
     assert result["state"] == "cancelled" and "stopped with the turn" in result["note"]
+
+
+async def test_a_stop_while_the_worktree_is_made_ends_git_and_takes_it_back(repo, data_root, tmp_path, monkeypatch):
+    """It takes seconds, with git-lfs minutes; the turn stopped, nobody needs it."""
+    run, begun = git_worktree._proctree.run_bounded, tmp_path / "begun"
+
+    def slow(cmd, **options):
+        done = run(cmd, **options)
+        if "add" in cmd and "worktree" in cmd:
+            run([sys.executable, "-c", f"import time; open({str(begun)!r}, 'w').close(); time.sleep(60)"], timeout=60)
+        return done
+
+    monkeypatch.setattr(git_worktree._proctree, "run_bounded", slow)
+    server, branches = make_server(repo), git(repo, "branch", "--list")
+    call_task = asyncio.create_task(call(server, "run_task", task="x"))
+    while not begun.exists():
+        await asyncio.sleep(0.05)
+    began = time.monotonic()
+    call_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call_task
+    assert time.monotonic() - began < 30 and server._records() == [] and not server._starting
+    assert list((data_root / "worktrees").iterdir()) == [] and git(repo, "branch", "--list") == branches
 
 
 @pytest.mark.parametrize("how", ["start_plugin", "run_task"])

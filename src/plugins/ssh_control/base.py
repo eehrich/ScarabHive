@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import os
 from collections import deque
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any
@@ -45,12 +44,6 @@ def _capped(text: Any) -> Any:
     if not isinstance(text, str) or len(text) <= _ANSWER_STREAM_CAP:
         return text
     return _TRUNCATION_NOTE + text[-_ANSWER_STREAM_CAP:]
-
-
-#: Windows device names (CON, NUL, COM1, ...). Windows 11 treats them as plain
-#: files inside a folder; older Windows opens the device instead.
-_reserved = getattr(os.path, "isreserved",
-                    lambda path: os.name == "nt" and PureWindowsPath(path).is_reserved())
 
 
 async def _flags(params: dict[str, Any], defaults: dict[str, bool]) -> dict[str, Any] | None:
@@ -174,11 +167,9 @@ class SSHControlBase(SchemaBasedToolServer):
             # Joined here: the sandbox sends a relative data/... to the data directory.
             local_path = str(self._local_root / relative)
         try:
-            full = self._local_files.resolve(local_path)
+            full = self._local_files.resolve(local_path, write=write)
         except PathSandboxDenied as exc:
             raise PermissionError(str(exc)) from exc
-        if _reserved(full.name):
-            raise PermissionError(f"Refusing a Windows device name: {local_path}")
         if full.is_dir():
             raise IsADirectoryError(f"local_path is a directory, not a file: {local_path}")
         if write:

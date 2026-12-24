@@ -730,6 +730,7 @@ AGENT_ENABLE_PROFILING=1   # debug/profiling endpoints
 
 - [Session Management](session_management.md) - Multi-user sessions
 - [Caching Systems](caching_systems.md) - Performance optimization
+- [Process Sandbox](_arch_process_sandbox.md) - How a command is confined, and what no backend binds
 
 ### 10.3 User Guides
 

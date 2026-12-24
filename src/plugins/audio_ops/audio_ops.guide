@@ -382,9 +382,8 @@ prompt cache.
 @{bullet}Files are decoded whole into memory, up to
 @{tt}max_duration_seconds@{utt}: at the default an hour of CD-quality
 stereo, about 600 MB, per input (a mix holds two).
-@{bullet}A cancelled call returns at once, but the work in progress runs on
-in its thread -- at most until @{tt}ffmpeg_timeout_seconds@{utt} where
-ffmpeg does it.
+@{bullet}A cancelled call returns at once and ends its ffmpeg; what the
+plugin computes itself (a mix, a fade) runs on in its thread.
 @endnode
 
 @node limits "Limits"

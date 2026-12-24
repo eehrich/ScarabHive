@@ -7,7 +7,7 @@ import functools
 import logging
 from typing import TYPE_CHECKING, Any, Optional
 
-from agent_system.auth.agent_access import agent_allowed  # noqa: F401 — re-exported for old import path
+from agent_system.auth.agent_access import agent_allowed  # noqa: F401 — old import path
 from agent_system.hooks.plugin_hook import HookContext, HookResult
 from agent_system.tools.hook_tool_server import SchemaBasedHookToolServer
 from plugins.sub_agent_manager.manager import SubAgentManager
@@ -17,7 +17,7 @@ from .coordination import JobCoordination
 from .execution import RunExecution
 from .instances import SubAgentInstances
 from .lifecycle import SubAgentLifecycle
-from .policy import AgentPolicy
+from .policy import AgentPolicy, Guards
 from .run_queue import RunQueue
 from .waking import ParentWaking
 
@@ -91,8 +91,8 @@ class SubAgentManagerServer(
         self.info_default_max_chars = int(getattr(server_config, 'info_default_max_chars', 4000))
 
         # Agent filtering (multi-instance support - by instance name, not type)
-        self.allowed_agents = list(getattr(server_config, 'allowed_agents', ['*']))
-        self.blocked_agents = list(getattr(server_config, 'blocked_agents', []))
+        guards = Guards.read(server_config)
+        self.allowed_agents, self.blocked_agents = guards.allowed_agents, guards.blocked_agents
 
         # Cost guard: may the CALLER set use_advanced_model=true?
         # LLM callers like to set the flag on their own initiative (seen in
@@ -100,7 +100,7 @@ class SubAgentManagerServer(
         # use_advanced_model=true although its prompt did not ask for it --
         # the whole run silently ran on the advanced chain).
         # False = flag is ignored (with a log); default True = existing behavior.
-        self.allow_advanced_model = bool(getattr(server_config, 'allow_advanced_model', True))
+        self.allow_advanced_model = guards.allow_advanced_model
 
         # Same class of guard, one notch finer: for these agent types the
         # caller's use_advanced_model is honoured on `create` only; a
@@ -109,18 +109,12 @@ class SubAgentManagerServer(
         # moderator's prompt legitimately asks for advanced continues
         # (synthesis, stuck), and each of those would be a premium call over
         # a 100k+ context. Empty by default = existing behaviour.
-        raw_create_only = getattr(server_config, 'advanced_create_only_agents', None)
-        self.advanced_create_only_agents = (
-            set(raw_create_only) if isinstance(raw_create_only, (list, tuple, set)) else set()
-        )
+        self.advanced_create_only_agents = guards.advanced_create_only_agents
         # The mirror image: for these types use_advanced_model is ignored on
         # `create` and honoured on `continue`. Built for a panel member whose
         # first draft belongs on its normal chain, while synthesis and stuck
         # rescues should still reach the advanced one. Empty by default.
-        raw_continue_only = getattr(server_config, 'advanced_continue_only_agents', None)
-        self.advanced_continue_only_agents = (
-            set(raw_continue_only) if isinstance(raw_continue_only, (list, tuple, set)) else set()
-        )
+        self.advanced_continue_only_agents = guards.advanced_continue_only_agents
 
         # Options of the inject_sub_agent_context hook (hook_config block)
         self._injector_config = _injector_options(server_config)
@@ -130,7 +124,7 @@ class SubAgentManagerServer(
         phase_config = getattr(server_config, 'phase_filtering', {}) or {}
         self.phase_filtering_enabled = phase_config.get('enabled', False)
         self.phase_variable = phase_config.get('phase_variable', 'workflow_phase')
-        self.phase_agents = phase_config.get('phase_agents', {})
+        self.phase_agents = guards.phase_agents
 
         # Track running sub-agent instances to prevent concurrent execution
         # Format: {sub_session_id: True}
@@ -167,6 +161,7 @@ class SubAgentManagerServer(
         so the caller can report exactly what the reload updated.
         """
         changes: dict[str, dict] = {}
+        guards = Guards.read(server_config)  # first: a list that is refused changes nothing
 
         # The hook half reads its config lazily off server_config and caches
         # it (SchemaBasedHookToolServer), so both have to point at the new one.
@@ -186,9 +181,8 @@ class SubAgentManagerServer(
                 changes[attr] = {"old": old_value, "new": new_value}
                 setattr(self, attr, new_value)
 
-        _upd("allowed_agents", list(getattr(server_config, 'allowed_agents', ['*'])))
-        _upd("blocked_agents", list(getattr(server_config, 'blocked_agents', [])))
-        _upd("allow_advanced_model", bool(getattr(server_config, 'allow_advanced_model', True)))
+        for attr, value in guards._asdict().items():
+            _upd(attr, value)
         _upd("max_sub_agents", int(getattr(server_config, 'max_sub_agents_per_session', 10)))
         _upd("max_nesting_depth", int(getattr(server_config, 'max_nesting_depth', 5)))
         _upd("max_sub_agents_per_type", int(getattr(server_config, 'max_sub_agents_per_type', 3)))
@@ -199,19 +193,11 @@ class SubAgentManagerServer(
         _upd("info_max_limit", int(getattr(server_config, 'info_max_limit', 200)))
         _upd("info_default_max_chars", int(getattr(server_config, 'info_default_max_chars', 4000)))
 
-        raw_create_only = getattr(server_config, 'advanced_create_only_agents', None)
-        _upd("advanced_create_only_agents",
-             set(raw_create_only) if isinstance(raw_create_only, (list, tuple, set)) else set())
-        raw_continue_only = getattr(server_config, 'advanced_continue_only_agents', None)
-        _upd("advanced_continue_only_agents",
-             set(raw_continue_only) if isinstance(raw_continue_only, (list, tuple, set)) else set())
-
         _upd("_injector_config", _injector_options(server_config))
 
         phase_config = getattr(server_config, 'phase_filtering', {}) or {}
         _upd("phase_filtering_enabled", phase_config.get('enabled', False))
         _upd("phase_variable", phase_config.get('phase_variable', 'workflow_phase'))
-        _upd("phase_agents", phase_config.get('phase_agents', {}))
 
         if changes:
             logger.info(

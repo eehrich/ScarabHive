@@ -43,6 +43,7 @@ from typing import Any, Callable, Dict, List, Optional, TYPE_CHECKING
 
 from agent_system.tools.base import tool_error_of
 from agent_system.tools.schema_based import SchemaBasedToolServer
+from agent_system.utils.params import name_list
 from plugins.script_interpreter.config import ScriptInterpreterConfig
 from plugins.script_interpreter.executor import ScriptExecutor
 from plugins.script_interpreter.limits import OutputLimitExceeded, estimate_text_size, parse_script
@@ -194,8 +195,8 @@ class ToolScriptServer(SchemaBasedToolServer):
         # Optional plugin-level narrowing (fnmatch on the flat tool name).
         # NEVER widens: the agent's allowed/blocked check runs in
         # dispatch_tool_call regardless.
-        self._allowed_tools: List[str] = list(config_dict.get("allowed_tools") or [])
-        self._blocked_tools: List[str] = list(config_dict.get("blocked_tools") or [])
+        self._allowed_tools: List[str] = name_list(config_dict.get("allowed_tools"), "allowed_tools")
+        self._blocked_tools: List[str] = name_list(config_dict.get("blocked_tools"), "blocked_tools")
         # Server-side param injection: {tool-pattern: {param: value}}.
         # For secrets (write_key, ...) that must NEVER pass through the LLM --
         # values a model types get mistyped (transposed characters).

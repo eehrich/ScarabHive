@@ -71,6 +71,21 @@ async def server(tmp_path):
     await srv.stop_plugin()
 
 
+def test_a_manager_whose_lists_cannot_be_read_counts_for_the_stricter_answer():
+    """It did not load, or runs on with the lists a reload could not replace: an author reaches no agent through
+    it, and whoever may call it counts as reaching machines."""
+    def checks(allowed, caller):
+        servers = {**SERVERS, "team_sam": {**SERVERS["team_sam"], "allowed_agents": allowed},
+                   "helper": {"type": "basic_agent", "enabled": True, "agent_config": {"tools": {"allowed": ["team_sam/*"]}}}}
+        return make_config_check(AgentSystemConfig(plugins={"servers": servers}), runner="stategraph_runner",
+                                 own_instance="stategraph", caller=caller)
+
+    assert checks(["finder"], None)("agent", "helper", {}) is None, "fixture: helper reaches no machine"
+    assert checks(["finder"], "lead")("agent", "finder", {}) is None, "fixture: lead may start finder"
+    assert "through team_sam" in checks({"finder": None}, None)("agent", "helper", {})
+    assert "could not start it" in checks({"finder": None}, "lead")("agent", "finder", {})
+
+
 def fake_backends(server, handlers):
     """Every run of the server on a FakeBackend: the boundary behind the engine, nothing in front of it."""
     made = []
@@ -158,6 +173,17 @@ def test_a_workflow_names_only_agents_its_author_could_start_through_its_own_sam
     refused = bound("agent", "root_agent", {})
     assert refused and "lead could not start it" in refused, refused
     assert free("agent", "root_agent", {}) is None, "a machine without an author keeps its reach"
+
+
+@pytest.mark.parametrize("allowed, starts", [("finder*", False), ([], False), (["*"], True)],
+                         ids=["one pattern without brackets", "nobody", "everybody"])
+def test_the_authors_manager_is_read_as_it_reads_itself(allowed, starts):
+    """Read otherwise -- the letters of a bare pattern, or nobody as everybody -- a workflow starts an agent its
+    author's own manager refuses."""
+    servers = {**SERVERS, "team_sam": {**SERVERS["team_sam"], "allowed_agents": allowed}}
+    bound = make_config_check(AgentSystemConfig(plugins={"servers": servers}), runner="stategraph_runner",
+                              own_instance="stategraph", caller="lead")
+    assert (bound("agent", "root_agent", {}) is None) == starts
 
 
 def test_a_workflow_calls_only_tools_its_author_may_call():

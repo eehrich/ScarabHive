@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import threading
 import warnings
 import pytest
@@ -36,6 +37,13 @@ except ModuleNotFoundError as missing:
     AudioSegment = None
 
 pytestmark = pytest.mark.skipif(not HAS_PYDUB, reason="pydub not installed")
+
+
+def _ffmpeg_is(monkeypatch, run):
+    """*run* in ffmpeg's place, for the server (run_bounded) and for the CLI (subprocess.run)."""
+    from plugins.audio_ops import base
+    monkeypatch.setattr(base, "run_bounded", run)
+    monkeypatch.setattr(subprocess, "run", run)
 
 
 @pytest.fixture
@@ -2572,7 +2580,7 @@ class TestEventLoopOffload:
             seen["ident"] = threading.get_ident()
             return real(*args, **kwargs)
 
-        monkeypatch.setattr(subprocess, "run", spy)
+        _ffmpeg_is(monkeypatch, spy)
 
         try:
             await server.detect_silence({
@@ -2660,7 +2668,7 @@ class TestGuideFindings:
             out = '{"format": {"duration": "5.0"}}' if cmd[0] == "ffprobe" else ""
             return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr=stderr)
 
-        monkeypatch.setattr(subprocess, "run", fake_run)
+        _ffmpeg_is(monkeypatch, fake_run)
         return commands
 
     @pytest.mark.asyncio
@@ -2684,7 +2692,7 @@ class TestGuideFindings:
             if cmd[0] == "ffprobe":
                 return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
             return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="silence_start: 1.0\nsilence_end: 4.0\n")
-        monkeypatch.setattr(subprocess, "run", no_probe)
+        _ffmpeg_is(monkeypatch, no_probe)
         result = await server.compress_silence({"source_file": sample_wav.name, "dest_file": "out.wav"})
         assert result["status"] == "error" and "duration" in result["error"]
 
@@ -2720,6 +2728,19 @@ def _limited_server(storage: Path, **settings) -> "AudioOpsServer":
     return AudioOpsServer("audio_ops", MagicMock(), config)
 
 
+def _pydub_starts_a_sleeper(storage: Path, monkeypatch) -> list:
+    """Every program started is a sleeper instead, listed in the result; ``x.mp3`` is there to be decoded."""
+    (storage / "x.mp3").write_bytes(b"ID3")
+    real, started = subprocess.Popen, []
+
+    def sleeper(cmd, *args, **options):
+        started.append(real([sys.executable, "-c", "import time; time.sleep(60)"], *args, **options))
+        return started[-1]
+
+    monkeypatch.setattr(subprocess, "Popen", sleeper)
+    return started
+
+
 def _fake_run(monkeypatch, stderr="", returncode=0):
     commands = []
 
@@ -2728,7 +2749,7 @@ def _fake_run(monkeypatch, stderr="", returncode=0):
         out = '{"format": {"duration": "5.0"}}' if cmd[0] == "ffprobe" else ""
         return subprocess.CompletedProcess(cmd, returncode, stdout=out, stderr=stderr)
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    _ffmpeg_is(monkeypatch, fake_run)
     return commands
 
 
@@ -2799,6 +2820,8 @@ class TestLimits:
             raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
 
         class PopenTimesOut:  # pydub's own encode, should it still run ffmpeg
+            pid = -1
+
             def __init__(self, args, *rest, **kwargs):
                 self.args, self.returncode = args, 0
 
@@ -2810,7 +2833,7 @@ class TestLimits:
             def kill(self):
                 pass
 
-        monkeypatch.setattr(subprocess, "run", run_times_out)
+        _ffmpeg_is(monkeypatch, run_times_out)
         monkeypatch.setattr(subprocess, "Popen", PopenTimesOut)
         server = _limited_server(temp_storage, ffmpeg_timeout_seconds=7)
         result = await server.volume({"source_file": sample_wav.name, "dest_file": "old.mp3", "gain_db": 3})
@@ -2848,7 +2871,7 @@ class TestLimits:
         def fake_run(cmd, *args, **kwargs):
             raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
 
-        monkeypatch.setattr(subprocess, "run", fake_run)
+        _ffmpeg_is(monkeypatch, fake_run)
         server = _limited_server(temp_storage, ffmpeg_timeout_seconds=7)
         result = await server.detect_silence({"source_file": sample_wav.name})
         assert result["error_type"] == "Timeout" and "7 s" in result["error"]
@@ -2863,37 +2886,50 @@ class TestLimits:
             return subprocess.CompletedProcess(cmd, 1 if "-filter_complex" not in cmd and "null" not in cmd else 0,
                                                stdout=done.stdout, stderr="disk full")
 
-        monkeypatch.setattr(subprocess, "run", copy_fails)
+        _ffmpeg_is(monkeypatch, copy_fails)
         server = _limited_server(temp_storage)
         result = await server.compress_silence({"source_file": sample_wav.name, "dest_file": "c.mp3"})
         assert result["error_type"] == "ProcessingError"
 
     @pytest.mark.asyncio
-    async def test_pydub_ffmpeg_gets_the_timeout(self, temp_storage, sample_mp3, monkeypatch):
-        # pydub's own ffmpeg/ffprobe calls: communicate() must receive the limit.
+    async def test_pydub_ffmpeg_gets_the_timeout(self, temp_storage, monkeypatch):
+        import time
         from plugins.audio_ops.ffmpeg import _PYDUB_TIMEOUT
-        received, kills = [], []
-
-        class FakeProcess:
-            def __init__(self, args, *rest, **kwargs):
-                self.args, self.returncode = args, 0
-
-            def communicate(self, input=None, timeout=None):
-                received.append(timeout)
-                if timeout is not None:
-                    raise subprocess.TimeoutExpired(self.args, timeout)
-                return b"", b""
-
-            def kill(self):
-                kills.append(self.args)
-
-        monkeypatch.setattr(subprocess, "Popen", FakeProcess)
-        server = _limited_server(temp_storage, ffmpeg_timeout_seconds=7)
-        result = await server.info({"file": sample_mp3.name})
+        started, began = _pydub_starts_a_sleeper(temp_storage, monkeypatch), time.monotonic()
+        server = _limited_server(temp_storage, ffmpeg_timeout_seconds=1)
+        result = await server.info({"file": "x.mp3"})
         assert result["error_type"] == "Timeout", result
-        assert received == [7, None]  # the limit, then collecting the killed process
-        assert len(kills) == 1
+        assert started[0].returncode is not None and time.monotonic() - began < 40, "ffmpeg ran on"
         assert _PYDUB_TIMEOUT.get() is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("through", ["pydub", "the server"])
+    async def test_a_cancelled_call_ends_ffmpeg(self, temp_storage, sample_wav, monkeypatch, through):
+        """The thread that waits for it cannot be cancelled; without an end it waits ffmpeg_timeout_seconds."""
+        import asyncio
+        started = _pydub_starts_a_sleeper(temp_storage, monkeypatch)
+        server = _limited_server(temp_storage)
+        call = asyncio.ensure_future(server.info({"file": "x.mp3"}) if through == "pydub"
+                                     else server.detect_silence({"source_file": sample_wav.name}))
+        while not started:
+            await asyncio.sleep(0.05)
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+        started[0].wait(timeout=10)
+
+    def test_only_this_plugin_s_pydub_runs_are_held(self, monkeypatch):
+        from plugins.audio_ops import ffmpeg
+        held = []
+        monkeypatch.setattr(ffmpeg, "popen", lambda *a, **k: held.append(a) or MagicMock())
+        monkeypatch.setattr(subprocess, "Popen", MagicMock())
+        token = ffmpeg._PYDUB_TIMEOUT.set(5)
+        try:
+            ffmpeg._timed_popen(["ffmpeg"])
+        finally:
+            ffmpeg._PYDUB_TIMEOUT.reset(token)
+        ffmpeg._timed_popen(["ffmpeg"])  # another user of pydub in this process
+        assert held == [(["ffmpeg"],)]
 
 
 class TestWriteAndListRobustness:
@@ -2919,7 +2955,7 @@ class TestWriteAndListRobustness:
                 return b"", b"encoder failed"
 
         monkeypatch.setattr(cli, "_workdir_override", temp_storage)
-        monkeypatch.setattr(subprocess, "run", run)
+        _ffmpeg_is(monkeypatch, run)
         monkeypatch.setattr(subprocess, "Popen", PopenFails)
         args = argparse.Namespace(source=sample_wav.name, dest="old.mp3", gain=3.0, normalize=False)
         assert await cli.cmd_volume(args) == 1
@@ -3022,7 +3058,7 @@ class TestDocAuditFindings:
             stderr = "silence_start: 1.0\nsilence_end: 4.0 | silence_duration: 3.0\n" if "null" in cmd else ""
             return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr=stderr)
 
-        monkeypatch.setattr(subprocess, "run", fake_run)
+        _ffmpeg_is(monkeypatch, fake_run)
         server = _limited_server(temp_storage)
         result = await server.compress_silence({"source_file": sample_wav.name, "dest_file": "old.wav"})
         assert result["error_type"] == "Timeout"
@@ -3045,7 +3081,7 @@ class TestDocAuditFindings:
             stderr = "silence_start: 1.0\nsilence_end: 4.0 | silence_duration: 3.0\n" if "null" in cmd else ""
             return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr=stderr)
 
-        monkeypatch.setattr(subprocess, "run", fake_run)
+        _ffmpeg_is(monkeypatch, fake_run)
         args = argparse.Namespace(source=sample_wav.name, dest="old.wav", max_silence=1.0, threshold=-40, bitrate=192)
         assert await cli.cmd_compress_silence(args) == 1
         assert dest.read_bytes() == b"previous take"

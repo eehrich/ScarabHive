@@ -443,7 +443,7 @@ processes:
 
 `sandbox` decides for every terminal that names no `sandbox.mode` of its own. `auto` confines its commands to the terminal's workspace on Linux with a working bubblewrap (Ubuntu 24.04 needs its AppArmor profile loaded, see `INSTALLATION.md`), and on Windows once an administrator ran `agent-cli sandbox setup`; elsewhere they run unconfined, and the log says what is missing. `off` confines nothing. A terminal's own `sandbox` block (`mode`, `writable_roots`, `readable_roots`, `network_access`, `git_writable`) goes further; see the terminal plugin's guide, "What an agent can run".
 
-`memory_limit_gb` holds terminal commands and coding CLIs, each process on its own (Linux and Windows). Set both in `config/local.yaml` for one machine; they need a restart. The Setup panel's *Terminal sandbox* card switches the first and shows what holds.
+`memory_limit_gb` holds terminal commands, coding CLIs and what they run, git calls, Godot, ffmpeg and the processes of an eval, each process on its own (Linux and Windows); other programs a plugin starts are not held. Set both in `config/local.yaml` for one machine; they need a restart. The Setup panel's *Terminal sandbox* card switches the first and shows what holds.
 
 ### Session Storage
 

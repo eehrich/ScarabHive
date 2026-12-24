@@ -534,7 +534,7 @@ namespace does not separate (vsock reaches a VM's host). Like @{tt}readable_root
 for confinement; Linux on x86_64 and aarch64 only so far (refused on macOS
 and Windows). The
 backends' details and gaps are in
-@{tt}src/agent_system/utils/process_sandbox.py@{utt} -- among them: a
+@{tt}docs/_arch_process_sandbox.md@{utt} -- among them: a
 confined command can still ask an unconfined process over its socket (a
 tmux server, an ssh agent) to act for it, and an unconfined tool that
 writes into the workspace follows the symlinks a confined command left

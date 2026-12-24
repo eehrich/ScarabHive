@@ -393,6 +393,27 @@ async def test_download_outside_the_allowed_directory_is_refused_without_a_reque
     assert handler.requests == [], "the path is refused before anything is asked of the server"
 
 
+async def test_a_single_download_directory_may_stand_there_bare(mock_system_config, tmp_path, monkeypatch):
+    """Read letter by letter, ``./dl`` is ``.``, ``/`` ... -- the whole drive."""
+    monkeypatch.chdir(tmp_path)
+    cfg = ToolServerConfig(type="web_scraper", enabled=True, agent_config=AgentConfig(), allowed_directories="./dl")
+    server = WebScraperServer("web_scraper", mock_system_config, cfg)
+    handler = serve()
+    with no_ssrf_check(), transport(handler):
+        outside, _ = await call(server, "web_scraper_download", url="https://example.com/x",
+                                path=str(tmp_path / "elsewhere.pdf"))
+        inside, _ = await call(server, "web_scraper_download", url="https://example.com/x", path="dl/x.pdf")
+    assert "outside the allowed directories" in outside["error"] and len(handler.requests) == 1
+    assert inside["path"] == str(tmp_path / "dl" / "x.pdf"), inside
+
+
+def test_without_a_named_directory_there_is_no_download(mock_system_config):
+    """A blank entry, an unset ${VAR}: offered, the tool would refuse every path."""
+    cfg = ToolServerConfig(type="web_scraper", enabled=True, agent_config=AgentConfig(), allowed_directories=[""])
+    server = WebScraperServer("web_scraper", mock_system_config, cfg)
+    assert [t["function"]["name"] for t in server.get_tools()] == ["web_scraper_page"]
+
+
 async def test_download_refuses_to_overwrite_unless_told(downloader, tmp_path):
     target = tmp_path / "dl" / "a.bin"
     target.parent.mkdir()

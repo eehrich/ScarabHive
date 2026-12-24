@@ -3,9 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import contextvars
 import dataclasses
-import functools
 import json
 import logging
 import os
@@ -14,6 +12,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+from agent_system.utils.proctree import ThreadCall
 
 from . import cli_agy, cli_claude, cli_quota, cli_stream, git_worktree
 from . import task_parts, tool_schemas, transcript
@@ -436,10 +435,8 @@ class RunRequest:
             # watch dead or not -- a sweep would stop it as one whose call never answered (_orphan_stop).
             self._starting.add(run_id)
             started = False
-            # A plain executor future, not a task: a sweep that cancels every
-            # task at the loop's end does not reach it. In a copy of this context, as asyncio.to_thread runs a
-            # call: the run's grant takes along what the calling run holds (grants.issue).
-            prepare = asyncio.get_running_loop().run_in_executor(None, contextvars.copy_context().run, functools.partial(
+            # In a copy of this context: the run's grant takes along what the calling run holds (grants.issue).
+            prepare = ThreadCall(
                 self._prepare, run_id, ask.task, ask.mode, ask.workdir, prior, ask.user_id, ask.session_id, ask.schema,
                 ask.asked_run_s, ask.utilization, pin or None, str(params.get("_request_id") or run_id),
                 ask.gateway_url,
@@ -451,18 +448,19 @@ class RunRequest:
                 run_parts=ask.run_parts, task_tool_name=ask.task_tool_name, task_gateway=ask.task_gateway,
                 media_dir=ask.media_dir, agy_files=ask.agy_files, claude_images=ask.claude_images,
                 all_schemas=ask.all_schemas, lazy_schemas=ask.lazy_schemas,
-                describe_tool_name=ask.describe_tool_name))
+                describe_tool_name=ask.describe_tool_name)
             try:
                 try:
-                    record = await asyncio.shield(prepare)
+                    record = await prepare.result()
                 except asyncio.CancelledError:
-                    # The thread goes on and may still start the process: wait
-                    # for it through any further cancel, then stop what it started.
-                    while not prepare.done():
+                    # Its git has been ended. The thread takes the worktree back, or had started the process
+                    # already: wait for it through any further cancel, then stop what it started.
+                    done = prepare.future
+                    while not done.done():
                         with contextlib.suppress(asyncio.CancelledError):
-                            await asyncio.shield(prepare)
-                    if not prepare.cancelled() and prepare.exception() is None:
-                        record = prepare.result()
+                            await asyncio.wait([done])
+                    if not done.cancelled() and done.exception() is None:
+                        record = done.result()
                         self._watch(record, record.pop("_proc"))
                         await self._stop_run(record, "stopped with the turn that started it")
                     raise

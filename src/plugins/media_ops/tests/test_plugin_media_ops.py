@@ -530,6 +530,21 @@ class TestConfigArrives:
         assert srv.allowed_roots == []
         assert res["error_type"] == "PermissionError", res
 
+    async def test_a_single_directory_may_stand_there_bare(self, tmp_path, monkeypatch):
+        """Read letter by letter, ``./media`` is ``.``, ``/`` ... -- the whole drive."""
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "media").mkdir()
+        _png(tmp_path / "media" / "in.png", (1, 1, 1))
+        _png(tmp_path / "out.png", (1, 1, 1))
+        srv = MediaOpsServer("media_ops", SimpleNamespace(), ToolServerConfig(
+            type="media_ops", enabled=True, config={"allowed_directories": "./media"}))
+
+        outside = await srv.call("media_ops_load", {"path": str(tmp_path / "out.png")})
+        inside = await srv.call("media_ops_load", {"path": "media/in.png"})
+
+        assert outside["error_type"] == "PermissionError", outside
+        assert inside["status"] == "success", inside
+
     @pytest.mark.skipif(not PLUGINS_YAML.exists(), reason="no config/plugins.yaml")
     def test_every_shipped_setting_reaches_the_plugin(self):
         """The shipped config through the real server — no hand-built values."""

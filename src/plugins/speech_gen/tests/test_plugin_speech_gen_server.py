@@ -24,8 +24,6 @@ from plugins.speech_gen.server import (
     DEFAULT_MAX_REFERENCE_MB,
     DEFAULT_MAX_TEXT_CHARS,
     SpeechGenServer,
-    _has_windows_ads,
-    _is_windows_reserved_name,
     _save_wav_atomic,
 )
 
@@ -381,7 +379,7 @@ async def test_midflight_and_pre_write_cancellation_leave_no_file(tmp_path):
 
 
 async def test_blank_directories_fail_closed_and_windows_path_guards(tmp_path):
-    for bad_dirs in ("", [""], ["   "], 123):
+    for bad_dirs in ("", [""], ["   "]):
         srv = _make_server(
             tmp_path,
             default_profile="gemini-tts",
@@ -395,10 +393,10 @@ async def test_blank_directories_fail_closed_and_windows_path_guards(tmp_path):
             {"text": "hi", "output_path": str(Path.cwd() / "escape.wav")},
         )
         assert denied["status"] == "error"
+    with pytest.raises(ValueError, match="output_directories"):
+        _make_server(tmp_path, output_directories=123)
 
     if os.name == "nt":
-        assert _is_windows_reserved_name(tmp_path / "out" / "CON .wav") is True
-        assert _has_windows_ads(tmp_path / "out" / "foo:bar.wav") is True
         srv = _make_server(tmp_path, default_profile="gemini-tts")
         factory_mock = AsyncMock()
         with patch("plugins.speech_gen.server.create_tts_from_profile", factory_mock):

@@ -12,7 +12,7 @@ environment of its own, where the command's is one of the variables read here (h
 enough, `__PYVENV_LAUNCHER__` works in spite of it.
 
 The order is the point. The second process holds the account without the write lock, so it must be closed before the
-first instruction of it runs: one that closed itself was taken over by a command still running every time (measured).
+first instruction of it runs: one that closed itself could be taken over by a command still running.
 The command, its environment and its folder are data here; the model chooses them in part.
 """
 from __future__ import annotations
@@ -100,7 +100,7 @@ class _Windows:
     """The few calls needed, with their types: without them a handle or a pointer is cut to 32 bits."""
 
     def __init__(self) -> None:
-        dll: Any = getattr(C, "WinDLL")  # noqa: B009 - absent elsewhere, where type checkers read this too
+        dll: Any = getattr(C, "WinDLL")  # getattr: absent elsewhere, where type checkers read this too
         self.k = k = dll("kernel32", use_last_error=True)
         self.a = a = dll("advapi32", use_last_error=True)
         self.u = u = dll("user32", use_last_error=True)
@@ -135,8 +135,8 @@ class _Windows:
 
     def check(self, done: Any, doing: str) -> Any:
         if not done:
-            code = getattr(C, "get_last_error")()  # noqa: B009
-            raise Failed(f"{doing}: error {code}, {getattr(C, 'FormatError')(code)}")  # noqa: B009
+            code = getattr(C, "get_last_error")()
+            raise Failed(f"{doing}: error {code}, {getattr(C, 'FormatError')(code)}")
         return done
 
     def descriptor(self, sddl: str) -> Any:
@@ -341,7 +341,7 @@ def start() -> int:
 
 
 def main(args: list[str]) -> int:
-    getattr(sys.stderr, "reconfigure")(encoding="utf-8")  # noqa: B009 - the terminal reads UTF-8
+    getattr(sys.stderr, "reconfigure")(encoding="utf-8")  # the terminal reads UTF-8
     try:
         if args[0] == "launch":
             return launch(json.loads(args[1]), args[2:])

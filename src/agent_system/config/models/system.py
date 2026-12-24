@@ -4,6 +4,7 @@ the sections of the modules beside this one as well.
 """
 from __future__ import annotations
 
+import math
 import re
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 from typing import Optional, Dict, List, Any, Literal, Union
@@ -144,12 +145,19 @@ class SessionArchiveConfig(BaseModel):
 class ProcessesConfig(BaseModel):
     """Limits for the processes started for tools (process_limits: Windows and Linux, not macOS)."""
     # Memory each such process may commit, its children each on their own; past it its allocations fail.
-    # 0 = no limit. Read once per process: a change needs a restart.
+    # 0 = no limit. A change needs a restart.
     memory_limit_gb: float = Field(default=20.0, ge=0)
     # What a terminal gets whose sandbox block names no mode (process_sandbox.default_mode): auto confines its commands
     # to its workspace where this host can (Linux with bubblewrap, Windows once set up) and says what is missing
     # elsewhere; off runs them unconfined. Read from the master config and config/local.yaml only.
     sandbox: Literal["auto", "off"] = "auto"
+
+    @field_validator("memory_limit_gb")
+    @classmethod
+    def _finite(cls, value: float) -> float:
+        if not math.isfinite(value):
+            raise ValueError("processes.memory_limit_gb must be a number of GB, not infinity; write 0 for no limit")
+        return value
 
     @field_validator("sandbox", mode="before")
     @classmethod

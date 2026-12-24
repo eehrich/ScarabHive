@@ -6,6 +6,8 @@ import asyncio
 import logging
 from typing import Any
 
+from agent_system.utils.proctree import in_thread
+
 from .base import AudioOpsBase
 from .errors import AudioOpsError, _seconds
 from .ffmpeg import _bound_pydub
@@ -125,7 +127,7 @@ class EditTools(AudioOpsBase):
                 operation_desc = f"Removed {start_time}s-{end_time}s"
             
             # Export
-            await asyncio.to_thread(self._export, result_audio, dest_path, dest_format)
+            await in_thread(self._export, result_audio, dest_path, dest_format)
             
             result_duration = len(result_audio) / 1000.0
             
@@ -264,7 +266,7 @@ class EditTools(AudioOpsBase):
                 result = await asyncio.to_thread(concatenate)
             
             # Export
-            await asyncio.to_thread(self._export, result, dest_path, dest_format)
+            await in_thread(self._export, result, dest_path, dest_format)
             
             result_duration = len(result) / 1000.0
             
@@ -411,7 +413,7 @@ class EditTools(AudioOpsBase):
                 silent_audio = silent_audio.set_channels(2)
             
             # Export
-            await asyncio.to_thread(self._export, silent_audio, dest_path, dest_format)
+            await in_thread(self._export, silent_audio, dest_path, dest_format)
             
             duration_sec = duration_ms / 1000.0
             

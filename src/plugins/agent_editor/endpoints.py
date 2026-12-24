@@ -17,7 +17,7 @@ from agent_system.plugins.schema_router import create_schema_router
 from agent_system.ui.resources import ui_templates
 
 from . import sources
-from .config_view import (MANAGER_TYPE, Snapshot, base_of, catalog_for, hide_environment, jsonable, manager_lists,
+from .config_view import (MANAGER_TYPE, Snapshot, base_of, catalog_for, hide_environment, jsonable, manager_rule,
                           parent_of, placeholders, quiet_loader, resolve_with, unplain)
 from .errors import StoreError, error_text
 from .store import PROMPT_SUFFIXES, Store
@@ -357,9 +357,9 @@ class AgentEditorWebEndpoints:
                         if is_agent(name, base_of(snap.config, snap.resolved.get(name), name)))
         rows = []
         for sam in store.sams(snap):
-            allowed, blocked = manager_lists(snap.resolved[sam])
+            allowed, blocked, problem = manager_rule(snap.resolved[sam])
             files = snap.defined.get(sam, [])
-            reason = store.readonly_reason(sam, snap) or store.form_reason(sam, snap)
+            reason = store.readonly_reason(sam, snap) or store.form_reason(sam, snap) or problem
             rows.append({
                 "name": sam, "file": store.rel(files[0]) if files else None, "version": store.version(sam, snap),
                 "editable": reason is None, "readonly_reason": reason,

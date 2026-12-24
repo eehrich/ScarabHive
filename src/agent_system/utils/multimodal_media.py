@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Tuple
 from agent_system.paths import resolve_data_path
 from agent_system.utils.fields import field_of
 from agent_system.utils.media_types import audio_format, audio_mime, plain_mime, sniff_audio, sniff_heif, sniff_image
-from agent_system.utils.path_sandbox import remote_outside
+from agent_system.utils.path_sandbox import opens_device, remote_outside
 
 if TYPE_CHECKING:
     from ..llm.models import ContentPart, MultimodalToolContent
@@ -233,7 +233,7 @@ def _local_path(value: Any) -> Optional[Path]:
     file system call. The caller treats None like a missing file.
     """
     path = resolve_data_path(value)
-    if remote_outside(str(path), Path.cwd(), ()):
+    if remote_outside(str(path), Path.cwd(), ()) or opens_device(path):  # CON waits for the console
         logger.warning("Multimodal host/device path refused: %s", path)
         return None
     return path

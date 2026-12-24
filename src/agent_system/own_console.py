@@ -1,21 +1,16 @@
 """The API on a console of its own, out of sight, its output passed on to this one (Windows).
 
-Started in a VS Code terminal, the API shared the terminal's console. When that console's host stopped
-answering (07.10.2026, 01:04), the API froze whole: starting a process with pipes, CPython asks the console,
-with the GIL held, whether a pipe is a console (io.open -> GetConsoleMode) -- the call never returned, and no
-request, loop or thread ran again until the process was killed. A console of its own, which nobody has to
-read, always answers; the server's output is read here as it comes, so a terminal that stops reading holds
-up only the thread that writes to it.
+Starting a process with pipes, CPython asks the console, with the GIL held, whether a pipe is a console (io.open ->
+GetConsoleMode). On a terminal's console whose host stopped answering, that call never returns and the API stands still
+as a whole. A console of its own, which nobody has to read, always answers; a terminal that stops reading holds up only
+the thread here that writes to it.
 
     python -m agent_system.own_console uvicorn.main:main agent_system.app:build_app --factory --port 8000
 
-agent-api goes this way by itself. Ctrl+C reaches the server as before: the first stops it, a second hurries
-it; a third ends it outright. A server that exits with RESTART_EXIT_CODE (an admin's restart) is started
-again -- not after a Ctrl+C here. The server and what it starts die with this process (a job object), as they
-did on the terminal's console when the task ended: closing the terminal, ending or restarting the task end
-them at once -- a hung server too, whose port a restarted task needs. What is meant to outlive the server
-(a woken run, a coding run) starts through popen_outliving. Elsewhere than on Windows there is no such
-console to escape: the target runs in this process.
+agent-api goes this way by itself. Of Ctrl+C the first stops the server, a second hurries it, a third ends it outright.
+A server that exits with RESTART_EXIT_CODE is started again, not after a Ctrl+C here. The server and what it starts die
+with this process (a job object), a hung server too, whose port a restarted task needs; what is meant to outlive it (a
+woken run, a coding run) starts through popen_outliving. Elsewhere than on Windows the target runs in this process.
 """
 from __future__ import annotations
 
@@ -78,10 +73,10 @@ def relaunch_restarting(target: str, args: list[str]) -> int:
 
 
 def popen_outliving(*args, creationflags: int = 0, memory_limited: bool = True, **kwargs) -> subprocess.Popen:
-    """subprocess.Popen for a process meant to outlive the server: on Windows it leaves the job the server dies
-    with; where a job above it forbids leaving, it starts as it did before there was one. With *memory_limited*
-    it and all it starts are held to processes.memory_limit_gb each (process_limits) -- a coding CLI and its
-    commands; an agent run of our own, like the server, is not."""
+    """subprocess.Popen for a process meant to outlive the server: on Windows it leaves the job the server dies with,
+    unless a job above that forbids leaving. *memory_limited*: it and all it starts are held to
+    processes.memory_limit_gb each (process_limits); not for an agent run of our own, which is held no more than the
+    server is."""
     if os.name != "nt":
         process = subprocess.Popen(*args, **kwargs)
     else:
@@ -90,8 +85,8 @@ def popen_outliving(*args, creationflags: int = 0, memory_limited: bool = True, 
         except PermissionError:
             process = subprocess.Popen(*args, creationflags=creationflags, **kwargs)
     if memory_limited:
-        from agent_system import process_limits
-        process_limits.confine(process.pid)
+        from agent_system.utils import proctree  # not at the top: the launcher stays small
+        proctree.contain(process)
     return process
 
 
@@ -230,8 +225,8 @@ def _write(target, data: bytes) -> None:
 
 def serve() -> None:
     """The server's side: in the launcher's job before anything starts, its console speaking UTF-8 like the
-    terminal's did (what the programs it starts write to their pipes depends on it), each Ctrl+C the launcher
-    passes on arriving as one; then the target runs."""
+    terminal's (what the programs it starts write to their pipes depends on it), each Ctrl+C the launcher passes on
+    arriving as one; then the target runs."""
     global _serving, _terminal
     _serving = True
     _terminal = os.environ.pop(TERMINAL_ENV, "") == "1"  # its own business: not for the processes it starts
@@ -271,8 +266,7 @@ def main() -> None:
         sys.exit("usage: python -m agent_system.own_console module:function [args...]")
     target, args = sys.argv[1], sys.argv[2:]
     if needed():
-        # as agent-api does: a server that asks for a restart (the shell's power button) comes back -- the VS Code
-        # tasks start it this way, and a plain relaunch handed the exit code to the terminal instead
+        # as agent-api does: a server that asks for a restart (the shell's power button) comes back
         sys.exit(relaunch_restarting(target, args))
     module, _, function = target.partition(":")
     sys.argv = [module, *args]

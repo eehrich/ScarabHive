@@ -632,6 +632,37 @@ class TestExcludedDirectories:
         assert (tmp_path / "other" / "x.md").exists()
 
 
+class TestConfiguredFolders:
+    """``allowed_directories`` and ``excluded_directories`` as an operator may write them."""
+
+    @staticmethod
+    async def _write(system, bundle, **config):
+        server = OkfServer("okf", system, ToolServerConfig(type="okf", enabled=True, config=config))
+        return await server.write_concept({
+            "bundle": str(bundle), "path": "/x.md", "frontmatter": {"type": "T"}, "body": "x"})
+
+    async def test_a_single_folder_may_stand_there_bare(self, mock_system_config, tmp_path, monkeypatch):
+        """Read letter by letter, ``./kb`` is ``.``, ``/`` ... -- the whole drive."""
+        monkeypatch.chdir(tmp_path)
+        outside = await self._write(mock_system_config, tmp_path / "elsewhere", allowed_directories="./kb")
+        inside = await self._write(mock_system_config, "kb/one", allowed_directories="./kb")
+        assert outside["status"] == "error" and not (tmp_path / "elsewhere").exists()
+        assert inside["status"] == "ok", inside
+
+    async def test_an_empty_list_opens_nothing(self, mock_system_config, tmp_path, monkeypatch):
+        """Only a missing key means the default folder."""
+        monkeypatch.setenv("AGENT_DATA_DIR", str(tmp_path))
+        assert (await self._write(mock_system_config, "data/okf/kb"))["status"] == "ok"
+        refused = await self._write(mock_system_config, "data/okf/other", allowed_directories=[])
+        assert refused["status"] == "error" and not (tmp_path / "okf" / "other").exists()
+
+    async def test_a_single_excluded_folder_may_stand_there_bare(self, mock_system_config, tmp_path, monkeypatch):
+        """Letter by letter, a name without a slash excludes nothing."""
+        monkeypatch.chdir(tmp_path)
+        res = await self._write(mock_system_config, "private", allowed_directories=["."], excluded_directories="private")
+        assert res["status"] == "error" and not (tmp_path / "private").exists()
+
+
 # ---------------------------------------------------------------------------
 # consumer hook
 # ---------------------------------------------------------------------------

@@ -35,8 +35,8 @@ from bs4 import BeautifulSoup
 from agent_system.llm.tls import network_ssl_verify
 from agent_system.tools.schema_based import SchemaBasedToolServer
 from agent_system.plugins.cache import PluginCache
-from agent_system.utils.params import as_float, bool_param
-from agent_system.utils.path_sandbox import PathSandbox, PathSandboxDenied
+from agent_system.utils.params import as_float, as_list, bool_param
+from agent_system.utils.path_sandbox import PathSandbox, PathSandboxDenied, opened_folders
 
 if TYPE_CHECKING:
     from agent_system.config import AgentSystemConfig, ToolServerConfig
@@ -283,7 +283,7 @@ class WebScraperServer(SchemaBasedToolServer):
         super().__init__(name, system_config, server_config)
         # network.ssl_verify (the setting was read from a key that does not exist)
         self.ssl_verify = network_ssl_verify(system_config)
-        self._proxies: list[str] = list(getattr(server_config, "proxies", None) or [])
+        self._proxies: list[str] = as_list(getattr(server_config, "proxies", None) or None)
 
         # Cookie jars keyed by (session, domain), so one user's login cookies
         # never ride along on another user's request to the same site.
@@ -305,7 +305,7 @@ class WebScraperServer(SchemaBasedToolServer):
 
         # Downloads exist only where a directory was granted (fail closed):
         # without one the tool is not even rendered into the schema.
-        directories = list(getattr(server_config, "allowed_directories", None) or [])
+        directories = opened_folders(getattr(server_config, "allowed_directories", None), "allowed_directories")
         self.download_sandbox = PathSandbox.from_config(directories, base=Path.cwd()) if directories else None
         self.max_download_mb = float(getattr(server_config, "max_download_mb", 100))
         # The whole download, every hop (the `timeout` argument bounds one read).

@@ -8,10 +8,11 @@ from email.message import EmailMessage
 from email.parser import BytesParser
 from html.parser import HTMLParser
 
+from agent_system.utils.path_sandbox import is_device_name
+
 _BLOCK = {"br", "p", "div", "li", "tr", "table", "ul", "ol", "blockquote", "pre", "hr", "section", "article",
           "h1", "h2", "h3", "h4", "h5", "h6"}
 _HIDDEN = {"script", "style"}
-_WINDOWS_RESERVED = re.compile(r"(?i)^(con|prn|aux|nul|com\d|lpt\d)(\.|$)")
 FILENAME_MAX = 150
 NESTING_MAX = 50        # real mails nest a few levels; ~1000 make the stdlib's recursive parser raise
 UNREADABLE = "(This mail could not be read: its parts nest too deep or are malformed.)"
@@ -157,7 +158,7 @@ def safe_filename(name: str, index: int) -> str:
     name = re.split(r"[\\/]", name)[-1]
     name = "".join(c for c in name if c.isprintable() and c not in '<>:"|?*')
     name = name.strip(" .")
-    if _WINDOWS_RESERVED.match(name):
+    if is_device_name(name):
         name = "_" + name
     if len(name) > FILENAME_MAX:
         stem, dot, ext = name.rpartition(".")

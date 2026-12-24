@@ -61,6 +61,7 @@ def make_config_check(system_config: Any, *, runner: str, own_instance: str,
     know); without it the configuration alone is checked, and a tool server named as an agent fails at run
     time instead. ``semaphores()``: the instance's semaphores as its runs read them (else its configuration's).
     """
+    from agent_system.auth.agent_access import agent_allowed, manager_lists
     from agent_system.config.settings import _resolve_server_inheritance, get_tool_server_config
     from agent_system.servers.agent.components.server_resolution import resolve_longest_prefix
     from agent_system.servers.agent.tool_schema_builder import tool_matches_patterns
@@ -78,6 +79,14 @@ def make_config_check(system_config: Any, *, runner: str, own_instance: str,
     stategraphs = {own_instance} | {name for name in servers if final_type(name) == "stategraph"}
 
     sams = sorted(name for name in servers if final_type(name) == "sub_agent_manager")
+
+    def may_start(sam: str, name: str, *, unread: bool) -> bool:
+        """Whether the SAM's lists let it start agent ``name``; ``unread`` where they cannot be read -- it did not load
+        with them, or runs on with its old ones after a reload that refused them."""
+        try:
+            return agent_allowed(name, *manager_lists(server(sam)))
+        except ValueError:
+            return unread
 
     def may_call(config: Any, tool: str, owner: str) -> bool:
         tools = getattr(getattr(config, "agent_config", None), "tools", None)
@@ -102,16 +111,12 @@ def make_config_check(system_config: Any, *, runner: str, own_instance: str,
     def reaching() -> dict[str, str]:
         """Every configured agent that reaches machines, and why: itself, or an agent it can start through a
         SAM it may call -- the whole graph at once, walked back from the ones that reach them themselves."""
-        from agent_system.auth.agent_access import agent_allowed
-
         names = sorted(name for name in servers if server(name) is not None)
         why = {name: reason for name in names if (reason := own_reason(name))}
         starters: dict[str, list[tuple[str, str]]] = {}  # spawned -> [(the agent that can start it, through)]
         for sam in (s for s in sams if server(s) is not None):
-            allowed = list(getattr(server(sam), "allowed_agents", None) or ["*"])  # the SAM's own default
-            blocked = list(getattr(server(sam), "blocked_agents", None) or [])
             callers = [name for name in names if may_call(server(name), f"{sam}_manage_sub_agent", sam)]
-            for spawned in (n for n in names if callers and agent_allowed(n, allowed, blocked)):
+            for spawned in (n for n in names if callers and may_start(sam, n, unread=True)):
                 starters.setdefault(spawned, []).extend((caller, sam) for caller in callers if caller != spawned)
         queue = sorted(why)
         while queue:
@@ -146,16 +151,12 @@ def make_config_check(system_config: Any, *, runner: str, own_instance: str,
         """Why the workflow's author could not start agent ``name`` itself (None: it could, or no author)."""
         if caller is None:
             return None
-        from agent_system.auth.agent_access import agent_allowed
-
         author = server(caller)
         if author is None:
             return f"the workflow's author {caller!r} is not configured or not enabled"
         for sam in sams:
-            config = server(sam)
-            if (config is not None and may_call(author, f"{sam}_manage_sub_agent", sam)
-                    and agent_allowed(name, list(getattr(config, "allowed_agents", None) or ["*"]),
-                                      list(getattr(config, "blocked_agents", None) or []))):
+            if (server(sam) is not None and may_call(author, f"{sam}_manage_sub_agent", sam)
+                    and may_start(sam, name, unread=False)):
                 return None
         return (f"agent {name!r}: {caller} could not start it through a sub-agent manager of its own, so its "
                 "workflow may not either")

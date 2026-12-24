@@ -21,7 +21,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parents[2] / "src"))
 
-from agent_system.utils.path_sandbox import PathSandbox, PathSandboxDenied
+from agent_system.utils.path_sandbox import PathSandbox, PathSandboxDenied, folder_list, opened_folders
 
 
 @pytest.fixture
@@ -384,3 +384,79 @@ def test_a_host_path_is_refused_before_anything_opens_it(tmp_path, monkeypatch, 
     with pytest.raises(PathSandboxDenied):
         sandbox.resolve(hostile)
     assert not [path for path in touched if "evil" in path]
+
+
+class TestFoldersFromAConfiguration:
+    """What may stand under a key that lists folders (from_config, folder_list, opened_folders)."""
+
+    def test_a_single_folder_may_stand_there_bare(self, workspace):
+        """Read letter by letter, ``./allowed`` is ``.``, ``/``, ``a`` ... -- the base and the whole drive."""
+        bare = PathSandbox.from_config("./allowed", base=workspace.parent)
+        assert bare.roots == (workspace.resolve(),)
+        with pytest.raises(PathSandboxDenied):
+            bare.resolve(str(workspace.parent / "outside" / "secret.txt"))
+
+    @pytest.mark.parametrize("blank", ["", "   ", [""], ["  ", ""]])
+    def test_a_blank_entry_opens_nothing(self, workspace, blank):
+        """pathlib reads "" as ".": a ${VAR} that nobody set would open the whole base."""
+        sandbox = PathSandbox.from_config(blank, base=workspace.parent)
+        assert sandbox.roots == ()
+        with pytest.raises(PathSandboxDenied):
+            sandbox.resolve(str(workspace / "sub" / "file.txt"))
+
+    def test_a_blank_entry_leaves_the_others(self, workspace):
+        assert PathSandbox.from_config(["", "allowed"], base=workspace.parent).roots == (workspace.resolve(),)
+
+    @pytest.mark.parametrize("value", [5, True, {"allowed": None}, [{"allowed": None}], ["allowed", 7]],
+                             ids=["number", "flag", "mapping", "list of a mapping", "list with a number"])
+    def test_what_is_no_folder_is_refused_by_the_key(self, value):
+        with pytest.raises(ValueError, match="output_directories.*list of folders"):
+            folder_list(value, "output_directories")
+
+    def test_a_key_that_is_not_set_stays_apart_from_an_empty_list(self):
+        """The plugins give a missing key a default; an empty list allows nothing."""
+        assert folder_list(None, "allowed_directories") is None
+        assert folder_list([], "allowed_directories") == []
+        assert folder_list(("a", Path("b")), "allowed_directories") == ["a", "b"]
+        assert opened_folders(None, "machine_dirs") is None and opened_folders([], "machine_dirs") == []
+
+    def test_only_a_key_that_opens_what_it_lists_loses_a_blank_entry(self, caplog):
+        """Where an empty list means "no limit", a dropped entry would lift the limit."""
+        assert folder_list("", "output_directories") == [""]
+        assert opened_folders(["", "a"], "machine_dirs") == ["a"]
+        assert "machine_dirs" in caplog.text
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="device names and streams exist on Windows only")
+class TestWindowsNamesThatNoFolderHolds:
+    """A write to ``NUL`` or to a stream reports success, and no file is there afterwards."""
+
+    @pytest.mark.parametrize("write", [False, True])
+    @pytest.mark.parametrize("name", ["NUL", "nul.txt", "CON .wav", "sub/COM1.log", "aux/x.txt", "lpt\u00b3.txt",
+                                      "conout$", "NUL:x"])
+    def test_a_device_name_is_refused(self, sandbox, workspace, name, write):
+        with pytest.raises(PathSandboxDenied, match="device name"):
+            sandbox.resolve(str(workspace / name), write=write)
+
+    @pytest.mark.parametrize("name", ["null.txt", "com10.txt", "console.log", "auxiliary/x.txt", "a.nul"])
+    def test_a_name_that_only_begins_like_one_is_an_ordinary_file(self, sandbox, workspace, name):
+        assert sandbox.resolve(str(workspace / name), write=True) == (workspace / name).resolve()
+
+    def test_a_file_that_is_there_under_such_a_name_stays_usable(self, sandbox, workspace):
+        """Windows 11 keeps ``aux.c`` in a folder as a file, and a checkout may hold one."""
+        there = workspace / "aux.c"
+        there.write_text("int main;")
+        if not there.is_file():
+            pytest.skip("this Windows opens the device")
+        assert sandbox.resolve(str(there), write=True) == there.resolve()
+
+    def test_no_request_opens_a_device_the_history_names(self):
+        """CON as an image's path would wait for the console, on every request."""
+        from agent_system.utils.multimodal_media import content_sha256
+        assert Path("NUL").exists(), "fixture: no device here"
+        assert content_sha256("NUL") is None
+
+    def test_a_stream_is_not_written(self, sandbox, workspace):
+        with pytest.raises(PathSandboxDenied, match="':'"):
+            sandbox.resolve(str(workspace / "sub" / "file.txt:hidden"), write=True)
+        assert sandbox.resolve(str(workspace / "sub" / "file.txt"), write=True).is_file()

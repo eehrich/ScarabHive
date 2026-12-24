@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from plugins.stategraph.model.loader import SnapshotSources, load_tree
-from plugins.stategraph.store import MachineStore, VersionConflict, version_of
+from plugins.stategraph.store import MachineStore, VersionConflict, machine_dirs, version_of
 
 MACHINE = "stategraph: 1\nid: {id}\ninitial: a\nstates:\n  a:\n    type: final\n"
 
@@ -286,3 +286,18 @@ def test_a_machines_group_is_its_folder_path(group, folder):
 
     assert not tree.problems, tree.problems
     assert tree.root_file.spec.group == folder
+
+
+@pytest.mark.parametrize("written", ["./own", ["", "./own"]], ids=["bare", "with a blank entry"])
+def test_the_machine_folders_open_no_more_than_the_folder_meant(tmp_path, written):
+    """Read letter by letter ``./own`` holds ``.``, and a blank entry (an unset ${VAR}) reads as one: the whole
+    project would be a writable machine root."""
+    from plugins.stategraph.tests.stategraph_testkit import tool_config
+
+    (tmp_path / "own").mkdir()
+    (tmp_path / "src").mkdir()
+    store = MachineStore(*machine_dirs(tool_config(tmp_path, machine_dirs=written, writable_machine_dirs=written)),
+                         base=tmp_path)
+    assert store.is_writable(tmp_path / "own" / "m.yaml") and store.inside_roots(tmp_path / "own" / "m.yaml")
+    assert not store.is_writable(tmp_path / "src" / "m.yaml") and not store.inside_roots(tmp_path / "src" / "m.py")
+    assert store.base_dir("new") == tmp_path / "own"

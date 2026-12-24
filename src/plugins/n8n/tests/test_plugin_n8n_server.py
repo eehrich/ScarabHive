@@ -283,6 +283,19 @@ async def test_create_refuses_a_blocked_type_before_n8n_sees_it():
     assert "create_workflow_from_code" not in server._client.tools_called()
 
 
+async def test_a_single_blocked_type_without_brackets_is_blocked():
+    server = make_server(blocked_node_types="acme.shell", allowed_hosts="api.example.org")
+    result = await call(server, "create_workflow", code="node({ type: 'acme.shell' })", name="flow")
+    assert result["status"] == "error" and "create_workflow_from_code" not in server._client.tools_called()
+    assert server.allowed_hosts == {"api.example.org"}
+
+
+@pytest.mark.parametrize("key", ["allowed_hosts", "live_node_types", "blocked_node_types", "review_node_types"])
+def test_a_list_with_what_is_no_name_is_refused_by_its_key(key):
+    with pytest.raises(ValueError, match=f"^{key}: .* write a list"):
+        make_server(**{key: {"acme.shell": None}})
+
+
 async def test_create_tags_the_new_workflow_and_checks_what_was_stored():
     server = make_server()
     result = await call(server, "create_workflow", code="x", name="flow")

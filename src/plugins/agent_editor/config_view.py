@@ -13,7 +13,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
-from agent_system.auth.agent_access import agent_allowed
+from agent_system.auth.agent_access import agent_allowed, manager_lists
 from agent_system.config.environment import ENV_PLACEHOLDER
 from agent_system.config.models import AgentSystemConfig, ToolServerConfig
 from agent_system.config.settings import _known_plugin_types, get_tool_server_config, load_settings
@@ -180,6 +180,15 @@ def version_of(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def manager_rule(resolved: Any) -> tuple[list[str], list[str], Optional[str]]:
+    """A manager's `allowed_agents` and `blocked_agents`, and why they cannot be read: it does not load then and starts
+    no agent, and the editor must still show it."""
+    try:
+        return *manager_lists(resolved), None
+    except ValueError as error:
+        return [], [], str(error)
+
+
 def spawn_rule(name: str, allowed: list[str], blocked: list[str]) -> str:
     """Which list entry decides the manager's answer, in the manager's order: blocked, `*`, exact, pattern."""
     if not agent_allowed(name, ["*"], blocked):
@@ -188,11 +197,6 @@ def spawn_rule(name: str, allowed: list[str], blocked: list[str]) -> str:
         if agent_allowed(name, [pattern], []):
             return f"allowed_agents: {pattern}"
     return "not in allowed_agents"
-
-
-def manager_lists(resolved: Optional[ToolServerConfig]) -> tuple[list[str], list[str]]:
-    """`allowed_agents` and `blocked_agents` with the manager's own defaults."""
-    return list(getattr(resolved, "allowed_agents", ["*"])), list(getattr(resolved, "blocked_agents", []))
 
 
 def _merge_style(items: Optional[list]) -> bool:

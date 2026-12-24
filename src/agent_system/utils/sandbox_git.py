@@ -11,10 +11,9 @@ from .sandbox_core import SandboxUnavailable, _within, looked_at
 if TYPE_CHECKING:  # process_sandbox imports this module
     from .process_sandbox import ProcessSandbox
 
-#: What in a repository's git directory runs code or decides what runs: hooks,
-#: and the config files (core.hooksPath, core.fsmonitor, core.pager, aliases,
-#: filter drivers). A confined process that may write these gets the NEXT
-#: unconfined git to execute its code -- a sandbox escape with a delay.
+#: What in a repository's git directory runs code or decides what runs: hooks, and the config files (core.hooksPath,
+#: core.fsmonitor, core.pager, aliases, filter drivers). Written by a confined process, the next unconfined git runs
+#: its code.
 _GIT_EXECUTABLE_METADATA = ("hooks", "config", "config.worktree")
 
 
@@ -24,7 +23,7 @@ def _git_directory(root: Path) -> Path | None:
     whose git directory lies outside and is read-only anyway.
 
     Refused: a link on the way to it. A mount holds a link's target, not the link, so a command could put its own
-    repository there (measured). And a worktree's directory inside the workspace, whose config lies elsewhere."""
+    repository there. And a worktree's directory inside the workspace, whose config lies elsewhere."""
     from agent_system.utils.path_sandbox import is_link  # lazily: it reads the configuration
     git = root / ".git"
     if is_link(git):  # on Windows a junction too, which a command may make
@@ -49,8 +48,8 @@ def _git_directory(root: Path) -> Path | None:
     # Read as git reads it: a blank more belongs to the name.
     named = Path(top, os.fsdecode(head[len(b"gitdir: "):].rstrip(b"\r\n")))
     for i, part in enumerate(named.parts):
-        # Back out of a folder in the workspace: a command could make that folder a link (measured), and the
-        # kernel follows it before the "..".
+        # Back out of a folder in the workspace: a command could make that folder a link, and the kernel follows it
+        # before the "..".
         if part == ".." and Path(top) in Path(os.path.normpath(Path(*named.parts[:i]))).parents:
             raise SandboxUnavailable(
                 f"{git} names {named}, which leads through a folder a command could replace by a link; refusing to "
@@ -181,13 +180,9 @@ def _refuse_a_foreign_workspace(root: Path) -> None:
 
 
 def _git_protected(git: Path) -> list[Path]:
-    """The existing paths below the git directory that stay read-only under ``git_writable``.
-
-    The repository's own hooks and config, those of every submodule git
-    directory under ``.git/modules`` (nested submodules included), and the
-    per-worktree ``config.worktree`` files. The walk under ``modules`` stops
-    at each git directory, so it does not wander through objects.
-    """
+    """The existing paths below the git directory that stay read-only under ``git_writable``: the repository's own hooks
+    and config, those of every submodule under ``.git/modules`` (nested ones included), and the ``config.worktree`` of
+    each worktree. The walk under ``modules`` stops at each git directory, so it does not wander through objects."""
     from agent_system.utils.path_sandbox import is_link  # lazily: it reads the configuration
     found = [git / name for name in _GIT_EXECUTABLE_METADATA
              if (git / name).is_symlink() or looked_at(git / name)]
@@ -214,12 +209,10 @@ def _git_protected(git: Path) -> list[Path]:
 
 def _pinned(root: Path, places: Sequence[Path]) -> list[str]:
     """Binds that keep the way from ``root`` to each of ``places`` in place: every directory between them, onto
-    itself, outermost first. A mount point cannot be renamed or removed, but a directory ABOVE one can -- and the
-    masks are computed by path for each command, so ``mv data d2`` left the next command the user store, the
-    sessions and (through a workspace above the installation) the credentials under a name no mask knew
-    (measured). Writing in those directories goes on. Both arguments resolved. Not for the directories below
-    .git: a writable bind follows a link a command left in its source (measured: .git/worktrees as a link made
-    the folder above the workspace writable), and any command may make those."""
+    itself, outermost first. A mount point cannot be renamed or removed, but a directory above one can -- and the masks
+    are computed by path for each command: ``mv data d2`` would leave the next one the user store and the sessions under
+    a name no mask knows. Writing in those directories goes on. Both arguments resolved. Not for the directories below
+    .git, which any command may make: a writable bind follows a link left in its source."""
     between = {above for place in places for above in place.parents if root in above.parents}
     return [arg for directory in sorted(between, key=lambda p: (len(p.parts), str(p))) if os.path.isdir(directory)
             for arg in ("--bind", str(directory), str(directory))]

@@ -164,6 +164,38 @@ def test_a_walk_leaves_out_a_store_moved_to_a_name_of_its_own(install, monkeypat
     assert found == ["open.md"]
 
 
+def test_a_walk_leaves_out_what_a_linked_store_leads_to(install, tmp_path, monkeypatch):
+    """The settings name the links; the walk meets the folder and the file behind them, under their own names."""
+    from agent_system.config import environment
+    from plugins.file_ops.file_walk import walk_files
+
+    volume = tmp_path / "volume"
+    for file in ("kept/bob/s2.json", "accounts/people.sqlite", "accounts/people.sqlite-wal", "accounts/open.md"):
+        (volume / file).parent.mkdir(parents=True, exist_ok=True)
+        (volume / file).write_text("{}")
+    for link, target in ((tmp_path / "sessions", volume / "kept"), (tmp_path / "auth", volume / "accounts")):
+        if os.name == "nt":  # a junction: symbolic links are for administrators
+            import _winapi
+
+            _winapi.CreateJunction(str(target), str(link))
+        else:
+            link.symlink_to(target, target_is_directory=True)
+    monkeypatch.setenv("AGENT_SESSION_STORAGE_PATH", str(tmp_path / "sessions"))
+    monkeypatch.setattr(environment, "user_store", str(tmp_path / "auth" / "people.sqlite"))
+    assert {p.name for p in walk_files(volume, [])} == {"open.md"}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a symbolic link to a file")
+def test_the_files_a_linked_user_store_leads_to_may_be_private(install, tmp_path, monkeypatch):
+    from agent_system.config import environment
+
+    (tmp_path / "people.sqlite").write_text("hashes")
+    (tmp_path / "users-here.db").symlink_to(tmp_path / "people.sqlite")
+    monkeypatch.setattr(environment, "user_store", str(tmp_path / "users-here.db"))
+    for name in ("people.sqlite", "people.sqlite-wal", "users-here.db"):
+        assert is_secret(tmp_path / name) and path_sandbox.might_be_private(name), name
+
+
 def test_another_data_directory_leaves_the_installations_places_private(install, tmp_path, monkeypatch):
     """An eval run's child: its own data directory is fresh, the installation's users and sessions stay closed."""
     from agent_system.paths import DATA_DIR_ENV

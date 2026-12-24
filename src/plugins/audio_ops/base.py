@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import builtins
 import logging
 import math
@@ -14,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from agent_system.paths import data_path
 from agent_system.tools.schema_based import SchemaBasedToolServer
 from agent_system.utils.path_sandbox import remote_outside
+from agent_system.utils.proctree import in_thread, run_bounded
 
 from .errors import AudioOpsError
 from .ffmpeg import _PYDUB_TIMEOUT, SUPPORTED_FORMATS, _bound_pydub, export_audio
@@ -272,9 +272,9 @@ class AudioOpsBase(SchemaBasedToolServer):
             _PYDUB_TIMEOUT.reset(token)
 
     def _run(self, cmd: builtins.list[str]) -> subprocess.CompletedProcess:
-        """ffmpeg/ffprobe (worker thread); subprocess.run kills it on timeout."""
+        """ffmpeg/ffprobe (worker thread), ended at the timeout and held to the memory limit."""
         try:
-            return subprocess.run(cmd, capture_output=True, text=True, timeout=self.ffmpeg_timeout_seconds)
+            return run_bounded(cmd, timeout=self.ffmpeg_timeout_seconds)
         except subprocess.TimeoutExpired:
             raise self._timeout_error(cmd[0])
 
@@ -314,8 +314,8 @@ class AudioOpsBase(SchemaBasedToolServer):
         try:
             # Decoding stops after the limit: a small file of long silence
             # must not expand to gigabytes of PCM before any check could run.
-            audio = await asyncio.to_thread(self._pydub, AudioSegment.from_file, str(filepath), format=fmt,
-                                            duration=self.max_duration_seconds + 1)
+            audio = await in_thread(self._pydub, AudioSegment.from_file, str(filepath), format=fmt,
+                                    duration=self.max_duration_seconds + 1)
         except AudioOpsError:
             raise
         except FileNotFoundError:

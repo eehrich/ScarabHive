@@ -599,6 +599,20 @@ async def test_models_are_the_agents_the_web_ui_lists(tmp_path):
     assert [m.id for m in (await client(narrowed).models.list()).data] == ["writer"]
 
 
+async def test_a_single_pattern_without_brackets_is_one_pattern(tmp_path):
+    """Read letter by letter, ``wri*`` serves ``*`` and a blocked name blocks nothing."""
+    app, _ = build(tmp_path, ScriptedAgent("chat_agent"), ScriptedAgent("writer"), ScriptedAgent("wring"),
+                   agents="wri*", blocked_agents="wring")
+    assert [m.id for m in (await client(app).models.list()).data] == ["writer"]
+
+
+@pytest.mark.parametrize("key", ["agents", "blocked_agents"])
+def test_a_list_that_names_no_agent_is_refused_by_its_key(tmp_path, key):
+    """`{writer}` is a mapping to YAML: taken along, it blocks nobody."""
+    with pytest.raises(ValueError, match=f"^{key}: .* write a list"):
+        build(tmp_path, ScriptedAgent("writer"), **{key: {"writer": None}})
+
+
 # ------------------------------------------------------------------ chat completions
 
 async def test_chat_history_reaches_the_agent_as_earlier_turns(tmp_path):

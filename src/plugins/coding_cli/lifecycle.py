@@ -15,6 +15,7 @@ from typing import Optional, Sequence
 from agent_system.core.cancellation import get_cancellation_manager
 from agent_system.core.session_presence import alive
 from agent_system.auth.agent_access import operator_account
+from agent_system.utils.proctree import uninterrupted
 from plugins.mcp_client.auth import build_auth_headers
 # The transport names the MCP client dials by ("streaming" is HTTP, "http+sse" SSE); stdio and a typo are not
 # among them.
@@ -181,7 +182,8 @@ class RunLifecycle:
             with contextlib.suppress(OSError):
                 self._file(run_id, "mcp.json").unlink(missing_ok=True)
             if not prior and not room:     # the room stays: other runs work in it
-                git_worktree.remove_worktree(spec["path"], worktree, branch)
+                with uninterrupted():     # also when the call was cancelled
+                    git_worktree.remove_worktree(spec["path"], worktree, branch)
             raise
 
     def _start(self, run_id: str, task: str, mode: str, workdir: str, prior: Optional[dict], user_id: str,

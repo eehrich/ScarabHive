@@ -9,7 +9,22 @@ import math
 
 import pytest
 
-from agent_system.utils.params import as_bool, as_float, as_int, bool_param, flag_param, typed_params
+from agent_system.utils.params import (
+    as_bool, as_float, as_int, as_list, bool_param, flag_param, name_list, typed_params,
+)
+
+
+class TestNameList:
+    @pytest.mark.parametrize("value", [{"coder": None}, [{"coder": None}], 5, ["coder", 5], ["coder", None]],
+                             ids=["{coder}", "- coder:", "5", "- 5", "a dash alone"])
+    def test_what_is_no_name_is_refused_with_the_key_and_the_way_out(self, value):
+        """Taken along, it matches nobody: a blocked agent runs."""
+        with pytest.raises(ValueError, match="^blocked_agents: .* is no name -- write a list"):
+            name_list(value, "blocked_agents")
+
+    def test_names_are_a_list_one_may_stand_there_bare(self):
+        given = ["a", "b*"]
+        assert name_list(given, "k") == given and name_list("a*", "k") == ["a*"] and name_list(None, "k") == []
 
 
 class TestAsBool:
@@ -73,6 +88,21 @@ class TestAsFloat:
     @pytest.mark.parametrize("value", [True, "nan", math.inf, "x"])
     def test_unusable_is_the_default(self, value):
         assert as_float(value, 1.5) == 1.5
+
+
+class TestAsList:
+    @pytest.mark.parametrize("value", ["pytest *", 5, {"a": 1}])
+    def test_a_bare_value_is_a_list_of_one(self, value):
+        """`list("pytest *")` holds `*`: an allow list written without brackets allowed everything."""
+        assert as_list(value) == [value]
+
+    @pytest.mark.parametrize("value", [["a", "b"], ("a", "b"), iter(["a", "b"])], ids=["list", "tuple", "iterator"])
+    def test_a_list_keeps_its_entries(self, value):
+        assert as_list(value) == ["a", "b"]
+
+    def test_nothing_set_is_an_empty_list_of_its_own(self):
+        given = ["a"]
+        assert as_list(None) == [] and as_list(given) is not given
 
 
 BOOLEAN, INTEGER, NUMBER, STRING, ARRAY, OBJECT = (

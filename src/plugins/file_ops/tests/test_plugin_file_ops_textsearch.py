@@ -582,6 +582,66 @@ class TestBothEnginesAnswerAlike:
 
         assert hits == {"code.py"}
 
+    def test_the_sessions_are_no_hit_whatever_their_folder_is_called(self, tmp_path, search_engine, monkeypatch):
+        """AGENT_SESSION_STORAGE_PATH may name any folder: the walker knew only one called ``sessions``."""
+        (tmp_path / "conversations" / "bob").mkdir(parents=True)
+        (tmp_path / "conversations" / "bob" / "s2.json").write_text("needle of another user")
+        (tmp_path / "notes.md").write_text("needle")
+        monkeypatch.setenv("AGENT_SESSION_STORAGE_PATH", str(tmp_path / "conversations"))
+
+        grepped = textsearch.grep([tmp_path], "needle")
+        listed = textsearch.find_files([tmp_path], "**/*")
+
+        assert grepped["engine"] == search_engine
+        assert {Path(m["file_path"]).name for m in grepped["matches"]} == {"notes.md"}
+        assert {Path(f).name for f in listed["files"]} == {"notes.md"}
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="junctions are Windows-only")
+    def test_a_junction_leads_out_of_the_roots_on_no_python(self, tmp_path, search_engine, monkeypatch):
+        """Python 3.11 has neither os.path.isjunction nor DirEntry.is_junction, and calls a junction a plain folder."""
+        import _winapi
+
+        class Entry:
+            """An os.DirEntry as 3.11 has it."""
+            def __init__(self, entry):
+                self._entry = entry
+
+            def __getattr__(self, name):
+                if name == "is_junction":
+                    raise AttributeError(name)
+                return getattr(self._entry, name)
+
+            def __fspath__(self):
+                return self._entry.path
+
+        class Scan(list):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return None
+
+        class Os311:
+            def __getattr__(self, name):
+                return getattr(os, name)
+
+            @staticmethod
+            def scandir(path):
+                return Scan(map(Entry, os.scandir(path)))
+
+        root, outside = tmp_path / "root", tmp_path / "outside"
+        root.mkdir(), outside.mkdir()
+        (outside / "private.txt").write_text("needle")
+        (root / "own.txt").write_text("needle")
+        _winapi.CreateJunction(str(outside), str(root / "way_out"))
+        monkeypatch.delattr(os.path, "isjunction", raising=False)
+        monkeypatch.setattr(file_walk, "os", Os311())
+
+        result = textsearch.grep([root], "needle")
+
+        assert result["engine"] == search_engine
+        assert {Path(m["file_path"]).name for m in result["matches"]} == {"own.txt"}
+
 
 class TestReviewRoundOfTheEngines:
     """12.11.2026: what the review of the two engines found, each probed on both."""

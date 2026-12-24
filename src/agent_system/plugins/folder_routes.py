@@ -26,7 +26,8 @@ from typing import Any, Iterable
 from fastapi import HTTPException, Query, Request
 
 from agent_system.plugins.agent_tasks import admin_of
-from agent_system.utils.path_sandbox import PathSandbox, PathSandboxDenied, might_be_private, private_folders
+from agent_system.utils.path_sandbox import (PathSandbox, PathSandboxDenied, might_be_private, private_folders,
+                                             private_names)
 
 MAX_DIRS = 1000  # folders listed in one answer; more are cut and the answer says so
 
@@ -91,6 +92,7 @@ class FolderRoutes:
         dirs: list[dict[str, Any]] = []
         found: list[dict[str, Any]] = []  # the files, when asked for
         private = private_folders()  # once for the listing: resolving each entry fully cost ten times the walk
+        names = private_names() if files else None
         for entry in entries:
             try:
                 if entry.name.startswith("."):
@@ -100,7 +102,7 @@ class FolderRoutes:
                         size = entry.stat(follow_symlinks=False).st_size
                         if _is_link(entry):  # a file it links to may lie anywhere: only one inside the roots
                             size = sandbox.resolve(entry.path).stat().st_size   # the size of what it links to
-                        elif might_be_private(entry.name):  # a secrets file, the user store: refused, not listed
+                        elif might_be_private(entry.name, names):  # a secrets file, the user store: refused, not listed
                             sandbox.resolve(entry.path)
                         found.append({"name": entry.name, "path": entry.path, "size": size})
                     continue

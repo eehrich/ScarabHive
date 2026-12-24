@@ -23,6 +23,7 @@ from typing import Any, Collection, Mapping, Optional, Sequence
 
 import yaml
 
+from agent_system import process_limits
 from agent_system.paths import relocate_data_paths, set_config_data_dir
 
 from . import environment
@@ -136,8 +137,9 @@ def load_settings(config_path: Optional[str] = None, *, reload: bool = False,
     if environ is not None:
         _take_over_secrets(environ)
     environment.user_store = cfg.auth.database_path
-    if not reload:  # a new archive path waits for the restart: until then the running archive's is the private one
+    if not reload:  # both wait for the restart; until then the running archive's path is the private one
         environment.session_archive = str(cfg.session_archive.archive_path or "")
+        process_limits.use_loaded(cfg.processes.memory_limit_gb)
     return cfg
 
 

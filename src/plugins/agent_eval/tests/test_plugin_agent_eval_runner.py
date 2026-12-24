@@ -121,6 +121,32 @@ def test_python_in_a_setup_is_the_runners_interpreter(tmp_path, monkeypatch):
     assert seen[0][3] == ["py.txt"], seen
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS enforces no memory limit")
+@pytest.mark.parametrize("own, suites, allocates", [(0.25, 0, True), (0.25, 4, True), (4, 0.25, False)])
+def test_the_suites_memory_limit_holds_its_processes(tmp_path, monkeypatch, own, suites, allocates):
+    """Not the runner's, fixed before: a job around the run would hold it to that one, whatever the run reads."""
+    from agent_system import process_limits
+
+    monkeypatch.setattr(runner, "_agent_run", _stand_in())
+    setup = f'"{sys.executable}" -c "import time; time.sleep(1); bytearray({2**29})"'
+    path = _suite(tmp_path, f"""
+        name: s
+        agent: a
+        config: {{processes: {{memory_limit_gb: {suites}}}}}
+        tasks:
+          - {{id: t1, input: x, setup: {json.dumps(setup)}, check: {{expect: {{contains: [ok]}}}}}}
+    """)
+    monkeypatch.setattr(process_limits, "_loaded_gb", own)
+    process_limits.memory_limit_bytes.cache_clear()
+    try:
+        assert process_limits.memory_limit_bytes() == own * 2**30
+        records = _records(runner.run_suite(path, progress=lambda _: None))
+        assert records[0]["status"] == ("done" if allocates else "setup_failed"), records
+        assert process_limits.memory_limit_bytes() == own * 2**30, "the runner's own is back"
+    finally:
+        process_limits.memory_limit_bytes.cache_clear()
+
+
 def test_a_failed_setup_starts_none_of_its_runs(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "_agent_run", _stand_in())
     path = _suite(tmp_path, f"""

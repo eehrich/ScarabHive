@@ -82,12 +82,15 @@ def config_layer(suite: Suite) -> Dict[str, Any]:
 
 @contextlib.contextmanager
 def layered(suite: Suite) -> Iterator[None]:
-    """The suite's configuration layer in place in this process (its checks load settings), and put back after."""
+    """The suite's configuration layer in place in this process (its checks load settings; the processes it starts get
+    the layer's memory limit), and put back after."""
+    from agent_system import process_limits
     from agent_system.config import layers
 
     before, layers.process_layer = layers.process_layer, config_layer(suite)
     try:
-        yield
+        with process_limits.loaded_anew():
+            yield
     finally:
         layers.process_layer = before
 

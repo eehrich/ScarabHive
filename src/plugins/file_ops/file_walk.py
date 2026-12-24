@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 from typing import Callable, Iterator, List, Optional, Sequence, Tuple
 
+from agent_system.utils.path_sandbox import is_link
+
 from . import walk_rules
 from .search_globs import _is_excluded
 from .walk_rules import IGNORE_FILES, IgnoreChain, _below, _chain_for, _hidden, _ignored, _prefix
@@ -61,6 +63,7 @@ def walk_files(
     every later change as a moved mtime.
     """
     protected = set(protected)
+    private = walk_rules.private_names()
     # (directory, the root its entries are judged against, the ignore files above it)
     stack: List[Tuple[Path, Path, IgnoreChain]] = [(root, root, ())]
     while stack:
@@ -85,10 +88,7 @@ def walk_files(
             name = entry.name
             try:
                 is_dir = entry.is_dir(follow_symlinks=False)
-                # is_junction exists from Python 3.12; junctions only
-                # exist on Windows.
-                junction = getattr(entry, "is_junction", None)
-                if is_dir and junction is not None and junction():
+                if is_dir and is_link(entry):  # a junction
                     continue
                 rel = _below(base_prefix, entry.path)
                 if ((not include_hidden and _hidden(name, entry))
@@ -103,7 +103,7 @@ def walk_files(
                             (sub, sub, ()) for sub in _outermost_below(path, protected))
                     continue
                 path = Path(entry.path)
-                if walk_rules.might_be_private(name) and walk_rules.is_secret(path):
+                if walk_rules.might_be_private(name, private) and walk_rules.is_secret(path):
                     continue  # config/*.env, data/users.db, data/sessions: never read or listed
                 if is_dir:
                     if on_directory is not None:

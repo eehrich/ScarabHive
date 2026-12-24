@@ -23,6 +23,7 @@ from agent_system.core.cancellation import SHUTDOWN
 from agent_system.paths import data_path
 from agent_system.services.user_data import register_user_data_holder
 from agent_system.tools.schema_based import SchemaBasedToolServer
+from agent_system.utils.params import name_list
 
 from . import kinds as _kinds  # noqa: F401  -- registers the built-in activity kinds
 from .engine.journal import TERMINAL_STATUSES, RunStore, resumable_failure
@@ -124,7 +125,7 @@ class StateGraphServer(SchemaBasedToolServer):
         self.machine_dirs, self.writable_dirs = machine_dirs(server_config)
         self.runs_db = str(getattr(server_config, "runs_db", None) or data_path("stategraph", "runs.db"))
         self.runner_agent = str(getattr(server_config, "runner_agent", None) or DEFAULT_RUNNER)
-        self.allowed_users = [str(u) for u in (getattr(server_config, "allowed_users", None) or [])]
+        self.allowed_users = name_list(getattr(server_config, "allowed_users", None), "allowed_users")
         raw_inject = getattr(server_config, "inject_params", None) or {}
         self.inject_params = {str(k): dict(v) for k, v in raw_inject.items() if isinstance(v, dict)}
         self.default_max_wait = float(getattr(server_config, "default_max_wait", None) or 600)

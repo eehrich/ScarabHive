@@ -885,6 +885,13 @@ def _reset_all_global_state():
     except ImportError:
         pass
 
+    # The secrets files of every configuration a test loaded stay private as long as the process runs, and a coding
+    # run gets a deny rule for each: after a hundred of them no command line was short enough for Windows
+    environment = sys.modules.get("agent_system.config.environment")
+    if environment is not None:
+        environment._named_files.clear()
+        environment._other_files.clear()
+
     # Sessions a test left locked: a run is refused while any agent's tracker holds its session for another run,
     # and the tracker of an earlier test lives on until the garbage collector takes its agent
     session_tree = sys.modules.get("agent_system.servers.agent.components.session_tree")

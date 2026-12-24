@@ -6,8 +6,8 @@ token:
 
 - **Between projects, and from the installation's private files, the accounts separate.** Each project folder denies
   a group of all other projects' accounts, the private places deny all of them. Windows keeps accounts apart, and
-  their processes with them; one account for all projects did not hold (measured: the memory of the neighbour's
-  process read and written).
+  their processes with them; with one account for all projects, one's commands could read and write the memory of
+  the neighbour's process.
 - **Outside its folders a command writes nothing**: a write must also be allowed to the project's SID, which only its
   folders name. This second line does not hold against a targeted attack: a command still running can take over the
   next one's start (windows_sandbox_starter.py) and is then the account without this limit.
@@ -196,8 +196,8 @@ class State:
             found += [f"(A;{_BELOW};{_MODIFY};;;{sid})" for sid in (project.account_sid, self.project_sid(project))]
         found += [f"(A;{_BELOW};{_READ};;;{project.account_sid})" for project in self.projects
                   if folder in project.readable and project not in writers]
-        # What a command makes is its account's. That account may change the rights of those files: taking this away
-        # (OWNER RIGHTS) also kept Python from making a temporary directory, which it then tries for ever (measured).
+        # What a command makes is its account's, which may change the rights of those files. Taking that away (OWNER
+        # RIGHTS) would keep Python from making a temporary directory, which it then tries for ever.
         found += [self._server_entry] if writers else []
         return found + [ace for ace in self.kept.get(folder, []) if _normal(ace) not in map(_normal, found)]
 
@@ -396,7 +396,7 @@ def with_entries(dacl: str, ours: Callable[[str], bool], entries: Sequence[str])
 
 @functools.lru_cache(maxsize=1)
 def _advapi32() -> Any:
-    a = getattr(C, "WinDLL")("advapi32", use_last_error=True)  # noqa: B009 - Windows only, and mypy reads this anywhere
+    a = getattr(C, "WinDLL")("advapi32", use_last_error=True)  # getattr: Windows only, and mypy reads this anywhere
     p, d, s = C.c_void_p, W.DWORD, W.LPCWSTR
     for function, result, arguments in (
             (a.GetNamedSecurityInfoW, d, [s, C.c_int, d, p, p, p, p, p]),
@@ -414,21 +414,21 @@ def _advapi32() -> Any:
             (a.LsaRemoveAccountRights, C.c_ulong, [p, p, C.c_ubyte, p, C.c_ulong]),
             (a.LsaNtStatusToWinError, d, [C.c_ulong])):
         function.restype, function.argtypes = result, arguments
-    a.free = getattr(C, "WinDLL")("kernel32").LocalFree  # noqa: B009
+    a.free = getattr(C, "WinDLL")("kernel32").LocalFree
     a.free.restype, a.free.argtypes = p, [p]
     return a
 
 
 def _require(code: int, doing: str) -> None:
     if code:
-        error = SandboxSetupError(f"could not {doing}: error {code}, {getattr(C, 'FormatError')(code)}")  # noqa: B009
+        error = SandboxSetupError(f"could not {doing}: error {code}, {getattr(C, 'FormatError')(code)}")
         error.code = code
         raise error
 
 
 def _done(result: Any, doing: str) -> None:
     if not result:
-        _require(getattr(C, "get_last_error")() or 1, doing)  # noqa: B009
+        _require(getattr(C, "get_last_error")() or 1, doing)
 
 
 def _text(convert: Any, value: Any, *arguments: Any) -> str:
@@ -447,7 +447,7 @@ def read_dacl(path: Path | str) -> str:
 
 @functools.lru_cache(maxsize=1)
 def _kernel32() -> Any:
-    k = getattr(C, "WinDLL")("kernel32", use_last_error=True)  # noqa: B009
+    k = getattr(C, "WinDLL")("kernel32", use_last_error=True)
     p, d = C.c_void_p, W.DWORD
     for function, result, arguments in (
             (k.CreateFileW, p, [W.LPCWSTR, d, d, p, d, d, p]), (k.CloseHandle, W.BOOL, [p]),
@@ -756,12 +756,12 @@ _HIDDEN = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccount
 
 
 def _net(function: str, *arguments: Any, doing: str, unless: Sequence[int] = ()) -> None:
-    code = getattr(getattr(C, "WinDLL")("netapi32"), function)(None, *arguments)  # noqa: B009
+    code = getattr(getattr(C, "WinDLL")("netapi32"), function)(None, *arguments)
     _require(0 if code in unless else code, doing)
 
 
 def is_administrator() -> bool:
-    return bool(getattr(C, "windll").shell32.IsUserAnAdmin())  # noqa: B009
+    return bool(getattr(C, "windll").shell32.IsUserAnAdmin())
 
 
 def account_sid(account: str) -> str:
@@ -805,7 +805,7 @@ class _Process(C.Structure):  # WTS_PROCESS_INFOW
 
 def _processes_of(sids: Collection[str]) -> list[int]:
     """The processes of accounts. By SID: taskkill's filter looks every process's name up, which takes minutes."""
-    wts = getattr(C, "WinDLL")("wtsapi32", use_last_error=True)  # noqa: B009
+    wts = getattr(C, "WinDLL")("wtsapi32", use_last_error=True)
     wts.WTSEnumerateProcessesW.argtypes = [C.c_void_p, W.DWORD, W.DWORD, C.c_void_p, C.c_void_p]
     wts.WTSFreeMemory.argtypes, wts.WTSFreeMemory.restype = [C.c_void_p], None
     found, count = C.POINTER(_Process)(), W.DWORD()
@@ -901,7 +901,7 @@ def refused_folder(path: Path | str) -> str:
                 _inside(profile / data, path) for data in ("AppData/Local", "AppData/Roaming")):
             return f"{path} holds a user's keys, or the data of all their programs"
     flags = W.DWORD()
-    known = getattr(C, "WinDLL")("kernel32").GetVolumeInformationW(  # noqa: B009
+    known = getattr(C, "WinDLL")("kernel32").GetVolumeInformationW(
         C.c_wchar_p(path.anchor), None, 0, None, None, C.byref(flags), None, 0)
     if not known or not flags.value & 0x8:  # FILE_PERSISTENT_ACLS
         return f"the drive of {path} keeps no access rights (FAT, exFAT)"

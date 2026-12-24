@@ -1096,6 +1096,28 @@ def test_an_empty_manager_list_counts_as_unset(store, tmp_path):
     assert spawn(store, "critic", "open_sam")["allowed"] is True
 
 
+@pytest.mark.parametrize("value", ["{critic}", "[critic: ]"])
+def test_a_manager_whose_list_names_no_agent_is_shown_with_the_reason(store, tmp_path, value):
+    """It does not load; the editor is where that is looked for."""
+    path = plugins_file(tmp_path)
+    path.write_text(path.read_text(encoding="utf-8").replace("blocked_agents: [critic]", f"blocked_agents: {value}"),
+                    encoding="utf-8")
+    row = spawn(store, "writer", "open_sam")
+    assert not row["allowed"] and row["rule"].startswith("blocked_agents: ") and "write a list" in row["rule"]
+    before = path.read_bytes()
+    with pytest.raises(StoreError) as refused:
+        store.set_spawnable("writer", "open_sam", False, version_of(before), dry_run=False)
+    assert refused.value.status == 400 and "blocked_agents" in str(refused.value) and path.read_bytes() == before
+
+
+def test_an_agent_is_deleted_beside_a_manager_whose_list_names_no_agent(store, tmp_path):
+    path = plugins_file(tmp_path)
+    path.write_text(path.read_text(encoding="utf-8").replace('allowed_agents: ["*"]', "allowed_agents: [critic: ]"),
+                    encoding="utf-8")
+    result = store.delete("helper", store.version("helper"), dry_run=True)
+    assert result["diff"] and result["notes"] == ["team_sam still lists helper in allowed_agents"]
+
+
 def test_a_manager_list_that_is_no_list_is_left_alone(store, tmp_path):
     path = plugins_file(tmp_path)
     path.write_text(path.read_text(encoding="utf-8").replace('allowed_agents: ["*"]', 'allowed_agents: "*"'),

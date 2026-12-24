@@ -116,7 +116,8 @@ passed @{tt}wake: false@{utt}. A run whose
 watch ended early (a broken status channel) is answered as still going too:
 only an end on disk is answered in full. Stopping the turn before the call
 has answered -- while it waits or while its answer goes out -- stops the run
-too, and so does the end of the process the call waited in (a crash, a
+too -- one still making its worktree ends that git and takes the worktree
+back --, and so does the end of the process the call waited in (a crash, a
 restart): its caller got no run id and may have gone on without it. A
 plugin stopped while the call waits stops the run as well -- unless its
 process has ended already, whose own end stands -- and that call answers

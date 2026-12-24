@@ -11,6 +11,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from agent_system.utils.proctree import end_tree, popen
+
 from .errors import AudioOpsError
 
 # Supported audio formats
@@ -30,8 +32,8 @@ _PYDUB_TIMEOUT: contextvars.ContextVar[float | None] = contextvars.ContextVar("a
 def _timed_popen(*args: Any, **kwargs: Any) -> Any:
     # subprocess.Popen is looked up per call and wrapped, not subclassed:
     # whoever replaced it (a test harness) still gets the timeout applied.
-    process = subprocess.Popen(*args, **kwargs)
     limit = _PYDUB_TIMEOUT.get()
+    process = subprocess.Popen(*args, **kwargs) if limit is None else popen(*args, **kwargs)
     if limit is not None:
         communicate = process.communicate
 
@@ -39,7 +41,7 @@ def _timed_popen(*args: Any, **kwargs: Any) -> Any:
             try:
                 return communicate(input, timeout if timeout is not None else limit)
             except subprocess.TimeoutExpired:
-                process.kill()  # ffmpeg starts no child processes (measured)
+                end_tree(process)
                 communicate()
                 raise
 

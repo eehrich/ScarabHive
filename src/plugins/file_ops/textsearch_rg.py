@@ -11,6 +11,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
+from agent_system.utils.path_sandbox import is_link
 
 from . import walk_rules
 from .line_regex import RegexTooSlow
@@ -239,6 +240,7 @@ class _HitFilter:
         # it reads -- one lstat per listed file was most of a listing's cost.
         self._file_links = file_links
         self._closed: Dict[str, bool] = {}
+        self._private = walk_rules.private_names()
 
     def __call__(self, rel: str) -> Optional[Path]:
         """The absolute path when the walker would have yielded it, else None."""
@@ -254,7 +256,7 @@ class _HitFilter:
         path = Path(full)
         # As cheap as the walker's test: a name that cannot be private is not
         # resolved. The private folders inside the scope are excluded by glob.
-        if any(walk_rules.might_be_private(part) for part in parts) and walk_rules.is_secret(path):
+        if any(walk_rules.might_be_private(part, self._private) for part in parts) and walk_rules.is_secret(path):
             return None
         directory = self._scope_prefix
         for part in parts[:-1]:
@@ -270,10 +272,8 @@ class _HitFilter:
         known = self._closed.get(directory)
         if known is None:
             bare = directory.rstrip(os.sep)
-            junction = getattr(os.path, "isjunction", None)
-            known = (os.path.islink(bare) or bool(junction and junction(bare))
-                     or (not self._include_hidden and _hidden(os.path.basename(bare), path=Path(bare))))
-            self._closed[directory] = known
+            known = self._closed[directory] = (
+                is_link(bare) or (not self._include_hidden and _hidden(os.path.basename(bare), path=Path(bare))))
         return known
 
 

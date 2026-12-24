@@ -12,7 +12,16 @@ from plugins.sub_agent_manager.server import SubAgentManagerServer
 from plugins.sub_agent_manager import execution as sam_execution
 from plugins.sub_agent_manager import waking as sam_waking
 from agent_system.config import AgentSystemConfig, ToolServerConfig
+from agent_system.config.settings import get_tool_server_config, load_settings
 from agent_system.servers.agent.components.session_tracking import SessionTracker
+
+
+def written(tmp_path, *lines):
+    """A manager's entry as the loader hands it over, from YAML."""
+    path = tmp_path / "config.yaml"
+    path.write_text("plugins:\n  servers:\n    team:\n      type: sub_agent_manager\n      enabled: true\n"
+                    + "".join(f"      {line}\n" for line in lines), encoding="utf-8")
+    return get_tool_server_config("team", load_settings(str(path)))
 
 
 @pytest.fixture
@@ -111,6 +120,50 @@ class TestAgentFiltering:
         assert server._is_agent_allowed("coding_helper") is True
         assert server._is_agent_allowed("test_runner") is True
         assert server._is_agent_allowed("web_research_agent") is False
+
+    @pytest.mark.parametrize("reloaded", [False, True])
+    def test_a_single_name_without_brackets_is_one_entry(self, server, mock_config, reloaded):
+        """Read letter by letter, ``coding_*`` allows ``*`` and a blocked name blocks nothing."""
+        config = ToolServerConfig(type="sub_agent_manager", enabled=True,
+                                  allowed_agents="coding_*", blocked_agents="coding_admin")
+        if reloaded:
+            server.reload_config(config)
+        else:
+            server = SubAgentManagerServer(name="one", system_config=mock_config, server_config=config)
+        assert server._is_agent_allowed("coding_agent") is True
+        assert server._is_agent_allowed("web_research_agent") is False
+        assert server._is_agent_allowed("coding_admin") is False
+
+    @pytest.mark.parametrize("key, value", [
+        ("blocked_agents", "{admin_agent}"), ("blocked_agents", "{admin_agent: }"), ("allowed_agents", "5"),
+        ("allowed_agents", "[coder: ]"), ("advanced_create_only_agents", "{writer}"),
+        ("advanced_continue_only_agents", "[7]"),
+        ("phase_agents.planning", "{planner}")])
+    def test_a_list_that_names_no_agent_is_refused_by_its_key(self, server, mock_config, tmp_path, key, value):
+        """`{admin_agent}` is a mapping to YAML: taken along, it blocks nobody."""
+        line = f"phase_filtering: {{phase_agents: {{planning: {value}}}}}" if "." in key else f"{key}: {value}"
+        config = written(tmp_path, line, "max_nesting_depth: 2")
+        with pytest.raises(ValueError, match=f"^{key}: .* write a list"):
+            SubAgentManagerServer("team", mock_config, config)
+        before = server.server_config
+        with pytest.raises(ValueError, match=f"^{key}: "):
+            server.reload_config(config)
+        assert server.server_config is before and server.max_nesting_depth == 5, "a refused reload took half of it"
+
+    @pytest.mark.parametrize("key", ["advanced_create_only_agents", "advanced_continue_only_agents"])
+    def test_a_single_agent_without_brackets_is_guarded(self, server, mock_config, tmp_path, key):
+        config = written(tmp_path, f"{key}: writer")
+        assert getattr(SubAgentManagerServer("team", mock_config, config), key) == {"writer"}
+        server.reload_config(config)
+        assert getattr(server, key) == {"writer"}
+
+    def test_a_single_agent_without_brackets_is_the_phase_s_only_one(self, mock_config, tmp_path):
+        """Read as text, ``plan_writer`` holds ``writer``."""
+        config = written(tmp_path, "phase_filtering: {enabled: true, phase_agents: {planning: plan_writer}}")
+        phase = SubAgentManagerServer("team", mock_config, config)
+        phase._get_current_phase = lambda params: "planning"
+        allowed = phase._get_phase_allowed_agents({})
+        assert [name for name in ("plan_writer", "writer") if phase._is_agent_allowed_for_phase(name, allowed)] == ["plan_writer"]
 
 
 class TestUnifiedHandler:
@@ -1375,6 +1428,18 @@ class TestAllowAdvancedModelGate:
     def test_server_default_is_true(self, server):
         # Existing instances without a config entry behave unchanged.
         assert server.allow_advanced_model is True
+
+    @pytest.mark.parametrize("line, allowed", [
+        ("max_nesting_depth: 5", True), ("allow_advanced_model: true", True), ("allow_advanced_model: 'yes'", True),
+        ("allow_advanced_model: 'false'", False), ("allow_advanced_model: ''", False),
+        ("allow_advanced_model: ${UNSET_IN_THIS_TEST}", False), ("allow_advanced_model: maybe", False),
+        ("allow_advanced_model: 2", False)])
+    def test_only_a_clear_yes_or_no_key_lets_the_caller_ask(self, server, mock_config, tmp_path, line, allowed):
+        config = written(tmp_path, line)
+        assert SubAgentManagerServer("team", mock_config, config).allow_advanced_model is allowed
+        server.allow_advanced_model = not allowed
+        server.reload_config(config)
+        assert server.allow_advanced_model is allowed
 
 
 class TestAdvancedCreateOnlyAgents:

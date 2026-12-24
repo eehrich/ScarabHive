@@ -11,8 +11,12 @@ YAML settings arrive as whatever the operator typed. One reading for every plugi
 - ``as_int``   -- an int, a whole float or its text (``"20"``, ``"20.0"``);
   never a bool, never inf/nan, no OverflowError; optionally clamped.
 - ``as_float`` -- a finite number or its text; never a bool; optionally clamped.
+- ``as_list``  -- the entries of a list; one value may stand there bare. Read as
+  a list, text is its letters: an allow list ``pytest *`` would hold ``*``.
+- ``name_list`` -- ``as_list`` for a setting that guards something: what is no
+  text is refused. ``{agent}``, a mapping to YAML, would block nobody.
 
-Each takes a ``default`` for "not given" (None or blank text). For a value that
+The first three take a ``default`` for "not given" (None or blank text). For a value that
 is given but unusable, ``strict=True`` raises a ValueError naming ``name``
 (the message a model can act on); otherwise the default is returned.
 """
@@ -20,7 +24,7 @@ from __future__ import annotations
 
 import json
 import math
-from typing import Any, Dict, Optional, TypeVar
+from typing import Any, Dict, Iterable, List, Mapping, Optional, TypeVar
 
 _TRUE = frozenset(("true", "1", "yes", "on"))
 _FALSE = frozenset(("false", "0", "no", "off"))
@@ -111,6 +115,28 @@ def as_float(value: Any, default: _D, *, low: Optional[float] = None,
     if number is None or not math.isfinite(number):
         return _unusable(name, "a finite number", value, strict, default)
     return _clamp(number, low, high)
+
+
+def as_list(value: Any) -> List[Any]:
+    """The entries of a list setting, none for None; see the module docstring."""
+    if value is None:
+        return []
+    if isinstance(value, Iterable) and not isinstance(value, (str, bytes, Mapping)):
+        return list(value)
+    return [value]
+
+
+def name_list(value: Any, key: str) -> List[str]:
+    """The names a configuration lists under *key*, none for None; see the module docstring.
+
+    Raises:
+        ValueError: an entry that is no text, naming *key* and what to write.
+    """
+    names = as_list(value)
+    for entry in names:
+        if not isinstance(entry, str):
+            raise ValueError(f"{key}: {entry!r} is no name -- write a list, one '- name' per line (a number in quotes)")
+    return names
 
 
 def typed_params(params: Dict[str, Any], schema: Any) -> Dict[str, Any]:

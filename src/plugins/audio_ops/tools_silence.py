@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from pathlib import Path
 from typing import Any
+
+from agent_system.utils.proctree import in_thread
 
 from .base import AudioOpsBase
 from .errors import AudioOpsError
@@ -73,7 +74,7 @@ class SilenceTools(AudioOpsBase):
                 "-f", "null", "-"
             ]
             
-            result = await asyncio.to_thread(self._run, detect_cmd)
+            result = await in_thread(self._run, detect_cmd)
 
             # Check ffmpeg succeeded - otherwise an empty match list would
             # incorrectly report "no silences" for a broken/unreadable file.
@@ -84,7 +85,7 @@ class SilenceTools(AudioOpsBase):
                     details={"returncode": result.returncode, "source_file": source_file}
                 )
 
-            file_end = (await asyncio.to_thread(probe_duration, source_path, self._run)
+            file_end = (await in_thread(probe_duration, source_path, self._run)
                         if open_silence(result.stderr) else None)
             silences = [{"start": start, "end": end, "duration": duration}
                         for start, end, duration in parse_silences(result.stderr, file_end)]
@@ -189,7 +190,7 @@ class SilenceTools(AudioOpsBase):
                 "-f", "null", "-"
             ]
             
-            result = await asyncio.to_thread(self._run, detect_cmd)
+            result = await in_thread(self._run, detect_cmd)
 
             # Check ffmpeg succeeded - otherwise an empty match list would
             # incorrectly report "no silences" for a broken/unreadable file.
@@ -201,7 +202,7 @@ class SilenceTools(AudioOpsBase):
                 )
 
             # The duration only when it is needed: a silence to the end or one to compress.
-            total_duration = (await asyncio.to_thread(probe_duration, source_path, self._run)
+            total_duration = (await in_thread(probe_duration, source_path, self._run)
                               if needs_duration(result.stderr, max_silence) else None)
             silences = parse_silences(result.stderr, total_duration)
 
@@ -209,7 +210,7 @@ class SilenceTools(AudioOpsBase):
                 # No silences found, just copy file
                 if status:
                     await status.progress("No silences detected, copying file...")
-                copied = await asyncio.to_thread(encode_into, dest_path, [
+                copied = await in_thread(encode_into, dest_path, [
                     "ffmpeg", "-y", "-i", str(source_path), *codec_args
                 ], self._run)
                 if copied.returncode != 0:
@@ -233,7 +234,7 @@ class SilenceTools(AudioOpsBase):
                 # No silences exceed threshold, copy file
                 if status:
                     await status.progress("No silences exceed max duration, copying file...")
-                copied = await asyncio.to_thread(encode_into, dest_path, [
+                copied = await in_thread(encode_into, dest_path, [
                     "ffmpeg", "-y", "-i", str(source_path), *codec_args
                 ], self._run)
                 if copied.returncode != 0:
@@ -274,7 +275,7 @@ class SilenceTools(AudioOpsBase):
             ]
             
             ffmpeg_cmd.extend(codec_args)
-            result = await asyncio.to_thread(encode_into, dest_path, ffmpeg_cmd, self._run)
+            result = await in_thread(encode_into, dest_path, ffmpeg_cmd, self._run)
             
             if result.returncode != 0:
                 raise AudioOpsError(
@@ -282,7 +283,7 @@ class SilenceTools(AudioOpsBase):
                     error_type="ProcessingError"
                 )
             
-            new_duration = await asyncio.to_thread(probe_duration, dest_path, self._run) or 0.0
+            new_duration = await in_thread(probe_duration, dest_path, self._run) or 0.0
             
             time_saved = total_duration - new_duration
             

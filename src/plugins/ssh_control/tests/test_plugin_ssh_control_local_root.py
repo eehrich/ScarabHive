@@ -193,6 +193,16 @@ async def test_a_windows_device_name_is_refused(root):
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(os.name != "nt", reason="streams exist on Windows only")
+async def test_a_download_into_a_stream_is_refused(root):
+    """It reports success, and the folder shows an empty file."""
+    tool_server, opened = build(root)
+    with pytest.raises(PermissionError, match="':'"):
+        await download(tool_server, "notes.txt:hidden")
+    assert opened == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("blank", ["", "   "])
 async def test_a_blank_local_root_is_unset(blank):
     """"  " resolved to the project root on Windows: config/ and src/ open to both tools."""

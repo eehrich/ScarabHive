@@ -34,60 +34,21 @@ from .sandbox_git import _git_binds, _pinned
 if TYPE_CHECKING:  # process_sandbox imports this module
     from .process_sandbox import ProcessSandbox
 
-#: What a process reads under ``readable_roots`` besides them: the system's own
-#: directories -- Codex's list (``LINUX_PLATFORM_DEFAULT_READ_ROOTS``), system
-#: paths only, so that it opens no user data. Those that exist.
+#: What a process reads under ``readable_roots`` besides them: the system's own directories (Codex's
+#: ``LINUX_PLATFORM_DEFAULT_READ_ROOTS``), those that exist. No user data lies there.
 _PLATFORM_READ_ROOTS = ("/bin", "/sbin", "/usr", "/etc", "/lib", "/lib64", "/nix/store",
                         "/run/current-system/sw")
 
 
 class _Bubblewrap:
-    """Linux confinement via ``bwrap``.
+    """Linux confinement via ``bwrap``: the whole mechanism is the argv we prepend.
 
-    Chosen because it needs no native code of ours: the whole mechanism is the
-    argv we prepend. Everything is mounted read-only, then the workspace is
-    re-bound writable on top — bwrap applies binds in order, so the later
-    writable bind wins over the earlier read-only one.
+    bwrap applies binds in order, a later one wins: everything read-only, the workspace writable on top, in it the
+    ``.git`` read-only again -- under ``git_writable`` bound onto itself, and what in it runs code read-only
+    (``_git_protected``). A mount point cannot be renamed or removed, so no prepared directory can take its place. Only
+    what exists at spawn time is covered: a ``.git`` created later is not.
 
-    ``--new-session`` takes the sandbox off the caller's terminal. Without it
-    a confined process can push keystrokes into that terminal (the TIOCSTI
-    ioctl, CVE-2017-5226), and whatever reads the terminal next -- the CLI's
-    prompt, the user's shell -- runs them unconfined. Measured under Seatbelt,
-    where the profile now forbids that ioctl; bwrap(1) names this flag as the
-    fix. The price: the command no longer shares the caller's process group,
-    so a Ctrl+C at the terminal reaches bwrap alone. ``--die-with-parent``
-    passes that on to the command itself (bash), not to what bash started --
-    those outlive it as orphans, still confined, as they outlive a timeout's
-    kill of bash in every mode. ``--unshare-pid`` closes that too: the
-    command then runs below a pid 1 of bwrap's own that dies with bwrap, and
-    when a pid namespace loses its pid 1 the kernel ends everything in it --
-    a Ctrl+C or a timeout's kill takes the whole tree along. The command sees
-    its own processes only (``--proc`` mounts the namespace's /proc), so
-    ``ps`` or ``kill`` inside cannot reach the user's other processes; the
-    terminal needs nothing from there, it signals the bwrap pid it spawned.
-
-    ``--cap-drop ALL`` for a server that runs as root: bwrap leaves root its
-    capabilities, and with them a command unmounted the masks, remounted the
-    root writable and wrote wherever it liked (measured). Root also gets
-    ``--unshare-user --disable-userns`` (bwrap 0.8; an older one fails the
-    probe): in a user namespace of its own a command had them all back, and a
-    fresh /proc and /sys to set the kernel with (measured). Without them root
-    has the rights of the files' owner, so another user's workspace cannot be
-    written: a mode that was asked for refuses there, the default runs
-    unconfined and says so, as it does where the probe fails because the
-    installation lies in another user's private folder. The
-    kernel settings in /proc belong to root by uid, so they are bound read-only
-    (see ``_kernel_settings``). What is left to root is what it may ASK of the
-    host's services over their sockets (systemd, docker): do not run the server
-    as root where a command is not trusted.
-
-    In workspace-write the workspace's ``.git`` is bound read-only again on
-    top; under ``git_writable`` it is bound onto itself instead, and what in it
-    runs code read-only (see ``_git_protected``). Either way it is a mount
-    point: it cannot be renamed or removed, so no prepared directory can take
-    its place. Only what exists at
-    spawn time is covered: a ``.git`` created later (``git init`` at the root)
-    is not -- Seatbelt refuses that one by path.
+    Why each option is there, and what is left to a server that runs as root: docs/_arch_process_sandbox.md.
     """
 
     name = "bubblewrap"
@@ -98,9 +59,9 @@ class _Bubblewrap:
         self._network_problem: str | None = None
 
     def network_problem(self) -> str:
-        """Empty where a command without network runs on this host, else why not (no network namespaces,
-        a bwrap without ``--seccomp``): asked by running one, at the first such command. A run that ended is
-        the verdict for this process; one that could not run (a timeout under load, no fork) is asked again."""
+        """Empty where a command without network runs on this host, else why not (no network namespaces, a bwrap
+        without ``--seccomp``). Asked by running one, at the first such command; one that could not run (a timeout
+        under load, no fork) is no verdict and is asked again."""
         from .process_sandbox import ProcessSandbox  # at run time: process_sandbox imports this module
         if self._network_problem is not None:
             return self._network_problem
@@ -143,24 +104,19 @@ class _Bubblewrap:
             # the filter closes the socket families no network namespace separates.
             *([] if sandbox.network_access else ["--unshare-net", "--seccomp", "9"]),
             *self._root(sandbox),
-            # Before the sandbox's own /dev, /proc and /tmp: a root of / lies under them, not over them
-            # (measured: over them, the host's /proc showed other processes' environment).
+            # Before the sandbox's own /dev, /proc and /tmp: a root of / over them would show the host's /proc, other
+            # processes' environment included.
             *self._readable(sandbox, under_tmp=False),
             "--dev", "/dev",
             "--proc", "/proc",
             *self._kernel_settings(),
-            # A private /tmp: mkstemp-family tools keep working and their
-            # leftovers cannot reach the host.
-            "--tmpfs", "/tmp",  # noqa: S108 -- bwrap's private /tmp inside the sandbox
+            # A private /tmp: what needs a temp file works, and leaves nothing on the host.
+            "--tmpfs", "/tmp",  # noqa: S108
             *self._without_host_services(sandbox),
-            # A root below /tmp after the tmpfs, as the workspace below: before it, it was covered (measured).
+            # A root below /tmp after the tmpfs, which would cover it; so the workspace below.
             *self._readable(sandbox, under_tmp=True),
         ]
-        # The workspace is bound in BOTH modes, always after the tmpfs. Live
-        # test caught this: a workspace under /tmp is shadowed by the private
-        # tmpfs, so read-only mode lost sight of the very directory it was
-        # meant to expose — `cat` inside the workspace failed. Binding it back
-        # (read-only or writable, per mode) restores it in either case.
+        # Bound in read-only mode too: a workspace under /tmp would be hidden by the private one.
         root = str(sandbox.workspace_root)
         hidden = _hidden_places()
         if sandbox.mode == "workspace-write":
@@ -179,8 +135,8 @@ class _Bubblewrap:
             for folder in sorted(dict.fromkeys(sandbox.writable), key=lambda p: len(p.parts)):
                 git, binds = _git_binds(folder, sandbox.git_writable, folder in sandbox.git_directories, locks)
                 locks += [git] if git else []
-                # Pinned with its folders, whatever its .git is: moved away, the folder a command put in its place
-                # held a repository of the command's own (measured with a worktree in a writable root).
+                # Pinned with its folders, whatever its .git is: moved away, a command could put a folder with a
+                # repository of its own in its place.
                 held += [folder / ".git", *([git] if git else [])]
                 git_binds += binds
             places = [Path(os.path.realpath(place)) for place in held]
@@ -207,9 +163,8 @@ class _Bubblewrap:
     @staticmethod
     def _kernel_settings() -> list[str]:
         """For root: the parts of /proc that set the kernel, read-only. The kernel asks for the uid there, not for a
-        capability: without them a command could write /proc/sys/kernel/core_pattern, a program the host's kernel
-        then runs as root (measured: 1014 files writable below /proc/sys). The list Docker binds, and those found
-        writable beside it."""
+        capability: a command could write /proc/sys/kernel/core_pattern, a program the host's kernel then runs as root.
+        The list Docker binds, and those that are writable beside it."""
         if not sandbox_git._is_root():
             return []
         return [arg for name in ("sys", "sysrq-trigger", "irq", "bus", "fs", "acpi", "scsi", "mtrr", "dynamic_debug")
@@ -218,14 +173,14 @@ class _Bubblewrap:
     @staticmethod
     def _as_written(sandbox: "ProcessSandbox") -> list[str]:
         """The folders' paths as configured, where they lead over a link the sandbox does not show: made anew as a
-        link to the real folder. A path the person writes into a prompt is that one, and under ``readable_roots`` it
-        did not exist (measured). The shorter first: what lies below one is there with it."""
+        link to the real folder, for a path the person writes into a prompt is that one. The shorter first: what lies
+        below one is there with it."""
         from agent_system.utils.path_sandbox import links_on
 
         whole = sandbox.readable_roots is None
         shown = [Path(os.path.realpath(p)) for p in _Bubblewrap._visible(sandbox)]
         # The folders the sandbox empties show nothing from a place above them.
-        emptied = [Path("/tmp"), *([Path("/run")] if whole and not sandbox.network_access else [])]  # noqa: S108 -- the sandbox's own
+        emptied = [Path("/tmp"), *([Path("/run")] if whole and not sandbox.network_access else [])]  # noqa: S108
 
         def there(path: Path, place: Path) -> bool:
             return _within(path, place) and not any(_within(path, e) and not _within(place, e) for e in emptied)
@@ -253,9 +208,9 @@ class _Bubblewrap:
     @staticmethod
     def _without_host_services(sandbox: "ProcessSandbox") -> list[str]:
         """Without network, and with the whole root visible: an empty /run (and /var/run where it is its own
-        directory). Its sockets are the host's services -- systemd-resolved answered DNS over D-Bus and sent
-        the queries out, a docker socket would be a way out whole (measured). NixOS's system path is bound back.
-        Under ``readable_roots`` /run is not there to begin with. Before the workspace: one below /run stays."""
+        directory). Its sockets are the host's services: systemd-resolved sends DNS queries out over D-Bus, a docker
+        socket is a way out whole. NixOS's system path is bound back. Under ``readable_roots`` /run is not there to
+        begin with. Before the workspace: one below /run stays."""
         if sandbox.network_access or sandbox.readable_roots is not None:
             return []
         hidden = ["--tmpfs", "/run"]
@@ -276,20 +231,17 @@ class _Bubblewrap:
     @staticmethod
     def _readable(sandbox: "ProcessSandbox", under_tmp: bool) -> list[str]:
         """Under ``readable_roots``: the system's directories and those roots bound read-only into the empty root
-        (the workspace follows in ``wrap``). A root that is a link mounts its target under the link's name (/bin on
-        a merged /usr); a link that points outside every root dangles inside (measured). The resolver's
-        configuration is one: /etc/resolv.conf points into /run (systemd-resolved) or /mnt/wsl, and without its
-        target no host name resolves (measured). ``under_tmp``: the roots below /tmp, or the others.
+        (the workspace follows in ``wrap``). *under_tmp*: the roots below /tmp, or the others.
 
-        A system directory that is a link into another one (/lib -> usr/lib on a merged /usr) is recreated as
-        that link, not bound: a bind shows the target's files under a second name, where no mask of a private
-        place below the target reaches (measured with an installation under /usr/lib)."""
+        A system directory that is a link into another one (/lib -> usr/lib on a merged /usr) is recreated as that
+        link, not bound: a bind shows the target's files under a second name, where no mask of a private place below
+        the target reaches. Any other link mounts its target under the link's name."""
         if sandbox.readable_roots is None:
             return []
         visible = _Bubblewrap._visible(sandbox, workspace=False)
         args: list[str] = []
         for root in visible:
-            if _posix(root).startswith("/tmp/") != under_tmp:  # noqa: S108 -- a path compared, not used
+            if _posix(root).startswith("/tmp/") != under_tmp:  # noqa: S108
                 continue
             if root in _PLATFORM_READ_ROOTS and os.path.islink(root):
                 target = Path(os.path.realpath(root))
@@ -303,7 +255,7 @@ class _Bubblewrap:
     def _visible(sandbox: "ProcessSandbox", workspace: bool = True) -> list[str]:
         """What a process sees under ``readable_roots``, as given (the bind target) -- and the workspace."""
         found = list(_PLATFORM_READ_ROOTS)
-        if os.path.islink("/etc/resolv.conf"):
+        if os.path.islink("/etc/resolv.conf"):  # into /run or /mnt/wsl: without its target no host name resolves
             found.append(os.path.realpath("/etc/resolv.conf"))
         found += [str(p) for p in (*(sandbox.readable_roots or ()), *sandbox.writable_roots,
                                    *([sandbox.workspace_root] if workspace else []))]
@@ -313,14 +265,12 @@ class _Bubblewrap:
     def _masks(sandbox: "ProcessSandbox", hidden: tuple[Path, tuple[Path, ...], tuple[Path, ...]]) -> list[str]:
         """The private places hidden, after every bind above (a workspace that holds one would expose it again).
 
-        The secrets directory gets a tmpfs with its other entries bound back, so a ``.env`` written AFTER the
-        spawn (the Setup panel's) stays hidden as well; the directory is read-only then, its entries as the
-        workspace makes them. A private directory becomes an empty read-only tmpfs. The private files (the user
-        store's, ``paths.secrets_file``, those in config/) get /dev/null bound over them, which bwrap mounts without device
-        access, so opening one fails with "Permission denied" for reading and writing (measured). Only those that exist at spawn time: a
-        companion SQLite creates after the spawn (a ``-journal`` during a write, a ``-wal`` when the store is
-        opened again) is not covered. Hiding it would take a tmpfs over its whole directory, the data
-        directory, where anything a command wrote would vanish without an error.
+        The secrets directory gets a tmpfs with its other entries bound back, so a ``.env`` written after the spawn
+        stays hidden as well; the directory is read-only then, its entries as the workspace makes them. A private
+        directory becomes an empty read-only tmpfs. The private files get /dev/null bound over them, which bwrap mounts
+        without device access: opening one fails with "Permission denied". Only those that exist at spawn time: a
+        companion SQLite creates later (``-journal``, ``-wal``) is not covered. Hiding it would take a tmpfs over the
+        data directory, where anything a command wrote would vanish without an error.
         """
         from agent_system.utils.path_sandbox import credential_name  # lazily: it reads the configuration
 
@@ -335,7 +285,7 @@ class _Bubblewrap:
 
         def shown(place: Path) -> bool:
             """Whether ``place`` is there to hide: under readable_roots, only where a visible place holds it or
-            lies in it. Masking one nobody sees would make its path appear (measured: config/'s other files)."""
+            lies in it. Masking one nobody sees would make its path appear."""
             return visible is None or any(_within(place, v) or _within(v, place) for v in visible)
 
         def is_a(kind: int, place: Path) -> bool:
@@ -353,8 +303,7 @@ class _Bubblewrap:
         back: list[Path] = []
         if hidden_by_tmpfs:
             args += ["--tmpfs", str(secrets)]
-            # Under readable_roots with only folders inside it visible, those folders alone come back: the
-            # directory's other files are no more there than any other path (measured: config/llm.yaml read).
+            # Under readable_roots with only folders inside it visible, those folders alone come back.
             if visible is None or any(_within(secrets, v) for v in visible):
                 entries = sorted(secrets.iterdir())
             else:
@@ -362,8 +311,8 @@ class _Bubblewrap:
             for entry in entries:
                 name = "/".join(entry.relative_to(secrets).parts).lower()
                 # A write in progress: the atomic writer's temp file becomes the file it replaces
-                # (.local.env.<hex>.tmp is local.env after the rename -- measured: bound back, it showed the live
-                # credentials), and it may be gone by the time bwrap mounts it, which fails the command.
+                # (.local.env.<hex>.tmp is local.env after the rename), and it may be gone by the time bwrap mounts
+                # it, which fails the command.
                 if _WRITE_IN_PROGRESS.match(name):
                     continue
                 if credential_name(name):
@@ -371,9 +320,8 @@ class _Bubblewrap:
                     args += ["--ro-bind", "/dev/null", str(entry)]
                     continue
                 if entry.is_symlink():
-                    # Recreated, not bound: a bind mounts the target under the link's name, beyond the
-                    # workspace rule and the masks (measured: a link to a directory outside became writable,
-                    # one to the sessions readable). Recreated, it resolves inside the sandbox.
+                    # Recreated, not bound: a bind mounts the target under the link's name, beyond the workspace
+                    # rule and the masks -- a link to the sessions would show them. Recreated, it resolves inside.
                     args += ["--symlink", os.readlink(entry), str(entry)]
                     continue
                 if not os.path.exists(entry):
@@ -442,13 +390,9 @@ def _other_names(places: Sequence[Path]) -> list[Path]:
 _WRITE_IN_PROGRESS = re.compile(r"^\..+\.[0-9a-f]{8}\.tmp$")
 
 
-#: Where a bwrap is taken from: the distribution's place first, then the
-#: administrator's. Never looked up on PATH -- under the shipped systemd unit
-#: ``.venv/bin`` comes first there, and the checkout is the service user's, so
-#: anything that may write the checkout could name its own "bwrap" and have
-#: every command run unconfined while the sandbox reported "full". Ubuntu's
-#: AppArmor profile, where it is loaded, grants user namespaces to
-#: /usr/bin/bwrap by that path (the reason Codex prefers it, codex#14963).
+#: Where a bwrap is taken from: the distribution's place first, then the administrator's. Never looked up on PATH:
+#: under the shipped systemd unit ``.venv/bin`` comes first there, and whoever may write the checkout could plant a
+#: "bwrap" that confines nothing. Ubuntu's AppArmor profile grants user namespaces to /usr/bin/bwrap by that path.
 _BWRAP_PLACES = ("/usr/bin/bwrap", "/usr/local/bin/bwrap")
 
 #: "1": only programs whose AppArmor profile says so get user namespaces. Ubuntu 24.04 ships none for bwrap that is on.
@@ -456,13 +400,9 @@ _APPARMOR_USERNS = Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns"
 
 
 def _not_ours_to_trust(executable: str) -> str:
-    """Why *executable* could have been planted, or "" when only root can have put it there.
-
-    The file and every directory above it (symlinks resolved) belong to root
-    and are writable by no group and no one else -- the rule sudo and sshd
-    apply to what they run. A process that can replace such a file is root
-    already, and then no sandbox of ours holds anyway.
-    """
+    """Why *executable* could have been planted, or "" when only root can have put it there: the file and every
+    directory above it (symlinks resolved) belong to root and are writable by no one else, as sudo and sshd ask of
+    what they run."""
     resolved = Path(os.path.realpath(executable))
     for path in (resolved, *resolved.parents):
         try:
@@ -490,12 +430,9 @@ def _is_out_of_the_question() -> bool:
 def _wsl_interop() -> str:
     """Why bwrap holds nothing here, if this is WSL with Windows interop on; empty otherwise.
 
-    Interop hands every Windows executable to WSL's /init, which starts it on Windows, as the user, outside
-    any namespace. Measured from a workspace-write cage: ``/mnt/c/Windows/System32/cmd.exe`` and
-    ``whoami.exe`` ran on Windows. The handler carries flag F, so hiding /init does not help, and a cage that
-    hides /mnt and /run/WSL is a further claim nobody measured against the vsock channel. So no backend.
-    A WSL kernel whose handlers cannot be read (binfmt_misc not mounted: the handler still runs) counts as
-    interop on.
+    Interop hands every Windows executable to WSL's /init, which starts it on Windows, as the user, outside any
+    namespace. The handler carries flag F, so hiding /init does not help. A WSL kernel whose handlers cannot be read
+    (binfmt_misc not mounted: the handler still runs) counts as interop on.
     """
     try:
         wsl = "microsoft" in _OSRELEASE.read_text().lower()
@@ -526,14 +463,9 @@ def _apparmor_restricts() -> bool:
 
 
 def _probe_bubblewrap() -> "_Bubblewrap | None":
-    """Find a bwrap that confines -- presence is not enough, nor is running.
-
-    In containers and on hosts with user namespaces disabled, bwrap installs
-    fine and fails at exec time; and a stand-in that just runs the command
-    would pass any probe that only asks whether ``true`` succeeds. So one run
-    of the REAL wrap, in workspace-write: a file inside the workspace must
-    appear, and one beside it, outside, must not -- like the Seatbelt probe.
-    """
+    """Find a bwrap that confines. Without user namespaces (containers) it installs fine and fails at exec time, and a
+    stand-in that just runs the command would pass a probe that asks for success only. So one run of the real wrap, in
+    workspace-write: a file inside the workspace must appear, and one beside it must not."""
     from .process_sandbox import ProcessSandbox  # at run time: process_sandbox imports this module
     interop = _wsl_interop()
     if interop:
@@ -550,8 +482,8 @@ def _probe_bubblewrap() -> "_Bubblewrap | None":
         return _unusable(f"bwrap at {executable} is not trusted: {problem}")
     backend = _Bubblewrap(executable)
     try:
-        # Not below /tmp: the sandbox's private /tmp would take the write outside the workspace, and the bait
-        # would no longer ask whether the root is read-only (measured).
+        # Not below /tmp: the sandbox's private one would take the write outside the workspace, and the bait would no
+        # longer ask whether the root is read-only.
         scratch = tempfile.mkdtemp(prefix="scarabhive-sandbox-probe-",
                                    dir="/var/tmp" if os.path.isdir("/var/tmp") else None)  # noqa: S108 -- tempfile makes the name
     except OSError as exc:
@@ -591,11 +523,8 @@ def _probe_bubblewrap() -> "_Bubblewrap | None":
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-# ── Linux: the seccomp filter of a command without network ───────────────
-
-#: Socket families a command without network may open: inside its own network namespace they reach nothing
-#: beyond it. Every other family is refused -- AF_VSOCK above all, which no network namespace separates
-#: (measured: from bwrap with --unshare-net in WSL, a vsock socket connected to the Windows host).
+#: Socket families a command without network may open: inside its own network namespace they reach nothing beyond it.
+#: Every other one is refused, AF_VSOCK above all: no network namespace separates it from a virtual machine's host.
 _NO_NETWORK_FAMILIES = (1, 2, 10, 16)  # AF_UNIX, AF_INET, AF_INET6, AF_NETLINK
 
 

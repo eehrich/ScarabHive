@@ -15,7 +15,8 @@ from urllib.parse import urlsplit
 from agent_system.paths import PROJECT_ROOT, data_path, resolve_data_path
 from agent_system.services.user_data import register_user_data_holder
 from agent_system.tools.schema_based import SchemaBasedToolServer
-from agent_system.utils.params import as_int
+from agent_system.utils.params import as_int, name_list
+from agent_system.utils.proctree import ThreadCall
 
 from . import gitops
 from .events import Store
@@ -301,9 +302,7 @@ class ForgeBase(SchemaBasedToolServer):
         self.delete_branch = getattr(server_config, "delete_branch_after_merge", True) is True
         self.timeout = float(getattr(server_config, "timeout", 30) or 30)
         # Every tool acts with the bot's token, reads included: only these ScarabHive users may. Unset: nobody.
-        users = getattr(server_config, "allowed_users", None) or ()
-        # `allowed_users: admin` is one user, not five letters.
-        self.allowed_users = frozenset([users] if isinstance(users, str) else map(str, users))
+        self.allowed_users = frozenset(name_list(getattr(server_config, "allowed_users", None), "allowed_users"))
         self.repos: dict[str, Repo] = {}
         self.left_out: dict[str, str] = {}      # repository -> why it is not usable (the status shows it)
         self._apis: dict[str, Api] = {}
@@ -496,10 +495,10 @@ class ForgeBase(SchemaBasedToolServer):
         return self._locks.setdefault(repo.name, asyncio.Lock())
 
     async def _locked(self, repo: Repo, func, *args):
-        """``func`` in a thread under the repository's lock. The lock is
-        released when the THREAD ends, not the call: git cannot be stopped, and
-        a retry must not run a second git on the same clone meanwhile. A
-        cancelled call returns at once, however often it is cancelled."""
+        """``func`` in a thread under the repository's lock. A cancelled call
+        ends what git does over the network and returns at once, however often
+        it is cancelled. The lock is released when the THREAD ends, not the
+        call: a retry must not run a second git on the same clone meanwhile."""
         def in_place():
             if os.path.normcase(os.path.realpath(repo.path)) != os.path.normcase(repo.real_path):
                 # An agent that works beside the clone can put a link to another repository there.
@@ -510,12 +509,12 @@ class ForgeBase(SchemaBasedToolServer):
         lock = self._lock(repo)
         await lock.acquire()
         try:
-            job = asyncio.ensure_future(asyncio.to_thread(in_place))
+            job = ThreadCall(in_place)
         except BaseException:
             lock.release()
             raise
-        job.add_done_callback(lambda _: lock.release())
-        return await asyncio.shield(job)
+        job.future.add_done_callback(lambda _: lock.release())
+        return await job.result()
 
     def _git_env(self, repo: Repo, backend, info: dict) -> dict:
         """The environment for git with the token, refused where it would

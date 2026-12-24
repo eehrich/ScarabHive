@@ -1,65 +1,10 @@
-"""One vocabulary for path boundaries — a single resolution point for plugins.
+"""The boundary for paths: the folders a plugin may use a path of the model in, and the installation's private files,
+which no plugin path reaches.
 
-Several plugins take a path straight from LLM arguments and may only use it
-inside a set of allowed roots. Each had grown its own reading of that idea,
-and they disagreed on three points:
-
-* **What a relative path counts against.** ``media_ops`` captured a base at
-  startup, ``file_ops`` resolved against whatever the process working
-  directory happened to be at call time. The base is captured ONCE, at
-  construction: a ``chdir`` at runtime used to move ``file_ops``' boundary
-  under it; now it cannot. Callers pass the working directory -- except a
-  ``file_ops`` instance that allows ``"."``, which counts from the directory
-  the command was started in and keeps ``data/...`` on the installation
-  (``data_base``).
-* **Whether ``..`` is allowed.** ``file_ops`` rejected any path containing
-  ``..`` lexically; ``media_ops`` resolved it and judged the result.
-* **Whether a read-only mode exists.** ``file_ops`` had one, ``media_ops`` did
-  not — even though both write.
-
-The rules, decided here once:
-
-**Fail closed.** No roots means nothing is allowed, never everything. That is
-the most expensive line in this file if it is ever written the other way
-round.
-
-**Canonicalize first, compare second.** ``resolve()`` follows symlinks and
-collapses ``..``; containment is then checked on the result. The order is
-deliberate: for ``a/link/..`` the operating system lands in the parent of the
-link's TARGET, not in the lexical parent. Normalizing lexically first means
-judging a path nobody will open.
-
-**No lexical ban on ``..``.** It is powerless once the path is canonicalized
-and contained: ``data/../../etc/passwd`` resolves outside and is refused,
-``data/../data/x`` resolves inside and IS the file that was named. An extra
-ban only rejects harmless paths — and a rule that gets in the way daily gets
-worked around instead of followed.
-
-**A LEADING ``~`` is refused, a ``~`` inside a name is not.** ``resolve()``
-does not expand ``~``, so ``~/notes.md`` becomes a directory literally named
-``~``. Where an allowed root is an ancestor of the base — ``allowed_directories:
-[.]`` — that lands INSIDE the sandbox: the write succeeds, reports success, and
-the model believes it wrote to the home directory. Containment cannot catch
-this because nothing escaped; only the meaning did. Refusing beats expanding:
-the boundary should not reach into the home directory, it should name the
-mistake. ``src/tmp/~lock.db`` stays allowed — an ordinary filename.
-
-Deliberate false positive in that rule: ``~lock.db`` as the FIRST component is
-refused too, because it cannot be told apart from ``~user`` — ``expanduser``
-reads it that way. A refused editor lock file is friction the caller sees and
-routes around by naming its directory; a silent write into a directory called
-``~`` is a wrong result nobody sees. Do not "fix" this without reopening that
-trade.
-
-**A read reads past an imagined root, a write does not.** Models put the root
-of a sandbox they picture before a path that is right relative to the base
-(``/workspace/data/...``, ``/home/user/data/...``). For a read, folders are
-dropped from the first one this machine does not have on, as many as it takes
--- the path as written names nothing -- when the rest names a root that is not the base or above it
-(there every rest lands inside). A write behind such a root is refused: it
-would land wherever the rest points, also on a real file. Refusals
-name the roots as a relative path names them, not absolute: the absolute form
-taught the model this machine's paths, which no prompt can carry.
+No roots means nothing is allowed, never everything. A path is made canonical first and compared second: for
+``a/link/..`` the system lands in the parent of the link's target, not in the lexical parent -- so ``..`` needs no ban
+of its own, ``data/../data/x`` is the file that was named. The base of relative paths is captured once: a ``chdir`` at
+runtime must not move the boundary.
 """
 from __future__ import annotations
 
@@ -75,12 +20,11 @@ from pathlib import Path, PureWindowsPath
 from typing import Iterable
 
 from agent_system.paths import PROJECT_ROOT, _names_data, data_path, resolve_data_path
+from agent_system.utils.params import as_list
 
 logger = logging.getLogger(__name__)
 
-#: The installation's private files. No plugin path reaches them, whatever the
-#: roots allow -- a root on the repository (".") or above it would otherwise
-#: hand them out:
+#: The installation's private files. A root on the repository (".") or above it would otherwise hand them out:
 #:   config/*.env*              the secrets (local.env, secrets.env), their backups and temp files (credential_name)
 #:   .env*                      in the installation's own folder: docker compose's and direnv's
 #:   paths.secrets_file         the installation's own secrets file outside the checkout (private_files)
@@ -285,9 +229,10 @@ def _parsed_places(text: str) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
     return tuple(map(Path, folders)), tuple(map(Path, files))
 
 
-def _private_names() -> frozenset[str]:
-    """The names the private places go by, as configured and as resolved. might_be_private runs for every entry of
-    a walk, so they are worked out once per state of the settings they come from."""
+def private_names() -> frozenset[str]:
+    """The names the private places go by, as configured and as resolved, for might_be_private: worked out once per
+    state of the settings they come from, and read once per walk -- looking whether those changed costs more than
+    the rest of the check."""
     from agent_system.auth import database
     from agent_system.config import environment
 
@@ -299,9 +244,11 @@ def _private_names() -> frozenset[str]:
 
 @functools.lru_cache(maxsize=8)
 def _names_for(settings: tuple[object, ...]) -> frozenset[str]:
-    _, _, folders = private_places()
-    places = [str(place) for place in (*folders, *private_files())]
-    return frozenset(os.path.basename(p).lower() for p in (*places, *(_canonical(p) or p for p in places)))
+    _, users_db, folders = private_places()
+    places = [str(place) for place in (*folders, *private_files(), users_db)]
+    stores = [str(users_db), _canonical(users_db) or str(users_db)]  # one auth keeps under a name of its own
+    return frozenset(os.path.basename(p).lower() for p in (
+        *places, *(_canonical(p) or p for p in places), *(s + suffix for s in stores for suffix in _DB_COMPANIONS)))
 
 
 def _private_files() -> tuple[str, ...]:
@@ -322,13 +269,11 @@ def private_folders() -> tuple[str, ...]:
     return _private_places()[2]
 
 
-def might_be_private(name: str) -> bool:
+def might_be_private(name: str, private: frozenset[str] | None = None) -> bool:
     """A cheap test on one name of a directory walk: only these can be private,
-    so only these are resolved (is_secret)."""
+    so only these are resolved (is_secret). *private*: the walk's private_names."""
     name = _bare(name.lower())
-    if ".env" in name or name.startswith(USERS_DB.name) or name in _private_names():
-        return True
-    return name.startswith(_user_store().name.lower())  # one auth keeps under a name of its own
+    return ".env" in name or name in (private_names() if private is None else private)
 
 
 def _bare(part: str) -> str:
@@ -399,11 +344,9 @@ def remote_outside(path: str, base: Path, roots: Iterable[Path]) -> bool:
     """Whether ``path`` names a host or a device (``\\\\host\\share``, ``//host/share``,
     ``\\\\?\\...``, ``\\\\.\\...``) that lies in no root -- judged on the text alone.
 
-    Resolving such a path is not lexical: Windows opens it, and for a share that
-    means connecting to the host and signing in with the user's NTLM credentials
-    -- before containment could refuse it (measured in file_ops: four file system
-    calls on the host per refused path). ``abspath`` and ``commonpath`` only
-    compute, so nothing here is opened. A share that is itself a root is allowed.
+    Resolving opens it: Windows connects to the host and signs in with the user's NTLM credentials before
+    containment could refuse the path. ``abspath`` and ``commonpath`` only compute. A share that is itself a root is
+    allowed.
     """
     # \??\ is the NT object namespace: no drive to pathlib, yet \??\UNC\host\share reaches the host too
     if path.replace("/", "\\").startswith("\\??\\"):
@@ -423,6 +366,77 @@ def remote_outside(path: str, base: Path, roots: Iterable[Path]) -> bool:
 
 class PathSandboxDenied(Exception):
     """The path lies outside the allowed roots — or may not be written."""
+
+
+def folder_list(value: object, key: str) -> list[str] | None:
+    """The folders a configuration lists under *key*, one may stand there bare; None where the key is not set.
+
+    Blank entries are kept: where an empty list means "everything", dropping one would open what was to be limited.
+    A key that opens what it lists reads opened_folders.
+
+    Raises:
+        ValueError: anything else than folders, naming *key* and what to write.
+    """
+    if value is None:
+        return None
+    entries = as_list(value)
+    if not all(isinstance(entry, (str, Path)) for entry in entries):
+        raise ValueError(f"{key} must be a list of folders (one '- folder' per line), not {value!r}")
+    return [str(entry) for entry in entries]
+
+
+def opened_folders(value: object, key: str) -> list[str] | None:
+    """folder_list for a key that opens what it lists. A blank entry opens nothing: pathlib reads ``""`` as ``.``, so
+    a ``${VAR}`` nobody set would open the whole base."""
+    listed = folder_list(value, key)
+    if listed is None:
+        return None
+    named = [entry for entry in listed if entry.strip()]
+    if len(named) < len(listed):
+        logger.warning("%s: blank entry ignored", key)
+    return named
+
+
+#: The names Windows opens as a device in whatever folder they stand: which of them still are depends on its version.
+_DEVICE_NAMES = frozenset({"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
+                           *(port + number for port in ("COM", "LPT") for number in "123456789¹²³")})
+
+
+def is_device_name(name: str) -> bool:
+    """Whether Windows may read *name*, one part of a path, as a device: an extension, a stream and spaces before
+    them do not count (``nul.txt``, ``CON .wav``)."""
+    return name.split(":", 1)[0].split(".", 1)[0].rstrip(" ").upper() in _DEVICE_NAMES
+
+
+def opens_device(path: Path) -> bool:
+    """Whether Windows opens *path* as a device instead of a file. Windows 11 keeps most of the names as ordinary
+    files: one that is there is no device."""
+    if os.name != "nt":
+        return False
+    at = Path(path.anchor)
+    for part in path.parts[1 if path.anchor else 0:]:
+        at /= part
+        if is_device_name(part) and not (os.path.isfile(at) or os.path.isdir(at)):
+            return True
+    return False
+
+
+def refuse_untouchable(full: Path, named: object, *, write: bool) -> None:
+    """Refuse what no folder of a configuration opens, whichever it is: the installation's private files, and on
+    Windows what is no file of that folder -- a device, and for a write a stream. There a write reports success and
+    the folder shows no file.
+
+    Args:
+        full: the resolved path.
+        named: the path as the caller wrote it, for the message.
+    """
+    if is_secret(full):
+        logger.warning("PathSandbox rejected a private file: %r", named)
+        raise PathSandboxDenied(f"Access to the installation's private files (secrets, user store, sessions) is refused: {named}")
+    if opens_device(full):
+        raise PathSandboxDenied(f"Refusing a reserved Windows device name: {named}")
+    if write and os.name == "nt" and any(":" in part for part in full.parts[1:]):
+        raise PathSandboxDenied(f"Refusing to write a data stream (a name with ':'), which no folder shows as a file: {named}")
 
 
 @dataclass(frozen=True)
@@ -447,7 +461,7 @@ class PathSandbox:
     @classmethod
     def from_config(
         cls,
-        allowed_directories: Iterable[str] | None,
+        allowed_directories: str | Iterable[str] | None,
         *,
         base: Path | str,
         read_only: bool = False,
@@ -459,11 +473,11 @@ class PathSandbox:
         ``- data`` names the same root in every configuration regardless of
         where the process was started.
         """
+        named = opened_folders(allowed_directories, "allowed_directories") or []
         sandbox = cls(roots=(), base=Path(base).resolve(), read_only=read_only,
                       data_base=Path(data_base).resolve() if data_base is not None else None)
-        # A data/... root lands in the data directory like a data/... request
-        # does (resolve below) -- a root left behind would deny every one.
-        roots = tuple(sandbox._joined(Path(entry)).resolve() for entry in allowed_directories or ())
+        # A data/... root lands where a data/... request does: a root left behind would deny every one.
+        roots = tuple(sandbox._joined(Path(entry)).resolve() for entry in named)
         if not roots:
             logger.warning(
                 "PathSandbox has no allowed directories — every path will be "
@@ -499,37 +513,23 @@ class PathSandbox:
             raise PathSandboxDenied(
                 f"Path is outside the allowed directories: {path}. "
                 f"Allowed: {self.describe_roots()}")
-        # On Python 3.12 resolve() raises ValueError on an embedded null byte
-        # and the except branch below refused it. On 3.14 (measured on
-        # Windows) resolve() returns the path unchanged and containment passes
-        # it; the refusal has to be explicit.
+        # Path.resolve() raises on a null byte up to Python 3.12 only; 3.14 returns the path as it is.
         if "\x00" in str(path):
             raise PathSandboxDenied(f"Path contains a null byte: {path!r}")
         try:
             candidate = Path(path)
-            # A leading "~" is a home-directory intent that nothing here
-            # honours: resolve() leaves it as a literal directory name, so with
-            # a root that is an ancestor of the base the write lands INSIDE the
-            # sandbox and reports success. Containment cannot see it — nothing
-            # escaped, only the meaning did. A "~" further along the path is an
-            # ordinary character and stays allowed.
+            # A leading "~" means the home directory, and resolve() keeps it as a folder of that name: below a root
+            # the write would land inside, report success, and nobody finds the file. ``~lock.db`` is refused with
+            # it, because ``~user`` looks the same; further along the path a "~" is an ordinary character.
             if candidate.parts and candidate.parts[0].startswith("~"):
                 raise PathSandboxDenied(
                     f"Path starts with '~', which is not expanded here and "
                     f"would create a directory literally named '~': {path}. "
                     f"Use an explicit path under: {self.describe_roots()}")
-            # A relative data/... names the data directory, wherever it is
-            # configured (agent_system/paths.py) -- prompts and skills brief
-            # the model with those paths. Nothing configured, nothing moves.
+            # A relative data/... names the data directory, wherever it is configured (agent_system/paths.py):
+            # prompts and skills brief the model with those paths.
             full = self._joined(candidate).resolve()
-        except (OSError, ValueError) as exc:
-            # Over-long paths on Windows (null bytes are refused above).
-            #
-            # NOT the Windows device names: measured 05.09.2026, `Path("CON")`
-            # and its siblings (PRN, AUX, COM1-9, LPT1-9) resolve without an
-            # error and land inside the roots, so a caller that needs them
-            # refused has to say so itself. `NUL` is the odd one out — it
-            # resolves to \\.\NUL, which then fails containment.
+        except (OSError, ValueError) as exc:  # an over-long path on Windows
             raise PathSandboxDenied(f"Path cannot be resolved: {path} ({exc})") from exc
 
         if not self._inside(full):
@@ -544,27 +544,20 @@ class PathSandbox:
             logger.info("PathSandbox read %r from the base, as %s", path, behind)
             full = behind  # read from the base: still never a private file
 
-        if is_secret(full):
-            logger.warning("PathSandbox rejected a private file: %r", path)
-            raise PathSandboxDenied(f"Access to the installation's private files (secrets, user store, sessions) is refused: {path}")
-
+        refuse_untouchable(full, path, write=write)
         return full
 
     def _inside(self, full: Path) -> bool:
         return any(full == root or root in full.parents for root in self.roots)
 
     def _behind_an_imagined_root(self, named: Path) -> Path | None:
-        """For a READ: an absolute ``named`` that cannot exist here, read from the base past its
-        leading folders, or None.
+        """An absolute *named* that cannot exist here, read from the base past its leading folders; or None.
 
-        Models put the root of a sandbox they imagine before a path that is right as it stands
-        relative to the project: measured 2026-10-07..14, 36 refusals, every one a correct
-        ``data/...`` behind ``/workspace`` or ``/home/user``. Folders are dropped from the first
-        one that does not exist on, as many as it takes: the path as written names nothing on this
-        machine, so reading the file inside takes nothing it could have meant. Never for a write (the caller
-        passes ``write``): a write, move or delete behind ``/tmp/build/src/...`` would land on the
-        project's own ``src``. And the rest must name a root that is not the base or above it --
-        there every rest lands inside, ``/tmp/x.txt`` as ``./x.txt``.
+        Models put the root of a sandbox they imagine (``/workspace``, ``/home/user``) before a path that is right
+        relative to the project. Folders are dropped from the first one that does not exist on: the path as written
+        names nothing on this machine. The caller does this for reads only -- a write behind ``/tmp/build/src/...``
+        would land on the project's own ``src``. The rest must name a root that is not the base or above it: there
+        every rest lands inside, ``/tmp/x.txt`` as ``./x.txt``.
         """
         if not named.anchor or named.drive:
             return None             # relative; or a drive or share, a real place whatever is behind it
@@ -582,16 +575,14 @@ class PathSandbox:
         return None
 
     def describe_roots(self) -> str:
-        """The roots as the model sees them in a refusal message: as a relative path names them where one
-        does (``data/...``, or below the base). The absolute form taught the model to write absolute paths,
-        which no prompt can name for every machine."""
+        """The roots as the model sees them in a refusal: as a relative path names them where one does (``data/...``,
+        or below the base). The absolute form teaches it to write absolute paths, which no prompt can name for every
+        machine."""
         return ", ".join(self._as_named(r) for r in self.roots) or "(none)"
 
     def _as_named(self, root: Path) -> str:
-        # abspath, not resolve: naming the roots asks the file system nothing -- a refused host path
-        # must not reach it (remote_outside).
-        # The base first: a root that is the base is "." -- named data/..., a caller that joins
-        # relative paths to its root (ssh_control's local_root) nested it in itself.
+        # abspath, not resolve: naming the roots of a refused host path must not reach the file system. The base
+        # first: a root that is the base is ".", since a caller may join the name to that root.
         for anchor, prefix in ((self.base, ""), (Path(os.path.abspath(self._data_anchor())), "data")):
             try:
                 below = root.relative_to(anchor)
@@ -608,9 +599,3 @@ class PathSandbox:
             except ValueError:
                 continue
         return str(resolved)
-
-
-# Deliberately NO helper that reads the configuration itself: the plugins get
-# their values differently (top-level attributes, a `config:` sub-block, their
-# own defaults). A shared reader would be a third reading next to the two that
-# already exist. What is shared is the boundary, not the parsing.

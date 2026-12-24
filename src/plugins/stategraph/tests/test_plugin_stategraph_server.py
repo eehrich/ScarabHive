@@ -1031,6 +1031,17 @@ async def test_allowed_users_pass_without_a_role_lookup(server, monkeypatch):
     assert looked_up == [], "an allowed_users match must not need the user database"
 
 
+async def test_a_single_user_without_brackets_is_one_user(tmp_path, monkeypatch):
+    """Read letter by letter, ``ops_*`` holds ``*``: every user."""
+    server = StateGraphServer("stategraph", AgentSystemConfig(), tool_config(tmp_path, allowed_users="ops_*"))
+    _enable_auth(server, monkeypatch, {})
+    for user, status in (("ops_anna", "success"), ("mallory", "error")):
+        result, _ = await run_tool(server, "stategraph_validate_machine", {"yaml": HELLO, "_user_id": user})
+        assert result["status"] == status, (user, result)
+    with pytest.raises(ValueError, match="^allowed_users: "):
+        StateGraphServer("stategraph", AgentSystemConfig(), tool_config(tmp_path, allowed_users={"ops_anna": None}))
+
+
 async def _tick():
     import asyncio
 

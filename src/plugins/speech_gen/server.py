@@ -23,7 +23,7 @@ from agent_system.llm.tts import (
 from agent_system.paths import data_path
 from agent_system.tools.schema_based import SchemaBasedToolServer
 from agent_system.utils.multimodal_media import attach_problem
-from agent_system.utils.path_sandbox import PathSandbox, PathSandboxDenied
+from agent_system.utils.path_sandbox import PathSandbox, PathSandboxDenied, folder_list
 
 if TYPE_CHECKING:
     from agent_system.config import AgentSystemConfig, ToolServerConfig
@@ -33,11 +33,6 @@ logger = logging.getLogger(__name__)
 MAX_STATUS_LINE = 140
 DEFAULT_MAX_TEXT_CHARS = 5000
 DEFAULT_MAX_REFERENCE_MB = 15.0
-_WINDOWS_RESERVED_STEMS = frozenset({
-    "CON", "PRN", "AUX", "NUL",
-    *(f"COM{i}" for i in range(1, 10)),
-    *(f"LPT{i}" for i in range(1, 10)),
-})
 
 
 def _status_line(text: str) -> str:
@@ -56,32 +51,6 @@ def _cfg_get(server_config: Any, key: str, default: Any = None) -> Any:
     if isinstance(nested, dict) and key in nested and nested[key] is not None:
         return nested[key]
     return default
-
-
-def _dir_list(raw: Any, default: list[str]) -> list[str]:
-    if raw is None:
-        return default
-    if isinstance(raw, str):
-        cleaned = raw.strip()
-        return [cleaned] if cleaned else []
-    if isinstance(raw, (list, tuple, set)):
-        return [s for item in raw if (s := str(item).strip())]
-    return []
-
-
-def _is_windows_reserved_name(path: Path) -> bool:
-    if os.name != "nt":
-        return False
-    return any(
-        part.rstrip(" .").split(".", 1)[0].rstrip(" ").upper() in _WINDOWS_RESERVED_STEMS
-        for part in path.parts
-    )
-
-
-def _has_windows_ads(path: Path) -> bool:
-    if os.name != "nt":
-        return False
-    return any(":" in part for part in path.parts[1:])
 
 
 def _read_bounded_bytes(path: Path, max_bytes: int) -> bytes:
@@ -196,17 +165,14 @@ class SpeechGenServer(SchemaBasedToolServer):
         super().__init__(name, system_config, server_config)
 
         base = Path.cwd()
-        out_dirs = _dir_list(
-            _cfg_get(server_config, "output_directories"),
-            [str(data_path("speech_gen"))],
-        )
-        in_dirs = _dir_list(
-            _cfg_get(server_config, "input_directories"),
-            list(out_dirs),
-        )
+        out_dirs = folder_list(_cfg_get(server_config, "output_directories"), "output_directories")
+        if out_dirs is None:
+            out_dirs = [str(data_path("speech_gen"))]
+        in_dirs = folder_list(_cfg_get(server_config, "input_directories"), "input_directories")
 
         self.output_sandbox = PathSandbox.from_config(out_dirs, base=base, read_only=False)
-        self.input_sandbox = PathSandbox.from_config(in_dirs, base=base, read_only=True)
+        self.input_sandbox = PathSandbox.from_config(
+            out_dirs if in_dirs is None else in_dirs, base=base, read_only=True)
 
         # None / empty list -> allow all configured tts_profiles; a non-empty list
         # restricts strictly (even if all entries were blank -> fail closed).
@@ -387,12 +353,6 @@ class SpeechGenServer(SchemaBasedToolServer):
         if resolved_out.exists() and resolved_out.is_dir():
             return await self._fail(
                 status, f"output_path must be a file path, not an existing directory: {output_path}")
-        if _is_windows_reserved_name(resolved_out):
-            return await self._fail(
-                status, f"output_path uses a reserved device name: {output_path}")
-        if _has_windows_ads(resolved_out):
-            return await self._fail(
-                status, f"output_path cannot contain ':' (alternate data stream): {output_path}")
         if resolved_out.suffix.lower() != ".wav":
             return await self._fail(
                 status,

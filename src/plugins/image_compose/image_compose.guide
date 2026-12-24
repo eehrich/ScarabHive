@@ -439,7 +439,9 @@ With @{tt}output_directories@{utt} empty (the default) an instance writes
 wherever it is told. With a list, the picture, its layer folder and the
 spec file must all lie inside one of those folders; anything else is
 refused before anything is created: "output_path <path> lies outside the
-allowed output directories (<folders>)". Give every instance a sub-agent
+allowed output directories (<folders>)". A list of blank entries only (an
+unset variable) allows no folder. Private files (keys, session and user
+stores) are never written, with a list or without. Give every instance a sub-agent
 drives a folder of its own this way, as the image agent's
 @{tt}images@{utt} instance does.
 

@@ -51,6 +51,24 @@ def test_the_states_for_each_mode():
     assert flags_for(False, keep_awake.DISPLAY) == ES_CONTINUOUS, "nothing held: the machine may sleep again"
 
 
+def test_switched_off_it_starts_no_thread():
+    told = _System()
+    keeper = Keeper(setter=told, how=lambda: keep_awake.OFF)
+    keeper.hold("a")
+    keeper.release("a")
+    assert keeper._thread is None and told.said == []
+
+
+def test_switched_off_while_something_is_held_the_release_still_lets_go():
+    told, how = _System(), [keep_awake.DISPLAY]
+    keeper = Keeper(setter=told, how=lambda: how[0])
+    keeper.hold("a")
+    how[0] = keep_awake.OFF
+    keeper.release("a")
+    keeper.settle()
+    assert told.said == [AWAKE, ES_CONTINUOUS]
+
+
 def test_the_last_run_through_lets_the_machine_sleep(system):
     keeper = keep_awake.keeper()
     keeper.hold("a")

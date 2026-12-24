@@ -431,6 +431,25 @@ async def test_git_s_data_stays_readable_and_its_neighbours_writable(server, rep
     assert result["status"] == "success", result
 
 
+@pytest.mark.parametrize("said", ["false", "no", "off"])
+async def test_a_quoted_false_keeps_git_closed(repo, said):
+    """As a text, or from a ${VARIABLE}: every text counts as true in Python."""
+    config = ToolServerConfig(type="file_ops", enabled=True)
+    config.allowed_directories = [str(repo)]
+    config.git_writable = said
+    config.search = {"enable_indexing": False, "enable_semantic_search": False}
+    server = FileOpsServer("file_ops", Mock(spec=AgentSystemConfig), config)
+    try:
+        result = await server.manage({"operation": "create", "path": str(repo / ".git" / "hooks" / "x"), "content": "x"})
+        assert result["status"] == "error" and not (repo / ".git" / "hooks" / "x").exists()
+        config.git_writable = "sometimes"
+        with pytest.raises(ValueError, match="git_writable: true or false"):
+            FileOpsServer("file_ops", Mock(spec=AgentSystemConfig), config)
+    finally:
+        await server.search_engine.stop()
+        gc.collect()
+
+
 async def test_an_instance_let_into_git_writes_there(repo):
     config = ToolServerConfig(type="file_ops", enabled=True)
     config.allowed_directories = [str(repo)]

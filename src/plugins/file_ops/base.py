@@ -12,11 +12,14 @@ from typing import Any, Dict, Optional, Sequence
 from agent_system.config import AgentSystemConfig, ToolServerConfig
 from agent_system.paths import launch_dir
 from agent_system.tools.schema_based import SchemaBasedToolServer
+from agent_system.utils.params import as_bool
 from agent_system.utils.path_sandbox import (
     changeable_link,
     data_dir_of,
     is_secret,
     might_be_private,
+    opened_folders,
+    private_names,
 )
 
 from .operations import FileOperations
@@ -192,7 +195,7 @@ class FileOpsBase(SchemaBasedToolServer):
         # src, docs, tests and tmp read-write: an instance defined without the
         # key let the agent write a plugin under src/plugins/ that the next
         # start loads.
-        allowed_dirs = getattr(server_config, "allowed_directories", None)
+        allowed_dirs = opened_folders(getattr(server_config, "allowed_directories", None), "allowed_directories")
         project_root = Path.cwd()
         # What a relative path in a request counts against. An instance that
         # allows "." works where the person started it: "README.md" is their
@@ -210,11 +213,6 @@ class FileOpsBase(SchemaBasedToolServer):
             resolved_dirs = []
             named_dirs = []
             for dir_path in allowed_dirs:
-                if not str(dir_path).strip():
-                    # pathlib reads "" as "." -- an empty entry would open
-                    # the whole folder the CLI was started in.
-                    logger.warning("allowed_directories: empty entry ignored")
-                    continue
                 # "./" and ".\" are the same "." -- compared as text they
                 # quietly meant the project instead.
                 if Path(dir_path) == Path("."):
@@ -255,7 +253,7 @@ class FileOpsBase(SchemaBasedToolServer):
 
         # Initialize components
         # Writes into .git are refused unless this instance is let in (PathValidator).
-        self._git_writable = bool(getattr(server_config, "git_writable", False))
+        self._git_writable = as_bool(getattr(server_config, "git_writable", None), name="git_writable", strict=True)
         self._validator = PathValidator(allowed_dirs, base=request_base, data_base=project_root,
                                         git_writable=self._git_writable, beside=beside)
         self._bases = (request_base, project_root)
@@ -415,8 +413,9 @@ class FileOpsBase(SchemaBasedToolServer):
         try:
             folder = self.validator.validate_path(str(wanted.parent), must_exist=True)
             # A secret is no file to point at, whatever its name; only a name that can be one is resolved.
+            private = private_names()
             names = [entry.name for _, entry in zip(range(5000), folder.iterdir())
-                     if not (might_be_private(entry.name) and is_secret(entry))]
+                     if not (might_be_private(entry.name, private) and is_secret(entry))]
         except (SecurityError, OSError):
             return []
         # In the drive form: "/c/Users" as a parent became "\c\Users", a path no tool resolves.

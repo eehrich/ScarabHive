@@ -7,7 +7,7 @@ from typing import Any, Dict, Optional, Tuple
 
 # The secret seam. file_walk and textsearch_rg call these as walk_rules.<name>, so one
 # replacement (a test's) reaches the walk and the ripgrep path alike.
-from agent_system.utils.path_sandbox import is_secret, might_be_private, private_places  # noqa: F401
+from agent_system.utils.path_sandbox import is_secret, might_be_private, private_names, private_places  # noqa: F401
 
 from .ignore_rules import IgnoreRules, rules_of
 
