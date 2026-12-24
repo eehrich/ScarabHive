@@ -14,6 +14,7 @@ import json
 import os
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -153,6 +154,17 @@ async def test_the_listing_prints_one_line_per_conversation(sm, config, capsys):
 
 
 @pytest.mark.asyncio
+async def test_an_archive_index_that_cannot_be_read_is_a_line_not_an_empty_archive(sm, config, capsys):
+    index = Path(config.session_archive.archive_path) / USER / "index.json"
+    index.parent.mkdir(parents=True)
+    index.write_text('{"cut o', encoding="utf-8")
+
+    await print_archived(build_archive(sm, config), USER)
+
+    out = capsys.readouterr().out
+    assert "cannot be read" in out and "No archived sessions" not in out
+
+
 async def test_a_dry_sweep_reports_without_archiving(sm, config, capsys):
     await _tree(sm, "root_b", ["kid_b1"], days=90)
     archive = build_archive(sm, config)

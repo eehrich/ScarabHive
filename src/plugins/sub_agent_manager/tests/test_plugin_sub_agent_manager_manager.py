@@ -319,6 +319,12 @@ async def test_generate_instance_id_with_label(manager):
     assert counter2 > counter1, f"Counter should increment: {counter2} should be > {counter1}"
 
 
+async def test_a_long_label_makes_an_id_a_session_can_have(manager):
+    from agent_system.core.session_ids import is_session_id
+
+    assert is_session_id(await manager._generate_instance_id("web", "a label a model wrote as a sentence " * 10))
+
+
 def test_extract_user_id_handles_formats(manager):
     """Test user ID extraction."""
     # Falls back to 'anonymous' when no user_id found
@@ -826,7 +832,7 @@ async def test_a_parent_record_made_for_a_run_is_named_after_its_task(tmp_path, 
     title = (await service.session_manager.load_session("ada", "cli-1"))["title"]
     assert title == ("Bibliothek" if renamed else task[:50]), "checkpoint"
 
-    await service.save_session(coordinator, "ada", "cli-1", "coordinator", "normal", was_new_session=True)
+    await service.save_session(coordinator, "ada", "cli-1", "coordinator", "normal")
     title = (await service.session_manager.load_session("ada", "cli-1"))["title"]
     assert title == ("Bibliothek" if renamed else task[:50]), "save"
 

@@ -282,7 +282,7 @@ async def test_delete_session_permission_denied(session_manager):
 @pytest.mark.asyncio
 async def test_list_sessions_empty(session_manager):
     """Test listing sessions for user with no sessions."""
-    sessions = await session_manager.list_sessions("user1")
+    sessions = await session_manager.list_root_sessions("user1")
     assert sessions == []
 
 
@@ -293,7 +293,7 @@ async def test_list_sessions_single_user(session_manager):
     await session_manager.create_session(user_id="user1", title="Session 2")
     await session_manager.create_session(user_id="user1", title="Session 3")
     
-    sessions = await session_manager.list_sessions("user1")
+    sessions = await session_manager.list_root_sessions("user1")
     
     assert len(sessions) == 3
     titles = {s["title"] for s in sessions}
@@ -302,13 +302,13 @@ async def test_list_sessions_single_user(session_manager):
 
 @pytest.mark.asyncio
 async def test_list_sessions_user_isolation(session_manager):
-    """Test that list_sessions only returns user's own sessions."""
+    """Test that list_root_sessions only returns user's own sessions."""
     await session_manager.create_session(user_id="user1", title="User1 Session 1")
     await session_manager.create_session(user_id="user1", title="User1 Session 2")
     await session_manager.create_session(user_id="user2", title="User2 Session 1")
     
-    user1_sessions = await session_manager.list_sessions("user1")
-    user2_sessions = await session_manager.list_sessions("user2")
+    user1_sessions = await session_manager.list_root_sessions("user1")
+    user2_sessions = await session_manager.list_root_sessions("user2")
     
     assert len(user1_sessions) == 2
     assert len(user2_sessions) == 1
@@ -325,7 +325,7 @@ async def test_list_sessions_sorted_by_updated(session_manager):
     await asyncio.sleep(0.01)
     await session_manager.create_session(user_id="user1", title="Third")
     
-    sessions = await session_manager.list_sessions("user1")
+    sessions = await session_manager.list_root_sessions("user1")
     
     assert sessions[0]["title"] == "Third"
     assert sessions[1]["title"] == "Second"
@@ -334,7 +334,7 @@ async def test_list_sessions_sorted_by_updated(session_manager):
 
 @pytest.mark.asyncio
 async def test_list_sessions_metadata_only(session_manager):
-    """Test that list_sessions returns metadata without full messages."""
+    """Test that list_root_sessions returns metadata without full messages."""
     session = await session_manager.create_session(user_id="user1")
     
     # Add messages
@@ -344,7 +344,7 @@ async def test_list_sessions_metadata_only(session_manager):
     ]
     await session_manager.save_session(session)
     
-    sessions = await session_manager.list_sessions("user1")
+    sessions = await session_manager.list_root_sessions("user1")
     
     assert len(sessions) == 1
     # Should not have messages field (only metadata)
@@ -610,11 +610,11 @@ async def test_a_delete_waits_for_a_save_of_the_session_already_under_way(sessio
     entered, release = asyncio.Event(), asyncio.Event()
     write = session_manager._atomic_write_async
 
-    async def slow_write(path, data):
+    async def slow_write(path, data, **kwargs):
         if Path(path).name == "saving_one.json":
             entered.set()
             await release.wait()
-        await write(path, data)
+        await write(path, data, **kwargs)
 
     session_manager._atomic_write_async = slow_write
     session["messages"].append({"role": "user", "content": "late"})
@@ -938,3 +938,102 @@ class TestResolveSessionRef:
         await self._titled(session_manager, "FPGA Quartus", "xyz789")
 
         assert await session_manager.resolve_session_ref("somebody_else", "FPGA Quartus") is None
+
+
+async def test_a_session_whose_file_went_but_not_its_row_can_be_deleted_again(session_manager, monkeypatch):
+    """The file goes first. Where the edit of the index then failed, the row stayed listed for good: every later
+    delete answered "not found" before it came to the index."""
+    session = await session_manager.create_session(user_id="user1", title="Half gone")
+    sid = session["session_id"]
+
+    async def held(*args):
+        raise OSError("the index is held")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(session_manager._index, "remove_entry", held)
+        with pytest.raises(OSError):
+            await session_manager.delete_session("user1", sid)
+    assert [s["session_id"] for s in await session_manager.list_root_sessions("user1")] == [sid], "fixture"
+
+    await session_manager.delete_session("user1", sid)
+
+    assert await session_manager.list_root_sessions("user1") == []
+    with pytest.raises(SessionNotFoundError):
+        await session_manager.delete_session("user1", sid)
+
+
+async def test_a_sub_session_that_cannot_be_read_leaves_no_row_in_its_parents_index(session_manager):
+    await session_manager.create_session(user_id="user1", session_id="talk")
+    await session_manager.create_session(user_id="user1", session_id="worker", parent_session_id="talk")
+    path = session_manager._get_session_path("user1", "worker")
+    path.write_text('{"session_id": "wor', encoding="utf-8")   # it names no parent any more
+    session_manager.clear_cache()
+
+    await session_manager.delete_session("user1", "worker")
+
+    assert not path.exists()
+    assert await session_manager.list_child_sessions("user1", "talk") == []
+
+
+@pytest.mark.parametrize("archived, left", [(False, []), (True, [".stopped"])])
+async def test_a_deleted_session_leaves_no_presence_files(session_manager, archived, left):
+    """A new session under the same id counted as rung for: it was woken after its first run for the input the old
+    one had waiting. The archive may bring a session back, so its user's stop stays there."""
+    await session_manager.create_session(user_id="user1", session_id="build")
+    path = session_manager._get_session_path("user1", "build")
+    for suffix in (".lock", ".pending", ".woken", ".stopped"):
+        path.with_suffix(suffix).write_text("{}", encoding="utf-8")
+
+    await session_manager.delete_session("user1", "build", create_backup=False,
+                                         **({"archived_mtime": path.stat().st_mtime} if archived else {}))
+
+    assert sorted(p.suffix for p in path.parent.glob("build.*")) == left
+
+
+async def test_a_user_whose_name_is_no_directory_name_opens_their_sessions(session_manager):
+    """The record names the user as the directory is named, and was held against the name as given: created and
+    listed, the session was then somebody else's."""
+    user_id = "DOMAIN\\ann"
+    session = await session_manager.create_session(user_id=user_id, session_id="mine", title="Mine")
+    session["messages"] = [{"role": "user", "content": "hi"}]
+    await session_manager.save_session(session)
+    session_manager.clear_cache()
+
+    assert (await session_manager.load_session(user_id, "mine"))["messages"] == session["messages"]
+    assert (await session_manager.load_session(user_id, "mine"))["title"] == "Mine", "from the cache"
+    await session_manager.rename_session(user_id, "mine", "Renamed")
+    await session_manager.delete_session(user_id, "mine")
+    assert await session_manager.list_root_sessions(user_id) == []
+
+
+async def test_writes_alone_keep_the_cache_within_its_bound(session_manager):
+    """Only a load or a new session made room: a restore of a large tree left every conversation of it in memory."""
+    records = [await session_manager.create_session(user_id="user1", session_id=f"s{n}") for n in range(6)]
+    session_manager.clear_cache()
+    session_manager._cache.max_size = 3
+
+    for record in records:
+        await session_manager.save_session(record)
+
+    assert list(session_manager._cache.entries) == ["s3", "s4", "s5"]
+
+
+@pytest.mark.parametrize("session_id", ["index", "INDEX", "name\n", "x" * 129])
+async def test_an_id_that_makes_no_file_name_of_its_own_is_refused(session_manager, session_id):
+    """"index" named the file of the user's session index: the session was written over it."""
+    await session_manager.create_session(user_id="user1", session_id="kept")
+
+    with pytest.raises(ValueError, match="Invalid session ID"):
+        await session_manager.create_session(user_id="user1", session_id=session_id)
+
+    assert [s["session_id"] for s in await session_manager.list_root_sessions("user1")] == ["kept"]
+
+
+async def test_the_longest_id_carries_a_conversation_with_a_sub_session(session_manager):
+    root, below = "r" * 128, "s" * 128
+    await session_manager.create_session(user_id="user1", session_id=root)
+    await session_manager.create_session(user_id="user1", session_id=below, parent_session_id=root)
+
+    assert [s["session_id"] for s in await session_manager.list_child_sessions("user1", root)] == [below]
+    await session_manager.delete_session("user1", below)
+    await session_manager.delete_session("user1", root)

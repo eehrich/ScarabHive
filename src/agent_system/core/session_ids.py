@@ -1,28 +1,25 @@
 """What a session id and a user id may be, and where a user's sessions are.
 
-Pure rules, no state: the session store (``services/session_paths.py``,
-``services/session_service.py``) re-exports them under their old names, and
-the layers below it -- session presence, the agent's result helpers, the
-agent's tool sessions -- import them from here instead of reaching up into
-``services/``.
+Pure rules, no state. Here, and not in ``services/``, because layers below the
+services need them too: session presence, the agent's result helpers and tool
+sessions.
 """
 from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
-#: What a session id may be: letters, digits, underscores and hyphens -- it
-#: becomes a file name (``<id>.json``, ``<id>.lock``, ``.subs.<id>.index.json``).
-SESSION_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
+#: The longest a session id may be: the file names made of it stay within what a file system takes.
+MAX_SESSION_ID = 128
 
-#: A session under this prefix lives for one call, and SessionService never
-#: writes it: a stateless run (``collect_final_result`` without a session id,
-#: the stateless calls of the openai_api plugin) promises to leave nothing
-#: behind, and the agent saves every session it runs at the end of each turn and
-#: by checkpoint. What does reach the disk: the parent record the sub-agent
-#: manager creates through SessionManager when such a run starts sub-agents
-#: (``Coordinator Session``), with their sessions below it.
+#: The characters of a session id -- it becomes a file name (``<id>.json``, ``<id>.lock``,
+#: ``.subs.<id>.index.json``). The whole rule is ``is_session_id``; this is for a route that names a pattern.
+SESSION_ID_PATTERN = re.compile(rf"^[a-zA-Z0-9_-]{{1,{MAX_SESSION_ID}}}$")
+
+#: A session under this prefix lives for one call, and SessionService never writes it: a stateless run
+#: (``collect_final_result`` without a session id) leaves nothing behind. Only the parent record the sub-agent
+#: manager creates when such a run starts sub-agents reaches the disk, with their sessions below it.
 EPHEMERAL_SESSION_PREFIX = "ephemeral-"
 
 
@@ -31,31 +28,18 @@ def is_ephemeral_session(session_id: Optional[str]) -> bool:
 
 
 def sanitize_user_id(user_id: str) -> str:
-    """Sanitize user_id to prevent directory traversal.
-
-    Args:
-        user_id: Raw user identifier
-
-    Returns:
-        Sanitized user ID safe for filesystem use
-    """
+    """The user id as the name of a directory: nothing in it leads out of the one above."""
     return user_id.replace('..', '_').replace('/', '_').replace('\\', '_')
 
 
+def is_session_id(value: Any) -> bool:
+    """Whether a session can have this id. Not ``index``, in any case: its file would be the user's session index."""
+    return isinstance(value, str) and SESSION_ID_PATTERN.fullmatch(value) is not None and value.casefold() != "index"
+
+
 def validate_session_id(session_id: str) -> str:
-    """Validate and sanitize session ID.
-
-    Args:
-        session_id: Raw session ID
-
-    Returns:
-        Sanitized session ID
-
-    Raises:
-        ValueError: If session ID contains invalid characters
-    """
-    # Session IDs should be alphanumeric with underscores/hyphens only
-    if not SESSION_ID_PATTERN.match(session_id):
+    """The id as it came; ValueError if it is none (``is_session_id``)."""
+    if not is_session_id(session_id):
         raise ValueError(f"Invalid session ID format: {session_id!r}")
     return session_id
 

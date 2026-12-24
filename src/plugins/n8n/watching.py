@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+from agent_system.core.session_ids import is_session_id
 from agent_system.core.session_presence import (
     wake_session,
 )
@@ -16,7 +17,6 @@ from agent_system.plugins.cache import PluginCache
 
 from .base import (
     _EXECUTION_ID,
-    _SESSION_ID,
     _WORKFLOW_ID,
     WATCH_RECORD_TTL_S,
     N8nBase,
@@ -79,7 +79,7 @@ class ExecutionWatch(N8nBase):
         silences nothing. None when a part could make an unsafe file name."""
         workflow_id, execution_id, session_id = str(workflow_id), str(execution_id), str(session_id)
         if not (_WORKFLOW_ID.fullmatch(workflow_id) and _EXECUTION_ID.fullmatch(execution_id)
-                and _SESSION_ID.fullmatch(session_id)):
+                and is_session_id(session_id)):
             return None
         instance = hashlib.sha256(self.base_url.encode()).hexdigest()[:8]
         return f"{instance}-{workflow_id}-{execution_id}-{session_id}"

@@ -18,7 +18,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 import shutil
 import sqlite3
 import tempfile
@@ -29,13 +28,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
+from agent_system.core.session_ids import is_session_id, sanitize_user_id as safe_user
+
 from .fs import State
 from .turns import TurnRef
 
 logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = "1"
-_SESSION_ID = re.compile(r"^[A-Za-z0-9_-]+$")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -83,16 +83,6 @@ class ForeignJournal(PermissionError):
     """The record at this address was written for another user."""
 
 
-def is_session_id(session_id: str) -> bool:
-    """Whether the store can address ``session_id`` (SessionManager's rule)."""
-    return bool(_SESSION_ID.match(session_id or ""))
-
-
-def safe_user(user_id: str) -> str:
-    """The user's directory name -- the rule SessionManager uses for its own."""
-    return str(user_id).replace("..", "_").replace("/", "_").replace("\\", "_")
-
-
 @dataclass(frozen=True)
 class Turn:
     seq: int
@@ -125,7 +115,7 @@ class Journal:
     """The record of one (user, root session)."""
 
     def __init__(self, root: Path, user_id: str, session_id: str):
-        if not _SESSION_ID.match(session_id or ""):
+        if not is_session_id(session_id):
             raise ValueError(f"Invalid session id: {session_id!r}")
         self.user_id = user_id
         self.session_id = session_id

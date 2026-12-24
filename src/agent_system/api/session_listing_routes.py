@@ -74,10 +74,7 @@ async def _build_descendants_context_vars(
 
     The topology is walked DOWN from the root, one parent at a time, because a
     sub-index is exactly one parent's children: ``list_child_sessions`` reads
-    that one file. It used to come from ``list_sessions``, which merges the main
-    index with EVERY per-parent sub-index -- for this user 51 MB across 1303
-    files, about a second, to find the handful of ids below one root. Measured
-    on that store: 978 ms for a root with two descendants, now under 40 ms.
+    that one file, not the sub-index of every parent in the store.
     """
     if not session_manager:
         return []

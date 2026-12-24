@@ -100,8 +100,8 @@ async def test_multi_user_isolation(session_manager):
         await session_manager.delete_session("user2", user1_session["session_id"])
     
     # Each user sees only their own sessions
-    user1_sessions = await session_manager.list_sessions("user1")
-    user2_sessions = await session_manager.list_sessions("user2")
+    user1_sessions = await session_manager.list_root_sessions("user1")
+    user2_sessions = await session_manager.list_root_sessions("user2")
     
     assert len(user1_sessions) == 1
     assert len(user2_sessions) == 1
@@ -211,7 +211,7 @@ async def test_session_list_sorting(session_manager):
     await session_manager.save_session(s1_loaded)
     
     # List should have updated session first
-    sessions = await session_manager.list_sessions("test_user")
+    sessions = await session_manager.list_root_sessions("test_user")
     assert sessions[0]["session_id"] == s1["session_id"]
 
 

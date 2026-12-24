@@ -18,13 +18,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from agent_system.auth.dependencies import get_optional_user
 from agent_system.auth.models import User
 from agent_system.auth.session_access import may_see_session
+from agent_system.core.session_ids import SESSION_ID_PATTERN
 from agent_system.plugins.schema_router import create_schema_router
 from agent_system.ui.resources import ui_templates
 
 from .core_memory import CoreMemory, Fact
 
 # the session ids the session manager hands out: the id names the session's directory, so nothing else gets in
-SESSION_PATTERN = r"^[A-Za-z0-9_-]+$"
+SESSION_PATTERN = SESSION_ID_PATTERN.pattern
 READ_ATTEMPTS = 20
 READ_PAUSE_SECONDS = 0.01
 

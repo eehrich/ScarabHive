@@ -312,7 +312,6 @@ async def test_save_session_race_creates_then_falls_back(session_service_env):
             session_id="sub_agent_race_001",
             agent_name="debate_moderator",
             llm_profile="normal",
-            was_new_session=False,
         )
 
     assert result is True
@@ -350,7 +349,6 @@ async def test_save_session_existing_preserves_parent(session_service_env):
         session_id="sub_normal_001",
         agent_name="debate_moderator",
         llm_profile="normal",
-        was_new_session=False,
     )
     assert result is True
 
@@ -388,7 +386,6 @@ async def test_save_session_syncs_runtime_template_vars_into_context_vars(sessio
         session_id="sync_001",
         agent_name="chat_agent",
         llm_profile="normal",
-        was_new_session=False,
     )
     assert result is True
 
@@ -423,7 +420,6 @@ async def test_save_session_runtime_vars_merge_overrides_existing(session_servic
         session_id="merge_001",
         agent_name="outline_designer",
         llm_profile="normal",
-        was_new_session=False,
     )
     assert result is True
 
@@ -460,7 +456,7 @@ async def test_the_token_estimate_runs_off_the_event_loop(session_service_env, m
 
     if how == "save":
         ok = await svc.save_session(agent=_make_mock_agent(msgs), user_id="user1", session_id="off_loop",
-                                    agent_name="chat_agent", llm_profile="normal", was_new_session=False)
+                                    agent_name="chat_agent", llm_profile="normal")
     else:
         ok = await svc.checkpoint_session(_make_checkpoint_agent(msgs), "user1", "off_loop")
 
@@ -559,10 +555,10 @@ async def test_saves_after_a_delete_do_not_bring_the_session_back(session_servic
     svc, sm = session_service_env
     msgs = [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "hi"}]
     agent = _make_mock_agent(msgs)
-    assert await svc.save_session(agent, "user1", "deleted_mid_run", "test_agent", "normal", was_new_session=True)
+    assert await svc.save_session(agent, "user1", "deleted_mid_run", "test_agent", "normal")
     await sm.delete_session("user1", "deleted_mid_run")
 
-    assert await svc.save_session(agent, "user1", "deleted_mid_run", "test_agent", "normal", was_new_session=False) is False
+    assert await svc.save_session(agent, "user1", "deleted_mid_run", "test_agent", "normal") is False
     checkpointing = _make_checkpoint_agent(msgs, metadata={"user_id": "user1", "agent_name": "test_agent"})
     assert await svc.checkpoint_session(checkpointing, "user1", "deleted_mid_run") is False
     with pytest.raises(SessionDeletedError):
@@ -570,7 +566,7 @@ async def test_saves_after_a_delete_do_not_bring_the_session_back(session_servic
     with pytest.raises(SessionNotFoundError):
         await sm.load_session("user1", "deleted_mid_run", bypass_cache=True)
 
-    assert await svc.save_session(agent, "user1", "still_here", "test_agent", "normal", was_new_session=True)
+    assert await svc.save_session(agent, "user1", "still_here", "test_agent", "normal")
     assert (await sm.load_session("user1", "still_here", bypass_cache=True))["messages"][-1]["content"] == "hi"
 
 
@@ -587,11 +583,11 @@ async def test_a_checkpoint_cancelled_mid_write_lands_before_the_save_after_it(s
                             llm_profile="normal")
     writing, write = threading.Event(), sm._atomic_write
 
-    def slow_for_the_checkpoint(path, data):
+    def slow_for_the_checkpoint(path, data, **kwargs):
         if len(data.get("messages") or []) == 1:  # the checkpoint's snapshot, the older one
             writing.set()
             time.sleep(0.3)
-        write(path, data)
+        write(path, data, **kwargs)
 
     monkeypatch.setattr(sm, "_atomic_write", slow_for_the_checkpoint)
     checkpoint = asyncio.ensure_future(svc.checkpoint_session(
@@ -602,8 +598,7 @@ async def test_a_checkpoint_cancelled_mid_write_lands_before_the_save_after_it(s
     with pytest.raises(asyncio.CancelledError):
         await checkpoint
     final = [{"role": "user", "content": "older"}, {"role": "assistant", "content": "the final answer"}]
-    assert await svc.save_session(_make_mock_agent(final), "user1", "mid_write", "test_agent", "normal",
-                                  was_new_session=False)
+    assert await svc.save_session(_make_mock_agent(final), "user1", "mid_write", "test_agent", "normal")
     await asyncio.sleep(0.4)  # a write still going has landed by now
 
     stored = await sm.load_session("user1", "mid_write", bypass_cache=True)
@@ -680,13 +675,12 @@ async def test_an_ephemeral_session_is_never_written(session_service_env, write)
     written = {}
     for session_id in (f"{EPHEMERAL_SESSION_PREFIX}abc", "kept_one"):
         if write == "save":
-            written[session_id] = await svc.save_session(_make_mock_agent(msgs), "user1", session_id, "a", "normal",
-                                                         was_new_session=True)
+            written[session_id] = await svc.save_session(_make_mock_agent(msgs), "user1", session_id, "a", "normal")
         else:
             written[session_id] = await svc.checkpoint_session(_make_checkpoint_agent(msgs), "user1", session_id)
 
     assert written == {f"{EPHEMERAL_SESSION_PREFIX}abc": False, "kept_one": True}
-    assert [s["session_id"] for s in await sm.list_sessions("user1")] == ["kept_one"]
+    assert [s["session_id"] for s in await sm.list_root_sessions("user1")] == ["kept_one"]
 
 
 def test_the_title_skips_a_note_a_plugin_injected():
@@ -709,3 +703,103 @@ def test_the_title_skips_a_note_a_plugin_injected():
         title = SessionService._extract_session_title(None, [
             {"role": "user", "content": content, "prefixed_by": {"hint": prefix}}])
         assert title == "Schreibe Notizen", content
+
+
+# ---------------------------------------------------------------------------
+# What a save and a checkpoint have in common
+# ---------------------------------------------------------------------------
+
+def _tracked(messages=(), template_vars=None, metadata=None):
+    """An agent with a real tracker, holding *messages* of the session "s1"."""
+    from types import SimpleNamespace
+
+    from agent_system.llm.models import ChatMessage
+    from agent_system.servers.agent.components.session_tracking import SessionTracker
+
+    tracker = SessionTracker()
+    if messages:
+        tracker.set_session_messages("s1", [ChatMessage(role=role, content=text) for role, text in messages])
+    if template_vars:
+        tracker.set_session_template_vars("s1", template_vars)
+    if metadata:
+        tracker.set_session_metadata("s1", metadata)
+    return SimpleNamespace(name="probe", _session_tracker=tracker, agent_config=None)
+
+
+async def _write_by(svc, write, agent, user_id="user1", session_id="s1"):
+    if write == "checkpoint":
+        return await svc.checkpoint_session(agent, user_id, session_id)
+    return await svc.save_session(agent, user_id, session_id, "probe", "normal")
+
+
+@pytest.mark.asyncio
+async def test_a_checkpoint_without_messages_leaves_the_stored_conversation(session_service_env):
+    """Variables alone are worth a checkpoint; written with them, the empty message list wiped the record."""
+    svc, sm = session_service_env
+    assert await _write_by(svc, "save", _tracked([("user", "one"), ("assistant", "two")]))
+
+    assert await svc.checkpoint_session(_tracked(template_vars={"phase": "running"}), "user1", "s1") is True
+
+    stored = await sm.load_session("user1", "s1", bypass_cache=True)
+    assert [m["content"] for m in stored["messages"]] == ["one", "two"]
+    assert stored["context_vars"] == {"phase": "running"}, "fixture: the checkpoint wrote nothing"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("write", ["save", "checkpoint"])
+async def test_a_users_run_is_not_written_into_another_users_session(session_service_env, tmp_path, write):
+    """Two first runs on one id in two processes: both began on a new session, alice's was stored first -- and
+    bob's was then written into her record, in place of her conversation."""
+    svc, sm = session_service_env
+    theirs = SessionManager(storage_path=str(sm.storage_path))
+    assert await _write_by(SessionService(theirs), "save", _tracked([("user", "alice's question")]), "alice")
+
+    assert await _write_by(svc, write, _tracked([("user", "bob's question")]), "bob") is False
+
+    stored = await theirs.load_session("alice", "s1", bypass_cache=True)
+    assert [m["content"] for m in stored["messages"]] == ["alice's question"]
+    # Without a user of its own a run goes on in the session's name, as before.
+    assert await _write_by(svc, write, _tracked([("user", "no name")]), "anonymous") is True
+    assert (await theirs.load_session("alice", "s1", bypass_cache=True))["messages"][0]["content"] == "no name"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("write", ["save", "checkpoint"])
+@pytest.mark.parametrize("named", [False, True], ids=["no title given", "titled by a person"])
+async def test_a_session_made_without_a_title_gets_one_from_its_first_message(session_service_env, write, named):
+    """The title a session is made with when nobody names it is a placeholder, whoever makes it."""
+    svc, sm = session_service_env
+    await sm.create_session(user_id="user1", session_id="s1", **({"title": "My notes"} if named else {}))
+
+    assert await _write_by(svc, write, _tracked([("user", "What is a monad?")])) is True
+
+    assert (await sm.load_session("user1", "s1"))["title"] == ("My notes" if named else "What is a monad?")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("write", ["save", "checkpoint"])
+async def test_what_another_process_changes_while_a_run_is_written_stays(session_service_env, write):
+    """A rename and a removed variable of another process, landing between this process's look at the record and
+    its write: the run's messages go into the record as it is now."""
+    from agent_system.utils.io import atomic_write_json
+
+    svc, sm = session_service_env
+    await sm.create_session(user_id="user1", session_id="s1", title="Old name")
+    path, write_file, landed = sm._get_session_path("user1", "s1"), sm._atomic_write, []
+
+    def after_theirs(target, data, **kwargs):
+        if target == path and not landed:
+            landed.append(True)
+            theirs = {**sm._read_session_file(path), "title": "New name"}
+            theirs["metadata"] = {**theirs["metadata"], "linked_elsewhere": True}
+            atomic_write_json(path, theirs)
+        return write_file(target, data, **kwargs)
+    sm._atomic_write = after_theirs
+
+    assert await _write_by(svc, write, _tracked([("user", "question"), ("assistant", "answer")])) is True
+
+    assert landed, "fixture: the other process did not write"
+    stored = await sm.load_session("user1", "s1", bypass_cache=True)
+    assert stored["title"] == "New name"
+    assert stored["metadata"]["linked_elsewhere"] is True and stored["metadata"]["message_count"] == 2
+    assert [m["content"] for m in stored["messages"]] == ["question", "answer"]

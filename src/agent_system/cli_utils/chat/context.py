@@ -434,7 +434,6 @@ async def _save_session(ctx: _ChatContext) -> bool:
             session_id=ctx.session_id,
             agent_name=ctx.entry_name,
             llm_profile=ctx.llm_profile,
-            was_new_session=ctx.was_new_session,
             title=ctx.session_title,
             llm_choice=_llm_choice(ctx),
         ))

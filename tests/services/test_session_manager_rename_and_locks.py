@@ -34,7 +34,7 @@ async def test_a_rename_keeps_a_write_that_landed_after_its_caller_could_have_lo
     stored = await sm.load_session("u", "s1", bypass_cache=True)
     assert stored["title"] == "neu"
     assert stored["metadata"]["tags"] == ["kept"]
-    assert {row["session_id"]: row["title"] for row in await sm.list_sessions("u")}["s1"] == "neu"
+    assert {row["session_id"]: row["title"] for row in await sm.list_root_sessions("u")}["s1"] == "neu"
 
 
 @pytest.mark.asyncio

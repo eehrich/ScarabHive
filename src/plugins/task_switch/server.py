@@ -447,7 +447,6 @@ class TaskSwitchServer(SchemaBasedToolServer):
                         session_data = await session_manager.create_session(
                             user_id=user_id,
                             session_id=session_id,
-                            title="New Session",
                             agent_name=agent_name,
                             llm_profile=llm_profile or "default"
                         )

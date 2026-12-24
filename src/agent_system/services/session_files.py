@@ -1,16 +1,14 @@
 """Files an agent hands to the person in a session: an image it made, a sound, a video.
 
-The chat shows an answer's Markdown, and loads no image from an address the text chose
-(a remote image is how an injected page exfiltrates). A file handed over here gets an
-address on this server instead -- ``/api/sessions/<id>/files/<name>`` -- served only to
-whoever may see the session; the chat shows images from that address and nothing else,
-the CLI turns it into the local file.
+The chat shows an answer's Markdown and loads no image from an address the text chose: a
+remote image can carry data out. A file handed over here gets an address on this server,
+``/api/sessions/<id>/files/<name>``, served only to whoever may see the session; the CLI
+turns it into the local file.
 
-Copies, not references: the agent's original may be overwritten or cleaned up (the
-ComfyUI outputs are), and what the person was shown must stay what the link opens.
-Kept per user and session in ``session_files/`` beside the session store (``data/``
-for the app's); deleting the session deletes them. Archiving does not: a restored
-session shows its pictures again -- forgetting the archive deletes them.
+Copies, not references: the agent's original may be overwritten or cleaned up, and the link
+must go on opening what the person was shown. Kept per user and session in
+``session_files/`` beside the session store. Deleting the session deletes them; archiving
+it does not (a restore shows them again), forgetting the archive does.
 """
 from __future__ import annotations
 
@@ -36,8 +34,8 @@ def root_beside(sessions_root: Path) -> Path:
 
 
 def default_root() -> Path:
-    """The running app's: beside its session store, else beside the one every process uses
-    (``sessions_dir``: AGENT_SESSION_STORAGE_PATH, else the data directory's) -- the CLI, a woken run."""
+    """The running app's: beside its session store; without an app (the CLI, a woken run) beside the one every
+    process uses (``sessions_dir``)."""
     from agent_system import app_state
     from agent_system.core.session_presence.presence import sessions_dir
     sessions = getattr(getattr(app_state, "session_service", None), "session_manager", None)
@@ -73,8 +71,8 @@ def hand_over(root: Path, user_id: str, session_id: str, source: Path,
     with open(source, "rb") as original:
         while True:
             try:
-                # Claimed by creating it ("xb"): an exists() check before the copy let two hand-overs of
-                # one name at once both pick it, and the second overwrote what the first's link shows.
+                # Claimed by creating it: after an exists() check two hand-overs of one name at once would both
+                # pick it, and the second overwrite what the first's link shows.
                 copy = open(target, "xb")
             except FileExistsError:
                 n += 1
@@ -102,8 +100,7 @@ def find(root: Path, user_id: str, session_id: str, name: str) -> Optional[Path]
 
 
 def find_by_url(root: Path, url: str) -> Optional[Path]:
-    """The local file a handed-over file's URL names, under any user -- the CLI's question: it runs
-    beside the files and only maps an answer's link back to what it points at."""
+    """The local file a handed-over file's URL names, under any user. For the CLI, which runs beside the files."""
     match = URL_PATTERN.match(url)
     if not match or not root.is_dir():
         return None

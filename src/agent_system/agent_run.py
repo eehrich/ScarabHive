@@ -316,7 +316,6 @@ async def main_async(request: str, agent_name: str | None = None, llm_profile: s
             session_exists = False
             agent._session_tracker.set_session_metadata(actual_session_id, {
                 "user_id": session_user, "agent_name": agent.name, "llm_profile": record_profile})
-        was_new_session = not session_exists
         if session_exists:
             count = len(agent._session_tracker.get_session_messages(actual_session_id) or [])
             logger.info(f"Loaded session {actual_session_id} with {count} messages")
@@ -402,7 +401,7 @@ async def main_async(request: str, agent_name: str | None = None, llm_profile: s
             await save_session_after_run(
                 session_service, agent, entry_name=agent_name, session_user=session_user,
                 typed_session_id=session_id, actual_session_id=actual_session_id,
-                was_new_session=was_new_session, title=session_title,
+                title=session_title,
                 llm=LLMChoice(profile=llm_profile, params=llm_params, tiers=llm_tiers), vprint=lambda line: None)
 
         # Print the result with formatting based on --color setting (skip if cancelled)

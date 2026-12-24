@@ -128,10 +128,6 @@ _RUN_ID = re.compile(r"[0-9a-f]{12}")
 _SESSION = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
-# ScarabHive session ids name read marks.
-_SESSION_KEY = re.compile(r"[A-Za-z0-9_-]{1,80}")
-
-
 FINAL_STATES = ("done", "failed", "cancelled")
 
 

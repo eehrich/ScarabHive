@@ -406,7 +406,7 @@ async def remove_user_data_keep_account(
             detail=f"User with ID {user_id} not found"
         )
     from agent_system.services.user_data import remove_user_data
-    removal = await remove_user_data(user.username)
+    removal = await remove_user_data(user.username, account_stays=True)
     logger.info(f"Admin {admin_user.username} removed the data of user ID {user_id}")
     return MessageResponse(message=f"{removal.summary()}; the account {user.username} stays.")
 

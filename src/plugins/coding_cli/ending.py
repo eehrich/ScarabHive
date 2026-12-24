@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Optional
 
 from agent_system.core.background_runs import BackgroundRun, keeps_sessions
+from agent_system.core.session_ids import is_session_id
 from agent_system.core.session_presence import presence_for, wake_blocked, wake_session, woken_process
 
 from . import cli_agy, cli_claude, cli_quota, cli_stream, git_worktree
@@ -19,7 +20,6 @@ from . import files
 from .common import _counts, _denial, _first_line, _highest, _instance_alive, _label, _untrusted
 from .constants import (
     CAP_HIDDEN, CAP_RESULT, CAP_STDERR, FINAL_STATES, LAST_ACTIONS, STALE_CLAIM_S, STALE_LEASE_S, _SESSION,
-    _SESSION_KEY,
 )
 from .gateways import _revoke
 
@@ -481,7 +481,7 @@ class RunEnding:
             blocked = wake_blocked(self.system_config, session_id, user_id)
         if not blocked and sub_agent:
             blocked = "a sub-agent's session is never woken"
-        if not blocked and not _SESSION_KEY.fullmatch(session_id):
+        if not blocked and not is_session_id(session_id):
             blocked = "this session cannot be watched"
         if blocked:
             return {"wake": False, "wake_note": f"{blocked}; you are not woken -- give run id {run_id} to whoever "

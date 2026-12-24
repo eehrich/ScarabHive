@@ -36,10 +36,10 @@ class TestTheStore:
         agent = SimpleNamespace(_session_tracker=tracker, agent_config=None)
         service = SessionService(store, checkpoint_interval_seconds=0)
         tracker.set_session_messages("s1", list(TURN))
-        assert await service.save_session(agent, "ada", "s1", "chat", "normal", was_new_session=True)
+        assert await service.save_session(agent, "ada", "s1", "chat", "normal")
 
         tracker.set_session_messages("s1", [])
-        assert await service.save_session(agent, "ada", "s1", "chat", "normal", was_new_session=False)
+        assert await service.save_session(agent, "ada", "s1", "chat", "normal")
 
         stored = await store.load_session("ada", "s1")
         assert stored["messages"] == []
@@ -53,12 +53,12 @@ class TestTheStore:
         writer.set_session_messages("s1", list(TURN))
         service = SessionService(store, checkpoint_interval_seconds=0)
         assert await service.save_session(SimpleNamespace(_session_tracker=writer, agent_config=None),
-                                          "ada", "s1", "chat", "normal", was_new_session=True)
+                                          "ada", "s1", "chat", "normal")
         stranger = SessionTracker()
         stranger.set_session_messages("s1", [])
 
         saved = await service.save_session(SimpleNamespace(_session_tracker=stranger, agent_config=None),
-                                           "ada", "s1", "chat", "normal", was_new_session=False)
+                                           "ada", "s1", "chat", "normal")
 
         assert saved is False
         assert len((await store.load_session("ada", "s1"))["messages"]) == 2
@@ -71,7 +71,7 @@ class TestTheStore:
         tracker.set_session_messages("s2", [])
 
         saved = await SessionService(store, checkpoint_interval_seconds=0).save_session(
-            agent, "ada", "s2", "chat", "normal", was_new_session=True)
+            agent, "ada", "s2", "chat", "normal")
 
         assert saved is False
         assert await store._find_session_owner_async("s2") is None

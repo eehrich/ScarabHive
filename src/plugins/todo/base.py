@@ -3,13 +3,13 @@
 import asyncio
 import json
 import logging
-import re
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional
 from uuid import uuid4
 
+from agent_system.core.session_ids import is_session_id
 from agent_system.paths import data_path
 from agent_system.tools.hook_tool_server import SchemaBasedHookToolServer
 
@@ -349,7 +349,7 @@ class TodoBase(SchemaBasedHookToolServer):
         absolute path escapes the storage dir -> arbitrary JSON read/write.
         Allow only a safe charset and assert containment.
         """
-        if not session_id or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", session_id):
+        if not is_session_id(session_id):
             raise StorageError(f"Invalid session_id: {session_id!r}")
         path = (self._storage_path / f"{session_id}.json").resolve()
         if not path.is_relative_to(self._storage_path.resolve()):

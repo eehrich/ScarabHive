@@ -42,3 +42,13 @@ def test_another_process_answers_from_the_file(storage):
     assert fresh.has_session_data("s-kept", "ada") is True
     assert fresh.has_session_data("s-emptied", "ada") is False
     assert fresh.has_session_data("s-none", "ada") is False
+
+
+def test_a_session_with_a_long_id_keeps_its_tasks(tmp_path):
+    """The ids of nested agents run to 128 characters; from 65 on, every call was refused."""
+    server = _plugin(tmp_path / "todos").server
+    context = {"session_id": "s" * 128}
+
+    asyncio.run(server.create_todo(title="A task", context=context))
+
+    assert asyncio.run(server.list_todos(context=context))["total_count"] == 1

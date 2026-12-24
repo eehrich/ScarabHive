@@ -25,6 +25,7 @@ PASSWORD = "correct-horse"
 def db(tmp_path, monkeypatch):
     users = database.UserDatabase(tmp_path / "users.db")
     monkeypatch.setattr(database, "_db", users)
+    monkeypatch.setenv("AGENT_DATA_DIR", str(tmp_path))  # what is removed with a user is not this checkout's
     for name, role, active in [("root", UserRole.ADMIN, True), ("ada", UserRole.ADMIN, True), ("bob", UserRole.USER, True),
                                ("idle", UserRole.ADMIN, False)]:
         users.create_user(UserCreate(username=name, email=f"{name}@example.com", password=PASSWORD, role=role, is_active=active))
@@ -187,7 +188,16 @@ def test_another_admin_can_be_demoted_deactivated_and_deleted(db, tmp_path, monk
 
 
 def test_an_admin_removes_a_users_data_and_the_account_stays(db, tmp_path, monkeypatch):
+    from agent_system import paths
     from agent_system.services import user_data
+
+    class Locked:
+        def remove_user_data(self, username, session_ids):
+            raise RuntimeError("store locked")
+
+    locked = Locked()
+    monkeypatch.setattr(user_data, "_holders", {"locked": locked})
+    monkeypatch.setattr(paths, "data_path", tmp_path.joinpath)
     sessions = tmp_path / "sessions"
     (sessions / "ada").mkdir(parents=True)
     (sessions / "ada" / "s1.json").write_text("{}", encoding="utf-8")
@@ -200,6 +210,7 @@ def test_an_admin_removes_a_users_data_and_the_account_stays(db, tmp_path, monke
     assert answer.status_code == 200, answer.text
     assert answer.json()["removed"]["sessions"] == 1 and answer.json()["summary"].startswith("Removed 1 sessions")
     assert db.get_user_by_id(ada) is not None and not (sessions / "ada").exists()
+    assert [entry["kept"] for entry in user_data.pending_removals()] == [True]   # what comes later is not removed
     assert web.delete(f"/plugins/user_management/users/{root}/data", headers=as_user("root")).status_code == 409
     assert web.delete("/plugins/user_management/users/9999/data", headers=as_user("root")).status_code == 404
 

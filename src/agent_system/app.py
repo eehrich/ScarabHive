@@ -531,6 +531,8 @@ def build_app(config_path: Optional[str] = None) -> FastAPI:
             retention = getattr(app.state, "log_retention_task", None)
             if retention is not None:
                 retention.cancel()
+            if archive is not None:
+                await archive.stop()
 
             # Stop profiling
             if PROFILING_ENABLED:

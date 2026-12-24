@@ -338,24 +338,27 @@ async def test_a_title_during_the_first_save_is_not_written_over(api, account, h
     tracker.set_session_metadata("s1", {"user_id": user, "agent_name": agent.name, "llm_profile": "p"})
     tracker.set_session_messages("s1", [ChatMessage(role="user", content="hallo")])
     _running(monkeypatch, {"s1": {"user_id": user, "agent_name": agent.name}})
-    save, rename = manager.save_session, manager.rename_session
+    create, save, rename = manager.create_session, manager.change_session, manager.rename_session
     run_inside, run_writes, renamed = asyncio.Event(), asyncio.Event(), asyncio.Event()
     saves = []
 
-    async def held_save(session_data):
-        saves.append(session_data.get("title"))
-        if len(saves) == 1:  # the run's own write, named after the first message
-            run_inside.set()
-            await run_writes.wait()
-        await save(session_data)
+    async def seen_create(**kwargs):
+        saves.append(kwargs["title"])  # the run's own record, named after the first message
+        return await create(**kwargs)
+
+    async def held_save(*args, **kwargs):
+        run_inside.set()
+        await run_writes.wait()
+        await save(*args, **kwargs)
 
     async def seen_rename(user_id, session_id, title):
         renamed.set()
         await rename(user_id, session_id, title)
 
-    monkeypatch.setattr(manager, "save_session", held_save)
+    monkeypatch.setattr(manager, "create_session", seen_create)
+    monkeypatch.setattr(manager, "change_session", held_save)
     monkeypatch.setattr(manager, "rename_session", seen_rename)
-    run_save = asyncio.ensure_future(service.save_session(agent, user, "s1", agent.name, "p", True))
+    run_save = asyncio.ensure_future(service.save_session(agent, user, "s1", agent.name, "p"))
     await run_inside.wait()
     assert saves == ["hallo"], f"fixture: the run's save is not writing: {saves}"
     patch = asyncio.ensure_future(_patch(app, headers, "/api/sessions/s1", {"title": "Blitter umbauen"}))

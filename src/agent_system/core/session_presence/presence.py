@@ -19,7 +19,7 @@ from typing import Any, Callable, Optional
 from ...config.models import SessionPresenceConfig
 from ...paths import PROJECT_ROOT, data_path
 from ..request_context import in_request_tree
-from ..session_ids import SESSION_ID_PATTERN, user_dir_of
+from ..session_ids import is_session_id, user_dir_of
 from .lockfile import (_BINARY, _drop, _lock, _open_locked, _past_a_refusal, _read, _unlink, _unlock_and_close,
                        _write)
 from .process import INPUT_WAITING, _own_start, alive, runs_here, spawn_wake, wake_depth
@@ -52,8 +52,7 @@ def _stored_session(path: Path) -> Optional[dict[str, Any]]:
     """What the session file says about itself: the agent it was saved on, and whether it is a sub-agent's, which only
     the run that spawned it may start. None where no session is."""
     try:
-        with open(path, "rb") as handle:
-            content = json.load(handle)
+        content = json.loads(path.read_bytes())   # read first: kept open while parsed, it could not be replaced (Windows)
     except (OSError, ValueError):
         return None
     if not isinstance(content, dict):
@@ -228,7 +227,7 @@ class SessionPresence:
         return user_dir_of(self.root, user_id)  # the session store's own rule
 
     def _lock_path(self, session_id: str, user_id: str) -> Optional[Path]:
-        if not session_id or not user_id or not SESSION_ID_PATTERN.match(session_id):
+        if not user_id or not is_session_id(session_id):
             return None
         return self._user_dir(user_id) / f"{session_id}.lock"
 

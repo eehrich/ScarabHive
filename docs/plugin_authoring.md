@@ -554,7 +554,8 @@ it done. The same call removes the data of an account an admin keeps
 not on the assumption that the account is gone.
 
 A removal made up for at the start gets `before`, the moment (epoch seconds)
-the user's data was removed, if the account was kept: it may have been used since. What a
+the user's data was removed, if the account was kept, or its name was used since
+without one: what came after is not part of the removal. What a
 plugin deletes **by user** must then be no younger; what belongs to
 `session_ids` goes whatever its age. A plugin that keeps data by session only
 leaves the parameter out. For files, `last_change(path)` from the same module

@@ -46,7 +46,7 @@ data/session_archive/
   <user>/
     index.json                  one row per archived tree
     index.json.lock             lock for every change to index.json
-    .sweep.lock                 lock for a whole sweep
+    .sweep.lock                 held while sessions move: a whole sweep, a restore
     2026-08/<root_id>.zip       the tree as a ZIP
 ```
 
@@ -61,7 +61,9 @@ demand — both write the same `<root>.zip.tmp` and register in the same
 `index.json`. That is why both locks are **operating-system locks on files**
 (`filelock`), not flags in the memory of one process:
 
-* `.sweep.lock` is held by a sweep for its whole duration. A second one is
+* `.sweep.lock` is held by a sweep for its whole duration, and by a restore and
+  a `forget`: a sweep running beside one would delete what it just put back, or
+  extend the archive that goes. A second one is
   **rejected, not queued** (409 in the panel, one line in the CLI) — whoever
   says "now" does not want a report that speaks about someone else's work
   minutes later. If a sweep dies, the operating system releases the lock with
@@ -87,17 +89,25 @@ passing: on Windows a killed process releases its lock only about 0.2 s after
 restored and deleted, so it is also the unit that is one file. That keeps a
 restore down to a single `open`.
 
-**An existing archive is never replaced, only extended.** Whether to extend or
-write anew is decided by the **file**, not the manifest — a lost or unreadable
-`index.json` would otherwise lead to overwritten archives, and that is the
-only failure here that cannot be undone. A restore takes its ZIP with it; a
-restored tree therefore starts a fresh one.
+**Nothing an existing archive holds is dropped.** A tree that is archived a
+second time gets a fresh ZIP: the live sessions as they are now, then every
+session that only the earlier ZIP still has. Whether there is an earlier one is
+decided by the **file**, not the manifest — a lost `index.json` would otherwise
+lead to overwritten archives, and that is the only failure here that cannot be
+undone. The tree stays live, and the sweep reports it, when the earlier ZIP
+cannot be read, or when it holds *another* conversation under the root's id
+(another `created_at`). A sub-session that has begun anew under its id -- a tool
+session has the same one for every call -- is archived as it is now; its older
+copy stays in the ZIP as `_older/<id>.<created>`, where a restore does not look.
+A restore takes its ZIP with it, those copies too; a restored tree therefore
+starts a fresh one.
 
 Every ZIP carries its own `_manifest.json`. If `index.json` is lost, the
 archives are still readable and carry what a rebuild of the index needs.
 No code rebuilds it automatically yet (docs/refactoring_plan.md); an
-unreadable `index.json` is therefore never written over -- see
-`ArchiveStore._edit_manifest_locked`.
+unreadable `index.json` is therefore never written over, and the list, a
+restore and a sweep say that it cannot be read instead of calling the archive
+empty.
 
 The archive lives **next to** `data/sessions/`, not inside it: the
 `SessionManager` treats every subdirectory of `data/sessions/` as a user
@@ -107,23 +117,34 @@ directory.
 
 Always: **write the archive → read it back and verify → only then delete the
 live files.** A crash in between costs a duplicate, never a conversation. A ZIP
-that cannot be reopened or is missing members is discarded — the `.tmp` is not
-left lying around.
+that cannot be reopened, is damaged or is missing members is discarded — the
+`.tmp` is not left lying around.
 
 The manifest entry is written **before** the first file is deleted: from then
-on the archive is the only copy, and a finished archive that no index knows
-would be overwritten by the next sweep.
+on the archive is the only copy, and nobody could list or restore a finished
+archive that no index knows.
 
-Deletion goes **bottom-up**, the root last. If a deletion fails (quite real on
+Deletion goes **bottom-up**, the root last. Before each file the sweep asks
+again whether the session or its root runs, and a file written since it went
+into the ZIP is not deleted. A session that stays keeps the ones above it, so
+the conversation remains one tree. The index row of a session goes with its
+parent, or when the parent stays: a sweep that is killed leaves no session that
+its conversation does not list. If a deletion fails (quite real on
 Windows: the file is open in another process), the sweep continues with the
-rest and reports the stragglers. The **next** sweep extends the same archive
-instead of replacing it — replacing would throw out the siblings that exist
-only there now.
+rest and reports the stragglers. The **next** sweep takes what is left into the
+same archive.
 
 Deletion happens exclusively through `SessionManager.delete_session(...,
 create_backup=False)`. That keeps index partitions, cache and the tombstones
 (`_deleted`) consistent — the archive holds no invariant of its own about the
 live store.
+
+A conversation that its person deletes while the sweep is at it does not end up
+in the archive: a file that is gone counts as a tree in use. And whoever deletes
+a conversation that the archive holds as well (a sweep could not take it out of
+the live store, or a restore was cut off) deletes that copy with it. While a sweep
+runs, which may be extending that very archive, the server does this once it is
+over; stopped before, it leaves the copy listed and says so in the log.
 
 ## Who is protected
 
@@ -132,12 +153,13 @@ Two guards, because neither sees everything alone:
 * **Running jobs** — the `BackgroundJobManager` of the API process
   (`active_sessions()`). If this information is unavailable, **nothing at all**
   is archived: "I don't know which are running" must not be read as "none is
-  running". This question is asked **anew for each tree**: a first sweep over
+  running". This question is asked **anew for each tree**, and once more before
+  each deletion: a first sweep over
   the backlog runs for about 18 minutes, and a conversation that is resumed in
   minute 12 must not be archived because it was quiet in minute 0.
 * **Session presence** — the `<sid>.lock` files. This is the guard that works
-  **across processes**, and the only one a CLI process has. It is read once per
-  user (a `scandir` over 60k entries is not repeated 200 times). Its failure
+  **across processes**, and the only one a CLI process has. It is asked with the
+  running jobs, for the sessions of the tree at hand. Its failure
   does **not** stop the sweep — unlike the above, and on purpose:
   `session_presence.enabled: false` is a supported setting, and a sweep that
   refuses without presence would refuse on every such machine. If **both**
@@ -164,7 +186,14 @@ For this there is `SessionManager.reinstate_session()` — the counterpart to
 Lifting it beforehand would open exactly the hole the tombstone closes.
 
 It **refuses** if the session is live again: two sessions under one ID are
-corruption, not a duplicate. After a successful restore the ZIP disappears.
+corruption, not a duplicate. After a successful restore the ZIP disappears. One
+that cannot be deleted (held open by another program) does not make the restore
+a failure: its entry stays in the list, and restoring it again only cleans up.
+So does an entry whose ZIP is gone while the conversation is live; with nothing
+live it stays, as the only trace.
+
+Until the server restarts, a run or a new session under the ID of an archived
+conversation is refused with "archived; restore it from the archive" (409).
 
 Three more things a restore catches:
 
@@ -179,7 +208,10 @@ Three more things a restore catches:
   not a trusted input — and `forget` deletes whatever is written there.
 
 `forget(user, root_id)` deletes an archive permanently. Afterwards there is no
-copy left.
+copy left. First go the files its sessions handed over and their record of file
+changes (only the ZIP names the sub-agents' sessions), then the ZIP, then the
+entry: cut off anywhere, a second `forget` finds the rest. An archive that
+cannot be deleted stays listed; its handed-over files are gone all the same.
 
 ## Usage
 

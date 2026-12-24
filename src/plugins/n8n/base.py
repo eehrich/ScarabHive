@@ -73,9 +73,6 @@ _WORKFLOW_ID = re.compile(r"[A-Za-z0-9]{1,40}")
 _EXECUTION_ID = re.compile(r"[0-9]{1,18}")
 
 
-_SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,80}")
-
-
 # The test of the current version is looked for among this many newest
 # successful runs; only the test runs among them are read one by one.
 TESTED_SCAN = 250

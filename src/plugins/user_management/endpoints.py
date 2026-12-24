@@ -130,6 +130,6 @@ class UserManagementWebEndpoints:
         if user is None:
             raise HTTPException(status_code=404, detail="User not found")
         from agent_system.services.user_data import remove_user_data
-        removal = await remove_user_data(user.username)
+        removal = await remove_user_data(user.username, account_stays=True)
         logger.info("Admin %s removed the data of user %s", admin.username, user_id)
         return {"user": user_id, "removed": removal.as_dict(), "summary": removal.summary()}

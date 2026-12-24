@@ -756,8 +756,7 @@ async def _append_beside_the_runs(world, agent, session_id, content):
         if not tracker.has_session(session_id):
             await world.service.load_and_restore_session(agent, "alice", session_id)
         assert await agent.append_to_session(session_id, content)
-        assert await world.service.save_session(agent, "alice", session_id, agent.name, "normal",
-                                                was_new_session=False)
+        assert await world.service.save_session(agent, "alice", session_id, agent.name, "normal")
     finally:
         await tracker.release_session_lock(session_id, "rq-append")
 
@@ -1231,8 +1230,7 @@ async def test_a_deleted_session_is_forgotten_only_after_a_save_that_read_it_bef
         return await real_find(session_id)
 
     monkeypatch.setattr(world.manager, "find_session_owner_async", held_up)
-    late = asyncio.ensure_future(world.service.save_session(helper, "alice", below, helper.name, "normal",
-                                                            was_new_session=False, after_run=True))
+    late = asyncio.ensure_future(world.service.save_session(helper, "alice", below, helper.name, "normal", after_run=True))
 
     async def opened_once_the_late_save_is_done(agent, user_id, session_id, *args, **kwargs):
         if session_id == below:
@@ -1417,7 +1415,7 @@ async def test_a_budget_written_on_a_record_made_meanwhile_keeps_what_was_writte
 
 
 async def test_a_budget_written_on_a_record_made_meanwhile_waits_for_a_save_of_it(world, monkeypatch):
-    """A save of the session (SessionService.save_session: under its save lock) had read the record; the budget
+    """A save of the session (SessionService.save_session: under its save lock) had looked the record up; the budget
     set meanwhile was written over by the save's own copy."""
     import asyncio
     from agent_system.llm.models import ChatMessage
@@ -1429,18 +1427,17 @@ async def test_a_budget_written_on_a_record_made_meanwhile_waits_for_a_save_of_i
     helper._session_tracker.set_session_metadata(below, {"user_id": "alice", "agent_name": helper.name,
                                                          "llm_profile": "normal", "parent_session_id": "S"})
     helper._session_tracker.set_session_messages(below, [ChatMessage(role="user", content="look it up")])
-    real_load, paused, go_on = world.manager.load_session, asyncio.Event(), asyncio.Event()
+    look_up, paused, go_on = world.manager.find_session_owner_async, asyncio.Event(), asyncio.Event()
 
-    async def the_save_reads_and_waits(user_id, session_id, *args, **kwargs):
-        record = await real_load(user_id, session_id, *args, **kwargs)
+    async def the_save_looks_and_waits(session_id):
+        owner = await look_up(session_id)
         if session_id == below and not paused.is_set():
             paused.set()
             await go_on.wait()
-        return record
+        return owner
 
-    monkeypatch.setattr(world.manager, "load_session", the_save_reads_and_waits)
-    saving = asyncio.ensure_future(world.service.save_session(helper, "alice", below, helper.name, "normal",
-                                                              was_new_session=False))
+    monkeypatch.setattr(world.manager, "find_session_owner_async", the_save_looks_and_waits)
+    saving = asyncio.ensure_future(world.service.save_session(helper, "alice", below, helper.name, "normal"))
     await asyncio.wait_for(paused.wait(), 5)
     placing = asyncio.ensure_future(helper._budget_on_record(world.manager, "alice", below,
                                                              {"depth": 2, "depth_budget": 3}))
@@ -1448,7 +1445,6 @@ async def test_a_budget_written_on_a_record_made_meanwhile_waits_for_a_save_of_i
     go_on.set()
     assert await saving
     await placing
-    monkeypatch.setattr(world.manager, "load_session", real_load)
 
     record = await world.manager.load_session("alice", below, bypass_cache=True)
     assert (record.get("depth"), record.get("depth_budget")) == (2, 3), record

@@ -213,8 +213,7 @@ async def test_a_session_another_run_took_after_this_one_is_not_saved_over(api, 
         tracker.set_session_messages(session_id, [
             ChatMessage(role="user", content="on disk"), ChatMessage(role="user", content="go"),
             ChatMessage(role="assistant", content="done")])
-        assert await app_state.session_service.save_session(self, "anonymous", session_id, self.name, "default",
-                                                           False)
+        assert await app_state.session_service.save_session(self, "anonymous", session_id, self.name, "default")
         await tracker.release_session_lock(session_id, request_id)
         # ...and in the session-end hooks another run takes the session and is mid-step
         assert await tracker.acquire_session_lock(session_id, "another_run")
@@ -312,3 +311,30 @@ async def test_a_client_that_leaves_as_the_run_is_saved_still_has_it_saved_and_l
     stored = await api.manager.load_session("anonymous", "s-left", bypass_cache=True)
     assert [m["content"] for m in stored["messages"]] == ["on disk", "go", "done"], "the save was cancelled"
     assert not presence.held_here("s-left", "anonymous"), "the session stayed held"
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS)
+async def test_a_session_that_cannot_be_read_now_answers_503_and_runs_nothing(api, endpoint, monkeypatch):
+    """Taken for a new session, the run started from nothing and the save after it replaced the conversation."""
+    from agent_system.services import session_store
+
+    session = await api.manager.create_session(user_id="anonymous", session_id="s-held", agent_name="chat_agent",
+                                               llm_profile="default")
+    session["messages"] = [{"role": "user", "content": "on disk"}]
+    await api.manager.save_session(session)
+    api.manager.clear_cache()
+    rid = f"rq503{endpoint[1:]}"
+
+    def held(path, *args, **kwargs):
+        raise PermissionError(13, "held by another program", str(path))
+
+    with monkeypatch.context() as unreadable:
+        unreadable.setattr(session_store, "read_json_retrying", held)
+        response = await _call(api.app, endpoint, "s-held", request_id=rid)
+
+    assert response.status_code == 503, response.text
+    assert "could not be read" in response.json()["detail"] and "s-held.json" not in response.text, response.text
+    assert not api.at_run, "a run started without its conversation"
+    assert rid not in request_user_map, "the refused request stayed registered"
+    stored = await api.manager.load_session("anonymous", "s-held", bypass_cache=True)
+    assert [m["content"] for m in stored["messages"]] == ["on disk"]

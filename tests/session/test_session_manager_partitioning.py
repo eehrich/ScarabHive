@@ -17,6 +17,8 @@ import json
 import pytest
 from pathlib import Path
 
+from filelock import FileLock
+
 from agent_system.services.session_index import extract_parent_id
 from agent_system.services.session_manager import SessionManager
 
@@ -35,6 +37,10 @@ def sm(temp_storage):
 
 def _user_dir(sm: SessionManager, user_id: str) -> Path:
     return sm.storage_path / user_id
+
+
+def _main_index_path(sm: SessionManager, user_id: str) -> Path:
+    return _user_dir(sm, user_id) / "index.json"
 
 
 def _read_index(path: Path) -> dict:
@@ -192,42 +198,75 @@ async def test_two_parents_get_separate_sub_indices(sm):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_list_sessions_merges_main_and_sub_indices(sm):
-    """list_sessions returns all main + sub-agent entries, deduped."""
-    main = await sm.create_session(user_id="u1", title="Main", session_id="main_l1")
-    await sm.create_session(user_id="u1", title="A", session_id="sub_l1_a")
-    await sm.create_session(user_id="u1", title="B", session_id="sub_l1_b")
-    for sid in ["sub_l1_a", "sub_l1_b"]:
-        d = await sm.load_session("u1", sid)
-        d["parent_session"] = {"session_id": main["session_id"], "created_at": "x"}
-        await sm.save_session(d)
+async def test_a_session_is_listed_in_its_own_partition_only(sm):
+    """A sub-session is no root, a root no child, and neither shows for another user."""
+    for user, root, kids in (("u1", "main_l1", ["sub_l1_a", "sub_l1_b"]), ("u2", "main_l2", ["sub_l2_a"])):
+        await sm.create_session(user_id=user, title="Main", session_id=root)
+        for sid in kids:   # its parent is known only at a later save
+            await sm.create_session(user_id=user, title="S", session_id=sid)
+            d = await sm.load_session(user, sid)
+            d["parent_session"] = {"session_id": root, "created_at": "x"}
+            await sm.save_session(d)
 
-    sessions = await sm.list_sessions("u1")
-    ids = {s["session_id"] for s in sessions}
-    assert ids == {"main_l1", "sub_l1_a", "sub_l1_b"}
+    async def listed(user, root):
+        return ([s["session_id"] for s in await sm.list_root_sessions(user)],
+                {s["session_id"] for s in await sm.list_child_sessions(user, root)})
 
-    # Sub entries must carry their parent_session (sub-index version, not main)
-    by_id = {s["session_id"]: s for s in sessions}
-    assert by_id["sub_l1_a"]["parent_session"]["session_id"] == "main_l1"
-    assert by_id["sub_l1_b"]["parent_session"]["session_id"] == "main_l1"
+    assert await listed("u1", "main_l1") == (["main_l1"], {"sub_l1_a", "sub_l1_b"})
+    assert await listed("u2", "main_l2") == (["main_l2"], {"sub_l2_a"})
+    assert await listed("u1", "main_l2") == (["main_l1"], set())
 
 
 @pytest.mark.asyncio
-async def test_list_sessions_user_isolation_across_partitions(sm):
-    """Two users with sub-agents don't see each other's sessions."""
-    await sm.create_session(user_id="u1", title="Main1", session_id="m_one")
-    await sm.create_session(user_id="u2", title="Main2", session_id="m_two")
+async def test_the_session_list_heals_a_lost_main_index_and_reads_no_partition(sm, monkeypatch):
+    """GET /api/sessions merged every partition to throw the sub-sessions away again -- and with one there, a lost
+    main index did not read as lost: the list stayed empty for good."""
+    from agent_system.api.session_endpoints import list_sessions
+    from agent_system.services import session_index
 
-    for user, parent_id, sub_id in [("u1", "m_one", "sub_one"), ("u2", "m_two", "sub_two")]:
-        await sm.create_session(user_id=user, title="S", session_id=sub_id)
-        d = await sm.load_session(user, sub_id)
-        d["parent_session"] = {"session_id": parent_id, "created_at": "x"}
-        await sm.save_session(d)
+    await sm.create_session(user_id="anonymous", title="Main", session_id="main_h1")
+    await sm.create_session(user_id="anonymous", title="S", session_id="sub_h1", parent_session_id="main_h1")
 
-    u1_ids = {s["session_id"] for s in await sm.list_sessions("u1")}
-    u2_ids = {s["session_id"] for s in await sm.list_sessions("u2")}
-    assert u1_ids == {"m_one", "sub_one"}
-    assert u2_ids == {"m_two", "sub_two"}
+    async def listed():
+        return [s.session_id for s in await list_sessions(current_user=None, session_manager=sm)]
+
+    read, partition = [], session_index._read_partition
+    monkeypatch.setattr(session_index, "_read_partition",
+                        lambda path, what: (read.append(path.name), partition(path, what))[1])
+    assert await listed() == ["main_h1"]
+    assert read == ["index.json"]
+
+    _main_index_path(sm, "anonymous").unlink()
+    assert await listed() == ["main_h1"]
+
+
+@pytest.mark.asyncio
+async def test_a_sub_session_an_older_store_filed_in_the_main_index_is_no_root(sm):
+    await sm.create_session(user_id="u1", title="Main", session_id="main_o1")
+    await sm.create_session(user_id="u1", title="S", session_id="sub_o1", parent_session_id="main_o1")
+    path = _main_index_path(sm, "u1")
+    index = _read_index(path)
+    index["sub_o1"] = {**index["main_o1"], "session_id": "sub_o1", "parent_session": {"session_id": "main_o1"}}
+    path.write_text(json.dumps(index), encoding="utf-8")
+
+    assert [s["session_id"] for s in await sm.list_root_sessions("u1")] == ["main_o1"]
+
+
+@pytest.mark.asyncio
+async def test_a_later_save_of_a_sub_session_does_not_wait_for_the_main_index(sm, monkeypatch):
+    """The partitions keep parallel processes apart; every save of a sub-session took the main index's lock all the
+    same, to look for a row an older store may have left there. Once per session is enough."""
+    from agent_system.services import session_index
+
+    await sm.create_session(user_id="u1", title="Main", session_id="main_w1")
+    session = await sm.create_session(user_id="u1", title="S", session_id="sub_w1", parent_session_id="main_w1")
+    session["messages"] = [{"role": "user", "content": "hi"}]
+    monkeypatch.setattr(session_index, "INDEX_LOCK_TIMEOUT", 0.2)
+
+    with FileLock(str(sm._index.lock_path(_main_index_path(sm, "u1")))):   # another process is at it
+        await sm.save_session(session)
+
+    assert [s["message_count"] for s in await sm.list_child_sessions("u1", "main_w1")] == [1]
 
 
 # ---------------------------------------------------------------------------
@@ -249,8 +288,7 @@ async def test_delete_subagent_removes_from_sub_index(sm):
     sub_idx = _read_index(sub_idx_path) if sub_idx_path.exists() else {}
     assert "sub_d_x" not in sub_idx
 
-    # And it should not reappear via list_sessions
-    ids = {s["session_id"] for s in await sm.list_sessions("u1")}
+    ids = {s["session_id"] for s in await sm.list_root_sessions("u1") + await sm.list_child_sessions("u1", "parent_d1")}
     assert "sub_d_x" not in ids
 
 

@@ -46,7 +46,14 @@ from agent_system.api.session_live import (  # noqa: F401 -- re-exported, as abo
     serve_live_state,
 )
 from agent_system.api.session_writes import resolve_agent_for_request
+from agent_system.core import background_runs
+from agent_system.core.session_ids import is_session_id
+from agent_system.core.session_presence import presence_for
+from agent_system.file_rewind import forget_session_files
 from agent_system.services.background_job_manager import get_background_job_manager
+from agent_system.services.session_index import extract_parent_id
+from agent_system.services.session_manager import DEFAULT_TITLE
+from agent_system.services.session_store import SessionDeletedError, SessionNotFoundError, SessionPermissionError
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +68,7 @@ _ACTIVE_IDS_LIMIT = 200
 
 class CreateSessionRequest(BaseModel):
     """Request model for creating a session."""
-    title: str = "New Conversation"
+    title: str = DEFAULT_TITLE
     agent_name: str = "basic_agent"
     llm_profile: str = "default"
     session_id: Optional[str] = None
@@ -140,7 +147,7 @@ async def create_session(
 
         return {"session_id": session["session_id"], "status": "created"}
 
-    except ValueError as e:
+    except (ValueError, SessionDeletedError) as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except Exception as e:
         logger.exception("Failed to create session: %s", e)
@@ -159,13 +166,7 @@ async def list_sessions(
     user_id = viewer(current_user)
 
     try:
-        sessions = await session_manager.list_sessions(user_id)
-
-        # Filter out sub-agent sessions (parent_session holds a truthy value).
-        # Every index entry carries the KEY (None for top-level sessions), so
-        # checking key existence filtered out everything -- the endpoint
-        # returned a constant [].
-        top_level_sessions = [s for s in sessions if not s.get("parent_session")]
+        sessions = await session_manager.list_root_sessions(user_id)
 
         # Transform to response models
         return [
@@ -181,7 +182,7 @@ async def list_sessions(
                 last_agent_response=s.get("last_agent_response"),
                 tags=s.get("tags", [])
             )
-            for s in top_level_sessions
+            for s in sessions
         ]
 
     except Exception as e:
@@ -516,30 +517,94 @@ async def delete_session(
     session_id: str,
     current_user: Optional[User] = Depends(get_optional_user),
     session_manager=Depends(get_session_manager),
-    create_backup: bool = True
+    agent=Depends(get_agent_optional),
+    create_backup: bool = True,
+    force: bool = False,
 ):
-    """Delete a session (with optional backup) - works for authenticated and anonymous users.
+    """Delete a session and every session below it (its sub-agents'), each with a backup unless ``create_backup`` is
+    false - works for authenticated and anonymous users.
 
-    Its runs are cancelled too: the session manager writes a deleted session no more, so they would go on for
-    nothing -- also those another tab or client follows.
+    Their runs are cancelled too: the session manager writes a deleted session no more, so they would go on for
+    nothing -- also those another tab or client follows. A run of another process saves its session again, so it
+    refuses the delete (409); ``force`` deletes all the same.
     """
-    # session_manager injected via dependency
-
-    # Determine user_id: use username if authenticated, otherwise "anonymous"
     user_id = viewer(current_user)
+    if not is_session_id(session_id):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Not a session id: {session_id!r}")
+    jobs = get_background_job_manager()
 
     with session_errors_as_http(session_id, failed_to="delete"):
-        await session_manager.delete_session(
-            user_id,
-            session_id,
-            create_backup=create_backup
-        )
-        cancelled = await get_background_job_manager().cancel_session(session_id)
-        # The person's decision takes the session's file checkpoints with it (file_rewind).
-        from agent_system.file_rewind import forget_session_files
-        await forget_session_files(user_id, session_id)
+        first_run = begun = None
+        try:
+            # another user's: refused before a run is stopped
+            begun = (await session_manager.peek_session(user_id, session_id)).get("created_at")
+        except SessionNotFoundError:
+            # In its first run a session has no file yet.
+            first_run = (await jobs.active_sessions()).get(session_id)
+            if first_run is not None and first_run["user_id"] != user_id:
+                raise
+        except (ValueError, OSError) as exc:
+            logger.warning("Deleting session %s, which cannot be read (%s)", session_id, exc)
 
-        return {"status": "deleted", "session_id": session_id, "cancelled_requests": cancelled}
+        async with session_manager.deleting(user_id, session_id) as listed:
+            tree = await _tree_to_delete(session_manager, user_id, listed)
+            if not force:
+                elsewhere = await asyncio.to_thread(_running_elsewhere, agent, tree, user_id)
+                if elsewhere:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=f"Session {elsewhere} is running in another process, which would save it again. "
+                               f"Stop it there first, or send force=true.")
+
+            cancelled: List[str] = []
+            for sid in tree:
+                cancelled += await jobs.cancel_session(sid)
+            for sid in tree[1:]:
+                try:
+                    await background_runs.cancel(sid)
+                except Exception as exc:   # whoever started it failed; its session goes all the same
+                    logger.warning("Deleting session %s, whose run could not be stopped (%s)", sid, exc)
+            for sid in reversed(tree):   # deepest first: stopped half way, what is left still hangs together
+                try:
+                    await session_manager.delete_session(
+                        user_id, sid, create_backup=create_backup, with_parent=sid != session_id)
+                except SessionNotFoundError:
+                    if first_run is None and len(tree) == 1:
+                        raise
+                    session_manager.forget_removed_sessions([sid])   # the last save of its run writes nothing
+                # The person's decision takes the session's file checkpoints with it (file_rewind).
+                await forget_session_files(user_id, sid)
+
+        if begun and app_state.session_archive is not None:
+            await app_state.session_archive.forget_copy(user_id, session_id, begun)
+        return {"status": "deleted", "session_id": session_id, "cancelled_requests": sorted(set(cancelled))}
+
+
+async def _tree_to_delete(session_manager: Any, user_id: str, listed: List[str]) -> List[str]:
+    """Of a session and those listed below it (``subtree_ids``) the ones to delete, parents first. A stale sub-index may
+    name one that hangs elsewhere by now -- even the session's own parent -- so each one's record has to say that it
+    belongs here."""
+    tree = listed[:1]
+    for sid in listed[1:]:
+        try:
+            parent = extract_parent_id(await session_manager.peek_session(user_id, sid))
+        except (SessionNotFoundError, ValueError, OSError):   # gone or damaged: what the index says is all there is
+            tree.append(sid)
+            continue
+        except SessionPermissionError:   # the id is another user's session by now
+            continue
+        if parent in tree:
+            tree.append(sid)
+    return tree
+
+
+def _running_elsewhere(agent: Any, session_ids: List[str], user_id: str) -> Optional[str]:
+    """The first of a user's sessions that another process runs or wakes; None with session presence off."""
+    presence = presence_for(getattr(agent, "system_config", None))
+    if presence is None:
+        return None
+    return next((sid for sid in session_ids
+                 if presence.status(sid, user_id) and not presence.held_here(sid, user_id)), None)
 
 
 @session_router.post("/{session_id}/restore")

@@ -445,7 +445,7 @@ class ScriptedAgent:
             meta = tracker.get_session_metadata(session_id) or {}
             try:
                 await self._session_service.save_session(self, meta.get("user_id", "anonymous"), session_id,
-                                                         self.name, "normal", was_new_session=False)
+                                                         self.name, "normal")
             finally:
                 await tracker.release_session_lock(session_id, request_id)
             if self.let_go is not None:
@@ -869,6 +869,31 @@ async def test_a_conversation_no_longer_stored_is_not_continued(tmp_path, gone):
     assert (path.read_bytes() if path.exists() else None) == before, "the stored conversation was touched"
     assert plugin._busy == set()
     assert agent._session_tracker.check_session_locked(session) == (False, None), "a refused turn kept the lock"
+
+
+async def test_a_conversation_whose_file_is_held_right_now_can_be_continued_after(tmp_path, monkeypatch):
+    """A scanner or a backup has the file for a moment. "previous_response_not_found" tells a client that its
+    conversation is lost, and it begins another one."""
+    from agent_system.services import session_store
+
+    agent = ScriptedAgent("chat_agent")
+    app, plugin = build(tmp_path, agent)
+    first = await client(app).responses.create(model="chat_agent", input="remember 42")
+    agent._session_service.session_manager.clear_cache()
+    continued = {"model": "chat_agent", "input": "again", "previous_response_id": first.id}
+
+    def held(path):
+        raise PermissionError(13, "held by another program", str(path))
+
+    async with raw(app) as web:
+        with monkeypatch.context() as patched:
+            patched.setattr(session_store, "read_json_retrying", held)
+            refused = await web.post("/responses", json=continued)
+        assert refused.status_code == 409 and "cannot be read right now" in refused.text, refused.text
+        assert len(agent.calls) == 1, "the agent ran without the conversation"
+        answer = await web.post("/responses", json=continued)
+
+    assert answer.status_code == 200, answer.text
 
 
 @pytest.mark.parametrize("where", ["another process", "this process", "the agent's lock"])
@@ -1341,7 +1366,7 @@ async def test_a_message_appended_as_a_failed_turn_ends_stays_and_the_turn_goes(
     async def appended_meanwhile() -> None:
         agent.let_go = None
         assert await agent._session_tracker.append_to_session(session, "appended meanwhile")
-        assert await service.save_session(agent, "anonymous", session, agent.name, "normal", was_new_session=False)
+        assert await service.save_session(agent, "anonymous", session, agent.name, "normal")
 
     agent.let_go = appended_meanwhile
     async with raw(app) as web:
@@ -1368,8 +1393,7 @@ async def test_a_message_appended_after_what_the_run_left_was_taken_stays_and_th
             assert await acquire(session_id, "write_1")  # as session_writes.append_and_persist writes
             try:
                 assert await tracker.append_to_session(session_id, "appended meanwhile")
-                assert await service.save_session(agent, "anonymous", session_id, agent.name, "normal",
-                                                  was_new_session=False)
+                assert await service.save_session(agent, "anonymous", session_id, agent.name, "normal")
             finally:
                 await tracker.release_session_lock(session_id, "write_1")
         return await acquire(session_id, request_id, timeout=timeout, writer=writer)
@@ -1394,8 +1418,7 @@ async def test_the_put_back_waits_for_an_append_still_saving(tmp_path):
     async def still_saving() -> None:
         try:
             await asyncio.sleep(1.2)  # the put back asks for the lock meanwhile -- and waits past a second
-            assert await service.save_session(agent, "anonymous", session, agent.name, "normal",
-                                              was_new_session=False)
+            assert await service.save_session(agent, "anonymous", session, agent.name, "normal")
         finally:
             await tracker.release_session_lock(session, "write_1")
 
@@ -1459,7 +1482,7 @@ async def test_a_message_appended_as_the_turn_is_put_back_waits_for_it_and_stays
             if not tracker.has_session(session):
                 await service.load_and_restore_session(agent, "anonymous", session)
             assert await tracker.append_to_session(session, "appended meanwhile")
-            return await save(agent, "anonymous", session, agent.name, "normal", was_new_session=False)
+            return await save(agent, "anonymous", session, agent.name, "normal")
         finally:
             await tracker.release_session_lock(session, "write_1")
 
@@ -1493,7 +1516,7 @@ async def test_a_new_conversation_whose_first_turn_fails_keeps_what_was_appended
         agent.let_go = None
         session = agent.calls[-1]["session"]
         assert await agent._session_tracker.append_to_session(session, "appended meanwhile")
-        assert await service.save_session(agent, "anonymous", session, agent.name, "normal", was_new_session=False)
+        assert await service.save_session(agent, "anonymous", session, agent.name, "normal")
 
     agent.let_go = appended_meanwhile
     async with raw(app) as web:
@@ -1545,7 +1568,7 @@ async def test_a_message_appended_before_the_turn_goes_with_nothing(tmp_path):
     session, service = agent.calls[0]["session"], agent._session_service
     await service.load_and_restore_session(agent, "anonymous", session)  # what the append does with a settled one
     assert await agent._session_tracker.append_to_session(session, "appended before")
-    assert await service.save_session(agent, "anonymous", session, agent.name, "normal", was_new_session=False)
+    assert await service.save_session(agent, "anonymous", session, agent.name, "normal")
 
     async with raw(app) as web:
         await web.post("/responses", json={"model": "chat_agent", "input": "boom", "previous_response_id": first.id})
@@ -1573,7 +1596,7 @@ async def test_a_message_appended_as_the_turn_is_kept_waits_for_it_and_is_saved(
             if not tracker.has_session(session):
                 await service.load_and_restore_session(agent, "anonymous", session)
             assert await tracker.append_to_session(session, "appended meanwhile")
-            return await save(agent, "anonymous", session, agent.name, "normal", was_new_session=False)
+            return await save(agent, "anonymous", session, agent.name, "normal")
         finally:
             await tracker.release_session_lock(session, "write_1")
 

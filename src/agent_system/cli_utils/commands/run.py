@@ -518,7 +518,7 @@ async def open_session(session_service: Any, agent: Agent, *, session_user: str,
 
 async def save_session_after_run(session_service: Any, agent: Agent, *, entry_name: str,
                                  session_user: str, typed_session_id: Optional[str],
-                                 actual_session_id: str, was_new_session: bool,
+                                 actual_session_id: str,
                                  title: Optional[str], llm: LLMChoice, vprint: VPrint) -> None:
     """Save session after successful task execution."""
     try:
@@ -540,7 +540,6 @@ async def save_session_after_run(session_service: Any, agent: Agent, *, entry_na
             session_id=actual_session_id,
             agent_name=agent_name_used,
             llm_profile=llm_profile_used,
-            was_new_session=was_new_session,
             title=title,
             # what this run was given for its model: the next bare --session starts on it
             llm_choice=llm.chosen,
@@ -673,7 +672,7 @@ def run_in_session(args: Any, config: AgentSystemConfig, boot: Bootstrapped, age
             run_async(save_session_after_run(
                 boot.session_service, agent, entry_name=entry_name, session_user=session_user,
                 typed_session_id=session_id, actual_session_id=actual_session_id,
-                was_new_session=was_new_session, title=getattr(args, "session_title", None),
+                title=getattr(args, "session_title", None),
                 llm=llm, vprint=vprint))
 
     finally:

@@ -1,15 +1,13 @@
 """The session archive on disk: a directory per user, a manifest, one zip per tree.
 
-    data/session_archive/<user>/index.json          the manifest, one entry per archived tree
-    data/session_archive/<user>/index.json.lock     lock for every change to the manifest
-    data/session_archive/<user>/.sweep.lock         lock for a whole pass
-    data/session_archive/<user>/<YYYY-MM>/<root>.zip
+    <archive>/<user>/index.json          the manifest, one entry per archived tree
+    <archive>/<user>/index.json.lock     lock for every change to the manifest
+    <archive>/<user>/.sweep.lock         lock for a whole pass, and for a restore
+    <archive>/<user>/<YYYY-MM>/<root>.zip
 
-Its own module because this is the format -- where each file is, how the
-manifest is changed under its cross-process lock, how a zip is written,
-verified and read back -- while ``SessionArchive`` (services/session_archive.py)
-is the policy over it: which trees go and when, and what has to hold before
-anything of the live store is deleted. Nothing here touches the live store.
+The format only: where each file is, how the manifest is changed, how a zip is
+written, verified and read back. Nothing here touches the live store; which
+trees go and when is ``services/session_archive.py``.
 """
 
 from __future__ import annotations
@@ -18,41 +16,40 @@ import asyncio
 import json
 import logging
 import os
-import shutil
+import re
 import time
 import zipfile
+import zlib
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Literal, Optional, Set
+from typing import Any, AsyncIterator, Callable, Dict, Iterator, List, Optional
 
 from filelock import FileLock
 from filelock import Timeout as LockTimeout
 
-from ..utils.io import atomic_write_json, read_json_object
-from .session_paths import user_dir_of
+from ..utils.io import atomic_write_json, read_json_retrying
+from .session_paths import is_there, user_dir_of
 
 logger = logging.getLogger(__name__)
 
 MANIFEST_NAME = "index.json"
 ZIP_MANIFEST_MEMBER = "_manifest.json"
-#: What an archive is called while it is being written. A pass that is
-#: killed leaves one behind; the next pass over that tree overwrites it,
-#: and a sweep clears the ones no tree will come back to.
+#: The folder in a zip of copies that are kept but not restored (_take_over).
+OLDER_PREFIX = "_older/"
+#: What an archive is called while it is being written; a pass that is killed leaves one behind.
 TMP_SUFFIX = ".tmp"
-#: How long a leftover has to lie still before a sweep drops it. The sweep
-#: lock keeps every process that has it out, but not one still running the
-#: code from before it -- an API that was pulled and not restarted.
+#: How long a leftover has to lie still, in seconds, before a pass drops it.
 TMP_MIN_AGE_SECONDS = 3600.0
-#: The two cross-process locks, both per user and both next to what they
-#: guard: one for a whole pass, one for the read-modify-write on the
-#: manifest. Separate on purpose -- a pass runs for minutes and holds the
-#: first the whole time, while it takes the second once per tree, and a
-#: restore or a delete takes only the second.
+#: The two cross-process locks, both per user: the first for whoever moves
+#: sessions between the live store and the zips (a pass, a restore) while it
+#: does, the second for one read-modify-write of the manifest.
 SWEEP_LOCK_NAME = ".sweep.lock"
 MANIFEST_LOCK_SUFFIX = ".lock"
-#: How long a manifest write waits for another process. Long enough for a
-#: write that is a few hundred kilobytes of JSON, short enough that a lock
-#: nobody releases turns into an error instead of a hang.
+#: How long a manifest edit waits for another process, in seconds: many times what an edit takes.
 MANIFEST_LOCK_TIMEOUT = 20.0
+
+#: What reading a damaged zip, or a member that is no JSON object, raises.
+_UNREADABLE = (OSError, ValueError, AttributeError, zipfile.BadZipFile, zlib.error)
 
 
 class ArchiveError(Exception):
@@ -60,49 +57,32 @@ class ArchiveError(Exception):
 
 
 class ArchiveNotFound(ArchiveError):
-    """No archive for that session -- the caller asked about the wrong one.
-
-    Separate from its parent so the HTTP layer can tell "you asked about
-    something that is not there" (404) from "what you asked for cannot be done
-    right now" (409) without reading the message.
-    """
+    """No archive for that session. Apart from its parent so that the HTTP layer can tell 404 from 409."""
 
 
 class ArchiveBusy(ArchiveError):
-    """Another process holds a lock this needs -- a sweep, or the index.
+    """Somebody else holds a lock this needs: that of a pass or a restore, or the manifest's.
 
-    Separate because it is about the USER's archive, not about one tree: a
-    pass that meets it for one tree would meet it for every tree after, each
-    after the same timeout, so the pass stops there instead of trying on.
-    Still an ArchiveError, so every caller answers it as it answers a refusal
-    (409 in the panel, one line in the CLI).
+    Apart from its parent because it is about the user's archive, not about one tree: a pass that meets it for one
+    tree would meet it for every tree after, each after the same timeout.
     """
 
 
-def _read_json(path: Path) -> Dict[str, Any]:
-    """A JSON object from disk, or {} for anything unreadable (no manifest yet is the normal state)."""
-    return read_json_object(path, what="session archive")
+def _read_manifest(path: Path) -> Dict[str, Any]:
+    """The manifest, ``{}`` only when there is none yet.
 
-
-def _read_manifest_to_edit(path: Path) -> Dict[str, Any]:
-    """The manifest an edit starts from: ``{}`` only when there is none yet.
-
-    Not ``_read_json``: it answers ``{}`` for a manifest it cannot read as
-    well, and the edit would write that back holding only its own change --
-    the index of every other archived tree gone. Unreadable is refused
-    instead (ArchiveError, nothing written): the file stays as it is for
-    whoever repairs it, and no tree is deleted on the strength of an index
-    that could not be written.
+    One that cannot be read is an ArchiveError: taken for empty, an edit would
+    write it back without every other archived tree, and a listing or a
+    restore would say that nothing is archived.
     """
     try:
-        with open(path, encoding="utf-8") as handle:
-            data = json.load(handle)
+        data = read_json_retrying(path)
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as exc:
-        raise ArchiveError(f"the archive index {path} cannot be read ({exc}); not changing it") from exc
+        raise ArchiveError(f"the archive index {path} cannot be read ({exc})") from exc
     if not isinstance(data, dict):
-        raise ArchiveError(f"the archive index {path} holds no JSON object; not changing it")
+        raise ArchiveError(f"the archive index {path} holds no JSON object")
     return data
 
 
@@ -111,17 +91,50 @@ def _write_json_atomic(path: Path, data: Dict[str, Any]) -> None:
     atomic_write_json(path, data)
 
 
+def session_of_member(member: str) -> Optional[str]:
+    """The session whose record a zip member is (``<session id>.json``); None for what else a zip holds."""
+    if member == ZIP_MANIFEST_MEMBER or "/" in member or not member.endswith(".json"):
+        return None
+    return member[:-len(".json")]
+
+
+def _take_over(earlier: Path, archive: zipfile.ZipFile, files: Dict[str, Path], root: str) -> List[str]:
+    """Copy into ``archive``, which has the live sessions already (from ``files``), what only ``earlier`` holds; the
+    member names copied.
+
+    A sub-session may have begun anew under its id (a tool session's is always the same): its older copy stays, in
+    ``OLDER_PREFIX``. ArchiveError when ``earlier`` cannot be read, or holds another conversation under ``root``.
+    """
+    live = {f"{session_id}.json" for session_id in files}
+    copied: List[str] = []
+    try:
+        with zipfile.ZipFile(earlier) as old:
+            for info in old.infolist():
+                session_id, name = session_of_member(info.filename), info.filename
+                if name in live:
+                    begun = json.loads(old.read(info)).get("created_at")
+                    if begun == read_json_retrying(files[session_id]).get("created_at"):
+                        continue
+                    if session_id == root:
+                        raise ArchiveError(f"{earlier.name} holds another conversation under the id {session_id}; "
+                                           f"restore or delete one of the two first")
+                    name = f"{OLDER_PREFIX}{session_id}.{re.sub('[^0-9]', '', str(begun))}"
+                if name != ZIP_MANIFEST_MEMBER and name not in copied:
+                    archive.writestr(name, old.read(info))
+                    copied.append(name)
+    except _UNREADABLE as exc:
+        raise ArchiveError(f"the earlier archive {earlier.name} cannot be added to ({exc})") from exc
+    return copied
+
+
 class ArchiveStore:
     """The archives of every user under one archive directory."""
 
     def __init__(self, archive_path: Path) -> None:
         self.archive_path = archive_path
-        # In front of the manifest's file lock, so tasks of THIS process queue
-        # without touching the filesystem. The file lock is what makes the
-        # edit safe; this one keeps it uncontended in the common case.
+        # In front of the manifest's file lock, which makes the edit safe: tasks of this process queue here instead
+        # of each blocking a worker thread.
         self._manifest_lock = asyncio.Lock()
-
-    # -- paths ---------------------------------------------------------------
 
     def user_dir(self, user_id: str) -> Path:
         return user_dir_of(self.archive_path, user_id)
@@ -130,23 +143,53 @@ class ArchiveStore:
         return self.user_dir(user_id) / MANIFEST_NAME
 
     def archive_file(self, user_id: str, relative: str) -> Path:
-        """The zip named by a manifest entry -- checked to stay in the user's dir.
-
-        ``relative`` is read back from ``index.json``, and one of the two
-        things done with it is ``unlink``. A file is not a trusted input just
-        because this process wrote it once.
-        """
+        """The zip a manifest entry names. ArchiveNotFound when that is not in the user's directory: the path is read
+        from a file, and one of the things done with it is ``unlink``."""
         base = self.user_dir(user_id).resolve()
         path = (base / str(relative or "")).resolve()
         if path == base or base not in path.parents:
             raise ArchiveNotFound(f"Archive path {relative!r} is not in this archive")
         return path
 
-    def sweep_lock(self, user_id: str) -> FileLock:
-        """The lock a pass over this user's sessions holds while it runs (``SWEEP_LOCK_NAME``)."""
+    def _take_sweep_lock(self, user_id: str) -> FileLock:
         lock_path = self.user_dir(user_id) / SWEEP_LOCK_NAME
         lock_path.parent.mkdir(parents=True, exist_ok=True)
-        return FileLock(str(lock_path), timeout=0)
+        lock = FileLock(str(lock_path), timeout=0)
+        try:
+            lock.acquire()
+        except LockTimeout as exc:
+            raise ArchiveBusy(f"an archive pass or a restore for {user_id} is already running") from exc
+        return lock
+
+    @contextmanager
+    def moving(self, user_id: str) -> Iterator[None]:
+        """Held while sessions of this user move between the live store and the zips (``SWEEP_LOCK_NAME``).
+
+        Raises ArchiveBusy at once when a pass or a restore has it, in this process or another. A process that dies
+        lets go of it.
+        """
+        lock = self._take_sweep_lock(user_id)
+        try:
+            yield
+        finally:
+            lock.release()
+
+    @asynccontextmanager
+    async def moving_after(self, user_id: str, wait: float) -> AsyncIterator[None]:
+        """``moving``, which gives whoever has it up to ``wait`` seconds to finish."""
+        until = time.monotonic() + wait
+        while True:
+            try:
+                lock = self._take_sweep_lock(user_id)
+                break
+            except ArchiveBusy:
+                if time.monotonic() >= until:
+                    raise
+            await asyncio.sleep(0.1)
+        try:
+            yield
+        finally:
+            lock.release()
 
     def drop_leftovers(self, user_id: str) -> None:
         """Delete the half-written archives (``TMP_SUFFIX``) of this user that have gone cold."""
@@ -160,15 +203,10 @@ class ArchiveStore:
             except OSError as exc:
                 logger.debug("session archive: leftover %s (%s)", stale.name, exc)
 
-    # -- the manifest --------------------------------------------------------
-
     async def manifest(self, user_id: str) -> Dict[str, Any]:
-        """The user's manifest as it is on disk, ``{}`` when there is none.
-
-        No lock: the manifest is only ever replaced whole, by ``os.replace``,
-        so a reader sees the file before or after a write and never during.
-        """
-        return await asyncio.to_thread(_read_json, self.manifest_path(user_id))
+        """The user's manifest as it is on disk, ``{}`` when there is none; ArchiveError when it cannot be read. No lock
+        needed: the file is only ever replaced whole."""
+        return await asyncio.to_thread(_read_manifest, self.manifest_path(user_id))
 
     async def entry_of(self, user_id: str, root: str) -> Optional[Dict[str, Any]]:
         """What the manifest already holds for this tree, if anything."""
@@ -177,26 +215,11 @@ class ArchiveStore:
         return entry if isinstance(entry, dict) else None
 
     def _edit_manifest_locked(self, user_id: str, change: Callable[[Dict[str, Any]], Any]) -> Any:
-        """Read the manifest, let ``change`` work on it, write it back.
+        """Read the manifest, let ``change`` work on it, write it back: the one place it is modified.
 
-        The one place the manifest is modified, and the reason it is one
-        place: read-modify-write on a file two processes share loses whatever
-        the other one wrote in between. The API sweeps on a timer while the
-        CLI sweeps on demand, and both register every tree they take -- the
-        loser's archive would sit on disk with nothing pointing at it, which
-        no later pass repairs, because the sessions it held are gone.
-
-        The lock file is what ``session_presence`` uses one directory over and
-        what ``okf`` uses for its own read-modify-write: an OS lock, so a
-        process that dies drops it. It is taken for the length of one edit,
-        never across an await.
-
-        Runs in a worker thread (``edit_manifest`` uses ``asyncio.to_thread``):
-        the JSON is a few hundred kilobytes on a busy user, and waiting for
-        another process must not stop the event loop.
-
-        ``change`` may raise -- ``forget`` does, for a tree the manifest does
-        not have -- and then nothing is written.
+        Under a file lock, because two processes share it (the API's timer, the CLI): an entry the other one overwrote
+        would leave an archive nothing points at. Blocks: runs in a worker thread. When ``change`` raises, nothing is
+        written.
         """
         path = self.manifest_path(user_id)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -208,7 +231,7 @@ class ArchiveStore:
                 f"the archive index of {user_id} is held by another process "
                 f"(waited {MANIFEST_LOCK_TIMEOUT:.0f}s)") from exc
         try:
-            manifest = _read_manifest_to_edit(path)
+            manifest = _read_manifest(path)
             result = change(manifest)
             _write_json_atomic(path, manifest)
             return result
@@ -216,8 +239,8 @@ class ArchiveStore:
             lock.release()
 
     async def edit_manifest(self, user_id: str, change: Callable[[Dict[str, Any]], Any]) -> Any:
-        """``_edit_manifest_locked`` in a worker thread, behind the in-process lock; returns what ``change`` did."""
-        async with self._manifest_lock:   # in-process; the file lock spans processes
+        """``_edit_manifest_locked`` in a worker thread; what ``change`` returned."""
+        async with self._manifest_lock:
             return await asyncio.to_thread(self._edit_manifest_locked, user_id, change)
 
     async def remember(self, user_id: str, root: str, entry: Dict[str, Any]) -> None:
@@ -227,69 +250,48 @@ class ArchiveStore:
 
         await self.edit_manifest(user_id, change)
 
-    # -- the zips ------------------------------------------------------------
-
     @staticmethod
     def write_zip(
         target: Path, sessions: List[str], files: Dict[str, Path], entry: Dict[str, Any],
     ) -> tuple[int, int]:
-        """Write the tree -- ``sessions``, read from ``files`` -- to ``target``
-        atomically; read it back before it counts.
+        """Write the tree (``sessions``, read from ``files``) to ``target`` atomically, read back before it counts.
+        Returns the finished archive's size and how many sessions it holds.
 
-        An archive that is already there is ADDED TO, never replaced: it can
-        only be one an earlier pass wrote and did not get fully deleted, and
-        the sessions in it may exist nowhere else. That decision is made from
-        the FILE, not from the manifest -- a manifest that was lost or could
-        not be parsed would otherwise turn into overwritten archives, which is
-        the one failure here that cannot be undone. A restore takes the zip
-        away, so a restored tree starts a fresh one.
+        An archive that is there already may hold the only copy of a session: what is not live any more is taken over
+        from it, and a live session is written from its file, the newer copy. The file decides whether there is an
+        earlier archive, not the manifest, which may have been lost.
 
-        Returns ``(bytes, sessions)`` of the finished archive.
+        Raises, with ``target`` as it was: ArchiveError when the earlier archive cannot be read, or holds another
+        conversation under the root's id (``sessions[0]``); FileNotFoundError when a session's file is gone.
         """
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.with_name(target.name + TMP_SUFFIX)
+        expected: List[str] = []
         try:
-            already: Set[str] = set()
-            if target.is_file():
-                shutil.copy2(target, tmp)
-                with zipfile.ZipFile(tmp) as archive:
-                    already = set(archive.namelist())
-            else:
-                tmp.unlink(missing_ok=True)
-
-            expected = set(already)
-            mode: Literal["a", "w"] = "a" if already else "w"
-            with zipfile.ZipFile(tmp, mode, zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
                 for session_id in sessions:
-                    member = f"{session_id}.json"
-                    path = files[session_id]
-                    if member in already or not path.exists():
-                        continue  # already archived, or deleted between the scan and now
-                    archive.write(path, arcname=member)
-                    expected.add(member)
-                if ZIP_MANIFEST_MEMBER not in already:
-                    # Without "bytes" and "session_count": a file cannot state
-                    # its own size, and on a later add the count would be
-                    # stale. Whoever rebuilds the index from the archives reads
-                    # those two off the zip itself.
-                    described = {key: value for key, value in entry.items()
-                                 if key not in ("bytes", "session_count")}
-                    archive.writestr(
-                        ZIP_MANIFEST_MEMBER,
-                        json.dumps({**described, "sessions": sessions},
-                                   ensure_ascii=False, indent=2),
-                    )
-                    expected.add(ZIP_MANIFEST_MEMBER)
-            # Read it back from disk: a zip that cannot be opened is not a backup,
-            # and everything after this deletes the only other copy.
+                    archive.write(files[session_id], arcname=f"{session_id}.json")
+                    expected.append(f"{session_id}.json")
+                if is_there(target):
+                    expected += _take_over(target, archive, files, sessions[0])
+                # So that the manifest can be rebuilt from the zips. Without what the finished zip itself says.
+                described = {key: value for key, value in entry.items()
+                             if key not in ("bytes", "session_count")}
+                order = [session_id for session_id in map(session_of_member, expected) if session_id is not None]
+                archive.writestr(
+                    ZIP_MANIFEST_MEMBER,
+                    json.dumps({**described, "sessions": order}, ensure_ascii=False, indent=2))
+            # Read back from disk: everything after this deletes the only other copy.
             with zipfile.ZipFile(tmp) as archive:
-                written = set(archive.namelist())
-            missing = expected - written
+                missing = {*expected, ZIP_MANIFEST_MEMBER} - set(archive.namelist())
+                damaged = archive.testzip()
             if missing:
                 raise ArchiveError(f"archive {target.name} is missing {len(missing)} sessions")
+            if damaged:
+                raise ArchiveError(f"archive {target.name} came back damaged at {damaged}")
             size = tmp.stat().st_size
             os.replace(tmp, target)
-            return size, len(written - {ZIP_MANIFEST_MEMBER})
+            return size, len(order)
         except BaseException:
             tmp.unlink(missing_ok=True)
             raise
@@ -297,7 +299,7 @@ class ArchiveStore:
     @staticmethod
     def read_zip_sessions(zip_path: Path) -> List[Dict[str, Any]]:
         """The session documents of an archive, root first."""
-        if not zip_path.is_file():
+        if not is_there(zip_path):
             raise ArchiveNotFound(f"Archive {zip_path} is gone")
         sessions: List[Dict[str, Any]] = []
         order: List[str] = []
@@ -308,11 +310,11 @@ class ArchiveStore:
                     inner = json.loads(archive.read(ZIP_MANIFEST_MEMBER).decode("utf-8"))
                     order = [str(sid) for sid in inner.get("sessions", [])]
                 ordered = [f"{sid}.json" for sid in order if f"{sid}.json" in names]
-                ordered += sorted(names - set(ordered) - {ZIP_MANIFEST_MEMBER})
+                ordered += sorted(name for name in names - set(ordered) if session_of_member(name) is not None)
                 for member in ordered:
                     data = json.loads(archive.read(member).decode("utf-8"))
                     if isinstance(data, dict) and data.get("session_id"):
                         sessions.append(data)
-        except (OSError, ValueError, zipfile.BadZipFile) as exc:
+        except _UNREADABLE as exc:
             raise ArchiveError(f"Archive {zip_path.name} is unreadable: {exc}") from exc
         return sessions

@@ -278,6 +278,12 @@ class TestSessionServiceRestore:
             def set_session_metadata(self, session_id, metadata):
                 pass
 
+            def clear_session_template_vars(self, session_id):
+                pass
+
+            def set_session_template_vars(self, session_id, template_vars):
+                pass
+
         class FakeAgent:
             _session_tracker = FakeTracker()
 

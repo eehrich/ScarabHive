@@ -431,8 +431,7 @@ async def _handle_events(
                         # Shielded: a client that leaves cancels the stream's scope,
                         # and the save was cancelled again at its first await.
                         with anyio.CancelScope(shield=True):
-                            await save_after_run(selected_agent, user_id, actual_session_id, llm_profile,
-                                                 was_new_session, llm_choice)
+                            await save_after_run(selected_agent, user_id, actual_session_id, llm_profile, llm_choice)
             finally:
                 # Whatever became of the save: skipped, the session stayed held.
                 let_go(selected_agent, held, user_id)

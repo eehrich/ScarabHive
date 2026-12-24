@@ -254,11 +254,15 @@ class MachineAgent(Agent):
             return
         asked: Optional[frozenset[tuple[str, int]]] = None  # the waits a reply of this request answered
         since: Optional[int] = None  # the journal's last row before the reply: what the run made of it comes after
+        if run_id is not None:  # the session has an exchange already: keep it
+            unread = await self._load_transcript(session_id, user_id)
+            if unread:  # not refuse(): the caller saves what that puts into the tracker over the stored transcript
+                await status.error(unread[:140])
+                yield {"type": "_outcome", "event": {"type": "error", "request_id": request_id, "message": unread}}
+                return
         if run_id is None or (row or {}).get("run_key") == f"{self.name}:{request_id}":
             # a create -- or the same request again, which start_run answers with its run (or a new one after a
             # transient failure): never the continue path's "no new run"
-            if row is not None:  # the session has an exchange already: keep it
-                await self._load_transcript(session_id, user_id)
             if stopped():
                 yield await refuse(f"{self.name}: cancelled before the run started", "cancelled")
                 return
@@ -271,7 +275,6 @@ class MachineAgent(Agent):
                 return
             server.run_store.set_caller(caller, run_id)
         else:  # a continue: never a second run
-            await self._load_transcript(session_id, user_id)
             await self._keep_question(session_id, text)
             state = (row or {}).get("status")
             if ask and state == "waiting" and run_id not in server.run_manager.live:
@@ -527,16 +530,18 @@ class MachineAgent(Agent):
             return str(metadata["user_id"])
         return get_request_user(request_id)
 
-    async def _load_transcript(self, session_id: str, user_id: Optional[str]) -> None:
+    async def _load_transcript(self, session_id: str, user_id: Optional[str]) -> Optional[str]:
         """A continue in a fresh process: the caller saves the tracker's list afterwards, which REPLACES the
-        stored transcript -- load it first, or the create's exchange is lost."""
+        stored transcript -- load it first, or the create's exchange is lost. Answers why it could not be read."""
         service = getattr(self, "_session_service", None)
         if service is None or not user_id or self._session_tracker.get_session_messages(session_id):
-            return
+            return None
         try:
             await service.load_and_restore_session(self, user_id, session_id)
-        except Exception:
-            logger.debug("transcript of %s not loaded", session_id, exc_info=True)
+        except Exception as exc:
+            logger.warning("transcript of %s not loaded", session_id, exc_info=True)
+            return f"{self.name}: session {session_id} could not be read ({type(exc).__name__}); nothing was run"
+        return None
 
     async def _keep_question(self, session_id: str, text: str) -> None:
         """The turn as it begins, on disk before the machine runs -- as an agent's loop keeps its own

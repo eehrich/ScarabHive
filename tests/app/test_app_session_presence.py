@@ -24,6 +24,7 @@ from agent_system.llm.models import ChatMessage
 from agent_system.servers.agent.server import Agent
 from agent_system.services.session_manager import SessionManager
 from agent_system.services.session_service import SessionService
+from agent_system.utils.io import atomic_write_json
 
 pytestmark = pytest.mark.anyio
 
@@ -210,8 +211,7 @@ async def test_an_append_to_a_session_this_process_saved_and_let_go_of_reads_it_
     tracker.set_session_messages("s1", [ChatMessage(role="user", content="first question"),
                                         ChatMessage(role="assistant", content="the answer")])
     tracker.set_session_metadata("s1", {"user_id": USER, "agent_name": agent.name, "llm_profile": "default"})
-    assert await app_state.session_service.save_session(agent, USER, "s1", agent.name, "default",
-                                                       was_new_session=True)
+    assert await app_state.session_service.save_session(agent, USER, "s1", agent.name, "default")
     tracker.discard_session("s1")
     assert api.manager.changed_on_disk(USER, "s1") is False, "fixture: the claim would read the session again"
 
@@ -274,7 +274,7 @@ async def test_an_append_goes_to_the_agent_the_session_runs_on(api, monkeypatch)
     tracker.set_session_messages("s1", [ChatMessage(role="user", content="first question"),
                                         ChatMessage(role="assistant", content="the answer")])
     tracker.set_session_metadata("s1", {"user_id": USER, "agent_name": "coder", "llm_profile": "normal"})
-    assert await app_state.session_service.save_session(coder, USER, "s1", "coder", "normal", was_new_session=True)
+    assert await app_state.session_service.save_session(coder, USER, "s1", "coder", "normal")
 
     async with _client(api.app) as client:
         response = await client.post("/sessions/s1/append", json={"content": "follow-up"}, timeout=60.0)
@@ -563,6 +563,18 @@ async def test_a_session_deleted_in_this_process_takes_no_run_and_no_append(api,
     assert ran == [] and api.at_save == [], "a run reached the deleted session anyway"
 
 
+async def test_a_run_on_a_session_the_archive_took_is_told_where_it_is(api):
+    await _stored(api)
+    path = api.manager._get_session_path(USER, "s1")
+    await api.manager.delete_session(USER, "s1", create_backup=False, archived_mtime=path.stat().st_mtime)
+
+    async with _client(api.app) as client:
+        refused = await client.post("/run", json={"task": "go", "session_id": "s1", "force": True}, timeout=60.0)
+
+    assert refused.status_code == 409, refused.text
+    assert "archived; restore it from the archive" in refused.text, refused.text
+
+
 async def test_deleting_a_session_cancels_its_runs(api, monkeypatch):
     """Nothing writes a deleted session again: its runs -- another tab's too -- would go on for nothing. (The
     session router is mounted with authentication only, so its endpoint is called as the router calls it.)"""
@@ -573,14 +585,14 @@ async def test_deleting_a_session_cancels_its_runs(api, monkeypatch):
     asked = []
 
     async def cancel_session(self, session_id):
-        asked.append((session_id, api.manager.is_deleted(session_id)))
+        asked.append(session_id)
         return ["r1"]
 
     monkeypatch.setattr(BackgroundJobManager, "cancel_session", cancel_session)
     answer = await delete_session("s1", current_user=None, session_manager=api.manager, create_backup=False)
 
     assert answer == {"status": "deleted", "session_id": "s1", "cancelled_requests": ["r1"]}
-    assert asked == [("s1", True)], "the runs were not cancelled once the session was gone"
+    assert asked == ["s1"] and api.manager.is_deleted("s1")
 
 
 async def test_an_append_to_a_session_another_process_has_is_refused(api, monkeypatch):
@@ -592,3 +604,58 @@ async def test_an_append_to_a_session_another_process_has_is_refused(api, monkey
             "/sessions/s1/append", json={"content": "follow-up"}, timeout=60.0)
 
     assert response.status_code == 409, response.text
+
+
+async def test_an_append_is_refused_when_what_another_process_wrote_cannot_be_read(api, monkeypatch):
+    """The claim reads a session again that another process continued. Where that read failed, the append went on on
+    the older copy in memory, and its save dropped the other process's turn."""
+    from agent_system.services import session_store
+
+    await _stored(api, messages=[{"role": "user", "content": "first question"}])
+    api.app.state.agent._session_tracker.set_session_messages("s1", [ChatMessage(role="user", content="first question")])
+    woken, read, asked = SessionManager(api.manager.storage_path), session_store.read_json_retrying, \
+        api.manager.changed_on_disk
+    continued = await woken.load_session(USER, "s1", bypass_cache=True)
+    continued["messages"].append({"role": "assistant", "content": "from the woken run"})
+    failed = []
+
+    def fails_once(path, *args, **kwargs):
+        monkeypatch.setattr(session_store, "read_json_retrying", read)
+        failed.append(path)
+        raise PermissionError(13, "held by another program", str(path))
+
+    def another_process_writes_and_a_scanner_holds_it(*args):
+        atomic_write_json(woken._get_session_path(USER, "s1"), continued)
+        monkeypatch.setattr(session_store, "read_json_retrying", fails_once)
+        return asked(*args)
+
+    monkeypatch.setattr(api.manager, "changed_on_disk", another_process_writes_and_a_scanner_holds_it)
+    async with _client(api.app) as client:
+        response = await client.post("/sessions/s1/append", json={"content": "follow-up"}, timeout=60.0)
+
+    assert failed, "fixture: the claim did not read the session again"
+    assert response.status_code == 409 and "could not be read" in response.text, response.text
+    stored = await api.manager.load_session(USER, "s1", bypass_cache=True)
+    assert [m["content"] for m in stored["messages"]] == ["first question", "from the woken run"]
+    assert api.presence.get("s1", USER)["status"] == "idle", "the refused append kept the session held"
+
+
+@pytest.mark.parametrize("route, body", [("/sessions/s1/append", {"content": "follow-up"}),
+                                         ("/chat/undo", {"session_id": "s1"})])
+async def test_a_write_to_a_session_that_is_only_on_disk_is_refused_when_it_cannot_be_read(api, monkeypatch, route, body):
+    """The file has not moved since this process wrote it, so the claim reads nothing; the write itself does."""
+    asked = [{"role": "user", "content": "first question"}, {"role": "assistant", "content": "an answer"}]
+    await _stored(api, messages=asked)
+    assert not api.app.state.agent._session_tracker.has_session("s1"), "fixture: in memory already"
+
+    async def held(*args):
+        raise PermissionError(13, "held by another program")
+
+    monkeypatch.setattr(app_state.session_service, "load_and_restore_session", held)
+    async with _client(api.app) as client:
+        response = await client.post(route, json=body, timeout=60.0)
+
+    assert response.status_code == 409 and "could not be read" in response.text, response.text
+    stored = await api.manager.load_session(USER, "s1", bypass_cache=True)
+    assert [m["content"] for m in stored["messages"]] == ["first question", "an answer"]
+    assert api.presence.get("s1", USER)["status"] == "idle", "the refused write kept the session held"

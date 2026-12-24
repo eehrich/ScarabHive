@@ -548,6 +548,19 @@ async def test_the_service_refuses_a_run_key_of_another_user_s_live_run(env):
     assert refused.value.status == 409 and len(env.runs()) == 1
 
 
+async def test_a_run_id_is_no_longer_than_the_session_it_names_can_be(env):
+    """The run's session is sg_<run id>: accepted longer than that session's id may be, the run failed on its way in."""
+    from agent_system.core.session_ids import is_session_id
+    from plugins.stategraph.service import ServiceError
+
+    with pytest.raises(ServiceError) as refused:
+        await env.server.service.start_run("m", params={"task": "hold on"}, user_id="alice", run_id="r" * 126)
+    assert refused.value.status == 422 and env.runs() == []
+
+    started = await env.server.service.start_run("m", params={"task": "hold on"}, user_id="alice", run_id="r" * 125)
+    assert is_session_id(f"sg_{started['run_id']}")
+
+
 async def test_a_call_as_another_agent_s_tool_runs_under_the_caller_s_user(env):
     """C10: the suffixed request id is registered under the caller's user, so the run is theirs."""
     from agent_system.core.request_context import register_request_user, release_request_user_tree
@@ -820,6 +833,33 @@ async def test_a_machines_turn_kept_early_in_another_process_keeps_what_is_store
     [event async for event in other.run_events("and again", request_id="req2", session_id="sess1")]
     assert len(env.runs()) == 1, "fixture: the later turn started a run of its own"
     assert await on_disk() == [("user", "Quarterly|a report"), (await on_disk())[1], ("user", "and again")]
+
+
+async def test_a_continue_whose_transcript_cannot_be_read_runs_nothing(env, told, tmp_path, monkeypatch):
+    """The turn went on without the stored exchange, and the save after it put the new one in its place."""
+    from agent_system.services import session_store
+
+    on_disk = _opened(env, tmp_path)
+    await env.ask("Quarterly|a report")
+    assert await env.agent._save_session_to_disk("sess1")
+    before = await on_disk()
+    assert len(before) == 2, "fixture: the exchange is not stored"
+
+    other = env.fresh_agent()
+    service = other._session_service = env.agent._session_service
+    other._session_tracker.set_session_metadata("sess1", env.agent._session_tracker.get_session_metadata("sess1"))
+    service.session_manager.clear_cache()
+
+    def held(path, *args, **kwargs):
+        raise PermissionError(13, "held by another program", str(path))
+
+    with monkeypatch.context() as unreadable:
+        unreadable.setattr(session_store, "read_json_retrying", held)
+        answer = await ask_agent(other, "and again", "req2", "sess1")
+
+    assert answer["type"] == "error" and "could not be read" in answer["message"], answer
+    await other._save_session_to_disk("sess1")   # the caller's save after the turn
+    assert await on_disk() == before
 
 
 async def test_a_machines_turn_nobody_is_told_of_is_left_to_its_caller(env, tmp_path):

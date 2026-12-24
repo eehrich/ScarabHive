@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter
 
+from agent_system.core.session_ids import is_session_id
 from agent_system.paths import data_path
 from agent_system.services.user_data import register_user_data_holder
 from agent_system.tools.schema_based import SchemaBasedToolServer
@@ -333,8 +334,7 @@ class ComfyUIBase(SchemaBasedToolServer):
         # turn every subsequent file write into an arbitrary-write
         # primitive. Reject anything that isn't a strict identifier
         # and fall back to the base dir.
-        import re
-        if not re.fullmatch(r"[A-Za-z0-9_\-]{1,64}", session_id):
+        if not is_session_id(session_id):
             logger.warning(
                 "Rejecting suspicious session_id %r; falling back to base output dir",
                 session_id,

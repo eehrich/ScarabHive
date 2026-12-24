@@ -786,7 +786,8 @@ class TestADeletedSession:
         others = tmp_path / USER / "s10.pending"
         others.write_text("", encoding="utf-8")
 
-        await manager.delete_session(USER, "s1", create_backup=False, keep_files=archived)
+        archived_mtime = (tmp_path / USER / "s1.json").stat().st_mtime if archived else None
+        await manager.delete_session(USER, "s1", create_backup=False, archived_mtime=archived_mtime)
 
         assert self._files(tmp_path, "s1") == left
         assert others.exists(), "the input of another session went with it"

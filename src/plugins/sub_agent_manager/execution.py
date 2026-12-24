@@ -174,7 +174,7 @@ class RunExecution:
         try:
             saved = await session_service.save_session(
                 agent=agent, user_id=user_id, session_id=instance_id, agent_name=agent_name,
-                llm_profile=agent.agent_config.default_llm_profile, was_new_session=False, after_run=True)
+                llm_profile=agent.agent_config.default_llm_profile, after_run=True)
         except Exception:  # noqa: BLE001 - the copy stays, the run's error goes up
             logger.warning("Sub-agent %s: not saved after its aborted run, its copy stays in memory", instance_id,
                            exc_info=True)

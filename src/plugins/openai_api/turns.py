@@ -79,7 +79,8 @@ class TurnError(Exception):
 
 
 class ConversationBusy(Exception):
-    """Another run has the stored conversation in hand -- in another process, or a run of this one."""
+    """Another run has the stored conversation in hand -- in another process, or a run of this one -- or its file
+    cannot be read right now."""
 
 
 class ConversationGone(Exception):
@@ -160,8 +161,13 @@ class AgentTurn:
                 raise ConversationBusy("the conversation is running right now")
             self._locked = True
             self._hold()  # before the session is read: what another process wrote until now is read with it
-        existed = await self.service.open_for_run(self.agent, self.user, self.session_id, self.profile,
-                                                  holding=self.request_id if self._locked else None)
+        try:
+            existed = await self.service.open_for_run(self.agent, self.user, self.session_id, self.profile,
+                                                      holding=self.request_id if self._locked else None)
+        except ValueError:  # its file is damaged
+            raise ConversationGone(self.session_id) from None
+        except OSError as exc:  # there, and perhaps readable at the next try
+            raise ConversationBusy(f"the conversation cannot be read right now ({type(exc).__name__})") from exc
         self._opening = tracker.last_opened(self.session_id)  # another mark later: opened by another since
         if self.continues and not existed:
             # open_for_run started it afresh in the tracker; nothing runs on it, so nothing of it stays
@@ -386,8 +392,7 @@ class AgentTurn:
             if await tracker.acquire_session_lock(self.session_id, self.request_id, timeout=5.0, writer=True):
                 try:
                     saved = await self.service.save_session(self.agent, self.user, self.session_id,
-                                                            self.agent.name, self.profile,
-                                                            was_new_session=not self._existed)
+                                                            self.agent.name, self.profile)
                 finally:
                     await tracker.release_session_lock(self.session_id, self.request_id)
                 if not saved:
@@ -463,7 +468,7 @@ class AgentTurn:
             return
         try:
             if not await self.service.save_session(self.agent, self.user, self.session_id, self.agent.name,
-                                                   self.profile, was_new_session=False):
+                                                   self.profile):
                 logger.warning("openai_api: session %s could not be put back after a failed turn", self.session_id)
             # A save only merges variables into the stored ones, so what the turn added would stay: replaced.
             await store_vars(tracker, self.service.session_manager, self.user, self.session_id, self._vars_before)

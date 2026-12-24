@@ -1552,7 +1552,8 @@ class TestComfyUICleanup:
             "poll_interval": 0.1
         })
         
-        # Old file should be deleted after job completion
+        # The cleanup is a task of its own, in a thread
+        await server._cleanup_task
         assert not old_file.exists()
     
     @pytest.mark.asyncio
@@ -1650,6 +1651,16 @@ class TestSessionIsolation:
         assert resolved == expected
         assert resolved.exists()  # Directory should be created
     
+    def test_a_long_session_id_has_a_directory_of_its_own(
+        self, mock_system_config: MagicMock, mock_server_config_with_template: MagicMock, tmp_path: Path
+    ) -> None:
+        """The ids of nested agents run to 128 characters; from 65 on, their files went into the shared directory."""
+        from plugins.comfyui.server import ComfyUIServer
+
+        server = ComfyUIServer("comfyui", mock_system_config, mock_server_config_with_template)
+
+        assert server._resolve_output_dir("s" * 128) == tmp_path / "outputs" / ("s" * 128)
+
     def test_resolve_output_dir_without_session_id_falls_back(
         self,
         mock_system_config: MagicMock,

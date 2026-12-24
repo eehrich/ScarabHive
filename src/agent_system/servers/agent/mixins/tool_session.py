@@ -12,7 +12,7 @@ import contextlib
 import logging
 from typing import TYPE_CHECKING, Any, Optional
 
-from ....core.session_ids import is_ephemeral_session
+from ....core.session_ids import MAX_SESSION_ID, is_ephemeral_session
 from ..refusals import FOREIGN_SESSION, RECURSIVE_CALL, TOOL_SESSION_UNAVAILABLE
 
 if TYPE_CHECKING:
@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 #: The longest id tool_session_id gives. Every level below a caller adds a name and a digest, and the id is part of
 #: file names (``.subs.<id>.index.json`` and its lock and temporary files) that the file system limits.
-TOOL_SESSION_ID_MAX = 128
+TOOL_SESSION_ID_MAX = MAX_SESSION_ID
 
 
 class _ToolSessionUnavailable(RuntimeError):

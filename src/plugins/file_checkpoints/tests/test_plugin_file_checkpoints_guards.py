@@ -318,6 +318,16 @@ class TestRoom:
         assert late < early, "fixture: the later turn's record must be the older one"
 
 
+class TestTheSessionIdNamesADirectory:
+
+    @pytest.mark.parametrize("session_id", ["../outside", "", "s1\n"])
+    def test_what_is_no_session_id_has_no_record(self, tmp_path, session_id):
+        from plugins.file_checkpoints.store import Journal
+
+        with pytest.raises(ValueError):
+            Journal(tmp_path, USER, session_id)
+
+
 class TestMemory:
 
     def test_the_turn_cache_holds_a_bounded_number_of_sessions(self, rig):

@@ -920,7 +920,7 @@ async def test_a_call_the_backend_refuses_leaves_no_instance_behind(tmp_path, ll
     with pytest.raises(ActivityError) as refused:
         await backend.agent_create(activity(), agent="writer", task="t", advanced=False, vars={}, **llm)
     assert refused.value.type == "config" and refusal in str(refused.value), refused.value
-    assert await host.sessions.list_sessions("ann") == [] and host.calls() == []
+    assert await host.sessions.list_child_sessions("ann", "sg_r1") == [] and host.calls() == []
 
 
 def test_the_configuration_check_knows_the_llm_profiles():

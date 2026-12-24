@@ -81,6 +81,20 @@ async def test_the_run_events_are_opened_before_the_app_serves_and_off_the_loop(
         run_events.use_run_events(None)
 
 
+async def test_a_delete_that_waits_for_an_archive_pass_ends_with_the_app(app_without_tools, tmp_path):
+    from agent_system.services.session_archive import SessionArchive
+    from agent_system.services.session_manager import SessionManager
+
+    app = app_without_tools
+    app.state.session_archive = archive = SessionArchive(
+        SessionManager(str(tmp_path / "sessions")), archive_path=tmp_path / "archive")
+    with archive._store.moving("alice"):
+        async with app.router.lifespan_context(app):
+            await archive.forget_copy("alice", "talk", "2026-10-01T00:00:00+00:00")
+            [waiting] = archive._waiting
+        assert waiting.cancelled()
+
+
 @pytest.fixture
 def sigint_recorded():
     """SIGINT goes to a recorder, as it goes to uvicorn's handler in a server; restored afterwards."""

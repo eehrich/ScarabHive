@@ -134,9 +134,12 @@ triggers the same move (`'note'` instead of `'message'`), but never on `final`.
 - A run saves its session at its end, and its request handler once more after
   it, so a delete could come before either. The server (SessionManager) never
   writes a session again that it has deleted, refuses a new run or a message to
-  an idle session for it, and a delete cancels every run of the session the
+  an idle session for it, and a delete cancels every run of the session -- and of
+  its sub-agents' sessions, which go with it -- the
   server process holds that has not answered yet -- another tab's too, which
-  sees the run cancelled -- so no delete waits for a save. A run past its answer
+  sees the run cancelled -- so no delete waits for a save. While another process
+  runs the session (session presence says so) the delete is refused with 409,
+  unless it is sent with `force=true`. A run past its answer
   only finishes, its save refused: a cancel would take its background sub-agents
   along. The panel spares it for the same reason when it cancels before the
   delete, reading `answered` from `GET /api/sessions/active`. A message
@@ -145,7 +148,7 @@ triggers the same move (`'note'` instead of `'message'`), but never on `final`.
   the session opens no more, and a message into it -- shown again by a load that
   was on its way -- waits in the composer. The server forgets a deleted session
   when it restarts, or when another process (agent-cli, a woken run) writes the
-  session again; without session presence a run of the server still going may
+  session again (after a forced delete, say); without session presence a run of the server still going may
   then save over it, as two processes on one session do anyway.
 - ⚠️ **The CHAT's load of a session and the DELETE of it are the same URL, and
   changing that changes which of two paths the delete takes.** `remove()` handles

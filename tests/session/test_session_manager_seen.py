@@ -13,6 +13,7 @@ import pytest
 
 from agent_system.services.session_cache import SessionCache
 from agent_system.services.session_manager import SessionManager
+from agent_system.services.session_store import SessionNotFoundError
 
 
 async def _saved(manager: SessionManager, messages: list[str]) -> dict:
@@ -241,3 +242,14 @@ async def test_a_stamp_that_cannot_be_set_does_not_undo_the_restore(tmp_path):
     agent = SimpleNamespace(agent_config=None, _session_tracker=SessionTracker({}))
 
     assert await SessionService(manager).load_and_restore_session(agent, "alice", "s1") == (True, 1)
+
+
+async def test_a_session_another_process_deleted_is_gone_here_too(tmp_path):
+    """The copy in the cache was served for minutes, and a run that went on with it wrote the deleted session back."""
+    ours, theirs = SessionManager(storage_path=str(tmp_path)), SessionManager(storage_path=str(tmp_path))
+    await _saved(ours, ["first"])
+    assert (await ours.load_session("alice", "s1"))["messages"], "fixture: not cached"
+    await theirs.delete_session("alice", "s1")
+
+    with pytest.raises(SessionNotFoundError):
+        await ours.load_session("alice", "s1")

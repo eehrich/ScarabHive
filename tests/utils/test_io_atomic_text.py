@@ -1,6 +1,7 @@
 """atomic_write_text writes the way atomic_write_json does: a unique temp file, retried, never left behind."""
 from __future__ import annotations
 
+import contextlib
 import os
 import stat
 import sys
@@ -49,3 +50,28 @@ def test_a_failed_write_leaves_no_temp_file(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         io.atomic_write_text(tmp_path / "file.txt", "x")
     assert list(tmp_path.iterdir()) == []
+
+
+def test_what_may_be_replaced_is_asked_again_at_each_attempt(tmp_path, monkeypatch):
+    """Between two attempts another process may have written the target."""
+    target = tmp_path / "file.json"
+    target.write_text("theirs", encoding="utf-8")
+    asked = []
+
+    @contextlib.contextmanager
+    def only_the_first_time():
+        asked.append(True)
+        if len(asked) > 1:
+            raise LookupError("written meanwhile")
+        yield
+
+    def busy(src, dst):
+        raise PermissionError("being replaced")
+
+    monkeypatch.setattr(io.os, "replace", busy)
+    monkeypatch.setattr(io.time, "sleep", lambda delay: None)
+
+    with pytest.raises(LookupError):
+        io.atomic_write_json(target, {}, replacing=only_the_first_time)
+    assert len(asked) == 2 and target.read_text(encoding="utf-8") == "theirs"
+    assert [p.name for p in tmp_path.iterdir()] == ["file.json"], "a temp file was left behind"

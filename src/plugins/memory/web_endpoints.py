@@ -15,13 +15,14 @@ from pydantic import BaseModel, Field
 from agent_system.auth.dependencies import get_optional_user
 from agent_system.auth.models import User
 from agent_system.auth.session_access import may_see_session
+from agent_system.core.session_ids import SESSION_ID_PATTERN
 from agent_system.plugins.schema_router import create_schema_router
 from agent_system.ui.resources import ui_templates
 
 from .models import ChromaDBError, StorageError
 
 # the session ids the session manager hands out: the id names a file and a vector collection, so nothing else gets in
-SESSION = Query(..., pattern=r"^[A-Za-z0-9_-]+$", description="The session whose memories")
+SESSION = Query(..., pattern=SESSION_ID_PATTERN.pattern, description="The session whose memories")
 SHOWN = 100
 FOUND = 20
 

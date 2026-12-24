@@ -11,11 +11,14 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from agent_system import app_state, paths
 from agent_system.api.admin_endpoints import router as admin_router
 from agent_system.api.auth_endpoints import router as auth_router
 from agent_system.auth import database, security
 from agent_system.auth.models import UserCreate, UserRole
-from agent_system.services import user_data
+from agent_system.run_events import RunEventStore
+from agent_system.services import background_job_manager, user_data
+from agent_system.services.session_manager import SessionManager
 
 PASSWORD = "correct-horse"
 CHAT = [{"role": "user", "content": "Where is the release plan?"},
@@ -41,8 +44,9 @@ class Part:
 
 
 @pytest.fixture(autouse=True)
-def holders(monkeypatch):
+def holders(monkeypatch, tmp_path):
     monkeypatch.setattr(user_data, "_holders", weakref.WeakValueDictionary())
+    monkeypatch.setattr(paths, "data_path", tmp_path.joinpath)  # not the data directory of this checkout
 
 
 @pytest.fixture
@@ -90,7 +94,7 @@ async def test_the_export_holds_the_account_sessions_transcripts_archive_files_a
     assert not any("b1" in name for name in names)
     assert "docs/release.md" in zipped.read("sessions/s1.md").decode()
     assert json.loads(zipped.read("plugins/todo/lists.json")) == {"tasks": ["ship"]}
-    assert part.calls == [("eve", ["a1", "s1", "s2"])]
+    assert part.calls == [("eve", ["a1", "s0", "s1", "s2"])]
     assert (result.transcripts, result.handed_files, result.plugins, result.errors) == (1, 1, {"todo": 1}, [])
 
 
@@ -175,3 +179,61 @@ def test_an_admin_cannot_remove_their_own_data_there_nor_anyone_elses_without_be
     eve = users.get_user_by_username("eve")
     assert signed_in(app, "bob").post(f"/admin/users/{eve.id}/remove-data").status_code == 403
     assert (store / "sessions" / "Eve" / "s1.json").exists()
+
+
+async def test_a_file_that_cannot_be_read_is_named_and_the_rest_is_exported(store, monkeypatch):
+    (store / "sessions" / "Eve" / ".index.json.mutex").write_bytes(b"")
+    real_write = zipfile.ZipFile.write
+
+    def write(self, filename, *args, **kwargs):
+        if str(filename).endswith(("s2.json", ".mutex")):
+            raise PermissionError(13, "open in another process")
+        return real_write(self, filename, *args, **kwargs)
+
+    monkeypatch.setattr(zipfile.ZipFile, "write", write)
+    result, exported = await export(store)
+
+    assert [error.split(":")[0] for error in result.errors] == ["sessions/s2.json"]
+    assert "sessions/s1.json" in exported.namelist() and "files/s1/plan.pdf" in exported.namelist()
+    assert "sessions/s2.json" in exported.read("README.txt").decode("utf-8")
+
+
+async def test_the_export_holds_what_the_users_agent_runs_said_and_nobody_elses(store):
+    runs = RunEventStore(store / "run_events" / "run_events.db")
+    for who, run_id in (("Eve", "s1"), ("bob", "b1")):
+        runs.append(run_id, "run.started", agent="a", who=who, title=f"asked by {who}", source="chat")
+        runs.append(run_id, "run.done", payload={"summary": f"told {who}"})
+
+    result, exported = await export(store)
+
+    [run] = json.loads(exported.read("runs.json"))
+    assert result.runs == 1 and run["title"] == "asked by Eve"
+    assert run["events"][-1]["payload"] == {"summary": "told Eve"}
+    assert "bob" not in exported.read("runs.json").decode("utf-8")
+
+
+async def test_no_plugin_is_asked_for_a_session_that_is_another_users_now(store):
+    """Eve archived "a1"; the id was free, and Bob has it since."""
+    (store / "sessions" / "bob" / "a1.json").write_text('{"messages": []}', encoding="utf-8")
+    part = Part()
+    user_data.register_user_data_holder("todo", part)
+
+    await export(store)
+
+    assert part.calls == [("eve", ["s0", "s1", "s2"])]
+
+
+async def test_no_plugin_is_asked_for_a_session_another_user_has_just_begun(store, monkeypatch):
+    """Eve deleted "s0"; Bob's first run under the id has no file yet."""
+    class Jobs:
+        async def active_sessions(self):
+            return {"s0": {"user_id": "bob"}, "s1": {"user_id": "eve"}}
+
+    monkeypatch.setattr(app_state, "session_manager", SessionManager(str(store / "sessions")))
+    monkeypatch.setattr(background_job_manager, "get_background_job_manager", Jobs)
+    part = Part()
+    user_data.register_user_data_holder("todo", part)
+
+    await export(store)
+
+    assert part.calls == [("eve", ["a1", "s1", "s2"])]

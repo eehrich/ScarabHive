@@ -40,6 +40,8 @@ class FakeArchive:
 
     async def list_archived(self, user_id):
         self.calls.append(("list", user_id))
+        if self.error:
+            raise self.error
         return [{"session_id": "root_x", "title": "An old one", "session_count": 7}]
 
     async def restore(self, user_id, root_session_id):
@@ -122,6 +124,14 @@ def test_the_listing_says_whether_the_sweep_runs(db, sweep):
     response = client(FakeArchive(), sweep=sweep).get(f"{BASE}/archived")
 
     assert response.json()["sweep_enabled"] is sweep
+
+
+def test_an_archive_index_that_cannot_be_read_is_not_an_empty_archive(db):
+    archive = FakeArchive(error=ArchiveError("the archive index cannot be read"))
+    response = client(archive).get(f"{BASE}/archived", headers=as_user("ada", db))
+
+    assert response.status_code == 409
+    assert "cannot be read" in response.json()["detail"]
 
 
 def test_two_users_see_two_archives(db):

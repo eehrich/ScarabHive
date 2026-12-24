@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Dict, List, Optional
 
+from agent_system.core.session_ids import is_session_id
 from agent_system.paths import data_path
 from agent_system.tools.hook_tool_server import SchemaBasedHookToolServer
 from agent_system.utils.io import atomic_write_json
@@ -245,7 +246,7 @@ class MemoryBase(SchemaBasedHookToolServer):
         refused here, for every caller (the tool's session_id fallback and the
         hook did not check it).
         """
-        if not re.fullmatch(r"[A-Za-z0-9_-]+", session_id or ""):
+        if not is_session_id(session_id):
             raise StorageError(f"invalid session id for memory storage: {session_id!r}")
         return self.storage_path / f"{session_id}.json"
 
@@ -255,7 +256,7 @@ class MemoryBase(SchemaBasedHookToolServer):
         collection = self._collections_cache.get(session_id)
         if collection is not None:
             return bool(collection.memories)
-        if not re.fullmatch(r"[A-Za-z0-9_-]+", session_id):  # the id names a file
+        if not is_session_id(session_id):  # the id names a file
             return False
         path = self._get_metadata_path(session_id)
         if not path.exists():

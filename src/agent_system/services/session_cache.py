@@ -1,18 +1,12 @@
 """What a ``SessionManager`` keeps of its sessions in memory, and what it has seen of their files.
 
-Two things, each bounded on its own: copies of recently used sessions (a TTL,
-and when full the copy cached longest ago goes first -- by when it was put or
-written, not by when it was last read, so not an LRU; a load need not read the
-file again), and for each session the
-mark of its file (id, mtime, size) as this process last had it -- what
-``SessionManager.changed_on_disk`` holds the file against.
+Two things, each bounded on its own: copies of recently used sessions, so that
+a load need not read the file again, and the mark of each session's file (id,
+mtime, size) as this process last had it, which ``SessionManager.changed_on_disk``
+holds the file against.
 
-Its own module because it is state with rules of its own -- how old a copy
-may be, which one goes when the cache is full, why the stamps are not tied to
-the copies -- that the manager's methods only use: they put what they read or
-wrote, take what is still fresh, and drop what they delete. It takes no lock:
-every method is synchronous, so on the event loop no other task gets between
-its steps.
+For the event loop only. It takes no lock: every method is synchronous, so no
+other task gets between its steps.
 """
 from __future__ import annotations
 
@@ -36,17 +30,16 @@ class SessionCache:
     def __init__(self) -> None:
         # In-memory cache: {session_id: (session_data, when cached, the file's mark as read or written)}
         self.entries: Dict[str, tuple[Dict[str, Any], float, Mark]] = {}
-        # The file as this process last had it: its own writes, and a load read into a tracker
-        # (mark_seen). Apart from the cache: a load only to show or ask a session caches it, and counted as seen
-        # it hid what another process wrote from changed_on_disk. Bounded on its own (SEEN_KEPT): tied to the
-        # cache, sessions only browsed pushed out the stamps of sessions that sit in a tracker.
+        # The file as this process last had it: its own writes, and a load read into a tracker (mark_seen).
+        # Apart from the cache: a load that only shows a session caches it, but does not count as seen -- it
+        # would hide from changed_on_disk what another process wrote.
         self.seen: dict[str, tuple[int, int, int]] = {}
-        self.ttl = 300  # 5 minutes
-        self.max_size = 200  # Maximum cached sessions to prevent memory leak
+        self.ttl = 300  # seconds
+        self.max_size = 200
 
     def fresh(self, session_id: str) -> Optional[tuple[Dict[str, Any], float, Mark]]:
-        """The cached copy of a session, when it was cached and its file's mark -- None when there is none younger
-        than the TTL."""
+        """The cached copy of a session, when it was cached and its file's mark; None when there is none younger than
+        the TTL."""
         cached = self.entries.get(session_id)
         if cached is not None and time.time() - cached[1] < self.ttl:
             return cached
@@ -54,12 +47,14 @@ class SessionCache:
 
     def put(self, session_id: str, session_data: Dict[str, Any], mark: Mark) -> None:
         """Cache a copy just read from the file, *mark* taken before the read. Not seen: see ``mark_seen``."""
+        self.entries.pop(session_id, None)
+        self.cleanup()
         self.entries[session_id] = (session_data, time.time(), mark)
 
     def wrote(self, session_id: str, session_data: Dict[str, Any], mark: Mark) -> None:
-        """Cache a copy this process just wrote, *mark* its file as written -- and what it wrote is seen."""
-        self.entries[session_id] = (session_data, time.time(), mark)
-        self.saw(session_id, mark)  # written here: seen
+        """Cache a copy this process just wrote, *mark* its file as written; what it wrote is seen."""
+        self.put(session_id, session_data, mark)
+        self.saw(session_id, mark)
 
     def drop(self, session_id: str) -> None:
         """A deleted session: neither its copy nor its stamp stays."""
@@ -67,13 +62,12 @@ class SessionCache:
         self.seen.pop(session_id, None)
 
     def cleanup(self) -> None:
-        """Clean up cache: remove expired entries, then evict the oldest-cached ones while full.
+        """Make room for one entry: remove expired ones, then evict the oldest-cached while full.
 
         Oldest by when a copy was put or written: a hit in ``fresh`` does not renew it, so this is not an LRU.
         """
         now = time.time()
 
-        # Remove expired entries
         expired = [
             sid for sid, (_, ts, _mark) in self.entries.items()
             if now - ts > self.ttl
@@ -84,9 +78,7 @@ class SessionCache:
         if expired:
             logger.debug(f"SessionManager: Cleaned up {len(expired)} expired cache entries")
 
-        # Oldest-cached first if still over limit
         while len(self.entries) >= self.max_size:
-            # Find oldest entry
             oldest = min(self.entries.keys(), key=lambda k: self.entries[k][1])
             del self.entries[oldest]
             logger.debug(f"SessionManager: Evicted cache entry {oldest} (oldest cached)")
@@ -100,7 +92,7 @@ class SessionCache:
     def saw(self, session_id: str, mark: Mark) -> None:
         self.seen.pop(session_id, None)
         if mark is None:
-            return  # a file it could not stat: no answer (changed_on_disk None), not an older one
+            return  # the file could not be looked at: no answer (changed_on_disk None) instead of an older one
         self.seen[session_id] = mark
         while len(self.seen) > self.SEEN_KEPT:
             del self.seen[next(iter(self.seen))]

@@ -166,3 +166,72 @@ async def test_a_session_no_run_of_this_agent_holds_for_another_is_read_as_usual
     assert existed is True
     assert [m.content for m in tracker.get_session_messages("s-run")] == ["on disk"]
     assert tracker.get_session_metadata("s-run")["llm_profile"] == "turbo"
+
+
+async def test_a_stored_session_that_cannot_be_read_now_refuses_the_run(setup, monkeypatch):
+    """Taken for "there is none", the run began on nothing, and its save put its few messages in place of the
+    stored conversation -- readable again by then."""
+    from agent_system.services import session_store
+
+    agent, manager, service = setup
+    await _stored(manager, "alice", "s-held", [{"role": "user", "content": "earlier"}], {})
+    manager.clear_cache()
+    read = session_store.read_json_retrying
+
+    def held(path):
+        raise PermissionError(13, "in use by another program", str(path))
+    monkeypatch.setattr(session_store, "read_json_retrying", held)
+
+    with pytest.raises(PermissionError):
+        await service.open_for_run(agent, "alice", "s-held", "turbo")
+
+    monkeypatch.setattr(session_store, "read_json_retrying", read)
+    tracker = agent._session_tracker
+    assert not tracker.check_session_locked("s-held")[0], "the refused opening kept the session's lock"
+    assert await service.open_for_run(agent, "alice", "s-held", "turbo") is True
+    assert [m.content for m in tracker.get_session_messages("s-held")] == ["earlier"]
+
+
+async def test_a_variable_removed_in_another_process_is_gone_when_the_session_is_opened(setup):
+    """The tracker still had it from the last run here; merged with the stored ones it came back to life, and the
+    run's save wrote it into the file again."""
+    agent, manager, service = setup
+    await _stored(manager, "alice", "s-vars", [{"role": "user", "content": "earlier"}], {"kept": 1, "removed": 2})
+    await service.open_for_run(agent, "alice", "s-vars", "turbo")
+    other = SessionManager(storage_path=str(manager.storage_path))      # /vars in another process
+    assert await other.replace_session_context_vars("alice", "s-vars", {"kept": 1})
+
+    await service.open_for_run(agent, "alice", "s-vars", "turbo")
+
+    assert agent._session_tracker.get_session_template_vars("s-vars") == {"kept": 1}
+
+
+async def test_an_opening_beside_a_run_is_marked_before_its_owner_is_looked_up(setup, monkeypatch):
+    """The look-up reads the file. The run that has the session can end meanwhile, and what settles it drops the
+    session from the tracker unless somebody opened it since (forget_if_untouched) -- the opener's run then began
+    on nothing."""
+    import asyncio
+
+    agent, manager, service = setup
+    await _stored(manager, "alice", "s-run", [{"role": "user", "content": "earlier"}], {})
+    await _run_has(agent, "s-run")
+    tracker = agent._session_tracker
+    before = tracker.last_opened("s-run")
+    manager.clear_cache()
+    reading, read_on, read = asyncio.Event(), asyncio.Event(), manager._read_session_file_async
+
+    async def slow(path):
+        reading.set()
+        await read_on.wait()
+        return await read(path)
+    monkeypatch.setattr(manager, "_read_session_file_async", slow)
+
+    opening = asyncio.create_task(service.open_for_run(agent, "alice", "s-run", "turbo", in_use=True))
+    await asyncio.wait_for(reading.wait(), 10)
+    await tracker.release_session_lock("s-run", "run_1")                 # the run is over ...
+    dropped = tracker.forget_if_untouched("s-run", before)               # ... and settled
+    read_on.set()
+
+    assert await opening is True
+    assert dropped is False, "the session was dropped from under the run that is about to start"
+    assert len(tracker.get_session_messages("s-run")) == 2

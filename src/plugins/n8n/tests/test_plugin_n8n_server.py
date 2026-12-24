@@ -857,6 +857,19 @@ async def test_a_running_execution_is_found_and_watched(monkeypatch):
     assert "execution id 7" in result["wake_note"] and "one-shot" in result["wake_note"]
 
 
+async def test_a_session_with_a_long_id_is_woken_too(monkeypatch):
+    """The ids of nested agents run to 128 characters; from 81 on, the session could not be watched."""
+    server = make_server()
+    server._client.workflows["w1"] = published()
+    server._client.after_webhook = [running("7")]
+    server._client.executions["7"] = running("7")
+    watched = []
+    monkeypatch.setattr(executions_module, "wake_blocked", lambda *args: "")
+    monkeypatch.setattr(server, "_watch", lambda *args: watched.append(args))
+    result = await call(server, "trigger_workflow", workflow_id="w1", _session_id="s" * 128, _user_id="u1")
+    assert result["wake"] is True and watched == [("w1", "7", "s" * 128, "u1")], result
+
+
 async def test_a_turn_the_api_woke_arms_a_wake(monkeypatch):
     """A turn woken inside the API (woken_at) carries its depth in the chain, and its process goes on: unlike
     a woken process, it is rung when the execution ends."""

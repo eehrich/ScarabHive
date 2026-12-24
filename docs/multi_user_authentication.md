@@ -433,9 +433,10 @@ curl -X PATCH http://localhost:8000/auth/me \
 Everything kept for the logged-in account, as one zip to download (Settings -> Your data):
 `account.json` (the account without its password, and its preferences), `sessions/` (each session as
 recorded, and its markdown transcript beside it; `.backup_*` are copies kept from sessions deleted lately),
-`archive/`, `files/` (files agents handed over) and `plugins/<name>/` -- what a plugin keeps for the
+`archive/`, `files/` (files agents handed over), `runs.json` (what the account's agent runs said while they
+worked) and `plugins/<name>/` -- what a plugin keeps for the
 account (task lists, memories, the OpenAI-compatible API's responses). A `README.txt` names what could not
-be exported. Only one's own: the endpoint takes no user. Without a login: 401.
+be exported, down to the single file. Only one's own: the endpoint takes no user. Without a login: 401.
 
 #### GET/PUT /auth/me/preferences
 Display settings of the logged-in account (the chat, and where a panel opens). `GET` always answers
@@ -666,10 +667,20 @@ agent-cli users delete johndoe          # -f skips the confirmation
 
 Deleting an account deletes what was kept under it, for good: its sessions
 (with their sub-agent sessions and the backups session deletes kept), its
-session archive, the files agents handed it, and what plugins keep by user or
+session archive, the files agents handed it, its agent runs
+(`data/run_events/run_events.db`), and what plugins keep by user or
 by session (`agent_system/services/user_data.py`). The CLI builds no plugins:
 their part is done by the app when it next starts (`data/user_removals.json`).
-The admin API and the Users panel do it at once and say what went.
+The admin API and the Users panel do it at once and say what went. A removal
+that was cut off, or that left a file it could not delete, is finished at the
+next start. Only what is older than the removal goes then: a name may have been
+used since, also without an account (`agent-cli --session-user`). Of a deleted
+account the sessions it had go whatever their age, with those below them: a run
+the CLI could not stop may have saved them again. Others written under its name
+since stay, with a warning in the log; `users purge` removes them.
+
+Nothing is removed when the sessions cannot be listed (a share that does not
+answer): nobody could name them to the plugins afterwards. The next start does it.
 
 A new account cannot take a name under which a deleted account's data still
 lies -- the sessions are found by name, so they would be the new account's.

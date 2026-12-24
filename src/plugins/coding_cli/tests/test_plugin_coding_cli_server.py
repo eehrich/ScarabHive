@@ -1406,6 +1406,20 @@ async def test_a_turn_the_api_woke_is_promised_a_wake(repo, monkeypatch):
     await call(server, "cancel_run", run_id=result["run_id"])
 
 
+async def test_a_session_with_a_long_id_is_promised_its_wake(repo, monkeypatch):
+    """The ids of nested agents run to 128 characters; from 81 on, the session could not be watched."""
+    monkeypatch.delenv("HIVE_WAKE_DEPTH", raising=False)
+    monkeypatch.setattr(ending_module, "wake_blocked", lambda *a, **k: "")
+    monkeypatch.setattr(ending_module, "presence_for", lambda cfg: None)
+    server = make_server(repo, wait_s=0.2)
+    session = "s" * 128
+    result, _ = await call(server, "run_task", session=session, task="SLEEP 30")
+    assert result["wake"] is True, result["wake_note"]
+    server._mark_read(result["run_id"], session)
+    assert server._was_read(result["run_id"], session)
+    await call(server, "cancel_run", run_id=result["run_id"])
+
+
 class SubAgentPresence:
     def get(self, session_id, user_id):
         return {"sub_agent": True}

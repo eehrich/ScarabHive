@@ -319,7 +319,7 @@ class ScarabHiveBackend(RunTranscript):
                 await self._show_answer(request_id, f"Failed: {exc}")
                 raise
             # saved first: a stop while the run's session is written must not cost the instance its conversation
-            if not await service.save_session(agent, user, instance_id, agent.name, profile, was_new_session=new):
+            if not await service.save_session(agent, user, instance_id, agent.name, profile):
                 logger.warning("stategraph: instance %s of %s was not saved; a continue after a restart "
                                "would miss its conversation", instance_id, agent.name)
             await self._show_answer(request_id, text)

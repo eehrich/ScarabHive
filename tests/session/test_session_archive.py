@@ -17,6 +17,7 @@ import time
 import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from filelock import FileLock
@@ -25,6 +26,7 @@ from filelock import Timeout as LockTimeout
 from agent_system.core.session_presence import SessionPresence
 from agent_system.services.session_archive import (
     SWEEP_LOCK_NAME,
+    ArchiveBusy,
     ArchiveError,
     ArchiveReport,
     ArchiveNotFound,
@@ -32,6 +34,7 @@ from agent_system.services.session_archive import (
 )
 from agent_system.services.session_archive_store import ArchiveStore
 from agent_system.services.session_manager import SessionManager
+from agent_system.services.session_store import SessionDeletedError
 
 USER = "u1"
 
@@ -1679,7 +1682,85 @@ async def test_forgetting_an_unreadable_archive_still_removes_it(sm, archive, tm
 
     await archive.forget(USER, "root_u")
 
-    assert not zip_path.exists() and copy.is_file(), "an unreadable archive keeps its files, the archive goes"
+    assert not zip_path.exists() and not copy.exists(), "the root is known without the archive"
+    assert await archive.list_archived(USER) == []
+
+
+@pytest.mark.asyncio
+async def test_an_archive_that_cannot_be_deleted_stays_listed(sm, archive, tmp_path, monkeypatch):
+    """"Deleted" was said while the zip lay there, and nothing named it any more."""
+    from agent_system.services import session_files
+    await _make_tree(sm, "root_w", [])
+    picture = tmp_path / "pic.png"
+    picture.write_bytes(b"png")
+    _, copy = session_files.hand_over(session_files.root_beside(sm.storage_path), USER, "root_w", picture)
+    _age(sm, ["root_w"], days=60)
+    await archive.archive_user(USER)
+    real_unlink = Path.unlink
+
+    def held(path, *args, **kwargs):
+        if path.suffix == ".zip":
+            raise PermissionError(13, "open in another process", str(path))
+        return real_unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "unlink", held)
+        with pytest.raises(ArchiveError, match="cannot be deleted"):
+            await archive.forget(USER, "root_w")
+    assert [entry["session_id"] for entry in await archive.list_archived(USER)] == ["root_w"]
+
+    await archive.forget(USER, "root_w")
+    assert await archive.list_archived(USER) == [] and not copy.exists()
+
+
+@pytest.mark.asyncio
+async def test_a_deletion_that_is_cut_off_leaves_no_file_nobody_can_find(sm, archive, tmp_path, monkeypatch):
+    """Only the zip names the sub-agents' sessions: with it gone first, their files would lie there for good."""
+    from agent_system import file_rewind
+    from agent_system.services import session_files
+    forgotten = []
+
+    async def forget(*, user_id, session_id):
+        forgotten.append(session_id)
+
+    monkeypatch.setattr(file_rewind, "_rewinder", SimpleNamespace(forget=forget))
+    await _make_tree(sm, "root_c", ["kid_c1"])
+    picture = tmp_path / "pic.png"
+    picture.write_bytes(b"png")
+    _, copy = session_files.hand_over(session_files.root_beside(sm.storage_path), USER, "kid_c1", picture)
+    _age(sm, ["root_c", "kid_c1"], days=60)
+    await archive.archive_user(USER)
+    loop, real_unlink = asyncio.get_running_loop(), Path.unlink
+    cut_off = asyncio.create_task(archive.forget(USER, "root_c"))
+
+    def unlink(path, *args, **kwargs):
+        real_unlink(path, *args, **kwargs)
+        if path.suffix == ".zip":
+            loop.call_soon_threadsafe(cut_off.cancel)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "unlink", unlink)
+        with pytest.raises(asyncio.CancelledError):
+            await cut_off
+    assert not list((tmp_path / "session_archive" / USER).rglob("*.zip")), "fixture: it came as far as the zip"
+
+    await archive.forget(USER, "root_c")
+
+    assert await archive.list_archived(USER) == []
+    assert not copy.exists() and set(forgotten) == {"root_c", "kid_c1"}
+
+
+@pytest.mark.asyncio
+async def test_an_archive_is_not_deleted_under_a_pass_that_may_extend_it(sm, archive, tmp_path):
+    await _make_tree(sm, "root_x", [])
+    _age(sm, ["root_x"], days=60)
+    await archive.archive_user(USER)
+
+    with archive._store.moving(USER), pytest.raises(ArchiveBusy):
+        await archive.forget(USER, "root_x")
+
+    assert len(await archive.list_archived(USER)) == 1
+    assert len(list((tmp_path / "session_archive" / USER).rglob("*.zip"))) == 1
 
 
 @pytest.mark.asyncio
@@ -1708,3 +1789,638 @@ async def test_forgetting_leaves_the_files_of_a_session_that_stayed_live(sm, arc
     await archive.forget(USER, "root_v")
 
     assert copy.is_file(), "a live session lost its handed-over file"
+
+
+# ---------------------------------------------------------------------------
+# An archive that is already there
+# ---------------------------------------------------------------------------
+
+def _refuse_deletes(sm: SessionManager, monkeypatch, blocked: set[str]) -> None:
+    """Deletes of the sessions in *blocked* fail, as for a file open in another process."""
+    real_delete = sm.delete_session
+
+    async def stubborn(user_id, session_id, create_backup=True, **kwargs):
+        if session_id in blocked:
+            raise OSError("file is open in another process")
+        return await real_delete(user_id, session_id, create_backup=create_backup, **kwargs)
+
+    monkeypatch.setattr(sm, "delete_session", stubborn)
+
+
+async def _say(sm: SessionManager, session_id: str, text: str, user: str = USER) -> None:
+    data = await sm.load_session(user, session_id, bypass_cache=True)
+    data["messages"] = [*data["messages"], {"role": "user", "content": text}]
+    await sm.save_session(data)
+
+
+def _said(sm: SessionManager, session_id: str, user: str = USER) -> list[str]:
+    record = json.loads((_user_dir(sm, user) / f"{session_id}.json").read_text(encoding="utf-8"))
+    return [message["content"] for message in record["messages"]]
+
+
+@pytest.mark.asyncio
+async def test_a_conversation_continued_since_an_earlier_pass_is_archived_as_it_is_now(sm, archive, monkeypatch):
+    """The first pass zipped the tree and could not delete its root; the person went on with it."""
+    await _make_tree(sm, "root_go", ["kid_go"])
+    _age(sm, ["root_go", "kid_go"], days=60)
+    blocked = {"root_go"}
+    _refuse_deletes(sm, monkeypatch, blocked)
+    await archive.archive_user(USER)
+    assert not (_user_dir(sm) / "kid_go.json").exists(), "fixture: only the root stayed"
+    blocked.clear()
+
+    await _say(sm, "root_go", "said later")
+    _age(sm, ["root_go"], days=60)
+    report = await archive.archive_user(USER)
+    assert report.roots == ["root_go"] and not (_user_dir(sm) / "root_go.json").exists()
+    await archive.restore(USER, "root_go")
+
+    assert _said(sm, "root_go") == ["hello from root_go", "said later"]
+    assert _said(sm, "kid_go") == ["hello from kid_go"], "the session only the earlier archive held"
+
+
+@pytest.mark.asyncio
+async def test_another_conversation_under_an_archived_id_replaces_nothing(sm, archive, tmp_path):
+    """An id its caller chose is free again once its session is archived."""
+    await _make_tree(sm, "monthly", [])
+    _age(sm, ["monthly"], days=60)
+    await archive.archive_user(USER)
+    entry = (await archive.list_archived(USER))[0]
+    zip_path = tmp_path / "session_archive" / USER / entry["archive"]
+    first = zip_path.read_bytes()
+
+    later = SessionManager(storage_path=str(sm.storage_path))  # the process after a restart
+    await _make_tree(later, "monthly", [])
+    await _say(later, "monthly", "next month")
+    _age(later, ["monthly"], days=40)
+    report = await SessionArchive(
+        later, archive_path=str(tmp_path / "session_archive")).archive_user(USER)
+
+    assert report.trees == 0 and "another conversation" in report.errors[0], report.as_dict()
+    assert _said(later, "monthly") == ["hello from monthly", "next month"]
+    assert zip_path.read_bytes() == first
+
+
+@pytest.mark.asyncio
+async def test_an_earlier_archive_that_is_damaged_is_not_built_upon(sm, archive, tmp_path, monkeypatch):
+    await _make_tree(sm, "root_dz", ["kid_dz"])
+    _age(sm, ["root_dz", "kid_dz"], days=60)
+    blocked = {"root_dz"}
+    _refuse_deletes(sm, monkeypatch, blocked)
+    await archive.archive_user(USER)
+    blocked.clear()
+    entry = (await archive.list_archived(USER))[0]
+    zip_path = tmp_path / "session_archive" / USER / entry["archive"]
+    with zipfile.ZipFile(zip_path) as zf:
+        kid = zf.getinfo("kid_dz.json")
+    raw = bytearray(zip_path.read_bytes())
+    raw[kid.header_offset + 30 + len(kid.filename) + 20] ^= 0xFF   # inside its compressed bytes
+    zip_path.write_bytes(raw)
+
+    _age(sm, ["root_dz"], days=60)
+    report = await archive.archive_user(USER)
+
+    assert report.trees == 0 and "cannot be added to" in report.errors[0], report.as_dict()
+    assert (_user_dir(sm) / "root_dz.json").exists(), "the live copy went on the strength of a damaged archive"
+    assert zip_path.read_bytes() == bytes(raw)
+
+
+@pytest.mark.asyncio
+async def test_an_archive_that_comes_back_damaged_is_thrown_away(sm, archive, tmp_path, monkeypatch):
+    """Its names are all there: only reading the members shows it."""
+    await _make_tree(sm, "root_fb", [])
+    _age(sm, ["root_fb"], days=60)
+
+    class DamagedOnDisk(zipfile.ZipFile):
+        def __exit__(self, *exc_info):
+            super().__exit__(*exc_info)
+            if self.mode == "w":
+                raw = bytearray(Path(str(self.filename)).read_bytes())
+                raw[30 + len("root_fb.json") + 20] ^= 0xFF
+                Path(str(self.filename)).write_bytes(raw)
+
+    monkeypatch.setattr(zipfile, "ZipFile", DamagedOnDisk)
+    report = await archive.archive_user(USER)
+    monkeypatch.undo()
+
+    assert report.trees == 0 and report.errors, report.as_dict()
+    assert (_user_dir(sm) / "root_fb.json").exists()
+    assert list((tmp_path / "session_archive").rglob("*.zip*")) == []
+
+
+# ---------------------------------------------------------------------------
+# A restore beside a pass
+# ---------------------------------------------------------------------------
+
+async def _reached(state: asyncio.Event, task: asyncio.Task) -> None:
+    """Until *task* has set *state*, or has ended without: then its error."""
+    waiting = asyncio.create_task(state.wait())
+    await asyncio.wait({waiting, task}, return_when=asyncio.FIRST_COMPLETED)
+    if not state.is_set():
+        waiting.cancel()
+        pytest.fail(f"it ended first: {await task}")
+
+
+@pytest.mark.asyncio
+async def test_a_restore_is_refused_while_a_pass_runs(sm, archive):
+    """The pass would delete what the restore puts back, and the restore the zip the pass relies on."""
+    await _make_tree(sm, "root_rp", ["kid_rp"])
+    _age(sm, ["root_rp", "kid_rp"], days=60)
+    await archive.archive_user(USER)
+    await _make_tree(sm, "root_rq", [])
+    _age(sm, ["root_rq"], days=60)
+
+    started, may_finish = asyncio.Event(), asyncio.Event()
+    real = archive._archive_tree
+
+    async def slow(user_id, tree, *, dry_run=False):
+        started.set()
+        await may_finish.wait()
+        return await real(user_id, tree, dry_run=dry_run)
+
+    archive._archive_tree = slow
+    running = asyncio.create_task(archive.archive_user(USER))
+    try:
+        await _reached(started, running)
+        with pytest.raises(ArchiveBusy, match="already running"):
+            await archive.restore(USER, "root_rp")
+        assert not (_user_dir(sm) / "root_rp.json").exists()
+    finally:
+        may_finish.set()
+        with contextlib.suppress(Exception):
+            await running
+
+    assert (await archive.restore(USER, "root_rp"))["restored"] == 2
+
+
+@pytest.mark.asyncio
+async def test_a_pass_is_refused_while_a_restore_runs(sm, archive, monkeypatch):
+    await _make_tree(sm, "root_rr", ["kid_rr"])
+    _age(sm, ["root_rr", "kid_rr"], days=60)
+    await archive.archive_user(USER)
+
+    started, may_finish = asyncio.Event(), asyncio.Event()
+    real = sm.reinstate_session
+
+    async def slow(session_data):
+        await real(session_data)
+        started.set()
+        await may_finish.wait()
+
+    monkeypatch.setattr(sm, "reinstate_session", slow)
+    restoring = asyncio.create_task(archive.restore(USER, "root_rr"))
+    try:
+        await _reached(started, restoring)
+        with pytest.raises(ArchiveBusy, match="already running"):
+            await archive.archive_user(USER)
+    finally:
+        may_finish.set()
+        await restoring
+
+    assert _said(sm, "root_rr") and _said(sm, "kid_rr")
+
+
+@pytest.mark.asyncio
+async def test_a_restore_whose_archive_cannot_be_deleted_is_still_a_restore(sm, archive, tmp_path, monkeypatch):
+    """The zip is open elsewhere: everything is back, and the archive stays listed until it can go."""
+    await _make_tree(sm, "root_ro", ["kid_ro"])
+    _age(sm, ["root_ro", "kid_ro"], days=60)
+    await archive.archive_user(USER)
+    real_unlink = Path.unlink
+
+    def held(self, *args, **kwargs):
+        if self.suffix == ".zip":
+            raise PermissionError(13, "open in another process")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", held)
+    assert (await archive.restore(USER, "root_ro"))["restored"] == 2
+    assert [entry["session_id"] for entry in await archive.list_archived(USER)] == ["root_ro"]
+    monkeypatch.undo()
+
+    assert (await archive.restore(USER, "root_ro"))["restored"] == 2
+    assert await archive.list_archived(USER) == []
+    assert list((tmp_path / "session_archive").rglob("*.zip")) == []
+
+
+# ---------------------------------------------------------------------------
+# A tree taken up while its sessions are being deleted
+# ---------------------------------------------------------------------------
+
+def _during_the_delete_of(sm: SessionManager, monkeypatch, session_id: str, happens) -> None:
+    """Await *happens* right before the archive's delete of *session_id*."""
+    real_delete = sm.delete_session
+
+    async def delete(user_id, sid, create_backup=True, **kwargs):
+        if sid == session_id:
+            await happens()
+        return await real_delete(user_id, sid, create_backup=create_backup, **kwargs)
+
+    monkeypatch.setattr(sm, "delete_session", delete)
+
+
+@pytest.mark.asyncio
+async def test_a_conversation_continued_while_its_tree_is_deleted_keeps_the_new_turn(sm, archive, monkeypatch):
+    """No guard sees it here: the other process has let the session go again before its delete."""
+    await _make_tree(sm, "root_nt", ["kid_nt"])
+    _age(sm, ["root_nt", "kid_nt"], days=60)
+    elsewhere = SessionManager(storage_path=str(sm.storage_path))
+    _during_the_delete_of(sm, monkeypatch, "kid_nt", lambda: _say(elsewhere, "root_nt", "just now"))
+
+    report = await archive.archive_user(USER)
+
+    assert (_user_dir(sm) / "root_nt.json").exists(), "the turn went with the session"
+    assert _said(sm, "root_nt") == ["hello from root_nt", "just now"]
+    assert any(error.startswith("root_nt:") for error in report.errors), report.as_dict()
+
+
+@pytest.mark.asyncio
+async def test_a_conversation_that_starts_to_run_while_its_tree_is_deleted_keeps_what_is_left(
+        sm, tmp_path, monkeypatch):
+    await _make_tree(sm, "root_sr", ["kid_sr1", "kid_sr2"])
+    _age(sm, ["root_sr", "kid_sr1", "kid_sr2"], days=60)
+    running: set[str] = set()
+
+    async def busy() -> set[str]:
+        return set(running)
+
+    async def starts() -> None:
+        running.add("root_sr")
+
+    archive = SessionArchive(sm, archive_path=str(tmp_path / "session_archive"), busy_sessions=busy)
+    _during_the_delete_of(sm, monkeypatch, "kid_sr2", starts)
+
+    report = await archive.archive_user(USER)
+
+    assert not (_user_dir(sm) / "kid_sr2.json").exists(), "fixture: the delete had begun"
+    assert (_user_dir(sm) / "root_sr.json").exists() and (_user_dir(sm) / "kid_sr1.json").exists()
+    assert report.errors and all("in use" in error for error in report.errors), report.as_dict()
+
+
+@pytest.mark.asyncio
+async def test_a_session_that_stays_keeps_the_ones_above_it(sm, archive, monkeypatch):
+    """With its parent gone it would be a conversation of its own."""
+    await _make_tree(sm, "root_ab", ["mid_ab", "other_ab"])
+    await sm.create_session(user_id=USER, session_id="leaf_ab", parent_session_id="mid_ab")
+    _age(sm, ["root_ab", "mid_ab", "other_ab", "leaf_ab"], days=60)
+    _refuse_deletes(sm, monkeypatch, {"leaf_ab"})
+
+    await archive.archive_user(USER)
+
+    left = {path.stem for path in _user_dir(sm).glob("[!.]*.json")} - {"index"}
+    assert left == {"root_ab", "mid_ab", "leaf_ab"}
+    assert [c["session_id"] for c in await sm.list_child_sessions(USER, "root_ab")] == ["mid_ab"]
+    assert [c["session_id"] for c in await sm.list_child_sessions(USER, "mid_ab")] == ["leaf_ab"]
+
+
+@pytest.mark.asyncio
+async def test_a_late_save_of_an_archived_session_is_told_where_it_is(sm, archive):
+    await _make_tree(sm, "root_ls", [])
+    _age(sm, ["root_ls"], days=60)
+    record = await sm.load_session(USER, "root_ls")
+    await archive.archive_user(USER)
+
+    with pytest.raises(SessionDeletedError, match="archived; restore it"):
+        await sm.save_session(record)
+
+    await archive.restore(USER, "root_ls")
+    await sm.save_session(record)
+    await sm.delete_session(USER, "root_ls", create_backup=False)
+    with pytest.raises(SessionDeletedError, match="has been deleted"):
+        await sm.save_session(record)
+
+
+@pytest.mark.asyncio
+async def test_a_run_goes_on_below_a_session_that_was_archived_while_it_waited(sm, archive):
+    """A state machine at a question that nobody answered for longer than the retention starts its next agent."""
+    await _make_tree(sm, "root_wm", [])
+    _age(sm, ["root_wm"], days=60)
+    assert (await archive.archive_user(USER)).roots == ["root_wm"]
+
+    await sm.create_session(user_id=USER, session_id="step_wm", parent_session_id="root_wm")
+
+    assert sm.belongs_to(USER, "step_wm")
+    assert [row["session_id"] for row in await sm.list_child_sessions(USER, "root_wm")] == ["step_wm"]
+
+
+# ---------------------------------------------------------------------------
+# What belongs to a tree when the index does not say it plainly
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_a_sub_session_listed_in_the_main_index_moves_with_its_parent(sm, archive):
+    """Its row was written before the partitions existed; it names the parent."""
+    await _make_tree(sm, "root_mi", ["kid_mi1", "kid_mi2"])
+    _age(sm, ["root_mi", "kid_mi1", "kid_mi2"], days=60)
+    partition = _user_dir(sm) / ".subs.root_mi.index.json"
+    main = _user_dir(sm) / "index.json"
+    main.write_text(json.dumps({**json.loads(main.read_text(encoding="utf-8")),
+                                **json.loads(partition.read_text(encoding="utf-8"))}), encoding="utf-8")
+    partition.unlink()
+
+    report = await archive.archive_user(USER)
+
+    assert (report.roots, report.sessions) == (["root_mi"], 3)
+    assert (await archive.restore(USER, "root_mi"))["restored"] == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("partition_holds", [None, '{"kid_np": {"session_id"'], ids=["gone", "cut off"])
+async def test_a_sub_session_no_index_lists_moves_with_its_parent(sm, archive, partition_holds):
+    await _make_tree(sm, "root_np", ["kid_np"])
+    _age(sm, ["root_np", "kid_np"], days=60)
+    partition = _user_dir(sm) / ".subs.root_np.index.json"
+    partition.unlink()
+    if partition_holds is not None:
+        partition.write_text(partition_holds, encoding="utf-8")
+
+    report = await archive.archive_user(USER)
+
+    assert (report.roots, report.sessions) == (["root_np"], 2)
+
+
+@pytest.mark.asyncio
+async def test_old_sub_sessions_of_a_fresh_conversation_stay_when_their_partition_cannot_be_read(sm, archive):
+    await _make_tree(sm, "root_fr", ["kid_fr1", "kid_fr2"])
+    _age(sm, ["kid_fr1", "kid_fr2"], days=60)
+    (_user_dir(sm) / ".subs.root_fr.index.json").write_text("{", encoding="utf-8")
+
+    report = await archive.archive_user(USER)
+
+    assert report.roots == [] and report.skipped_young == 1, report.as_dict()
+    assert (_user_dir(sm) / "kid_fr1.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_conversation_no_index_lists_keeps_its_title_in_the_archive(sm, archive):
+    await _make_tree(sm, "root_ti", [])
+    _age(sm, ["root_ti"], days=60)
+    (_user_dir(sm) / "index.json").unlink()
+
+    await archive.archive_user(USER)
+
+    entry = (await archive.list_archived(USER))[0]
+    assert entry["title"] == "Tree root_ti" and entry["updated_at"]
+
+
+@pytest.mark.asyncio
+async def test_sessions_that_name_each_other_as_parent_are_still_swept(sm, archive):
+    await _make_tree(sm, "ring_a", [])
+    await _make_tree(sm, "ring_b", [])
+    _age(sm, ["ring_a", "ring_b"], days=60)
+    rows = json.loads((_user_dir(sm) / "index.json").read_text(encoding="utf-8"))
+    for parent, child in (("ring_a", "ring_b"), ("ring_b", "ring_a")):
+        (_user_dir(sm) / f".subs.{parent}.index.json").write_text(
+            json.dumps({child: rows[child]}), encoding="utf-8")
+
+    report = await archive.archive_user(USER)
+
+    assert (report.trees, report.sessions) == (1, 2)
+
+
+@pytest.mark.asyncio
+async def test_an_archive_index_that_cannot_be_read_is_not_an_empty_one(sm, archive, tmp_path):
+    await _make_tree(sm, "root_un", [])
+    _age(sm, ["root_un"], days=60)
+    await archive.archive_user(USER)
+    (tmp_path / "session_archive" / USER / "index.json").write_text("{", encoding="utf-8")
+
+    with pytest.raises(ArchiveError, match="cannot be read"):
+        await archive.list_archived(USER)
+    with pytest.raises(ArchiveError, match="cannot be read"):
+        await archive.restore(USER, "root_un")
+
+
+@pytest.mark.asyncio
+async def test_a_lock_file_that_cannot_be_read_hides_no_running_session(sm, tmp_path):
+    await _make_tree(sm, "root_hi", ["kid_hi"])
+    _age(sm, ["root_hi", "kid_hi"], days=60)
+    for session_id in ("root_hi", "kid_hi"):
+        (_user_dir(sm) / f"{session_id}.lock").write_text("", encoding="utf-8")
+
+    class Presence:
+        def get(self, session_id, user_id):
+            if session_id == "kid_hi":
+                raise RuntimeError("cannot read the lock file")
+            return {"status": "running"}
+
+    archive = SessionArchive(
+        sm, archive_path=str(tmp_path / "session_archive"), presence=Presence())
+    report = await archive.archive_user(USER)
+
+    assert report.skipped_busy == 1 and report.trees == 0
+    assert (_user_dir(sm) / "root_hi.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_user_whose_name_is_no_directory_name_gets_the_archive_back(sm, archive):
+    """The record and the directory hold the sanitized name."""
+    user = "DOMAIN\\ann"
+    await sm.create_session(user_id=user, title="hers", session_id="root_dn")
+    _age(sm, ["root_dn"], days=60, user="DOMAIN_ann")
+
+    assert (await archive.archive_user(user)).roots == ["root_dn"]
+    assert (await archive.restore(user, "root_dn"))["restored"] == 1
+
+
+# ---------------------------------------------------------------------------
+# What happens to a tree meanwhile, and a pass or a restore that is cut off
+# ---------------------------------------------------------------------------
+
+def _listed(rows: list[dict]) -> list[str]:
+    return sorted(row["session_id"] for row in rows)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["before its zip is written", "after"])
+async def test_a_conversation_deleted_during_a_pass_is_not_in_the_archive(sm, archive, tmp_path, monkeypatch, when):
+    """Its person would find it listed there again, whole or as an empty one."""
+    await _make_tree(sm, "root_dp", ["kid_dp"])
+    _age(sm, ["root_dp", "kid_dp"], days=60)
+    write_zip = archive._store.write_zip
+
+    def its_person_deletes_it() -> None:
+        async def delete() -> None:
+            mine = SessionManager(str(sm.storage_path))
+            await mine.delete_session(USER, "kid_dp", create_backup=False)
+            await mine.delete_session(USER, "root_dp", create_backup=False)
+        asyncio.run(delete())   # the zip is written in a thread without a loop
+
+    def meanwhile(*args):
+        if when != "after":
+            its_person_deletes_it()
+        written = write_zip(*args)
+        if when == "after":
+            its_person_deletes_it()
+        return written
+
+    monkeypatch.setattr(archive._store, "write_zip", meanwhile)
+    report = await archive.archive_user(USER)
+
+    assert not (_user_dir(sm) / "root_dp.json").exists(), "fixture"
+    assert report.roots == [] and report.skipped_busy == 1 and report.errors == []
+    assert await archive.list_archived(USER) == []
+    assert list((tmp_path / "session_archive").rglob("*.zip")) == []
+
+
+@pytest.mark.asyncio
+async def test_a_pass_that_is_cancelled_leaves_the_sessions_it_did_not_get_to_below_their_parents(
+        sm, archive, monkeypatch):
+    """Without their rows a delete of the conversation leaves them behind."""
+    await _make_tree(sm, "root_cp", ["kid_cp1", "kid_cp2"])
+    await sm.create_session(user_id=USER, session_id="leaf_cp", parent_session_id="kid_cp1")
+    ids = ["root_cp", "kid_cp1", "kid_cp2", "leaf_cp"]
+    _age(sm, ids, days=60)
+
+    async def the_server_stops() -> None:
+        raise asyncio.CancelledError
+
+    _during_the_delete_of(sm, monkeypatch, "kid_cp1", the_server_stops)
+    with pytest.raises(asyncio.CancelledError):
+        await archive.archive_user(USER)
+
+    left = {path.stem for path in _user_dir(sm).glob("[!.]*.json")} - {"index"}
+    assert left == {"root_cp", "kid_cp1"}, "fixture: cancelled between two deletes"
+    assert sorted(await sm.subtree_ids(USER, "root_cp")) == ["kid_cp1", "root_cp"]
+
+
+@pytest.mark.asyncio
+async def test_a_restore_stopped_before_a_session_was_listed_lists_it_the_next_time(sm, archive, monkeypatch):
+    await _make_tree(sm, "root_rl", ["kid_rl"])
+    _age(sm, ["root_rl", "kid_rl"], days=60)
+    await archive.archive_user(USER)
+
+    async def held(*args, **kwargs):
+        raise OSError("the index is held")
+
+    with monkeypatch.context() as stopped:
+        stopped.setattr(sm._index, "update_entry", held)
+        with pytest.raises(OSError):
+            await archive.restore(USER, "root_rl")
+    assert (_user_dir(sm) / "root_rl.json").exists(), "fixture: the file is back, its row is not"
+    assert await sm.list_root_sessions(USER) == []
+
+    assert (await archive.restore(USER, "root_rl"))["restored"] == 2
+
+    assert _listed(await sm.list_root_sessions(USER)) == ["root_rl"]
+    assert _listed(await sm.list_child_sessions(USER, "root_rl")) == ["kid_rl"]
+
+
+@pytest.mark.asyncio
+async def test_an_entry_whose_archive_was_restored_and_is_gone_goes_with_the_next_restore(sm, archive, monkeypatch):
+    await _make_tree(sm, "root_eg", ["kid_eg"])
+    _age(sm, ["root_eg", "kid_eg"], days=60)
+    await archive.archive_user(USER)
+
+    async def held(*args):
+        raise ArchiveBusy("the archive index is held")
+
+    with monkeypatch.context() as stopped:
+        stopped.setattr(archive._store, "edit_manifest", held)
+        await archive.restore(USER, "root_eg")
+    assert _listed(await archive.list_archived(USER)) == ["root_eg"], "fixture: the zip is gone, its entry is not"
+
+    assert (await archive.restore(USER, "root_eg"))["restored"] == 2
+    assert await archive.list_archived(USER) == []
+
+
+@pytest.mark.asyncio
+async def test_an_entry_whose_archive_is_gone_without_a_restore_stays(sm, archive, tmp_path):
+    """Nothing of it is live: that it was there, and is lost, is all that is left to say."""
+    await _make_tree(sm, "root_el", [])
+    _age(sm, ["root_el"], days=60)
+    await archive.archive_user(USER)
+    [zip_path] = (tmp_path / "session_archive").rglob("*.zip")
+    zip_path.unlink()
+
+    with pytest.raises(ArchiveNotFound):
+        await archive.restore(USER, "root_el")
+    assert _listed(await archive.list_archived(USER)) == ["root_el"]
+
+
+@pytest.mark.asyncio
+async def test_a_sub_session_that_began_anew_is_archived_and_its_older_copy_is_kept(
+        sm, archive, tmp_path, monkeypatch):
+    """A tool session has the same id for every call in one conversation: one that is taken up while its tree is being
+    deleted makes it afresh. A later pass must still be able to archive the tree."""
+    await _make_tree(sm, "root_sa", ["tool_sa"])
+    _age(sm, ["root_sa", "tool_sa"], days=60)
+    blocked = {"root_sa"}
+    _refuse_deletes(sm, monkeypatch, blocked)
+    await archive.archive_user(USER)
+    blocked.clear()
+    elsewhere = SessionManager(str(sm.storage_path))
+    await elsewhere.create_session(user_id=USER, session_id="tool_sa", parent_session_id="root_sa")
+    await _say(elsewhere, "tool_sa", "asked again")
+    _age(sm, ["root_sa", "tool_sa"], days=60)
+
+    for _ in range(2):   # the second pass over the same archive takes the older copy along
+        blocked.add("root_sa")
+        report = await archive.archive_user(USER)
+        assert [error for error in report.errors if "open in another process" not in error] == []
+    [zip_path] = (tmp_path / "session_archive").rglob("*.zip")
+    with zipfile.ZipFile(zip_path) as zipped:
+        [older] = [name for name in zipped.namelist() if name.startswith("_older/tool_sa.")]
+        assert "hello from tool_sa" in zipped.read(older).decode()
+    blocked.clear()
+    assert (await archive.archive_user(USER)).errors == []
+
+    assert (await archive.restore(USER, "root_sa"))["restored"] == 2
+    assert _said(sm, "tool_sa") == ["asked again"]
+
+
+@pytest.mark.asyncio
+async def test_a_conversation_another_process_archived_comes_back_while_it_is_still_in_the_cache(sm, tmp_path):
+    await _make_tree(sm, "root_ic", ["kid_ic"])
+    _age(sm, ["root_ic", "kid_ic"], days=60)
+    for session_id in ("root_ic", "kid_ic"):
+        await sm.load_session(USER, session_id)
+    where = str(tmp_path / "session_archive")
+    await SessionArchive(SessionManager(str(sm.storage_path)), archive_path=where).archive_user(USER)
+    assert not (_user_dir(sm) / "root_ic.json").exists() and sm.session_id_exists("root_ic"), "fixture"
+
+    assert (await SessionArchive(sm, archive_path=where).restore(USER, "root_ic"))["restored"] == 2
+    assert _said(sm, "root_ic") == ["hello from root_ic"]
+
+
+@pytest.mark.asyncio
+async def test_an_earlier_archive_that_cannot_be_looked_at_is_not_replaced(sm, archive, tmp_path, monkeypatch):
+    """It may hold the only copy of a session."""
+    await _make_tree(sm, "root_na", ["kid_na"])
+    _age(sm, ["root_na", "kid_na"], days=60)
+    _refuse_deletes(sm, monkeypatch, {"root_na"})
+    await archive.archive_user(USER)
+    [zip_path] = (tmp_path / "session_archive").rglob("*.zip")
+    before = zip_path.read_bytes()
+    real_stat, real_is_file = Path.stat, Path.is_file
+
+    def stat(self, **kwargs):
+        if self == zip_path:
+            raise OSError(5, "no answer")
+        return real_stat(self, **kwargs)
+
+    with monkeypatch.context() as share:
+        share.setattr(Path, "stat", stat)
+        share.setattr(Path, "is_file", lambda self, **kwargs: self != zip_path and real_is_file(self, **kwargs))
+        report = await archive.archive_user(USER)
+
+    assert any("no answer" in error for error in report.errors), report.as_dict()
+    assert zip_path.read_bytes() == before
+
+
+@pytest.mark.asyncio
+async def test_the_sessions_below_one_parent_leave_its_index_in_one_edit(sm, archive, monkeypatch):
+    kids = [f"kid_oe{n}" for n in range(5)]
+    await _make_tree(sm, "root_oe", kids)
+    _age(sm, ["root_oe", *kids], days=60)
+    edits, edit = [], sm._index._edit_locked
+
+    def counted(user_id, parent, *args):
+        edits.append(parent)
+        return edit(user_id, parent, *args)
+
+    monkeypatch.setattr(sm._index, "_edit_locked", counted)
+
+    assert (await archive.archive_user(USER)).roots == ["root_oe"]
+    assert edits.count("root_oe") == 1, "each delete wrote its parent's index anew"
+    assert not (_user_dir(sm) / ".subs.root_oe.index.json").exists()

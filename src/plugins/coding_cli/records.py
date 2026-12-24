@@ -9,12 +9,13 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+from agent_system.core.session_ids import is_session_id
 from agent_system.core.session_presence import alive
 
 from . import cli_agy, cli_quota
 from . import run as cli
 from . import files
-from .constants import FINAL_STATES, PROBE_TIMEOUT_S, QUOTA_FRESH_S, SAVE_ATTEMPTS, _RUN_ID, _SESSION_KEY
+from .constants import FINAL_STATES, PROBE_TIMEOUT_S, QUOTA_FRESH_S, SAVE_ATTEMPTS, _RUN_ID
 from .files import _run_folder_listing
 
 logger = logging.getLogger(__name__)
@@ -201,7 +202,7 @@ class RunRecords:
         return found
 
     def _mark_read(self, run_id: str, session_id: str) -> None:
-        if _SESSION_KEY.fullmatch(session_id or ""):
+        if is_session_id(session_id):   # it names the file
             self._file(run_id, f"read-{session_id}").touch()
 
     def _was_read(self, run_id: str, session_id: str) -> bool:

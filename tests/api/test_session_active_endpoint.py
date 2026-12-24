@@ -861,25 +861,13 @@ async def _tree_on_disk(tmp_path, user_id="ada"):
     await make("grandkid", parent="kid-a", phase="deep")
     await make("kid-b", parent="root", phase="b")
 
-    # The whole point of the walk is that it never asks for this. `list_sessions`
-    # merges the main index with EVERY per-parent sub-index -- 51 MB across 1303
-    # files on the user's store, about a second -- and the tree it produced was
-    # the same shape, so every assertion about the SHAPE stays green if it comes
-    # back. Only this says it is gone.
-    async def refuse(*_args, **_kwargs):
-        raise AssertionError("list_sessions was called: the expensive path is back")
-
-    manager.list_sessions = refuse
     return manager
 
 
 @pytest.mark.asyncio
 async def test_the_sub_session_tree_is_walked_down_from_the_root(tmp_path):
-    """It used to come from list_sessions, which merges the main index with EVERY
-    per-parent sub-index -- on the user's store 51 MB across 1303 files, about a
-    second, to find a handful of ids below one root. Walking down reads one
-    sub-index per parent. Same tree, and the nesting is the point: a flat answer
-    would satisfy a test that only counted."""
+    """One sub-index per parent is read, never the whole store's. The nesting is the
+    point: a flat answer would satisfy a test that only counted."""
     manager = await _tree_on_disk(tmp_path)
     tree = await session_endpoints._build_descendants_context_vars(
         session_manager=manager, tool_registry=None, user_id="ada", root_session_id="root")

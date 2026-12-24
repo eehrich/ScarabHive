@@ -28,6 +28,7 @@ from agent_system.api.app_context import chat_agent, registered_agent, registry_
 from agent_system.core.session_presence import SessionBusy, presence_for
 from agent_system.servers.agent.components.session_tree import run_holding
 from agent_system.services.background_job_manager import BackgroundJobManager, get_background_job_manager
+from agent_system.services.session_store import SessionNotFoundError
 from agent_system.tools.base import ToolServerRegistry
 from agent_system.utils.id import short_id
 
@@ -49,8 +50,10 @@ async def claim_session(target_agent: Any, sid: Optional[str], user_id: str,
         return None, None
     # A session deleted in this process takes no run: nothing writes it again, so what the run answers would
     # be lost without a word (force does not change that).
-    if app_state.session_service and app_state.session_service.session_manager and app_state.session_service.session_manager.is_deleted(sid):
-        return f"Session {sid} has been deleted", None
+    manager = getattr(app_state.session_service, "session_manager", None)
+    gone = manager.why_gone(sid) if manager is not None else None
+    if gone:
+        return f"Session {sid} has been {gone}", None
     presence = presence_for(getattr(target_agent, "system_config", None))
     if presence is not None:
         try:
@@ -62,11 +65,14 @@ async def claim_session(target_agent: Any, sid: Optional[str], user_id: str,
             logging.getLogger(__name__).warning("%s; running it anyway (force=true)", busy)
     try:
         await _bring_the_copy_up_to_date(target_agent, user_id, sid)
-    except BaseException:
+    except BaseException as exc:
         # The hold belongs to this function until it hands it back, and
         # nothing else would let it go: in this process it would outlive the
         # request and refuse every later run of that session.
         let_go(target_agent, held, user_id)
+        if isinstance(exc, (OSError, ValueError)):
+            # Gone on with, the older copy in memory would be saved over what another process wrote.
+            return f"Session {sid} could not be read ({type(exc).__name__})", None
         raise
     return None, held
 
@@ -97,13 +103,19 @@ async def _bring_the_copy_up_to_date(target_agent: Any, user_id: str, sid: str) 
         in_memory = len(tracker.get_session_messages(sid) or []) if tracker else 0
         try:
             stored = await manager.load_session(user_id, sid)
-        except Exception:
-            # No readable session there; a permission error comes back out
-            # of load_and_restore_session below, where it belongs.
+        except SessionNotFoundError:
             stored = {}
         changed = len(stored.get("messages") or []) >= in_memory
     if changed:
         await app_state.session_service.load_and_restore_session(target_agent, user_id, sid)
+
+
+async def _read_back(owner_agent: Any, user_id: str, sid: str) -> None:
+    """The stored conversation into the agent's tracker, for a write to it; 409 when it cannot be read."""
+    try:
+        await app_state.session_service.load_and_restore_session(owner_agent, user_id, sid)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=409, detail=f"Session {sid} could not be read ({type(exc).__name__})") from exc
 
 
 def hold_fresh_session(target_agent: Any, sid: str, user_id: str) -> Optional[str]:
@@ -330,7 +342,7 @@ async def append_and_persist(owner_agent: Any, sid: str, content: str, user_id: 
                 # Not in memory, and the file unmoved since this process wrote it, so the claim read nothing: a
                 # session this process saved and let go of (a settled openai_api turn does). Appended to
                 # nothing, the conversation on screen was "not found".
-                await app_state.session_service.load_and_restore_session(owner_agent, user_id, sid)
+                await _read_back(owner_agent, user_id, sid)
             if not await owner_agent.append_to_session(sid, content):
                 return False
             appended = tracker.get_session_messages(sid)[-1]
@@ -342,7 +354,6 @@ async def append_and_persist(owner_agent: Any, sid: str, content: str, user_id: 
                     sid,
                     metadata.get("agent_name", owner_agent.name),
                     metadata.get("llm_profile", owner_agent.agent_config.default_llm_profile),
-                    was_new_session=False
                 )
                 if not saved:
                     # Answered "appended", the message was not on disk -- and left in memory, the next run's
@@ -395,7 +406,7 @@ async def held_for_a_write(owner_agent: Any, sid: str, user_id: str, force: bool
                 # session this process wrote and no longer holds looks
                 # unchanged to it. Cutting that would answer "nothing to take
                 # back" about a conversation that is plainly on screen.
-                await app_state.session_service.load_and_restore_session(owner_agent, user_id, sid)
+                await _read_back(owner_agent, user_id, sid)
                 messages = list(tracker.get_session_messages(sid) or [])
             yield messages
     finally:
@@ -480,7 +491,6 @@ async def drop_last_exchange_and_persist(owner_agent: Any, sid: str, user_id: st
                 metadata.get("llm_profile") or getattr(
                     getattr(owner_agent, "agent_config", None),
                     "default_llm_profile", None) or "default",
-                was_new_session=False,
             )
             if not saved:
                 # Answered with the exchange gone while the record still has it -- and the cut left in

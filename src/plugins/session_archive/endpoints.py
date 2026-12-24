@@ -64,6 +64,10 @@ class SessionArchiveWebEndpoints:
     ):
         service = _archive(request)
         user_id = _user_id(current_user)
+        try:
+            archived = await service.list_archived(user_id)
+        except ArchiveError as error:   # its index cannot be read; "nothing archived" would be wrong
+            raise HTTPException(status_code=409, detail=str(error))
         return {
             "user_id": user_id,
             "retention_days": service.retention_days,
@@ -71,7 +75,7 @@ class SessionArchiveWebEndpoints:
             # until somebody presses "Archive now", and the panel must not
             # promise otherwise.
             "sweep_enabled": self.plugin.system_config.session_archive.enabled,
-            "archived": await service.list_archived(user_id),
+            "archived": archived,
         }
 
     async def restore_archived(

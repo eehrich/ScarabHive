@@ -319,7 +319,7 @@ class TestEvictionDuringAStore:
 
 
 class TestTheSessionIdNamesAFile:
-    @pytest.mark.parametrize("session_id", ["../outside", "a/b", "x.json", ""])
+    @pytest.mark.parametrize("session_id", ["../outside", "a/b", "x.json", "", "s1\n"])
     def test_a_session_id_that_is_no_plain_name_is_refused(self, tmp_path, session_id):
         """The tool's session_id fallback and the hook reached the path unchecked."""
         from plugins.memory.models import StorageError

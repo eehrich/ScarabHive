@@ -216,12 +216,13 @@ def _archive_root() -> Optional[Path]:
     return Path(archive) if archive else None
 
 
-def _remove_data(username: str) -> None:
+def _remove_data(username: str, *, account_stays: bool = False) -> None:
     """Remove what is kept under ``username`` and say what went (services/user_data.py)."""
     import asyncio
     from agent_system.services.user_data import remove_user_data
 
-    removal = asyncio.run(remove_user_data(username, archive_root=_archive_root(), plugins_here=False))
+    removal = asyncio.run(remove_user_data(username, archive_root=_archive_root(), plugins_here=False,
+                                           account_stays=account_stays))
     typer.echo(f"  {removal.summary()}.")
     typer.echo("  What plugins keep for the user is removed when the app next starts.")
     if removal.errors:
@@ -258,7 +259,8 @@ def purge_user_data(
         typer.echo(f"Nothing is kept under '{username}'.")
         raise typer.Exit(0)
     if account is None:
-        username = left[0].name  # as the deleted account wrote it: plugins compare the name exactly
+        # as the deleted account wrote it: plugins compare the name exactly
+        username = next((path.name for path in left if path.is_dir()), username)
     if not force:
         typer.echo("Kept under that name:")
         for path in left:
@@ -268,7 +270,8 @@ def purge_user_data(
         if not typer.confirm(question):
             typer.echo("Cancelled.")
             raise typer.Exit(0)
-    _remove_data(username)
+    # Also without an account: the name can be used on (--session-user), and what comes next is not this removal's.
+    _remove_data(username, account_stays=True)
 
 
 @app.command("update")

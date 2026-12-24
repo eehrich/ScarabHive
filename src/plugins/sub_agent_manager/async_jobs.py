@@ -287,7 +287,6 @@ class AsyncJobs:
                     session_id=instance_id,
                     agent_name=agent_name,
                     llm_profile=llm_profile,
-                    was_new_session=True,
                     after_run=True,
                 )
                 self._let_go_of_history(agent, instance_id, opening, saved)

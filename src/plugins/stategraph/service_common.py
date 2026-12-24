@@ -9,6 +9,8 @@ import re
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from agent_system.core.session_ids import MAX_SESSION_ID
+
 from .engine.debugger import Breakpoint, Watchpoint, parse_points
 from .engine.journal import resumable_failure
 from .engine.run_constants import LEASE_SECONDS
@@ -82,7 +84,7 @@ class EventOutcomeUnknown(ServiceError):
 
 
 #: A run id becomes the session id sg_<run id> and a journal key: letters, digits, _ and -.
-_RUN_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+_RUN_ID = re.compile(rf"[A-Za-z0-9_-]{{1,{MAX_SESSION_ID - len('sg_')}}}")
 
 
 #: How long terminate waits for the run to end (its finally activities run first) before it answers.

@@ -1,4 +1,4 @@
-"""Reading the session index: a user's sessions, roots and children, subtrees, and resolving a reference to one session."""
+"""Reading the session index: roots, children, subtrees, and the session a person's reference names."""
 
 from __future__ import annotations
 
@@ -16,101 +16,52 @@ MIN_ID_PREFIX = 4
 
 
 class SessionTree(SessionStore):
-    """Reading the session index: a user's sessions, roots and children, subtrees, and resolving a reference to one session."""
-
-    async def list_sessions(self, user_id: str) -> List[Dict[str, Any]]:
-        """List all sessions for a user using fast index lookup.
-        
-        Args:
-            user_id: User identifier
-        
-        Returns:
-            List of session metadata dictionaries (without full message history)
-        """
-        return await self._index.list_all(user_id)
+    """The part of ``SessionManager`` that reads the index."""
 
     def _has_children(self, user_id: str, session_id: str) -> bool:
-        """Whether a session has sub-sessions -- one stat, no file read (``SessionIndex.has_children``).
-
-        Asked by the sub-agent manager's panel for a node it is about to show.
-        """
+        """Whether a session has sub-sessions: one stat, no file read (``SessionIndex.has_children``)."""
         return self._index.has_children(user_id, session_id)
 
     async def list_root_sessions(self, user_id: str) -> List[Dict[str, Any]]:
-        """Top-level sessions only, newest first, each flagged ``has_children``.
-
-        This is what the sidebar needs. ``list_sessions`` merges the main index
-        with every per-parent sub-index — with tens of thousands of sub-sessions
-        that means reading thousands of files and building a payload the caller
-        then discards. Roots live exclusively in the main index, so one read is
-        enough. Children are fetched on demand via ``list_child_sessions``.
-        """
+        """Top-level sessions only, newest first, each flagged ``has_children``: one read, of the main index."""
         return await self._index.list_roots(user_id)
 
     async def list_child_sessions(
         self, user_id: str, parent_session_id: str, annotate_children: bool = True
     ) -> List[Dict[str, Any]]:
-        """Direct children of one parent, newest first, each flagged ``has_children``.
+        """Direct children of one parent, newest first: one read, of that parent's sub-index.
 
-        Reads exactly that parent's ``.subs.<parent>.index.json`` — one file.
-
-        ``annotate_children=False`` leaves off ``has_children``, which costs one stat
-        per child. The sidebar needs it to draw an expand toggle; a caller that walks
-        the whole subtree itself already knows and pays hundreds of stats for nothing.
+        Each is flagged ``has_children``, which costs one stat per child; ``annotate_children=False`` leaves it off,
+        for a caller that walks the whole subtree anyway.
         """
         return await self._index.list_children(user_id, parent_session_id, annotate_children)
 
     async def subtree_ids(self, user_id: str, session_id: str) -> List[str]:
-        """``session_id`` and every session below it, each after its parent: the tree the
-        session list shows, hung together by ``parent_session`` -- a sub-agent's session,
-        a state machine run's, the sessions of the run's agents.
-
-        Walked down one parent at a time, in a worker thread (SessionIndex.subtree_ids:
-        one sub-index per parent that has children; a stale sub-index naming a session
-        further up does not keep the walk going).
-        """
+        """``session_id`` and every session below it, each after its parent, as the sub-indexes name them: a stale one
+        may name a session that hangs elsewhere by now."""
         return await asyncio.to_thread(self._index.subtree_ids, user_id, session_id)
 
     async def resolve_session_ref(self, user_id: str, ref: str, *,
                                   others: Optional[list] = None) -> Optional[str]:
-        """The session ``ref`` names: an id, or the TITLE of one.
+        """The id of the session a person means with ``ref``: its id, its title or the start of either; None when
+        nothing matches.
 
-        A session id is machine-made (``2332j2kj22k``) and cannot be renamed:
-        it is the key the usage tracker, the message debugger, the context
-        stores, the sub-session indexes and the presence locks all file their
-        rows under. The name a person remembers is the title, so the title is
-        what they may type -- ``--session "FPGA Quartus"`` and ``/resume
-        FPGA Quartus`` find the same session the id would.
+        An existing id wins over a title that looks like one. Then an exact title: of several sessions with the same
+        one, the most recently updated. A start counts only when it names exactly one session, title and id starts
+        together (an id's from ``MIN_ID_PREFIX`` characters on): starting a new session is better than joining the
+        wrong one.
 
-        An existing id always wins over a title that looks like one. Then an
-        exact title -- where several sessions carry the same one (a pipeline
-        writes hundreds of "Score section 3"), the most recently updated is
-        meant, because that is the one its person worked in. A prefix counts
-        only when it names exactly ONE session: ``--session build`` creates a
-        session called "build" unless a single stored title starts that way,
-        and joining a stranger's conversation because the first letters
-        matched is worse than starting a new one. The start of an ID counts
-        the same way, from ``MIN_ID_PREFIX`` characters on -- the listing
-        shows ids, and a title prefix and an id prefix are one pool: a ref
-        that starts one session's title and another's id names neither.
-        None when nothing matches.
+        Titles are looked up among the top-level sessions, which the listings show: a sub-agent's title is the start
+        of its task, and many share it. An id reaches any session.
 
-        *others*, when given, receives the ids of the other sessions that
-        carry the same exact title -- so the caller can say it took the newest
-        of several instead of letting the choice pass unseen.
-
-        Titles are looked up among the TOP-LEVEL sessions only, the ones the
-        listings show and /title names: a sub-agent's title is the first 100
-        characters of its task, repeated pipeline tasks share them by the
-        hundred, and a title typed by a person must neither land in one of
-        those nor count them as namesakes the listing then cannot show. An id
-        still reaches any session, sub-agents' included.
+        *others*, when given, receives the ids of the other sessions with the same exact title, so that the caller
+        can say that it took the newest of several.
         """
         ref = (ref or "").strip()
         if not ref:
             return None
         if self.belongs_to(user_id, ref):
-            return ref
+            return self._session_file(user_id, ref).resolve().stem   # as it is spelled, where case is ignored
         wanted = ref.casefold()
         rows = await self.list_root_sessions(user_id)
 

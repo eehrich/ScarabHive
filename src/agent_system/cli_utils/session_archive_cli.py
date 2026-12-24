@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Optional
 
+from ..services.session_archive import ArchiveError, SessionArchive
 from ..utils.text import shorten
 from ..utils.timeutil import parse_iso_utc
 
@@ -27,8 +28,6 @@ _TITLE_WIDTH = 34
 def build_archive(session_manager: Any, config: Any) -> Any:
     """The archive service as a command-line process needs it."""
     from ..core.session_presence import presence_for
-    from ..services.session_archive import SessionArchive
-
     settings = getattr(config, "session_archive", None)
     return SessionArchive(
         session_manager,
@@ -50,7 +49,11 @@ def _day(stamp: str) -> str:
 
 async def print_archived(archive: Any, user_id: str, limit: int = DEFAULT_LIMIT) -> None:
     """One line per archived conversation, newest archive first."""
-    entries = await archive.list_archived(user_id)
+    try:
+        entries = await archive.list_archived(user_id)
+    except ArchiveError as error:
+        print(f"Not listed: {error}")
+        return
     if not entries:
         print(f"No archived sessions for {user_id}.")
         print(f"They move here after {archive.retention_days} days without a change.")
@@ -89,8 +92,6 @@ async def run_sweep(
         # somebody is using right now.
         print("Careful: session_presence is off, so nothing here can see a "
               "running session. Only the age limit protects them.")
-    from ..services.session_archive import ArchiveError
-
     try:
         report = await archive.archive_user(
             user_id, dry_run=dry_run, retention_days=retention_days)
@@ -120,8 +121,6 @@ async def run_sweep(
 
 async def run_restore(archive: Any, user_id: str, root_session_id: str) -> None:
     """Put one archived conversation back, and say where it landed."""
-    from ..services.session_archive import ArchiveError
-
     try:
         result = await archive.restore(user_id, root_session_id)
     except ArchiveError as error:

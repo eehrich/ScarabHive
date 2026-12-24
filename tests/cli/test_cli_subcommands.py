@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from agent_system import agent_cli as cli
+from agent_system import paths
 from agent_system.cli_utils import users as users_cli
 from agent_system.cli_utils.commands import hooks as hooks_cmd
 from agent_system.config.models import AgentSystemConfig, AuthConfig
@@ -295,7 +296,7 @@ def users_with_data(monkeypatch, tmp_path):
         (sessions / name).mkdir(parents=True)
         (sessions / name / "s1.json").write_text("{}", encoding="utf-8")
     monkeypatch.setattr(user_data, "_sessions_root", lambda root=None: sessions)
-    monkeypatch.setattr(user_data, "_ledger_path", lambda data_dir=None: tmp_path / user_data.LEDGER_NAME)
+    monkeypatch.setattr(paths, "data_path", tmp_path.joinpath)
     users_cli.get_configured_db().create_user(
         UserCreate(username="eve", email="eve@example.com", password="correct-horse"))
     return tmp_path
@@ -309,7 +310,7 @@ def test_users_delete_removes_the_accounts_data_and_leaves_the_plugins_part_to_t
     assert result.exit_code == 0, result.output
     assert "Removed 1 sessions" in result.output and "next starts" in result.output
     assert not (users_with_data / "sessions" / "eve").exists()
-    assert [entry["username"] for entry in user_data.pending_removals()] == ["eve"]
+    assert [(entry["username"], entry["kept"]) for entry in user_data.pending_removals()] == [("eve", False)]
 
 
 def test_users_purge_removes_what_a_deleted_account_left_and_refuses_a_live_account(users_with_data):
@@ -326,6 +327,40 @@ def test_users_purge_removes_what_a_deleted_account_left_and_refuses_a_live_acco
     assert purged.exit_code == 0, purged.output
     assert not (users_with_data / "sessions" / "mallory").exists()
     assert runner.invoke(users_cli.app, ["purge", "mallory"]).output.startswith("Nothing is kept")
+
+
+def test_what_is_written_under_a_purged_name_without_an_account_stays_at_the_next_start(users_with_data, monkeypatch):
+    """``agent-cli --session-user mallory --session daily`` goes on after the purge: any name works there."""
+    import asyncio
+    from typer.testing import CliRunner
+    from agent_system.auth import database
+    from agent_system.services import user_data
+    from agent_system.services.session_manager import SessionManager
+
+    def runs_daily() -> None:
+        job = SessionManager(str(users_with_data / "sessions"))
+        asyncio.run(job.create_session("mallory", session_id="daily"))
+
+    runs_daily()
+    assert CliRunner().invoke(users_cli.app, ["purge", "mallory", "--force"]).exit_code == 0
+    runs_daily()
+
+    monkeypatch.setattr(database, "_db", users_cli.get_configured_db())   # the app starts
+    assert asyncio.run(user_data.finish_pending_removals()) == 1
+
+    assert (users_with_data / "sessions" / "mallory" / "daily.json").exists()
+
+
+def test_users_purge_removes_the_runs_of_a_deleted_account_that_left_nothing_else(users_with_data):
+    from typer.testing import CliRunner
+    from agent_system.run_events import RunEventStore
+
+    runs = RunEventStore(users_with_data / "run_events" / "run_events.db")
+    runs.append("r1", "run.started", agent="a", who="trudy", title="hers", source="chat")
+
+    purged = CliRunner().invoke(users_cli.app, ["purge", "trudy", "--force"])
+    assert purged.exit_code == 0 and "1 agent runs" in purged.output, purged.output
+    assert runs.runs(None) == []
 
 
 def test_users_purge_in_another_case_does_not_empty_an_active_account(users_with_data):
@@ -349,6 +384,7 @@ def test_users_create_refuses_a_name_with_data_in_the_configured_archive(users_w
 
 def test_users_purge_of_a_deactivated_account_removes_its_data_and_keeps_it(users_with_data):
     from typer.testing import CliRunner
+    from agent_system.services import user_data
 
     runner = CliRunner()
     assert runner.invoke(users_cli.app, ["update", "eve", "--deactivate"]).exit_code == 0
@@ -357,3 +393,4 @@ def test_users_purge_of_a_deactivated_account_removes_its_data_and_keeps_it(user
     assert "The account stays" in purged.output
     assert not (users_with_data / "sessions" / "eve").exists()
     assert users_cli.get_configured_db().get_user_by_username("eve") is not None
+    assert [entry["kept"] for entry in user_data.pending_removals()] == [True]

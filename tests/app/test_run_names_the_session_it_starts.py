@@ -233,18 +233,18 @@ class TestTheTitleIsWrittenOnce:
         await manager.save_session(record)
         tracker.set_session_messages("s1", [ChatMessage(role="user", content="hallo"),
                                             ChatMessage(role="assistant", content="ok")])
-        save, gate, overlapping, writes = manager.save_session, asyncio.Event(), asyncio.Event(), []
+        save, gate, overlapping, writes = manager.change_session, asyncio.Event(), asyncio.Event(), []
 
-        async def slow_save(session_data):
+        async def slow_save(*args, **kwargs):
             writes.append("in")
             if len(writes) == 1:
                 await gate.wait()
             else:
                 overlapping.set()
-            await save(session_data)
+            await save(*args, **kwargs)
             writes.append("out")
 
-        manager.save_session = slow_save
+        manager.change_session = slow_save
         run_save = asyncio.ensure_future(Agent._save_session_to_disk(agent, "s1"))
         while not writes:
             await asyncio.sleep(0)

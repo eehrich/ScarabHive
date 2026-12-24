@@ -18,6 +18,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+#: How much of a label goes into the instance id, which is a session id and has its bound.
+_LABEL_IN_ID = 40
+
 #: Stored statuses of a sub-agent that is still there to use: "active" (running or
 #: idle) and "interrupted" (its session is present, its last run ended unexpectedly).
 OPEN_STATUSES = ("active", "interrupted")
@@ -890,7 +893,7 @@ class SubAgentManager:
             # Use custom label or auto-generate
             if instance_label:
                 # Sanitize label (alphanumeric, underscore, hyphen only)
-                sanitized = re.sub(r'[^a-zA-Z0-9_-]', '_', instance_label)
+                sanitized = re.sub(r'[^a-zA-Z0-9_-]', '_', instance_label)[:_LABEL_IN_ID]
                 instance_id = f"sub_{sanitized}_{counter:04d}"
             else:
                 # Auto-generate: sub_{agent_type}_{counter}

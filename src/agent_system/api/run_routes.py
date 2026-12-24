@@ -361,8 +361,7 @@ async def run(
                 # not one the run was refused, nor one somebody holds after it
                 # (after_run): another run of this process, or an append saving it.
                 if session_id and app_state.session_service and not refused:
-                    await save_after_run(selected_agent, user_id, session_id, llm_profile,
-                                         not session_exists, llm_choice)
+                    await save_after_run(selected_agent, user_id, session_id, llm_profile, llm_choice)
                 return result
 
             if detach:
@@ -528,8 +527,7 @@ async def run(
                     if app_state.session_service and actual_session_id and not refused:
                         # Use actual agent name and effective llm_profile (respecting overrides)
                         with anyio.CancelScope(shield=True):
-                            await save_after_run(selected_agent, user_id, actual_session_id, llm_profile,
-                                                 was_new_session, llm_choice)
+                            await save_after_run(selected_agent, user_id, actual_session_id, llm_profile, llm_choice)
                 finally:
                     # Whatever became of the save: skipped, the session stayed held
                     # for the life of the process (presence refuses every later run).

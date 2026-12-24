@@ -147,3 +147,21 @@ def test_the_retrying_reader_is_what_every_index_read_uses():
                                     index_module, session_cache, session_paths))
     assert "json.load(" not in source, "an index or session file is read without the retry"
     assert "read_json_retrying(" in source
+
+
+@pytest.mark.parametrize("parent", [None, "s_root"])
+async def test_a_save_beside_a_broken_index_heals_it(tmp_path, parent):
+    """The session file was written and the save still reported as failed: the caller took its message back, and a
+    second try stored it twice."""
+    manager = SessionManager(storage_path=str(tmp_path / "sessions"))
+    await manager.create_session(user_id=USER, session_id="s_root")
+    await manager.create_session(user_id=USER, session_id="s_other", parent_session_id=parent)
+    session = await manager.create_session(user_id=USER, session_id="s_saved", parent_session_id=parent)
+    manager._index.path(USER, parent).write_text('{"s_root": {"cut o', encoding="utf-8")
+
+    session["messages"] = [{"role": "user", "content": "kept"}]
+    await manager.save_session(session)
+
+    listed = await manager.list_child_sessions(USER, parent) if parent else await manager.list_root_sessions(USER)
+    assert {row["session_id"]: row["message_count"] for row in listed} == {
+        "s_other": 0, "s_saved": 1, **({} if parent else {"s_root": 0})}

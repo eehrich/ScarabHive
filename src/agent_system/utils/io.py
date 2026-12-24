@@ -3,8 +3,9 @@ import json
 import logging
 import os
 import time
+from contextlib import nullcontext
 from pathlib import Path
-from typing import Any, Callable, Dict, TextIO, Union
+from typing import Any, Callable, ContextManager, Dict, Optional, TextIO, Union
 from uuid import uuid4
 
 
@@ -28,6 +29,7 @@ def atomic_write_text(
     *,
     mkdir: bool = False,
     retries: int = _WRITE_RETRIES,
+    replacing: Optional[Callable[[], ContextManager[None]]] = None,
 ) -> None:
     """Write text to a file atomically: a unique temp file beside it, then ``os.replace``.
 
@@ -42,12 +44,13 @@ def atomic_write_text(
         encoding: Text encoding (default: utf-8).
         mkdir: Create the target's missing parent directories first.
         retries: Attempts before giving up.
+        replacing: See ``atomic_write_json``.
 
     Raises:
         OSError: If the write or the rename fails.
     """
     _atomic_replace(Path(filepath), lambda handle: handle.write(content),
-                    encoding=encoding, mode=0o600, mkdir=mkdir, retries=retries)
+                    encoding=encoding, mode=0o600, mkdir=mkdir, retries=retries, replacing=replacing)
 
 
 def atomic_write_bytes(filepath: Union[str, Path], content: bytes) -> None:
@@ -62,6 +65,7 @@ def atomic_write_json(
     *,
     indent: int = 2,
     retries: int = _WRITE_RETRIES,
+    replacing: Optional[Callable[[], ContextManager[None]]] = None,
 ) -> os.stat_result:
     """Write *data* as JSON to *path* atomically: a temp file, then ``os.replace``.
 
@@ -75,16 +79,20 @@ def atomic_write_json(
     Returns the file's stat as written, taken before it took its name -- nobody else knows a temp file's name, and a
     rename keeps a file's id and mtime: as long as *path* stats the same, it is this write's file.
 
+    *replacing* makes what is held around each attempt of the rename. What it raises before the rename comes out as it
+    is, the target untouched: for a caller that replaces only the file it knows.
+
     Raises:
         OSError: when the write still fails after *retries* attempts, or
             failed for any other reason (the cause is chained).
     """
     return _atomic_replace(Path(path), lambda handle: json.dump(data, handle, indent=indent, ensure_ascii=False),
-                           encoding="utf-8", mode=0o666, mkdir=False, retries=retries)
+                           encoding="utf-8", mode=0o666, mkdir=False, retries=retries, replacing=replacing)
 
 
 def _atomic_replace(path: Path, write: Callable[[TextIO], Any], *, encoding: str, mode: int,
-                    mkdir: bool, retries: int) -> os.stat_result:
+                    mkdir: bool, retries: int,
+                    replacing: Optional[Callable[[], ContextManager[None]]] = None) -> os.stat_result:
     """``write`` into a temp file of this write's own beside *path*, then ``os.replace`` it onto *path*. Returns the
     temp file's stat, taken after it is closed and before it is renamed.
 
@@ -97,25 +105,33 @@ def _atomic_replace(path: Path, write: Callable[[TextIO], Any], *, encoding: str
     temp_path = path.parent / f".{path.name}.{uuid4().hex[:8]}.tmp"
     delay = _FIRST_RETRY_DELAY * 2
     for attempt in range(retries):
+        refused = False
         try:
             fd = os.open(temp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), mode)
             with os.fdopen(fd, "w", encoding=encoding) as handle:
                 write(handle)
             written = os.stat(temp_path)
-            os.replace(temp_path, path)
+            refused = replacing is not None   # until it lets the rename go on
+            with replacing() if replacing is not None else nullcontext():
+                refused = False
+                os.replace(temp_path, path)
             return written
         except OSError as e:
-            if attempt < retries - 1:
+            if not refused and attempt < retries - 1:
                 logger.debug("File lock conflict writing %s (attempt %d/%d), retrying in %.2fms: %s",
                              path, attempt + 1, retries, delay * 1000, e)
                 time.sleep(delay)
                 delay *= 2
                 continue
             temp_path.unlink(missing_ok=True)
+            if refused:
+                raise
             logger.error("Failed to write %s after %d retries: %s", path, retries, e)
             raise OSError(f"Failed to write {path.name} after {retries} retries: {e}") from e
         except Exception as e:
             temp_path.unlink(missing_ok=True)
+            if refused:
+                raise
             logger.error("Failed to write %s: %s", path, e)
             raise OSError(f"Failed to write {path.name}: {e}") from e
 

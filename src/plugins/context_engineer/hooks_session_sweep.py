@@ -8,11 +8,12 @@ hooks.py re-exports the same objects.
 from __future__ import annotations
 
 import logging
-import re
 import shutil
 import threading
 import time
 from typing import TYPE_CHECKING
+
+from agent_system.core.session_ids import is_session_id
 
 from .archival_records import ARCHIVAL_COLLECTION
 from .hooks_shared_vectors import _shared_vector_store
@@ -200,7 +201,7 @@ class SessionDataSweep:
         busy = []
         for session_id in session_ids:
             path = base / session_id
-            if not re.fullmatch(r"[A-Za-z0-9_-]+", session_id) or not path.is_dir():
+            if not is_session_id(session_id) or not path.is_dir():
                 continue
             if session_id in self._active_compactions or session_id in self._creating:
                 busy.append(session_id)

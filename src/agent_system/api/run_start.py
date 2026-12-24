@@ -219,8 +219,9 @@ def get_agent_with_overrides(ctx: AppContext, agent_name: Optional[str] = None,
 async def open_session_for_run(selected_agent, user_id: str, session_id: Optional[str],
                                llm_profile: Optional[str], llm_choice: dict) -> bool:
     """SessionService.open_for_run for /run and /events; whether the session
-    existed. 403 for another user's session; without an id there is nothing
-    to open -- the run creates its session and names it in the start event.
+    existed. 403 for another user's session, 503 for one that is there and
+    cannot be read; without an id there is nothing to open -- the run creates
+    its session and names it in the start event.
 
     While a run of this process has the session, the tracker holds that
     run's state -- a session it has not saved yet reads as new, and must
@@ -240,6 +241,9 @@ async def open_session_for_run(selected_agent, user_id: str, session_id: Optiona
             in_use=running is not None, llm_choice=llm_choice)
     except SessionPermissionError as e:
         raise HTTPException(status_code=403, detail=f"Permission denied: {e}")
+    except (OSError, ValueError) as e:
+        raise HTTPException(status_code=503, detail=f"Session {session_id} could not be read "
+                                                    f"({type(e).__name__}); nothing was run") from e
 
 
 def carry_title(target_agent: Any, event: dict, title: Optional[str]) -> None:
@@ -271,7 +275,7 @@ def set_run_metadata(selected_agent: Any, session_id: Optional[str], user_id: st
 
 
 async def save_after_run(selected_agent: Any, user_id: str, session_id: str, llm_profile: Optional[str],
-                         was_new_session: bool, llm_choice: dict) -> None:
+                         llm_choice: dict) -> None:
     """Save the session after its run: under the agent that ran it and the profile it ran on -- the
     caller's override, else the agent's own default. ``after_run``: SessionService leaves a session
     somebody holds after the run (another run of this process, an append saving it itself)."""
@@ -282,7 +286,6 @@ async def save_after_run(selected_agent: Any, user_id: str, session_id: str, llm
         session_id,
         selected_agent.name,
         effective_llm_profile,
-        was_new_session,
         after_run=True,
         llm_choice=llm_choice,
     )

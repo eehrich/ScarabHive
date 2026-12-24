@@ -204,7 +204,7 @@ async def run_woken_turn(app: Any, presence: SessionPresence, session_id: str, u
             llm_override=llm_override, llm_profile_info_override=llm_profile_info,
             llm_tiers=run_tiers(llm_choice), on_event=on_event)
         if not refused:
-            await save_after_run(agent, user_id, session_id, llm_profile, False, llm_choice)
+            await save_after_run(agent, user_id, session_id, llm_profile, llm_choice)
     except asyncio.CancelledError:
         if mirror is not None and not mirror.job.answered:
             mirror.put({"type": "cancelled", "request_id": request_id})   # cut off, the run itself says nothing

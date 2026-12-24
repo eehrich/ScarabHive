@@ -20,18 +20,19 @@ data/sessions/
 ```
 
 Old conversation trees move out of here into `data/session_archive/` and can be
-restored from there — see `docs/session_archive.md` (German).
+restored from there — see `docs/session_archive.md`.
 
 ### Code
 
 `SessionManager` (`services/session_manager.py`) is the one entry point: it
 decides when a file is written and under which lock (a session's own lock,
-then the manager's `_lock`, then the file lock of one index partition). It
+then the manager's `_lock`, then one file lock: of the session files or of an
+index partition). It
 owns two components:
 
 | Module | Holds |
 |--------|-------|
-| `services/session_index.py` | `SessionIndex`: `index.json` and the `.subs.<parent>.index.json` partitions — every edit under an OS file lock, the rebuild of a lost index, and the reads behind `list_sessions`, `list_root_sessions` and `list_child_sessions` |
+| `services/session_index.py` | `SessionIndex`: `index.json` and the `.subs.<parent>.index.json` partitions — every edit under an OS file lock, the rebuild of a lost index, and the reads behind `list_root_sessions` and `list_child_sessions` |
 | `services/session_cache.py` | `SessionCache`: recent copies (evicted by insertion age, with TTL -- not LRU) and, per session, when this process last had its file as it is (`changed_on_disk`) |
 | `services/session_paths.py` | How a user id and a session id become a path; shared by the manager, its index and the session archive |
 
@@ -95,7 +96,7 @@ Each message in the `messages` array includes:
 | `step` | int | On an assistant message: the loop step it comes from, numbered like the live events of the run — a step that stored nothing counts as well (optional; never sent to a provider). |
 | `status_lines` | array | On an assistant message: the status lines of its step — the last line each operation said (`request_id`, `server`, `message`, `phase`, `timestamp`, `tree`), as the run's stream carried them: those of the model call and those of the step's tools. A session read back shows its calls with their outcome by them, and what a model call ran by itself (a coding CLI as the model). An id may say several lines, one after the other. An operation still going changes its line in the step it began in; at most 200 lines per step, 300 characters each. The run keeps the lines by step and puts them on whatever message carries that step's number — when the step begins, when its message is made, before the last save — so a copy a hook handed the run (a compaction, a merge) has them too. Not the run's own frame (its coordinator and worker lines), nor the lines of a run started under it — that run keeps its own, unless nothing else does (a coding CLI answering as the model: one run per model call, kept nowhere) (optional; never sent to a provider). |
 
-The `estimated_tokens` field is computed when the session is saved using `~4 chars/token` for text and `~1000 tokens` for images.
+The `estimated_tokens` field is computed when the session is saved, with the estimator the context engine uses (`llm/token_utils.py`).
 
 The row of a sub-session in `.subs.{parent_id}.index.json` additionally carries
 `runs`: the request IDs with which its runs were opened (every message
@@ -131,7 +132,15 @@ Response:
 }
 ```
 
+A session ID is made of letters, digits, `_` and `-`, at most 128 characters, and
+is not `index` (the file of the session index). 409: since the server started,
+the session under it was deleted or archived, or the one it would hang under was
+deleted; or the ID is taken.
+
 ### List Sessions
+
+The conversations, newest first; the sessions of their sub-agents are at
+`GET /api/sessions/{session_id}/children`:
 
 ```http
 GET /api/sessions
@@ -191,20 +200,31 @@ Response:
 
 ### Delete Session
 
-Delete a session (creates backup by default; the backup stays, unless
-`session_archive.backup_retention_days` says after how many days it goes --
-only then is a delete for good):
+Delete a session and every session below it (those of its sub-agents). Each
+gets a backup by default; the backups stay, unless
+`session_archive.backup_retention_days` says after how many days they go --
+only then is a delete for good:
 
 ```http
-DELETE /api/sessions/{session_id}?create_backup=true
+DELETE /api/sessions/{session_id}?create_backup=true&force=false
 Authorization: Bearer <token>
 
 Response:
 {
   "status": "deleted",
-  "session_id": "abc123def456"
+  "session_id": "abc123def456",
+  "cancelled_requests": ["..."]
 }
 ```
+
+Their runs in the server are cancelled first, also a first run whose session is
+not on disk yet. 409: one of the sessions runs in another process
+(`session_presence`), whose next save would write it again -- stop it there, or
+send `force=true`. A lock file left by a process that died does not count. 400: not
+a session ID. 404: no such session, 403: another user's.
+
+While the delete goes on, nothing is created below one of its sessions. A copy of
+the conversation in the session archive goes with it.
 
 ### Restore Session
 
@@ -248,8 +268,9 @@ session = await manager.load_session("username", session_id)
 session["messages"].append({"role": "user", "content": "Hello"})
 await manager.save_session(session)
 
-# List sessions
-sessions = await manager.list_sessions("username")
+# List sessions: the conversations, and one's sub-sessions
+sessions = await manager.list_root_sessions("username")
+children = await manager.list_child_sessions("username", session_id)
 
 # Delete session
 await manager.delete_session("username", session_id, create_backup=True)
@@ -332,7 +353,7 @@ checkpoints every 30 s while a long tool runs (cut at the last answered call), a
 
 The API and any number of `agent-cli` runs write the same user's sessions,
 each with its own `SessionManager`. The asyncio lock says nothing about the
-other processes, so two more rules hold:
+other processes, so more rules hold:
 
 - **Every index edit goes through `SessionIndex._edit`**
   (`services/session_index.py`), which holds an OS file lock
@@ -344,6 +365,16 @@ other processes, so two more rules hold:
 - **Every read retries `PermissionError`** (`utils.io.read_json_retrying`). Windows
   refuses to open a file another process is replacing; the writers retried
   that already, the readers did not, and `create_session` died on it.
+- **A session file is replaced only by a write that was made from it.** The
+  writer looks at the file's id, time and size once more and replaces it under
+  one OS file lock per user directory (`.sessions.mutex`), and so does the
+  archive before it deletes a file. Another process's write in between makes
+  the change start over from the file as it is then.
+- **"Not there" is only a file that is not found** (`session_paths.is_there`),
+  or one in another user's directory that cannot be entered (a volume's
+  `lost+found`): that is left out, with one warning in the log.
+  A share that does not answer is an error: taken for "no such session", a run
+  would begin an empty conversation and write it over the stored one.
 - A rebuild of a lost index scans for minutes and only **fills in** rows it
   found: whatever another process wrote meanwhile is newer and stays.
 

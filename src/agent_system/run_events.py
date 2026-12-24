@@ -88,8 +88,12 @@ RUN_FIELDS = ("run_id", "agent", "who", "title", "source", "task", "state", "sta
 HELD = frozenset({"queued", "working", "needs_input"})
 
 
+def iso(at: datetime) -> str:
+    return at.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
 def now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return iso(datetime.now(timezone.utc))
 
 
 def _event_id() -> str:
@@ -319,6 +323,34 @@ class RunEventStore:
                    "ORDER BY started DESC LIMIT -1 OFFSET ?")
             db.execute(f"DELETE FROM agent_run_events WHERE run_id IN ({old})", (*TURN_SOURCES, MAX_RUNS))
             db.execute(f"DELETE FROM agent_runs WHERE run_id IN ({old})", (*TURN_SOURCES, MAX_RUNS))
+
+    def remove_user(self, who: str, before: float | None = None, whatever_age: Iterable[str] = ()) -> int:
+        """Remove every run of ``who``, in any case of the name (services/user_data.py), and what it said; the
+        number of runs. ``before`` (epoch seconds): only those that said nothing since, and the runs ``whatever_age``."""
+        theirs, args = "who = ? COLLATE NOCASE", [who]
+        if before is not None:
+            theirs += (" AND run_id IN (SELECT run_id FROM agent_runs WHERE updated < ? "
+                       "OR run_id IN (SELECT value FROM json_each(?)))")
+            args += [iso(datetime.fromtimestamp(before, timezone.utc)), json.dumps(list(whatever_age))]
+        with self._lock, connection(self.path) as db:
+            db.execute(f"DELETE FROM agent_run_events WHERE {theirs}", args)
+            return db.execute(f"DELETE FROM agent_runs WHERE {theirs}", args).rowcount
+
+    # ── reading ──────────────────────────────────────────────────────────────
+
+    def user_runs(self, who: str) -> list[dict[str, Any]]:
+        """Every run kept of ``who``, in any case of the name, each with its ``events``: for their export."""
+        with self._lock, connection(self.path) as db:
+            rows = db.execute(f"SELECT {', '.join(RUN_FIELDS)}, updated_mono FROM agent_runs "
+                              "WHERE who = ? COLLATE NOCASE ORDER BY started", (who,)).fetchall()
+            said = db.execute("SELECT run_id, body FROM agent_run_events WHERE who = ? COLLATE NOCASE "
+                              "ORDER BY cursor", (who,)).fetchall()
+        now = time.time()
+        runs = {row[0]: {**self._shown(tuple(row)[:-1], row[-1], now), "events": []} for row in rows}
+        for run_id, body in said:
+            if run_id in runs:
+                runs[run_id]["events"].append(json.loads(body))
+        return list(runs.values())
 
     @staticmethod
     def _shown(row: Any, mono: float | None, now: float) -> dict[str, Any]:
