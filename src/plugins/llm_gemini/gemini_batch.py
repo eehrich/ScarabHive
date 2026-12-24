@@ -1,880 +1,145 @@
-"""Gemini Batch API Client.
+"""Gemini's Batch API through Google's SDK: the requests of a job go inline, their answers come back inline.
 
-Implements batch processing using Google's Gemini Batch API via SDK:
-1. Convert requests to Gemini batch format
-2. Submit batch job
-3. Poll for completion
-4. Retrieve results
-
-Reference: https://ai.google.dev/gemini-api/docs/batch
-         https://developers.googleblog.com/scale-your-ai-workloads-batch-mode-gemini-api/
+A request is built and an answer read by what the chat client uses, so both routes send and return the same.
 """
-
 from __future__ import annotations
 
 import asyncio
-import base64
-import functools
-import json
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, TypeVar
 
-from agent_system.llm.message_roles import DEVELOPER, USER, as_note
-from agent_system.llm.token_utils import extract_text_from_content
-from agent_system.utils.json_utils import repair_json
-from agent_system.utils.reasoning_artifacts import produced_by_another_model
-
-try:
-    from google import genai
-    from google.genai import types
-    HAS_GENAI_SDK = True
-except ImportError:
-    HAS_GENAI_SDK = False
-    genai = None  # type: ignore
-    types = None  # type: ignore
+import httpx
 
 from agent_system.llm.batch.base import BatchProviderClient
-from agent_system.llm.batch.models import BatchJob, BatchStatus
-from agent_system.llm.models import LLMRateLimitError, LLMQuotaExhaustedError
-from agent_system.llm.retry_utils import is_rate_limit_error, parse_retry_delay
-from plugins.llm_common.quota import quota_exhausted
-from plugins.llm_common.schema_sanitize import sanitize_schema_for_gemini
-
-from .gemini_sdk_common import sdk_options
-from .gemini_signatures import (
-    current_turn_start, replay_signatures, signature_b64, signature_bytes, signed_call,
-    text_signature, text_signature_details,
+from agent_system.llm.batch.models import BatchJob, BatchRequest, BatchStatus
+from agent_system.llm.models import ChatMessage
+from agent_system.llm.tls import httpx_verify
+from plugins.llm_common.batch_http import (
+    answered, batch_error, build_requests, chat_clients, create, failed_result, unsent_results,
 )
-from .gemini_stream import extract_usage_from_metadata
-from .gemini_thinking import build_thinking_config
-from .gemini_tool_filter import extract_available_tool_names, filter_unavailable_tool_calls
-from .gemini_utils import function_response_body
-from typing import Callable, TypeVar
+
+from .gemini_answer import GeminiAnswer
+from .gemini_rest import DEFAULT_BASE_URL
+from .gemini_sdk_common import genai, rest_shape, sdk_options, types
+from .provider import build_gemini_sdk
 
 logger = logging.getLogger(__name__)
 
-# Type variable for retry function
 T = TypeVar("T")
 
-# Retry configuration for network operations
-DEFAULT_MAX_RETRIES = 3
-DEFAULT_BASE_DELAY = 1.0  # seconds
-DEFAULT_MAX_DELAY = 30.0  # seconds
+#: The longest wait for the provider in one call.
+_TIMEOUT_SECONDS = 120.0
 
-
-
-async def _retry_async_operation(
-    operation: Callable[[], T],
-    operation_name: str,
-    max_retries: int = DEFAULT_MAX_RETRIES,
-    base_delay: float = DEFAULT_BASE_DELAY,
-    max_delay: float = DEFAULT_MAX_DELAY,
-) -> T:
-    """Execute an async operation (typically asyncio.to_thread) with exponential backoff retry.
-    
-    Retries on network-related exceptions that are typically transient.
-    
-    Args:
-        operation: Async callable to execute
-        operation_name: Name for logging
-        max_retries: Maximum number of retry attempts
-        base_delay: Initial delay between retries (seconds)
-        max_delay: Maximum delay between retries (seconds)
-        
-    Returns:
-        Result of the operation
-        
-    Raises:
-        The last exception if all retries fail
-    """
-    import random
-    
-    # Exception types that indicate transient network issues
-    # These can come from the underlying SDK/HTTP client
-    transient_error_indicators = [
-        "connection",
-        "timeout",
-        "timed out",
-        "network",
-        "temporarily unavailable",
-        "service unavailable",
-        "503",
-        "502",
-        "504",
-        "reset by peer",
-        "broken pipe",
-        "ssl",
-    ]
-    
-    def is_transient_error(e: Exception) -> bool:
-        """Check if exception looks like a transient network error."""
-        error_str = str(e).lower()
-        error_type = type(e).__name__.lower()
-        return any(
-            indicator in error_str or indicator in error_type
-            for indicator in transient_error_indicators
-        )
-    
-    last_exception: Optional[Exception] = None
-    
-    for attempt in range(max_retries + 1):
-        try:
-            return await operation()
-        except Exception as e:
-            # Check if this is a rate limit error - don't retry those here,
-            # let the caller handle them with proper rate limit logic
-            if is_rate_limit_error(e):
-                raise
-            
-            # Check if this looks like a transient error
-            if not is_transient_error(e):
-                raise
-            
-            last_exception = e
-            if attempt < max_retries:
-                # Exponential backoff with jitter
-                delay = min(base_delay * (2 ** attempt), max_delay)
-                # Add small random jitter (±10%)
-                delay = delay * (0.9 + random.random() * 0.2)  # noqa: S311 -- jitter, order or load spread, not a secret
-                
-                logger.warning(
-                    f"{operation_name} failed (attempt {attempt + 1}/{max_retries + 1}): {e}. "
-                    f"Retrying in {delay:.1f}s..."
-                )
-                await asyncio.sleep(delay)
-            else:
-                logger.error(
-                    f"{operation_name} failed after {max_retries + 1} attempts: {e}"
-                )
-                raise
-    
-    # Should not reach here, but satisfy type checker
-    if last_exception:
-        raise last_exception
-    raise RuntimeError(f"{operation_name} failed unexpectedly")
-
-
-def _text_part(text: str, signature: Optional[str]) -> "types.Part":
-    """A text part, with the thought signature the model's text came with."""
-    if signature:
-        return types.Part(text=text, thought_signature=signature_bytes(signature))
-    return types.Part(text=text)
+_STATUS = {
+    "JOB_STATE_UNSPECIFIED": BatchStatus.SUBMITTED,
+    "JOB_STATE_QUEUED": BatchStatus.SUBMITTED,
+    "JOB_STATE_PENDING": BatchStatus.SUBMITTED,
+    "JOB_STATE_RUNNING": BatchStatus.IN_PROGRESS,
+    "JOB_STATE_UPDATING": BatchStatus.IN_PROGRESS,
+    "JOB_STATE_PAUSED": BatchStatus.IN_PROGRESS,
+    "JOB_STATE_CANCELLING": BatchStatus.CANCELLING,
+    "JOB_STATE_SUCCEEDED": BatchStatus.COMPLETED,
+    "JOB_STATE_PARTIALLY_SUCCEEDED": BatchStatus.COMPLETED,
+    "JOB_STATE_FAILED": BatchStatus.FAILED,
+    "JOB_STATE_CANCELLED": BatchStatus.CANCELLED,
+    "JOB_STATE_EXPIRED": BatchStatus.EXPIRED,
+}
 
 
 class GeminiBatchClient(BatchProviderClient):
-    """Client for Gemini Batch API operations using Google GenAI SDK.
-    
-    The Gemini Batch API provides:
-    - 50% cost reduction compared to sync API
-    - Higher rate limits
-    - Results within 24 hours
-    - Support for generateContent endpoint
-    
-    Usage:
-        client = GeminiBatchClient(api_key="...")
-        job = BatchJob(requests=[...])
-        
-        # Submit batch
-        provider_job_id = await client.submit_batch(job, storage_path)
-        
-        # Poll status
-        status = await client.get_batch_status(provider_job_id)
-        
-        # Get results when complete
-        results = await client.get_batch_results(job)
-    """
-    
-    def __init__(
-        self,
-        api_key: str,
-        base_url: str = "https://generativelanguage.googleapis.com/v1beta",
-        timeout: float = 60.0,
-    ):
-        """Initialize the Gemini batch client.
-        
-        Args:
-            api_key: Gemini API key
-            base_url: Base URL for Gemini API
-            timeout: Request timeout in seconds (not used in SDK mode)
-            
-        Raises:
-            ImportError: If google-genai SDK is not installed
-        """
-        if not HAS_GENAI_SDK:
-            raise ImportError(
-                "Google GenAI SDK is required for Gemini batch operations. "
-                "Install it with: pip install google-genai"
-            )
-        
+    """Batch jobs at Google, with one API key."""
+
+    def __init__(self, api_key: str, base_url: str = DEFAULT_BASE_URL, ssl_verify: Any = True) -> None:
         self.api_key = api_key
-        self.base_url = base_url.rstrip("/")
-        self.timeout = timeout
-        
-        # Initialize SDK client
-        self._sdk_client = genai.Client(api_key=api_key, http_options=sdk_options(self.base_url))
-        logger.info("GeminiBatchClient initialized with SDK")
-    
+        self._url = base_url.rstrip("/")
+        self._http = httpx.Client(verify=httpx_verify(ssl_verify))
+        self._sdk_client = genai.Client(api_key=api_key, http_options=sdk_options(
+            base_url, ssl_verify, httpx_client=self._http, timeout=int(_TIMEOUT_SECONDS * 1000)))
+
     async def close(self) -> None:
-        """Close the client (no-op for SDK)."""
-        pass
-    
-    async def submit_batch(
-        self,
-        job: BatchJob,
-        storage_path: Path,
-    ) -> str:
-        """Submit a batch job to Gemini.
-        
-        Args:
-            job: BatchJob containing requests to submit
-            storage_path: Path to store temporary files (not used with SDK inline requests)
-            
-        Returns:
-            Gemini batch job name/ID
-        """
-        # Convert requests to SDK inline request format
-        # Each request is a dict with 'contents' key and optional 'config'
-        inline_requests = []
-        for req in job.requests:
-            # Filter unavailable tool calls from history before conversion
-            # This prevents UNEXPECTED_TOOL_CALL when session has tool calls from other agents
-            available_tool_names = extract_available_tool_names(req.tools)
-            filtered_messages = filter_unavailable_tool_calls(req.messages, available_tool_names)
-            
-            # Extract system instruction from messages
-            system_instruction = self._extract_system_instruction(filtered_messages)
-            contents = self._convert_messages_to_contents(filtered_messages, req.model)
-            
-            request_dict: Dict[str, Any] = {
-                'contents': contents,
-            }
-            
-            # Build config with system_instruction, tools, and generation parameters
-            config: Dict[str, Any] = {}
-            
-            if system_instruction:
-                config['system_instruction'] = system_instruction
-            
-            # Add max_output_tokens if specified in request
-            if req.max_tokens is not None:
-                config['max_output_tokens'] = req.max_tokens
-            
-            # Add tools if present - use SDK types.Tool objects
-            if req.tools:
-                sdk_tools = self._convert_tools_to_sdk(req.tools)
-                if sdk_tools:
-                    config['tools'] = sdk_tools
-            
-            # Add thinking config if specified (Gemini 2.5: thinking_budget, Gemini 3: thinking_level)
-            # Note: include_thoughts is always False for batch - thoughts aren't streamed
-            # and would just waste tokens in the response
-            thinking_config = build_thinking_config(
-                include_thoughts=False,  # Always False for batch
-                thinking_budget=req.thinking_budget,
-                thinking_level=req.thinking_level,
-            )
-            if thinking_config:
-                # Convert HTTP API format to SDK format
-                sdk_thinking_kwargs = {}
-                if "includeThoughts" in thinking_config:
-                    sdk_thinking_kwargs["include_thoughts"] = thinking_config["includeThoughts"]
-                if "thinkingBudget" in thinking_config:
-                    sdk_thinking_kwargs["thinking_budget"] = thinking_config["thinkingBudget"]
-                if "thinkingLevel" in thinking_config:
-                    # SDK expects lowercase values ("low", "medium", "high", "minimal")
-                    sdk_thinking_kwargs["thinking_level"] = thinking_config["thinkingLevel"]
-                config['thinking_config'] = types.ThinkingConfig(**sdk_thinking_kwargs)
-            
-            # Add safety settings if specified
-            if req.safety_settings:
-                config['safety_settings'] = [
-                    types.SafetySetting(
-                        category=category,
-                        threshold=threshold,
-                    )
-                    for category, threshold in req.safety_settings.items()
-                ]
-            
-            if config:
-                request_dict['config'] = config
-            
-            inline_requests.append(request_dict)
-        
-        # Submit batch using SDK with inline requests
+        self._sdk_client.close()
+        self._http.close()
+
+    async def submit_batch(self, job: BatchJob, storage_path: Path) -> str:
+        # In a thread: attachments are read and encoded here.
+        requests = await asyncio.to_thread(self._inlined, job)
+        created = await create(
+            lambda: self._ask(f"Creating batch job {job.job_id}", lambda: self._sdk_client.batches.create(
+                model=job.model, src=list(requests.values()), config={"display_name": f"batch_{job.job_id}"}), job.model),
+            f"Gemini batch job {job.job_id}")
+        return created.name
+
+    async def get_batch_status(self, provider_job_id: str) -> Dict[str, Any]:
+        batch = await self._get(provider_job_id)
+        state = batch.state.name if batch.state else "none"
+        status = _STATUS.get(state)
+        if status is None:
+            logger.warning("Gemini batch %s is in a state unknown here, taken as running: %s", provider_job_id, state)
+            status = BatchStatus.IN_PROGRESS
+        why = batch.error.message if batch.error else None
+        if status is BatchStatus.FAILED and not why:
+            why = await asyncio.to_thread(self._why, provider_job_id)
+        return {"status": status.value, "model": (batch.model or "").removeprefix("models/") or None, "error": why}
+
+    def _why(self, provider_job_id: str) -> Optional[str]:
+        """Why a batch failed. Google's answer says it, the SDK leaves it out of its object."""
         try:
-            # Use full model path for SDK
-            model_name = job.model
-            
-            # DEBUG: Print traceback if model is not a string
-            if not isinstance(model_name, str):
-                import traceback
-                logger.error(
-                    "DEBUG: job.model is not a string!\n"
-                    "  type(job.model)=%s\n"
-                    "  job.model=%r\n"
-                    "  job.job_id=%s\n"
-                    "  job.requests[0].model=%r (if exists)\n"
-                    "  Traceback:\n%s",
-                    type(model_name).__name__, model_name, job.job_id,
-                    job.requests[0].model if job.requests else "NO REQUESTS",
-                    ''.join(traceback.format_stack())
-                )
-            
-            if not model_name.startswith("models/"):
-                model_name = f"models/{model_name}"
-            
-            logger.debug("Submitting batch via SDK: model=%s, requests=%d", 
-                        model_name, len(inline_requests))
-            
-            # Run sync SDK call in thread pool with retry on transient failures
-            # Use functools.partial since to_thread doesn't pass kwargs
-            create_fn = functools.partial(
-                self._sdk_client.batches.create,
-                model=model_name,
-                src=inline_requests,
-                config={'display_name': f"batch_{job.job_id}"},
-            )
-            
-            async def do_create_batch():
-                return await asyncio.to_thread(create_fn)
-            
-            batch_job = await _retry_async_operation(
-                do_create_batch,
-                f"Gemini submit_batch ({job.job_id})",
-            )
-            logger.info("Created Gemini batch job: %s", batch_job.name)
-            return batch_job.name
-        except Exception as e:
-            logger.error("SDK batch submission failed: %s: %s", type(e).__name__, e)
-            # Check if this is a rate limit error and convert to our exception type
-            if is_rate_limit_error(e):
-                retry_delay = parse_retry_delay(str(e))
-                # RESOURCE_EXHAUSTED is also Google's per-minute throttle: only a named cap is a spent quota
-                if quota_exhausted(str(e)):
-                    raise LLMQuotaExhaustedError(
-                        provider="gemini_batch",
-                        model=job.model,
-                        message=f"Batch submission failed: {e}"
-                    ) from e
-                raise LLMRateLimitError(
-                    provider="gemini_batch",
-                    model=job.model,
-                    retry_after=retry_delay,
-                    message=f"Batch submission failed: {e}"
-                ) from e
-            raise
-    
-    def _extract_system_instruction(
-        self,
-        messages: List[Dict[str, Any]],
-    ) -> Optional[str]:
-        """Extract and merge system messages into a single system instruction.
-        
-        Args:
-            messages: List of OpenAI-style messages
-            
-        Returns:
-            Merged system instruction string, or None if no system messages
-        """
-        system_parts: List[str] = []
-        
-        for msg in messages:
-            if msg.get("role") == "system":
-                content = msg.get("content")
-                if isinstance(content, str) and content.strip():
-                    system_parts.append(content.strip())
-                elif isinstance(content, list):
-                    # Handle multimodal content (extract text parts)
-                    for part in content:
-                        if isinstance(part, dict) and part.get("type") == "text":
-                            text = part.get("text", "")
-                            if text.strip():
-                                system_parts.append(text.strip())
-        
-        if system_parts:
-            merged = "\n\n".join(system_parts)
-            logger.debug(f"Extracted system instruction: {len(merged)} chars from {len(system_parts)} parts")
-            return merged
-        
-        return None
-
-    def _convert_messages_to_contents(
-        self,
-        messages: List[Dict[str, Any]],
-        model: Optional[str] = None,
-    ) -> List[types.Content]:
-        """Convert OpenAI-style messages to Gemini SDK Content format.
-        
-        Uses SDK types.Content and types.Part to properly support thought_signature
-        for Gemini 3 Pro function calls.
-        
-        Handles:
-        - user messages → role: "user"
-        - assistant messages → role: "model"
-        - assistant with tool_calls → role: "model" with functionCall parts (with thought_signature)
-        - tool responses → role: "tool" with functionResponse parts (Gemini 2.0+ format)
-        - system messages → skipped (handled separately via system_instruction)
-        """
-        contents: List[types.Content] = []
-        turn_start = current_turn_start(messages)
-
-        for position, msg in enumerate(messages):
-            role = msg.get("role")
-            content = msg.get("content")
-
-            if role == "system":
-                # Gemini handles system messages differently
-                # Should be passed as system_instruction, not in contents
-                continue
-            
-            # Handle tool responses (function results)
-            if role == "tool":
-                tool_name = msg.get("name") or msg.get("tool_call_id") or "unknown"
-                
-                result_data = function_response_body(content)
-                
-                # Build parts starting with function response
-                tool_parts: List[types.Part] = [
-                    types.Part.from_function_response(
-                        name=tool_name,
-                        response=result_data
-                    )
-                ]
-                
-                # Add multimodal content as inline parts (Gemini native support)
-                if msg.get("multimodal_content"):
-                    from agent_system.utils.multimodal_tool_content import create_gemini_multimodal_parts_from_dict
-                    encoded_items = create_gemini_multimodal_parts_from_dict(msg)
-                    if encoded_items:
-                        for item in encoded_items:
-                            # Decode base64 to bytes for Blob
-                            data_bytes = base64.b64decode(item.data)
-                            tool_parts.append(types.Part(
-                                inline_data=types.Blob(
-                                    mime_type=item.mime_type,
-                                    data=data_bytes
-                                )
-                            ))
-                
-                # Parallel calls: all their responses in ONE role="tool" block,
-                # as gemini_utils._merge_consecutive_tool_responses does for the
-                # chat clients -- one block each is refused ("number of
-                # function response parts must equal ...").
-                if contents and contents[-1].role == "tool" and contents[-1].parts is not None:
-                    contents[-1].parts.extend(tool_parts)
-                else:
-                    contents.append(types.Content(
-                        role="tool",  # Gemini 2.0+ uses "tool" role
-                        parts=tool_parts
-                    ))
-                continue
-            
-            # Handle assistant with tool_calls (function call requests)
-            if role == "assistant" and msg.get("tool_calls"):
-                parts: List[types.Part] = []
-                
-                # Add text content if present (a list of parts is its text:
-                # Part(text=[...]) fails validation)
-                text = extract_text_from_content(content) if isinstance(content, list) else content
-                if text:
-                    parts.append(_text_part(text, text_signature(msg, model)))
-
-                # The signature where it came (the step's first call), the dummy
-                # only on the first call of a current-turn step without one
-                # (gemini_signatures.replay_signatures).
-                signatures = replay_signatures(msg.get("tool_calls", []), position >= turn_start,
-                                               produced_by_another_model(msg, model))
-                for tc, thought_sig in zip(msg.get("tool_calls", []), signatures):
-                    func = tc.get("function", {})
-                    func_name = func.get("name", "")
-                    func_args = func.get("arguments", "{}")
-                    
-                    # Parse args if string
-                    if isinstance(func_args, str):
-                        try:
-                            func_args = json.loads(func_args)
-                        except json.JSONDecodeError:
-                            repaired = repair_json(func_args)
-                            func_args = repaired if repaired is not None and isinstance(repaired, dict) else {}
-                    
-                    function_call = types.FunctionCall(name=func_name, args=func_args)
-                    parts.append(types.Part(function_call=function_call,
-                                            thought_signature=signature_bytes(thought_sig))
-                                 if thought_sig else types.Part(function_call=function_call))
-                
-                if parts:
-                    contents.append(types.Content(role="model", parts=parts))
-                continue
-            
-            # A developer note rides the lowest rung here: generateContent takes
-            # MODEL and USER only, so it becomes a user turn in
-            # <developer_note> tags (see llm/message_roles.py).
-            if role == DEVELOPER:
-                text = content if isinstance(content, str) else ""
-                contents.append(types.Content(role=USER, parts=[types.Part(text=as_note(text))]))
-                continue
-
-            # Standard user/assistant messages. Only the model's own turns may
-            # become "model" -- an unknown role becomes a user turn rather than
-            # words the model appears to have said itself.
-            gemini_role = "model" if role == "assistant" else "user"
-            
-            if isinstance(content, str):
-                contents.append(types.Content(
-                    role=gemini_role,
-                    parts=[_text_part(content, text_signature(msg, model) if role == "assistant" else None)]
-                ))
-            elif isinstance(content, list):
-                # Multimodal content
-                parts = []
-                for item in content:
-                    if item.get("type") == "text":
-                        parts.append(types.Part(text=item.get("text", "")))
-                    elif item.get("type") in ("image", "image_url"):
-                        # OpenAI form (image_url: str or {"url": ...}) or
-                        # Anthropic form (source: {type: base64, media_type, data}).
-                        # A dumped ImageContent carries both keys, the unused one None.
-                        image_url = item.get("image_url")
-                        url = image_url.get("url") if isinstance(image_url, dict) else image_url
-                        source = item.get("source") if isinstance(item.get("source"), dict) else {}
-                        mime_type, b64 = None, None
-                        if isinstance(url, str) and url.startswith("data:"):
-                            try:
-                                header, b64 = url.split(",", 1)
-                                mime_type = header.split(":")[1].split(";")[0]
-                            except (ValueError, IndexError):
-                                mime_type, b64 = None, None
-                        elif source.get("type", "base64") == "base64" and source.get("data"):
-                            mime_type, b64 = source.get("media_type") or "image/png", source["data"]
-                        if mime_type and b64:
-                            try:
-                                parts.append(types.Part(
-                                    inline_data=types.Blob(
-                                        mime_type=mime_type,
-                                        data=base64.b64decode(b64),
-                                    )
-                                ))
-                            except (ValueError, TypeError):
-                                logger.warning("gemini batch: unreadable inline image dropped")
-                        else:
-                            logger.warning("gemini batch: image without inline data dropped (url images are not sent)")
-                
-                if parts:
-                    contents.append(types.Content(role=gemini_role, parts=parts))
-        
-        return contents
-    
-    def _convert_tools_to_sdk(
-        self,
-        tools: List[Dict[str, Any]],
-    ) -> List[types.Tool]:
-        """Convert OpenAI tools to SDK format.
-        
-        Creates proper types.Tool objects with FunctionDeclaration.
-        Uses shared sanitize_schema_for_gemini() to clean schemas.
-        """
-        function_declarations = []
-        
-        for tool in tools:
-            if tool.get("type") != "function":
-                continue
-            
-            func = tool.get("function", {})
-            params = func.get("parameters", {})
-            
-            # Sanitize schema using shared function
-            sanitized_params = sanitize_schema_for_gemini(params) if params else None
-            
-            # Build function declaration with all parameters at once
-            declaration = types.FunctionDeclaration(
-                name=func.get("name", ""),
-                description=func.get("description", ""),
-                parameters=sanitized_params,  # type: ignore[arg-type]
-            )
-            
-            function_declarations.append(declaration)
-        
-        if function_declarations:
-            return [types.Tool(function_declarations=function_declarations)]
-        return []
-    
-    async def get_batch_status(self, job_name: str) -> Dict[str, Any]:
-        """Get the status of a batch job.
-        
-        Args:
-            job_name: Gemini batch job name
-            
-        Returns:
-            Status info dict with 'status' key mapping to BatchStatus
-        """
-        try:
-            # Run sync SDK call in thread pool to avoid blocking event loop
-            get_fn = functools.partial(self._sdk_client.batches.get, name=job_name)
-            job = await asyncio.to_thread(get_fn)
-            
-            # Map Gemini status to our BatchStatus
-            # The state is an enum, access .name for string comparison
-            state_name = job.state.name if hasattr(job.state, 'name') else str(job.state)
-            logger.debug(f"Gemini batch status for {job_name}: {state_name}")
-            
-            status_mapping = {
-                "STATE_UNSPECIFIED": BatchStatus.SUBMITTED.value,
-                "JOB_STATE_PENDING": BatchStatus.SUBMITTED.value,  # Waiting at provider
-                "JOB_STATE_RUNNING": BatchStatus.IN_PROGRESS.value,
-                "JOB_STATE_SUCCEEDED": BatchStatus.COMPLETED.value,
-                "JOB_STATE_FAILED": BatchStatus.FAILED.value,
-                "JOB_STATE_CANCELLED": BatchStatus.CANCELLED.value,
-                "JOB_STATE_EXPIRED": BatchStatus.FAILED.value,
-            }
-            
-            mapped_status = status_mapping.get(state_name, BatchStatus.IN_PROGRESS.value)
-            logger.debug(f"Gemini batch {job_name}: state={state_name} -> status={mapped_status}")
-            
-            return {
-                "status": mapped_status,
-                "error": str(job.error) if hasattr(job, "error") and job.error else None,
-            }
-        except Exception as e:
-            # Don't mark as failed for transient errors - keep polling
-            error_msg = str(e)
-            logger.error(f"Failed to get batch status (will retry): {e}")
-            
-            # Check if this is a transient network error
-            transient_errors = ["getaddrinfo", "timeout", "connection", "ConnectionError"]
-            is_transient = any(err.lower() in error_msg.lower() for err in transient_errors)
-            
-            if is_transient:
-                # Keep status as in_progress for transient errors
-                return {"status": BatchStatus.IN_PROGRESS.value, "error": None}
-            else:
-                # For other errors, mark as failed
-                return {"status": BatchStatus.FAILED.value, "error": error_msg}
-    
-    async def get_batch_results(self, job: BatchJob) -> List[Dict[str, Any]]:
-        """Get batch results with retry on transient failures.
-        
-        Returns individual results with per-request token usage in OpenAI-compatible format.
-        
-        Args:
-            job: BatchJob to get results for
-            
-        Returns:
-            List of result dicts with custom_id, response/error, and usage per request.
-            Usage fields are normalized to OpenAI format:
-            - prompt_tokens (Gemini: prompt_token_count)
-            - completion_tokens (Gemini: candidates_token_count + thoughts_token_count)
-            - total_tokens (Gemini: total_token_count)
-        """
-        try:
-            # Run sync SDK call in thread pool with retry on transient failures
-            get_fn = functools.partial(
-                self._sdk_client.batches.get, name=job.provider_job_id
-            )
-            
-            async def do_get_results():
-                return await asyncio.to_thread(get_fn)
-            
-            batch_job = await _retry_async_operation(
-                do_get_results,
-                f"Gemini get_batch_results ({job.provider_job_id[:20]}...)",
-            )
-            
-            results = []
-            
-            # Check for inline responses
-            if hasattr(batch_job, 'dest') and batch_job.dest:
-                # Try inline responses first
-                responses = None
-                if hasattr(batch_job.dest, 'inlined_responses') and batch_job.dest.inlined_responses:
-                    responses = batch_job.dest.inlined_responses
-                
-                # Only process if responses exist and is iterable
-                if responses is not None and len(responses) > 0:
-                    # Safely access job.requests
-                    job_requests = job.requests or []
-                    
-                    for i, inline_response in enumerate(responses):
-                        if i < len(job_requests):
-                            custom_id = job_requests[i].custom_id
-                        else:
-                            custom_id = f"request_{i}"
-                        
-                        # Check for error in response
-                        if hasattr(inline_response, "error") and inline_response.error:
-                            results.append({
-                                "custom_id": custom_id,
-                                "response": None,
-                                "error": {"message": str(inline_response.error)},
-                            })
-                        elif hasattr(inline_response, "response") and inline_response.response:
-                            # Extract content from response - check parts directly to avoid
-                            # warning when function_call parts are present
-                            response_obj = inline_response.response
-                            content = ""
-                            thoughts = ""
-                            tool_calls = []
-                            text_sig = None
-
-                            if hasattr(response_obj, "candidates") and response_obj.candidates:
-                                candidate = response_obj.candidates[0]
-                                if hasattr(candidate, "content") and candidate.content and hasattr(candidate.content, "parts") and candidate.content.parts:
-                                    for part in candidate.content.parts:
-                                        if not getattr(part, "function_call", None) and not getattr(part, "thought", None):
-                                            text_sig = signature_b64(part) or text_sig
-                                        if hasattr(part, "function_call") and part.function_call:
-                                            # Extract function call, with the signature it
-                                            # came with: dropping it put the dummy on every
-                                            # call of the next batch request.
-                                            fc = part.function_call
-                                            tool_calls.append(signed_call({
-                                                "id": f"call_{fc.name}_{len(tool_calls)}",
-                                                "type": "function",
-                                                "function": {
-                                                    "name": fc.name,
-                                                    "arguments": json.dumps(dict(fc.args)) if fc.args else "{}",
-                                                }
-                                            }, signature_b64(part)))
-                                        elif getattr(part, "thought", None) is True and part.text:
-                                            # Thinking is no part of the answer.
-                                            thoughts += part.text
-                                        elif hasattr(part, "text") and part.text:
-                                            content += part.text
-                            
-                            # Build message
-                            message: Dict[str, Any] = {
-                                "role": "assistant",
-                                "content": content if content else None,
-                            }
-                            if thoughts:
-                                message["reasoning_content"] = thoughts
-                            if tool_calls:
-                                message["tool_calls"] = tool_calls
-                            if text_signature_details(text_sig):
-                                message["reasoning_details"] = text_signature_details(text_sig)
-
-                            # The same shape as the chat clients: thinking
-                            # counts as output (extract_usage_from_metadata).
-                            usage = extract_usage_from_metadata(getattr(response_obj, "usage_metadata", None))
-
-                            results.append({
-                                "custom_id": custom_id,
-                                "response": {
-                                    "choices": [{
-                                        "message": message,
-                                    }],
-                                    "usage": usage,  # Per-request token usage
-                                },
-                                "error": None,
-                            })
-                        else:
-                            results.append({
-                                "custom_id": custom_id,
-                                "response": None,
-                                "error": {"message": "No response or error in batch result"},
-                            })
-            
-            return results if results else [{
-                "custom_id": req.custom_id,
-                "response": None,
-                "error": {"message": "No results found in batch job"},
-            } for req in (job.requests or [])]
-            
-        except Exception as e:
-            logger.error(f"Failed to get batch results: {e}")
-            # Return error for all requests
-            requests = job.requests or []
-            if not requests:
-                # No requests to report errors for - return single generic error
-                return [{
-                    "custom_id": "unknown",
-                    "response": None,
-                    "error": {"message": str(e)},
-                }]
-            return [{
-                "custom_id": req.custom_id,
-                "response": None,
-                "error": {"message": str(e)},
-            } for req in requests]
-    
-    async def cancel_batch(self, job_name: str) -> Dict[str, Any]:
-        """Cancel a batch job.
-        
-        Args:
-            job_name: Gemini batch job name
-            
-        Returns:
-            Cancellation response
-        """
-        try:
-            # Run sync SDK call in thread pool to avoid blocking event loop
-            cancel_fn = functools.partial(self._sdk_client.batches.cancel, name=job_name)
-            await asyncio.to_thread(cancel_fn)
-            return {"status": "cancelled"}
-        except Exception as e:
-            if is_rate_limit_error(e):
-                retry_delay = parse_retry_delay(str(e))
-                # RESOURCE_EXHAUSTED is also Google's per-minute throttle: only a named cap is a spent quota
-                if quota_exhausted(str(e)):
-                    raise LLMQuotaExhaustedError(
-                        provider="gemini_batch",
-                        model="unknown",
-                        message=f"Batch cancellation failed: {e}"
-                    ) from e
-                raise LLMRateLimitError(
-                    provider="gemini_batch",
-                    model="unknown",
-                    retry_after=retry_delay,
-                    message=f"Batch cancellation failed: {e}"
-                ) from e
-            raise RuntimeError(f"Cancellation failed: {e}")
-    
-    async def list_batches(self, limit: int = 20) -> List[Dict[str, Any]]:
-        """List batch jobs.
-        
-        Args:
-            limit: Max number of batches to return
-            
-        Returns:
-            List of batch info dicts
-        """
-        try:
-            # SDK's list() doesn't take page_size, just iterate
-            # Run sync SDK call in thread pool to avoid blocking event loop
-            batches = await asyncio.to_thread(self._sdk_client.batches.list)
-            result = []
-            for i, b in enumerate(batches):
-                if i >= limit:
-                    break
-                # b.state is an enum, get its name (e.g., "JOB_STATE_SUCCEEDED")
-                state_str = b.state.name if hasattr(b.state, 'name') else str(b.state)
-                logger.debug(f"Batch {b.name}: state={b.state}, state_str={state_str}")
-                result.append({"name": b.name, "state": state_str})
-            logger.debug(f"Listed {len(result)} batches from Gemini")
-            return result
-        except Exception as e:
-            logger.error(f"Failed to list batches: {e}")
-            return []
-    
-    def describe_listed_batch(
-        self, batch_info: Dict[str, Any]
-    ) -> Optional[Dict[str, Any]]:
-        """Gemini listing shape: `name` + `state` (JOB_STATE_*)."""
-        state = batch_info.get("state", "")
-        if state in ("JOB_STATE_SUCCEEDED", "JOB_STATE_FAILED",
-                     "JOB_STATE_CANCELLED", "JOB_STATE_EXPIRED"):
-            return None  # finished — nothing to recover
-        job_id = batch_info.get("name", "")
-        if not job_id:
+            answer = self._http.get(f"{self._url}/{provider_job_id}", headers={"x-goog-api-key": self.api_key},
+                                    timeout=_TIMEOUT_SECONDS)
+            return answer.json()["error"]["message"]
+        except (httpx.HTTPError, ValueError, LookupError, TypeError) as error:
+            logger.warning("Gemini does not say why batch %s failed: %r", provider_job_id, error)
             return None
-        mapping = {
-            "JOB_STATE_PENDING": BatchStatus.SUBMITTED,
-            "JOB_STATE_RUNNING": BatchStatus.IN_PROGRESS,
-        }
-        return {
-            "job_id": job_id,
-            "status": mapping.get(state, BatchStatus.SUBMITTED),
-            # The listing carries no model name; recovery only polls and
-            # collects results, so a placeholder is honest here.
-            "model": batch_info.get("model") or "unknown",
-        }
+
+    async def get_batch_results(self, job: BatchJob) -> List[Dict[str, Any]]:
+        batch = await self._get(job.provider_job_id)
+        results = unsent_results(job)
+        unsent = {result["custom_id"] for result in results}
+        sent = [request.custom_id for request in job.requests if request.custom_id not in unsent]
+        answers = (batch.dest.inlined_responses if batch.dest else None) or []
+        for position, answer in enumerate(answers):
+            # Google returns the requests' metadata, and the answers in their order
+            custom_id = (answer.metadata or {}).get("key") or (sent[position] if position < len(sent) else "")
+            results.append(_result(custom_id, answer))
+        return results
+
+    async def cancel_batch(self, provider_job_id: str) -> None:
+        await self._ask(f"Cancelling batch {provider_job_id}",
+                        lambda: self._sdk_client.batches.cancel(name=provider_job_id))
+
+    async def _get(self, provider_job_id: str) -> "types.BatchJob":
+        return await self._ask(f"Reading batch {provider_job_id}",
+                               lambda: self._sdk_client.batches.get(name=provider_job_id))
+
+    async def _ask(self, operation: str, call: Callable[[], T], model: str = "") -> T:
+        try:
+            # In a thread: a job or its answers are megabytes to the SDK's types and to JSON.
+            return await asyncio.to_thread(call)
+        except Exception as error:
+            raise batch_error(error, operation, provider="gemini_batch", model=model)
+
+    def _inlined(self, job: BatchJob) -> Dict[str, "types.InlinedRequest"]:
+        """The requests as the chat clients of their model entries would send them."""
+        chat = chat_clients(self, build_gemini_sdk, api_key=self.api_key)
+
+        def inlined(request: BatchRequest) -> "types.InlinedRequest":
+            contents, config = chat(request).batch_request(
+                [ChatMessage.model_validate(message) for message in request.messages], request.tools or [])
+            return types.InlinedRequest(contents=contents, config=config, metadata={"key": request.custom_id})
+
+        return build_requests(job, inlined)
+
+
+def _result(custom_id: str, answer: "types.InlinedResponse") -> Dict[str, Any]:
+    if answer.error:
+        return failed_result(custom_id, answer.error.message or str(answer.error))
+    if answer.response is None:
+        return failed_result(custom_id, "Gemini returned neither an answer nor an error for this request")
+    return answered(custom_id, lambda: _response(answer.response))
+
+
+def _response(answer: "types.GenerateContentResponse") -> Dict[str, Any]:
+    read = GeminiAnswer(streamed=False)
+    read.feed(rest_shape(answer))
+    return read.result(retried=False)

@@ -49,9 +49,10 @@ class Upstream:
     def __init__(self, *scripts) -> None:
         self.scripts = list(scripts)
         self.hits = 0
-        #: The JSON body of each request, and its first line.
+        #: The body of each request, JSON read, its first line, and its headers by their lower-case names.
         self.bodies: list = []
         self.targets: list[str] = []
+        self.headers: list[dict[str, str]] = []
         #: Set when a client hung up on a connection.
         self.client_closed = asyncio.Event()
         self._tasks: set = set()
@@ -71,14 +72,16 @@ class Upstream:
         self._tasks.add(asyncio.current_task())
         try:
             head = await reader.readuntil(b"\r\n\r\n")
-            length = next((int(line.split(b":")[1]) for line in head.split(b"\r\n")
-                           if line.lower().startswith(b"content-length:")), 0)
-            body = await reader.readexactly(length)
+            first, *lines = head.decode("latin-1").split("\r\n")
+            headers = {name.lower(): value.strip() for name, _, value in (line.partition(":") for line in lines if line)}
+            body = await reader.readexactly(int(headers.get("content-length", 0)))
         except (asyncio.IncompleteReadError, ConnectionError):
             writer.close()
             return
-        self.targets.append(head.split(b"\r\n")[0].decode())
-        self.bodies.append(json.loads(body) if body else None)
+        self.targets.append(first)
+        self.headers.append(headers)
+        is_json = "json" in headers.get("content-type", "")
+        self.bodies.append((json.loads(body) if is_json else body) if body else None)
         watch = asyncio.create_task(self._watch_close(reader))
         self._tasks.add(watch)
         script = self.scripts[min(self.hits, len(self.scripts) - 1)]

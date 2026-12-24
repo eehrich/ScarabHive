@@ -62,6 +62,7 @@ trimmed; one that is empty or only whitespace counts as not set. An unset
 Host of the endpoint | Key taken from
 openrouter.ai and its subdomains | OPENROUTER_API_KEY
 api.openai.com and its subdomains | OPENAI_API_KEY
+api.anthropic.com and its subdomains | ANTHROPIC_API_KEY
 api.typesafe.ai and its subdomains | TYPESAFE_API_KEY
 elevenlabs.io and its subdomains | ELEVENLABS_API_KEY
 a local host (below) | OPENAI_API_KEY
@@ -106,6 +107,7 @@ openai_httpx | llm_openai_compat | https://api.openai.com/v1
 openai_responses | llm_openai_compat | https://openrouter.ai/api/v1
 openai_speech (TTS) | llm_openai_compat | https://openrouter.ai/api/v1
 openrouter_sdk | llm_openrouter | https://openrouter.ai/api/v1
+anthropic | llm_anthropic | https://api.anthropic.com
 openrouter_decisions | llm_decisions | https://openrouter.ai/api/alpha/decisions
 systemone_decisions | llm_decisions | https://api.typesafe.ai/v1/systemone
 ollama_decisions | llm_decisions | http://127.0.0.1:11434/v1/systemone
@@ -116,9 +118,8 @@ The decision providers speak their own wire, not OpenAI's: a
 instead of OPENAI_API_KEY, and the request goes out without
 Authorization.
 
-Not covered here: @{tt}anthropic@{utt} reads ANTHROPIC_API_KEY, the Gemini
-providers GEMINI_API_KEY or GOOGLE_API_KEY, Ollama needs none (see their
-manuals), and the OpenAI batch backend always talks to api.openai.com (see
+Not covered here: the Gemini providers read GEMINI_API_KEY or GOOGLE_API_KEY,
+Ollama needs none (see their manuals), and the OpenAI batch backend always talks to api.openai.com (see
 @{" API keys and endpoints " link llm_openai_compat/apikeys}).
 
 @{h2}Example
@@ -200,7 +201,7 @@ network_errors | @{tt}NETWORK_ERRORS@{utt} (httpx's transport errors, a damaged 
 quota | @{tt}quota_exhausted(text, wait)@{utt}: whether a 429 is an account cap or a throttle. A per-minute or rate limit is a throttle; a day's quota is a cap; anything else is a throttle when it names a wait of up to a minute | agentless, errors, every chat and batch client
 answers | @{tt}answer_text@{utt}: the text of an answer for a client's @{tt}chat()@{utt}; an answer that is an error, was stopped by a filter or ended before its first word raises LLMServerError | gemini_sdk, llm_ollama, llm_router
 refusal | @{tt}refusal_reason@{utt}: why a content filter stopped an answer, in one line | the chat clients
-batch_http | @{tt}raise_for_batch_status@{utt}, @{tt}DateTimeEncoder@{utt} | llm_openai_compat, llm_anthropic
+batch_http | what the batch clients share: @{tt}chat_clients@{utt} (the chat client of each request's model entry, which builds the request), @{tt}build_requests@{utt} and @{tt}unsent_results@{utt} (a request that cannot be built fails alone), @{tt}answered@{utt} (so does an answer that cannot be read), @{tt}create@{utt} (never a second paid batch), @{tt}ask@{utt} (one HTTP call), @{tt}batch_error@{utt} (what a failed one raises) | llm_openai_compat, llm_anthropic, llm_gemini
 cancellation | @{tt}await_call(task, token)@{utt}: awaits a provider call while watching the cancel token; a cancel arrives as @{tt}asyncio.CancelledError@{utt}, and the call is stopped and awaited when the caller is cancelled | llm_openai, llm_anthropic, llm_ollama, llm_decisions
 model_dialects | the per-model dialect keys (@{tt}tool_schema_dialect@{utt}, @{tt}reasoning_details_mode@{utt}, @{tt}thinking_request_shape@{utt}, @{tt}assistant_reasoning_field@{utt}, @{tt}prompt_cache_marker_style@{utt}): allowed values, validation at construction; @{tt}warn_unwired@{utt} logs a warning for a set key a route does not wire (checked: the first four keys, @{tt}stream_silence_timeout@{utt} and @{tt}provider_affinity_minutes@{utt}; not the marker style); @{tt}affinity_minutes@{utt}, @{tt}reasoning_replay_flags@{utt} | every provider plugin except llm_decisions
 openai_utils | message and content normalisation for the OpenAI wire: images, text files, audio to @{tt}input_audio@{utt}, API fields only | llm_openai, llm_openai_compat

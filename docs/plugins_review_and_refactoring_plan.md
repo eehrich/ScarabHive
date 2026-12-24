@@ -55,7 +55,7 @@ agent_system/                       core: contracts + shared mechanisms
 plugins/llm_common/                 shared by the LLM providers only
   request_end.py                    ending_error                                               (done)
   http_status.py                    RETRYABLE_STATUS, retry_after_seconds                      (done)
-  batch_http.py                     raise_for_batch_status, DateTimeEncoder                    (done)
+  batch_http.py                     chat_clients, build_requests, create, ask                  (done)
   media.py / sse.py / usage.py      parse_data_url, iter_sse_data, openai_usage                (plan)
 plugins/<name>/                     one concern per module; the server holds the tool handlers
 ```
@@ -154,7 +154,7 @@ small enough to review on its own. Order: shared mechanism first, then its users
 | # | Extraction | Copies today | Status |
 |---|---|---|---|
 | 1.1 | `utils/params`: `as_bool`, `as_int`, `as_float`, `flag_param` | 13 plugins | **done** (remaining: `basic_operations._flag`, `image_compose` tri-state, `otel/settings`, `openai_api`, `context_engineer/compaction._coerce`, `audio_ops`/`ask_user`/`tool_approval`/`stategraph` float readers) |
-| 1.2 | `llm_common`: `ending_error`, `retry_after_seconds`, `raise_for_batch_status`, `DateTimeEncoder` | 5 + 7 + 2 | **done** (remaining: `anthropic_api._retry_after`, `llm_openai/openai_api._seconds`, `n8n/client`) |
+| 1.2 | `llm_common`: `ending_error`, `retry_after_seconds`, `batch_http` (a batch request is built by the chat client of its model entry) | 5 + 7 + 2 | **done** (remaining: `anthropic_api._retry_after`, `llm_openai/openai_api._seconds`, `n8n/client`) |
 | 1.3 | `utils/clip`: `middle_cut`, `clip_value`, `file_fingerprint` | blender, godot (+ `_short` in terminal, ssh, skills, decision, image_compose; `_clip`/`_cap` in tool_script, forge, n8n, mcp_client) | **done** for blender/godot |
 | 1.4 | `auth/agent_access.agent_allowed` | SAM, imported by agent_editor, stategraph | **done** |
 | 1.5 | `llm/tls.network_ssl_verify` | web_scraper, weather | **done** (remaining: comfyui, weather `sources` use `httpx_verify`) |

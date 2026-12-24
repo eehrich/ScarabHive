@@ -11,12 +11,12 @@ path is checked here.
 """
 from __future__ import annotations
 
+import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from agent_system.llm.models import ChatMessage
-from plugins.llm_common import openai_utils
 from plugins.llm_ollama.ollama_client import OllamaNativeAsyncClient
 from plugins.llm_openai.openai_client import OpenAIAsyncClient
 from plugins.llm_openai_compat.httpx_client import HTTPXOpenAIClient
@@ -55,8 +55,13 @@ def test_ollama_drops_it():
 
 
 def test_openai_batch_body_drops_it():
+    from agent_system.llm.batch.models import BatchJob, BatchRequest
+    from plugins.llm_openai_compat.openai_batch import OpenAIBatchClient
+
     # batch_client dumps the whole ChatMessage (mode="json", None included).
-    _assert_absent(openai_utils.normalize_messages([m.model_dump(mode="json") for m in TURN]))
+    request = BatchRequest(model="m", messages=[m.model_dump(mode="json") for m in TURN])
+    line = json.loads(OpenAIBatchClient(api_key="k")._lines(BatchJob(requests=[request])))
+    _assert_absent(line["body"]["messages"])
 
 
 @pytest.fixture

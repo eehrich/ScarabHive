@@ -1,16 +1,12 @@
-"""Gemini takes an object as functionResponse.response, and a batch with an image builds.
-
-A tool answering `[...]` or `42` went in as is and Gemini refused every later
-turn with a 400 (both the HTTP client and the batch). A dumped ImageContent
-carries `image_url: None` beside `source`, and the batch converter crashed on
-`None.startswith`; source (base64) images were never sent at all.
-"""
+"""What tools answer and the images of a message in Gemini's shape: a functionResponse holds an object."""
 import base64
-from unittest.mock import patch
 
 import pytest
 
+from agent_system.config.models import LLMModelConfig
+from agent_system.llm.models import ChatMessage
 from plugins.llm_gemini.gemini_utils import function_response_body
+from plugins.llm_gemini.provider import build_gemini_sdk
 
 
 @pytest.mark.parametrize("content,expected", [
@@ -26,22 +22,25 @@ def test_function_response_body_is_always_an_object(content, expected):
     assert function_response_body(content) == expected
 
 
-def _client():
-    from plugins.llm_gemini.gemini_batch import GeminiBatchClient
+def _contents(messages):
+    client = build_gemini_sdk(LLMModelConfig(provider="gemini_sdk", model="gemini-x", api_key="k"))
+    tools = [{"type": "function", "function": {"name": name, "parameters": {}}} for name in ("f", "g", "t")]
+    contents, _ = client.batch_request([ChatMessage.model_validate(message) for message in messages], tools)
+    return contents
 
-    with patch("google.genai.Client"):
-        return GeminiBatchClient(api_key="test-key")
 
-
-def test_batch_tool_result_list_is_wrapped():
-    contents = _client()._convert_messages_to_contents([
+def test_a_tools_list_is_wrapped():
+    contents = _contents([
+        {"role": "user", "content": "go"},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "c", "type": "function", "function": {"name": "t", "arguments": "{}"}}]},
         {"role": "tool", "name": "t", "tool_call_id": "c", "content": "[1, 2]"}])
-    assert contents[0].parts[0].function_response.response == {"result": [1, 2]}
+    assert contents[2].parts[0].function_response.response == {"result": [1, 2]}
 
 
-def test_batch_source_image_is_sent_and_does_not_crash():
+def test_an_image_given_as_its_source_is_sent():
     png = base64.b64encode(b"\x89PNG fake").decode()
-    contents = _client()._convert_messages_to_contents([{"role": "user", "content": [
+    contents = _contents([{"role": "user", "content": [
         {"type": "text", "text": "look"},
         {"type": "image", "image_url": None,
          "source": {"type": "base64", "media_type": "image/png", "data": png}},
@@ -50,15 +49,15 @@ def test_batch_source_image_is_sent_and_does_not_crash():
     assert blob.mime_type == "image/png" and blob.data == b"\x89PNG fake"
 
 
-def test_batch_data_url_image_still_works():
+def test_an_image_given_as_a_data_url_is_sent():
     png = base64.b64encode(b"img").decode()
-    contents = _client()._convert_messages_to_contents([{"role": "user", "content": [
+    contents = _contents([{"role": "user", "content": [
         {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{png}"}}]}])
     assert contents[0].parts[0].inline_data.mime_type == "image/jpeg"
 
 
-def test_batch_parallel_tool_responses_share_one_block():
-    contents = _client()._convert_messages_to_contents([
+def test_the_answers_of_parallel_calls_share_one_block():
+    contents = _contents([
         {"role": "user", "content": "go"},
         {"role": "assistant", "content": [{"type": "text", "text": "calling"}], "tool_calls": [
             {"id": "a", "type": "function", "function": {"name": "f", "arguments": "{}"}},
@@ -66,7 +65,7 @@ def test_batch_parallel_tool_responses_share_one_block():
         {"role": "tool", "name": "f", "tool_call_id": "a", "content": "1"},
         {"role": "tool", "name": "g", "tool_call_id": "b", "content": "2"},
     ])
-    assert [c.role for c in contents].count("tool") == 1
+    assert [c.role for c in contents] == ["user", "model", "tool"]
     tool_block = contents[-1]
     assert [p.function_response.name for p in tool_block.parts] == ["f", "g"]
     assert contents[1].parts[0].text == "calling"

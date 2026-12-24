@@ -25,7 +25,6 @@ from .gemini_attempts import Attempts
 from .gemini_rest import DEFAULT_BASE_URL
 from .gemini_sdk_common import genai, rest_shape, sdk_options
 from .gemini_sdk_convert import GeminiSDKConvertMixin
-from .gemini_tool_filter import extract_available_tool_names, filter_unavailable_tool_calls
 
 logger = logging.getLogger(__name__)
 
@@ -175,11 +174,8 @@ class GeminiSDKClient(GeminiSDKConvertMixin, LLMClient):
 
     async def _start(self, report: RequestReport, messages, tools, cancellation_token, response_format):
         """``(attempts, the arguments of the SDK call for the attempt due)``, the request reported as started."""
-        # A call in the history whose tool the request does not offer ends in UNEXPECTED_TOOL_CALL.
-        messages = filter_unavailable_tool_calls(messages, extract_available_tool_names(tools))
         # In a thread: attachments are read and encoded here.
-        system_instruction, contents = await asyncio.to_thread(self._convert_messages_to_sdk, messages)
-        sdk_tools = self._convert_tools_to_sdk(tools)
+        system_instruction, contents, sdk_tools = await asyncio.to_thread(self._convert_to_sdk, messages, tools)
         await report.start("", {"contents_count": len(contents), "has_tools": sdk_tools is not None,
                                 "has_system": system_instruction is not None})
         attempts = Attempts(self, report, cancellation_token, has_tools=sdk_tools is not None)

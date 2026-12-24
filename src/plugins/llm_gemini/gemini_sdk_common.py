@@ -29,8 +29,9 @@ genai = LazyModule("google.genai")
 types = LazyModule("google.genai.types")
 
 
-def sdk_options(base_url: Optional[str], ssl_verify: Any = True) -> Any:
-    """The SDK's ``HttpOptions`` for a model entry's *base_url*, whose last part names the API version."""
+def sdk_options(base_url: Optional[str], ssl_verify: Any = True, **more: Any) -> Any:
+    """The SDK's ``HttpOptions``, *more* of them included, for a model entry's *base_url*, whose last part
+    names the API version."""
     endpoint, version = (base_url or DEFAULT_BASE_URL).rstrip("/"), None
     if endpoint == DEFAULT_BASE_URL and os.environ.get("GOOGLE_GENAI_USE_VERTEXAI", "").lower() in ("true", "1"):
         endpoint = None  # Vertex has a host of its own, which the SDK knows
@@ -40,7 +41,7 @@ def sdk_options(base_url: Optional[str], ssl_verify: Any = True) -> Any:
     return types.HttpOptions(
         base_url=f"{endpoint}/" if endpoint else None, api_version=version,
         # `ssl` where the SDK runs on aiohttp, `verify` where on httpx; it drops the one it does not know
-        client_args={"verify": context}, async_client_args={"ssl": context, "verify": context})
+        client_args={"verify": context}, async_client_args={"ssl": context, "verify": context}, **more)
 
 
 def rest_shape(response: Any) -> dict[str, Any]:

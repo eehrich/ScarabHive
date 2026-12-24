@@ -1,7 +1,4 @@
-# llm_gemini — Google Gemini providers for the LLM registry.
-# Owns the google-genai SDK dependency. Also serves TTS: gemini_tts is
-# dispatched through the same registry seam (provides_tts below); core
-# agent_system/llm/tts.py is service definition only since 2026-08-26.
+# Google Gemini: chat over HTTP and over Google's SDK, batches, speech, images.
 [plugin]
 name = "llm_gemini"
 version = "1.0.0"
@@ -12,9 +9,8 @@ provides = ["gemini", "gemini_sdk"]
 provides_batch = ["gemini"]
 provides_tts = ["gemini_tts"]
 provides_image = ["gemini_image"]
-# Where a model entry without base_url goes (provider._common_kwargs). Not gemini_sdk: its client leaves the
-# endpoint to the SDK and names none (the drift test compares the two).
-default_base_url = { gemini = "https://generativelanguage.googleapis.com/v1beta" }
+# Where a model entry without base_url goes; a test compares it with the factories.
+default_base_url = { gemini = "https://generativelanguage.googleapis.com/v1beta", gemini_sdk = "https://generativelanguage.googleapis.com/v1beta" }
 
 requires = { agent_system = ">=0.6.0" }
 plugins = ["llm_common"]

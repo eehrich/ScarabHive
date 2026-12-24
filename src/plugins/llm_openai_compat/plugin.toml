@@ -1,7 +1,4 @@
-# llm_openai_compat — httpx-based clients for OpenAI-compatible endpoints
-# (OpenRouter, DeepSeek, ...): Chat Completions (openai_httpx) and the
-# Responses API item round-trip (openai_responses). No SDK dependency —
-# httpx is a core requirement.
+# Clients for OpenAI-compatible endpoints (OpenRouter, DeepSeek, ...) over plain httpx.
 [plugin]
 name = "llm_openai_compat"
 version = "1.0.0"
@@ -9,18 +6,12 @@ description = "httpx clients for OpenAI-compatible endpoints (Chat Completions +
 author = "AgentSystem"
 type = ["llm-provider"]
 provides = ["openai_httpx", "openai_responses"]
-# The OpenAI Batch API (/v1/batches) is plain HTTP — the implementation lives
-# here with the other httpx clients, under the SAME name as the client it
-# belongs to. llm_openai's SDK client declares its own `openai` backend and
-# reaches this one through the registry.
+# Each backend has the name of the chat client that builds its requests. llm_openai's `openai` backend is this one, too.
 provides_batch = ["openai_httpx", "openai_responses"]
 provides_tts = ["openai_speech"]
 provides_image = ["openrouter_image"]
-# Endpoint each factory falls back to when the model entry names none. The
-# resolver reads this to tell whether a base_url-less entry actually talks to
-# OpenRouter (provider_routing, key-follows-endpoint) instead of knowing the
-# provider names itself. Must match the factories in provider.py — pinned by
-# tests/llm/test_llm_openrouter_routing_default.py.
+# Where a model entry without base_url goes: from it the resolver knows whether that is OpenRouter. A test compares
+# it with the factories.
 default_base_url = { openai_httpx = "https://api.openai.com/v1", openai_responses = "https://openrouter.ai/api/v1" }
 requires = { agent_system = ">=0.6.0" }
 plugins = ["llm_common"]

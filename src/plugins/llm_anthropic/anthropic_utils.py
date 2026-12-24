@@ -204,6 +204,8 @@ def normalize_content_list(content: List[Any]) -> List[Dict[str, Any]]:
     """
     result = []
     for item in content:
+        if hasattr(item, "model_dump"):  # a part of a ChatMessage
+            item = item.model_dump(exclude_none=True)
         if isinstance(item, str):
             result.append({"type": "text", "text": item})
         elif isinstance(item, dict):

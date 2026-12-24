@@ -333,6 +333,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `collection_window_seconds`, `max_requests_per_batch`, `poll_interval_seconds`, `max_wait_hours` and `max_retries`
     apply per provider; the first provider's values applied to all.
   - An agent's own `thinking_level`, `max_tokens` and safety settings reach the batch request on every route.
+  - A request in a batch is built by the chat client of its model entry. The batch clients had converters of their
+    own, which had fallen behind: chat batches at OpenAI and those at Anthropic went out without the entry's thinking
+    level and temperature, and OpenAI's reasoning models refused the name of the output limit. A Gemini answer from a
+    batch says how it ended: cut off, blocked, without an answer.
+  - One request that cannot be built, or one answer that cannot be read, fails alone; it could take the whole batch
+    along. Requests OpenAI refused are read from the batch's error file, with OpenAI's reason, and a batch that failed
+    at Google says why.
+  - A Gemini batch is not created, and paid, a second time when the connection breaks after the request may have
+    arrived.
   - Server errors, refusals (a dead key, an unknown model) and unreachable endpoints lead to the profile fallback (with
     `fallback_to_sync` after a try of the sync API). A job the provider cancelled ended the run as "cancelled by the
     user"; it is submitted again, and is an error after the last try.
@@ -345,6 +354,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   API refuse the request, and the model reads the limits and the options of a choice in the description, a limit of
   one option with that option. When an agent without a tool goes on in a history that used it, the model still reads
   what the tool answered, not only that it was called.
+- A message to Anthropic whose content is a list, such as a text with an image, reaches the model; the chat client sent
+  it empty.
+- `ANTHROPIC_API_KEY` goes to api.anthropic.com only: an `anthropic` entry with another `base_url` names its `api_key`.
 - `GEMINI_API_KEY` goes to Google's own HTTPS endpoint only, also from the chat clients: an entry with another
   `base_url` names its `api_key`. No batch backend, which only ever asks Google, is built from such an entry.
 - Speech, image and decision providers share one request path (`llm_common`: `agentless`, `speech`, `images`) and

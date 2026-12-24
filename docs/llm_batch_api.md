@@ -185,12 +185,14 @@ print(f"Completed: {metrics.completed_jobs} jobs")
 await manager.stop()
 ```
 
-### OpenAIBatchClient
+### Provider clients
 
-Client for OpenAI Batch API operations.
+One per provider plugin, all with the methods of `BatchProviderClient`:
 
 ```python
 from plugins.llm_openai_compat.openai_batch import OpenAIBatchClient
+# from plugins.llm_gemini.gemini_batch import GeminiBatchClient
+# from plugins.llm_anthropic.anthropic_batch import AnthropicBatchClient
 
 client = OpenAIBatchClient(api_key="sk-...")
 
@@ -199,9 +201,9 @@ batch_id = await client.submit_batch(job, storage_path)
 
 # Check status
 status = await client.get_batch_status(batch_id)
-# Returns: {"status": "completed", "output_file_id": "file-123"}
+# Returns: {"status": "completed", "error": None, "model": "gpt-4o"}
 
-# Get results
+# Get results: {"custom_id", "response": {"assistant": {...}, "usage": {...}} or None, "error"}
 results = await client.get_batch_results(job)
 
 # Cancel
@@ -211,22 +213,7 @@ await client.cancel_batch(batch_id)
 await client.close()
 ```
 
-### GeminiBatchClient
-
-Client for Gemini Batch API operations.
-
-```python
-from plugins.llm_gemini.gemini_batch import GeminiBatchClient
-
-client = GeminiBatchClient(
-    api_key="...",  # requires the google-genai SDK
-)
-
-# Same API as OpenAIBatchClient
-batch_id = await client.submit_batch(job, storage_path)
-status = await client.get_batch_status(batch_id)
-results = await client.get_batch_results(job)
-```
+A request is built by the chat client of its model entry: a batch and its sync fallback send the same.
 
 ### Data Models
 
@@ -277,25 +264,15 @@ The flow is:
 1. Upload JSONL file to Files API
 2. Create batch with file ID
 3. Poll batch status
-4. Download output file when complete
-5. Parse JSONL results
+4. Download the output file and the error file when the batch is over
+5. Parse their lines
 
 Reference: https://platform.openai.com/docs/guides/batch
 
 ## Gemini Batch API Details
 
-Gemini's Batch API accepts direct batch requests:
-
-```json
-{
-  "requests": [
-    {"customId": "req-1", "request": {"contents": [...]}},
-    {"customId": "req-2", "request": {"contents": [...]}}
-  ]
-}
-```
-
-For small batches, results may be returned immediately. For larger batches, the API returns a job name for polling.
+The requests go inline in one job, and the answers come back inline, in the same order and with the `metadata` of
+their requests. The API returns a job name for polling.
 
 Reference: https://ai.google.dev/gemini-api/docs/batch
 

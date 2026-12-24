@@ -53,7 +53,7 @@ profiles) or not read here.
 Key | Default | What the client does with it
 provider | -- | anthropic
 model | -- | the model id sent to the API
-api_key | ANTHROPIC_API_KEY | without either, building the client fails ("ANTHROPIC_API_KEY is required when provider=anthropic")
+api_key | ANTHROPIC_API_KEY | without either, building the client fails ("ANTHROPIC_API_KEY is required when provider=anthropic"); the variable serves api.anthropic.com only, an entry with another base_url names its key
 base_url | the SDK's: ANTHROPIC_BASE_URL, else https://api.anthropic.com | the endpoint, without /v1
 context_window | 200000 | only reported to the core (compaction, context sizing), never sent
 request_timeout | 180 | seconds; see @{" Timeouts and streaming " link timeouts}
@@ -382,19 +382,21 @@ downloaded when it is done. The queue, its polling and its settings
 @{" Batch Monitor " link batch_monitor/main}.
 
 @{bullet}Always api.anthropic.com, with the entry's @{tt}api_key@{utt} or
-ANTHROPIC_API_KEY; without a key the backend is skipped (the core logs it).
-base_url is not used.
-@{bullet}Each request carries model, messages, system, tools and max_tokens
-(the request's, else 8192) -- nothing else: no thinking request (a 5.x model
-thinks adaptively without one), no temperature, no cache markers.
-@{bullet}The answer's thinking blocks are kept as on the chat route and go back
-on the next request, in their place.
-@{bullet}Each HTTP call has a 60 s timeout. A 429 raises LLMRateLimitError
-(LLMQuotaExhaustedError when the body says "quota" or "insufficient"), any
-other refusal a plain error.
-@{bullet}A batch that ended is judged by its request counts: any success is
-completed; only cancelled requests make it cancelled, only expired ones
-expired, anything else failed.
+ANTHROPIC_API_KEY. Without a key, or with a @{tt}base_url@{utt} on another
+host, there is no batch backend: with @{tt}fallback_to_sync@{utt} the requests run
+one by one, without it they fail.
+@{bullet}A request is the one the chat route would send, with the entry's
+settings, except for the cache markers: a batch often runs longer than the
+cache lives. One that cannot be built fails alone.
+@{bullet}The answer reads as on the chat route: thinking blocks are kept and go
+back in their place, a refusal says why.
+@{bullet}Each HTTP call has a 60 s timeout. A batch is submitted again (after
+1, 2 and 4 s) only when Anthropic cannot have taken it: no connection, a 503 or
+529. Any other failure is raised as on the chat route, since a second batch would
+be paid as well.
+@{bullet}A batch that ended is expired when any of its requests expired, else
+cancelled when any was cancelled: the core hands out the answers there are and
+submits the others again. Otherwise it is completed, and a failed request says why.
 @endnode
 
 @node model "What the model sees"
@@ -463,7 +465,7 @@ with it.
 
 With the app's @{tt}network.ssl_verify: false@{utt} the client uses its own
 HTTP connection without certificate checks, for TLS-intercepting proxies. The
-batch backend does not follow that setting: it always checks certificates.
+batch backend follows it, too.
 
 @{h2}Where things live
 

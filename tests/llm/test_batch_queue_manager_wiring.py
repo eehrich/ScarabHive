@@ -17,9 +17,10 @@ REPO_ROOT = Path(__file__).parents[2]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
 from agent_system.config.models import BatchProviderConfig, BatchSystemConfig
-from agent_system.llm.batch.base import BatchProviderClient
+from agent_system.llm.batch.base import BatchNotFoundError, BatchProviderClient
 from agent_system.llm.batch.job_tracker import BatchJobTracker, set_job_tracker
 from agent_system.llm.batch.queue_manager import BatchQueueManager
+from agent_system.llm.models import LLMConnectionError
 
 
 def _manager(tmp_path, **providers) -> BatchQueueManager:
@@ -75,33 +76,42 @@ class TestTheTrackerKeyComesFromRegistration:
         assert client.provider_name == "openai_httpx"
         assert client._tracker_key() == "openai_httpx"
 
-    @pytest.mark.parametrize("module,cls", [
-        ("plugins.llm_openai_compat.openai_batch", "OpenAIBatchClient"),
-        ("plugins.llm_gemini.gemini_batch", "GeminiBatchClient"),
-        ("plugins.llm_anthropic.anthropic_batch", "AnthropicBatchClient"),
-    ])
-    def test_no_batch_client_hardcodes_a_tracker_key(self, module, cls):
-        """Read the source: a literal provider name in the cancellation path
-        is the defect itself, and it is invisible to a mocked tracker."""
-        import ast
-        import importlib
-        import inspect
-        import textwrap
+    async def test_the_tracked_batches_of_that_name_are_cancelled_and_let_go_once_they_are_over(self, tmp_path):
+        class Provider(_Provider):
+            """A batch that finished, one it does not know, one it cannot say anything about, two that run."""
 
-        target = getattr(importlib.import_module(module), cls)
-        source = inspect.getsource(target.cancel_all_pending_batches)
-        tree = ast.parse(textwrap.dedent(source))
-        literals = [
-            node.args[0].value
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr in ("get_tracked_jobs", "remove_job")
-            and node.args and isinstance(node.args[0], ast.Constant)
-        ]
-        assert not literals, (
-            f"{cls} looks its tracked jobs up under hardcoded "
-            f"{literals} instead of the name it was registered with")
+            def __init__(self):
+                super().__init__()
+                self.cancelled = []
+
+            async def get_batch_status(self, provider_job_id):
+                if provider_job_id == "unknown":
+                    raise BatchNotFoundError("404")
+                if provider_job_id == "silent":
+                    raise LLMConnectionError("no network", provider="p", model="m")
+                return {"status": "completed" if provider_job_id == "done" else "in_progress"}
+
+            async def cancel_batch(self, provider_job_id):
+                self.cancelled.append(provider_job_id)
+                if provider_job_id == "unknown":
+                    raise BatchNotFoundError("404")
+                if provider_job_id == "refused":
+                    raise RuntimeError("HTTP 500")
+
+        tracker, client = BatchJobTracker(tmp_path), Provider()
+        for job_id in ("done", "unknown", "silent", "refused", "running"):
+            await tracker.add_job("openai_httpx", job_id)
+        await tracker.add_job("another", "elsewhere")
+        set_job_tracker(tracker)
+        try:
+            assert await client.cancel_all_pending_batches() == 0, "a client without a name has no jobs"
+            _manager(tmp_path).register_batch_client("openai_httpx", client)
+            assert await client.cancel_all_pending_batches() == 1
+        finally:
+            set_job_tracker(None)
+        assert set(client.cancelled) == {"unknown", "refused", "running"}
+        assert set(await tracker.get_tracked_jobs("openai_httpx")) == {"silent", "refused"}
+        assert set(await tracker.get_tracked_jobs("another")) == {"elsewhere"}
 
 
 class _Provider(BatchProviderClient):

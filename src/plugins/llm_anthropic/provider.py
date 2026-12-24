@@ -1,20 +1,16 @@
-"""Provider factories for the Anthropic plugin.
-
-The body of each factory is the former ``make_llm`` branch, verbatim in
-semantics: env-key fallback, defaults, and parameter wiring are provider
-knowledge and live here — the core registry only dispatches on
-``cfg.provider``.
-"""
+"""The factories of the Anthropic plugin: chat and batch."""
 from __future__ import annotations
 
 import logging
-import os
 from typing import Optional, TYPE_CHECKING
 
+from plugins.llm_common.api_keys import remote_key_var, resolve_api_key
 from plugins.llm_common.model_dialects import warn_unwired
 
 from .anthropic_client import AnthropicAsyncClient
 
+#: Anthropic's own endpoint, without the version: the SDK adds it.
+ANTHROPIC_URL = "https://api.anthropic.com"
 #: The ``output_config.effort`` levels the Messages API takes.
 ANTHROPIC_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
@@ -23,24 +19,33 @@ if TYPE_CHECKING:
     from agent_system.llm.batch.base import BatchProviderClient
     from agent_system.llm.models import LLMClient
 
+logger = logging.getLogger(__name__)
+
+
+def _api_key(cfg: "LLMModelConfig") -> str:
+    """The entry's key; the one from the environment goes to Anthropic only."""
+    api_key, endpoint = resolve_api_key(
+        cfg.api_key, cfg.base_url, default_base_url=ANTHROPIC_URL, provider="anthropic", local_fallback=False)
+    if not api_key:
+        raise ValueError(f"provider=anthropic targets {endpoint}: set `api_key:` on the model entry, any text if "
+                         "the server asks for none")
+    return api_key
+
 
 def build_anthropic(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None) -> "LLMClient":
-    # Whitespace is no key (a stray newline from a secrets file).
-    api_key = (cfg.api_key or "").strip() or (os.getenv("ANTHROPIC_API_KEY") or "").strip()
-    if not api_key:
-        raise ValueError("ANTHROPIC_API_KEY is required when provider=anthropic")
+    api_key = _api_key(cfg)
 
     # thinking_level is output_config.effort here. A level Anthropic does not
     # know (an llm_params "*" overlay meant for another provider) is a 400 on
     # every call: dropped, and said so.
     effort = cfg.thinking_level
     if effort and effort not in ANTHROPIC_EFFORTS:
-        logging.getLogger(__name__).warning(
+        logger.warning(
             "thinking_level=%s is no Anthropic effort (%s) and is not sent (model=%s).",
             effort, ", ".join(ANTHROPIC_EFFORTS), cfg.model)
         effort = None
 
-    warn_unwired(cfg, provider="anthropic", logger=logging.getLogger(__name__),
+    warn_unwired(cfg, provider="anthropic", logger=logger,
                  wired=("reasoning_details_mode", "thinking_request_shape"))
 
     # Only forward temperature when configured: a None would override
@@ -73,17 +78,19 @@ def build_anthropic(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None) ->
     )
 
 
-def make_batch_backend(cfg: "LLMModelConfig") -> Optional["BatchProviderClient"]:
-    """Batch backend for the queue manager; None when no API key is available
-    (the caller logs the skip)."""
-    api_key = (cfg.api_key or "").strip() or (os.environ.get("ANTHROPIC_API_KEY") or "").strip()
-    if not api_key:
+def make_batch_backend(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None) -> Optional["BatchProviderClient"]:
+    """The batch backend of an entry; None when it has no key for Anthropic."""
+    if remote_key_var(cfg.base_url or ANTHROPIC_URL) != "ANTHROPIC_API_KEY":
+        logger.warning("No Anthropic batch for %s: the batch API is asked at Anthropic, not at the entry's base_url",
+                       cfg.model)
+        return None
+    try:
+        api_key = _api_key(cfg)
+    except ValueError as error:
+        logger.warning("No Anthropic batch for %s: %s", cfg.model, error)
         return None
     from .anthropic_batch import AnthropicBatchClient
-    return AnthropicBatchClient(
-        api_key=api_key,
-        default_model=cfg.model or "claude-sonnet-4-20250514",
-    )
+    return AnthropicBatchClient(api_key, ssl_verify=ssl_verify)
 
 
 PROVIDERS = {"anthropic": build_anthropic}

@@ -364,15 +364,17 @@ any other finish reason and nothing in it (gemini_sdk) | an @{tt}error@{utt} of 
 
 A model entry with @{tt}provider: batch@{utt} and @{tt}batch_provider:
 gemini@{utt} runs its requests through the Gemini Batch API: the requests go
-inline in one job, the job is polled, the answers come back inline. Each
-request carries its messages, system instruction, tools, max_tokens,
-thinking settings and safety settings -- no temperature. Network errors
-while submitting, polling or fetching are retried three times (1 s
-doubling, at most 30 s). A batch answer has the same shape as a chat answer:
-thinking as @{tt}reasoning_content@{utt}, thinking tokens as output. The key
+inline in one job, the job is polled, the answers come back inline. A request
+and its answer are those of @{tt}gemini_sdk@{utt}, with the entry's settings.
+One that cannot be built, because of a missing attachment say, fails alone. A job is
+submitted again (after 1, 2 and 4 s) only when Google cannot have taken it: no
+connection, a 503. After any other failure the agent goes on as after a chat
+request, since a second job would be paid as well. TLS follows
+@{tt}network.ssl_verify@{utt}. The key
 is the entry's @{tt}api_key@{utt}, GEMINI_API_KEY or GOOGLE_API_KEY; without
 one, or with another @{tt}base_url@{utt} than Google's, there is no batch
-backend and the requests run one by one. One backend serves all entries with
+backend: with @{tt}fallback_to_sync@{utt} the requests run one by one, without
+it they fail. One backend serves all entries with
 @{tt}batch_provider: gemini@{utt}, and the first of them decides on its key. The
 queue and its settings belong to the core; see
 @{" Batch Monitor " link batch_monitor/main}.

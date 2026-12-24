@@ -71,32 +71,14 @@ def build_openai(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None) -> "L
     )
 
 
-def make_batch_backend(cfg: "LLMModelConfig") -> Optional["BatchProviderClient"]:
-    """Batch backend for the SDK client.
-
-    The OpenAI Batch API is plain HTTP, so the implementation lives with the
-    httpx clients (llm_openai_compat) — this plugin owns the SDK, not a
-    second copy of /v1/batches. Delegating through the registry is the same
-    move llm_ollama makes for its openai_compat mode: `get_batch_backend`,
-    not the concrete class, so the plugin boundary stays intact.
-
-    Each client keeps its OWN batch backend name: `batch_provider: openai`
-    pairs this SDK client with this backend, `batch_provider: openai_httpx`
-    pairs the httpx client with its own. The core no longer maps one name
-    onto another.
-    """
+def make_batch_backend(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None) -> Optional["BatchProviderClient"]:
+    """The backend of llm_openai_compat, which owns the batch API, where it is installed."""
     from agent_system.llm import registry
 
     delegate = registry.get_batch_backend("openai_httpx")
     if delegate is None:
-        # Only reachable if llm_openai_compat is missing from the deployment.
-        # Say which plugin, or the caller's generic handler logs a bare
-        # "'NoneType' object is not callable".
-        raise ImportError(
-            "batch_provider=openai needs the llm_openai_compat plugin, which "
-            "owns the /v1/batches implementation — it declares no "
-            "openai_httpx batch backend here")
-    return delegate(cfg)
+        raise ImportError("batch_provider=openai needs the llm_openai_compat plugin, which is not installed")
+    return delegate(cfg, ssl_verify=ssl_verify)
 
 
 PROVIDERS = {"openai": build_openai}

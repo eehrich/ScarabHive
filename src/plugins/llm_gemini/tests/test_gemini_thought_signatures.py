@@ -15,9 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from google.genai import types
 
-from agent_system.llm.batch.models import BatchJob, BatchRequest
 from agent_system.llm.models import ChatMessage
-from plugins.llm_gemini.gemini_batch import GeminiBatchClient
 from plugins.llm_gemini.gemini_client import GeminiClient
 from plugins.llm_gemini.gemini_sdk_client import GeminiSDKClient
 from plugins.llm_gemini.gemini_signatures import BYPASS, text_signature_details
@@ -214,64 +212,3 @@ class TestCaptureOnTheRestStream:
                     await client._request([ChatMessage(role="user", content="go")], [], None, None, None,
                                           MagicMock())
         assert prepare.call_args.kwargs["model"] == "gemini-x"
-
-
-class TestBatch:
-    @staticmethod
-    def _client():
-        with patch("google.genai.Client"):
-            return GeminiBatchClient(api_key="test-key")
-
-    async def test_a_batch_answer_keeps_the_signatures(self):
-        client = self._client()
-        answer = types.GenerateContentResponse(candidates=[types.Candidate(content=types.Content(
-            role="model", parts=[
-                types.Part(text="looking", thought_signature=b"T"),
-                types.Part(function_call=types.FunctionCall(name="a", args={}), thought_signature=b"S"),
-                types.Part(function_call=types.FunctionCall(name="b", args={}))]))])
-        client._sdk_client.batches.get = MagicMock(return_value=types.BatchJob(
-            dest=types.BatchJobDestination(inlined_responses=[types.InlinedResponse(response=answer)])))
-        job = BatchJob(provider_job_id="batches/x", requests=[BatchRequest(custom_id="r1", messages=[], model="m")])
-
-        [result] = await client.get_batch_results(job)
-
-        message = result["response"]["choices"][0]["message"]
-        assert [c.get("extra_content") for c in message["tool_calls"]] == [
-            {"google": {"thought_signature": base64.b64encode(b"S").decode()}}, None]
-        assert message["reasoning_details"] == text_signature_details(base64.b64encode(b"T").decode())
-
-    def test_the_next_batch_request_replays_them_as_documented(self):
-        sig = base64.b64encode(b"S").decode()
-        details = text_signature_details(base64.b64encode(b"T").decode())
-        messages = [m.model_dump(exclude_none=True) for m in [
-            ChatMessage(role="user", content="go"), *_step(_call("a", sig), _call("b"), content="looking", details=details),
-            ChatMessage(role="user", content="next"), *_step(_call("c"), _call("d"))]]
-        contents = self._client()._convert_messages_to_contents(messages)
-        model = [c for c in contents if c.role == "model"]
-        assert [p.thought_signature for p in model[0].parts] == [b"T", b"S", None]
-        assert [p.thought_signature for p in model[1].parts] == [BYPASS.encode(), None]
-
-    def test_a_batch_request_leaves_another_models_signatures_home(self):
-        """The queue keeps reasoning_model for the converter; it went without it before."""
-        sig = base64.b64encode(b"S").decode()
-        step = _step(_call("a", sig), content="looking", details=text_signature_details(sig))
-        step[0] = step[0].model_copy(update={"reasoning_model": "gemini-pro"})
-        messages = [m.model_dump(exclude_none=True) for m in [ChatMessage(role="user", content="go"), *step]]
-        own = [c for c in self._client()._convert_messages_to_contents(messages, "gemini-pro") if c.role == "model"]
-        assert [p.thought_signature for p in own[0].parts] == [b"S", b"S"], "fixture: its own went out"
-        other = [c for c in self._client()._convert_messages_to_contents(messages, "gemini-flash")
-                 if c.role == "model"]
-        assert [p.thought_signature for p in other[0].parts] == [None, BYPASS.encode()]
-
-    @pytest.mark.asyncio
-    async def test_the_submit_names_the_requests_model(self, monkeypatch):
-        client = self._client()
-        seen = []
-        monkeypatch.setattr(client, "_convert_messages_to_contents", lambda messages, model=None: seen.append(model) or [])
-        job = BatchJob(requests=[BatchRequest(custom_id="r", model="gemini-flash",
-                                              messages=[{"role": "user", "content": "go"}])])
-        try:
-            await client.submit_batch(job, None)
-        except Exception:  # noqa: BLE001 - only the conversion is looked at
-            pass
-        assert seen == ["gemini-flash"]

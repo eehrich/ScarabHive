@@ -57,19 +57,19 @@ def build_gemini_sdk(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None) -
     return GeminiSDKClient(max_retries=3, **_common_kwargs(cfg, ssl_verify))
 
 
-def make_batch_backend(cfg: "LLMModelConfig") -> Optional["BatchProviderClient"]:
-    """The batch backend of an entry; None, and requests one by one, when it has no usable key."""
+def make_batch_backend(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None) -> Optional["BatchProviderClient"]:
+    """The batch backend of an entry; None when it has no key for Google."""
     if not targets_google(cfg.base_url):
         logger.warning("No Gemini batch for %s: the batch API is asked at Google, not at the entry's base_url",
                        cfg.model)
         return None
     try:
-        api_key, _ = resolve_gemini_key(cfg.api_key, cfg.base_url, cfg.provider)
+        api_key, base_url = resolve_gemini_key(cfg.api_key, cfg.base_url, cfg.provider)
     except ValueError as error:
         logger.warning("No Gemini batch for %s: %s", cfg.model, error)
         return None
     from .gemini_batch import GeminiBatchClient
-    return GeminiBatchClient(api_key=api_key)
+    return GeminiBatchClient(api_key, base_url, ssl_verify=ssl_verify if ssl_verify is not None else True)
 
 
 def build_gemini_tts(cfg, ssl_verify: Optional[bool] = None):

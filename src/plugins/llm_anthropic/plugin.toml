@@ -1,7 +1,4 @@
-# llm_anthropic — Anthropic Claude provider for the LLM registry.
-# Loaded lazily by agent_system.llm.registry when a model config says
-# `provider: anthropic`. pip requirements live HERE, not in core.txt;
-# scripts/aggregate_plugin_deps.py folds them into requirements/all.txt.
+# Anthropic Claude: chat over the SDK, message batches over plain HTTP.
 [plugin]
 name = "llm_anthropic"
 version = "1.0.0"
@@ -10,10 +7,10 @@ author = "AgentSystem"
 type = ["llm-provider"]
 provides = ["anthropic"]
 provides_batch = ["anthropic"]
-# Where a model entry without base_url goes (the SDK's default, anthropic_api._DEFAULT_URL).
+# Where a model entry without base_url goes; a test compares it with the factory.
 default_base_url = { anthropic = "https://api.anthropic.com" }
 requires = { agent_system = ">=0.6.0" }
 plugins = ["llm_common"]
-# 0.77.0: the first SDK whose messages.create/stream take output_config (structured output, F11).
+# 0.77.0: the first SDK whose messages.create and stream take output_config (structured output).
 # <1: 1.x moves to httpx2; untested here.
 dependencies = ["anthropic>=0.77.0,<1"]

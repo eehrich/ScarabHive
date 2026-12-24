@@ -93,7 +93,6 @@ class BatchJob:
         provider_job_id: What the provider calls it (OpenAI batch id, Gemini job name);
             None while a submit is in flight
         provider: Batch provider name as configured (``batch_provider:``)
-        input_file_id, output_file_id, error_file_id: The OpenAI client's files
         requests: Empty in a job taken over from an ended process: its callers are gone
         submitted_at: The last submit; max_wait_hours counts from it. None before it, and for a job
             taken over from an ended process: nobody knows when that one submitted it
@@ -114,10 +113,6 @@ class BatchJob:
     model: str = ""
     status: BatchStatus = BatchStatus.PENDING
     requests: List[BatchRequest] = field(default_factory=list)
-    
-    input_file_id: Optional[str] = None
-    output_file_id: Optional[str] = None
-    error_file_id: Optional[str] = None
     
     created_at: datetime = field(default_factory=_utc_now)
     submitted_at: Optional[datetime] = None

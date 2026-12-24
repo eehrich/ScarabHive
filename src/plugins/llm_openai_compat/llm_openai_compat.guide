@@ -164,12 +164,13 @@ sends the OpenAI key to a third party. Note that @{tt}${VAR}@{utt} of an
 unset variable expands to an empty string, which counts as "no key", as
 does a key of only whitespace.
 
-The batch backend is the exception: it always talks to api.openai.com with
-the entry's @{tt}api_key@{utt} or OPENAI_API_KEY, whatever base_url says.
+The batch backends are the exception: they always talk to api.openai.com, with
+the entry's @{tt}api_key@{utt} where the entry is for that host, else with
+OPENAI_API_KEY. An @{tt}openai_responses@{utt} entry without base_url is one
+for OpenRouter.
 
-TLS verification of the chat routes follows the app's setting
-(@{tt}network.ssl_verify@{utt}); the batch backend and openai_speech always
-check certificates.
+TLS verification follows the app's setting (@{tt}network.ssl_verify@{utt}),
+except for openai_speech, which always checks certificates.
 @endnode
 
 @node timeouts "Timeouts and streaming"
@@ -535,15 +536,22 @@ openai_httpx@{utt} runs its requests through the OpenAI Batch API: a JSONL
 file uploaded to @{tt}/files@{utt}, a batch on
 @{tt}/v1/chat/completions@{utt} with a 24-hour window, results downloaded
 when it is done. The batch always goes to api.openai.com -- a gateway has no
-batch API, and base_url is not used. Each request carries model, messages,
-max_tokens and tools, nothing else: no reasoning level, no temperature.
-With @{tt}batch_provider: openai_responses@{utt} the lines go to
-@{tt}/v1/responses@{utt} instead, built and read by the Responses client:
-OpenAI's reasoning models take function calls only there. Those lines carry
-the reasoning level too, and the answer keeps its reasoning items like a
-synchronous one.
-Network errors while uploading the input or downloading the results are
-retried three times (1 s doubling, at most 30 s). The queue and its settings (@{tt}llm_system.batch.providers.openai_httpx@{utt})
+batch API, and base_url is not used. With @{tt}batch_provider:
+openai_responses@{utt} the lines go to @{tt}/v1/responses@{utt} instead:
+OpenAI's reasoning models take function calls only there.
+
+A request is built and its answer read by the chat client of the same route,
+with the entry's settings except service_tier, provider_routing and plugins. On
+@{tt}/v1/chat/completions@{utt} the limits have OpenAI's own names:
+@{tt}max_completion_tokens@{utt}, and @{tt}reasoning_effort@{utt} for
+thinking_level (then without a temperature; thinking_budget has no counterpart).
+A request that cannot be built fails alone; one that OpenAI refused, or that ran
+out of time, says why.
+
+The upload is repeated after a network error or a 5xx (after 1, 2 and 4 s). The
+batch itself is created again only when OpenAI cannot have taken it: no
+connection, a 503. A second batch would be paid as well. The queue and its
+settings (@{tt}llm_system.batch.providers.openai_httpx@{utt})
 belong to the core; see @{" Batch Monitor " link batch_monitor/main}.
 
 @{h2}Speech
@@ -669,7 +677,7 @@ default_base_url | openai_httpx: https://api.openai.com/v1, openai_responses: ht
 
 @{h2}Where things live
 
-Nothing on disk. Batch input files go where the core's batch queue says.
+Nothing on disk.
 Changes to @{tt}llm.yaml@{utt} reach an agent when it builds its client,
 i.e. after a restart.
 @endnode

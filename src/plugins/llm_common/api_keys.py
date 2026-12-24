@@ -33,6 +33,7 @@ from urllib.parse import urlparse
 _HOST_KEYS = {
     "openrouter.ai": "OPENROUTER_API_KEY",
     "api.openai.com": "OPENAI_API_KEY",
+    "api.anthropic.com": "ANTHROPIC_API_KEY",
     # the variable TypeSafe's own SDKs read (decision models, llm_decisions)
     "api.typesafe.ai": "TYPESAFE_API_KEY",
     "elevenlabs.io": "ELEVENLABS_API_KEY",

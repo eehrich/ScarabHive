@@ -17,9 +17,13 @@ from .httpx_client import HTTPXOpenAIClient, HTTPXTimeoutConfig
 
 if TYPE_CHECKING:
     from agent_system.config.models import LLMModelConfig
+    from agent_system.llm.batch.base import BatchProviderClient
     from agent_system.llm.models import LLMClient
 
 logger = logging.getLogger(__name__)
+
+OPENAI_URL = "https://api.openai.com/v1"
+OPENROUTER_URL = "https://openrouter.ai/api/v1"
 
 
 def _timeout_config(cfg: "LLMModelConfig", default_read: float,
@@ -47,7 +51,7 @@ def build_openai_httpx(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None)
     # would hand the OpenAI secret to whatever host the model entry names.
     api_key, base_url = resolve_api_key(
         cfg.api_key, cfg.base_url,
-        default_base_url="https://api.openai.com/v1",
+        default_base_url=OPENAI_URL,
         provider="openai_httpx")
 
     if cfg.include_thoughts:
@@ -107,7 +111,7 @@ def build_openai_responses(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = N
     # llm_common.api_keys for why. This provider defaults to OpenRouter.
     api_key, effective_url = resolve_api_key(
         cfg.api_key, cfg.base_url,
-        default_base_url="https://openrouter.ai/api/v1",
+        default_base_url=OPENROUTER_URL,
         provider="openai_responses")
 
     if cfg.thinking_budget:
@@ -167,46 +171,33 @@ def build_openrouter_image(cfg, ssl_verify: Optional[bool] = None):
     return _build(cfg, ssl_verify=ssl_verify)
 
 
-def make_responses_batch_backend(cfg: "LLMModelConfig"):
-    """Batch backend on /v1/responses (``batch_provider: openai_responses``):
-    OpenAI's reasoning models take function calls only there."""
+def make_batch_backend(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None) -> Optional["BatchProviderClient"]:
+    """Batches on /v1/chat/completions."""
+    from .openai_batch import CHAT_COMPLETIONS
+    return _batch_backend(cfg, OPENAI_URL, CHAT_COMPLETIONS, ssl_verify)
+
+
+def make_responses_batch_backend(cfg: "LLMModelConfig",
+                                 ssl_verify: Optional[bool] = None) -> Optional["BatchProviderClient"]:
+    """Batches on /v1/responses: only there OpenAI's reasoning models take function calls."""
     from .openai_batch import RESPONSES
-    return make_batch_backend(cfg, endpoint=RESPONSES)
+    return _batch_backend(cfg, OPENROUTER_URL, RESPONSES, ssl_verify)
 
 
-def make_batch_backend(cfg: "LLMModelConfig", endpoint: Optional[str] = None):
-    """Batch backend for the httpx OpenAI client.
+def _batch_backend(cfg: "LLMModelConfig", default_url: str, endpoint: str,
+                   ssl_verify: Optional[bool]) -> Optional["BatchProviderClient"]:
+    """None without a key for OpenAI, the only one with this API.
 
-    The OpenAI Batch API is plain HTTP (/v1/batches) — this implementation
-    never touched the SDK, so it lives with the other httpx clients. Each
-    LLM client brings its own batch backend; `batch_provider: openai_httpx`
-    therefore pairs the httpx client with this one, and `batch_provider:
-    openai` pairs the SDK client with the one in llm_openai. Same name on
-    both sides, no mapping table anywhere.
+    *default_url*: where the entry's own ``api_key`` belongs when it names no base_url.
     """
-    import os
-
-    # The Batch API exists at OpenAI only, so the key sent there must be the
-    # OpenAI one. The model entry's own `api_key` belongs to ITS endpoint: when
-    # base_url names another host (openrouter.ai, a gateway, a local server),
-    # that key is a secret of that host and must not go to api.openai.com.
-    # Returning None on a missing key is the contract -- the caller logs the
-    # skip and the models fall back to sync.
-    own_key = (cfg.api_key or "").strip() if targets_openai(cfg.base_url) else ""
-    api_key = own_key or os.environ.get("OPENAI_API_KEY", "").strip()
-    if not api_key:
+    own_key = cfg.api_key if targets_openai(cfg.base_url or default_url) else None
+    try:
+        api_key, _ = resolve_api_key(own_key, None, default_base_url=OPENAI_URL, provider="openai_batch")
+    except ValueError as error:
+        logger.warning("No OpenAI batch for %s: %s", cfg.model, error)
         return None
     from .openai_batch import OpenAIBatchClient
-    # base_url is NOT forwarded: the model entry's base_url points at
-    # whatever gateway serves its sync calls, and those gateways do not have
-    # /v1/batches. Sending an OpenAI key to one of them is exactly what the
-    # key-follows-endpoint rule exists to prevent, so the batch client keeps
-    # its own default (api.openai.com).
-    # The model entry goes along on both endpoints: it says whether the model
-    # takes images, and without it a tool result's image became a text note.
-    if endpoint:
-        return OpenAIBatchClient(api_key=api_key, endpoint=endpoint, model_config=cfg)
-    return OpenAIBatchClient(api_key=api_key, model_config=cfg)
+    return OpenAIBatchClient(api_key, endpoint=endpoint, ssl_verify=ssl_verify)
 
 
 PROVIDERS = {
