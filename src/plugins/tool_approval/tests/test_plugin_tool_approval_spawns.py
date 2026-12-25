@@ -731,6 +731,7 @@ class TestAgentCalledAsATool:
         sessions: List[Any] = []
 
         for agent in (helper, lister):
+            agent._tool_visible = True  # code dispatches only what a model is offered
             caller.registry.register(agent.name, agent)
 
             async def recording(task, request_id=None, session_id=None, **kwargs):
