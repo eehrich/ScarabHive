@@ -20,7 +20,7 @@ import pytest
 from agent_system import app_state
 from agent_system.core.request_context import request_user_map
 from agent_system.servers.agent.server import Agent
-from agent_system.services.background_job_manager import BackgroundJobManager
+from agent_system.services.background_job_manager import BackgroundJobManager, get_background_job_manager
 from agent_system.services.session_manager import SessionManager
 from agent_system.services.session_service import SessionService
 
@@ -242,10 +242,10 @@ async def test_a_session_another_run_took_after_this_one_is_not_saved_over(api, 
         f"{endpoint} saved the other run's live state"
 
 
-async def _leaving_client(app, method, path, leave, *, params=None, data=None, files=None):
+async def _leaving_client(app, method, path, leave, *, params=None, data=None, files=None, json=None):
     """One request over raw ASGI whose client leaves (http.disconnect, as uvicorn tells an app) once ``leave``
-    is set. Returns when the app is done with it."""
-    request = httpx.Request(method, "http://test" + path, params=params, data=data, files=files)
+    is set. Returns when the app is done with it and every job is over."""
+    request = httpx.Request(method, "http://test" + path, params=params, data=data, files=files, json=json)
     body = request.read()
     scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method,
              "scheme": "http", "path": path, "raw_path": path.encode(), "root_path": "",
@@ -264,13 +264,15 @@ async def _leaving_client(app, method, path, leave, *, params=None, data=None, f
         pass
 
     await asyncio.wait_for(app(scope, receive, send), timeout=30.0)
+    running = [job.task for job in get_background_job_manager()._jobs.values() if not job.task.done()]
+    if running:
+        await asyncio.wait(running, timeout=30.0)
 
 
 @pytest.mark.parametrize("endpoint", ["/run with files", "/events"])
 async def test_a_client_that_leaves_as_the_run_is_saved_still_has_it_saved_and_let_go(api, endpoint, monkeypatch):
-    """A client that leaves cancels the stream's whole scope. The save after the run was cancelled at its first
-    await, and what came after it in the same finally -- letting go of the session (presence), the request's
-    ownership, the uploaded files -- was skipped: nothing saved, and the session held for the life of the process."""
+    """A client that leaves cancels its stream, and with it whatever of the run hung on that stream: the save, and
+    letting go of the session."""
     from agent_system.config.models import SessionPresenceConfig
     from agent_system.core.session_presence import presence_for
     from agent_system.llm.models import ChatMessage
@@ -338,3 +340,207 @@ async def test_a_session_that_cannot_be_read_now_answers_503_and_runs_nothing(ap
     assert rid not in request_user_map, "the refused request stayed registered"
     stored = await api.manager.load_session("anonymous", "s-held", bypass_cache=True)
     assert [m["content"] for m in stored["messages"]] == ["on disk"]
+
+
+WAYS = ["/run", "/run with files", "/events"]
+
+
+async def _go(app, way, session_id, task="go", **more):
+    fields = {"task": task, "session_id": session_id, **more}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        if way == "/run with files":
+            return await client.post("/run", data=fields, files={"files": ("notes.md", b"the notes", "text/markdown")},
+                                     timeout=60.0)
+        return await client.post(way, json=fields, timeout=60.0)
+
+
+def _a_run_that_answers(monkeypatch, tracker, before=None):
+    """The agent's run around its session: it goes on from what the tracker holds and saves at its end, as the agent
+    loop does. ``before``: awaited first, with the task. What each run found."""
+    from agent_system.llm.models import ChatMessage, task_text
+
+    found = []
+
+    async def run_events(self, task, request_id=None, session_id=None, **kwargs):
+        if before is not None:
+            await before(task_text(task))
+        history = list(tracker.get_session_messages(session_id))
+        found.append([message.content for message in history])
+        yield {"type": "start", "session_id": session_id, "request_id": request_id}
+        tracker.set_session_messages(session_id, [*history, ChatMessage(role="user", content=task_text(task)),
+                                                  ChatMessage(role="assistant", content="done")])
+        await self._save_session_to_disk(session_id)
+        yield {"type": "final", "summary": "done"}
+        yield {"type": "end"}
+
+    monkeypatch.setattr(Agent, "run_events", run_events)
+    return found
+
+
+@pytest.mark.parametrize("way", WAYS)
+async def test_a_saved_session_leaves_the_memory_and_the_next_turn_has_its_history(api, way, monkeypatch):
+    tracker = api.app.state.agent._session_tracker
+    found = _a_run_that_answers(monkeypatch, tracker)
+
+    assert (await _go(api.app, way, "s-kept", "one")).status_code == 200
+    assert not tracker.has_session("s-kept"), "every session a run touched stays for the life of the process"
+    assert tracker.get_session_metadata("s-kept") is None
+    assert (await _go(api.app, way, "s-kept", "two")).status_code == 200
+    assert found[0] == [] and "one" in found[1][0] and found[1][1] == "done", found
+
+
+@pytest.mark.parametrize("way", WAYS)
+async def test_a_session_that_could_not_be_saved_stays_in_memory(api, way, monkeypatch):
+    tracker = api.app.state.agent._session_tracker
+    _a_run_that_answers(monkeypatch, tracker)
+
+    async def full_disk(*args, **kwargs):
+        return False
+    monkeypatch.setattr(app_state.session_service, "save_session", full_disk)
+
+    assert (await _go(api.app, way, "s-unsaved")).status_code == 200
+    assert len(tracker.get_session_messages("s-unsaved")) == 2, "the only copy of the turn is gone"
+
+
+@pytest.mark.parametrize("way", WAYS)
+async def test_the_next_turn_opened_while_the_first_is_saved_keeps_both(api, way, monkeypatch):
+    """The second request opens the session while the first run's last save is still to come: the first one then
+    dropped the session from under it."""
+    tracker = api.app.state.agent._session_tracker
+    opened, first_over = asyncio.Event(), asyncio.Event()
+
+    async def the_second_waits(task):
+        if "two" in task:
+            await first_over.wait()
+
+    found = _a_run_that_answers(monkeypatch, tracker, the_second_waits)
+    service, second = app_state.session_service, []
+    save, open_for_run = service.save_session, service.open_for_run
+
+    async def last_save(*args, **kwargs):
+        if kwargs.get("after_run") and not second:
+            second.append(asyncio.create_task(_go(api.app, way, "s-both", "two")))
+            await opened.wait()
+        return await save(*args, **kwargs)
+
+    async def seen(*args, **kwargs):
+        existed = await open_for_run(*args, **kwargs)
+        if second:
+            opened.set()
+        return existed
+
+    monkeypatch.setattr(service, "save_session", last_save)
+    monkeypatch.setattr(service, "open_for_run", seen)
+    assert (await _go(api.app, way, "s-both", "one")).status_code == 200
+    first_over.set()
+    assert (await second[0]).status_code == 200
+
+    assert len(found[1]) == 2, f"the second turn began with {found[1]}"
+    stored = await api.manager.load_session("anonymous", "s-both", bypass_cache=True)
+    assert len(stored["messages"]) == 4, "the first turn is lost"
+
+
+@pytest.mark.parametrize("way", ["/run with files", "/events"])
+async def test_a_client_that_leaves_before_the_run_starts_ends_nothing(api, way, monkeypatch):
+    """The run is its job's: it goes on, and its session's record keeps the model the caller chose."""
+    tracker, leave = api.app.state.agent._session_tracker, asyncio.Event()
+
+    async def the_client_leaves(task):
+        leave.set()
+        await asyncio.sleep(0.2)
+
+    _a_run_that_answers(monkeypatch, tracker, the_client_leaves)
+    profile = next(iter(api.app.state.config.llm_system.profiles))
+    fields = {"task": "go", "session_id": "s-gone", "llm_profile": profile}
+    if way == "/events":
+        await _leaving_client(api.app, "POST", "/events", leave, json=fields)
+    else:
+        await _leaving_client(api.app, "POST", "/run", leave, data=fields,
+                              files={"files": ("notes.md", b"the notes", "text/markdown")})
+
+    stored = await api.manager.load_session("anonymous", "s-gone", bypass_cache=True)
+    assert len(stored["messages"]) == 2, "the run ended with its client"
+    assert stored.get("llm_profile_override") == profile, {k: v for k, v in stored.items() if k != "messages"}
+
+
+@pytest.mark.parametrize("way", WAYS)
+async def test_a_run_whose_reader_breaks_off_frees_its_session_at_once(api, way, monkeypatch):
+    """Left open, the run kept its session's lock until the garbage collector came by, and the next one was refused."""
+    from agent_system.api.run_start import ApiRun
+
+    tracker, saw, broken = api.app.state.agent._session_tracker, ApiRun._saw, []
+
+    async def run_events(self, task, request_id=None, session_id=None, **kwargs):
+        if not await tracker.acquire_session_lock(session_id, request_id):
+            yield {"type": "error", "error_type": "session_locked", "message": "session_locked"}
+            return
+        try:
+            yield {"type": "start", "session_id": session_id, "request_id": request_id}
+            yield {"type": "final", "summary": "done"}
+        finally:
+            await tracker.release_session_lock(session_id, request_id)
+
+    def breaks_once(self, event):
+        if not broken:
+            broken.append(event)
+            raise RuntimeError("the reader broke")
+        saw(self, event)
+
+    monkeypatch.setattr(Agent, "run_events", run_events)
+    monkeypatch.setattr(ApiRun, "_saw", breaks_once)
+    first = await _go(api.app, way, "s-broken")
+    second = await _go(api.app, way, "s-broken")
+
+    assert broken and "the reader broke" in first.text, first.text
+    assert "session_locked" not in second.text and "done" in second.text, second.text
+
+
+async def _stored(api, session_id):
+    session = await api.manager.create_session(user_id="anonymous", session_id=session_id, agent_name="chat_agent",
+                                               llm_profile="default")
+    session["messages"] = [{"role": "user", "content": "on disk"}]
+    await api.manager.save_session(session)
+    return api.app.state.agent._session_tracker
+
+
+async def test_a_refused_request_does_not_keep_the_session_of_the_run_it_met(api, monkeypatch):
+    """The run at work forgets the session at its end unless somebody opened it since: the refused one had."""
+    tracker = await _stored(api, "s-met")
+    at_work, may_end = asyncio.Event(), asyncio.Event()
+
+    async def run_events(self, task, request_id=None, session_id=None, **kwargs):
+        if at_work.is_set():
+            yield {"type": "error", "message": "locked", "request_id": request_id, "error_type": "session_locked"}
+            return
+        assert await tracker.acquire_session_lock(session_id, request_id)
+        at_work.set()
+        await may_end.wait()
+        await tracker.release_session_lock(session_id, request_id)
+        yield {"type": "final", "summary": "done"}
+        yield {"type": "end"}
+
+    monkeypatch.setattr(Agent, "run_events", run_events)
+    first = asyncio.create_task(_call(api.app, "/run", "s-met"))
+    await asyncio.wait_for(at_work.wait(), 10)
+    refused = await _call(api.app, "/run", "s-met")
+    assert "locked" in refused.text, "fixture: the second request was not refused"
+    assert tracker.get_session_messages("s-met"), "taken from under the run at work"
+    may_end.set()
+    assert (await first).status_code == 200
+    assert not tracker.get_session_messages("s-met"), "the session stayed in memory"
+
+
+async def test_a_request_that_gives_up_leaves_the_session_to_one_that_has_not_begun(api):
+    """Dropped, the other run would begin on an empty conversation, and its save would replace the stored one."""
+    from agent_system.api.run_start import ApiRun
+
+    tracker = await _stored(api, "s-two")
+    first, second = (ApiRun(agent=api.app.state.agent, user_id="anonymous", request_id=rid, session_id="s-two",
+                            task="go", llm_choice={"profile": None, "params": None, "tiers": None})
+                     for rid in ("rq-first", "rq-second"))
+    await first.open()
+    await second.open()
+    second.leave()
+    assert [m.content for m in tracker.get_session_messages("s-two")] == ["on disk"]
+    first.leave()
+    assert not tracker.get_session_messages("s-two"), "the session stayed in memory"

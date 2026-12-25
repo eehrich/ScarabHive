@@ -113,14 +113,7 @@ async def run_woken_turn(app: Any, presence: SessionPresence, session_id: str, u
     the caller lets go of). The run is attended: a question goes to whoever follows it in the chat, and
     after ``tool_approval``'s grace nobody reading it is an unattended run.
     """
-    from agent_system.api.run_routes import _mirror_run_as_job
-    from agent_system.api.run_start import (
-        get_agent_with_overrides,
-        open_session_for_run,
-        refused_before_the_run,
-        save_after_run,
-    )
-    from agent_system.api.session_writes import claim_session, let_go
+    from agent_system.api.run_start import ApiRun, get_agent_with_overrides
     from agent_system.cli_utils.agent_runner import wake_message
     from agent_system.cli_utils.session_defaults import (
         choose_agent_name,
@@ -131,14 +124,6 @@ async def run_woken_turn(app: Any, presence: SessionPresence, session_id: str, u
         usable_session_defaults,
     )
     from agent_system.config.settings import default_agent_name
-    from agent_system.core.request_context import (
-        register_request_user,
-        release_request_user_tree,
-        release_run_attended,
-        set_run_attended,
-    )
-    from agent_system.llm.model_tiers import run_tiers
-    from agent_system.servers.agent.result_utils import collect_final_result
     from agent_system.utils.id import short_id
 
     ctx = app.state.context
@@ -160,23 +145,21 @@ async def run_woken_turn(app: Any, presence: SessionPresence, session_id: str, u
             llm_override, llm_profile_info = None, None
         llm_tiers = (await load_session_llm_tiers(manager, user_id, session_id, config)
                      if stored_agent == agent.name else None) or {}
-        llm_choice = {"profile": llm_profile, "params": llm_params, "tiers": llm_tiers}
-        await open_session_for_run(agent, user_id, session_id, llm_profile, llm_choice)
+        run = ApiRun(agent=agent, user_id=user_id, request_id=short_id(), session_id=session_id, task=None,
+                     llm_choice={"profile": llm_profile, "params": llm_params, "tiers": llm_tiers},
+                     llm_override=llm_override, llm_profile_info=llm_profile_info, attended=True)
+        await run.open()
     except HTTPException as refused:
         # The agent is gone or the user may not run it: the turn would be refused anyway.
         raise RuntimeError(f"agent '{agent_name}' cannot run it: {refused.detail}") from None
 
-    request_id = short_id()
     tracker = agent._session_tracker
-    mirror = held = None
+    await run.claim()
     try:
-        refusal, held = await claim_session(agent, session_id, user_id, force=False)
-        if refusal:
-            raise RuntimeError(refusal)
         # The agent's session lock before the marker, under the run's own id: the run takes it again (a re-entry),
         # and its end lets go. A run that was faster keeps the marker and reads the input, or its end rings again;
         # taken off first, the news went with a run refused at that lock.
-        if not await tracker.acquire_session_lock(session_id, request_id):
+        if not await tracker.acquire_session_lock(session_id, run.request_id):
             logger.info("Woken turn of %s: the session is in use here; its input stays for who has it", session_id)
             return
         if not presence.pending(session_id, user_id):
@@ -184,36 +167,14 @@ async def run_woken_turn(app: Any, presence: SessionPresence, session_id: str, u
             # for nothing would cost an LLM call and say nothing.
             logger.info("Woken turn of %s: the input was taken already", session_id)
             return
-        register_request_user(request_id, user_id)
-        set_run_attended(request_id, True)
-        mirror = await _mirror_run_as_job(request_id, user_id, agent.name, session_id,
-                                          llm_profile or agent.agent_config.default_llm_profile, llm_choice)
-        mirror.job.run_task = asyncio.current_task()   # a forced stop ends the turn, not its relay
-        # This turn is told that input waits: what rang for it is delivered (take_for_wake).
-        reasons = presence.take_for_wake(session_id, user_id)
-        refused: list = []
-
-        def on_event(event: dict) -> Any:
-            if refused_before_the_run(event):
-                refused.append(event)
-            return mirror.put(event)
-
-        logger.info("Woke %s in this process: request %s on agent %s", session_id, request_id, agent.name)
-        mirror.job.result = await collect_final_result(
-            agent, wake_message(reasons), request_id=request_id, session_id=session_id,
-            llm_override=llm_override, llm_profile_info_override=llm_profile_info,
-            llm_tiers=run_tiers(llm_choice), on_event=on_event)
-        if not refused:
-            await save_after_run(agent, user_id, session_id, llm_profile, llm_choice)
-    except asyncio.CancelledError:
-        if mirror is not None and not mirror.job.answered:
-            mirror.put({"type": "cancelled", "request_id": request_id})   # cut off, the run itself says nothing
-        raise
+        await run.begin()
+        # The job has not run yet, nothing was awaited since. It is told that input waits: what rang for it is
+        # delivered (take_for_wake).
+        run.task = wake_message(presence.take_for_wake(session_id, user_id))
+        logger.info("Woke %s in this process: request %s on agent %s", session_id, run.request_id, agent.name)
+        await run.ended()
     finally:
-        if mirror is not None:
-            mirror.close()
-        let_go(agent, held, user_id)
-        release_run_attended(request_id)
-        release_request_user_tree(request_id)
-        if tracker.check_session_locked(session_id) == (True, request_id):   # no run took it over
-            await tracker.release_session_lock(session_id, request_id)
+        if tracker.check_session_locked(session_id) == (True, run.request_id):   # no run took it over
+            await tracker.release_session_lock(session_id, run.request_id)
+        if run.job is None:
+            run.leave()

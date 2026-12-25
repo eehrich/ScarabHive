@@ -34,7 +34,9 @@ metadata:
 `min_role` is the lowest account role that may **run** the agent. It is checked
 on every path on which a run starts (`src/agent_system/auth/agent_access.py`):
 
-- **HTTP:** `POST /run`, new `/events` runs, `/chat/command`, `POST /api/sessions`
+- **HTTP:** `POST /run`, new `/events` runs, `/chat/command`, `/chat/vars`, `/chat/undo`,
+  `/chat/checkpoints`, `/chat/rewind`, `/chat/context` (but not to one of a session
+  that already belongs to the agent, `/chat/vars` apart), `POST /api/sessions`
   (a session whose agent the owner may not run is not created).
   `GET /agents` lists the agent only for those it is allowed for; `default` is `null` if the
   entry agent is not allowed. `/agents/{name}/tools` and `/allowed-tools` as well as

@@ -10,6 +10,8 @@ Tests cover:
 """
 import asyncio
 import contextlib
+import time
+
 import pytest
 from unittest.mock import MagicMock
 
@@ -408,26 +410,6 @@ class TestBackgroundJobManager:
         # By its task: one cut before its first step never gets to change its status.
         assert not second.task.cancelling() and not second.task.done(), "the cancel of the run before it ended this one"
         second.task.cancel()
-
-    @pytest.mark.asyncio
-    async def test_a_forced_cancel_ends_the_run_behind_a_mirror(self, job_manager):
-        """A mirror's own task only relays what a run somebody else collects says: ending it stops the pages that
-        follow the run, not the run. ``run_task`` names the run's."""
-        feed: asyncio.Queue = asyncio.Queue()
-
-        async def relay():
-            while (event := await feed.get()) is not None:
-                yield event
-
-        async def deaf_to_its_token():
-            await asyncio.sleep(30)
-
-        job = await job_manager.create_job("req_mirror", "user1", "test_agent", None, relay, mirror=True)
-        job.run_task = asyncio.create_task(deaf_to_its_token())
-        assert await job_manager.cancel_job("req_mirror", force_timeout=0.05)
-        await asyncio.wait({job.run_task}, timeout=5)
-        assert job.run_task.cancelled(), "the run goes on after its forced stop"
-        assert not job.task.done(), "the relay was cut off: whoever feeds it says how the run ended"
 
     @pytest.mark.asyncio
     async def test_a_force_cancelled_job_tells_its_readers(self, job_manager):
@@ -1236,3 +1218,22 @@ class TestUnreadFor:
 
     def test_a_run_without_a_job_has_no_clock(self, job_manager):
         assert job_manager.unread_for("nojob") is None
+
+
+@pytest.mark.parametrize("hours, kept", [(1, True), (25, False)])
+async def test_what_a_detached_runs_calls_returned_goes_after_a_day(hours, kept):
+    """Kept for good, every detached run's tool results stayed in memory until the process ended."""
+    manager = BackgroundJobManager()
+
+    async def runner():
+        yield {"type": "end"}
+
+    job = await manager.create_job(request_id="detached", user_id="u", agent_name="a", session_id=None,
+                                   agent_runner=runner)
+    await job.task
+    job.result = {"summary": "done", "calls": [{"action": "x", "result": "a long text"}]}
+    job.completed_at = time.time() - hours * 3600
+    await manager._cleanup_old_jobs()
+
+    assert job.result["summary"] == "done" and job.result["calls"][0]["action"] == "x"
+    assert ("result" in job.result["calls"][0]) is kept

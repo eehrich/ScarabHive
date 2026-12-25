@@ -110,9 +110,13 @@ async def test_the_tracker_the_caller_names_answers_before_the_disk(ctx, monkeyp
     assert store.asked == []
 
 
-async def test_without_auth_nothing_is_checked(ctx, monkeypatch):
+async def test_without_auth_no_owner_is_looked_up_but_the_id_is_checked(ctx, monkeypatch):
     store = _store(monkeypatch, _Store(error=RuntimeError("never asked")))
 
-    await ctx.verify_session_owner("../x", None)
+    await ctx.verify_session_owner("s1", None)
+    with pytest.raises(HTTPException) as refused:
+        await ctx.verify_session_owner("../x", None)
+
+    assert refused.value.status_code == 400
 
     assert store.asked == []

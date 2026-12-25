@@ -84,11 +84,6 @@ auth:
         min_role: "admin"
         description: "Debug endpoints require admin role"
       
-      - pattern: "* /api/debug/*"
-        policy: "require_auth"
-        min_role: "admin"
-        description: "API debug endpoints require admin role"
-      
       - pattern: "* /api/plugins/security/*"
         policy: "require_auth"
         min_role: "admin"

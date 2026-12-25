@@ -151,10 +151,11 @@ def run_shutdown_check(scratch: Path) -> None:
         # uvicorn shuts down, re-raises the captured SIGINT and uvicorn.run()
         # swallows the KeyboardInterrupt: a clean stop exits 0. The marker is
         # logged once the lifespan shutdown (SSE streams, batch manager, tool
-        # servers) has run through without error.
+        # servers) has run through; a step that failed says so and goes on.
         assert returncode == 0, f"the API ended with {returncode}:\n{_tail(output)}"
-        assert STOPPED_MARKER in output.read_text(encoding="utf-8", errors="replace"), \
-            f"the lifespan shutdown did not finish:\n{_tail(output)}"
+        said = output.read_text(encoding="utf-8", errors="replace")
+        assert STOPPED_MARKER in said, f"the lifespan shutdown did not finish:\n{_tail(output)}"
+        assert "failed; going on" not in said, f"a step of the shutdown failed:\n{_tail(output)}"
     finally:
         if client is not None:
             client.close()

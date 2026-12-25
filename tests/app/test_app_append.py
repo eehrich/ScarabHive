@@ -53,7 +53,7 @@ def test_http_append_consumed(tmp_path):
 
             # POST append to the request (outside the stream context to avoid stream consumption issues)
             append_resp = client.post(f"/events/{request_id}/append", json={"content": "Integration follow-up"})
-            assert append_resp.status_code == 200
+            assert append_resp.status_code == 200, append_resp.text
             
             # The append should have worked - we verified this by checking the logs show successful session append
     finally:

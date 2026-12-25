@@ -88,7 +88,7 @@ async def test_the_runs_own_stream_counts_as_a_reader_while_it_is_open(tmp_path,
 async def test_a_late_reader_of_the_run_before_is_none_of_the_next_ones():
     """A run sent again under its id, while a slow client still reads the end of the one before: its leaving was
     counted on the new run, which looked unread from then on -- a question of it was put to nobody."""
-    from agent_system.api.event_routes import _sse_lines
+    from agent_system.api.run_start import job_lines
 
     ctx = SimpleNamespace(config=SimpleNamespace(status=SimpleNamespace(sse_keepalive_interval=5.0)))
     manager, request_id = get_background_job_manager(), f"again{uuid.uuid4().hex[:10]}"
@@ -102,11 +102,11 @@ async def test_a_late_reader_of_the_run_before_is_none_of_the_next_ones():
         await go.wait()
 
     first = await manager.create_job(request_id, "u", "a", None, broke_off)
-    late = _sse_lines(ctx, first, None, 0)
+    late = job_lines(ctx, first)
     await anext(late)
     await asyncio.wait_for(first.task, timeout=5)
     second = await manager.create_job(request_id, "u", "a", None, goes_on)
-    reader = _sse_lines(ctx, second, None, 0)
+    reader = job_lines(ctx, second)
     try:
         await anext(reader)
         assert second.sse_client_count == 1, "fixture: nobody reads the second run"
@@ -446,3 +446,40 @@ async def test_a_request_is_found_running_on_the_agent_that_runs_it():
     assert await manager.is_request_active_anywhere("on-a-registered-agent")
     assert await manager.is_request_active_anywhere("on-the-default-agent")
     assert not await manager.is_request_active_anywhere("nowhere")
+
+
+@pytest.mark.parametrize("path", ["/run", "/events"])
+async def test_a_stream_gets_past_a_proxy_and_carries_what_json_has_no_type_for(tmp_path, monkeypatch, path):
+    """An event that did not serialize was shown as an error in place of the tool's result."""
+    import datetime
+
+    from agent_system import app as app_mod
+    from agent_system.config.models import AuthConfig
+
+    class _Off:
+        def __get__(self, obj, objtype=None):
+            return False
+
+        def __set__(self, obj, value):
+            pass
+
+    monkeypatch.setattr(AuthConfig, "enabled", _Off(), raising=False)
+    monkeypatch.setenv("AGENT_SESSION_STORAGE_PATH", str(tmp_path))
+    app = app_mod.build_app()
+
+    async def run_events(self, task, request_id=None, **kwargs):
+        yield {"type": "tool_result", "action": "x", "result": {"at": datetime.date(2030, 1, 2)}}
+        yield {"type": "tool_result", "action": "x", "result": {(1, 2): {3}}}
+        yield {"type": "end"}
+
+    monkeypatch.setattr(Agent, "run_events", run_events)
+    sent = ({"data": {"task": "go"}, "files": {"files": ("a.txt", b"a", "text/plain")}} if path == "/run"
+            else {"json": {"task": "go"}})
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(path, timeout=60.0, **sent)
+
+    assert (response.headers["cache-control"], response.headers["x-accel-buffering"]) == ("no-cache", "no")
+    events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+    assert [event["type"] for event in events] == ["tool_result", "tool_result", "end"], response.text
+    assert events[0]["result"]["at"] == "2030-01-02"
+    assert ("event: tool_result" in response.text) is (path == "/run")

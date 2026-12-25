@@ -1559,7 +1559,7 @@
     }
   });
 
-  await check('a run with files shows its answer, is not stored for a reload and leaves the stored run alone; files it did not send stay attached, and a cut after its answer is no failure', async () => {
+  await check('a run with files shows its answer and is stored for a reload while it goes on; files it did not send stay attached, and only a cut before its answer is a lost connection', async () => {
     const upload = () => win().fileUploadModule;
     const attached = () => upload().getFiles().map((file) => file.name).join();
     const note = (name) => new (win().File)(['a note'], name, { type: 'text/plain' });
@@ -1578,21 +1578,29 @@
       await until('the refusal', () => $$('#chat .response-text.error').some((e) => e.textContent.includes('currently locked')), 3000);
       await until('the refused stream closed', () => !win().chatModule.hasActiveRequest(), 2000);
       cookie('stub_stream', null);
-      const refusedKept = attached() === 'notes.txt';
+      const stored = () => sessionStorage.getItem('activeRequestId');
+      const refusedKept = attached() === 'notes.txt' && stored() === 'r-gone';
       // taken, and run to its final answer and end -- a file attached before it has started is not sent
       send();
       await until('the run with files', () => win().chatModule.hasActiveRequest(), 1000);
       upload().addFiles([note('later.txt')]);
+      await until('the run stored', () => stored() === 'r-files-ended', 2000);
       await until('its end', () => !win().chatModule.hasActiveRequest(), 4000);
       const answered = $$('#chat .msg.assistant').at(-1).querySelector('.response-text')?.textContent === 'Done';
-      if (!refusedKept || !answered || attached() !== 'later.txt' || sessionStorage.getItem('activeRequestId') !== 'r-gone') return false;
+      if (!refusedKept || !answered || attached() !== 'later.txt' || stored() !== null) return false;
       // cut off after its final answer: no failure takes the answer's place
       cookie('stub_stream', 'final-drops');
       send();
       await until('its start', () => $$('#chat .message-request-id').some((id) => id.textContent.includes('r-files-final-dropped')), 2000);
       await until('its end', () => !win().chatModule.hasActiveRequest(), 4000);
       await sleep(200);
-      return !$('#chat').textContent.includes('Request failed');
+      if (/Request failed|Connection lost/.test($('#chat').textContent)) return false;
+      // cut off in the middle: the run goes on without its reader, and a reload follows it
+      cookie('stub_stream', 'late-drops');
+      upload().addFiles([note('last.txt')]);
+      send();
+      await until('the lost connection', () => $('#chat').textContent.includes('Connection lost'), 6000);
+      return stored() === 'r-files-late-dropped' && !$('#chat').textContent.includes('Request failed');
     } finally {
       cookie('stub_stream', null);
       upload().removeFiles(upload().getFiles());
@@ -5941,8 +5949,8 @@
       await until('the second delete', () => deleted('s-lost-too'), 4000);
       cookie('stub_cancel', null);
       const keptTheOther = await cancels() === before + 3 && stored() === 'r-other';
-      // a stored run of a session the shell could not show after a reload: neither a failed pick of that session
-      // nor a run with files elsewhere lets it go, and deleting the session cancels it
+      // a stored run of a session the shell could not show after a reload: a failed pick of that session does not
+      // let it go, and deleting the session cancels it
       await stub('/__stub/sessions', { session_id: 's-unreadable', title: 'Unreadable session', fails: true, has_children: false });
       storeRun('r-live-unanswered', 's-unreadable');
       await go(`/?load=${performance.now()}`);
@@ -5951,12 +5959,6 @@
       await until('the failed pick', async () => await hits('session:s-unreadable') >= 2, 3000);
       await sleep(300);
       const keptAfterPick = stored() === 'r-live-unanswered' && $('#chatWelcome') !== null;
-      cookie('stub_stream', 'stale');
-      win().fileUploadModule.addFiles([new (win().File)(['a note'], 'notes.txt', { type: 'text/plain' })]);
-      $('#task').value = 'Read this';
-      $('#f').requestSubmit();
-      await until('the run with files', () => !win().fileUploadModule.hasValidFiles() && win().chatModule.hasActiveRequest(), 2000);
-      cookie('stub_stream', null);
       (await deleteIt('s-unreadable')).querySelector('.pk-btn--danger').click();
       await until('the third delete', () => deleted('s-unreadable'), 4000);
       return declined && failed && cancelled && letGoMeanwhile && keptTheOther && keptAfterPick

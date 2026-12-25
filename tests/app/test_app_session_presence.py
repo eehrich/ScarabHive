@@ -77,14 +77,18 @@ async def _stored(api, session_id="s1", messages=()):
         await api.manager.save_session(session)
 
 
-def _fake_run(monkeypatch, start_session=None):
+def _fake_run(monkeypatch) -> list[tuple]:
+    """Stands in for the agent's run; returns the (task, session id) of every run started."""
+    ran = []
+
     async def run_events(self, task, request_id=None, session_id=None, **kwargs):
-        if start_session:
-            yield {"type": "start", "session_id": start_session}
+        ran.append((task, session_id))
+        yield {"type": "start", "session_id": session_id}
         yield {"type": "final", "summary": "done"}
         yield {"type": "end"}
 
     monkeypatch.setattr(Agent, "run_events", run_events)
+    return ran
 
 
 def _client(app):
@@ -92,14 +96,8 @@ def _client(app):
 
 
 async def test_run_holds_its_session_through_the_save_after_it(api, monkeypatch):
-    from agent_system.servers.agent import result_utils
-
     await _stored(api)
-
-    async def run(agent, task, **kwargs):
-        return {"summary": "done"}
-
-    monkeypatch.setattr(result_utils, "collect_final_result", run)
+    _fake_run(monkeypatch)
     async with _client(api.app) as client:
         response = await client.post("/run", json={"task": "go", "session_id": "s1"}, timeout=60.0)
 
@@ -110,7 +108,7 @@ async def test_run_holds_its_session_through_the_save_after_it(api, monkeypatch)
 
 async def test_run_with_files_holds_its_session_through_the_save_after_it(api, monkeypatch):
     await _stored(api)
-    _fake_run(monkeypatch, start_session="s1")
+    _fake_run(monkeypatch)
 
     async with _client(api.app) as client:
         response = await client.post(
@@ -124,7 +122,7 @@ async def test_run_with_files_holds_its_session_through_the_save_after_it(api, m
 
 async def test_events_holds_its_session_through_the_save_after_the_job(api, monkeypatch):
     await _stored(api)
-    _fake_run(monkeypatch)  # no start event: the id is known up front
+    _fake_run(monkeypatch)
 
     async with _client(api.app) as client:
         response = await client.get("/events", params={"task": "go", "session_id": "s1"}, timeout=60.0)
@@ -135,13 +133,14 @@ async def test_events_holds_its_session_through_the_save_after_the_job(api, monk
 
 
 async def test_events_on_a_new_session_holds_it_from_the_start_event(api, monkeypatch):
-    _fake_run(monkeypatch, start_session="fresh1")
+    ran = _fake_run(monkeypatch)
 
     async with _client(api.app) as client:
         response = await client.get("/events", params={"task": "go"}, timeout=60.0)
 
     assert response.status_code == 200, response.text
-    assert api.at_save == [("fresh1", "running")]
+    [(_task, fresh)] = ran
+    assert fresh and api.at_save == [(fresh, "running")]
     assert api.presence.list_for_user(USER) == [], "still held after the stream"
 
 
@@ -395,7 +394,6 @@ async def test_an_append_goes_to_the_agent_whose_turn_settles_the_session(api, m
 async def test_an_append_while_a_run_opens_the_session_is_not_read_over(api, monkeypatch):
     """/run opens the session -- reads it from disk, then puts that into the tracker. An append that wrote and
     saved in between was read over by the stale copy, and the run's save wrote it without the message."""
-    from agent_system.servers.agent import result_utils
     from agent_system.servers.agent.components.session_tracking import SessionTracker
 
     await _stored(api, messages=[{"role": "user", "content": "first question"},
@@ -409,10 +407,7 @@ async def test_an_append_while_a_run_opens_the_session_is_not_read_over(api, mon
             await go_on.wait()
         return loaded
 
-    async def run(agent, task, **kwargs):
-        return {"summary": "done"}
-
-    monkeypatch.setattr(result_utils, "collect_final_result", run)
+    _fake_run(monkeypatch)
     async with _client(api.app) as client:
         monkeypatch.setattr(api.manager, "load_session", a_slow_read)
         running = asyncio.ensure_future(client.post("/run", json={"task": "go", "session_id": "s1"}, timeout=60.0))
@@ -502,16 +497,8 @@ def _busy(monkeypatch):
 
 async def test_a_run_on_a_session_another_process_has_is_refused_and_force_runs_it(
         api, monkeypatch):
-    from agent_system.servers.agent import result_utils
-
     await _stored(api)
-    ran = []
-
-    async def run(agent, task, **kwargs):
-        ran.append(task)
-        return {"summary": "done"}
-
-    monkeypatch.setattr(result_utils, "collect_final_result", run)
+    ran = _fake_run(monkeypatch)
     _busy(monkeypatch)
 
     async with _client(api.app) as client:
@@ -521,7 +508,7 @@ async def test_a_run_on_a_session_another_process_has_is_refused_and_force_runs_
 
     assert refused.status_code == 409 and "another process" in refused.text
     assert forced.status_code == 200, forced.text
-    assert ran == ["go"], "the refused run reached the agent anyway"
+    assert ran == [("go", "s1")], "the refused run reached the agent anyway"
 
 
 async def test_events_refuses_a_session_another_process_has(api, monkeypatch):
@@ -539,17 +526,8 @@ async def test_events_refuses_a_session_another_process_has(api, monkeypatch):
 
 async def test_a_session_deleted_in_this_process_takes_no_run_and_no_append(api, monkeypatch):
     """Its saves would not write it again: a run or an append on it would be lost without a word."""
-    from agent_system.servers.agent import result_utils
-
     await _stored(api, messages=[{"role": "user", "content": "first question"}])
-    ran = []
-
-    async def run(agent, task, **kwargs):
-        ran.append(task)
-        return {"summary": "done"}
-
-    monkeypatch.setattr(result_utils, "collect_final_result", run)
-    _fake_run(monkeypatch)
+    ran = _fake_run(monkeypatch)
     await api.manager.delete_session(USER, "s1")
 
     async with _client(api.app) as client:

@@ -22,13 +22,13 @@ call time from ``agent_system.app_state``, as everywhere else.
 from __future__ import annotations
 
 import asyncio
-import functools
 import logging
 from typing import Any, Optional
 
 from fastapi import FastAPI, HTTPException, Request, status
 
 from agent_system import app_state
+from agent_system.api.session_http import session_id_or_400
 from agent_system.auth.anonymous_limit import HourlyLimit
 from agent_system.auth.cross_site import is_json
 from agent_system.auth.enforcement import AnonymousUser, EndpointSecurityEnforcer
@@ -62,25 +62,6 @@ async def parse_json_object(request: Request) -> dict:
     if body is not None and not isinstance(body, dict):
         raise HTTPException(status_code=400, detail="Body must be a JSON object")
     return body or {}
-
-
-def errors_as_200(failed_to: str, *, prefixed: bool = True):
-    """Decorate a route that answers a failure with 200 and ``{"error": ...}`` instead of a 500.
-
-    The tool and hook status routes do: the pages that poll them show the text
-    in place of the data. Logged with its traceback under the route's own module;
-    ``prefixed`` puts "Failed to <failed_to>: " in front of the error's text.
-    """
-    def decorate(route):
-        @functools.wraps(route)
-        async def answered(*args, **kwargs):
-            try:
-                return await route(*args, **kwargs)
-            except Exception as e:
-                logging.getLogger(route.__module__).exception("Failed to %s: %s", failed_to, e)
-                return {"error": f"Failed to {failed_to}: {e}" if prefixed else str(e)}
-        return answered
-    return decorate
 
 
 def registry_of(request: Request) -> Any:
@@ -286,20 +267,14 @@ class AppContext:
         agent it runs on: a session such a run has not saved yet has an owner in no
         other tracker and not on disk -- and an append to it goes to that run.
 
-        The id is checked first (400): the disk lookup joins it into a path, and
-        a name no session can have names nobody's session. A lookup that FAILS
+        The id is checked first (400), signed in or not. A lookup that FAILS
         refuses (503) rather than reading as "no owner": that read let anybody
         through whenever the store could not be asked. The disk scan walks every
         user directory, so it runs off the event loop.
         """
-        from agent_system.services.session_paths import validate_session_id
-
+        session_id_or_400(sid)
         if current_user is None:
             return
-        try:
-            validate_session_id(sid)
-        except (TypeError, ValueError):
-            raise HTTPException(status_code=400, detail=f"Not a session id: {sid!r}")
         if tracker is None:
             tracker = getattr(self.agent, "_session_tracker", None)
         owner = ((await get_background_job_manager().active_sessions()).get(sid) or {}).get("user_id")

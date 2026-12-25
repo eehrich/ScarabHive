@@ -1,6 +1,6 @@
 """The pages the server serves outside the API, and what it says about itself.
 
-GET /health (version, uptime, package versions), the web UI's pages (``/``,
+GET /health (version, uptime), the web UI's pages (``/``,
 ``/login``, ``/status``), the status bus metrics (``/status/meta``) and the
 favicon.
 
@@ -11,13 +11,11 @@ the generated /docs page.
 """
 from __future__ import annotations
 
-import contextlib
 import functools
 import logging
 import os
 import time
 from datetime import datetime
-from importlib import metadata
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import FileResponse, HTMLResponse
@@ -25,9 +23,8 @@ from fastapi.responses import FileResponse, HTMLResponse
 from agent_system import app_state
 from agent_system.api.app_context import AppContext, app_context
 from agent_system.auth.request_user import running_auth
-from agent_system.paths import PROJECT_ROOT
 from agent_system.tools.status import get_status_metrics
-from agent_system.ui.resources import ui_templates
+from agent_system.ui.resources import STATIC_DIR, ui_templates
 from agent_system.utils import yaml_io
 
 logger = logging.getLogger(__name__)
@@ -50,22 +47,8 @@ def _config_name_version(text: str) -> tuple[str, str]:
     return agent_config.get("name", "AgentSystem"), agent_config.get("version", "unknown")
 
 
-#: The packages GET /health names, as far as they are installed.
-_KEY_PACKAGES = ("fastapi", "uvicorn", "pydantic", "httpx", "openai", "google-genai", "chromadb")
-
-
-@functools.cache
-def _package_versions() -> dict[str, str]:
-    """The versions of the key packages, found once: they cannot change while the process runs."""
-    packages = {}
-    for name in _KEY_PACKAGES:
-        with contextlib.suppress(metadata.PackageNotFoundError):
-            packages[name] = metadata.version(name)
-    return packages
-
-
 # Health check endpoint -- every open web UI tab asks it every 30 s, monitors too, so it parses nothing it parsed
-# before: the config only when its text changed, the package versions once.
+# before: the config only when its text changed.
 @health_router.get("/health")
 def health(ctx: AppContext = Depends(app_context)):
     uptime_seconds = time.time() - app_state.app_start_time if app_state.app_start_time else 0
@@ -77,10 +60,6 @@ def health(ctx: AppContext = Depends(app_context)):
     except Exception as e:
         logger.debug(f"Failed to load config for health check: {e}")
 
-    # Get Python version
-    import sys
-    python_version = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
-
     return {
         "status": "ok",
         "version": version,
@@ -88,8 +67,6 @@ def health(ctx: AppContext = Depends(app_context)):
         "uptime_seconds": round(uptime_seconds, 2),
         "boot_id": app_state.boot_id,  # this start's: a new one means the process was restarted
         "timestamp": datetime.now().isoformat(),
-        "python_version": python_version,
-        "packages": dict(_package_versions())
     }
 
 
@@ -143,7 +120,7 @@ async def status_meta(request: Request):
 
 @favicon_router.get("/favicon.ico")
 async def favicon():
-    favicon_path = PROJECT_ROOT / "static" / "favicon.ico"
+    favicon_path = STATIC_DIR / "favicon.ico"
     if favicon_path.exists():
         return FileResponse(favicon_path)
     else:

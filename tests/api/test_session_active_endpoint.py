@@ -1154,6 +1154,19 @@ async def test_a_job_the_sessions_agent_does_not_run_leaves_its_old_live_state_u
 
 
 @pytest.mark.asyncio
+async def test_a_write_that_holds_the_session_leaves_a_finished_runs_live_state_unread(tmp_path):
+    """An append or /undo takes the session's lock for a moment, and is no run."""
+    manager, session_id = await _saved_session(tmp_path)
+    agent = await _agent_running(session_id, "r-old", [ChatMessage(role="user", content="left over")])
+    await agent._session_tracker.release_session_lock(session_id, "r-old")
+    assert await agent._session_tracker.acquire_session_lock(session_id, "undo-1", writer=True)
+    answer = await session_endpoints.get_session(
+        session_id, current_user=_User("ada"), session_manager=manager,
+        default_agent=None, tool_registry=_Registry(an_agent=agent))
+    assert [m["content"] for m in answer["messages"]] == ["the turn before", "answered that one"]
+
+
+@pytest.mark.asyncio
 async def test_a_message_taken_in_at_the_runs_end_is_in_what_a_load_is_served():
     """_finalize_request takes in messages appended too late for the run, after the live copy
     was taken at its final -- and a load is served that copy until the run's job has ended."""

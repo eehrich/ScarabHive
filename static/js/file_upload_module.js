@@ -5,27 +5,11 @@
   let selectedFiles = [];
   const MAX_FILE_SIZE = 20 * 1024 * 1024; // 20MB default
   
-  // Supported file formats by type
-  const SUPPORTED_FORMATS = {
-    image: ['image/jpeg', 'image/jpg', 'image/png', 'image/gif', 'image/webp'],
-    audio: ['audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/x-wav', 'audio/ogg', 'audio/flac', 'audio/webm', 'audio/m4a', 'audio/x-m4a'],
-    text: ['text/plain', 'text/markdown', 'text/csv', 'application/json', 'application/xml', 'text/html', 'text/x-python', 'text/javascript', 'text/css']
-  };
-  
-  // File extensions for fallback detection
-  const EXTENSION_MAP = {
-    // Images
-    '.jpg': 'image', '.jpeg': 'image', '.png': 'image', '.gif': 'image', '.webp': 'image',
-    // Audio
-    '.mp3': 'audio', '.wav': 'audio', '.ogg': 'audio', '.flac': 'audio', '.m4a': 'audio', '.webm': 'audio',
-    // Text
-    '.txt': 'text', '.md': 'text', '.csv': 'text', '.json': 'text', '.xml': 'text', 
-    '.html': 'text', '.htm': 'text', '.py': 'text', '.js': 'text', '.ts': 'text',
-    '.css': 'text', '.yaml': 'text', '.yml': 'text', '.log': 'text', '.ini': 'text',
-    '.cfg': 'text', '.conf': 'text', '.sh': 'text', '.bat': 'text', '.ps1': 'text',
-    '.sql': 'text', '.r': 'text', '.java': 'text', '.c': 'text', '.cpp': 'text',
-    '.h': 'text', '.hpp': 'text', '.rs': 'text', '.go': 'text', '.rb': 'text'
-  };
+  // Extension -> type ('image', 'audio', 'text') of what POST /run takes: it goes by the name too, not by the MIME type.
+  const TYPE_OF = new Map(
+    Object.entries(JSON.parse(document.getElementById('fileInput')?.dataset.extensions || '{}'))
+      .flatMap(([type, extensions]) => extensions.map((extension) => [extension, type])),
+  );
 
   function formatFileSize(bytes) {
     if (bytes === 0) return '0 Bytes';
@@ -36,20 +20,9 @@
   }
   
   function getFileType(file) {
-    // Try MIME type first
-    if (file.type) {
-      for (const [type, mimes] of Object.entries(SUPPORTED_FORMATS)) {
-        if (mimes.includes(file.type)) {
-          return type;
-        }
-      }
-    }
-    
-    // Fallback to extension
-    const ext = '.' + file.name.split('.').pop().toLowerCase();
-    return EXTENSION_MAP[ext] || null;
+    return TYPE_OF.get('.' + file.name.split('.').pop().toLowerCase()) || null;
   }
-  
+
   function getFileIcon(fileType) {
     const name = { image: 'image', audio: 'music', text: 'file-text' }[fileType] || 'paperclip';
     return `<svg class="pk-icon" aria-hidden="true"><use href="/static/kit/icons.svg#${name}"/></svg>`;
@@ -188,8 +161,7 @@
       return;
     }
     
-    // Update file input to accept more types
-    fileInput.accept = 'image/*,audio/*,.txt,.md,.csv,.json,.xml,.html,.py,.js,.ts,.css,.yaml,.yml,.log';
+    fileInput.accept = [...TYPE_OF.keys()].join();
     // a button reachable with the keyboard opens the hidden input's picker
     document.getElementById('attachButton').addEventListener('click', () => fileInput.click());
 

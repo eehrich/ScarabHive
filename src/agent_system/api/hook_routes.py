@@ -1,20 +1,16 @@
 """Hook Introspection Endpoints: the registered hooks (GET /hooks, /hooks/{hook_name}) and their
 execution statistics (/hooks/stats/all, /hooks/stats/{hook_name}).
 
-Read from the hook registry (agent_system.hooks) at call time; a failure answers
-200 with ``{"error": ...}``.
+Read from the hook registry (agent_system.hooks) at call time.
 """
 from __future__ import annotations
 
 from fastapi import APIRouter
 
-from agent_system.api.app_context import errors_as_200
-
 router = APIRouter()
 
 
 @router.get("/hooks")
-@errors_as_200("list hooks", prefixed=False)
 async def list_hooks(hook_type: str | None = None):
     """List all registered hooks, optionally filtered by type."""
     from agent_system.hooks import get_hook_registry
@@ -28,7 +24,6 @@ async def list_hooks(hook_type: str | None = None):
 
 
 @router.get("/hooks/{hook_name}")
-@errors_as_200("get hook info", prefixed=False)
 async def get_hook_info(hook_name: str):
     """Get detailed information about a specific hook."""
     from agent_system.hooks import get_hook_registry
@@ -41,7 +36,6 @@ async def get_hook_info(hook_name: str):
 
 
 @router.get("/hooks/stats/all")
-@errors_as_200("get hooks stats", prefixed=False)
 async def get_all_hooks_stats():
     """Get execution statistics for all hooks."""
     from agent_system.hooks import get_hook_registry
@@ -58,7 +52,6 @@ async def get_all_hooks_stats():
 
 
 @router.get("/hooks/stats/{hook_name}")
-@errors_as_200("get hook stats", prefixed=False)
 async def get_hook_stats(hook_name: str):
     """Get execution statistics for a specific hook."""
     from agent_system.hooks import get_hook_registry

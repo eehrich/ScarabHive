@@ -6,7 +6,7 @@ last save wins. What keeps them apart is here, shared by the run routes
 commands (chat_routes):
 
 - session presence (core/session_presence/), across processes:
-  ``claim_session``, ``hold_fresh_session``, ``let_go``;
+  ``claim_session``, ``let_go``;
 - the agent's session lock, inside this process, for a write no run makes:
   ``beside_the_runs``, ``held_for_a_write``;
 - the writes themselves: ``append_and_persist``,
@@ -116,19 +116,6 @@ async def _read_back(owner_agent: Any, user_id: str, sid: str) -> None:
         await app_state.session_service.load_and_restore_session(owner_agent, user_id, sid)
     except (OSError, ValueError) as exc:
         raise HTTPException(status_code=409, detail=f"Session {sid} could not be read ({type(exc).__name__})") from exc
-
-
-def hold_fresh_session(target_agent: Any, sid: str, user_id: str) -> Optional[str]:
-    """Hold a session the running request just created: nothing to re-read
-    (its conversation lives in this process) and no one to refuse."""
-    presence = presence_for(getattr(target_agent, "system_config", None))
-    if presence is None:
-        return None
-    try:
-        return sid if presence.hold(sid, user_id, target_agent.name) else None
-    except SessionBusy as busy:
-        logging.getLogger(__name__).warning("%s; this run keeps it unheld", busy)
-        return None
 
 
 def let_go(target_agent: Any, sid: Optional[str], user_id: str) -> None:
@@ -263,9 +250,8 @@ async def resolve_agent_for_request(
     Runs started with an agent_name execute on that registered agent; their
     per-request state (mid-run append queue, request→session mapping) lives on
     that instance, not on the global default agent. Falls back to the default
-    agent when the job is unknown, names the default placeholder, or its agent
-    cannot be resolved. ``agent_name`` names the agent for a run that has no job
-    (a /run with files, a sub-agent's session), when the caller knows it.
+    agent when the job is unknown or its agent cannot be resolved. ``agent_name`` names the agent for a run
+    that has no job (a sub-agent's), when the caller knows it.
     """
     try:
         job = await job_manager.get_job(request_id)
@@ -273,12 +259,11 @@ async def resolve_agent_for_request(
         job = None
     agent_name = getattr(job, "agent_name", None) or agent_name
     if not agent_name:
-        # Neither a job nor the caller names it -- a /run with files streams inline and makes no job: the agent
-        # running it says so itself, so a message the chat sends meanwhile reaches that run.
+        # Neither a job nor the caller names it (a sub-agent's run): the agent running it says so itself
         running = job_manager.agent_running(request_id)
         if running is not None:
             return running
-    if registry is not None and agent_name and agent_name not in ("default", default_agent.name):
+    if registry is not None and agent_name and agent_name != default_agent.name:
         try:
             return registered_agent(registry, agent_name)
         except Exception:
@@ -313,8 +298,7 @@ async def append_and_persist(owner_agent: Any, sid: str, content: str, user_id: 
     # Another append or /undo holding the session is no run: waited for below (beside_the_runs).
     if running and running.get("request_id") and not owner_agent._session_tracker.held_by_a_writer(sid):
         run_id = running["request_id"]
-        # `entry_agent`, not owner_agent: a job on "default" runs on the app's default agent,
-        # and owner_agent is the agent of the request the caller named -- its last run.
+        # `entry_agent`, not owner_agent: that is the agent of the session's last run
         run_agent = await resolve_agent_for_request(run_id, job_manager, app_state.app_registry, entry_agent,
                                                     agent_name=running.get("agent_name"))
         if await run_agent.append_user_message(run_id, content):

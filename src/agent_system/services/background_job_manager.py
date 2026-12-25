@@ -83,6 +83,7 @@ class BackgroundJob:
     # place (``follow``), and nobody takes anything out.
     events: deque[Any] = field(default_factory=deque)
     status: JobStatus = JobStatus.RUNNING
+    # A detached run's answer, for the status endpoint
     result: Optional[dict[str, Any]] = None
     error_message: Optional[str] = None
     created_at: float = field(default_factory=time.time)
@@ -110,12 +111,9 @@ class BackgroundJob:
         """Over without an answer and not cancelled: it failed, or its stream ended without one (a run that
         reports its failure as an error event ends normally). What a caller's ``rerun_ended`` starts again."""
         return self.status not in (JobStatus.RUNNING, JobStatus.CANCELLED) and not self.answered
-    # A mirror of a run someone else collects (POST /run): pages follow it like any job, but the answer goes to that
-    # caller -- once it is over, the status endpoint does not offer it as proof that the caller got it.
+    # The caller waits for the run's answer (POST /run). Pages follow it like any job, but once it is over, the
+    # status endpoint does not offer it as proof that the caller got the answer.
     mirror: bool = False
-    # The task the run itself is in, where ``task`` is only a mirror's relay: what a forced cancel ends. None on
-    # a mirror: a forced cancel cannot end its run.
-    run_task: Optional[asyncio.Task[Any]] = None
     # How many events the run has sent, the ones the buffer dropped included. Event number n (from 0) is the one a
     # reader at ``n`` gets next: a client that has seen the first N asks from N on.
     events_emitted: int = 0
@@ -182,6 +180,8 @@ class BackgroundJobManager:
     MAX_EVENT_BUFFER = 1000
     # Seconds a finished job keeps all of them; see _cleanup_old_jobs
     COMPLETED_JOB_TTL = 300
+    # Seconds a detached run's answer waits whole for whoever polls for it
+    RESULT_KEPT = 24 * 3600
     
     def __init__(self) -> None:
         self._jobs: dict[str, BackgroundJob] = {}
@@ -231,7 +231,8 @@ class BackgroundJobManager:
                 logger.warning(f"Error in job cleanup: {e}")
     
     async def _cleanup_old_jobs(self) -> None:
-        """Finished jobs past COMPLETED_JOB_TTL keep only how their run ended.
+        """Finished jobs past COMPLETED_JOB_TTL keep only how their run ended; what the tool calls of a detached run
+        returned goes RESULT_KEPT after its end, read or not: a reader whose answer got lost asks again.
 
         The job itself stays until the process ends: a job queue's retry reconnects under the same id long after and
         reads the run's answer, and would start the whole run again with the job gone.
@@ -245,6 +246,9 @@ class BackgroundJobManager:
                         and now - job.completed_at > self.COMPLETED_JOB_TTL
                         and job.sse_client_count == 0):   # not under a reader's feet
                     _keep_only_the_end(job.events)
+                    if job.result is not None and now - job.completed_at > self.RESULT_KEPT:
+                        for call in job.result.get("calls") or []:
+                            call.pop("result", None)
     
     async def create_job(
         self,
@@ -400,11 +404,9 @@ class BackgroundJobManager:
         if job is not None and force_timeout > 0:
             logger.info("[BACKGROUND_JOB] Waiting up to %ss for %s to end", force_timeout, request_id)
             await asyncio.wait({job.task}, timeout=force_timeout)
-            # A mirror's own task is only its relay: ending it stops the pages that follow the run, not the run
-            run = job.run_task or (None if job.mirror else job.task)
-            if job.status == JobStatus.RUNNING and run is not None:
+            if job.status == JobStatus.RUNNING:
                 logger.warning("[BACKGROUND_JOB] Force-cancelling the run of %s", request_id)
-                run.cancel()
+                job.task.cancel()
 
         return cancelled or bool(stopped)
 
@@ -419,7 +421,7 @@ class BackgroundJobManager:
 
     async def cancel_session(self, session_id: str) -> list[str]:
         """Cancel every run of ``session_id`` in this process that has not answered yet -- its background jobs, and
-        the requests an agent runs for it inline (a /run with files is no job) -- and return their request ids.
+        the requests an agent runs for it without one (a sub-agent's) -- and return their request ids.
 
         For a deleted session: those runs would answer for nothing, since the session manager writes a deleted
         session no more. A run past its answer is not cancelled: it only finishes, and a cancel would take its
@@ -473,7 +475,7 @@ class BackgroundJobManager:
 
     def agent_running(self, request_id: str) -> Any:
         """The Agent server of this process that runs ``request_id`` now, or None. For a run no job names
-        the agent of -- a /run with files streams inline: a message appended to it has to reach that agent."""
+        the agent of (a sub-agent's): a message appended to it has to reach that agent."""
         for server in self._agent_servers():
             try:
                 if request_id in server._request_manager.get_active_requests():
@@ -487,8 +489,7 @@ class BackgroundJobManager:
         that is the caller's.
 
         From the jobs, each under both names of its session -- by ``session_id`` alone a session its run made looks
-        idle for the whole first turn -- and from the agent servers' session locks: a ``/run`` with files is no job,
-        nor is a sub-agent's run. Such an entry's ``user_id`` comes from the session's metadata and is None where the
+        idle for the whole first turn -- and from the agent servers' session locks: a sub-agent's run is no job. Such an entry's ``user_id`` comes from the session's metadata and is None where the
         run named no user. A job's entry wins.
         """
         from agent_system.servers.agent.components.status_forwarding import said_by
@@ -564,8 +565,7 @@ class BackgroundJobManager:
     
     def unread_for(self, request_id: str) -> Optional[float]:
         """Seconds no stream has read the job ``request_id`` (0.0 while one does);
-        None when there is no such job (a run streamed inline, as POST /run with
-        files is: it is read for as long as it runs)."""
+        None when there is no such job (a run its caller reads itself, for as long as it runs)."""
         job = self._jobs.get(request_id)
         if job is None:
             return None

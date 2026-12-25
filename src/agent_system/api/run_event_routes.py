@@ -29,7 +29,8 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import aclosing
 from pathlib import Path
 from typing import Any
 
@@ -100,6 +101,37 @@ async def _next_or_stop(queue: asyncio.Queue, wait: float) -> Any:
     return _STOPPING if done else None
 
 
+async def _kept_alive(lines: AsyncGenerator[str | None]) -> AsyncIterator[str]:
+    """``lines``, None being a round without one: a keepalive goes out once none did for KEEPALIVE_S."""
+    said = time.monotonic()
+    async with aclosing(lines):
+        async for line in lines:
+            if line is None and time.monotonic() - said < KEEPALIVE_S:
+                continue
+            said = time.monotonic()
+            yield ": keepalive\n\n" if line is None else line
+
+
+class _Told:
+    """How far each run has been told on one stream. A step kept as its run ended is read from the store after the end
+    went out by the bus (core/turn_runs.py: the end is not held up for a step still being written): sent after it, it
+    would put the run back to work for a client that has let it go."""
+
+    def __init__(self) -> None:
+        self._up_to: dict[str, int] = {}
+
+    def news(self, kept: dict[str, Any]) -> bool:
+        """Whether a kept event is news of its run; counted as told if so."""
+        run_id, seq = kept["run_id"], kept.get("seq") or 0
+        if kept.get("type") not in BEGINS and seq < self._up_to.get(run_id, 0):
+            return False
+        self._up_to.pop(run_id, None)
+        self._up_to[run_id] = seq       # the run told last stands last
+        while len(self._up_to) > TOLD_RUNS:
+            del self._up_to[next(iter(self._up_to))]
+        return True
+
+
 def _line(event: dict[str, Any]) -> str:
     """One event as SSE. A heartbeat is not kept (no ``cursor``) and carries no ``id``: the browser's Last-Event-ID
     stays at the last kept event, the one a reconnect reads on from."""
@@ -165,7 +197,19 @@ async def agent_runs_stream(request: Request, after: str = Query(default="", max
     store, bus = await asyncio.to_thread(run_event_store), run_event_bus()
     last = request.headers.get("last-event-id") or after
 
-    async def stream() -> AsyncIterator[str]:
+    told_last: dict[str, Any] = {"sessions.changed": None, "marks.changed": {}}
+
+    async def changes() -> AsyncIterator[str]:
+        """The versions of the session list (a stat of the mark every process sets, session_index.LIST_MARK) and of the
+        followed marks, where they are not what was told last."""
+        versions = {"version": list_version(*sessions) if sessions is not None else None,
+                    "marks": await asyncio.to_thread(mark_versions, followed) if followed else {}}
+        for kind, (name, now) in zip(told_last, versions.items()):
+            if now != told_last[kind]:
+                told_last[kind] = now
+                yield _line({"type": kind, name: now})
+
+    async def stream() -> AsyncGenerator[str | None]:
         # Subscribed here, not in the handler: a response whose body is never
         # started (the client left first) never runs this generator's finally,
         # and its queue stayed subscribed, filling, for the life of the process.
@@ -182,35 +226,15 @@ async def agent_runs_stream(request: Request, after: str = Query(default="", max
             yield "retry: 3000\n\n"
             if snapshot is not None:
                 yield f"data: {json.dumps({'type': 'runs.snapshot', 'runs': snapshot}, ensure_ascii=False)}\n\n"
-            # The version of the session list, once now and then whenever a tail finds a newer one: a stat of the
-            # mark every process sets (session_index.LIST_MARK). Also on a reconnect -- the client compares it with
-            # the list it shows, so what changed while it was away arrives too.
-            listed = list_version(*sessions) if sessions is not None else None
-            if listed is not None:
-                yield _line({"type": "sessions.changed", "version": listed})
-            marked = await asyncio.to_thread(mark_versions, followed) if followed else {}
-            if marked:
-                yield _line({"type": "marks.changed", "marks": marked})
-            # How far each run has been told on this stream. A step kept as its run ended is read from the store
-            # after the end went out by the bus (core/turn_runs.py: the end is not held up for a step still being
-            # written): sent after it, it would put the run back to work for a client that has let it go.
-            told_to: dict[str, int] = {}
-
-            def tell(kept: dict[str, Any]) -> bool:
-                """Whether a kept event is news of its run on this stream; counted as told if so."""
-                run_id, seq = kept["run_id"], kept.get("seq") or 0
-                if kept.get("type") not in BEGINS and seq < told_to.get(run_id, 0):
-                    return False
-                told_to.pop(run_id, None)
-                told_to[run_id] = seq       # the run told last stands last
-                while len(told_to) > TOLD_RUNS:
-                    del told_to[next(iter(told_to))]
-                return True
-
+            # Also on a reconnect: the client compares them with what it shows, so what changed while it was away
+            # arrives too.
+            async for line in changes():
+                yield line
+            told = _Told()
             for event in missed:
-                tell(event)
+                told.news(event)
                 yield _line(event)
-            tailed = said = time.monotonic()
+            tailed = time.monotonic()
             beat_after = time.time()
             # The kept events the bus brought before the store was read up to them. ``seen`` is how far the store
             # has been read, and only reading it moves it: moved by an event of this process, an earlier one of
@@ -223,12 +247,10 @@ async def agent_runs_stream(request: Request, after: str = Query(default="", max
                 if event is not None and event.get("who") == who:
                     cursor = event.get("cursor")
                     if cursor is None:      # a heartbeat: not kept, only passed on
-                        said = time.monotonic()
                         yield _line(event)
                     elif cursor > seen:
                         early.add(cursor)
-                        if tell(event):
-                            said = time.monotonic()
+                        if told.news(event):
                             yield _line(event)
                 if time.monotonic() - tailed >= TAIL_S:
                     # What other processes wrote since: their events in the order they were kept, and a sign of
@@ -242,37 +264,22 @@ async def agent_runs_stream(request: Request, after: str = Query(default="", max
                     asked = time.time()
                     beats = await asyncio.to_thread(store.beats, who, beat_after)
                     beat_after = asked
-                    told = {kept["run_id"] for kept in written}     # an event says that its run is alive
                     for kept in written:
                         seen = kept["cursor"]
-                        if seen in early or not tell(kept):   # the bus was the faster one, or is past it
-                            continue
-                        said = time.monotonic()
-                        yield _line(kept)
+                        if seen not in early and told.news(kept):   # else the bus was the faster one, or is past it
+                            yield _line(kept)
                     early = {cursor for cursor in early if cursor > seen}
+                    alive = {kept["run_id"] for kept in written}     # an event says that its run is alive
                     for beat in beats:
-                        if beat["run_id"] not in told:
-                            said = time.monotonic()
+                        if beat["run_id"] not in alive:
                             yield _line(beat)
-                    version = list_version(*sessions) if sessions is not None else None
-                    if version != listed:
-                        listed = version
-                        said = time.monotonic()
-                        yield _line({"type": "sessions.changed", "version": version})
-                    if followed:
-                        now_marked = await asyncio.to_thread(mark_versions, followed)
-                        if now_marked != marked:
-                            marked = now_marked
-                            said = time.monotonic()
-                            yield _line({"type": "marks.changed", "marks": marked})
-                if time.monotonic() - said >= KEEPALIVE_S:
-                    said = time.monotonic()
-                    yield ": keepalive\n\n"
+                    async for line in changes():
+                        yield line
+                yield None
         finally:
             bus.unsubscribe(queue)
 
-    return sse_response(stream(), media_type="text/event-stream",
-                        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    return sse_response(_kept_alive(stream()))
 
 
 @router.get("/{run_id}/events")

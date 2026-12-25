@@ -107,7 +107,7 @@ def attended_stream_of(request_id: str, grace: float = 0.0) -> Optional[str]:
     outlives the run above it asks no one, whatever that run's client was -- and
     neither does a run that goes on as a job nobody has read for ``grace``
     seconds (the tab was closed; a reload reads it again within moments). A run
-    streamed inline, with no job, is read for as long as it runs.
+    with no job is read by its caller for as long as it runs.
     """
     if not request_id:
         return None

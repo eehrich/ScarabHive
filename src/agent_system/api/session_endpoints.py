@@ -21,10 +21,10 @@ from agent_system.auth.session_access import viewer
 from agent_system.auth.models import User
 from agent_system.auth.dependencies import get_current_active_user, get_optional_user
 from agent_system.auth.request_user import running_auth
-from agent_system.api.app_context import NotAnAgent, registered_agent
+from agent_system.api.app_context import NotAnAgent, chat_agent, registered_agent
 from agent_system.api.dependencies import get_session_manager, get_agent_optional, get_tool_registry
 from agent_system.api.json_answer import json_answer
-from agent_system.api.session_http import session_errors_as_http
+from agent_system.api.session_http import path_session_id_or_400, session_errors_as_http, session_id_or_400
 from agent_system.api.session_listing_routes import (  # noqa: F401 -- re-exported: the names tests and callers import
     _DESCENDANT_READS_AT_ONCE,
     SessionFolderChoice,
@@ -48,17 +48,17 @@ from agent_system.api.session_live import (  # noqa: F401 -- re-exported, as abo
 )
 from agent_system.api.session_writes import resolve_agent_for_request
 from agent_system.core import background_runs
-from agent_system.core.session_ids import is_session_id
 from agent_system.core.session_presence import presence_for
 from agent_system.file_rewind import forget_session_files
 from agent_system.services.background_job_manager import get_background_job_manager
+from agent_system.services.session_edits import RESERVED_METADATA
 from agent_system.services.session_index import extract_parent_id
 from agent_system.services.session_manager import DEFAULT_TITLE
 from agent_system.services.session_store import SessionDeletedError, SessionNotFoundError, SessionPermissionError
 
 logger = logging.getLogger(__name__)
 
-session_router = APIRouter(prefix="/api/sessions", tags=["sessions"])
+session_router = APIRouter(prefix="/api/sessions", tags=["sessions"], dependencies=[Depends(path_session_id_or_400)])
 
 #: How many session ids one ``/active`` poll may ask about. The sidebar asks for
 #: what it shows -- roots plus the children of expanded nodes -- and a tree that
@@ -70,8 +70,8 @@ _ACTIVE_IDS_LIMIT = 200
 class CreateSessionRequest(BaseModel):
     """Request model for creating a session."""
     title: str = DEFAULT_TITLE
-    agent_name: str = "basic_agent"
-    llm_profile: str = "default"
+    agent_name: Optional[str] = None    # the entry agent
+    llm_profile: Optional[str] = None   # the agent's own
     session_id: Optional[str] = None
 
 
@@ -128,16 +128,21 @@ async def create_session(
 
     # Determine user_id: use username if authenticated, otherwise "anonymous"
     user_id = viewer(current_user)
+    if request.session_id is not None:
+        session_id_or_400(request.session_id)
+    agent = chat_agent(http_request, request.agent_name)
+    agent_name = request.agent_name or getattr(agent, "name", None) or "agent"
     # The session's user is who will run its agent: the account, or "anonymous".
-    _refuse_gated_agent(http_request, request.agent_name,
+    _refuse_gated_agent(http_request, agent_name,
                         current_user if current_user is not None else user_id)
 
     try:
         session = await session_manager.create_session(
             user_id=user_id,
             title=request.title,
-            agent_name=request.agent_name,
-            llm_profile=request.llm_profile,
+            agent_name=agent_name,
+            llm_profile=request.llm_profile or getattr(
+                getattr(agent, "agent_config", None), "default_llm_profile", None) or "default",
             session_id=request.session_id
         )
 
@@ -213,8 +218,7 @@ async def list_active_sessions(
     neither names a user does this fall back to whose directory the session file
     sits in. Without that, this would be the one route here that answers about a
     session it never established belongs to the asker, and it hands out a
-    ``request_id`` that ``POST /api/requests/{id}/cancel`` acts on -- an endpoint
-    that, today, checks no ownership of its own.
+    ``request_id`` of somebody's run.
 
     ``answered`` marks a run that has sent its answer and is only finishing.
     ``cancel_session`` spares those deliberately (cancelling one takes its
@@ -224,9 +228,7 @@ async def list_active_sessions(
     ``attachable`` says whether a client may follow this run's stream: a
     background job, or a sub-agent's run while it works -- it has no job, but
     it keeps what it says itself (status_forwarding.RunSaid), and /events
-    follows that, whether or not its caller's turn still runs. A ``/run``
-    carrying files has no job -- it is reported (the sidebar marks it), but
-    /events refuses it, which would read to the viewer as a lost connection.
+    follows that, whether or not its caller's turn still runs.
 
     ``elsewhere`` marks a run this process is not the one running: a woken
     session, working in its own ``agent-cli`` process. It carries no
@@ -408,7 +410,6 @@ async def _carry_title_to_run(session_id: str, user_id: str, title: str, registr
     info = (await jobs.active_sessions()).get(session_id)
     if not info or info.get("user_id") != user_id:
         return False
-    # A run started without an agent name has "default" on its job
     agent = await resolve_agent_for_request(info.get("request_id"), jobs, registry, default_agent,
                                             info.get("agent_name"))
     tracker = getattr(agent, "_session_tracker", None)
@@ -453,6 +454,12 @@ async def update_session(
     user_id = viewer(current_user)
 
     from agent_system.services.session_store import SessionNotFoundError
+
+    taken = sorted(RESERVED_METADATA & set(request.metadata or {}))
+    if taken:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=f"metadata: {', '.join(taken)} cannot be set here"
+                                   + (" -- 'tags' is a field of its own" if "tags" in taken else ""))
 
     with session_errors_as_http(session_id, failed_to="update"):
         # Update title if provided
@@ -504,6 +511,8 @@ async def update_session(
                 session_id,
                 metadata_updates
             )
+        elif request.title is None:
+            await session_manager.load_session(user_id, session_id)     # nothing to change, but whose is it
 
         return {"status": "updated", "session_id": session_id}
 
@@ -525,8 +534,6 @@ async def delete_session(
     refuses the delete (409); ``force`` deletes all the same.
     """
     user_id = viewer(current_user)
-    if not is_session_id(session_id):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Not a session id: {session_id!r}")
     jobs = get_background_job_manager()
 
     with session_errors_as_http(session_id, failed_to="delete"):
@@ -609,7 +616,7 @@ async def restore_session(
     current_user: User = Depends(get_current_active_user),
     session_manager=Depends(get_session_manager),
 ):
-    """Restore a session to the agent for continuation."""
+    """Whether a session is there to go on with, and what it holds; its next run loads it."""
     # session_manager injected via dependency
 
     with session_errors_as_http(session_id, failed_to="restore"):

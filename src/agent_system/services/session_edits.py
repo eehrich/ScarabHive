@@ -27,6 +27,8 @@ logger = logging.getLogger(__name__)
 
 #: The metadata fields SessionIndex.row carries: an update of one of them is written to the index too.
 _INDEXED_METADATA = frozenset({"message_count", "last_agent_response", "tags", "folder", "category"})
+#: The metadata the server itself reads, each with a writer that knows its form: not a caller's to set freely.
+RESERVED_METADATA = _INDEXED_METADATA | {"parent_session", "sub_agents"}
 
 #: How stale a session's index row may get, in seconds, through writes that only touch the session (a sub-agent's
 #: status). The list sorts and the archive ages by the row's time, so such a write must reach it, but not each

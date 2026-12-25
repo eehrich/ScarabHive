@@ -1,10 +1,11 @@
 """The FastAPI application: ``build_app`` and ``run()``.
 
-``build_app`` loads the configuration, bootstraps the tool servers, sets up
-logging, authentication and the middleware, registers the lifespan, and
-includes the routers. The app's own routes live in ``api/*_routes.py`` and
-share an ``AppContext`` (api/app_context.py) that build_app stores on
-``app.state.context``; the API's shared services are in ``app_state``.
+``build_app`` calls the steps above it in an order that matters (logging, the
+signing key, the tool servers, the guards around the routes); ``_lifespan``
+starts what needs a running loop and takes it down again. The app's own routes
+live in ``api/*_routes.py`` and share an ``AppContext`` (api/app_context.py)
+that build_app stores on ``app.state.context``; the API's shared services are
+in ``app_state``.
 """
 from __future__ import annotations
 
@@ -12,9 +13,11 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import logging
 import os
+import secrets
 import sys
 import time
 import types
+import uuid
 from datetime import datetime
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -40,7 +43,10 @@ from .api.app_context import AppContext
 from .api.endpoints import router as api_router
 from .ui.resources import STATIC_DIR, revalidated
 from .ui.routes import router as ui_router
+from .core.cancellation import SHUTDOWN, SHUTDOWN_FORCE_SECONDS, get_cancellation_manager, shutdown_window
+from .core.session_presence import presence_for
 from .tools.base import ToolServerRegistry
+from .utils import memory_profiling, profiling
 from .utils.logging import setup_role_logging, unblock_console
 from .tools.integration import initialize_tools, shutdown_tools
 from .llm.batch.initialization import init_batch_system, shutdown_batch_system
@@ -49,6 +55,9 @@ from .llm.batch.initialization import init_batch_system, shutdown_batch_system
 from .run_events import run_event_store
 from .services import ConfigService, ToolServerService
 from .services.background_job_manager import get_background_job_manager
+from .services.session_archive import SessionArchive
+
+logger = logging.getLogger(__name__)
 
 
 def __getattr__(name: str) -> Any:
@@ -108,20 +117,9 @@ from .api.run_start import (  # noqa: E402,F401
 from .api.session_writes import resolve_agent_for_request  # noqa: E402,F401
 
 
-#: Workers in the asyncio default executor — every `asyncio.to_thread` and
-#: `run_in_executor(None, ...)` in this process shares them, and there are ~68
-#: such call sites across the plugins (session persistence, context_engineer
-#: compaction, memory, todo, terminal, the usage tracker's SQLite write).
-#:
-#: NOT derived from the CPU count. Python's default, min(32, cpu_count + 4), is
-#: sized for CPU-bound work; these threads are almost all BLOCKING I/O and
-#: spend their time waiting, not computing. On the production container
-#: (2 cores) that formula yielded SIX workers for the whole API. With a dozen
-#: sub-agents finishing calls at once, every post_llm_call hook queued for a
-#: slot — and the usage write holds one for up to its 10 s SQLite busy_timeout,
-#: twice the hook's own 5 s limit. Measured 2026-09-01: "Hook
-#: 'context_usage_tracker.track_usage' timed out after 5.0s" while the CPU sat
-#: at 94 % idle, and an admin panel answered in ten seconds.
+#: Workers in the asyncio default executor, which every `asyncio.to_thread` and `run_in_executor(None, ...)` in this
+#: process shares. Not Python's default, min(32, cpu_count + 4): that is sized for CPU-bound work, and these threads
+#: almost all wait for I/O -- on two cores the hooks would queue for one of six workers until they time out.
 ASYNC_EXECUTOR_MAX_WORKERS = 32
 
 
@@ -138,19 +136,11 @@ def _build_default_executor() -> ThreadPoolExecutor:
 from .llm.capabilities import capability_model_name  # noqa: E402,F401
 
 
-static_path = STATIC_DIR
-
-
 async def _stop_runs_at(stop: asyncio.Event) -> None:
     """Once ``stop`` is set (app_state.shutdown_event, set as the stop signal arrives): cancel every run with the
     reason SHUTDOWN. Each ends at its next step while uvicorn still waits for the open requests -- a /run waiting for
-    its answer gets it -- and its caller resumes it rather than count it cancelled. Left to the shutdown after uvicorn's
-    wait, the runs worked on into the tools that shutdown takes away, and the task cancels that stopped parts of them
-    (a machine run's stop, the event loop's end) reached no token: the code around a cut call took it for a failure
-    and called again."""
+    its answer gets it -- and its caller resumes it rather than count it cancelled."""
     await stop.wait()
-    from .core.cancellation import SHUTDOWN, SHUTDOWN_FORCE_SECONDS, get_cancellation_manager
-
     cancellation = get_cancellation_manager()
     # first: a run starting in between is not missed by the cancel below. Forced soon: a tool call that does not
     # look at its token is cut within shutdown_window, while uvicorn still waits for the request it answers.
@@ -170,7 +160,7 @@ def _build_entry_agent(entry_name: Optional[str], config, registry, session_serv
     try:
         return entry_agent(entry_name, config, registry, session_service)
     except NotAnAgent as e:
-        logging.getLogger(__name__).warning(
+        logger.warning(
             "%s\nThe API runs a generic entry agent from plugins.default_config; default_agent in the config names "
             "the one to run.", e)
     entry_name = entry_name or "agent"
@@ -180,7 +170,7 @@ def _build_entry_agent(entry_name: Optional[str], config, registry, session_serv
 
     if not (server_cfg and server_cfg.agent_config):
         from .config.models import ToolServerConfig, AgentConfig, ToolConfig
-        logging.getLogger(__name__).warning(
+        logger.warning(
             "plugins.default_config has no agent_config: the generic agent runs on llm_profile 'normal', without tools")
         server_cfg = ToolServerConfig(type="agent", enabled=True,
                             agent_config=AgentConfig(llm_profile="normal", tools=ToolConfig()))
@@ -190,7 +180,7 @@ def _build_entry_agent(entry_name: Optional[str], config, registry, session_serv
         # Only reachable when the name is taken by something that is not an
         # Agent -- registering here would drop that server out of the registry
         # for the rest of the process.
-        logging.getLogger(__name__).error(
+        logger.error(
             "Entry agent '%s' collides with a registered %s -- keeping the registered server",
             entry_name, type(registry.get(entry_name)).__name__
         )
@@ -228,342 +218,360 @@ def _gated_agent_names(config) -> list[str]:
     return sorted(names)
 
 
-def build_app(config_path: Optional[str] = None) -> FastAPI:
-    """Build and configure the FastAPI application."""
-    # Initialize ConfigService and load configuration
-    cfg_path = config_path or _default_config_path()
+def _early_logging() -> None:
+    """Log to the console and logs/api.log until the config is read, so that an error in it reaches the file.
 
-    # Setup early logging BEFORE config loading so YAML errors are captured
-    # This ensures config parsing errors appear in the log file: the one the
-    # shipped config names (logging.file_api), relative to the working
-    # directory as setup_role_logging resolves it -- not the source tree, which
-    # a server or test started elsewhere would otherwise write into.
-    # A working directory the server cannot write to (a service unit without
-    # WorkingDirectory) keeps the console only: a config that writes nothing
-    # relative to it (logging off; auth off or an absolute auth.database_path)
-    # would otherwise not start for want of a file it never asked for.
-    early_handlers: list[logging.Handler] = [logging.StreamHandler()]
-    early_log_file = Path("logs") / "api.log"
+    Relative to the working directory, as setup_role_logging resolves it. Where that cannot be written to
+    (a service unit without WorkingDirectory) the console is enough: the config may not ask for a file at all.
+    """
+    handlers: list[logging.Handler] = [logging.StreamHandler()]
+    log_file = Path("logs") / "api.log"
     try:
-        early_log_file.parent.mkdir(parents=True, exist_ok=True)
-        early_handlers.insert(0, logging.FileHandler(str(early_log_file), encoding="utf-8"))
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        handlers.insert(0, logging.FileHandler(str(log_file), encoding="utf-8"))
     except OSError:
         pass
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",  # Match Uvicorn format
-        handlers=early_handlers,
+        handlers=handlers,
         force=True  # Override any existing config
     )
-    early_logger = logging.getLogger(__name__)
-    early_logger.debug(f"Early logging initialized, loading config from {cfg_path}")
 
-    # Create ConfigService
-    app_state.config_service = ConfigService()
-    config = app_state.config_service.load_config(config_path=cfg_path)
 
-    unblock_console()  # a console that stops reading must not stop the server
-    
-    # Get logger AFTER logging is configured
-    logger = logging.getLogger(__name__)
-    
-    # Log startup marker for log analysis and debugging
-    startup_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+def _banner(*lines: str) -> None:
     logger.info("═" * 80)
-    logger.info(f"║  AgentSystem API Server STARTING - {startup_time}")
-    logger.info(f"║  Version: {config.version}")
-    logger.info(f"║  Config: {cfg_path}")
+    for line in lines:
+        logger.info("║  %s", line)
     logger.info("═" * 80)
 
-    # Store config for lazy batch queue manager initialization
-    # This allows get_batch_queue_manager() to create the manager on first use
-    from .llm.factory import set_batch_config
-    set_batch_config(config)
 
-    # Configure status bus with config values
-    from .tools.status import status_bus
-    if hasattr(config, 'status') and config.status:
-        status_bus.default_queue_maxsize = config.status.queue_maxsize
-        logger.debug(f"Status bus configured: queue_maxsize={config.status.queue_maxsize}")
-
-    # Log configuration status
-    logger.info(f"Loading configuration from: {cfg_path}")
-    if config.llm_system:
-        logger.debug(f"LLM system loaded with {len(config.llm_system.profiles)} profiles")
-    else:
+def _announce_start(config, cfg_path: str) -> None:
+    """Say in the log what starts, and which part of the config is empty."""
+    _banner(f"AgentSystem API Server STARTING - {datetime.now():%Y-%m-%d %H:%M:%S}",
+            f"Version: {config.version}", f"Config: {cfg_path}")
+    if not config.llm_system:
         logger.warning("No llm_system configuration loaded")
-
-    # Count configured servers
-    plugin_count = len(config.plugins.servers) if config.plugins else 0
-    mcp_remote_count = len(config.external_servers.remote_servers) if config.external_servers else 0
-    if plugin_count or mcp_remote_count:
-        logger.debug(f"tool system loaded with {plugin_count} plugins and {mcp_remote_count} remote servers")
+    plugins = len(config.plugins.servers) if config.plugins else 0
+    remote = len(config.external_servers.remote_servers) if config.external_servers else 0
+    if plugins or remote:
+        logger.debug("tool system loaded with %d plugins and %d remote servers", plugins, remote)
     else:
         logger.warning("No plugins or mcp_servers configuration loaded")
 
-    # Initialize centralized initialization service
-    # This handles SessionManager, SessionService, and dependency injection
+
+def _session_archive(config) -> SessionArchive:
+    """Where old conversation trees move to; the panel reaches it whether or not the sweep is enabled."""
+    async def busy_sessions() -> set[str]:
+        """Sessions this process runs right now -- never archive one of those."""
+        return set(await get_background_job_manager().active_sessions())
+
+    settings = config.session_archive
+    return SessionArchive(
+        app_state.session_manager,
+        archive_path=settings.archive_path,
+        retention_days=settings.retention_days,
+        sweep_interval_hours=settings.sweep_interval_hours,
+        first_sweep_delay_seconds=settings.first_sweep_delay_seconds,
+        max_trees_per_sweep=settings.max_trees_per_sweep,
+        presence=presence_for(config),
+        busy_sessions=busy_sessions,
+        backup_retention_days=settings.backup_retention_days,
+        archive=settings.enabled,
+    )
+
+
+async def _start_tools(app: FastAPI, config) -> None:
+    """Start the tool servers and mount what the plugins serve. A failure does not stop the API: it goes to the
+    log and to ``app_state.tools_error``, which GET /tools/status and the System panel show."""
+    app_state.tools_error = None
+    try:
+        await init_batch_system(config, custom_logger=logger)
+
+        tool_integration = await initialize_tools(config, app)
+        tool_integration.servers_bootstrapped = True   # an app built after this one takes them over (_wire_registry)
+        app_state.tool_integration = tool_integration
+        app_state.tool_server_service = ToolServerService(tool_integration, config)
+        from .tools import integration as _tools_mod
+        _tools_mod.tool_integration = tool_integration
+        logger.info("tool integration and services initialized for API")
+
+        from .plugins.web_adapter import plugin_web_registry
+        plugin_web_registry.apply_to_app(app, auth_config=config.auth)
+        logger.info("Plugin web capabilities applied to app with security enforcement")
+    except Exception as e:
+        app_state.tools_error = f"Starting the tools failed: {str(e) or type(e).__name__}"
+        logger.exception("Failed to initialize tool integration for API: %s", e)
+
+
+async def _start_background(app: FastAPI, config) -> list[asyncio.Task]:
+    """What works beside the requests; returns the tasks that the shutdown cancels."""
+    tasks = []
+    archive = app.state.session_archive
+    if config.session_archive.enabled or config.session_archive.backup_retention_days > 0:
+        tasks.append(asyncio.create_task(archive.sweep_loop()))
+        logger.info("SessionArchive sweep loop started: every %.1f h, first in %.0f s",
+                    archive.sweep_interval_hours, archive.first_sweep_delay_seconds)
+    if config.logging.enabled and config.logging.retention_days > 0:
+        from .utils.log_retention import retention_loop
+        tasks.append(asyncio.create_task(retention_loop(config.logging.retention_days)))
+        logger.info("Log retention started: lines are kept %d days", config.logging.retention_days)
+    # Finished jobs keep only how their run ended once COMPLETED_JOB_TTL is past.
+    await get_background_job_manager().start_cleanup_task()
+    return tasks
+
+
+async def _start_profilers() -> None:
+    if profiling.PROFILING_ENABLED:
+        await profiling.start_profiling()
+    if memory_profiling.MEMORY_PROFILING_ENABLED:
+        if not profiling.PROFILING_ENABLED:
+            profiling.setup_profiling_logger()
+        await memory_profiling.start_memory_profiling()
+
+
+async def _stop_profilers() -> None:
+    if profiling.PROFILING_ENABLED:
+        await profiling.stop_profiling()
+    if memory_profiling.MEMORY_PROFILING_ENABLED:
+        await memory_profiling.stop_memory_profiling()
+
+
+async def _shut_down(app: FastAPI, stop_runs: asyncio.Task, background: list[asyncio.Task]) -> None:
+    """Take down what the start built, the tools last. A step that fails is logged and the next one runs: plugin
+    processes that nobody stops outlive the server."""
+    _banner("AgentSystem API Server SHUTTING DOWN")
+    jobs = get_background_job_manager()
+
+    async def end_streams_and_cancel_runs():
+        app_state.shutdown_event.set()
+        await stop_runs  # the runs cancelled, also where no signal set the event (a TestClient's lifespan)
+        await asyncio.sleep(0.1)  # the streams notice and exit
+
+    async def let_the_runs_end():
+        # The cancelled runs end at their next step: let them, before their tools go -- at most until the force of
+        # the stop's cancel has cut what they left running.
+        still = await jobs.settle(shutdown_window(get_cancellation_manager().monitor_interval))
+        if still:
+            logger.warning("%d run(s) still running after the stop; shutting down under them", still)
+
+    async def stop_background():
+        for task in background:
+            task.cancel()
+        await asyncio.gather(*background, return_exceptions=True)
+
+    async def stop_batch_system():
+        await shutdown_batch_system(custom_logger=logger)
+
+    for step in (end_streams_and_cancel_runs, let_the_runs_end, jobs.stop_cleanup_task, stop_background,
+                 app.state.session_archive.stop, _stop_profilers, stop_batch_system, shutdown_tools):
+        try:
+            await step()
+        except Exception:  # noqa: BLE001 - the steps after it still have to run
+            logger.exception("Shutdown: %s failed; going on", getattr(step, "__name__", step))
+    _banner("AgentSystem API Server STOPPED")
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI, config):
+    """Start what needs the running loop, serve, and take it down again."""
+    app_state.app_start_time = time.time()
+    # This start's id, before any request is answered: a caller that watches a run tells by it that the process
+    # answering is not the one that took the run (the pid stays the same across a restart that execs itself).
+    app_state.boot_id = uuid.uuid4().hex
+    # The commit this process starts from: the System panel compares it
+    # with the checked-out one to say a restart would deploy newer code.
+    from .services.system_status import record_start
+    await asyncio.to_thread(record_start)
+
+    asyncio.get_running_loop().set_default_executor(_build_default_executor())
+
+    app_state.shutdown_event = asyncio.Event()
+    stop_runs = asyncio.ensure_future(_stop_runs_at(app_state.shutdown_event))
+    from .api import woken_runs
+
+    try:
+        # A session this API wakes runs its woken turn here, as a job the chat can follow and stop
+        # (api/woken_runs.py). Before the plugins: one rings as it starts; its turn waits for ready() below.
+        woken_runs.install(app)
+
+        # Here, in a thread: opened by its first use it would hold up the loop for as long as another process
+        # writes to its file. The first use tries again if this fails.
+        try:
+            await asyncio.to_thread(run_event_store)
+        except Exception:
+            logger.warning("The run events could not be opened", exc_info=True)
+
+        await _start_tools(app, config)
+
+        # Accounts deleted where the plugins were not built (agent-cli users delete): the plugins,
+        # built now, remove what they hold for them (services/user_data.py).
+        from .services.user_data import finish_pending_removals
+        try:
+            finished = await finish_pending_removals()
+            if finished:
+                logger.info("Removed the plugin data of %d deleted users", finished)
+        except Exception:  # noqa: BLE001 - the app starts all the same; the ledger stays for the next start
+            logger.warning("Removing the plugin data of deleted users failed", exc_info=True)
+
+        background = await _start_background(app, config)
+        woken_runs.ready()
+        _banner("AgentSystem API Server READY - accepting connections")
+        await _start_profilers()
+
+        # The shutdown event is set as the stop signal arrives, not only in the shutdown below: uvicorn runs that
+        # after it waited for the open connections, and a browser's run-events stream ends only on this event.
+        # Here, last: uvicorn listens only once the startup is done, so no stream is open before.
+        from .services.lifecycle import announce_stop
+        undo_announce_stop = announce_stop(app_state.shutdown_event)
+    except BaseException:
+        woken_runs.close()   # a start that fails ends the app as well: nobody woken here, nor elsewhere
+        stop_runs.cancel()
+        raise
+
+    try:
+        yield
+    except BaseException:
+        stop_runs.cancel()
+        raise
+    finally:
+        undo_announce_stop()  # the signal handlers as they were, also when the app ends by an error
+        woken_runs.close()    # nobody woken from here on, in this process or in one of its own
+    signalled = app_state.shutdown_event.is_set()  # by announce_stop: the process is going down
+    try:
+        await _shut_down(app, stop_runs, background)
+    finally:
+        # An app that ended without a stop signal (a test's lifespan, an app started again in the same process):
+        # a run that starts from here is not cancelled as it starts. After a signal the process is going down,
+        # and asyncio.run still cancels every task left: code that swallows that cancel and calls again must
+        # not start a fresh run.
+        if not signalled:
+            get_cancellation_manager().cancel_new(None)
+
+
+def _wire_registry(config) -> tuple[ToolServerRegistry, Any]:
+    """The registry with the plugin servers built, and the entry agent in it."""
+    from .servers.agent.server import Agent
+
+    registry = ToolServerRegistry()
+    built = app_state.tool_integration
+    if built and built.servers_bootstrapped:
+        # An earlier app of this process built the servers: take them over, the agents with this app's session service.
+        for name in built.plugin_registry.list_servers():
+            server = getattr(built.plugin_registry.get_server(name), "plugin_server", None)
+            if server is None:
+                continue
+            if isinstance(server, Agent):
+                server._session_service = app_state.session_service
+            registry.register(name, server)
+    else:
+        registry = app_state.initialization_service.bootstrap_and_inject(registry=registry, inject_sessions=True)
+        if built:
+            built.servers_bootstrapped = True
+
+    # The registered agent, rewired to this registry and session service
+    # (bootstrap built it without one), or a build. No server overrides are
+    # applied on top: the Runtime built it from the MERGED server config,
+    # which is where those overrides come from.
+    from .config.settings import default_agent_name
+    agent = _build_entry_agent(default_agent_name(config), config, registry, app_state.session_service)
+
+    # A cancel walks every agent that may own the request, and falls back to the entry agent.
+    get_background_job_manager().set_agent_registry(registry=registry, default_agent=agent)
+    return registry, agent
+
+
+def _warn_open_gates(config) -> None:
+    """The agent role gate (metadata.min_role) compares account roles; with auth off there are none, and every
+    gate stays open. Said once, at start."""
+    gated_agents = _gated_agent_names(config)
+    if gated_agents:
+        logger.warning(
+            "auth is disabled: the role gate (metadata.min_role) of %d agent(s) is not "
+            "enforced, anyone who reaches the API may run them: %s",
+            len(gated_agents), ", ".join(gated_agents))
+
+
+def _first_admin(db, auth) -> None:
+    """Create the default admin in a store without users."""
+    if db.list_users(limit=1):
+        return
+    from pydantic import ValidationError
+
+    from .auth.models import UserCreate, UserRole, validation_reasons
+
+    try:
+        password = auth.default_admin_password or secrets.token_urlsafe(16)
+        db.create_user(UserCreate(
+            username=auth.default_admin_username,
+            email=auth.default_admin_email,
+            password=password,
+            full_name="Default Administrator",
+            role=UserRole.ADMIN,
+            is_active=True
+        ))
+        # The password goes to the console (docker compose logs) only, never through the logger:
+        # logs/api.log would keep it readable, and a log level above WARNING would drop it unseen.
+        logger.warning("Default admin %r created; its password is shown on the console, once",
+                       auth.default_admin_username)
+        print(f"\nDefault admin created -- save these credentials, the log file does not hold them:\n"
+              f"  Username: {auth.default_admin_username}\n"
+              f"  Password: {password}\n", file=sys.stderr, flush=True)
+    except Exception as e:
+        # a configured password the model refuses would stand in pydantic's own text
+        reason = validation_reasons(e) if isinstance(e, ValidationError) else e
+        logger.error(f"Failed to create default admin user: {reason}")
+
+
+def _include_routes(app: FastAPI) -> None:
+    """The app's own routes. FastAPI matches in order: /agents/{name}/... comes before /agents/debug/{name}/...."""
+    # The session routes take an optional user: with auth off a request acts as
+    # "anonymous", the user its runs are made as. The shell's session list reads
+    # them either way, so they are mounted either way. /{id}/messages and
+    # /{id}/restore still want a signed-in user and answer 401 with auth off.
+    from .api.session_endpoints import session_router
+    app.include_router(session_router)
+    app.include_router(page_routes.health_router)
+    app.include_router(agent_routes.router)
+    app.include_router(run_routes.router)
+    app.include_router(event_routes.router)
+    app.include_router(run_control_routes.router)
+    app.include_router(page_routes.router)
+    app.include_router(tool_routes.router)
+    app.include_router(chat_routes.router)
+    app.include_router(hook_routes.router)
+    app.include_router(run_event_routes.router)
+    app.include_router(page_routes.favicon_router)
+
+
+def build_app(config_path: Optional[str] = None) -> FastAPI:
+    """Build and configure the FastAPI application."""
+    cfg_path = config_path or _default_config_path()
+    _early_logging()
+    app_state.config_service = ConfigService()
+    config = app_state.config_service.load_config(config_path=cfg_path)
+    unblock_console()  # a console that stops reading must not stop the server
+    _announce_start(config, cfg_path)
+
+    # get_batch_queue_manager() creates the manager on first use, from this config
+    from .llm.factory import set_batch_config
+    set_batch_config(config)
+    if config.status:
+        from .tools.status import status_bus
+        status_bus.default_queue_maxsize = config.status.queue_maxsize
+
     from .services.initialization_service import InitializationService
     app_state.initialization_service = InitializationService(config)
     app_state.session_manager = app_state.initialization_service.session_manager
     app_state.session_service = app_state.initialization_service.session_service
+    app_state.session_archive = _session_archive(config)
     # A person may be at this process: its turns are told as runs (who works, on which step, below whom).
     from .core.turn_runs import report_turns
     report_turns()
-    logger.info("InitializationService created (SessionManager and SessionService ready)")
 
-    # Initialize tool integration
-    async def _init_mcp_for_app(app: FastAPI):
-        logger = logging.getLogger(__name__)
-        logger.info("Starting tool integration initialization...")
-        try:
-            await init_batch_system(config, custom_logger=logger)
-            
-            tool_integration = await initialize_tools(config, app)
-            app_state.tool_integration = tool_integration
-
-            # Mark that bootstrap_servers() was already called by initialize_tools
-            tool_integration.servers_bootstrapped = True
-
-            # Initialize services
-            app_state.tool_server_service = ToolServerService(tool_integration, config)
-
-            # Store session manager in app state for dependency injection (after initialization)
-            app.state.session_manager = app_state.session_manager
-            logger.info("SessionManager stored in app.state for dependency injection")
-
-            # Session archive: old conversation trees move to data/session_archive
-            # (services/session_archive.py). Built here so the panel can reach it
-            # whether or not the periodic sweep is enabled; the sweep itself needs
-            # a running loop and starts in custom_lifespan below.
-            from .core.session_presence import presence_for
-            from .services.session_archive import SessionArchive
-
-            async def _busy_sessions() -> set[str]:
-                """Sessions this process runs right now -- never archive one of those."""
-                return set(await get_background_job_manager().active_sessions())
-
-            archive_config = config.session_archive
-            app_state.session_archive = SessionArchive(
-                app_state.session_manager,
-                archive_path=archive_config.archive_path,
-                retention_days=archive_config.retention_days,
-                sweep_interval_hours=archive_config.sweep_interval_hours,
-                first_sweep_delay_seconds=archive_config.first_sweep_delay_seconds,
-                max_trees_per_sweep=archive_config.max_trees_per_sweep,
-                presence=presence_for(config),
-                busy_sessions=_busy_sessions,
-                backup_retention_days=archive_config.backup_retention_days,
-                archive=archive_config.enabled,
-            )
-            app.state.session_archive = app_state.session_archive
-            logger.info(
-                "SessionArchive initialized (retention %d days, sweep %s)",
-                archive_config.retention_days,
-                "enabled" if archive_config.enabled else "disabled",
-            )
-
-            # Agent will be initialized later when needed
-            # (requires agent instance from bootstrap_servers)
-
-            # Make integration accessible to mcp module
-            from .tools import integration as _tools_mod
-            _tools_mod.tool_integration = tool_integration
-
-            logger.info("tool integration and services initialized for API")
-
-            # Apply plugin web capabilities with security
-            from .plugins.web_adapter import plugin_web_registry
-            plugin_web_registry.apply_to_app(app, auth_config=config.auth)
-            logger.info("Plugin web capabilities applied to app with security enforcement")
-
-        except Exception as e:
-            logger.exception("Failed to initialize tool integration for API: %s", e)
-
-    # FastAPI lifespan management
-    @asynccontextmanager
-    async def custom_lifespan(app: FastAPI):
-        # Startup
-        app_state.app_start_time = time.time()
-        # This start's id, before any request is answered: a caller that watches a run tells by it that the process
-        # answering is not the one that took the run (the pid stays the same across a restart that execs itself).
-        import uuid
-        app_state.boot_id = uuid.uuid4().hex
-        # The commit this process starts from: the System panel compares it
-        # with the checked-out one to say a restart would deploy newer code.
-        from .services.system_status import record_start
-        await asyncio.to_thread(record_start)
-
-        logger = logging.getLogger(__name__)
-        
-        # The default executor every `asyncio.to_thread` in this process lands
-        # in — sized for BLOCKING I/O, see _build_default_executor.
-        import asyncio as _asyncio
-        loop = _asyncio.get_running_loop()
-        executor = _build_default_executor()
-        loop.set_default_executor(executor)
-        logger.info("Configured asyncio default executor: %d workers, "
-                    "thread_name_prefix='app_asyncio'",
-                    ASYNC_EXECUTOR_MAX_WORKERS)
-
-        # Create shutdown event for graceful SSE stream termination
-        app_state.shutdown_event = _asyncio.Event()
-        # ... and for the runs: cancelled as it is set (_stop_runs_at)
-        stop_runs = _asyncio.ensure_future(_stop_runs_at(app_state.shutdown_event))
-        from .api import woken_runs
-
-        try:
-            # A session this API wakes runs its woken turn here, as a job the chat can follow and stop
-            # (api/woken_runs.py). Before the plugins: one rings as it starts; its turn waits for ready() below.
-            woken_runs.install(app)
-
-            # Here, in a thread: opened by its first use it would hold up the loop for as long as another process
-            # writes to its file. The first use tries again if this fails.
-            try:
-                await asyncio.to_thread(run_event_store)
-            except Exception:
-                logger.warning("The run events could not be opened", exc_info=True)
-
-            logger.info("Lifespan startup: Initializing tool integration...")
-            await _init_mcp_for_app(app)
-            logger.info("tool integration initialized during lifespan startup")
-
-            # Accounts deleted where the plugins were not built (agent-cli users delete): the plugins,
-            # built now, remove what they hold for them (services/user_data.py).
-            from .services.user_data import finish_pending_removals
-            try:
-                finished = await finish_pending_removals()
-                if finished:
-                    logger.info("Removed the plugin data of %d deleted users", finished)
-            except Exception:  # noqa: BLE001 - the app starts all the same; the ledger stays for the next start
-                logger.warning("Removing the plugin data of deleted users failed", exc_info=True)
-
-            # The archive sweep, now that there is a loop to run it in.
-            archive = getattr(app.state, "session_archive", None)
-            if archive is not None and (config.session_archive.enabled
-                                        or config.session_archive.backup_retention_days > 0):
-                _asyncio.create_task(archive.sweep_loop())
-                logger.info(
-                    "SessionArchive sweep loop started: every %.1f h, first in %.0f s",
-                    archive.sweep_interval_hours, archive.first_sweep_delay_seconds,
-                )
-
-            # Log lines older than logging.retention_days go (utils/log_retention.py), every hour.
-            if config.logging.enabled and config.logging.retention_days > 0:
-                from .utils.log_retention import retention_loop
-                app.state.log_retention_task = _asyncio.create_task(
-                    retention_loop(config.logging.retention_days))
-                logger.info("Log retention started: lines are kept %d days", config.logging.retention_days)
-
-            # Finished jobs keep only how their run ended once COMPLETED_JOB_TTL is past.
-            # Nothing else starts this: a module-level lifespan that did was never the
-            # app's, and every job kept its whole event buffer until the process ended.
-            await get_background_job_manager().start_cleanup_task()
-            woken_runs.ready()
-
-            # Log startup complete marker
-            logger.info("═" * 80)
-            logger.info("║  AgentSystem API Server READY - accepting connections")
-            logger.info("═" * 80)
-        
-            # Start profiling if enabled
-            from .utils.profiling import start_profiling, stop_profiling, PROFILING_ENABLED
-            if PROFILING_ENABLED:
-                await start_profiling()
-                logger.info("Performance profiling started")
-        
-            # Start memory profiling if enabled
-            from .utils.memory_profiling import (
-                start_memory_profiling, stop_memory_profiling, MEMORY_PROFILING_ENABLED
-            )
-            if MEMORY_PROFILING_ENABLED:
-                # Setup profiling logger if not already done (e.g., if only memory profiling enabled)
-                if not PROFILING_ENABLED:
-                    from .utils.profiling import setup_profiling_logger
-                    setup_profiling_logger()
-                await start_memory_profiling()
-                logger.info("Memory profiling started")
-
-            # The shutdown event is set as the stop signal arrives, not only in the shutdown below: uvicorn runs that
-            # after it waited for the open connections, and a browser's run-events stream ends only on this event.
-            # Here, last: uvicorn listens only once the startup is done, so no stream is open before.
-            from .services.lifecycle import announce_stop
-            undo_announce_stop = announce_stop(app_state.shutdown_event)
-        except BaseException:
-            woken_runs.close()   # a start that fails ends the app as well: nobody woken here, nor elsewhere
-            stop_runs.cancel()
-            raise
-
-        try:
-            yield
-        except BaseException:
-            stop_runs.cancel()
-            raise
-        finally:
-            undo_announce_stop()  # the signal handlers as they were, also when the app ends by an error
-            woken_runs.close()    # nobody woken from here on, in this process or in one of its own
-        # A stop signal set the event already (announce_stop): the process is going down
-        signalled = app_state.shutdown_event.is_set()
-        # Shutdown
-        logger.info("═" * 80)
-        logger.info("║  AgentSystem API Server SHUTTING DOWN")
-        logger.info("═" * 80)
-        from .core.cancellation import get_cancellation_manager, shutdown_window
-        cancellation = get_cancellation_manager()
-
-        try:
-            # Signal all SSE streams to terminate gracefully
-            if app_state.shutdown_event:
-                logger.info("Signaling SSE streams to terminate...")
-                app_state.shutdown_event.set()
-                await stop_runs  # the runs cancelled, also where no signal set the event (a TestClient's lifespan)
-                # Give streams a brief moment to notice and exit
-                await asyncio.sleep(0.1)
-
-            # The runs the stop cancelled end at their next step: let them, before their tools go -- at most until
-            # the force of the stop's cancel has cut what they left running.
-            still = await get_background_job_manager().settle(shutdown_window(cancellation.monitor_interval))
-            if still:
-                logger.warning("%d run(s) still running after the stop; shutting down under them", still)
-
-            await get_background_job_manager().stop_cleanup_task()
-
-            retention = getattr(app.state, "log_retention_task", None)
-            if retention is not None:
-                retention.cancel()
-            if archive is not None:
-                await archive.stop()
-
-            # Stop profiling
-            if PROFILING_ENABLED:
-                await stop_profiling()
-                logger.info("Performance profiling stopped")
-            
-            # Stop memory profiling
-            if MEMORY_PROFILING_ENABLED:
-                await stop_memory_profiling()
-                logger.info("Memory profiling stopped")
-            
-            await shutdown_batch_system(custom_logger=logger)
-            
-            await shutdown_tools()
-            logger.info("tool integration shut down during lifespan")
-            
-            logger.info("═" * 80)
-            logger.info("║  AgentSystem API Server STOPPED")
-            logger.info("═" * 80)
-        except Exception as e:
-            logger.exception("Error shutting down tool integration during lifespan: %s", e)
-        finally:
-            # An app that ended without a stop signal (a test's lifespan, an app started again in the same process):
-            # a run that starts from here is not cancelled as it starts. After a signal the process is going down,
-            # and asyncio.run still cancels every task left: code that swallows that cancel and calls again must
-            # not start a fresh run.
-            if not signalled:
-                cancellation.cancel_new(None)
-
-    # Create FastAPI app
-    app = FastAPI(title="Agent System", lifespan=custom_lifespan)
+    app = FastAPI(title="Agent System", lifespan=lambda app: _lifespan(app, config))
+    app.state.session_manager = app_state.session_manager
+    app.state.session_archive = app_state.session_archive
 
     # Initialize security enforcer (always created, respects auth.enabled)
     from .auth.enforcement import EndpointSecurityEnforcer
@@ -574,19 +582,17 @@ def build_app(config_path: Optional[str] = None) -> FastAPI:
     # Mount static files. disable_cache: asked for again before each use -- the plugins'
     # static files follow the same rule (PluginWebRegistry.apply_to_app reads it here)
     app.state.revalidate_static = config.network.disable_cache
-    if static_path.exists():
-        static_files = StaticFiles(directory=str(static_path))
+    if STATIC_DIR.exists():
+        static_files = StaticFiles(directory=str(STATIC_DIR))
         app.mount("/static", revalidated(static_files) if app.state.revalidate_static else static_files, name="static")
 
-    # Check for environment variable override
     env_level = os.getenv("AGENT_LOG_LEVEL")
     if env_level:
-        logging.getLogger(__name__).info("Overriding log level from environment: %s", env_level)
+        logger.info("Overriding log level from environment: %s", env_level)
         config.logging.level = env_level
-
     log_file = setup_role_logging(config.logging, "api")
     if log_file:
-        logging.getLogger(__name__).info("Logging initialized, file=%s", log_file)
+        logger.info("Logging initialized, file=%s", log_file)
 
     # The JWT signing key, before any tool server starts -- a key the server
     # refuses (auth.security.check_secret_key) stops it here, not after the
@@ -606,66 +612,15 @@ def build_app(config_path: Optional[str] = None) -> FastAPI:
             session_max_days=config.auth.session_max_days,
         )
 
-    # Bootstrap tool servers and plugin registry using InitializationService
-    # This handles bootstrap_servers() and session_service injection
-    registry = ToolServerRegistry()
-    if not app_state.tool_integration or not app_state.tool_integration.servers_bootstrapped:
-        # Use InitializationService for consistent bootstrap + injection
-        registry = app_state.initialization_service.bootstrap_and_inject(
-            registry=registry,
-            inject_sessions=True
-        )
-        # Mark as bootstrapped to prevent duplicate calls
-        if app_state.tool_integration:
-            app_state.tool_integration.servers_bootstrapped = True
-        logging.getLogger(__name__).info("Bootstrapped servers using InitializationService")
-    else:
-        # An earlier app of this process built the servers: take them over, the agents with this app's session service.
-        from .servers.agent.server import Agent
-        for server_name in app_state.tool_integration.plugin_registry.list_servers():
-            server_adapter = app_state.tool_integration.plugin_registry.get_server(server_name)
-            if server_adapter and hasattr(server_adapter, 'plugin_server'):
-                if isinstance(server_adapter.plugin_server, Agent):
-                    server_adapter.plugin_server._session_service = app_state.session_service
-                registry.register(server_name, server_adapter.plugin_server)
-        logging.getLogger(__name__).debug(f"Populated local registry with {len(registry.list())} servers from plugin_registry")
+    registry, agent = _wire_registry(config)
+    app_state.app_registry = app_state.registry = registry
 
-    from .config.settings import default_agent_name
-    entry_name = default_agent_name(config)
-    logging.getLogger(__name__).debug(f"Using entry agent: '{entry_name}'")
-
-    # The registered agent, rewired to this registry and session service
-    # (bootstrap built it without one), or a build. No server overrides are
-    # applied on top: the Runtime built it from the MERGED server config,
-    # which is where those overrides come from.
-    agent = _build_entry_agent(entry_name, config, registry, app_state.session_service)
-
-    # Wire the BackgroundJobManager with the registry + default agent
-    # so cancel_job can walk every Agent-typed server that may own a
-    # request (any configured agent, not only the default) and
-    # only fall back to the default agent when no registered server
-    # matches. Single source of truth for "cancel a
-    # request anywhere" — every endpoint (/api/requests/{rid}/cancel,
-    # /admin/active-sessions/{rid}/cancel, a job queue's propagation)
-    # now delegates to one path.
-    try:
-        get_background_job_manager().set_agent_registry(
-            registry=registry, default_agent=agent,
-        )
-    except Exception as exc:  # noqa: BLE001
-        logger.warning(
-            "BackgroundJobManager registry wiring failed: %s — cancel "
-            "endpoints will fall back to default-agent-only behaviour",
-            exc,
-        )
-
-    # Store agent and registry in app state for dependency injection
     app.state.agent = agent
     app.state.tool_registry = registry
     app.state.config = config
     # The Runtime that built the registry: it knows every DECLARED server, not
     # just the built ones, and is the only place that builds one.
-    app.state.runtime = app_state.initialization_service.runtime if app_state.initialization_service else None
+    app.state.runtime = app_state.initialization_service.runtime
     # For the deliberate config reload (POST /admin/reload-config, `agent-cli
     # reload`): the service + path let the endpoint re-parse the on-disk config.
     app.state.config_service = app_state.config_service
@@ -674,38 +629,20 @@ def build_app(config_path: Optional[str] = None) -> FastAPI:
     # from it, and a reload (which replaces app.state.config) does not rebuild
     # them. Routers outside this function judge the agent role gate by it.
     app.state.auth_config = config.auth
-    logger.info("Default agent, registry, and config stored in app.state for dependency injection")
     # What the app's own routes (api/*_routes.py) share -- this config, the entry
     # agent and the enforcer above -- reached through Depends(app_context).
     app.state.context = AppContext(app=app, config=config, agent=agent, config_path=cfg_path,
                                    security_enforcer=_security_enforcer)
-
-    # The agent role gate (metadata.min_role) compares account roles; with auth
-    # off there are none, and every gate stays open. Said once, at start.
     if not config.auth.enabled:
-        gated_agents = _gated_agent_names(config)
-        if gated_agents:
-            logger.warning(
-                "auth is disabled: the role gate (metadata.min_role) of %d agent(s) is not "
-                "enforced, anyone who reaches the API may run them: %s",
-                len(gated_agents), ", ".join(gated_agents))
+        _warn_open_gates(config)
 
-    # Store registry globally
-    app_state.app_registry = app_state.registry = registry
-
-    # Include API router
     app.include_router(api_router)
     app.include_router(ui_router)
-
-    # Include debug/profiling router (available when AGENT_ENABLE_PROFILING=1)
+    # /debug/health and /debug/memory always, /debug/profile while AGENT_ENABLE_PROFILING=1
     from .api.debug_endpoints import router as debug_router
     app.include_router(debug_router)
-
-    # Add profiling middleware if enabled (must be done synchronously before app starts)
-    from .utils.profiling import PROFILING_ENABLED, add_profiling_middleware
-    if PROFILING_ENABLED:
-        add_profiling_middleware(app)
-        logger.info("Profiling middleware installed")
+    if profiling.PROFILING_ENABLED:
+        profiling.add_profiling_middleware(app)
 
     # Initialize authentication system if enabled
     if config.auth and config.auth.enabled:
@@ -713,7 +650,6 @@ def build_app(config_path: Optional[str] = None) -> FastAPI:
 
         # Setup auth database and configuration
         from .auth.database import setup_database, user_db_path
-        from .auth.models import UserCreate, UserRole
 
         # Setup database -- at the path every other reader of the store resolves
         # (user_db_path): Path("") would have made an empty setting ".".
@@ -721,40 +657,7 @@ def build_app(config_path: Optional[str] = None) -> FastAPI:
         db = setup_database(db_path)
         logger.info(f"User database initialized at: {db_path}")
 
-        # Create default admin user if no users exist
-        users = db.list_users(limit=1)
-        if not users:
-            logger.info("No users found, creating default admin user...")
-            try:
-                # Generate secure random password if not configured
-                admin_password = config.auth.default_admin_password
-                if not admin_password:
-                    import secrets
-                    admin_password = secrets.token_urlsafe(16)
-
-                default_admin = UserCreate(
-                    username=config.auth.default_admin_username,
-                    email=config.auth.default_admin_email,
-                    password=admin_password,
-                    full_name="Default Administrator",
-                    role=UserRole.ADMIN,
-                    is_active=True
-                )
-                db.create_user(default_admin)
-                # The password goes to the console (docker compose logs) only, never through the logger:
-                # logs/api.log kept it readable for as long as the file lived, and a log level above
-                # WARNING dropped it before anyone saw it.
-                logger.warning("Default admin %r created; its password is shown on the console, once",
-                               config.auth.default_admin_username)
-                print(f"\nDefault admin created -- save these credentials, the log file does not hold them:\n"
-                      f"  Username: {config.auth.default_admin_username}\n"
-                      f"  Password: {admin_password}\n", file=sys.stderr, flush=True)
-            except Exception as e:
-                from pydantic import ValidationError
-                from .auth.models import validation_reasons
-                # a configured password the model refuses would stand in pydantic's own text
-                reason = validation_reasons(e) if isinstance(e, ValidationError) else e
-                logger.error(f"Failed to create default admin user: {reason}")
+        _first_admin(db, config.auth)
 
         # Include auth and admin routers
         from .api.auth_endpoints import router as auth_router
@@ -763,8 +666,6 @@ def build_app(config_path: Optional[str] = None) -> FastAPI:
         app.include_router(auth_router)
         app.include_router(admin_router)
 
-        # Note: SessionManager is stored in app.state during async lifespan startup
-
         logger.info("Authentication system initialized successfully")
     else:
         logger.info("Multi-user authentication is disabled")
@@ -772,27 +673,7 @@ def build_app(config_path: Optional[str] = None) -> FastAPI:
     from .auth.middleware.setup import install_request_guards
     install_request_guards(app, config.auth)
 
-    # The session routes take an optional user: with auth off a request acts as
-    # "anonymous", the user its runs are made as. The shell's session list reads
-    # them either way, so they are mounted either way. /{id}/messages and
-    # /{id}/restore still want a signed-in user and answer 401 with auth off.
-    from .api.session_endpoints import session_router
-    app.include_router(session_router)
-
-    # The app's own routes, in the order they were always registered: FastAPI
-    # matches in order (/agents/{name}/... before /agents/debug/{name}/...,
-    # /sessions/{id}/... before /sessions/force_optimize).
-    app.include_router(page_routes.health_router)
-    app.include_router(agent_routes.router)
-    app.include_router(run_routes.router)
-    app.include_router(event_routes.router)
-    app.include_router(run_control_routes.router)
-    app.include_router(page_routes.router)
-    app.include_router(tool_routes.router)
-    app.include_router(chat_routes.router)
-    app.include_router(hook_routes.router)
-    app.include_router(run_event_routes.router)
-    app.include_router(page_routes.favicon_router)
+    _include_routes(app)
 
     # Last, so outermost: a remote client meets it before any other layer.
     from .auth.remote_paths import install as install_remote_path_guard
@@ -828,11 +709,9 @@ def run() -> None:
     uvicorn_log_level = (os.getenv("AGENT_LOG_LEVEL") or (config.logging.level if config.logging.enabled else "info")).lower()
 
     # Run the server - uvicorn handles SIGINT/SIGTERM gracefully by default
-    logger = logging.getLogger(__name__)
     logger.info("Starting FastAPI server on %s:%s", host, port)
 
     from .config.models.system import CancellationConfig
-    from .core.cancellation import shutdown_window
     from .services import lifecycle
     lifecycle.mark_managed()  # started here: an admin's "restart" ends in finish() below, which starts it anew
     # How long uvicorn waits for the open requests after the stop signal: as long as the runs it cancels take to end

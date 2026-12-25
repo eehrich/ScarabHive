@@ -325,13 +325,10 @@
           if (title) formData.append('session_title', title);  // names the session this message starts
         }
 
-        // NO abort handle on purpose. POST /run runs the agent INLINE in its SSE
-        // response (app.py: `async for event in selected_agent.run_events(...)`, no
-        // create_job) -- closing this connection kills the run mid-step. Letting go
-        // therefore only stops READING it, as it does for a finished run. That is
-        // also harmless here: without a job there is no buffer to eat and nothing to
-        // reconnect to later.
+        // No abort handle: letting go only stops reading here. The run is a job and
+        // goes on either way.
         const stream = {};
+        let lost = false;  // as below
         try {
           S.followedStream = stream;
 
@@ -359,7 +356,10 @@
             handleSSEEvent(ev, blk);
             // the server took the message: its files are sent (a refusal leaves them attached, and
             // files attached since stay)
-            if (ev.type === 'start') window.fileUploadModule.removeFiles(files);
+            if (ev.type === 'start') {
+              window.fileUploadModule.removeFiles(files);
+              storeRun(S.run.requestId, S.run.sessionId);
+            }
           });
 
           if (!sseOk) {
@@ -368,18 +368,19 @@
           }
         } catch (err) {
           // a connection that breaks after the run's answer takes nothing from it
-          if (S.followedStream === stream && !S.run.over) {
+          if (S.followedStream === stream && !S.run.over && S.run.requestId) {
+            connectionNotice(blk, LOST);
+            lost = true;
+          } else if (S.followedStream === stream && !S.run.over) {
             showSection(blk.t);
             blk.t.innerHTML = `<div class="response-text error">${formatTextWithLineBreaks('Request failed: ' + String(err))}</div>`;
           }
         } finally {
-          // The run ran inline in this request, not as a job a reload could follow: it was never stored,
-          // and the run stored for a reload is another one.
           if (S.followedStream === stream) {
             S.followedStream = null;
             releaseLiveBackgroundRuns(blk);
             firstMessageOver();
-            endRun();
+            endRun(lost);
           } else if (stream.ended) {
             window.sessionManager.loadSessions();  // let go of and read to its end: the run has saved its session
           }

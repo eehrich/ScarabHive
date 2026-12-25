@@ -11,9 +11,24 @@ import logging
 from contextlib import contextmanager
 from typing import Iterator, Optional
 
-from fastapi import HTTPException, status
+from fastapi import HTTPException, Request, status
+
+from agent_system.core.session_ids import is_session_id
 
 logger = logging.getLogger(__name__)
+
+
+def session_id_or_400(session_id: str) -> str:
+    """The id as it came. One no session can have names nobody's session, and the store takes ids for file names."""
+    if not is_session_id(session_id):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Not a session id: {session_id!r}")
+    return session_id
+
+
+def path_session_id_or_400(request: Request) -> None:
+    """``session_id_or_400`` for every route of a router that has the id in its path."""
+    if "session_id" in request.path_params:
+        session_id_or_400(request.path_params["session_id"])
 
 
 @contextmanager

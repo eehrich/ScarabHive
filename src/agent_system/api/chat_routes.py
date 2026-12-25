@@ -22,11 +22,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from agent_system import app_state
 from agent_system.api.app_context import AppContext, app_context, chat_agent, parse_json_object
 from agent_system.api.session_http import session_errors_as_http
+from agent_system.api.session_live import merged_vars
 from agent_system.api.session_writes import (
     drop_last_exchange_and_persist,
     file_rewinder_or_503,
     held_for_a_write,
     rewind_refusal,
+    session_agent_name,
     session_held,
     session_owner_agent,
     session_record,
@@ -187,8 +189,9 @@ async def chat_resolve(request: Request, ctx: AppContext = Depends(app_context))
     return payload
 
 
-def _vars_tracker(request: Request, agent_name: Optional[str]):
-    """The session tracker of the agent a chat surface is talking to.
+async def _vars_agent(ctx: AppContext, request: Request, agent_name: Optional[str]):
+    """The agent a chat surface is talking to, for the template variables on its session tracker; 404 for one the
+    caller may not run, as for one there is not.
 
     Template variables live on the AGENT's tracker, not in the session
     file: that is what ``server.py`` reads per turn and hands to the prompt
@@ -196,8 +199,10 @@ def _vars_tracker(request: Request, agent_name: Optional[str]):
     ``context_vars``. Writing anywhere else would show a changed value in
     the panel while the next turn still rendered the old one.
     """
-    agent = chat_agent(request, agent_name)
-    return getattr(agent, "_session_tracker", None) if agent is not None else None
+    agent = await _chat_agent_the_caller_may_run(ctx, request, agent_name)
+    if agent is None:
+        raise HTTPException(status_code=404, detail="No such agent")
+    return agent
 
 
 async def _effective_vars(tracker: Any, user_id: str, session_id: str) -> dict:
@@ -210,26 +215,21 @@ async def _effective_vars(tracker: Any, user_id: str, session_id: str) -> dict:
     REPLACE, an `unset` computed from that empty base would have persisted
     an empty set and wiped the rest.
 
-    Same merge order as GET /api/sessions/{id} (see api/session_endpoints
-    _live_merge_vars), so the panel and this command cannot disagree. The
-    terminal needs no such fallback: its tracker is seeded from the session
-    at startup and on /resume.
+    Merged as in GET /api/sessions/{id} (merged_vars), so the panel and this
+    command cannot disagree. The terminal needs no such fallback: its tracker
+    is seeded from the session at startup and on /resume.
     """
-    merged: dict = {}
+    stored: dict = {}
     manager = getattr(app_state.session_service, "session_manager", None)
     if manager is not None and user_id:
         try:
             stored = (await manager.load_session(user_id, session_id)) or {}
-            if isinstance(stored.get("context_vars"), dict):
-                merged.update(stored["context_vars"])
         except Exception:
             # No file yet, or not readable: the tracker is then the only
             # truth there is, which is the normal case for a new session.
             logging.getLogger(__name__).debug(
                 "No persisted context_vars for %s", session_id, exc_info=True)
-    if tracker is not None:
-        merged.update(tracker.get_session_template_vars(session_id) or {})
-    return merged
+    return merged_vars(stored.get("context_vars"), tracker, session_id)
 
 
 @router.get("/chat/vars")
@@ -243,9 +243,7 @@ async def chat_vars(request: Request, ctx: AppContext = Depends(app_context)):
     # Tracker FIRST, then the ownership check against that same tracker:
     # each agent has its own, so verifying against the default one asked
     # the wrong object and found no owner.
-    tracker = _vars_tracker(request, request.query_params.get("agent_name"))
-    if tracker is None:
-        raise HTTPException(status_code=404, detail="No such agent")
+    tracker = (await _vars_agent(ctx, request, request.query_params.get("agent_name")))._session_tracker
     await ctx.verify_session_owner(session_id, current_user, tracker)
     owner = viewer(current_user)
     return {"session_id": session_id,
@@ -273,12 +271,9 @@ async def chat_vars_update(request: Request, ctx: AppContext = Depends(app_conte
     if not isinstance(payload, str):
         raise HTTPException(status_code=400, detail="'payload' must be a string")
     _refuse_overlong("Payload", payload)
-    tracker = _vars_tracker(request, body.get("agent_name"))
-    if tracker is None:
-        raise HTTPException(status_code=404, detail="No such agent")
+    agent = await _vars_agent(ctx, request, body.get("agent_name"))
+    tracker = agent._session_tracker
     await ctx.verify_session_owner(session_id, current_user, tracker)
-
-    agent = chat_agent(request, body.get("agent_name"))
     parsed = refuse_fixed(parse_vars(payload), getattr(getattr(agent, "agent_config", None), "fixed_vars", None))
     owner = viewer(current_user)
     # The persisted set has to be in the base, or an unset computed from an
@@ -381,13 +376,37 @@ async def _session_agent_for(ctx: AppContext, request: Request, session_id: str,
     not the entry agent's: a session that is not persisted yet has no owner
     on disk, and the default tracker does not know it either -- so that
     check passes for anybody (the IDOR AppContext.verify_session_owner documents).
+
+    An agent the caller may not run is answered like one there is not, unless the session's own record names it.
     """
     target_agent = await session_owner_agent(request, session_id, user_id, agent_name)
-    if target_agent is None:
+    if (target_agent is None or ctx.gate_refuses(target_agent, current_user)
+            and await session_agent_name(session_id, user_id) != target_agent.name):
         raise HTTPException(status_code=404, detail="no such agent")
     await ctx.verify_session_owner(session_id, current_user,
                                    getattr(target_agent, "_session_tracker", None))
     return target_agent
+
+
+async def _session_request(ctx: AppContext, request: Request) -> tuple[Any, dict, str]:
+    """The caller, the JSON body and the session it names."""
+    current_user = await ctx.enforce_endpoint_security(request)
+    body = await parse_json_object(request)
+    session_id = body.get("session_id")
+    if not session_id or not isinstance(session_id, str):
+        raise HTTPException(status_code=400, detail="'session_id' is required")
+    return current_user, body, session_id
+
+
+async def _checkpoints_of(ctx: AppContext, request: Request, session_id: str,
+                          agent_name: Optional[str]) -> tuple[Any, dict]:
+    """The rewinder, and what it is asked about: the caller's session and its messages as the record has them."""
+    current_user = await ctx.enforce_endpoint_security(request)
+    user_id = viewer(current_user)
+    rewinder = file_rewinder_or_503()
+    await _session_agent_for(ctx, request, session_id, user_id, agent_name, current_user)
+    record = await session_record(session_id, user_id)
+    return rewinder, {"user_id": user_id, "session_id": session_id, "messages": record.get("messages") or []}
 
 
 @router.post("/chat/undo")
@@ -413,14 +432,8 @@ async def chat_undo(request: Request, force: bool = Query(default=False),
     """
     from agent_system.chat_actions import message_role, typed_text
 
-    current_user = await ctx.enforce_endpoint_security(request)
+    current_user, body, session_id = await _session_request(ctx, request)
     user_id = viewer(current_user)
-    body = await parse_json_object(request)
-
-    session_id = body.get("session_id")
-    if not session_id or not isinstance(session_id, str):
-        raise HTTPException(status_code=400, detail="'session_id' is required")
-
     target_agent = await _session_agent_for(ctx, request, session_id, user_id, body.get("agent_name"),
                                             current_user)
 
@@ -464,14 +477,8 @@ async def chat_checkpoints(request: Request, session_id: str = Query(...),
     that one alone. ``version`` stands for the answer: given back as
     ``known`` while nothing changed, the answer is ``{"unchanged": true}``.
     """
-    current_user = await ctx.enforce_endpoint_security(request)
-    user_id = viewer(current_user)
-    rewinder = file_rewinder_or_503()
-    await _session_agent_for(ctx, request, session_id, user_id, agent_name, current_user)
-    record = await session_record(session_id, user_id)
-    listing = await rewinder.checkpoints(user_id=user_id, session_id=session_id,
-                                         messages=record.get("messages") or [],
-                                         files=files, checkpoint=checkpoint, known=known)
+    rewinder, session = await _checkpoints_of(ctx, request, session_id, agent_name)
+    listing = await rewinder.checkpoints(**session, files=files, checkpoint=checkpoint, known=known)
     return {"session_id": session_id, **listing}
 
 
@@ -485,13 +492,8 @@ async def chat_checkpoint_diff(request: Request, session_id: str = Query(...), c
     checkpoint names no such file. ``diff`` is None when the content on one
     side was not kept or is binary; ``note`` says which.
     """
-    current_user = await ctx.enforce_endpoint_security(request)
-    user_id = viewer(current_user)
-    rewinder = file_rewinder_or_503()
-    await _session_agent_for(ctx, request, session_id, user_id, agent_name, current_user)
-    record = await session_record(session_id, user_id)
-    found = await rewinder.diff(user_id=user_id, session_id=session_id, messages=record.get("messages") or [],
-                                checkpoint=checkpoint, path=path)
+    rewinder, session = await _checkpoints_of(ctx, request, session_id, agent_name)
+    found = await rewinder.diff(**session, checkpoint=checkpoint, path=path)
     if found is None:
         raise HTTPException(status_code=404, detail=f"Checkpoint {checkpoint} records no change to {path}")
     return {"session_id": session_id, "checkpoint": checkpoint, **found}
@@ -513,12 +515,8 @@ async def chat_rewind(request: Request, force: bool = Query(default=False),
     outside the agent since (``overwrite`` puts them back anyway), 404 for
     a number that names no checkpoint.
     """
-    current_user = await ctx.enforce_endpoint_security(request)
+    current_user, body, session_id = await _session_request(ctx, request)
     user_id = viewer(current_user)
-    body = await parse_json_object(request)
-    session_id = body.get("session_id")
-    if not session_id or not isinstance(session_id, str):
-        raise HTTPException(status_code=400, detail="'session_id' is required")
     checkpoint = body.get("checkpoint")
     if isinstance(checkpoint, bool) or not isinstance(checkpoint, int) or checkpoint < 1:
         raise HTTPException(status_code=400, detail="'checkpoint' is required: a number /rewind lists")
@@ -569,7 +567,8 @@ async def chat_context(request: Request, session_id: str = Query(...),
     record = await session_record(session_id, user_id)
     ran_with = record.get("agent_name") or None
     ran_profile = record.get("llm_profile") or None
-    target_agent = chat_agent(request, ran_with or agent_name)
+    target_agent = (chat_agent(request, ran_with) if ran_with
+                    else await _chat_agent_the_caller_may_run(ctx, request, agent_name))
     if target_agent is None:
         raise HTTPException(status_code=404, detail="no such agent")
     await ctx.verify_session_owner(session_id, current_user,
@@ -617,13 +616,6 @@ async def _chat_record(ctx: AppContext, request: Request, session_id: str) -> di
     user_id = viewer(current_user)
     if not app_state.session_service or not app_state.session_service.session_manager:
         raise HTTPException(status_code=503, detail="No session storage")
-    try:
-        # A name no session can have is the caller's mistake -- load_session
-        # raises the same ValueError for a corrupt FILE, which is not. And
-        # before the owner lookup, which builds a path from it unchecked.
-        app_state.session_service.session_manager._validate_session_id(session_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail=f"Not a session id: '{session_id}'")
     await ctx.verify_session_owner(session_id, current_user)
     with session_errors_as_http(session_id, not_found=f"No session '{session_id}'",
                                 forbidden=f"Not your session '{session_id}'"):

@@ -76,6 +76,36 @@ async def test_run_override_resolves_the_profile_from_the_live_config(monkeypatc
     assert "falling back to default profile" not in caplog.text
 
 
+async def test_a_profile_the_live_config_does_not_have_is_refused(monkeypatch, tmp_path):
+    """It ran on the system's default model, and the session's record named the profile that never ran."""
+    from agent_system import app_state
+    from agent_system.servers.agent.server import Agent
+    from agent_system.services.session_manager import SessionManager
+    from agent_system.services.session_service import SessionService
+
+    app, live, _ = _app_with_a_reloaded_config(monkeypatch)
+    manager = SessionManager(storage_path=str(tmp_path))
+    monkeypatch.setattr(app_state, "session_service", SessionService(manager))
+    ran = []
+
+    async def run_events(self, task, request_id=None, session_id=None, **kwargs):
+        ran.append(session_id)
+        yield {"type": "end"}
+
+    monkeypatch.setattr(Agent, "run_events", run_events)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        for route in ("/run", "/events"):
+            refused = await client.post(route, json={"task": "noop", "session_id": "s1", "llm_profile": "zz_gone"},
+                                        timeout=60.0)
+            assert refused.status_code == 400 and "zz_gone" in refused.text, (route, refused.text)
+        assert ran == []
+        assert not list(tmp_path.rglob("s1.json")), "a refused run left a session"
+
+        await client.post("/run", json={"task": "noop", "session_id": "s1", "llm_profile": "zz_live_only"},
+                          timeout=60.0)
+        assert ran == ["s1"], "fixture: a profile the live config has did not run either"
+
+
 async def test_the_listings_answer_from_the_live_config_too(monkeypatch):
     """What /run accepts, the listings the UI picks from must know."""
     app, _, _ = _app_with_a_reloaded_config(monkeypatch)

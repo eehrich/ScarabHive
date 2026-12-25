@@ -35,17 +35,17 @@ the plugins' web routers.
 | Module | Contents |
 |--------|----------|
 | `app.py` | `build_app` (configuration, logging, bootstrap, authentication, middleware, the lifespan, the routers) and `run()` |
-| `api/app_context.py` | `AppContext`, what the app's own routes share (below); `registry_of`, `lookup_agent`/`registered_agent` (an agent by name in the app's own registry), `parse_json_body`/`parse_json_object`, `errors_as_200` |
+| `api/app_context.py` | `AppContext`, what the app's own routes share (below); `registry_of`, `lookup_agent`/`registered_agent` (an agent by name in the app's own registry), `parse_json_body`/`parse_json_object` |
 | `api/run_routes.py` | `POST /run` |
 | `api/event_routes.py` | `GET`/`POST /events`, and the reconnect to a running job |
-| `api/run_start.py` | What `/run` and `/events` share around a run: the request id check, the agent and LLM choice (`get_agent_with_overrides`), opening, naming and saving the session |
+| `api/run_start.py` | What `/run`, `/events` and a woken turn share: the request's fields (`asked_from`), the agent and LLM choice (`get_agent_with_overrides`), and `ApiRun`, one run from opening its session to letting go of it |
 | `api/session_writes.py` | Holding a session (session presence, `claim_session`/`let_go`) and writing it beside the runs: appends, `/undo`'s cut, the file rewind |
-| `api/run_control_routes.py` | `/api/requests/{request_id}/status` and `/cancel`, `/events/{request_id}/append`, `POST /sessions`, `/sessions/{session_id}/append`, the `force_optimize` routes |
+| `api/run_control_routes.py` | `/api/requests/{request_id}/status` and `/cancel`, `/events/{request_id}/append`, `POST /sessions`, `/sessions/{session_id}/append` |
 | `api/agent_routes.py` | `/agents...`, `/llm/profiles`, `GET /admin/config` |
 | `api/chat_routes.py` | `/chat/...` |
 | `api/page_routes.py` | `/health`, `/`, `/login`, `/status`, `/status/meta`, `/favicon.ico` |
 | `api/tool_routes.py`, `api/hook_routes.py` | `/tools/...`, `/hooks...` |
-| `api/endpoints.py` | `/api/debug/messages`, `/api/debug/context-stats`, `/api/health`, `/api/version` |
+| `api/endpoints.py` | `/api/health`, `/api/version` |
 | `api/session_endpoints.py` | `/api/sessions...` -- create, list, `/active`, get, messages, update, delete, restore, files; assembles `session_router` and re-exports the names of the two modules below |
 | `api/session_listing_routes.py` | hierarchy, folders and a session's folder, children, resolve, listing, the descendants' context vars (registered flat on `session_router`, before `/{session_id}`) |
 | `api/session_live.py` | the live-run merge of `GET /api/sessions/{id}` (`serve_live_state`), run progress, sessions running in other processes |
@@ -55,11 +55,11 @@ the plugins' web routers.
 | `api/admin_endpoints.py` | `/admin/...` -- users, active sessions, config reload, system |
 | `api/debug_endpoints.py` | `/debug/health`; `/debug/memory...` (admin, `AGENT_ENABLE_MEMORY_PROFILING=1`); `/debug/profile...` (admin, `AGENT_ENABLE_PROFILING=1`) |
 | `api/question_routes.py` | `question_router`: the `/answer` and `/pending` routes a plugin mounts when it asks the person (ask_user, tool_approval) |
-| `api/dependencies.py` | `get_agent`, `get_config`, `get_session_manager`, `get_tool_registry` for `Depends` |
+| `api/dependencies.py` | `get_session_manager`, `get_agent_optional`, `get_config_optional`, `get_tool_registry` for `Depends` |
 | `ui/routes.py` | `/ui/...`, the panel catalog `/api/ui/catalog`, the views `/api/ui/view`, `/api/ui/user-view` (`ui/views.py`), help |
 
-The session, auth and admin routers are included only when `auth.enabled` is
-true. The app's own routers come after them, in the order their routes were
+The auth and admin routers are included only when `auth.enabled` is true, the
+session router always: without authentication a request acts as `anonymous`. The app's own routers come after them, in the order their routes were
 always registered: FastAPI matches in order, and `/agents/{name}/...` stays
 before `/agents/debug/{name}/...`.
 
@@ -124,9 +124,9 @@ and tool calls -- hooks, parallel execution -- run in `ToolExecutionManager`
    `config_service`, `config_path`, `auth_config` and `context` (the
    `AppContext`).
 4. The routers are included: the API router, the UI router, the debug router;
-   with authentication on also the auth, admin and session routers, plus CORS,
-   rate limiting and the auth middleware; then the app's own routers
-   (`api/*_routes.py`). The profiling middleware comes with
+   with authentication on also the auth and admin routers, plus CORS,
+   rate limiting and the auth middleware; then the session router and the app's
+   own routers (`api/*_routes.py`). The profiling middleware comes with
    `AGENT_ENABLE_PROFILING=1`. Last and outermost, `auth/remote_paths.install`:
    with `network.remote_paths` set, a client not on loopback gets 404 for every
    path not listed.
@@ -146,19 +146,25 @@ What is meant to outlive the server -- a run another process wakes
 turn in the server, as a job like a detached `/run` (`api/woken_runs.py`): the
 chat follows it, stops it and writes to it, and it ends with the server.
 
-The lifespan (`custom_lifespan`, nested in `build_app`) sets up the executor,
+`build_app` also sets `app.state.session_manager` and
+`app.state.session_archive`; the session routes need no tools.
+
+The lifespan (`_lifespan`) sets up the executor,
 hands session presence the waker that runs woken turns in the server
 (`woken_runs.install`; a turn rung before the server is ready waits for it,
-one rung after the stop signal waits for the next run), and runs `_init_mcp_for_app`: it starts the batch queue manager, runs
+one rung after the stop signal waits for the next run), and runs `_start_tools`: it starts the batch queue manager, runs
 `initialize_tools()` (`ToolServerIntegration.initialize` -- its bootstrap is
 skipped because the registry is already filled, so a server the start left out
-stays out -- then plugin hooks, `start_all()`),
-sets `app.state.session_manager` and `app.state.session_archive`, and mounts
+stays out -- then plugin hooks, `start_all()`) and mounts
 the plugins' web routers and static files (`plugin_web_registry.apply_to_app`).
+If that fails, the API serves without its tools, and `GET /tools/status` and
+the System panel say why.
 Then it starts the archive sweep and the job cleanup. Plugin routes exist only
 after the lifespan has run -- a test sees them only inside
-`with TestClient(app)`. On shutdown it stops the job cleanup, the batch queue
-manager and the tool servers (`shutdown_tools`).
+`with TestClient(app)`. On shutdown (`_shut_down`) it cancels the runs and lets
+them end, then stops the job cleanup, the batch queue manager and, last, the
+tool servers (`shutdown_tools`); a step that fails does not keep the next from
+running.
 
 `agent-cli` and `agent-run` call `InitializationService.initialize_for_cli()`,
 the same `bootstrap_and_inject()` without the HTTP parts.
@@ -172,13 +178,13 @@ The main routes. "auth" means the route exists only with `auth.enabled: true`.
 | **Runs** | `POST /run`; `GET`/`POST /events` (SSE); `POST /events/{request_id}/append`; `POST /sessions/{session_id}/append`; `GET /api/requests/{request_id}/status`; `POST /api/requests/{request_id}/cancel` |
 | **Agents and LLMs** | `GET /agents`; `GET /agents/{name}/tools`; `GET /agents/{name}/allowed-tools`; `GET /agents/debug/{name}/allowed-tools`, `GET /agents/debug/{name}/system-prompt` (admin); `GET /llm/profiles` |
 | **Chat commands** | `/chat/commands`, `/chat/resolve`, `/chat/command`, `/chat/vars`, `/chat/undo`, `/chat/checkpoints`, `/chat/checkpoints/diff`, `/chat/rewind`, `/chat/context`, `/chat/transcript`, `/chat/last_answer` |
-| **Sessions** | `/api/sessions...` (auth); `POST /sessions`; `/sessions/{session_id}/force_optimize`, `/sessions/force_optimize` |
+| **Sessions** | `/api/sessions...` (`/messages` and `/restore` want a signed-in user); `POST /sessions` |
 | **Auth** (auth) | `POST /auth/login`, `/auth/logout`, `/auth/refresh`, `/auth/register`; `GET`/`PATCH /auth/me`; `/auth/me/preferences`; `POST`/`DELETE /auth/api-key`; `/auth/password-reset...` |
 | **Admin** | `/admin/users...`, `/admin/active-sessions` and `.../{request_id}/cancel`, `/admin/reload-config`, `/admin/system`, `/admin/security/audit` (all auth); `GET /admin/config` |
 | **Status and tools** | `/status` (redirects to `/`), `/status/meta` (status bus metrics), `/health`, `/api/health`, `/api/version`, `GET /tools/status` |
 | **Hooks** | `/hooks...` |
 | **Web UI** | `/` and `/login` (HTML), `/ui/...`, `/api/ui/catalog`, plugin panels under `/plugins/<instance>/` |
-| **Debug** | `/api/debug/messages`, `/api/debug/context-stats`, `/debug/health`, `/debug/memory...`, `/debug/profile...` |
+| **Debug** | `/debug/health`, `/debug/memory...`, `/debug/profile...` |
 
 There is no HTTP route that executes a single tool; tools run inside an agent
 run.
@@ -194,11 +200,16 @@ model (auth, admin, sessions) answer it with FastAPI's 422.
 Routes that read fields from the body use `parse_json_object()`: valid JSON
 that is not an object (`[]`, `"x"`) is a 400 `Body must be a JSON object`.
 
+A field that is not what it must be (a `task` that is no text, a session id
+with a space) is a 400 as well, before anything is opened.
+
 **`POST /run`** takes JSON `{task, session_id, agent_name, llm_profile,
-session_title, request_id, force, detach}`, the same as query parameters, or
-multipart (`task`, `files`, `attended`). Without files it waits for the run
+llm_params, llm_tiers, session_title, request_id, force, detach, attended}`, the
+same as query parameters, or multipart with `files`. An `llm_profile` that does
+not exist answers 400, and so does a file of a type no model reads. Without files it waits for the run
 and answers `{"task", "calls", "summary"}`, plus `errors`, `cancelled` or
-`refused` when they apply. With files it streams the run as SSE.
+`refused` when they apply. With files it streams the run as SSE, and the
+run goes on without its client, like one of `/events`.
 `"detach": true` (JSON only) answers at once, `202 {request_id, session_id,
 status: "running"}`, and the run goes on: a caller of runs that take hours or
 days holds no connection through them. Once the run is over,
@@ -208,14 +219,18 @@ would have sent as `result` (a run that broke answers `{"status": "error",
 restart loses it with the run.
 
 **`GET /events`** takes `task`, `session_id`, `agent` (or `agent_name`),
-`llm_profile`, `request_id`, `force`, `session_title`, `attended` as query
-parameters (`task` is required); `POST /events` takes the same as JSON. A
+`llm_profile`, `request_id`, `force`, `session_title`, `attended`,
+`rerun_ended` as query
+parameters (`task` is required); `POST /events` takes the same as JSON, and
+`llm_params` and `llm_tiers`. A
 browser follows runs with the GET (an empty `task`) and starts them with the
 POST only: a GET with a task that carries the sign-in cookie, or that a browser
 sent, answers 405, since any website's link could be it. `Sec-Fetch-Mode` counts
 as a browser, and Node's `fetch` sends it as well; with a Bearer token or an
 `X-API-Key` the GET works from there too. Every route that reads
-a JSON body answers 415 when it is not sent as `application/json`. `attended` says that a person watches
+a JSON body answers 415 when it is not sent as `application/json`.
+`rerun_ended` runs a job of this request id that
+ended without an answer again. `attended` says that a person watches
 the stream and may be asked (see `request_context.set_run_attended`).
 
 ## 5. How a run travels
@@ -226,35 +241,35 @@ the stream and may be asked (see `request_context.set_run_attended`).
    `auth.endpoint_security` (`EndpointSecurityEnforcer`) -- and
    `AppContext.validate_llm_access` (`auth.llm_security`: may this caller, an
    anonymous one say, start an LLM run at all, and how many an hour: 429).
-2. `get_agent_with_overrides` (`api/run_start.py`) picks the agent; an unknown
-   name answers 404 (`agent_not_found:<name>`).
-3. `open_session_for_run` -> `SessionService.open_for_run` opens the session
+2. `run_for` (`api/run_start.py`) makes the `ApiRun`: `get_agent_with_overrides`
+   picks the agent; an unknown name answers 404 (`agent_not_found:<name>`).
+3. `ApiRun.open` -> `SessionService.open_for_run` opens the session
    (403 for another user's).
-4. `_mirror_run_as_job` registers the run as a job, so it can be followed and
-   cancelled like a streamed one (409 if a job already runs under that
-   request id).
-5. `claim_session` (`api/session_writes.py`) holds the session through session presence
+4. `ApiRun.claim` -> `claim_session` (`api/session_writes.py`) holds the session through session presence
    (`core/session_presence/presence.py`, an OS lock next to the session file): a session
    another process runs (an open `agent-cli chat`, a woken run) or one deleted
    in this process answers 409; `force=true` runs it anyway, for the lock of a
    hung process -- a dead process's lock is released by the OS. A second run of
    the session inside this process, of the same or of another agent, is refused
    by the run itself (`refused` in the result).
-6. `collect_final_result` (`servers/agent/result_utils.py`) drives
-   `Agent.run_events` and collects calls, summary and errors.
-7. `SessionService.save_session` stores the session; the JSON result goes back.
-   Detached, steps 6 and 7 run in a task of their own after the 202
-   (`_finish_detached`), which hands the result to the job
-   (`BackgroundJob.result`); refusals up to step 5 are answered as always.
+5. `ApiRun.begin` starts the run as a job (409 if one already runs under that
+   request id): it can be followed and cancelled like a streamed one.
+6. The job drives `Agent.run_events` (`ApiRun.events`); a `RunOutcome`
+   (`servers/agent/result_utils.py`) collects calls, summary and errors. After
+   it `SessionService.save_session` stores the session.
+7. `ApiRun.ended` waits for the job, and the JSON result goes back. Detached, the 202 goes
+   out after step 5 and the result stays with the job (`BackgroundJob.result`) -- what its tool calls
+   returned for a day, or until the status route has handed it out; refusals up to step 5 are answered as always.
 
 ### 5.2 `GET`/`POST /events`
 
-1. The same checks as above, then `_handle_events` (`api/event_routes.py`).
-2. `BackgroundJobManager.create_job` runs `agent.run_events(...)` as a job.
+1. The same checks and the same `ApiRun` as above (`_handle_events` in
+   `api/event_routes.py`), its refusals sent as `error` events.
+2. `BackgroundJobManager.create_job` runs it as a job.
    Status lines of tools and plugins (the status bus) join the run's own
    events through the `StatusEventForwarder`.
-3. `_sse_lines` follows the job (`job.follow`) and writes each event with
-   `_format_and_yield_event`, with keepalives in between.
+3. `job_lines` (`api/run_start.py`) follows the job (`job.follow`) and writes
+   each event as a line, with keepalives in between.
 4. A client that lost the stream reconnects with
    `GET /events?task=&request_id=<id>` (`task` is required, empty here),
    optionally `&catch_up=skip&seen=<n>`; it gets a `reconnect` event and the
@@ -263,8 +278,8 @@ the stream and may be asked (see `request_context.set_run_attended`).
 ### 5.3 The stream
 
 SSE lines: `:ok` and `:keepalive` comments, and `data: {...}` with one JSON
-event each (`/run` with files sends no comments, and an `event: <type>` line
-before each `data:` line). `/events` sends `Cache-Control: no-cache` and
+event each (`/run` with files sends an `event: <type>` line before each
+`data:` line). Every stream is sent with `Cache-Control: no-cache` and
 `X-Accel-Buffering: no`.
 The server is uvicorn, HTTP/1.1.
 
@@ -274,7 +289,6 @@ The server is uvicorn, HTTP/1.1.
 | `thinking`, `thinking_delta`, `thinking_complete`, `reasoning_delta` | What the model thinks, as it streams |
 | `tool_call`, `tool_result`, `tool_error` | The tool calls of a step |
 | `status` | A status line: `{type, server, request_id, message, phase, level, timestamp, meta, tree}` |
-| `heartbeat` | `{step, max_steps}` (or `{step, timestamp}`) -- only on `/run` with files, which sends the run's events as they are; a job (`/events`, `/run` without files) drops them |
 | `reasoning_reset` | `{step}` -- the model is asked again: the step's thinking so far is void |
 | `sub_run` | One event of a sub-agent's run below this one, wrapped: `{run_id, spawned_by, depth_level, agent, event}` |
 | `final` | `{summary, content_format, usage}` -- the answer |
@@ -384,9 +398,8 @@ user store -- there is no list of keys in the configuration.
   run goes through ordinary POSTs (`/events/{request_id}/append`).
 - **JWT with refresh tokens:** stateless, nothing stored per token; the cookie
   serves the web UI, the header the CLI and clients.
-- **Run logic in the route modules:** `/run` and `/events` call
-  `Agent.run_events` themselves and share their steps through
-  `api/run_start.py` and `api/session_writes.py`, with process state in the job
+- **Run logic in the API layer:** `/run`, `/events` and a woken turn share one
+  `ApiRun` (`api/run_start.py`) and `api/session_writes.py`, with process state in the job
   manager and session presence. Reuse between API and CLI happens one level
   lower, in `InitializationService`, `SessionService` and `Agent.run_events`.
 - **Routers and an `AppContext`, not closures:** the routes were closures in

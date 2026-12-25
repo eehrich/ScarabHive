@@ -4,34 +4,9 @@ from __future__ import annotations
 import pytest
 from fastapi import HTTPException
 
-from agent_system.api.app_context import errors_as_200
 from agent_system.api.session_http import session_errors_as_http
 from agent_system.llm.models import ChatMessage, task_text
 from agent_system.services.session_store import SessionNotFoundError, SessionPermissionError
-
-
-async def test_errors_as_200_answers_the_failure_with_its_text():
-    @errors_as_200("list tools")
-    async def route():
-        raise ValueError("no registry")
-
-    assert await route() == {"error": "Failed to list tools: no registry"}
-
-
-async def test_errors_as_200_unprefixed_answers_the_bare_text():
-    @errors_as_200("list tools", prefixed=False)
-    async def route():
-        raise ValueError("no registry")
-
-    assert await route() == {"error": "no registry"}
-
-
-async def test_errors_as_200_leaves_an_answer_alone():
-    @errors_as_200("list tools")
-    async def route():
-        return {"tools": []}
-
-    assert await route() == {"tools": []}
 
 
 @pytest.mark.parametrize("failure,code", [

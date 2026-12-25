@@ -81,7 +81,7 @@ async def test_the_chat_start_marks_the_run(started):
 
 
 async def test_a_start_that_does_not_say_so_is_not_marked(started):
-    """Only a JSON true counts: a program that sends the string "false" is no person."""
+    """A program that sends the string "false" is no person."""
     app, marks = started
     plain, stringly = _rid(), _rid()
 

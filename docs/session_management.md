@@ -49,7 +49,7 @@ Each session is a JSON file containing:
   "created_at": "2025-10-12T10:30:00Z",
   "updated_at": "2025-10-12T12:45:00Z",
   "title": "Conversation Title",
-  "agent_name": "basic_agent",
+  "agent_name": "chat_agent",
   "llm_profile": "default",
   "context_vars": {
     "workflow_phase": "planning",
@@ -109,7 +109,8 @@ Top-level rows in `index.json` have no `runs`.
 
 ## API Endpoints
 
-All session endpoints require authentication (JWT token or API key).
+With authentication on, a request needs a JWT token or an API key. With it off, it
+acts as `anonymous`; `/messages` and `/restore` answer 401 then.
 
 ### Create Session
 
@@ -120,7 +121,7 @@ Authorization: Bearer <token>
 
 {
   "title": "New Conversation",
-  "agent_name": "basic_agent",
+  "agent_name": "chat_agent",
   "llm_profile": "default",
   "session_id": "optional-custom-id"
 }
@@ -131,6 +132,8 @@ Response:
   "status": "created"
 }
 ```
+
+Without `agent_name` the session gets the server's entry agent and its profile.
 
 A session ID is made of letters, digits, `_` and `-`, at most 128 characters, and
 is not `index` (the file of the session index). 409: since the server started,
@@ -152,7 +155,7 @@ Response:
     "session_id": "abc123def456",
     "user_id": "username",
     "title": "Conversation Title",
-    "agent_name": "basic_agent",
+    "agent_name": "chat_agent",
     "llm_profile": "default",
     "created_at": "2025-10-12T10:30:00Z",
     "updated_at": "2025-10-12T12:45:00Z",
@@ -197,6 +200,9 @@ Response:
   "session_id": "abc123def456"
 }
 ```
+
+`metadata` takes no field the server reads itself (`tags`, `folder`, `category`,
+`message_count`, `last_agent_response`, `parent_session`, `sub_agents`): 400.
 
 ### Delete Session
 
@@ -257,7 +263,7 @@ manager = SessionManager(storage_path="data/sessions")
 session = await manager.create_session(
     user_id="username",
     title="My Conversation",
-    agent_name="basic_agent",
+    agent_name="chat_agent",
     llm_profile="gpt-4"
 )
 

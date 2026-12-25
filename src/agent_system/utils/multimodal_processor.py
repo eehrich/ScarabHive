@@ -373,6 +373,15 @@ def message_with_attachments(text: str, kinds: dict, llm_override: object,
     return message
 
 
+def upload_extensions() -> dict[str, list[str]]:
+    """The extensions detect_file_type knows, with their dot, by the type it answers."""
+    return {
+        'image': sorted(f'.{ext}' for ext in SUPPORTED_IMAGE_FORMATS),
+        'audio': sorted(f'.{ext}' for ext in SUPPORTED_AUDIO_FORMATS),
+        'text': sorted(SUPPORTED_TEXT_EXTENSIONS),
+    }
+
+
 def detect_file_type(file_path: Path | str) -> str:
     """'image', 'audio', 'text' or 'unknown', by the extension alone."""
     if isinstance(file_path, str):

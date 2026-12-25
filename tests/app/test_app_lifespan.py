@@ -318,3 +318,53 @@ async def test_every_answer_a_run_is_watched_by_names_this_start(open_app_withou
 
     async with app.router.lifespan_context(app):
         assert app_state.boot_id != boot, "a new start kept the id of the one before"
+
+
+async def test_tools_that_do_not_start_leave_the_sessions_and_say_so(open_app_without_tools):
+    import httpx
+
+    app = open_app_without_tools
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            sessions = await client.get("/api/sessions/hierarchy")
+            tools = await client.get("/tools/status")
+
+    assert sessions.status_code == 200, sessions.text
+    assert "no tool integration in this test" in tools.json()["error"], tools.text
+
+
+async def test_a_shutdown_step_that_fails_does_not_keep_the_tools_running(app_without_tools, monkeypatch):
+    from agent_system import app as app_mod
+
+    stopped = []
+
+    async def shutdown_tools():
+        stopped.append("tools")
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(app_mod, "shutdown_tools", shutdown_tools)
+    monkeypatch.setattr(bjm.get_background_job_manager(), "settle", broken)
+    async with app_without_tools.router.lifespan_context(app_without_tools):
+        pass
+    assert stopped == ["tools"]
+
+
+async def test_the_archive_sweep_ends_with_the_app(app_without_tools, monkeypatch):
+    from agent_system.services.session_archive import SessionArchive
+
+    ended = []
+
+    async def sweep_loop(self):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            ended.append(True)
+
+    monkeypatch.setattr(SessionArchive, "sweep_loop", sweep_loop)
+    monkeypatch.setattr(app_without_tools.state.context.config.session_archive, "enabled", True)
+    async with app_without_tools.router.lifespan_context(app_without_tools):
+        await asyncio.sleep(0)
+        assert not ended
+    assert ended

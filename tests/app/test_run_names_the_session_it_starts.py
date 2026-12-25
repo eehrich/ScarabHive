@@ -146,14 +146,12 @@ async def test_a_title_does_not_rename_a_session_the_run_continues(api, route):
     assert api.app.state.agent._session_tracker.title_to_write("s-old") is None
 
 
-async def test_a_title_that_is_not_text_is_not_one(api):
-    """A JSON number is no title: the run goes on under the first message's."""
+async def test_a_title_that_is_not_text_is_refused(api):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app), base_url="http://test") as client:
         response = await client.post("/events", json={"task": "hallo", "session_title": 5}, timeout=60.0)
 
-    assert response.status_code == 200, response.text
-    sid, = api.started
-    assert (await api.manager.load_session("anonymous", sid))["title"] == "hallo"
+    assert response.status_code == 400 and "session_title" in response.text, response.text
+    assert api.started == []
 
 
 class TestTheTitleIsWrittenOnce:

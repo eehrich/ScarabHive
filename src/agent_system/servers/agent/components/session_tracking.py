@@ -310,6 +310,14 @@ class SessionTracker(SessionLocks):
         self.discard_session(session_id)
         return True
 
+    def withdraw_opening(self, session_id: str, opening: Optional[int], before: Optional[int]) -> None:
+        """The run of *opening* will not take place. A session somebody else opened first (``before``: what last_opened
+        said ahead of this opening) stays, and is theirs to forget once they are done; any other one goes."""
+        if before is None:
+            self.forget_if_untouched(session_id, opening)
+        elif self._openings.get(session_id) == opening:
+            self._openings[session_id] = before
+
     def watch_appends(self, session_id: str) -> list[ChatMessage]:
         """A list that collects every message appended to the session from now on until unwatch_appends: beside
         its runs (append_to_session) and handed to a run of it (append_user_message). A request that settles the

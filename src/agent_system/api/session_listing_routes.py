@@ -25,6 +25,7 @@ from agent_system.api.session_folders import (
     write_folders,
 )
 from agent_system.api.session_http import session_errors_as_http
+from agent_system.api.session_live import merged_vars
 from agent_system.auth.dependencies import get_optional_user
 from agent_system.auth.models import User
 from agent_system.auth.session_access import viewer
@@ -133,18 +134,6 @@ async def _build_descendants_context_vars(
             agent_cache[name] = None
         return agent_cache[name]
 
-    def _live_merge_vars(agent: Any, sid: str, persisted: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-        merged: Dict[str, Any] = dict(persisted) if isinstance(persisted, dict) else {}
-        if agent is None or not hasattr(agent, "_session_tracker"):
-            return merged
-        try:
-            runtime = agent._session_tracker.get_session_template_vars(sid) or {}
-        except Exception:
-            runtime = {}
-        if runtime:
-            merged.update(runtime)
-        return merged
-
     async def _walk(parent_id: str) -> List[Dict[str, Any]]:
         children = await children_of(parent_id)
         if not children:
@@ -164,7 +153,7 @@ async def _build_descendants_context_vars(
             return {
                 "session_id": sid,
                 "agent_name": agent_name,
-                "context_vars": _live_merge_vars(agent, sid, persisted),
+                "context_vars": merged_vars(persisted, getattr(agent, "_session_tracker", None), sid),
                 "children": below,
             }
 

@@ -83,3 +83,27 @@ async def test_rerun_ended_runs_only_a_job_that_broke_off_again(monkeypatch, how
     assert fresh_runs == ([rid] if runs_again else []), resp.text[:400]
     if runs_again:
         assert "second run" in resp.text
+
+
+async def test_a_run_that_named_no_agent_can_be_run_again(monkeypatch):
+    """Its job was kept under an agent called "default", which there is not."""
+    _disable_auth(monkeypatch)
+    from agent_system import app as app_mod
+
+    app = app_mod.build_app()
+    ran: list[str] = []
+
+    async def _breaks_once(task, request_id, session_id=None, **kwargs):
+        ran.append(request_id)
+        if len(ran) == 1:
+            raise RuntimeError("the run broke")
+        yield {"type": "final", "summary": "second run"}
+
+    monkeypatch.setattr(app.state.agent, "run_events", _breaks_once, raising=True)
+    body = {"task": "go", "request_id": "rerun-unnamed", "rerun_ended": True}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        await client.post("/events", json=body, timeout=20.0)
+        again = await client.post("/events", json=body, timeout=20.0)
+
+    assert again.status_code == 200 and "second run" in again.text, again.text[:300]
+    assert ran == ["rerun-unnamed"] * 2

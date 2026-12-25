@@ -10,6 +10,7 @@ from starlette.templating import Jinja2Templates
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from agent_system.paths import PROJECT_ROOT
+from agent_system.utils.multimodal_processor import upload_extensions
 
 THEMES = ("dark", "light", "system")
 THEME_COOKIE = "ui_theme"
@@ -99,4 +100,5 @@ def ui_templates(*directories: str | Path) -> Jinja2Templates:
     templates = Jinja2Templates(directory=search)
     templates.env.globals["ui_theme"] = ui_theme
     templates.env.globals["ui_style"] = ui_style
+    templates.env.globals["upload_extensions"] = upload_extensions
     return templates

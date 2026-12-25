@@ -232,7 +232,9 @@ def list_llm_profiles(response: Response, ctx: AppContext = Depends(app_context)
 
 @router.get("/agents/{agent_name}/allowed-tools")
 async def get_agent_allowed_tools(request: Request, agent_name: str, ctx: AppContext = Depends(app_context)):
-    """Return the effective allowed tools list for an agent after pattern filtering.
+    """The tool servers an agent can use, with its allow and block patterns for their tools.
+
+    ``effective`` is ``available`` under an older name.
 
     An agent the caller may not run answers as one that does not exist: what
     a gated agent can reach is part of what the gate keeps from them.

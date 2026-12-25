@@ -66,7 +66,8 @@ event of it carries a ``tree``, as the run's stream does since 6b6a1348. One
 with files starts half a second later, names ``r-files-ended`` and brings its
 final answer and end -- with ``stub_stream=stale``, ``r-files-stale`` in
 ``s-files-new``, and it goes on; with ``final-drops``, ``r-files-final-dropped``,
-cut off after its final answer; ``refused`` refuses it. With ``stub_stream=saving``
+cut off after its final answer; with ``late-drops``, ``r-files-late-dropped``,
+cut off before it; ``refused`` refuses it. With ``stub_stream=saving``
 a message's run ``r-saving``, one with files ``r-files-saving``, and the run
 ``r-live-saving`` followed after a reload bring their final answer, word a
 second later and, 3 s after the answer, their save -- the session's title in
@@ -1347,6 +1348,8 @@ def stub_app() -> FastAPI:
             return started_stream("r-files-stale", session_id, "stale", start_after=0.5)
         if stream == "final-drops":
             return started_stream("r-files-final-dropped", session_id, "final-drops", start_after=0.5)
+        if stream == "late-drops":
+            return started_stream("r-files-late-dropped", session_id, "late-drops", start_after=0.5)
         if stream in ("saving", "saving-drops"):
             return started_stream("r-files-saving" if stream == "saving" else "r-files-saving-dropped", session_id, stream,
                                   start_after=0.5)
@@ -1716,7 +1719,7 @@ def stub_app() -> FastAPI:
         wanted = [i for i in ids.split(",") if i][:200]  # the endpoint's own cap
         hits["sessions-active-ids"] = len(wanted)
         # A value of "<id>" is a job-backed run (attachable); "<id>!" is one the
-        # server knows of but cannot be reconnected to -- a /run with files, a
+        # server knows of but cannot be reconnected to -- a
         # sub-agent's run. A trailing "~" marks a run past its answer, which
         # cancel_session spares and so must whoever cancels from this answer.
         # A trailing "^" is a session a process this server cannot reach is
@@ -1926,7 +1929,7 @@ EXPECTED = [
     'a run whose stream was cut off is let go once the chat shows another session',
     'a reattached run whose stream drops is left to a reload',
     'a run that ends -- a final answer, a cancel, an error, a stream that closes -- is forgotten without a connection notice, and offers no Stop and takes no message while its stream stays open',
-    'a run with files shows its answer, is not stored for a reload and leaves the stored run alone; files it did not send stay attached, and a cut after its answer is no failure',
+    'a run with files shows its answer and is stored for a reload while it goes on; files it did not send stay attached, and only a cut before its answer is a lost connection',
     'after a reload a stored run that has ended is forgotten, one the server could not tell about stays stored',
     'Stop leaves the end of a run to its stream and holds the messages sent meanwhile; a late answer leaves the next run alone',
     'deleting the open session whose run loses its stream while it stops cancels the run and goes',

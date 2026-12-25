@@ -193,6 +193,30 @@ async def test_a_chat_command_on_a_gated_agent_is_refused_to_a_user(api):
     assert as_admin.status_code == 404 and as_admin.json() != unknown.json(), as_admin.text
 
 
+@pytest.mark.parametrize("method, path, body", [
+    ("GET", "/chat/vars?session_id=s-gate&agent_name={agent}", None),
+    ("POST", "/chat/vars", {"session_id": "s-gate", "set": {"a": "b"}}),
+    ("POST", "/chat/undo", {"session_id": "s-gate"}),
+    ("GET", "/chat/checkpoints?session_id=s-gate&agent_name={agent}", None),
+    ("GET", "/chat/checkpoints/diff?session_id=s-gate&checkpoint=1&path=a&agent_name={agent}", None),
+    ("POST", "/chat/rewind", {"session_id": "s-gate", "checkpoint": 1}),
+    ("GET", "/chat/context?session_id=s-gate&agent_name={agent}", None),
+])
+async def test_the_chat_routes_answer_a_user_for_a_gated_agent_as_for_none(api, monkeypatch, method, path, body):
+    from agent_system.api import chat_routes
+
+    monkeypatch.setattr(chat_routes, "file_rewinder_or_503", object)     # with or without its plugin
+
+    async def ask(who, agent):
+        async with _client(api.app) as client:
+            return await client.request(method, path.format(agent=agent), headers=api.headers(who), timeout=60.0,
+                                        json=body and {**body, "agent_name": agent})
+
+    refused, unknown = await ask("bob", PROBE), await ask("bob", NOBODY)
+    assert refused.status_code == 404, refused.text
+    assert _swapped(refused) == _swapped(unknown, NOBODY), "the refusal tells the gated agent from a missing one"
+
+
 @pytest.mark.parametrize("bound", [True, False])
 async def test_the_list_filters_by_the_gate_on_both_of_its_paths(api, monkeypatch, bound):
     """The view (a registry bound to its runtime) and the instance (one that is not)."""

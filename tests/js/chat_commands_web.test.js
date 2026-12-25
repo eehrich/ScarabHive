@@ -350,6 +350,8 @@ function load(sessions, options) {
 /** static/js/file_upload_module.js itself, with *files* attached -- its list, types and clear() are what /attach uses. */
 function realUpload(document, files) {
   const scope = {};
+  // the page's own list is the server's (templates/index.html)
+  document.getElementById('fileInput').dataset.extensions = JSON.stringify({ image: ['.png', '.tiff'], text: ['.md'] });
   vm.runInNewContext(fs.readFileSync(UPLOAD, 'utf8'), { window: scope, document, console });
   scope.fileUploadModule.addFiles(files);
   return scope.fileUploadModule;
@@ -1702,6 +1704,15 @@ test('/attach lists the files for the next message, and clear empties them', asy
   assert.strictEqual(notesOf(container).pop(), 'Attachments cleared.');
   await chatModule.runCommand('attach', '');
   assert.ok(notesOf(container).pop().startsWith('No attachments queued.'));
+});
+
+test('a file goes by its name, as the server takes it, whatever type the browser gives it', async () => {
+  const { chatModule, container } = load([], { session: 'sid7', files: [
+    { name: 'scan.TIFF', type: 'image/tiff' }, { name: 'notes.md', type: '' }, { name: 'notes.rtf', type: 'text/plain' }] });
+  await chatModule.runCommand('attach', '');
+  const note = notesOf(container).pop();
+  assert.ok(note.startsWith('  scan.TIFF [image]\n  notes.md [text]'), note);
+  assert.ok(!note.includes('notes.rtf [text]'), note);
 });
 
 test('/attach with a path opens the file picker', async () => {

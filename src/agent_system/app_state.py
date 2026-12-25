@@ -29,6 +29,8 @@ app_registry: Optional["ToolServerRegistry"] = None
 registry: Optional["ToolServerRegistry"] = None
 #: The ToolServerIntegration the lifespan initialized (tools.integration prefers it).
 tool_integration: Any = None
+#: Why the start of the tools failed, or None. The API serves all the same; GET /tools/status tells it.
+tools_error: Optional[str] = None
 config_service: Optional["ConfigService"] = None
 tool_server_service: Optional["ToolServerService"] = None
 initialization_service: Optional["InitializationService"] = None
@@ -61,5 +63,5 @@ LEGACY_APP_NAMES = {
 
 def reset() -> None:
     """Forget every service (between tests: the next ``build_app`` sets them anew)."""
-    for name in (*LEGACY_APP_NAMES.values(), "registry", "boot_id"):
+    for name in (*LEGACY_APP_NAMES.values(), "registry", "boot_id", "tools_error"):
         globals()[name] = None

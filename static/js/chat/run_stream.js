@@ -212,8 +212,7 @@
 
   // A session takes the chat from a run past its answer or its cancel: the chat follows its stream no more -- the
   // stream only waits for the run's save and session-end hooks, and would hold the messages of the session now shown
-  // until then. The fetch stream reads on to its end, its events ignored; a /run streams its agent inline, and a
-  // reader that stops reading cuts the run short.
+  // until then. The fetch stream reads on to its end, its events ignored.
   //
   // Its stream is NOT closed -- neither the EventSource of a run followed again nor the fetch stream of one this
   // chat started: it still brings the run's `end`, and with it the refresh that puts the run's save in the session
@@ -784,13 +783,11 @@
       if (join === null) watchForASuccessorRun();
       return;
     }
-    // `attachable` is false for a run with no stream to follow (a /run with files, a sub-agent's
-    // run that has ended): GET /events refuses those, which the chat would show
-    // as a lost connection on a session that is working perfectly well.
+    // `attachable` is false for a run with no stream to follow (a sub-agent's run that has ended): GET /events
+    // refuses those, which the chat would show as a lost connection on a session that is working perfectly well.
     if (!active || !active.request_id || !active.attachable) return;
-    // The run the chat has just followed to its answer, still saving (a mirrored /run's
-    // job runs until its caller's save is done): the watch for its successor would
-    // replay it whole. (A session opened meanwhile joins it from where its load stands.)
+    // The run the chat has just followed to its answer, still saving (its job runs until that is done): the
+    // watch for its successor would replay it whole. (A session opened meanwhile joins it from where its load stands.)
     if (join && active.request_id === S.run.requestId && S.run.over) return;
     // `join` is how the caller says what it has already seen of that run. A
     // session just loaded carries the run's live messages, so it skips; a run
