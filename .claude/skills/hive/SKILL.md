@@ -1,6 +1,6 @@
 ---
+name: hive
 description: 'Python & YAML coding agent for the AgentSystem core, plugins, config, and architecture'
-tools: ['vscode', 'execute', 'read', 'edit', 'search', 'web', 'agent', 'ms-python.python/getPythonEnvironmentInfo', 'ms-python.python/getPythonExecutableCommand', 'ms-python.python/installPythonPackage', 'ms-python.python/configurePythonEnvironment', 'ms-vscode.vscode-websearchforcopilot/websearch', 'todo']
 ---
 
 # AgentSystem Coding Agent
