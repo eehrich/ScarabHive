@@ -163,7 +163,7 @@ def tool_line(name: str, args: Any, root: Path) -> str:
 def outcome(stream: Iterable[dict]) -> dict:
     """The parts of a finished stream the plugin keeps (M-CC-1, M-CC-2)."""
     found: dict[str, Any] = {"session": None, "result": None, "rate_limit": None, "model": None, "answered": False,
-                             "streamed_usage": None}
+                             "streamed_usage": None, "turn": False}
     # Per model answer of the run itself (not of a sub-agent it ran, as its result counts them), the last usage it
     # streamed: an answer comes once per content block, under one id.
     streamed: dict[str, dict] = {}
@@ -177,6 +177,8 @@ def outcome(stream: Iterable[dict]) -> dict:
             if (isinstance(message, dict) and isinstance(message.get("usage"), dict) and message.get("id")
                     and not event.get("parent_tool_use_id")):
                 streamed[str(message["id"])] = message["usage"]
+        elif kind == "turn":     # agy's, which "answered" does not count: an answer of text alone shows by it only
+            found["turn"] = True
         elif kind == "system" and event.get("subtype") == "init":
             found["session"] = event.get("session_id")
             found["model"] = event.get("model")     # the run's model (a helper model may answer parts of it)

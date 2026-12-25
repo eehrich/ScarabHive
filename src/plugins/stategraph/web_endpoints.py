@@ -235,11 +235,9 @@ document.getElementById('send').onclick = async (e) => {{ e.target.disabled = tr
     if (answer.ok) {{
       let body = {{}};
       try {{ body = await answer.json(); }} catch (_) {{}}
-      if (body && (body.queued || body.accepted === false)) {{
-        said.textContent = 'Too late: the run was no longer waiting for this answer, so it had no effect.';
-        return;
-      }}
-      said.textContent = 'Sent.';
+      said.textContent = body && body.queued  // in the run's inbox: a later wait may still take it
+        ? 'Sent, but the run is not waiting for this answer right now. It keeps the answer and takes it if it comes to a step that waits for it.'
+        : 'Sent.';
       return;
     }}
     let why = answer.status + ' ' + answer.statusText;  // a proxy's or a crash's page is no JSON

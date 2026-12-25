@@ -386,7 +386,7 @@ Key | Default | Meaning
 allowed_directories | the data directory | the folders load reads and save writes; an empty list allows nothing
 max_file_size_mb | 20 | the largest file load takes, at most 20 for images and videos and 25 for sound
 read_only | false | true: save is not offered and refuses
-load_only | false | true: only load is offered and allowed (implies read_only)
+load_only | false | true: only load is offered and allowed (implies read_only); empty text counts as true
 require_root | false | true: load, save and share answer only calls held to a folder (bound_only: root); empty text counts as true
 audio_clip_seconds | 60 | how much of a sound load takes without duration
 audio_sample_rate | 16000 | the highest rate a loaded sound comes at

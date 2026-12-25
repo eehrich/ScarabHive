@@ -423,6 +423,28 @@ class TestLoadOnlyAndHooks:
         assert (await server.share({"path": str(run_a / "shot.png")}))["error_type"] == "PermissionError"
         assert (await server.list_context({}))["error_type"] == "PermissionError"
 
+    @pytest.mark.parametrize("written, on", [
+        ("load_only: true", True),
+        ("load_only: ''", True),
+        ("load_only: ${MEDIA_OPS_TEST_UNSET}", True),
+        ("load_only: false", False),
+        ("load_only:", False),
+        ("", False),
+    ], ids=["true", "empty", "unset_var", "false", "null", "omitted"])
+    def test_load_only_from_yaml_config(self, tmp_path, monkeypatch, written, on):
+        monkeypatch.delenv("MEDIA_OPS_TEST_UNSET", raising=False)
+        sandbox, _, _ = _tree(tmp_path)
+        (tmp_path / "config.yaml").write_text(
+            "plugins:\n  servers:\n    media:\n      type: media_ops\n      enabled: true\n"
+            f"      allowed_directories: ['{sandbox.as_posix()}']\n      {written}\n",
+            encoding="utf-8",
+        )
+        config = load_settings(str(tmp_path / "config.yaml"))
+        server = MediaOpsServer("media", config, get_tool_server_config("media", config))
+        offered = {t["function"]["name"] for t in server.get_tools()}
+        assert (offered == {"media_load"}) is on, offered
+        assert server.sandbox.read_only is on
+
     def test_invalid_load_only_raises(self, tmp_path):
         with pytest.raises(ValueError, match="load_only"):
             _server(tmp_path, load_only="maybe")

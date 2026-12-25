@@ -151,7 +151,8 @@ config:
       default: false
       description: >
         When true, only load is advertised and allowed (implies read_only;
-        list_context, share and save are hidden and refused).
+        list_context, share and save are hidden and refused). An empty string
+        (such as an unset ${VAR}) counts as true, as for require_root.
     require_root:
       type: boolean
       default: false

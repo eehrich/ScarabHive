@@ -101,7 +101,9 @@ class MediaOpsServer(SchemaBasedToolServer):
         # second attribute beside it can be set without taking effect — a test
         # walked straight past that and stayed green.
 
-        self.load_only: bool = as_bool(cfg.get("load_only", False), name="load_only", strict=True)
+        load_only = cfg.get("load_only")
+        # An empty text (an unset ${VAR}) counts as on, as for require_root: it must not open the other tools.
+        self.load_only: bool = False if load_only is None else as_bool(load_only, True, name="load_only", strict=True)
         read_only = as_bool(cfg.get("read_only", False), name="read_only", strict=True) or self.load_only
 
         # The boundary itself is shared (agent_system.utils.path_sandbox) —

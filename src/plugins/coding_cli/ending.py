@@ -303,14 +303,18 @@ class RunEnding:
                 notes.append(f"{_label(record)} ended without a result" + (", its stderr is in details" if err else ""))
                 if err:
                     details.append(err[-CAP_STDERR:])
-            if record.get("cli") == "antigravity":
+            # Only where the model never answered: a run that got an answer was signed in, and its texts are the
+            # task's (a failing login test, say).
+            if record.get("cli") == "antigravity" and not (found["answered"] or found["turn"]):
                 result_text = str((result or {}).get("result") or (result or {}).get("error") or "")
                 stream_text = ""
                 if not result:
                     try:
-                        stream_text = self._file(run_id, "jsonl").read_text(encoding="utf-8", errors="replace")[-CAP_STDERR:]
+                        stream = self._file(run_id, "jsonl").read_text(encoding="utf-8", errors="replace")
                     except OSError:
-                        stream_text = ""
+                        stream = ""
+                    # agy's own words: its events quote the task
+                    stream_text = "\n".join(line for line in stream.splitlines() if not line.startswith("{"))[-CAP_STDERR:]
                 if (cli_agy.is_unauthenticated(err)
                         or cli_agy.is_unauthenticated(result_text)
                         or cli_agy.is_unauthenticated(stream_text)):

@@ -95,8 +95,10 @@ _UNAUTHENTICATED = re.compile(
 )
 
 
-def sign_in_command(home: Path, command: Optional[Sequence[str]] = None) -> str:
-    """Exact interactive command to sign agy into *home* (required once per user on Linux)."""
+def sign_in_command(home: Path, command: Optional[Sequence[str]] = None, windows: bool = os.name == "nt") -> str:
+    """Exact interactive command to sign agy in: into *home*, once per user; on Windows into the credential store."""
+    if windows:
+        return subprocess.list2cmdline(command or ["agy"])
     exe = " ".join(shlex.quote(part) for part in command) if command else "agy"
     return f"HOME={shlex.quote(str(home.resolve()))} {exe}"
 
@@ -106,10 +108,10 @@ def is_unauthenticated(text: str) -> bool:
     return bool(text and _UNAUTHENTICATED.search(text))
 
 
-def sign_in_note(home: Path, command: Optional[Sequence[str]] = None) -> str:
+def sign_in_note(home: Path, command: Optional[Sequence[str]] = None, windows: bool = os.name == "nt") -> str:
     """Actionable failure note naming the exact sign-in command for *home*."""
-    return (f"Antigravity CLI (agy) has no sign-in in {home.resolve()}; "
-            f"sign in once with: {sign_in_command(home, command)}")
+    missing = "is not signed in" if windows else f"has no sign-in in {home.resolve()}"
+    return f"Antigravity CLI (agy) {missing}; sign in once with: {sign_in_command(home, command, windows)}"
 
 
 def agy_home(root: Path, env: dict) -> None:

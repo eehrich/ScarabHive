@@ -275,6 +275,40 @@ async def test_thread_call_prunes_finished_processes_promptly():
     assert await in_thread(run_two) == "ok"
 
 
+REPLACED_SERVER = """
+import subprocess, sys
+from agent_system.utils import proctree
+regular = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+print(proctree.OUTLIVING_ENV in __import__("os").environ, proctree._is_outliving(int(sys.argv[1])))
+regular.kill()
+"""
+
+
+def test_a_server_that_replaces_itself_still_spares_the_outliving(monkeypatch):
+    """os.execv keeps the pid and the children, not the memory: the next program learns of them by its environment."""
+    monkeypatch.setenv(proctree.OUTLIVING_ENV, "")  # restored afterwards
+    outliving = own_console.popen_outliving([sys.executable, "-c", "import time; time.sleep(60)"],
+                                            **proctree.SPAWN_OPTIONS)
+    try:
+        proctree.hand_on_outliving()
+        done = subprocess.run([sys.executable, "-c", REPLACED_SERVER, str(outliving.pid)], capture_output=True, text=True)
+        assert done.stdout.split() == ["False", "True"], done.stdout + done.stderr  # taken out, and known
+
+        monkeypatch.setattr(proctree, "_outliving", {})
+        monkeypatch.setattr(proctree, "_outliving", proctree._handed_on())
+        proctree.end_remaining_children(wait_s=2.0)
+        assert outliving.poll() is None
+    finally:
+        proctree.kill_tree(outliving.pid, proctree.process_start(outliving.pid))
+        outliving.wait(timeout=5)
+
+
+@pytest.mark.parametrize("left", ["", "no json", "[1]", '{"x": 1}', '{"1": null}'])
+def test_an_unreadable_list_of_outliving_processes_counts_as_none(monkeypatch, left):
+    monkeypatch.setenv(proctree.OUTLIVING_ENV, left)
+    assert proctree._handed_on() == {}
+
+
 def test_end_remaining_children_terminates_regular_children_and_spares_outliving(tmp_path):
     """Post-shutdown reaper ends lingering children and their grandchildren, while sparing outliving runs."""
     grandchild_file = tmp_path / "grandchild.pid"

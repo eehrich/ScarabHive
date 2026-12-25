@@ -176,6 +176,9 @@ def _leave(outright: bool) -> None:
         _end_lingering_children("Before process exit")
     flush_logs()
     if _pending == "restart" and os.name != "nt":
+        from agent_system.utils import proctree
+
+        proctree.hand_on_outliving()
         os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])  # noqa: S606
     code = RESTART_EXIT_CODE if _pending == "restart" else 0
     if outright:

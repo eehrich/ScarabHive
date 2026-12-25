@@ -244,6 +244,10 @@ def assert_public_sync(url: str) -> list[str]:
     return _resolve_public_host_sync(host, port)
 
 
+#: Seconds an address gets before the next one is tried beside it (RFC 8305's "Connection Attempt Delay").
+_NEXT_ADDRESS_AFTER = 0.25
+
+
 class _PinnedPublicBackend(httpcore.AsyncNetworkBackend):
     """httpcore network backend that pins TCP connections to the checked public IP(s) from one DNS lookup.
 
@@ -264,20 +268,36 @@ class _PinnedPublicBackend(httpcore.AsyncNetworkBackend):
         local_address: str | None = None,
         socket_options: Any = None,
     ) -> httpcore.AsyncNetworkStream:
-        ips = await resolve_public_host(host, port)
-        last_error: Exception | None = None
-        for ip in ips:
-            try:
-                return await self._inner.connect_tcp(
-                    host=ip,
-                    port=port,
-                    timeout=timeout,
-                    local_address=local_address,
-                    socket_options=socket_options,
-                )
-            except (httpcore.ConnectError, httpcore.ConnectTimeout, OSError) as exc:
-                last_error = exc
-        assert last_error is not None  # ips is always non-empty
+        waiting = await resolve_public_host(host, port)
+        attempts: list[asyncio.Task[httpcore.AsyncNetworkStream]] = []
+        running: set[asyncio.Task[httpcore.AsyncNetworkStream]] = set()
+        winner: asyncio.Task[httpcore.AsyncNetworkStream] | None = None
+        last_error: BaseException | None = None
+        try:
+            while waiting or running:
+                if waiting:
+                    attempts.append(asyncio.create_task(self._inner.connect_tcp(
+                        host=waiting.pop(0), port=port, timeout=timeout, local_address=local_address,
+                        socket_options=socket_options)))
+                    running.add(attempts[-1])
+                done, running = await asyncio.wait(running, timeout=_NEXT_ADDRESS_AFTER if waiting else None,
+                                                   return_when=asyncio.FIRST_COMPLETED)
+                for attempt in done:
+                    error = attempt.exception()
+                    if error is None:
+                        winner = attempt
+                        return attempt.result()
+                    if not isinstance(error, (httpcore.ConnectError, httpcore.ConnectTimeout, OSError)):
+                        raise error
+                    last_error = error
+        finally:
+            others = [attempt for attempt in attempts if attempt is not winner]
+            for attempt in others:
+                attempt.cancel()
+            for left in await asyncio.gather(*others, return_exceptions=True):
+                if not isinstance(left, BaseException):  # connected as well, a moment later
+                    await left.aclose()
+        assert last_error is not None  # there is always an address
         raise last_error
 
     async def connect_unix_socket(
@@ -452,7 +472,13 @@ def transport(
     )
 
 
+#: Codecs of Python that no page is written in: they read escapes or host names, or raise whatever they get.
+_NO_PAGE_CODECS = frozenset({"idna", "mbcs", "oem", "punycode", "raw-unicode-escape", "undefined", "unicode-escape",
+                             "utf-7"})
+
+
 def _normalize_encoding(name: str | None) -> str | None:
+    """The Python codec for a charset a page or its server names; None for one that cannot decode a page."""
     if not name:
         return None
     cleaned = name.strip().strip("\"'")
@@ -460,7 +486,10 @@ def _normalize_encoding(name: str | None) -> str | None:
         return None
     try:
         canonical = codecs.lookup(cleaned).name
-    except LookupError:
+        if canonical.replace("_", "-") in _NO_PAGE_CODECS:
+            return None
+        b"a".decode(canonical, errors="replace")  # raises for a codec that gives no text (hex, base64, rot13)
+    except (LookupError, ValueError):
         return None
     # Per WHATWG Encoding Standard, pages declaring ISO-8859-1 or ASCII commonly carry Windows-1252
     # smart quotes and currency symbols in 0x80-0x9F; decoding as cp1252 preserves them.
@@ -488,11 +517,17 @@ def _header_charset(content_type: str | Mapping[str, str] | None) -> str | None:
     return _normalize_encoding(match.group(1) or match.group(2) or match.group(3))
 
 
+def _declared_encoding(name: bytes) -> str | None:
+    """The codec a declaration inside the document names. Read as ASCII, the document cannot be UTF-16 or UTF-32."""
+    enc = _normalize_encoding(name.decode("ascii", errors="ignore"))
+    return None if enc is not None and enc.startswith(("utf-16", "utf-32")) else enc
+
+
 def _meta_charset(body: bytes) -> str | None:
     head = body[:_META_SCAN_BYTES]
     match = _META_CHARSET_RE.search(head)
     if match:
-        enc = _normalize_encoding(match.group(1).decode("ascii", errors="ignore"))
+        enc = _declared_encoding(match.group(1))
         if enc:
             return enc
     for tag in _META_TAG_RE.finditer(head):
@@ -501,12 +536,12 @@ def _meta_charset(body: bytes) -> str | None:
             continue
         content_match = _META_CONTENT_CHARSET_RE.search(raw)
         if content_match:
-            enc = _normalize_encoding(content_match.group(1).decode("ascii", errors="ignore"))
+            enc = _declared_encoding(content_match.group(1))
             if enc:
                 return enc
     xml_match = _XML_ENCODING_RE.search(head)
     if xml_match:
-        enc = _normalize_encoding(xml_match.group(1).decode("ascii", errors="ignore"))
+        enc = _declared_encoding(xml_match.group(1))
         if enc:
             return enc
     return None

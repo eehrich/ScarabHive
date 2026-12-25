@@ -1015,8 +1015,8 @@ async def test_a_callback_whose_event_was_handed_over_without_an_answer_answers_
     assert (sent.status_code, sent.json()) == (202, {"sent": "approve", "queued": None, "outcome": "unknown"}), sent.text
 
 
-async def test_a_late_callback_reports_queued_and_the_page_handles_it(hive, tmp_path):
-    """When a run has already moved past its wait, a late callback is queued rather than taken and the page says so."""
+async def test_a_callback_the_run_does_not_wait_for_is_kept_and_taken_later(hive, tmp_path):
+    """Such an event waits in the run's inbox: a later wait takes it, so the page must not say it had no effect."""
     server, client = hive
     (tmp_path / "machines" / "two_links.yaml").write_text("""\
 stategraph: 1
@@ -1040,7 +1040,10 @@ states:
       - {trigger: reject, target: after}
   after:
     transitions:
-      - {trigger: finish, target: done}
+      - {trigger: finish, target: second_decision}
+  second_decision:
+    transitions:
+      - {trigger: reject, target: done}
   done: {type: final, output: ok}
 """, encoding="utf-8")
     started = await server.service.start_run("two_links", params={})
@@ -1051,19 +1054,20 @@ states:
 
     page = await client.get(reject_path)
     assert page.status_code == 200
-    assert "body.queued" in page.text and "Too late:" in page.text and "no effect" in page.text
+    assert "body.queued" in page.text and "It keeps the answer" in page.text and "no effect" not in page.text
 
     first = await client.post(approve_path, json={})
     assert (first.status_code, first.json()) == (200, {"sent": "approve", "queued": False}), first.text
     await until(lambda: "finish" in server.run_manager.live[run_id].root.takes_now(), what="after wait")
 
-    late = await client.post(reject_path, json={})
-    assert (late.status_code, late.json()) == (200, {"sent": "reject", "queued": True}), late.text
+    kept = await client.post(reject_path, json={})
+    assert (kept.status_code, kept.json()) == (200, {"sent": "reject", "queued": True}), kept.text
 
     # An explicit frame that is no longer waiting for the event also reports queued=True.
     explicit = server.run_manager.send_event(run_id, "reject", frame="")
     assert explicit == {"accepted": True, "frame": "", "queued": True}, explicit
 
+    # Nobody sends "reject" again: the second decision takes the one kept in the inbox.
     server.run_manager.send_event(run_id, "finish")
     assert (await settle(server.run_manager, run_id))["output"] == "ok"
 

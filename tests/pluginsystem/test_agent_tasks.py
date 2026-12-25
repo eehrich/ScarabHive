@@ -12,6 +12,7 @@ import asyncio
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -545,6 +546,51 @@ def test_without_ai_place_hook_target_is_kept_and_place_is_empty(app):
     sid = client.post("/p/ai/assess/run", json={"target": "VULN-7"}).json()["session_id"]
     run = client.get(f"/p/ai/runs/{sid}").json()
     assert run["target"] == "VULN-7" and run["place"] == {}
+
+
+def test_two_openers_of_an_old_database_migrate_it_once(tmp_path, monkeypatch):
+    """The API and a CLI run may open it at the same moment: the second has to wait, not add the columns again."""
+    path = tmp_path / "legacy.db"
+    with sqlite3.connect(path) as db:
+        # complete, or creating it takes the write lock before anybody looks at ai_runs
+        db.execute("CREATE TABLE ai_tasks (task TEXT PRIMARY KEY, mode TEXT, agent TEXT, changed TEXT, changed_by TEXT, "
+                   "llm TEXT NOT NULL DEFAULT '')")
+        db.execute("CREATE TABLE ai_runs (session_id TEXT PRIMARY KEY, task TEXT, agent TEXT, title TEXT, who TEXT, "
+                   "started TEXT, ended TEXT, state TEXT, error TEXT, summary TEXT, process TEXT, turns INTEGER)")
+    looked, errors, real = [], [], agent_tasks.connection
+
+    class Slow:
+        """A connection that takes its time between looking at the columns and adding what is missing."""
+        def __init__(self, db):
+            self.db = db
+
+        def execute(self, sql, *args):
+            answer = self.db.execute(sql, *args)
+            if sql == "PRAGMA table_info(ai_runs)":
+                answer = answer.fetchall()
+                looked.append(len(answer))
+                time.sleep(0.3)
+            return answer
+
+    @contextmanager
+    def slow(where):
+        with real(where) as db:
+            yield Slow(db)
+
+    monkeypatch.setattr(agent_tasks, "connection", slow)
+
+    def open_it():
+        try:
+            AiSettings(path, TASKS)
+        except Exception as exc:  # noqa: BLE001 - whatever it is, the test names it
+            errors.append(exc)
+
+    openers = [threading.Thread(target=open_it) for _ in range(2)]
+    for opener in openers:
+        opener.start()
+    for opener in openers:
+        opener.join(20)
+    assert errors == [] and looked == [12, 14]
 
 
 def test_existing_ai_runs_table_migrates_and_can_be_backfilled(tmp_path):

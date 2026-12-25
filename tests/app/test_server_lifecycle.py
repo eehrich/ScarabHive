@@ -18,6 +18,7 @@ from agent_system.api import admin_endpoints
 from agent_system.api.admin_endpoints import router as admin_router
 from agent_system.auth.dependencies import require_admin
 from agent_system.services import lifecycle
+from agent_system.utils import proctree
 
 
 @pytest.fixture(autouse=True)
@@ -117,6 +118,7 @@ def test_after_a_restart_elsewhere_the_process_replaces_itself(monkeypatch):
     replaced = []
     monkeypatch.setattr(lifecycle, "_pending", "restart")
     monkeypatch.setattr(lifecycle.os, "name", "posix")
+    monkeypatch.setattr(proctree, "hand_on_outliving", lambda: None)
     monkeypatch.setattr(lifecycle.os, "execv", lambda path, argv: replaced.append((path, argv)))
     monkeypatch.setattr(sys, "orig_argv", ["python", "-m", "agent_system.app"])
     with pytest.raises(SystemExit):  # only because the recorder returns: execv does not
@@ -251,8 +253,9 @@ def test_posix_restart_reaps_lingering_children_before_exec(monkeypatch):
     monkeypatch.setattr(lifecycle, "_pending", "restart")
     monkeypatch.setattr(lifecycle.os, "name", "posix")
     monkeypatch.setattr(lifecycle, "_end_lingering_children", lambda wait_s=2.0: events.append("reap") or [])
+    monkeypatch.setattr(proctree, "hand_on_outliving", lambda: events.append("hand on"))
     monkeypatch.setattr(lifecycle.os, "execv", lambda path, argv: events.append("execv"))
     monkeypatch.setattr(sys, "orig_argv", ["python", "-m", "agent_system.app"])
     with pytest.raises(SystemExit):
         lifecycle.finish()
-    assert events == ["reap", "execv"]
+    assert events == ["reap", "hand on", "execv"]

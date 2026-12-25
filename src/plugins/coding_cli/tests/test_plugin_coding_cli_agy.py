@@ -791,9 +791,13 @@ async def test_agy_gets_an_image_under_the_name_of_what_it_is(repo, log):
 
 def test_agy_sign_in_helpers(tmp_path):
     home = tmp_path / "agy_home" / "alice"
-    cmd = cli_agy.sign_in_command(home, ["/usr/local/bin/agy"])
+    cmd = cli_agy.sign_in_command(home, ["/usr/local/bin/agy"], windows=False)
     assert "HOME=" in cmd and str(home.resolve()) in cmd and "/usr/local/bin/agy" in cmd
-    assert cli_agy.sign_in_command(home).endswith(" agy")
+    assert cli_agy.sign_in_command(home, windows=False).endswith(" agy")
+    # Windows: the login is the credential store's, whatever the home, and its shells know no HOME=... before a command
+    assert cli_agy.sign_in_command(home, ["C:/Program Files/agy.exe"], windows=True) == '"C:/Program Files/agy.exe"'
+    assert str(home.resolve()) not in cli_agy.sign_in_note(home, windows=True)
+    assert str(home.resolve()) in cli_agy.sign_in_note(home, windows=False)
     assert cli_agy.is_unauthenticated("Error: authentication required")
     assert cli_agy.is_unauthenticated("Not logged in. Please sign in.")
     assert cli_agy.is_unauthenticated("Unauthenticated: no credentials found")
@@ -810,3 +814,14 @@ async def test_an_agy_run_without_sign_in_fails_with_exact_sign_in_command(repo,
     expected_cmd = cli_agy.sign_in_command(expected_home, server.command)
     assert result["state"] == "failed", result
     assert expected_cmd in (result.get("note") or ""), result
+
+
+@pytest.mark.parametrize("trigger", ["CRASH_UNAUTH_WORDS", "CRASH_QUOTING_THE_TASK"])
+async def test_a_failed_agy_run_whose_task_is_about_a_login_is_not_told_to_sign_in(repo, data_root, trigger):  # noqa: F811
+    """Words about a login after an answer, or in an event that quotes the task, are the task's, not agy's."""
+    server = make_agy(repo)
+    result, _ = await call(server, "run_task", task=trigger)
+    assert result["state"] == "failed", result
+    said = "".join(server._file(result["run_id"], end).read_text(encoding="utf-8") for end in ("err", "jsonl"))
+    assert cli_agy.is_unauthenticated(said), "fixture: no such words in the run"
+    assert "sign in" not in (result.get("note") or ""), result

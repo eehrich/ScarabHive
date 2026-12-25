@@ -12,6 +12,7 @@ import httpx
 import pytest
 
 from agent_system.utils import safe_fetch
+from agent_system.utils import safe_fetch
 from agent_system.utils.safe_fetch import (
     UnsafeURLError,
     assert_public,
@@ -235,6 +236,75 @@ async def test_transport_tries_second_checked_ip_without_reresolving():
     assert backend.connects == [("93.184.216.34", 80), ("93.184.216.35", 80)]
 
 
+class _SlowBackend(httpcore.AsyncNetworkBackend):
+    """Addresses by the seconds they take to connect; None: they never answer."""
+
+    def __init__(self, delays: dict[str, float | None]) -> None:
+        self.delays, self.cancelled, self.closed = delays, [], []
+
+    async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        delay = self.delays[host]
+        try:
+            await asyncio.sleep(timeout if delay is None else delay)
+        except asyncio.CancelledError:
+            self.cancelled.append(host)
+            raise
+        if delay is None:
+            raise httpcore.ConnectTimeout(f"no answer from {host}")
+        stream = _FakeStream(b"", {})
+
+        async def aclose() -> None:
+            self.closed.append(host)
+
+        stream.aclose = aclose
+        stream.host = host
+        return stream
+
+    async def sleep(self, seconds: float) -> None:
+        await asyncio.sleep(seconds)
+
+
+async def _connected(backend: _SlowBackend, timeout: float = 5.0):
+    loop = asyncio.get_running_loop()
+
+    async def dns(*args, **kwargs):
+        return _addrinfo(*backend.delays)
+
+    with patch.object(loop, "getaddrinfo", side_effect=dns):
+        return await safe_fetch._PinnedPublicBackend(backend).connect_tcp("multi.example", 443, timeout=timeout)
+
+
+async def test_a_dead_address_does_not_hold_up_the_next_one(monkeypatch):
+    monkeypatch.setattr(safe_fetch, "_NEXT_ADDRESS_AFTER", 0.02)
+    dead = ["2606:4700::1", "2606:4700::2"]
+    backend = _SlowBackend({dead[0]: None, dead[1]: None, "93.184.216.34": 0})
+    stream = await asyncio.wait_for(_connected(backend), timeout=2.0)  # one connect timeout alone takes 5 s
+    assert stream.host == "93.184.216.34"
+    assert sorted(backend.cancelled) == dead and backend.closed == []
+
+
+async def test_a_second_connection_made_at_the_same_moment_is_closed(monkeypatch):
+    monkeypatch.setattr(safe_fetch, "_NEXT_ADDRESS_AFTER", 0)
+    backend = _SlowBackend({"93.184.216.34": 0.05, "93.184.216.35": 0.05})
+    real_wait = asyncio.wait
+
+    async def wait_for_both(tasks, **kwargs):
+        done, pending = await real_wait(tasks, **kwargs)
+        if done:
+            await asyncio.sleep(0.1)
+        return done, pending
+
+    monkeypatch.setattr(safe_fetch.asyncio, "wait", wait_for_both)
+    stream = await _connected(backend)
+    assert backend.closed == [ip for ip in backend.delays if ip != stream.host]
+
+
+async def test_when_no_address_answers_the_connect_error_comes_through(monkeypatch):
+    monkeypatch.setattr(safe_fetch, "_NEXT_ADDRESS_AFTER", 0.01)
+    with pytest.raises(httpcore.ConnectTimeout):
+        await _connected(_SlowBackend({"93.184.216.34": None, "93.184.216.35": None}), timeout=0.05)
+
+
 async def test_transport_respects_environment_proxies_and_no_proxy(monkeypatch):
     monkeypatch.setenv("HTTP_PROXY", "http://proxy.internal:3128")
     monkeypatch.setenv("HTTPS_PROXY", "http://secure-proxy.internal:3128")
@@ -286,6 +356,20 @@ async def test_transport_blocks_redirect_to_private_host_when_follow_redirects_e
 
 
 # ── decode_page() ────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("charset", ["hex", "rot13", "base64", "zlib", "idna", "undefined", "punycode", "unicode_escape",
+                                     "raw_unicode_escape", "utf-7", "utf-16", "utf-32", "no-such-charset"])
+def test_a_charset_no_page_can_be_in_counts_as_none(charset):
+    """The page names it, so it must neither raise nor garble: UTF-8, else cp1252, as without a declaration."""
+    text = "Gr\u00fc\u00dfe \\u0041 +AGE-"
+    for declared in (f'<meta charset="{charset}">', f'<?xml version="1.0" encoding="{charset}"?>',
+                     f'<meta http-equiv="Content-Type" content="text/html; charset={charset}">'):
+        assert decode_page((declared + text).encode("utf-8")) == declared + text
+        assert decode_page((declared + text).encode("cp1252")) == declared + text
+    if not charset.startswith(("utf-16", "utf-32")):  # which a server may well say, and mean
+        assert decode_page(text.encode("utf-8"), f"text/html; charset={charset}") == text
+    assert decode_page(text.encode("utf-16"), "text/html; charset=utf-16") == text
+
 
 def test_decode_page_precedence():
     # 1. Header charset wins (and iso-8859-1 maps to cp1252 for smart quotes / euro sign)

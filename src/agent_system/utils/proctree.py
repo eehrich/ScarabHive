@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import contextvars
 import functools
+import json
 import os
 import signal
 import subprocess
@@ -26,7 +27,8 @@ from agent_system import process_limits
 from agent_system.core.session_presence import alive
 
 __all__ = ["SPAWN_OPTIONS", "ProcessTree", "ThreadCall", "contain", "end_remaining_children", "end_tree",
-           "in_thread", "kill_tree", "mark_outliving", "popen", "process_start", "run_bounded", "uninterrupted"]
+           "hand_on_outliving", "in_thread", "kill_tree", "mark_outliving", "popen", "process_start", "run_bounded",
+           "uninterrupted"]
 
 #: For every start of a ProcessTree. POSIX: a session of its own makes the process's pid the group of all it starts. It
 #: also takes it off the terminal this process runs in: no Ctrl+C from there reaches it, and it cannot read there.
@@ -90,9 +92,28 @@ class ProcessTree:
 
 #: By pid, the trees of the processes this one started, for as long as somebody keeps their Popen.
 _trees: dict[int, ProcessTree] = {}
+#: For a server that replaces itself (os.execv): the outliving processes of the one before, which stay its children.
+OUTLIVING_ENV = "AGENT_OUTLIVING_PROCESSES"
+
+
+def _handed_on() -> dict[int, float]:
+    """What hand_on_outliving left for this process; taken out of the environment, not for what it starts."""
+    try:
+        return {int(pid): float(started) for pid, started in json.loads(os.environ.pop(OUTLIVING_ENV, "{}")).items()}
+    except (ValueError, TypeError, AttributeError):
+        return {}
+
+
 #: Processes explicitly started to outlive this server (pid -> create_time); skipped by shutdown reaping.
 _outliving_lock = threading.Lock()
-_outliving: dict[int, float] = {}
+_outliving: dict[int, float] = _handed_on()
+
+
+def hand_on_outliving() -> None:
+    """Before os.execv: tell the program that takes this process over which children it must spare as well."""
+    with _outliving_lock:
+        running = {pid: started for pid, started in _outliving.items() if alive(pid, started)}
+    os.environ[OUTLIVING_ENV] = json.dumps(running)
 
 
 def mark_outliving(pid: int) -> None:

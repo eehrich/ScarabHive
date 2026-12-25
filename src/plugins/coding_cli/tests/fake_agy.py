@@ -114,6 +114,15 @@ def main():
              # the media staged for the run, as it finds them: path under the workdir -> bytes (hex)
              "media": {p.relative_to(Path.cwd()).as_posix(): p.read_bytes().hex()
                        for p in sorted(Path.cwd().glob(".coding_cli_media/*/*"))}}), encoding="utf-8")
+    if "CRASH_UNAUTH_WORDS" in task.splitlines():   # after it answered: a task's own words about a login
+        answered = str(uuid.uuid4())
+        emit({"event": "init", "conversation_id": answered, "init": {"model": "gemini-3.8-flash-medium"}})
+        step(answered, 1, "DONE", step_type="agent_response", text_delta="the login test fails: OAuth error 401")
+        sys.stderr.write("test_login: authentication failed\n")
+        sys.exit(1)
+    if "CRASH_QUOTING_THE_TASK" in task.splitlines():
+        step(str(uuid.uuid4()), 0, "DONE", step_type="user_input", text="fix the login: authentication failed")
+        sys.exit(1)
     conversation = argv[argv.index("--conversation") + 1] if "--conversation" in argv else str(uuid.uuid4())
     emit({"event": "init", "conversation_id": conversation, "init": {
         "model": argv[argv.index("--model") + 1] if "--model" in argv else "gemini-3.8-flash-medium",
