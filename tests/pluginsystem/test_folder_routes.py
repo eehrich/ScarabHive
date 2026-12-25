@@ -77,7 +77,14 @@ def test_a_folder_it_has_no_right_to_look_at_is_left_out_not_an_error(tmp_path, 
         def stat(self, follow_symlinks=True):
             raise PermissionError(13, "Permission denied", self.path)
 
-    monkeypatch.setattr(folder_routes.os, "scandir", lambda folder: [Closed(), *real(folder)])
+    target = str(tmp_path.resolve())
+    monkeypatch.setattr(
+        folder_routes.os,
+        "scandir",
+        lambda folder=".": [Closed(), *real(folder)]
+        if not isinstance(folder, int) and os.fspath(folder) == target
+        else real(folder),
+    )
 
     answer = client_for([tmp_path]).get("/p/dirs", params={"path": str(tmp_path.resolve())})
 

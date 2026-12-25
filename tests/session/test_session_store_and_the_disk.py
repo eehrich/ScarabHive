@@ -213,7 +213,7 @@ async def test_a_directory_that_cannot_be_entered_keeps_nobody_from_a_new_sessio
         return real_stat(self, **kwargs)
 
     def listdir(path="."):
-        if refused(path):
+        if not isinstance(path, int) and refused(path):
             raise PermissionError(errno.EACCES, "Permission denied", str(path))
         return real_listdir(path)
 

@@ -410,7 +410,7 @@ async def test_a_file_in_the_place_of_a_folder_makes_way_for_the_folder_again(ri
         try:
             return real(path, *args, **kwargs)
         except FileNotFoundError:
-            if os.path.isfile(os.path.dirname(path)):
+            if not isinstance(path, int) and not kwargs.get("dir_fd") and os.path.isfile(os.path.dirname(path)):
                 raise NotADirectoryError(errno.ENOTDIR, "Not a directory", str(path)) from None
             raise
 

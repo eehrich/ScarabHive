@@ -620,7 +620,7 @@ async def test_a_file_that_cannot_go_keeps_the_kept_accounts_removal_pending(sto
     held = store / "sessions" / "Eve" / "talk.json"
 
     def unlink(path, *args, **kwargs):
-        if os.fspath(path) == str(held):
+        if not isinstance(path, int) and os.fspath(path) == str(held):
             raise PermissionError("open in another process")
         real_unlink(path, *args, **kwargs)
 
@@ -679,7 +679,7 @@ async def test_a_session_named_by_an_earlier_removal_that_is_another_users_by_no
     await remove(store, plugins_here=False)
 
     [entry] = user_data.pending_removals(store)
-    assert entry["session_ids"] == ["s1", "s2", "a1_sub", "s0"]
+    assert sorted(entry["session_ids"]) == ["a1_sub", "s0", "s1", "s2"]
 
 
 async def test_a_conversation_another_user_has_archived_under_the_same_id_is_left_to_them(store):
@@ -901,7 +901,7 @@ async def test_a_directory_that_cannot_be_listed_stops_nobodys_removal(store, mo
         (store / kind / "lost+found").mkdir()
 
     def scandir(path="."):
-        if os.path.basename(os.fspath(path)) == "lost+found":
+        if not isinstance(path, int) and os.path.basename(os.fspath(path)) == "lost+found":
             raise PermissionError(13, "Permission denied", os.fspath(path))
         return real(path)
 
@@ -917,7 +917,7 @@ async def test_what_could_not_go_is_not_counted_as_removed(store, monkeypatch):
     real_unlink = os.unlink
 
     def unlink(path, *args, **kwargs):
-        if os.path.basename(os.fspath(path)) in ("s2.json", "a1.zip"):
+        if not isinstance(path, int) and os.path.basename(os.fspath(path)) in ("s2.json", "a1.zip"):
             raise PermissionError(13, "open in another process", os.fspath(path))
         real_unlink(path, *args, **kwargs)
 

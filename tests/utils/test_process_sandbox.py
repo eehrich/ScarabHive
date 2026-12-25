@@ -1076,7 +1076,7 @@ class TestAMaskCannotBeSlippedOff:
         listed = os.listdir
 
         def listdir(path="."):
-            if Path(path) == root / closed:
+            if not isinstance(path, int) and Path(path) == root / closed:
                 raise PermissionError(13, "Permission denied", str(path))
             return listed(path)
         monkeypatch.setattr(os, "listdir", listdir)

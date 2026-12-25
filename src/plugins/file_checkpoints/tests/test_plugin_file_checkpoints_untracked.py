@@ -715,7 +715,7 @@ class TestWhatCouldNotBeRead:
         scandir = os.scandir
 
         def guarded(path="."):
-            if os.path.normcase(os.fspath(path)) in denied:
+            if not isinstance(path, int) and os.path.normcase(os.fspath(path)) in denied:
                 raise PermissionError(13, "denied", os.fspath(path))
             return scandir(path)
 

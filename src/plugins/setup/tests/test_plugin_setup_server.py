@@ -795,7 +795,8 @@ class TestAReadOnlyConfigFolder:
         import os
         real = os.access
         monkeypatch.setattr(os, "access", lambda path, mode, *args, **kwargs:
-                            False if Path(path) == folder and mode == os.W_OK else real(path, mode))
+                            False if not isinstance(path, int) and Path(path) == folder and mode == os.W_OK
+                            else real(path, mode, *args, **kwargs))
 
     @pytest.fixture
     def denied(self, machine, monkeypatch):
