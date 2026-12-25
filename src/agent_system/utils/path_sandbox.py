@@ -18,12 +18,13 @@ import shutil
 import stat
 import sys
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path, PureWindowsPath
-from typing import Callable, Iterable
+from typing import Any, Awaitable, Callable, Generic, Iterable, TypeVar
 
 from agent_system.paths import PROJECT_ROOT, _names_data, data_path, resolve_data_path
-from agent_system.utils.params import as_list
+from agent_system.utils.params import as_bool, as_list
 
 logger = logging.getLogger(__name__)
 
@@ -707,6 +708,7 @@ class PathSandbox:
     base: Path
     read_only: bool = False
     data_base: Path | None = None
+    relocate_data: bool = True
 
     @classmethod
     def from_config(
@@ -739,7 +741,10 @@ class PathSandbox:
         return (self.data_base if self.data_base is not None else self.base) / data_path()
 
     def _joined(self, named: Path) -> Path:
-        """``named`` made absolute, not yet resolved: ``data/...`` in the data directory, the rest on the base."""
+        """``named`` made absolute, not yet resolved: ``data/...`` in the data directory (when ``relocate_data`` is
+        on), the rest on the base."""
+        if not self.relocate_data:
+            return named if named.is_absolute() else self.base / named
         names_data = _names_data(str(named))
         moved = resolve_data_path(named)
         if moved.is_absolute():
@@ -747,7 +752,7 @@ class PathSandbox:
         anchor = self.data_base if names_data and self.data_base is not None else self.base
         return anchor / moved
 
-    def resolve(self, path: str, *, write: bool = False) -> Path:
+    def resolve(self, path: str, *, write: bool = False, allow_imagined_root: bool = True) -> Path:
         """Canonicalize the path and return it if it lies inside.
 
         Raises:
@@ -783,7 +788,7 @@ class PathSandbox:
             raise PathSandboxDenied(f"Path cannot be resolved: {path} ({exc})") from exc
 
         if not self._inside(full):
-            behind = self._behind_an_imagined_root(Path(path))
+            behind = self._behind_an_imagined_root(Path(path)) if allow_imagined_root else None
             if behind is None or write:
                 logger.warning("PathSandbox rejected out-of-root path: %r", path)
                 # The read of the same path went through: say how to write it.
@@ -849,3 +854,149 @@ class PathSandbox:
             except ValueError:
                 continue
         return str(resolved)
+
+
+_T = TypeVar("_T")
+
+
+class BoundRoot(Generic[_T]):
+    """Per-call confinement to a caller-bound folder (``bound_only: root`` in schema.yaml).
+
+    Shared across path-confined tool servers (``file_ops``, ``media_ops``) so there is one
+    implementation of ``root`` and ``require_root``:
+
+    * parses ``require_root`` strictly (an empty string such as an unset ``${VAR}`` counts as
+      ``True`` so a misconfigured variable fails closed),
+    * validates the bound ``root`` inside the instance's outer sandbox (non-empty, exists, is a
+      directory, inside ``allowed_directories``, symlinks resolved),
+    * caches one narrowed sandbox/validator per resolved folder and binds it into a per-instance
+      ``ContextVar`` for the duration of each call (safe under concurrent runs),
+    * resolves the current run's bound folder outside a call (``held_root`` / ``for_run``) for
+      hooks such as ``project_instructions`` and ``file_checkpoints``.
+    """
+
+    def __init__(
+        self,
+        *,
+        server_name: str,
+        require_root: Any,
+        validate_folder: Callable[[str, bool], Path],
+        make_held: Callable[[Path], _T],
+        tool_noun: str = "file tool",
+        error_type: str = "SecurityError",
+        denied_cls: type[PathSandboxDenied] = PathSandboxDenied,
+        context_name: str | None = None,
+    ) -> None:
+        self.server_name = server_name
+        raw_req = False if require_root is None else require_root
+        # An empty text (an unset ${VAR}) counts as True: never silently open the whole sandbox.
+        self.require_root = as_bool(raw_req, True, name="require_root", strict=True)
+        self._validate_folder = validate_folder
+        self._make_held = make_held
+        self._tool_noun = tool_noun
+        self._error_type = error_type
+        self._denied_cls = denied_cls
+        self._held_cache: dict[Path, _T] = {}
+        self._var: ContextVar[_T | None] = ContextVar(
+            context_name or f"bound_root_{server_name}", default=None
+        )
+
+    @property
+    def is_held(self) -> bool:
+        """Whether the current call context is confined to a bound root."""
+        return self._var.get() is not None
+
+    def current(self, default: _T) -> _T:
+        """The sandbox/validator active in this context: the call's held root, else *default*."""
+        active = self._var.get()
+        return default if active is None else active
+
+    def held(self, folder: Path) -> _T:
+        """Cached narrowed sandbox/validator confined to *folder*."""
+        cached = self._held_cache.get(folder)
+        if cached is None:
+            cached = self._held_cache[folder] = self._make_held(folder)
+        return cached
+
+    def held_folder(self, root: Any, *, must_exist: bool = True) -> Path:
+        """Validate *root* as an existing directory inside the outer sandbox, resolved."""
+        if root is None or not str(root).strip():
+            raise self._denied_cls("an empty folder name holds nothing")
+        folder = self._validate_folder(str(root), must_exist)
+        if not folder.is_dir() and (must_exist or folder.exists()):
+            raise self._denied_cls(f"{root} is no folder")
+        return folder
+
+    def held_root(self, tool: str, *, must_exist: bool = True) -> Path | None:
+        """The folder the running agent's tool bindings hold *tool* to, outside a call.
+
+        Returns ``None`` when unbound and ``require_root`` is False; raises ``ValueError`` on
+        conflicting bindings, a missing binding under ``require_root``, or an unusable folder.
+        """
+        from agent_system.core.request_context import current_tool_bindings
+        from agent_system.servers.agent.components.tool_bindings import values_for
+
+        values, conflict = values_for(
+            current_tool_bindings.get(), f"{self.server_name}_{tool}", self.server_name
+        )
+        if conflict:
+            raise ValueError(conflict)
+        if "root" not in values:
+            if self.require_root:
+                raise ValueError(
+                    f"held to no folder, and {self.server_name} works only for a run that is (require_root)"
+                )
+            return None
+        try:
+            return self.held_folder(values["root"], must_exist=must_exist)
+        except (PathSandboxDenied, FileNotFoundError) as error:
+            raise ValueError(
+                f"held to {values['root']!r}, which {self.server_name} cannot use: {error}"
+            ) from error
+
+    def for_run(self, tool: str, default: _T) -> _T:
+        """The sandbox/validator a call of *tool* will work in (for pre-call hooks)."""
+        folder = self.held_root(tool, must_exist=False)
+        return default if folder is None else self.held(folder)
+
+    async def _refused(self, params: dict[str, Any], message: str) -> dict[str, Any]:
+        status = params.get("_status")
+        if status:
+            await status.error(message[:140], meta={"error_type": self._error_type})
+        return {"status": "error", "error": message, "error_type": self._error_type}
+
+    async def call_with_root(
+        self,
+        params: dict[str, Any],
+        invoke: Callable[[], Awaitable[Any]],
+        *,
+        enforce: bool = True,
+    ) -> Any:
+        """Run *invoke* confined to ``params['_bound']['root']`` when present, or refuse under ``require_root``."""
+        if not enforce:
+            return await invoke()
+        bound = params.get("_bound")
+        if not isinstance(bound, dict) or "root" not in bound:
+            if self.require_root:
+                return await self._refused(
+                    params,
+                    f"This {self._tool_noun} works only for a run held to a folder, and this "
+                    "call is held to none. Nothing was read or changed. The run has "
+                    "to be started with its folder.",
+                )
+            return await invoke()
+        root = bound["root"]
+        try:
+            folder = self.held_folder(root)
+        except (PathSandboxDenied, FileNotFoundError) as error:
+            return await self._refused(
+                params,
+                f"This run is held to the folder {root}, which this {self._tool_noun} cannot "
+                f"use: {error}. The run that set it has to be started with another "
+                "folder.",
+            )
+        token = self._var.set(self.held(folder))
+        try:
+            return await invoke()
+        finally:
+            self._var.reset(token)

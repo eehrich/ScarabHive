@@ -5,7 +5,6 @@ from __future__ import annotations
 import difflib
 import json
 import logging
-from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence
 
@@ -14,6 +13,7 @@ from agent_system.paths import launch_dir
 from agent_system.tools.schema_based import SchemaBasedToolServer
 from agent_system.utils.params import as_bool
 from agent_system.utils.path_sandbox import (
+    BoundRoot,
     changeable_link,
     data_dir_of,
     is_secret,
@@ -32,10 +32,6 @@ logger = logging.getLogger(__name__)
 
 #: The most a tool's last status line may hold.
 _STATUS_CHARS = 140
-
-#: The sandbox of the call running in this context when a run's tool bindings fix ``root`` (call); None: the
-#: instance's own. A context variable, not an attribute: one instance serves every run at once.
-_HELD: ContextVar[Optional[PathValidator]] = ContextVar("file_ops_held", default=None)
 
 
 def _whole_number(params: Dict[str, Any], key: str, default: Any) -> Any:
@@ -257,17 +253,25 @@ class FileOpsBase(SchemaBasedToolServer):
         self._validator = PathValidator(allowed_dirs, base=request_base, data_base=project_root,
                                         git_writable=self._git_writable, beside=beside)
         self._bases = (request_base, project_root)
-        self._held_validators: Dict[Path, PathValidator] = {}   # call: the sandbox of each folder a run is held to
-        
+
         # Read-only mode flag
         self.read_only = getattr(server_config, "read_only", False)
         if self.read_only:
             logger.info("FileOperationsServer running in READ-ONLY mode")
 
-        # Every call has to be held to a folder (call). An empty text counts as on: an unset ${VAR} must not open
-        # the whole sandbox. (A key with nothing behind it never gets here: the configuration drops it.)
-        self.require_root = as_bool(getattr(server_config, "require_root", False), True, name="require_root",
-                                    strict=True)
+        # Shared per-call root confinement (agent_system.utils.path_sandbox.BoundRoot).
+        self._bound_root = BoundRoot(
+            server_name=name,
+            require_root=getattr(server_config, "require_root", False),
+            validate_folder=lambda raw, must_exist: self._validator.validate_path(raw, must_exist=must_exist),
+            make_held=lambda folder: PathValidator(
+                [str(folder)], base=self._bases[0], data_base=self._bases[1], git_writable=self._git_writable
+            ),
+            tool_noun="file tool",
+            error_type="SecurityError",
+            denied_cls=SecurityError,
+            context_name=f"file_ops_held_{name}",
+        )
         if self.require_root:
             logger.info("%s: require_root: only calls of a run held to a folder are answered", name)
         
@@ -316,9 +320,17 @@ class FileOpsBase(SchemaBasedToolServer):
         logger.info(f"Search indexing: {search_config.get('enable_indexing', True)}")
 
     @property
+    def require_root(self) -> bool:
+        return self._bound_root.require_root
+
+    @require_root.setter
+    def require_root(self, value: bool) -> None:
+        self._bound_root.require_root = value
+
+    @property
     def validator(self) -> PathValidator:
         """The sandbox a call works in: the folder a run's tool bindings hold it to (call), else the instance's."""
-        return _HELD.get() or self._validator
+        return self._bound_root.current(self._validator)
 
     async def call(self, tool: str, params: Dict[str, Any]) -> Any:
         """A run whose tool bindings fix ``root`` (``bound_only`` in schema.yaml) has every path, search and
@@ -326,53 +338,7 @@ class FileOpsBase(SchemaBasedToolServer):
         Without ``root`` the call has the whole sandbox, or with ``require_root`` is refused.
         Relative paths count against the same base as without it: the tool descriptions stay true, and a
         refusal names the folder as a path in them names it."""
-        bound = params.get("_bound")
-        if not isinstance(bound, dict) or "root" not in bound:
-            if self.require_root:
-                return await self._refused(params, "This file tool works only for a run held to a folder, and this "
-                                                   "call is held to none. Nothing was read or changed. The run has "
-                                                   "to be started with its folder.")
-            return await super().call(tool, params)
-        root = bound["root"]
-        try:
-            folder = self._held_folder(root)
-        except (SecurityError, FileNotFoundError) as error:
-            return await self._refused(params, f"This run is held to the folder {root}, which this file tool cannot "
-                                               f"use: {error}. The run that set it has to be started with another "
-                                               "folder.")
-        token = _HELD.set(self._holding(folder))
-        try:
-            return await super().call(tool, params)
-        finally:
-            _HELD.reset(token)
-
-    @staticmethod
-    async def _refused(params: Dict[str, Any], message: str) -> Dict[str, Any]:
-        """The answer to a call no tool runs for, because of the folder it is held to or not."""
-        status = params.get("_status")
-        if status:
-            await status.error(message[:140])
-        return {"status": "error", "error": message, "error_type": "SecurityError"}
-
-    def _holding(self, folder: Path) -> PathValidator:
-        """The sandbox of a call held to *folder*."""
-        held = self._held_validators.get(folder)
-        if held is None:   # one per folder: a new one each call logged its setup every time
-            held = self._held_validators[folder] = PathValidator([str(folder)], base=self._bases[0],
-                                                                 data_base=self._bases[1],
-                                                                 git_writable=self._git_writable)
-        return held
-
-    def _held_folder(self, root: Any, must_exist: bool = True) -> Path:
-        """*root*, a folder inside this instance's sandbox, resolved; SecurityError or FileNotFoundError if not.
-        An empty one is refused: it would resolve to the base and hold the run to nothing (a caller's template
-        that rendered empty), as an empty allowed_directories entry is."""
-        if root is None or not str(root).strip():
-            raise SecurityError("an empty folder name holds nothing")
-        folder = self._validator.validate_path(str(root), must_exist=must_exist)
-        if not folder.is_dir() and (must_exist or folder.exists()):
-            raise SecurityError(f"{root} is no folder")
-        return folder
+        return await self._bound_root.call_with_root(params, lambda: super(FileOpsBase, self).call(tool, params))
 
     def held_root(self, tool: str = "read_file", must_exist: bool = True) -> Optional[Path]:
         """The folder the running agent's tool bindings hold this instance's calls to (``root``), outside a call
@@ -380,27 +346,13 @@ class FileOpsBase(SchemaBasedToolServer):
         folder's changes. None for a run without; ValueError for one held to a folder this sandbox refuses (or
         bindings that disagree), or to none under ``require_root`` -- every call of it is refused, and it is told
         of no other folder instead. A binding may name single tools: *tool* is the one asked about."""
-        from agent_system.core.request_context import current_tool_bindings
-        from agent_system.servers.agent.components.tool_bindings import values_for
-
-        values, conflict = values_for(current_tool_bindings.get(), f"{self.name}_{tool}", self.name)
-        if conflict:
-            raise ValueError(conflict)
-        if "root" not in values:
-            if self.require_root:
-                raise ValueError(f"held to no folder, and {self.name} works only for a run that is (require_root)")
-            return None
-        try:
-            return self._held_folder(values["root"], must_exist)
-        except (SecurityError, FileNotFoundError) as error:
-            raise ValueError(f"held to {values['root']!r}, which {self.name} cannot use: {error}") from error
+        return self._bound_root.held_root(tool, must_exist=must_exist)
 
     def validator_of_the_run(self, tool: str) -> PathValidator:
         """The sandbox a call of *tool* works in, asked by a hook before the call: file_checkpoints records what lies
         in it. A held folder may be missing -- a command beside the call may make it. ValueError (``held_root``'s)
         where the call is refused."""
-        held = self.held_root(tool, must_exist=False)
-        return self._validator if held is None else self._holding(held)
+        return self._bound_root.for_run(tool, self._validator)
 
     def get_template_vars(self) -> Dict[str, Any]:
         """Provide template variables for schema.yaml rendering."""

@@ -138,10 +138,13 @@ def _validator_of_the_run(instance: Any, tool: str) -> Any:
 
 
 def roots_of_the_run(instance: Any) -> Tuple[Path, ...]:
-    """``server_roots``, for the run under way (_validator_of_the_run)."""
-    if not callable(getattr(instance, "validator_of_the_run", None)):
-        return server_roots(instance)
-    return _spelled(_validator_of_the_run(instance, "manage").allowed_dirs)
+    """``server_roots``, for the run under way (_validator_of_the_run / sandbox_of_the_run)."""
+    if callable(getattr(instance, "validator_of_the_run", None)):
+        return _spelled(_validator_of_the_run(instance, "manage").allowed_dirs)
+    of_the_run = getattr(instance, "sandbox_of_the_run", None)
+    if callable(of_the_run):
+        return _spelled(of_the_run("save").roots)
+    return server_roots(instance)
 
 
 def _spelled(roots: Iterable[Any]) -> Tuple[Path, ...]:
@@ -223,7 +226,8 @@ def _file_ops_plan(instance: Any, tool: str, arguments: Mapping[str, Any]) -> Op
 def _media_ops_plan(instance: Any, tool: str, arguments: Mapping[str, Any]) -> Optional[Plan]:
     if tool != "save":
         return None
-    sandbox = getattr(instance, "sandbox", None)
+    of_the_run = getattr(instance, "sandbox_of_the_run", None)
+    sandbox = of_the_run(tool) if callable(of_the_run) else getattr(instance, "sandbox", None)
     path = arguments.get("path")
     if sandbox is None or getattr(sandbox, "read_only", False) or not isinstance(path, str) or not path:
         return None

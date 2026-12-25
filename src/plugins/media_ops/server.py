@@ -40,8 +40,8 @@ from agent_system.utils.multimodal_media import (
     attach_problem,
     extract_inline_media,
 )
-from agent_system.utils.params import bool_param
-from agent_system.utils.path_sandbox import PathSandbox, PathSandboxDenied, remote_outside
+from agent_system.utils.params import as_bool, bool_param
+from agent_system.utils.path_sandbox import BoundRoot, PathSandbox, PathSandboxDenied, remote_outside
 
 if TYPE_CHECKING:
     from agent_system.config import AgentSystemConfig, ToolServerConfig
@@ -78,6 +78,9 @@ class MediaOpsServer(SchemaBasedToolServer):
     Every path — read or written — must resolve inside ``allowed_directories``.
     """
 
+    #: Tools whose disk access is confined to a caller-bound ``root`` (and refused without one under ``require_root``).
+    _ROOT_TOOLS = frozenset({"load", "save", "share"})
+
     def __init__(self, name: str, system_config: "AgentSystemConfig",
                  server_config: "ToolServerConfig") -> None:
         super().__init__(name, system_config, server_config)
@@ -98,6 +101,9 @@ class MediaOpsServer(SchemaBasedToolServer):
         # second attribute beside it can be set without taking effect — a test
         # walked straight past that and stayed green.
 
+        self.load_only: bool = as_bool(cfg.get("load_only", False), name="load_only", strict=True)
+        read_only = as_bool(cfg.get("read_only", False), name="read_only", strict=True) or self.load_only
+
         # The boundary itself is shared (agent_system.utils.path_sandbox) —
         # the same resolution file_ops uses, instead of two readings of one
         # idea. read_only belongs to that vocabulary: when set, this server
@@ -105,24 +111,80 @@ class MediaOpsServer(SchemaBasedToolServer):
         # Only a missing key gets the default: an empty list allows nothing
         # (fail closed), it must not quietly become the data directory.
         roots = cfg.get("allowed_directories")
-        self.sandbox = PathSandbox.from_config(
+        self._sandbox = PathSandbox.from_config(
             [str(data_path())] if roots is None else roots,
             base=project_root,
-            read_only=bool(cfg.get("read_only", False)),
+            read_only=read_only,
         )
 
-        logger.info("MediaOpsServer '%s' initialized — roots=%s, max=%.1f MB, read_only=%s",
-                    name, [str(r) for r in self.sandbox.roots], self.max_file_size_mb,
-                    self.sandbox.read_only)
+        # Shared per-call root confinement (same BoundRoot helper as file_ops).
+        # When held to a root folder, relative paths start at that root and cannot escape it.
+        def _validate_root(raw: str, must_exist: bool) -> Path:
+            folder = self._sandbox.resolve(raw, allow_imagined_root=False)
+            if must_exist and not folder.exists():
+                raise FileNotFoundError(f"Path does not exist: {raw}")
+            return folder
+
+        self._bound_root = BoundRoot(
+            server_name=name,
+            require_root=cfg.get("require_root", False),
+            validate_folder=_validate_root,
+            make_held=lambda folder: PathSandbox(
+                roots=(folder,),
+                base=folder,
+                read_only=self._sandbox.read_only,
+                relocate_data=False,
+            ),
+            tool_noun="media tool",
+            error_type="PermissionError",
+            context_name=f"media_ops_held_{name}",
+        )
+        if self.require_root:
+            logger.info("%s: require_root: only calls of a run held to a folder are answered", name)
+
+        logger.info("MediaOpsServer '%s' initialized — roots=%s, max=%.1f MB, read_only=%s, load_only=%s, require_root=%s",
+                    name, [str(r) for r in self._sandbox.roots], self.max_file_size_mb,
+                    self._sandbox.read_only, self.load_only, self.require_root)
+
+    @property
+    def require_root(self) -> bool:
+        return self._bound_root.require_root
+
+    @require_root.setter
+    def require_root(self, value: bool) -> None:
+        self._bound_root.require_root = value
+
+    @property
+    def sandbox(self) -> PathSandbox:
+        """The active sandbox: the folder the call's tool bindings hold it to, else the instance's."""
+        return self._bound_root.current(self._sandbox)
+
+    @sandbox.setter
+    def sandbox(self, value: PathSandbox) -> None:
+        self._sandbox = value
+
+    def sandbox_of_the_run(self, tool: str = "save") -> PathSandbox:
+        """The sandbox a call of *tool* works in, for pre-call hooks (file_checkpoints)."""
+        return self._bound_root.for_run(tool, self._sandbox)
+
+    async def call(self, tool: str, params: Dict[str, Any]) -> Any:
+        """Confine load, save and share to ``params['_bound']['root']`` when bound, or refuse under ``require_root``."""
+        method = self._get_method_name(tool)
+        return await self._bound_root.call_with_root(
+            params,
+            lambda: super(MediaOpsServer, self).call(tool, params),
+            enforce=method in self._ROOT_TOOLS,
+        )
 
     def get_template_vars(self) -> Dict[str, Any]:
-        """Feed schema.yaml so a read-only sandbox does not advertise `save`.
+        """Feed schema.yaml so read_only hides `save` and load_only advertises `load` alone.
 
         Same pattern as file_ops: refusing at the boundary is correct but
         costs the model a turn on a tool it was offered and cannot use.
         """
         vars = super().get_template_vars()
-        vars["read_only"] = self.sandbox.read_only
+        vars["read_only"] = self._sandbox.read_only
+        vars["load_only"] = self.load_only
         vars["audio_clip_seconds"] = f"{self.audio_clip_seconds:g}"
         vars["audio_khz"] = f"{self.audio_sample_rate / 1000:g}"
         return vars
@@ -335,6 +397,8 @@ class MediaOpsServer(SchemaBasedToolServer):
 
     async def list_context(self, params: Dict[str, Any]) -> Dict[str, Any]:
         status = params.get("_status")
+        if self.load_only:
+            return await _fail(status, "Instance is configured as load_only; only load is allowed.", "PermissionError")
         try:
             entries = _context_media(self._live_messages(params))
         except LookupError as e:
@@ -447,6 +511,8 @@ class MediaOpsServer(SchemaBasedToolServer):
         from agent_system.services import session_files
 
         status = params.get("_status")
+        if self.load_only:
+            return await _fail(status, "Instance is configured as load_only; only load is allowed.", "PermissionError")
         path = params.get("path")
         if not path or not isinstance(path, str):
             return await _fail(status, "path is required (string)", "ValidationError")

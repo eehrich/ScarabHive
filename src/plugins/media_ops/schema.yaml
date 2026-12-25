@@ -22,7 +22,7 @@ tools:
         properties:
           path:
             type: string
-            description: "File path — absolute, or relative to the project root."
+            description: "File path — absolute, or relative to the bound root (or project root when unbound)."
           start:
             type: number
             description: "Audio only: second to start at (default 0)."
@@ -32,6 +32,7 @@ tools:
         required: [path]
         additionalProperties: false
 
+{% if not load_only %}
   - type: function
     function:
       name: "{{ name }}_list_context"
@@ -59,14 +60,15 @@ tools:
         properties:
           path:
             type: string
-            description: "The file, inside the configured media directories."
+            description: "The file, inside the bound root (or configured media directories when unbound)."
           name:
             type: string
             description: "The name the person sees and downloads it as (default: the file's)."
         required: [path]
         additionalProperties: false
+{% endif %}
 
-{% if not read_only %}
+{% if not read_only and not load_only %}
   - type: function
     function:
       name: "{{ name }}_save"
@@ -87,7 +89,7 @@ tools:
             type: string
             description: >
               Target file path incl. extension — absolute, or relative to the
-              project root.
+              bound root (or project root when unbound).
           overwrite:
             type: boolean
             default: false
@@ -95,6 +97,15 @@ tools:
         required: [id, path]
         additionalProperties: false
 {% endif %}
+
+# Parameters every tool above takes only from a run's tool bindings or MCP gateway pins: in no tool schema, so the
+# model never sets one (tool_bindings.py). A run with `{"<instance>/*": {root: <folder>}}` has load, save and share
+# held to that folder (which must lie inside allowed_directories); relative paths start at that folder. A run without
+# it has all of allowed_directories -- or, on an instance with `require_root: true`, is refused.
+bound_only:
+  root:
+    type: string
+    description: "The folder this run's media calls are held to, inside allowed_directories"
 
 config:
   type: object
@@ -129,3 +140,23 @@ config:
       description: >
         Upper bound per file in MB. Larger files are refused with their actual
         size — a 200 MB video would blow up the request before it is sent.
+    read_only:
+      type: boolean
+      default: false
+      description: >
+        When true, save is neither advertised nor allowed (load, list_context
+        and share stay available).
+    load_only:
+      type: boolean
+      default: false
+      description: >
+        When true, only load is advertised and allowed (implies read_only;
+        list_context, share and save are hidden and refused).
+    require_root:
+      type: boolean
+      default: false
+      description: >
+        When true, load, save and share only answer calls held to a folder via
+        tool bindings or MCP gateway pins (bound_only: root); calls without a
+        bound root are refused. An empty string (such as an unset ${VAR})
+        counts as true so a misconfigured variable fails closed.

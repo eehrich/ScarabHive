@@ -250,8 +250,27 @@ absolute path of this machine.
 follow the data directory when it is moved.
 @{bullet}Without @{tt}allowed_directories@{utt} the instance gets the data
 directory. An empty list allows nothing.
-@{bullet}@{tt}read_only: true@{utt} keeps loading and listing, but
+@{bullet}@{tt}read_only: true@{utt} keeps loading, listing and sharing, but
 @{tt}save@{utt} is not offered to the model and refuses if called anyway.
+@{bullet}@{tt}load_only: true@{utt} offers only @{tt}load@{utt} (implies
+@{tt}read_only@{utt}; @{tt}list_context@{utt}, @{tt}share@{utt} and
+@{tt}save@{utt} are neither offered nor allowed).
+
+@{h2}A run held to one folder
+
+Just like @{" file_ops " link file_ops/sandbox}, a run or MCP gateway grant
+can hold @{tt}load@{utt}, @{tt}save@{utt} and @{tt}share@{utt} to one folder
+inside @{tt}allowed_directories@{utt} via the bound-only parameter
+@{tt}root@{utt} (e.g. @{tt}{"media_ops/*": {"root": "data/runs/42"}}@{utt}).
+The model cannot see or set @{tt}root@{utt} (@{tt}bound_only@{utt} in
+@{tt}schema.yaml@{utt}). When held to a folder, relative paths start at that
+root, and neither an absolute path outside it, @{tt}..@{utt}, nor a symlink or
+junction can leave it. A folder outside @{tt}allowed_directories@{utt}, a
+non-existent path, a file, or an empty folder name refuses every disk call.
+
+With @{tt}require_root: true@{utt}, @{tt}load@{utt}, @{tt}save@{utt} and
+@{tt}share@{utt} refuse every call that is not held to a folder (an empty
+string such as an unset @{tt}${VAR}@{utt} counts as true, failing closed).
 
 Each folder in the list can be read into the model's context and written
 by every agent that has the tools. Keep it small.
@@ -367,6 +386,8 @@ Key | Default | Meaning
 allowed_directories | the data directory | the folders load reads and save writes; an empty list allows nothing
 max_file_size_mb | 20 | the largest file load takes, at most 20 for images and videos and 25 for sound
 read_only | false | true: save is not offered and refuses
+load_only | false | true: only load is offered and allowed (implies read_only)
+require_root | false | true: load, save and share answer only calls held to a folder (bound_only: root); empty text counts as true
 audio_clip_seconds | 60 | how much of a sound load takes without duration
 audio_sample_rate | 16000 | the highest rate a loaded sound comes at
 @{body}

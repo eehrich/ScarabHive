@@ -8,7 +8,6 @@ from typing import Any, Dict
 from agent_system.utils.params import bool_param as _bool_param
 
 from .base import (
-    _HELD,
     FileOpsBase,
     ValidationError,
     _end_or_error,
@@ -147,7 +146,7 @@ class SearchTools(FileOpsBase):
                 max_results=max_results,
                 filter_pattern=filter_pattern,
                 # the index covers the instance's tree: a held call asks for its folder's nearest
-                roots=self.validator.allowed_dirs if _HELD.get() is not None else None,
+                roots=self.validator.allowed_dirs if self._bound_root.is_held else None,
             )
 
             if status:
