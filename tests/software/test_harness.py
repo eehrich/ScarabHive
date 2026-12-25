@@ -37,6 +37,17 @@ def test_harness_the_stand_in_answers_in_the_chat(user_page, stand_in):
     assert stand_in.calls and stand_in.calls[-1]["user"].endswith("Hallo Agent")
 
 
+def test_harness_the_server_keeps_its_services_between_tests(user_page, stand_in):
+    """Its agents are offered, and a session takes a second message: both need the services app_state holds."""
+    open_chat(user_page)
+    expect(user_page.locator("#agentLabel")).to_have_text("chat_agent")
+    for message, answer in (("Hallo Agent", stand_in.answers["greeting"].text), ("Go on", stand_in.default.text)):
+        user_page.locator("#task").fill(message)
+        user_page.locator("#runBtn").click()
+        expect(user_page.locator("#chat")).to_contain_text(answer, timeout=30_000)
+        expect(user_page.locator("#runBtn")).to_be_visible(timeout=30_000)
+
+
 def test_harness_a_slow_answer_can_be_stopped(user_page, stand_in):
     stand_in.use("slow")
     open_chat(user_page)

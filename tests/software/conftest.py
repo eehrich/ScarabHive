@@ -42,6 +42,14 @@ def cleanup_unclosed_resources():
     yield
 
 
+@pytest.fixture(autouse=True)
+def reset_global_state():
+    """Not here: the root conftest's empties the shared services (app_state) before every test -- here those of the
+    ScarabHive under test, which runs for the session: it then offered no agent, and the second message of a
+    session ended in a server error. A test outside this folder still resets them for itself."""
+    yield
+
+
 @pytest.fixture(scope="session")
 def test_data() -> dict[str, Any]:
     return load_test_data()
