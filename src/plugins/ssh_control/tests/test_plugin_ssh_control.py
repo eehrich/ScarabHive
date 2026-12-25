@@ -51,22 +51,6 @@ def populated_server_config():
     return config
 
 
-def test_ssh_control_plugin_factory_exists():
-    """Test that PLUGIN_FACTORY exists and is callable."""
-    assert ssh_control_factory is not None
-    assert callable(ssh_control_factory)
-
-
-def test_ssh_control_plugin_instantiation(mock_system_config, empty_server_config):
-    """Test that ssh_control plugin can be instantiated."""
-    plugin_instance = ssh_control_factory('ssh_control_test', mock_system_config, empty_server_config)
-    
-    # Verify it's a hybrid plugin
-    assert hasattr(plugin_instance, 'tool_server')
-    assert hasattr(plugin_instance, 'command_history')
-    assert hasattr(plugin_instance, 'get_tools')
-
-
 def test_ssh_control_get_tools(mock_system_config, empty_server_config):
     """Test that ssh_control plugin exposes correct tools."""
     plugin_instance = ssh_control_factory('ssh_control_test', mock_system_config, empty_server_config)

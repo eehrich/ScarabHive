@@ -179,9 +179,6 @@ class TestPluginToolRegistry:
     def registry(self):
         return PluginToolRegistry()
 
-    def test_plugins_tool_registry_initialization(self, registry):
-        assert len(registry.plugin_servers) == 0
-        assert len(registry.plugin_factories) == 0
 
     def test_plugins_tool_registry_list_servers_empty(self, registry):
         assert registry.list_servers() == []
@@ -263,4 +260,4 @@ class TestPluginToolRegistry:
     @pytest.mark.asyncio
     async def test_plugins_tool_registry_call_plugin_tool_unknown_plugin(self, registry):
         with pytest.raises(Exception, match="Plugin unknown not registered"):
-            await registry.call_plugin_tool("unknown", "tool", {})
+            await registry.call_plugin_tool("unknown", "tool", {})

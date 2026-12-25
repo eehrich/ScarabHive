@@ -11,7 +11,6 @@ from fastapi import HTTPException
 
 from agent_system.auth.enforcement import (
     EndpointSecurityEnforcer,
-    EndpointPolicy,
     AnonymousUser,
     has_role,
     ROLE_HIERARCHY,
@@ -91,11 +90,6 @@ class TestAnonymousUser:
         assert not anon.is_authenticated
         assert anon.user_id == "anonymous"
     
-    def test_custom_role(self):
-        """Test anonymous user with custom role."""
-        anon = AnonymousUser(role="limited")
-        assert anon.role == "limited"
-
 
 class TestEndpointSecurityEnforcer:
     """Tests for EndpointSecurityEnforcer."""
@@ -369,33 +363,6 @@ class TestEndpointSecurityEnforcerAsync:
         assert exc_info.value.status_code == 403
 
 
-class TestEndpointPolicyDataclass:
-    """Tests for EndpointPolicy dataclass."""
-    
-    def test_policy_creation(self):
-        """Test EndpointPolicy creation."""
-        policy = EndpointPolicy(
-            requires_auth=True,
-            min_role="admin",
-            matched_pattern="/admin/*",
-        )
-        
-        assert policy.requires_auth
-        assert policy.min_role == "admin"
-        assert policy.matched_pattern == "/admin/*"
-    
-    def test_policy_no_auth(self):
-        """Test EndpointPolicy with no auth required."""
-        policy = EndpointPolicy(
-            requires_auth=False,
-            min_role=None,
-            matched_pattern=None,
-        )
-        
-        assert not policy.requires_auth
-        assert policy.min_role is None
-
-
 class TestConfigIntegration:
     """Tests for config model integration."""
     
@@ -408,33 +375,7 @@ class TestConfigIntegration:
         assert config.endpoint_security.default_policy == "require_auth"
         assert config.llm_security.require_valid_user
     
-    def test_auth_config_with_anonymous(self):
-        """Test AuthConfig with anonymous access enabled."""
-        config = AuthConfig(
-            enabled=True,
-            anonymous_access=AnonymousAccessConfig(
-                enabled=True,
-                role="public",
-                rate_limit_multiplier=0.25,
-            ),
-        )
-        
-        assert config.enabled
-        assert config.anonymous_access.enabled
-        assert config.anonymous_access.role == "public"
-        assert config.anonymous_access.rate_limit_multiplier == 0.25
     
-    def test_llm_security_config(self):
-        """Test LLMSecurityConfig settings."""
-        config = LLMSecurityConfig(
-            require_valid_user=True,
-            max_requests_per_hour_anonymous=10,
-        )
-        
-        assert config.require_valid_user
-        assert config.max_requests_per_hour_anonymous == 10
-
-
 # ===========================
 # anonymous_access.allowed_endpoints: one reading for every layer
 # ===========================

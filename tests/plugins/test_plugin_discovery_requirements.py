@@ -124,26 +124,6 @@ class TestPluginDirsConfiguration:
             assert own & set(all_plugins), f"nothing from {root} was discovered"
 
 
-class TestPluginDiscoveryDocumentation:
-    """Verify documentation matches actual discovery behavior."""
-    
-    def test_discovery_behavior_matches_docs(self):
-        """Ensure discovery.py behavior matches what plugin_authoring.md says."""
-        from agent_system.plugins.discovery import discover_plugins
-        
-        # Documentation says: "discovers plugins in a directory"
-        # Documentation says: "Folder plugin: <dir>/<plugin>/plugin.py must export PLUGIN_FACTORY"
-        
-        # Test this behavior
-        test_dir = Path('src/plugins')
-        if test_dir.exists():
-            plugins = discover_plugins(test_dir)
-            
-            # Each discovered plugin should have come from plugin.py
-            for name, factory in plugins.items():
-                assert factory is not None, \
-                    f"Plugin {name} has no factory - discovery broken?"
-        
         # Edge case: Plugin with only server.py (no plugin.py) should NOT be discovered
         # This is the expected behavior per docs
 

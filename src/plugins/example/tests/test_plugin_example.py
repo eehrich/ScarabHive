@@ -41,13 +41,6 @@ def example_server(system_config, server_config):
 class TestExampleServerConstructor:
     """Test ExampleServer constructor and initialization."""
 
-    def test_constructor_signature(self, system_config, server_config):
-        """Test that constructor has modern signature."""
-        server = ExampleServer("example", system_config, server_config)
-        
-        assert server.name == "example"
-        assert server.system_config is system_config
-        assert server.server_config is server_config
 
     def test_config_extraction(self, system_config):
         """Test configuration extraction from server_config."""
@@ -59,25 +52,6 @@ class TestExampleServerConstructor:
         
         assert server.precision == 4
         assert server.max_text_length == 500
-
-    def test_config_defaults(self, system_config):
-        """Test that default values are used when config attrs missing."""
-        config = Mock(spec=ToolServerConfig)
-        # Don't set precision or max_text_length attributes
-        
-        server = ExampleServer("example", system_config, config)
-        
-        # Should use defaults
-        assert server.precision == 2
-        assert server.max_text_length == 1000
-
-    def test_no_legacy_attributes(self, example_server):
-        """Test that legacy attributes are not present."""
-        # Should not have ssl_verify attribute
-        assert not hasattr(example_server, 'ssl_verify')
-        
-        # Should not have agent_config backwards compatibility
-        assert not hasattr(example_server, 'agent_config')
 
 
 class TestExampleServerTools:
@@ -93,17 +67,6 @@ class TestExampleServerTools:
         assert "example_formatter" in tool_names
         assert "example_status" in tool_names
 
-    def test_tool_names_match_methods(self, example_server):
-        """Test that tool names map to methods correctly with prefix stripping."""
-        tools = example_server.get_tools()
-        
-        for tool in tools:
-            tool_name = tool["function"]["name"]
-            # Method name should be the stripped version
-            method_name = example_server._get_method_name(tool_name)
-            assert hasattr(example_server, method_name), \
-                f"Method {method_name} not found for tool {tool_name}"
-            assert callable(getattr(example_server, method_name))
 
     def test_no_manual_call_override(self):
         """Test that ExampleServer doesn't override call()."""
@@ -519,13 +482,6 @@ class TestIntegration:
 class TestModernPattern:
     """Test modern ToolServer pattern compliance."""
 
-    def test_inherits_from_schema_based_mcp_server(self):
-        """Test that ExampleServer inherits from SchemaBasedToolServer."""
-        from agent_system.tools.schema_based import SchemaBasedToolServer
-        from agent_system.tools.base import ToolServer
-        
-        assert issubclass(ExampleServer, SchemaBasedToolServer)
-        assert issubclass(ExampleServer, ToolServer)
 
     def test_uses_modern_constructor(self, system_config, server_config):
         """Test modern constructor signature."""

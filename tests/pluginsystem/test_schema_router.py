@@ -112,18 +112,6 @@ def test_schema_router_generator_init(mock_schema, handler_instance):
     assert len(generator.endpoints) == 5
 
 
-def test_schema_router_generator_custom_prefix(mock_schema, handler_instance):
-    """Test custom prefix."""
-    generator = SchemaRouterGenerator(
-        plugin_name="test_plugin",
-        schema=mock_schema,
-        handler_class=handler_instance,
-        prefix="/custom"
-    )
-    
-    assert generator.prefix == "/custom"
-
-
 def test_generate_router(mock_schema, handler_instance):
     """Test router generation."""
     generator = SchemaRouterGenerator(

@@ -59,18 +59,6 @@ class TestSchemaBasedToolServerConstructor:
         assert server._tools_cache is None
         assert server._schema_cache is None
 
-    def test_inherits_from_mcpserver(self, system_config, server_config):
-        """Test that SchemaBasedToolServer inherits from ToolServer."""
-        from agent_system.tools.base import ToolServer
-        
-        class TestServer(SchemaBasedToolServer):
-            def get_tools(self):
-                return []
-        
-        server = TestServer("test", system_config, server_config)
-        assert isinstance(server, ToolServer)
-        assert isinstance(server, SchemaBasedToolServer)
-
 
 class TestPluginDirectoryDiscovery:
     """Test plugin directory discovery logic."""
@@ -379,26 +367,6 @@ class TestCacheClear:
 class TestIntegrationWithToolServer:
     """Test integration with ToolServer generic dispatcher."""
 
-    def test_inherits_call_dispatcher(self, system_config, server_config):
-        """Test that SchemaBasedToolServer inherits call() from ToolServer."""
-        class TestServer(SchemaBasedToolServer):
-            def get_tools(self):
-                return [{
-                    "type": "function",
-                    "function": {
-                        "name": "test_tool",
-                        "description": "Test"
-                    }
-                }]
-            
-            async def test_tool(self, params):
-                return {"result": "success"}
-        
-        server = TestServer("test", system_config, server_config)
-        
-        # Should have call method from ToolServer
-        assert hasattr(server, 'call')
-        assert callable(server.call)
 
     @pytest.mark.asyncio
     async def test_automatic_tool_routing(self, system_config, server_config):

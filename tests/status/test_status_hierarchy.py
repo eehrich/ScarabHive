@@ -30,18 +30,6 @@ def sse_handler(sse_queue):
 class TestStatusEventHierarchy:
     """Test StatusEvent with hierarchy metadata."""
     
-    def test_status_event_hierarchy_fields(self):
-        """Test that StatusEvent includes hierarchy fields."""
-        event = StatusEvent(
-            server="test_server",
-            request_id="test_001",
-            message="Test message",
-            parent_id="test",
-            depth_level=1
-        )
-        
-        assert event.parent_id == "test"
-        assert event.depth_level == 1
     
     def test_status_event_to_dict_includes_tree(self):
         """Test that to_dict includes tree metadata."""

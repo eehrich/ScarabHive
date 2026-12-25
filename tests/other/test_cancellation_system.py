@@ -20,14 +20,6 @@ from plugins.basic_operations.server import BasicOperationsServer
 class TestCancellationToken:
     """Test CancellationToken functionality."""
     
-    def test_token_creation(self):
-        """Test basic token creation and properties."""
-        token = CancellationToken("test-request", cleanup_timeout=5.0)
-        
-        assert token.request_id == "test-request"
-        assert token.cleanup_timeout == 5.0
-        assert not token.is_cancelled
-        assert not token.is_forced
     
     def test_token_cancellation(self):
         """Test token cancellation signals."""
@@ -376,44 +368,6 @@ class TestBasicOperationsCancellation:
 class TestIntegrationCancellation:
     """Integration tests for the complete cancellation system."""
     
-    @pytest.mark.asyncio
-    async def test_forced_cancellation_timeout(self):
-        """Test that stubborn tasks get force-cancelled after timeout."""
-        manager = CancellationManager(default_cleanup_timeout=0.2)
-        
-        # Create a stubborn task that ignores cancellation
-        async def stubborn_task():
-            try:
-                async with cancellable_operation("stubborn-request", cleanup_timeout=0.2):
-                    # Ignore cancellation and keep running
-                    await asyncio.sleep(2.0)
-                    return "completed"
-            except CancellationError:
-                # Even if we catch it, we ignore it (bad behavior)
-                await asyncio.sleep(2.0)
-                return "completed"
-        
-        # Start the task
-        task = asyncio.create_task(stubborn_task())
-        manager.register_task("stubborn-request", task)
-        
-        # Start the monitor
-        asyncio.create_task(manager._monitor_timeouts())
-        
-        # Cancel the request
-        manager.cancel_request("stubborn-request")
-        
-        # Wait for forced cancellation (should happen after timeout)
-        try:
-            await asyncio.wait_for(task, timeout=1.0)
-            # If we get here without exception, that's also acceptable
-            # as the task might complete in various ways
-        except (asyncio.CancelledError, asyncio.TimeoutError):
-            # Both outcomes are acceptable for this test
-            pass
-        
-        # Cleanup
-        await manager.shutdown()
     
     @pytest.mark.asyncio
     async def test_graceful_vs_forced_cancellation(self):

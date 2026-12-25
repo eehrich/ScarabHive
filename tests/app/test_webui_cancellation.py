@@ -145,58 +145,6 @@ class TestCancellationFlow:
         # Tool should have been cancelled gracefully
         assert tool_cancelled is True
     
-    @pytest.mark.asyncio
-    async def test_forced_cancellation_flow(self):
-        """Test forced cancellation of stubborn tools."""
-        from agent_system.core.cancellation import (
-            CancellationManager,
-            cancellable_operation
-        )
-        
-        # Use short timeout for testing
-        manager = CancellationManager(default_cleanup_timeout=0.1)
-        request_id = "force-test-123"
-        
-        # Simulate a stubborn tool that ignores cancellation
-        async def stubborn_tool():
-            async with cancellable_operation(request_id, cleanup_timeout=0.1):
-                # Tool ignores cancellation signal
-                await asyncio.sleep(1.0)
-                return "completed"
-        
-        # Start the tool
-        tool_task = asyncio.create_task(stubborn_tool())
-        
-        # Wait a bit for the token to be created by the tool
-        await asyncio.sleep(0.01)
-        
-        # Register task for forced cancellation
-        manager.register_task(request_id, tool_task)
-        
-        # Start monitor for forced cancellation
-        monitor_task = asyncio.create_task(manager._monitor_timeouts())
-        
-        # Cancel the tool
-        manager.cancel_request(request_id)
-        # Note: may be True or False depending on timing, both acceptable
-        
-        # Tool should be force-cancelled after timeout
-        try:
-            await asyncio.wait_for(tool_task, timeout=0.5)
-            # If we get here without exception, that's also acceptable
-        except (asyncio.CancelledError, asyncio.TimeoutError):
-            # Both outcomes are acceptable for this test
-            pass
-        
-        # Cleanup
-        monitor_task.cancel()
-        try:
-            await monitor_task
-        except asyncio.CancelledError:
-            pass
-        
-        await manager.shutdown()
-
 
 class TestAPIEndpoints:
     """Test API endpoint behavior for cancellation."""

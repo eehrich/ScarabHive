@@ -29,10 +29,6 @@ async def test_only_its_declared_tools_run_by_name():
 class TestBasicAgentPluginFactory:
     """Test the BasicAgent plugin factory functionality."""
 
-    def test_plugin_discovery(self):
-        """Test that the plugin can be discovered and the factory exists."""
-        assert PLUGIN_FACTORY is not None
-        assert callable(PLUGIN_FACTORY)
 
     def test_plugin_instantiation_with_valid_config(self):
         """Test factory instantiation with proper config."""
@@ -171,10 +167,6 @@ class TestBasicAgentServer:
         # Create agent instance with new signature
         self.agent = BasicAgent("test_agent", system_config, server_config, self.mock_registry)
 
-    def test_agent_initialization(self):
-        """Test basic agent initialization."""
-        assert self.agent.name == "test_agent"
-        assert self.agent.registry == self.mock_registry
 
     def test_get_tools_schema(self):
         """Test agent tools schema loading."""
@@ -256,15 +248,6 @@ class TestBasicAgentServer:
         assert result["status"] == "error"
         assert "Missing required parameter 'task'" in result["error"]
 
-    @pytest.mark.asyncio
-    async def test_call_list_tools(self):
-        """Test calling list_available_tools function."""
-        params = {}
-        
-        result = await self.agent.call("test_agent_list_available_tools", params)
-        
-        assert isinstance(result, list)
-
 
 class TestBasicAgentSchemaLoading:
     """Test schema loading functionality."""
@@ -306,4 +289,4 @@ class TestBasicAgentSchemaLoading:
 
 
 if __name__ == "__main__":
-    pytest.main([__file__])
+    pytest.main([__file__])

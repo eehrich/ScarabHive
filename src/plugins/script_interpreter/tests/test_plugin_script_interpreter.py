@@ -461,14 +461,6 @@ class TestScriptInterpreterPlugin:
         assert "entrypoint" in config
         assert config["name"] == "script_interpreter"
 
-    def test_plugin_factory_import(self, mock_system_config, mock_server_config):
-        """Test that plugin factory can be imported and used."""
-        from src.plugins.script_interpreter.plugin import PLUGIN_FACTORY
-        
-        server = PLUGIN_FACTORY("test_script_interpreter", mock_system_config, mock_server_config)
-        assert server is not None
-        from src.plugins.script_interpreter.server import ScriptInterpreterServer
-        assert isinstance(server, ScriptInterpreterServer)
 
     def test_plugin_factory_creates_working_server(self, mock_system_config, mock_server_config):
         """Test that factory creates a working server."""
@@ -529,11 +521,6 @@ class TestSchemaCompliance:
         assert "tools" in schema
         assert isinstance(schema["tools"], list)
 
-    def test_server_metadata(self, mock_system_config, mock_server_config):
-        """Test server metadata in schema."""
-        # This schema format doesn't have server metadata section
-        # Skip this test as it's not applicable to current schema structure
-        assert True
 
     def test_tools_definition(self, mock_system_config, mock_server_config):
         """Test tools definition in schema."""
@@ -589,38 +576,10 @@ class TestSchemaCompliance:
         assert reset_tool is not None
         assert "function" in reset_tool
 
-    def test_security_section(self, mock_system_config, mock_server_config):
-        """Test security section in schema."""
-        schema_path = Path(__file__).parent.parent.parent.parent.parent / "src" / "plugins" / "script_interpreter" / "schema.yaml"
-        
-        with open(schema_path, "r", encoding="utf-8") as f:
-            schema = yaml.safe_load(f)
-        
-        if "security" in schema:
-            security = schema["security"]
-            assert isinstance(security, dict)
-
-    def test_examples_section(self, mock_system_config, mock_server_config):
-        """Test examples section in schema."""
-        schema_path = Path(__file__).parent.parent.parent.parent.parent / "src" / "plugins" / "script_interpreter" / "schema.yaml"
-        
-        with open(schema_path, "r", encoding="utf-8") as f:
-            schema = yaml.safe_load(f)
-        
-        if "examples" in schema:
-            examples = schema["examples"]
-            assert isinstance(examples, list)
-
 
 class TestToolServerIntegration:
     """Test tool server integration."""
 
-    def test_server_inherits_from_mcpserver(self, mock_system_config, mock_server_config):
-        """Test that ScriptInterpreterServer inherits from ToolServer."""
-        # Test that the server is properly initialized
-        server = ScriptInterpreterServer("test", mock_system_config, mock_server_config)
-        assert hasattr(server, 'call')
-        assert hasattr(server, 'get_tools')
 
     @pytest.mark.asyncio
     async def test_mcpserver_call_method(self, mock_system_config, mock_server_config):

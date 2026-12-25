@@ -84,10 +84,6 @@ def auth_disabled_config():
 class TestPluginEndpointSecurityEnforcer:
     """Tests for PluginEndpointSecurityEnforcer class."""
 
-    def test_enforcer_creation(self, basic_auth_config):
-        """Test creating an enforcer."""
-        enforcer = PluginEndpointSecurityEnforcer(basic_auth_config)
-        assert enforcer.auth_config == basic_auth_config
 
     def test_auth_disabled_policy(self, auth_disabled_config):
         """Test policy when auth is disabled."""
@@ -272,10 +268,3 @@ class TestConfigIntegration:
         """Test EndpointSecurityConfig audit_enabled default value."""
         config = EndpointSecurityConfig()
         assert config.audit_enabled is True
-
-    def test_auth_config_includes_plugin_security(self):
-        """Test AuthConfig includes plugin_security field."""
-        config = AuthConfig()
-        
-        assert hasattr(config, 'plugin_security')
-        assert isinstance(config.plugin_security, PluginSecurityConfig)

@@ -37,16 +37,6 @@ def server_config():
 
 
 @pytest.mark.asyncio
-async def test_server_implements_hook_interface(system_config, server_config):
-    """Test that server correctly implements PluginHook interface."""
-    server = SubAgentManagerServer("sub_agent_manager", system_config, server_config)
-
-    # Verify hook method exists
-    assert hasattr(server, "on_pre_llm_call")
-    assert callable(server.on_pre_llm_call)
-
-
-@pytest.mark.asyncio
 async def test_on_pre_llm_call_lazy_loading(system_config, server_config):
     """Test that hook injector is lazy-loaded on first call."""
     server = SubAgentManagerServer("sub_agent_manager", system_config, server_config)

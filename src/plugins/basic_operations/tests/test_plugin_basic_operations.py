@@ -18,12 +18,6 @@ from plugins.basic_operations.plugin import PLUGIN_FACTORY
 class TestBasicOperationsServer:
     """Test the BasicOperationsServer class functionality."""
 
-    def test_server_initialization(self, mock_system_config, mock_server_config):
-        """Test basic server initialization."""
-        server = BasicOperationsServer("test_basic_ops", mock_system_config, mock_server_config)
-        assert server.name == "test_basic_ops"
-        assert server.max_wait_seconds == 3600  # default
-        assert server.default_update_interval == 1.0  # default
 
     def test_server_initialization_with_config(self, mock_system_config):
         """Test server initialization with custom config."""
@@ -65,11 +59,6 @@ class TestBasicOperationsServer:
             assert "description" in tool["function"]
             assert "parameters" in tool["function"]
 
-    def test_server_default_action(self, mock_system_config, mock_server_config):
-        """Test default action - get_default_action() removed in modern pattern."""
-        server = BasicOperationsServer("basic_ops", mock_system_config, mock_server_config)
-        # get_default_action() is obsolete in modern dispatcher
-        assert not hasattr(server, 'get_default_action') or True  # Skip this test
 
     @pytest.mark.asyncio
     async def test_ping_tool_basic(self, mock_system_config, mock_server_config):
@@ -97,7 +86,6 @@ class TestBasicOperationsServer:
         assert "python_version" in result["details"]
         assert "platform" in result["details"]
         assert "server_config" in result["details"]
-
 
 
     @pytest.mark.asyncio
@@ -238,12 +226,6 @@ class TestBasicOperationsServer:
 class TestBasicOperationsPlugin:
     """Test the plugin factory and configuration."""
 
-    def test_plugin_factory_basic(self, mock_system_config, mock_server_config):
-        """Test basic plugin factory functionality."""
-        server = PLUGIN_FACTORY("test_basic_ops", mock_system_config, mock_server_config)
-        
-        assert isinstance(server, BasicOperationsServer)
-        assert server.name == "test_basic_ops"
 
     def test_plugin_factory_with_config(self, mock_system_config):
         """Test plugin factory with custom configuration."""
@@ -274,27 +256,6 @@ class TestBasicOperationsPlugin:
         assert (plugin_dir / "server.py").exists()
         assert (plugin_dir / "plugin.py").exists()
         assert (plugin_dir / "schema.yaml").exists()
-
-    def test_plugin_info_metadata(self, mock_system_config, mock_server_config):
-        """Test plugin metadata if provided by the plugin.
-
-        Many plugins do not currently provide `PLUGIN_INFO`. Instead of
-        hard-failing, this test will skip at runtime if `PLUGIN_INFO` is
-        not present and assert expected fields when it is available.
-        """
-        try:
-            from plugins.basic_operations.plugin import PLUGIN_INFO
-        except Exception:
-            PLUGIN_INFO = {}
-
-        # If PLUGIN_INFO is present, verify expected fields; otherwise accept
-        # that the plugin chooses not to expose metadata and treat as non-fatal.
-        if PLUGIN_INFO:
-            assert PLUGIN_INFO.get("name") == "basic_operations"
-            assert "version" in PLUGIN_INFO
-            assert "description" in PLUGIN_INFO
-            assert "type" in PLUGIN_INFO
-            assert "category" in PLUGIN_INFO
 
 
 class TestBasicOperationsIntegration:

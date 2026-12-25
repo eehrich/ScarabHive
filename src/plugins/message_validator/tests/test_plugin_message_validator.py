@@ -946,44 +946,6 @@ class TestRepairSummary:
         assert "orphaned" in result.repair_summary
 
 
-class TestValidationResult:
-    """Test ValidationResult structure."""
-
-    def test_validation_result_structure(self):
-        """Test that ValidationResult has all required fields."""
-        messages = [ChatMessage(role="user", content="Hello")]
-
-        validator = InternalMessageValidator()
-        result = validator.validate_and_repair(messages, "test")
-
-        assert hasattr(result, 'is_valid')
-        assert hasattr(result, 'issues')
-        assert hasattr(result, 'repaired_messages')
-        assert hasattr(result, 'repair_summary')
-        assert isinstance(result.is_valid, bool)
-        assert isinstance(result.issues, list)
-        assert isinstance(result.repaired_messages, list)
-        assert isinstance(result.repair_summary, str)
-
-    def test_validation_issue_structure(self):
-        """Test that ValidationIssue has all required fields."""
-        messages = [
-            ChatMessage(role="user", content="Hello"),
-            ChatMessage(role="assistant", content=None)
-        ]
-
-        validator = InternalMessageValidator()
-        result = validator.validate_and_repair(messages, "test")
-
-        if result.issues:
-            issue = result.issues[0]
-            assert hasattr(issue, 'type')
-            assert hasattr(issue, 'severity')
-            assert hasattr(issue, 'message_index')
-            assert hasattr(issue, 'description')
-            assert hasattr(issue, 'details')
-
-
 class TestComplexScenarios:
     """Test complex real-world scenarios."""
 

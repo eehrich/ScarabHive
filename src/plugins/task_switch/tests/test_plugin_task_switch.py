@@ -88,17 +88,7 @@ def mock_agent_with_project_id():
 
 
 class TestTaskSwitchServer:
-    def test_init_default_var(self, server):
-        assert server._task_var_name == "current_task"
-        assert server._allowed_tasks is None
 
-    def test_init_custom_var(self, mock_system_config):
-        config = ToolServerConfig(type="task_switch", enabled=True, config={"task_var_name": "state"})
-        server = TaskSwitchServer("task_switch", mock_system_config, config)
-        assert server._task_var_name == "state"
-
-    def test_init_with_allowed_tasks(self, server_with_restrictions):
-        assert server_with_restrictions._allowed_tasks == ["init", "analyze", "execute", "review"]
 
     def test_get_template_vars(self, server_with_restrictions):
         vars = server_with_restrictions.get_template_vars()
@@ -191,12 +181,6 @@ class TestAllowedTasksValidation:
 class TestPreconditions:
     """Tests for task precondition (gate check) functionality."""
 
-    def test_init_loads_preconditions(self, server_with_preconditions):
-        """Server should load task_preconditions from config."""
-        assert server_with_preconditions._task_preconditions is not None
-        assert "structure" in server_with_preconditions._task_preconditions
-        assert "content" in server_with_preconditions._task_preconditions
-        assert server_with_preconditions._task_preconditions["structure"]["tool"] == "validation_tool"
 
     def test_get_template_vars_shows_preconditions(self, server_with_preconditions):
         """Template vars should indicate if preconditions are configured."""

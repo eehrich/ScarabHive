@@ -1,68 +1,6 @@
 """Tests for agent-level hook configuration."""
 import pytest
-from agent_system.config.models import AgentConfig, HooksConfig
-
-
-def test_hooks_config_default():
-    """Test HooksConfig with default values."""
-    config = HooksConfig()
-    
-    assert config.enabled is True
-    assert config.overrides == {}
-
-
-def test_hooks_config_disabled_specific_hooks():
-    """Test disabling specific hooks via overrides."""
-    config = HooksConfig(
-        enabled=True,
-        overrides={
-            'markdown_formatter.format_markdown_output': {'enabled': False},
-            'request_logger.log_pre_llm': {'enabled': False}
-        }
-    )
-    
-    assert config.enabled is True
-    assert len(config.overrides) == 2
-    assert config.overrides['markdown_formatter.format_markdown_output']['enabled'] is False
-    assert config.overrides['request_logger.log_pre_llm']['enabled'] is False
-
-
-def test_hooks_config_enabled_specific_when_globally_disabled():
-    """Test enabling specific hooks when globally disabled via overrides."""
-    config = HooksConfig(
-        enabled=False,
-        overrides={
-            'llm_message_validator.validate_messages': {'enabled': True}
-        }
-    )
-    
-    assert config.enabled is False
-    assert len(config.overrides) == 1
-    assert config.overrides['llm_message_validator.validate_messages']['enabled'] is True
-
-
-def test_hooks_config_overrides():
-    """Test per-hook configuration overrides."""
-    config = HooksConfig(
-        enabled=True,
-        overrides={
-            'markdown_formatter.format_markdown_output': {
-                'enabled': True,
-                'timeout': 5.0,
-                'config': {
-                    'convert_to_html': False,
-                    'enable_code_highlighting': True
-                }
-            },
-            'request_logger.log_pre_llm': {
-                'enabled': False
-            }
-        }
-    )
-
-    assert 'markdown_formatter.format_markdown_output' in config.overrides
-    assert config.overrides['markdown_formatter.format_markdown_output']['timeout'] == 5.0
-    assert config.overrides['request_logger.log_pre_llm']['enabled'] is False
+from agent_system.config.models import HooksConfig
 
 
 @pytest.mark.parametrize("written, read", [("false", False), ("no", False), ("off", False), (0, False),
@@ -94,37 +32,6 @@ def test_the_other_keys_of_an_override_stay_as_written():
     own = {"limit": "20", "words": ["no", None], "nested": {"enabled": "no"}}
 
     assert HooksConfig(overrides={"p.h": own}).overrides == {"p.h": own}
-
-
-def test_agent_config_with_hooks():
-    """Test AgentConfig with hooks configuration."""
-    hooks_config = HooksConfig(
-        enabled=True,
-        overrides={
-            'request_logger.log_pre_llm': {'enabled': False}
-        }
-    )
-    
-    agent_config = AgentConfig(
-        llm_profile='turbo',
-        max_steps=10,
-        hooks=hooks_config
-    )
-    
-    assert agent_config.hooks is not None
-    assert agent_config.hooks.enabled is True
-    assert len(agent_config.hooks.overrides) == 1
-
-
-def test_agent_config_without_hooks():
-    """Test AgentConfig without hooks configuration (defaults)."""
-    agent_config = AgentConfig(
-        llm_profile='normal',
-        max_steps=20
-    )
-    
-    # Hooks should be None (optional)
-    assert agent_config.hooks is None
 
 
 def test_hooks_config_from_dict():

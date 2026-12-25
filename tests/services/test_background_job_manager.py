@@ -49,16 +49,6 @@ def reset_singleton():
     reset_background_job_manager()
 
 
-class TestJobStatus:
-    """Test JobStatus enum."""
-    
-    def test_status_values(self):
-        assert JobStatus.RUNNING.value == "running"
-        assert JobStatus.COMPLETED.value == "completed"
-        assert JobStatus.FAILED.value == "failed"
-        assert JobStatus.CANCELLED.value == "cancelled"
-
-
 class TestBackgroundJob:
     """Test BackgroundJob dataclass."""
     

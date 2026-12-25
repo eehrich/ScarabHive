@@ -62,17 +62,6 @@ def tool_server_service(mock_tool_integration, mock_config):
     return ToolServerService(mock_tool_integration, mock_config)
 
 
-class TestToolServerServiceInit:
-    """Test ToolServerService initialization."""
-
-    def test_init(self, mock_tool_integration, mock_config):
-        """Test ToolServerService initialization."""
-        service = ToolServerService(mock_tool_integration, mock_config)
-        
-        assert service._mcp == mock_tool_integration
-        assert service._config == mock_config
-
-
 class TestListServers:
     """Test server listing functionality."""
 

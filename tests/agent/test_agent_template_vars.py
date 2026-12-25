@@ -41,36 +41,6 @@ def mock_agent_instance() -> MagicMock:
     return instance
 
 
-class TestAgentConfigTemplateVars:
-    """Tests for AgentConfig.template_vars field."""
-
-    def test_template_vars_default_none(self) -> None:
-        """Test that template_vars defaults to None."""
-        config = AgentConfig()
-        assert config.template_vars is None
-
-    def test_template_vars_with_dict(self) -> None:
-        """Test template_vars accepts a dictionary."""
-        config = AgentConfig(template_vars={"var1": "value1", "var2": 42})
-        assert config.template_vars == {"var1": "value1", "var2": 42}
-
-    def test_template_vars_with_nested_dict(self) -> None:
-        """Test template_vars accepts nested structures."""
-        config = AgentConfig(template_vars={
-            "author": "TestAuthor",
-            "settings": {"debug": True, "level": 3},
-            "tags": ["tag1", "tag2"],
-        })
-        assert config.template_vars["author"] == "TestAuthor"
-        assert config.template_vars["settings"]["debug"] is True
-        assert config.template_vars["tags"] == ["tag1", "tag2"]
-
-    def test_template_vars_empty_dict(self) -> None:
-        """Test template_vars with empty dict."""
-        config = AgentConfig(template_vars={})
-        assert config.template_vars == {}
-
-
 class TestPromptStrategyContextValues:
     """Tests for _get_context_values including template_vars."""
 

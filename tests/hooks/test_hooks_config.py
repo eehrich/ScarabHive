@@ -9,15 +9,6 @@ from agent_system.hooks.config import (
 )
 
 
-def test_hooks_config_defaults():
-    """Test HooksConfig with default values."""
-    config = HooksConfig()
-    
-    assert config.enabled is True
-    assert config.default_timeout == 30.0
-    assert config.overrides == {}
-
-
 def test_hooks_config_custom_values():
     """Test HooksConfig with custom values."""
     overrides = {

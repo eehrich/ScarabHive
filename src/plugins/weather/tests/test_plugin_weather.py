@@ -41,10 +41,6 @@ def _get_tool_function(tool):
 class TestWeatherServerBasic:
     """Basic unit tests for WeatherServer."""
 
-    def test_weather_server_initialization(self, mock_system_config, mock_server_config):
-        server = WeatherServer("weather", mock_system_config, mock_server_config)
-        assert server.name == "weather"
-        assert server.ssl_verify is True
 
     def test_weather_server_schema(self, mock_system_config, mock_server_config):
         server = WeatherServer("weather", mock_system_config, mock_server_config)

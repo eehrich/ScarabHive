@@ -50,32 +50,6 @@ class TestSecurityEnforcerIntegration:
         assert config.endpoint_security.default_policy == "require_auth"
         assert config.llm_security.require_valid_user
     
-    def test_enforcement_module_import(self):
-        """Verify enforcement module can be imported."""
-        from agent_system.auth.enforcement import (
-            EndpointSecurityEnforcer,
-            AnonymousUser,
-            EndpointPolicy,
-            has_role,
-        )
-        
-        # Verify classes/functions exist
-        assert EndpointSecurityEnforcer is not None
-        assert AnonymousUser is not None
-        assert EndpointPolicy is not None
-        assert has_role is not None
-    
-    def test_enforcer_initialization(self):
-        """Verify enforcer initializes with default config."""
-        from agent_system.config.models import AuthConfig
-        from agent_system.auth.enforcement import EndpointSecurityEnforcer
-        
-        config = AuthConfig(enabled=True)
-        enforcer = EndpointSecurityEnforcer(config)
-        
-        # Verify it can check endpoints
-        policy = enforcer.get_endpoint_policy("GET", "/health")
-        assert policy is not None
     
     def test_enforcer_with_disabled_auth(self):
         """When auth is disabled, enforcer should allow all endpoints."""

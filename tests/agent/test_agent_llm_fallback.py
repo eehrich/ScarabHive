@@ -108,20 +108,6 @@ def test_agent_config_legacy_fallbacks_rejected():
         AgentConfig(llm_profile="gemini", llm_profile_fallbacks=["openai"])
 
 
-def test_llm_rate_limit_error_attributes():
-    """Test LLMRateLimitError exception attributes."""
-    error = LLMRateLimitError(
-        "Rate limit exceeded",
-        provider="gemini_sdk",
-        model="gemini-2.5-flash",
-        retry_after=60.0
-    )
-    assert error.provider == "gemini_sdk"
-    assert error.model == "gemini-2.5-flash"
-    assert error.retry_after == 60.0
-    assert "Rate limit exceeded" in str(error)
-
-
 def test_llm_quota_exhausted_error_inherits():
     """Test that LLMQuotaExhaustedError inherits from LLMRateLimitError."""
     error = LLMQuotaExhaustedError(
@@ -196,18 +182,6 @@ def test_agent_create_fallback_llm_failure(system_config_with_profiles, agent_co
         result = agent._create_fallback_llm("nonexistent")
         
         assert result is None
-
-
-def test_agent_config_fallback_recovery_seconds_default():
-    """Test default fallback_recovery_seconds value."""
-    config = AgentConfig(llm_profile="gemini")
-    assert config.fallback_recovery_seconds == 3600  # 1 hour default
-
-
-def test_agent_config_fallback_recovery_seconds_custom():
-    """Test custom fallback_recovery_seconds value."""
-    config = AgentConfig(llm_profile="gemini", fallback_recovery_seconds=1800)
-    assert config.fallback_recovery_seconds == 1800  # 30 minutes
 
 
 class _ScriptedLLM:

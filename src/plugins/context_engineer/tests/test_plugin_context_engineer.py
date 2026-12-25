@@ -33,11 +33,6 @@ class TestCoreMemory:
         """Create a temporary file for core memory."""
         return tmp_path / "core_memory.json"
     
-    def test_initialization(self, temp_memory_file):
-        """Test CoreMemory initializes correctly."""
-        memory = CoreMemory(temp_memory_file)
-        assert len(memory.facts) == 0
-        assert memory.max_tokens == 2000
     
     async def test_add_fact(self, temp_memory_file):
         """Test adding facts to core memory."""
@@ -1737,10 +1732,6 @@ class TestPluginIntegration:
         plugin.server._history_file = tmp_path / "history.json"
         return plugin
     
-    def test_plugin_factory_creates_instance(self, plugin_instance):
-        """Test that PLUGIN_FACTORY creates valid instance."""
-        assert plugin_instance is not None
-        assert plugin_instance.name == "context_engineer"
     
     @pytest.mark.asyncio
     async def test_plugin_has_tools(self, plugin_instance):
@@ -3289,7 +3280,6 @@ class TestEnsureValidMessageSequence:
         user_msgs = [m for m in messages if m.get("role") == "user"]
         assert len(user_msgs) == 1
         assert "Continue" in user_msgs[0]["content"]
-
 
 
 class TestSessionEvictionSkipsActiveCompactions:

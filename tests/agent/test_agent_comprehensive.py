@@ -2,7 +2,6 @@
 Comprehensive tests for the Agent System MCP architecture.
 """
 import pytest
-from unittest.mock import AsyncMock
 
 from agent_system.tools.base import ToolServerRegistry, ToolServer
 from agent_system.config.models import AgentConfig
@@ -241,46 +240,6 @@ class TestAgentEventStream:
         assert "No LLM available" in events[1]["message"]
         assert events[2]["type"] == "end"
 
-
-class TestAgentValidation:
-    """Test agent validation and error handling."""
-
-    def create_test_config(self) -> AgentConfig:
-        """Create a test configuration."""
-        return AgentConfig(
-            max_steps=2
-        )
-
-    @pytest.mark.asyncio
-    async def test_agent_action_validation(self):
-        """Test that agent validates actions against server schemas."""
-        from agent_system.config.models import AgentSystemConfig, ToolServerConfig
-
-        agent_config = self.create_test_config()
-        system_config = AgentSystemConfig()
-        server_config = ToolServerConfig(type="agent", enabled=True, agent_config=agent_config)
-        registry = ToolServerRegistry()
-
-        # Create a mock server with specific actions
-        server = MockToolServer("test_server")
-        registry.register("test", server)
-
-        agent = Agent("test_agent", system_config, server_config, registry)
-
-        # Mock the LLM to return a specific tool call
-        mock_llm = AsyncMock()
-        mock_llm.chat_tools.return_value = {
-            "assistant": {
-                "tool_calls": [{
-                    "function": {
-                        "name": "test",
-                        "arguments": '{"action": "invalid_action", "query": "hello"}'
-                    },
-                    "id": "test-call-1"
-                }]
-            }
-        }
-        agent.llm = mock_llm
 
         # The agent should validate and correct the action
         # Note: This test would need the actual validation logic to be testable

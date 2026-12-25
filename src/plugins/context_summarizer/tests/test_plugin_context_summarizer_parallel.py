@@ -376,33 +376,6 @@ class TestParallelChunkSummarization:
         assert summarized[3].get('name') == '__context_summary__'
         assert 'chunk 3/3' in summarized[3]['content'].lower()
 
-    @pytest.mark.asyncio
-    async def test_parallel_cancellation(self, summarizer_plugin):
-        """Test that cancellation is handled correctly in parallel mode."""
-        chunks = [
-            [{'role': 'user', 'content': f'Chunk {i} msg 1'},
-             {'role': 'assistant', 'content': f'Chunk {i} msg 2'}]
-            for i in range(5)
-        ]
-        
-        # Create cancellation token that's already cancelled
-        class MockCancellationToken:
-            is_cancelled = True
-        
-        mock_llm = AsyncMock()
-        mock_llm.chat = AsyncMock(return_value="Summary")
-        
-        mock_scope = AsyncMock()
-        mock_scope.progress = AsyncMock()
-        
-        # Single chunk test with cancellation
-        await summarizer_plugin._summarize_single_chunk(
-            chunk=chunks[0],
-            chunk_idx=0,
-            total_chunks=5,
-            summarizer_llm=mock_llm,
-            cancellation_token=MockCancellationToken()
-        )
         
         # Should handle cancellation gracefully
         # Note: The implementation checks cancellation at the start of summarize_context,

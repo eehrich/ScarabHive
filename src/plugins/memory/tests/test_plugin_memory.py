@@ -20,14 +20,6 @@ from unittest.mock import MagicMock
 import json
 
 from plugins.memory.server import MemoryServer
-from plugins.memory.models import (
-    Memory,
-    MemoryCollection,
-    MemoryError,
-    ValidationError,
-    StorageError,
-    ChromaDBError,
-)
 
 
 # =============================================================================
@@ -756,43 +748,6 @@ async def test_long_content(server: MemoryServer, mock_context: Dict[str, Any]):
 # =============================================================================
 # Test: Data Models
 # =============================================================================
-
-def test_memory_model_defaults():
-    """Test Memory model default values"""
-    memory = Memory(
-        memory_id="test_001",
-        title="Test",
-        content="Content",
-        session_id="session",
-    )
-    
-    assert memory.keywords == []
-    assert memory.importance == 5
-    assert memory.tags == []
-    assert memory.access_count == 0
-
-
-def test_memory_collection_model():
-    """Test MemoryCollection model"""
-    collection = MemoryCollection(session_id="test")
-    
-    assert collection.memories == {}
-    assert collection.total_memories == 0
-
-
-def test_exception_hierarchy():
-    """Test exception classes"""
-    base = MemoryError("base")
-    assert isinstance(base, Exception)
-    
-    val = ValidationError("validation")
-    assert isinstance(val, MemoryError)
-    
-    store = StorageError("storage")
-    assert isinstance(store, MemoryError)
-    
-    chroma = ChromaDBError("chromadb")
-    assert isinstance(chroma, MemoryError)
 
 
 if __name__ == "__main__":

@@ -44,10 +44,6 @@ def mock_config():
 class TestConfigServiceInit:
     """Test ConfigService initialization."""
 
-    def test_init_empty(self, config_service):
-        """Test that ConfigService initializes with empty state."""
-        assert config_service._config is None
-        assert config_service._config_path is None
 
     def test_get_config_before_load(self, config_service):
         """Test get_config returns None before loading."""

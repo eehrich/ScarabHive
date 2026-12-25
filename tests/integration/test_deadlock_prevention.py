@@ -181,22 +181,6 @@ class TestEdgeCases:
         assert any(e.get("type") == "complete" for e in results)
 
 
-class TestPerformance:
-    """Test that safety mechanisms don't significantly impact performance."""
-
-    @pytest.mark.asyncio
-    async def test_iteration_limit_not_too_restrictive(self):
-        """Test that iteration limit allows reasonable execution times."""
-        # 1000 iterations * 0.05s = 50 seconds per task
-        # This should be enough for most real scenarios
-        max_iterations_per_task = 1000
-        poll_interval = 0.05
-        max_time_per_task = max_iterations_per_task * poll_interval
-        
-        assert max_time_per_task >= 30, "Should allow at least 30 seconds per task"
-        assert max_time_per_task <= 60, "Should not allow excessive wait times"
-
-
 class TestRegressionPrevention:
     """Tests to prevent regression of fixed deadlock issues."""
 

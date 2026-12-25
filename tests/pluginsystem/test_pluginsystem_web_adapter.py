@@ -74,12 +74,6 @@ class TestPluginWebRegistry:
         """Create a mock plugin for testing"""
         return MockWebPlugin("test_plugin")
     
-    def test_registry_initialization(self, registry):
-        """Test registry initializes correctly"""
-        assert len(registry.web_plugins) == 0
-        assert len(registry.active_routers) == 0
-        assert len(registry.static_mounts) == 0
-        assert len(registry.security_configs) == 0
     
     def test_register_web_plugin(self, registry, mock_plugin):
         """Test registering a plugin with web capabilities"""
@@ -149,7 +143,6 @@ class TestPluginWebRegistry:
         assert response.status_code == 200
         assert response.json() == {"status": "ok", "plugin": "test"}
         
-
 
 def test_plugin_route_security_takes_only_access_tokens_of_the_account_they_were_issued_for(tmp_path, monkeypatch):
     from agent_system.auth import database, security
@@ -222,16 +215,6 @@ def test_an_api_key_opens_only_plugins_that_accept_api_keys(tmp_path, monkeypatc
     assert web.get("/plugins/plain/status", headers=sent).status_code == 401
     assert web.get("/plugins/keyed/status", headers={"Authorization": "Bearer not-a-key"}).status_code == 401
 
-
-class TestPluginWebIntegration:
-    """Test integration with existing systems"""
-    
-    def test_global_registry_instance(self):
-        """Test that global registry instance exists"""
-        # The global instance should be available
-        from agent_system.plugins.web_adapter import plugin_web_registry
-        assert plugin_web_registry is not None
-        assert isinstance(plugin_web_registry, PluginWebRegistry)
 
 class WritablePlugin(MockWebPlugin):
     """A plugin route that answers GET and POST on one path."""

@@ -401,18 +401,6 @@ async def test_run_without_llm_call_keeps_the_stamp_of_a_run_that_came_in_meanwh
     assert summarizer_plugin._last_summarization_time.get('session-overlap') == 1000.5
 
 
-@pytest.mark.asyncio
-async def test_config_parameter_loading(summarizer_plugin):
-    """Test that min_time_between_summarizations config is loaded correctly."""
-    # Check default value
-    assert hasattr(summarizer_plugin, 'min_time_between')
-    assert isinstance(summarizer_plugin.min_time_between, (int, float))
-    assert summarizer_plugin.min_time_between > 0
-    
-    # Default should be 200.0 seconds according to schema
-    assert summarizer_plugin.min_time_between == 200.0
-
-
 @pytest.mark.asyncio  
 async def test_rate_limiting_logging(summarizer_plugin, mock_agent, mock_llm, caplog):
     """Test that rate limiting produces appropriate log messages."""

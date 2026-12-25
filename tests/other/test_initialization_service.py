@@ -40,10 +40,6 @@ class TestInitializationService:
         # Second access returns cached instance
         assert service.session_service is svc
 
-    def test_bootstrap_and_inject_creates_registry(self, service):
-        """Test bootstrap creates new registry when not provided."""
-        registry = service.bootstrap_and_inject()
-        assert isinstance(registry, ToolServerRegistry)
 
     def test_bootstrap_and_inject_uses_provided_registry(self, service):
         """Test bootstrap uses provided registry instead of creating new one."""
@@ -92,11 +88,6 @@ class TestInitializationService:
         
         assert agent_found, "No agent found in registry to test injection"
 
-    def test_skip_injection_when_disabled(self, service):
-        """Test that injection can be skipped."""
-        # This doesn't fail, just doesn't inject
-        registry = service.bootstrap_and_inject(inject_sessions=False)
-        assert isinstance(registry, ToolServerRegistry)
         # We don't verify injection didn't happen because it's hard to prove a negative
         # The main test is that it doesn't crash
 

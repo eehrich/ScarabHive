@@ -11,12 +11,6 @@ from agent_system.llm.capabilities import (
 class TestModelCapability:
     """Test ModelCapability enum."""
 
-    def test_capability_values(self):
-        """Test capability enum values."""
-        assert ModelCapability.TOOLS.value == "tools"
-        assert ModelCapability.IMAGE_INPUT.value == "image_input"
-        assert ModelCapability.AUDIO_INPUT.value == "audio_input"
-        assert ModelCapability.VIDEO_INPUT.value == "video_input"
 
     def test_capability_from_string(self):
         """Test creating capability from string."""

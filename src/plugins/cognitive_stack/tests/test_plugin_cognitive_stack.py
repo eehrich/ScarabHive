@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -15,9 +14,7 @@ from agent_system.hooks.plugin_hook import HookContext
 from agent_system.llm.models import ChatMessage
 
 from plugins.cognitive_stack.server import (
-    CognitiveStack,
     CognitiveStackServer,
-    StackFrame,
 )
 
 
@@ -66,34 +63,6 @@ async def test_every_listing_names_its_tool_and_its_parameters(config, server_co
 # =============================================================================
 # Stack Creation & Basic Operations
 # =============================================================================
-
-
-def test_stack_frame_creation():
-    """Test StackFrame dataclass."""
-    frame = StackFrame(
-        frame_id="abc123",
-        context="Testing requirements analysis",
-        timestamp=datetime.now(),
-        data={"feature": "X", "step": 1}
-    )
-
-    assert frame.frame_id == "abc123"
-    assert frame.context == "Testing requirements analysis"
-    assert frame.data["feature"] == "X"
-
-
-def test_cognitive_stack_creation():
-    """Test CognitiveStack dataclass."""
-    stack = CognitiveStack(
-        stack_id="stack_123",
-        created_at=datetime.now(),
-        last_accessed=datetime.now(),
-        max_depth=10
-    )
-
-    assert stack.stack_id == "stack_123"
-    assert len(stack.frames) == 0
-    assert stack.max_depth == 10
 
 
 @pytest.mark.asyncio

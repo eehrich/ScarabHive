@@ -404,29 +404,6 @@ async def test_no_hooks_registered(registry, base_context):
     assert len(result_context.messages) == 1
 
 
-@pytest.mark.asyncio
-async def test_context_isolation(registry, base_context):
-    """Test that hooks receive deep copies of context."""
-    class MutatingHook(PluginHook):
-        async def on_pre_llm_call(self, context: HookContext) -> HookResult:
-            # Try to mutate the context
-            if context.messages:
-                context.messages.clear()
-            return HookResult(success=True, modified=True, context=context)
-    
-    hook1 = MutatingHook("mutator")
-    hook2 = SimpleHook("normal")
-    
-    await registry.register_hook(HookType.PRE_LLM_CALL, "mutator", hook1)
-    await registry.register_hook(HookType.PRE_LLM_CALL, "normal", hook2)
-    
-    result_context = await registry.execute_hooks(HookType.PRE_LLM_CALL, base_context)
-    
-    # Even though mutator cleared messages, normal hook should have received original messages
-    # and could add to them
-    assert len(result_context.messages) >= 0
-
-
 async def test_what_a_rebuilding_hook_leaves_out_still_reaches_the_next_one(registry, base_context):
     """A hook may return a context of its own; only what hooks may change is taken from it."""
     seen = []

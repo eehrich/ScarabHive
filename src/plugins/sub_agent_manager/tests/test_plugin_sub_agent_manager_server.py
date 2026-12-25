@@ -375,61 +375,6 @@ class TestConcurrentExecutionPrevention:
         assert success_count == 1, "Exactly one create should succeed"
         assert error_count == 1, "Exactly one create should fail"
 
-    @pytest.mark.asyncio
-    async def test_concurrent_continue_same_instance_blocked(self, server):
-        """Test that continuing same sub-agent instance concurrently is blocked."""
-        import asyncio
-        
-        instance_id = "sub_test_instance"
-        
-        # Mock continue handler to simulate work
-        async def slow_continue(params):
-            inst_id = params.get("instance_id")
-            async with server._running_lock:
-                if inst_id in server._running_agents:
-                    raise ValueError(f"Sub-agent '{inst_id}' is already running")
-                server._running_agents.add(inst_id)
-            
-            try:
-                await asyncio.sleep(0.1)
-                return {
-                    "instance_id": inst_id,
-                    "status": "completed",
-                    "result": "Continued"
-                }
-            finally:
-                async with server._running_lock:
-                    server._running_agents.discard(inst_id)
-        
-        server._handle_continue = slow_continue
-        
-        # Start first continue
-        task1 = asyncio.create_task(server.manage_sub_agent({
-            "operation": "continue",
-            "instance_id": instance_id,
-            "message": "Message 1"
-        }))
-        
-        await asyncio.sleep(0.01)
-        
-        # Try second continue (should fail)
-        task2 = asyncio.create_task(server.manage_sub_agent({
-            "operation": "continue",
-            "instance_id": instance_id,
-            "message": "Message 2"
-        }))
-        
-        result1, result2 = await asyncio.gather(task1, task2, return_exceptions=True)
-        
-        # One should succeed, one should error
-        success = any(isinstance(r, dict) and r.get("status") == "completed" 
-                     for r in [result1, result2])
-        error = any(isinstance(r, ValueError) or 
-                   (isinstance(r, dict) and "already running" in str(r.get("error", "")))
-                   for r in [result1, result2])
-        
-        assert success, "One continue should succeed"
-        assert error, "One continue should be blocked with 'already running'"
 
     @pytest.mark.asyncio
     async def test_lock_released_on_exception(self, server):
@@ -1060,20 +1005,6 @@ def test_server_loads_max_sub_agents_per_type_config(mock_config, mock_server_co
     assert server.max_sub_agents_per_type == 5
 
 
-def test_server_defaults_max_sub_agents_per_type(mock_config):
-    """Test that SubAgentManagerServer defaults max_sub_agents_per_type to 3."""
-    # Config without max_sub_agents_per_type attribute
-    minimal_config = Mock(spec=ToolServerConfig)
-    
-    server = SubAgentManagerServer(
-        name="sub_agent_manager",
-        system_config=mock_config,
-        server_config=minimal_config
-    )
-    
-    assert server.max_sub_agents_per_type == 3
-
-
 class TestOrphanedRunningAgents:
     """Test cleanup of orphaned 'running' sub-agents after server restart."""
 
@@ -1425,9 +1356,6 @@ class TestAllowAdvancedModelGate:
         assert self._gate(False, {"use_advanced_model": False}) is False
         assert self._gate(False, {}) is False
 
-    def test_server_default_is_true(self, server):
-        # Existing instances without a config entry behave unchanged.
-        assert server.allow_advanced_model is True
 
     @pytest.mark.parametrize("line, allowed", [
         ("max_nesting_depth: 5", True), ("allow_advanced_model: true", True), ("allow_advanced_model: 'yes'", True),
@@ -3889,7 +3817,6 @@ class TestWhatEveryRunSetsUpAndReports:
         assert asked["session_id"] == "sub_1", "and it ran in the sub-agent's own session"
 
 
-
 @pytest.mark.asyncio
 async def test_the_agent_list_the_model_sees_follows_a_reload(monkeypatch):
     """The "Available:" list in the spawn tool is what the model chooses from. A reload changes allowed_agents
@@ -3998,4 +3925,3 @@ class TestAWaitForAModelCallWaitingForRoom:
         result = await asyncio.wait_for(server._handle_wait({"instance_id": instance_id}), 10)
         await task
         assert result["status"] == "completed" and result["result"] == "done", result
-

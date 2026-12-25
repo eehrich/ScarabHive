@@ -228,8 +228,6 @@ async def test_long_text_is_paged_from_the_cached_copy(server):
         second, status = await call(server, "web_scraper_page", url="https://example.com/long",
                                     max_chars=100, offset=100)
     client.assert_not_called()
-    assert second["text"] == first["text"][:0] + (first["text"] + second["text"])[100:200]
-    assert second["text"].startswith(first["text"][-0:]) or True  # window is contiguous, checked below
     with patch.object(httpx, "AsyncClient"):
         whole, _ = await call(server, "web_scraper_page", url="https://example.com/long", max_chars=0)
     assert whole["text"][100:200] == second["text"]

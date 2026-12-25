@@ -132,33 +132,6 @@ def test_agent_description_property():
     assert agent.description == "Agent: test_agent"
 
 
-def test_agent_description_fallback():
-    """Agent description always uses agent name format."""
-    agent_config = AgentConfig()
-    system_config = AgentSystemConfig()
-    server_config = ToolServerConfig(type="agent", enabled=True, agent_config=agent_config)
-    registry = ToolServerRegistry()
-    mock_llm = MagicMock()
-    
-    agent = Agent("my_custom_agent", system_config, server_config, registry, llm=mock_llm)
-    
-    assert agent.description == "Agent: my_custom_agent"
-
-
-def test_agent_internal_tool_counter():
-    """Agent has centralized internal tool counter."""
-    system_config = AgentSystemConfig()
-    agent_config = AgentConfig()
-    server_config = ToolServerConfig(type="agent", enabled=True, agent_config=agent_config)
-    registry = ToolServerRegistry()
-    mock_llm = MagicMock()
-    
-    agent = Agent("test_agent", system_config, server_config, registry, llm=mock_llm)
-    
-    assert agent._internal_tool_counter == 0
-    assert agent._internal_tool_counter_lock is not None
-
-
 @pytest.mark.asyncio
 async def test_agent_next_internal_tool_request_id():
     """Agent generates unique internal tool request IDs."""

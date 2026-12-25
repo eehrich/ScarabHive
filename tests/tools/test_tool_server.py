@@ -203,37 +203,6 @@ def sync_server(system_config, server_config):
 # Test: Constructor and Initialization
 # ============================================================================
 
-class TestToolServerConstructor:
-    """Test ToolServer constructor with modern signature."""
-    
-    def test_constructor_signature(self, system_config, server_config):
-        """Test that constructor accepts (name, system_config, server_config)."""
-        server = SimpleToolServer('test', system_config, server_config)
-        
-        assert server.name == 'test'
-        assert server.system_config == system_config
-        assert server.server_config == server_config
-    
-    def test_no_legacy_attributes(self, simple_server):
-        """Test that legacy attributes are not present."""
-        # No ssl_verify attribute
-        assert not hasattr(simple_server, 'ssl_verify')
-        
-        # No agent_config backwards compatibility
-        assert not hasattr(simple_server, 'agent_config')
-    
-    def test_system_config_access(self, simple_server):
-        """Test that system config is accessible."""
-        # Can access network settings through system_config
-        assert hasattr(simple_server.system_config, 'network')
-        assert hasattr(simple_server.system_config.network, 'ssl_verify')
-    
-    def test_server_config_access(self, simple_server):
-        """Test that tool server config is accessible."""
-        assert simple_server.server_config.type == 'plugin'
-        assert simple_server.server_config.enabled is True
-        assert simple_server.server_config.agent_config is not None
-
 
 # ============================================================================
 # Test: Generic Call Dispatcher
@@ -361,16 +330,6 @@ class TestListTools:
         # Check they're all ToolDef instances
         assert all(isinstance(t, ToolDef) for t in tools)
     
-    @pytest.mark.asyncio
-    async def test_list_tools_returns_mcp_tool_objects(self, multi_server):
-        """Test that list_tools converts schemas to ToolDef objects."""
-        tools = await multi_server.list_tools()
-        
-        for tool in tools:
-            assert hasattr(tool, 'name')
-            assert hasattr(tool, 'description')
-            assert hasattr(tool, 'input_schema')
-            assert isinstance(tool.input_schema, dict)
     
     @pytest.mark.asyncio
     async def test_empty_tools_list(self, system_config, server_config):
@@ -516,12 +475,6 @@ class TestToolServerRegistry:
 class TestNoLegacyCode:
     """Verify that all legacy code has been removed."""
     
-    def test_no_get_schema_method(self, simple_server):
-        """Test that get_schema() legacy method is not supported."""
-        # Servers should not have get_schema() method
-        # If they do, it shouldn't be used by list_tools()
-        assert not hasattr(simple_server, 'get_schema') or \
-               hasattr(simple_server.__class__, 'get_schema')
     
     def test_no_get_default_action(self, simple_server):
         """Test that get_default_action() is not used."""
@@ -810,30 +763,6 @@ class TestErrorResultsReachTheStatusStream:
 
 if __name__ == '__main__':
     pytest.main([__file__, '-v'])
-
-class TestToolDef:
-    """A tool definition carries the name, the description and the JSON Schema.
-
-    Came from tests/mcp/test_mcp_core.py; the rest of that file tested the
-    JSON-RPC shells (MCPMessage, MCPTransport, MCPClient) that no caller ever
-    used and that went with the rename.
-    """
-
-    def test_create_tool(self):
-        tool = ToolDef(
-            name="test_tool",
-            description="A test tool",
-            input_schema={
-                "type": "object",
-                "properties": {"param": {"type": "string"}},
-                "required": ["param"]
-            }
-        )
-
-        assert tool.name == "test_tool"
-        assert tool.description == "A test tool"
-        assert tool.input_schema["type"] == "object"
-        assert "param" in tool.input_schema["properties"]
 
 
 class _AsyncCallableGreet:

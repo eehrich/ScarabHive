@@ -2,7 +2,6 @@
 
 import pytest
 
-from plugins.datetime.plugin import PLUGIN_FACTORY as datetime_factory
 from plugins.datetime.server import DateTimeServer
 
 
@@ -204,12 +203,6 @@ async def test_format_still_handles_iso_datetime(datetime_server, mock_status):
 
 
 # Plugin factory tests  
-@pytest.mark.asyncio
-async def test_datetime_plugin_factory(mock_system_config, mock_server_config):
-    """Test datetime plugin factory creates server."""
-    plugin = datetime_factory("test_datetime", mock_system_config, mock_server_config)
-    assert plugin is not None
-    assert hasattr(plugin, 'call')
 
 
 @pytest.mark.asyncio

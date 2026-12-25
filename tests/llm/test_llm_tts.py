@@ -5,8 +5,6 @@ import pytest
 
 from agent_system.llm.tts import (
     TTSResult,
-    TTSSpeaker,
-    TTSVoice,
     create_tts_from_profile,
 )
 
@@ -32,16 +30,6 @@ class TestTTSResult:
 # ---------------------------------------------------------------------------
 # TTSVoice / TTSSpeaker tests
 # ---------------------------------------------------------------------------
-
-class TestVoiceModels:
-    def test_voice_creation(self):
-        v = TTSVoice(name="Kore")
-        assert v.name == "Kore"
-
-    def test_speaker_creation(self):
-        sp = TTSSpeaker(name="Jane", voice=TTSVoice(name="Puck"))
-        assert sp.name == "Jane"
-        assert sp.voice.name == "Puck"
 
 
 # ---------------------------------------------------------------------------
@@ -232,5 +220,3 @@ class TestTTSConfigModels:
         from agent_system.config.models import LLMSystemConfig, TTSProfile
         with pytest.raises(ValueError, match="tts_profiles"):
             LLMSystemConfig(tts_profiles={"a": TTSProfile(model_ref="gone")})
-
-

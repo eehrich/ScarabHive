@@ -82,18 +82,6 @@ def mock_status():
 
 # ===== Initialization Tests =====
 
-def test_init_default_config(system_config, server_config):
-    """Test server initialization with default config."""
-    server = SequentialThinkingServer("sequential_thinking", system_config, server_config)
-    
-    assert server.name == "sequential_thinking"
-    assert server.max_history_size == 100
-    assert server.session_ttl_seconds == 3600
-    assert server.enable_branching is True
-    assert server.enable_revisions is True
-    assert server.max_summary_thoughts == 10
-    assert len(server._sessions) == 0
-
 
 def test_init_custom_config(system_config):
     """Test server initialization with custom config."""
@@ -1520,8 +1508,6 @@ async def test_invalid_total_thoughts_zero_fails(server, mock_status):
     assert "must be >= 1" in result["error"]
 
 
-
-
 # ===== Phase 2a: Edge Cases & Validation Tests =====
 
 @pytest.mark.asyncio
@@ -1723,5 +1709,3 @@ async def test_invalid_total_thoughts_error(server, mock_status):
     })
     assert result["status"] == "error"
     assert "total_thoughts must be >= 1" in result["error"]
-
-

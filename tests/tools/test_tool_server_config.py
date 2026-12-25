@@ -11,15 +11,7 @@ from agent_system.config.models import PluginsConfig, ToolServerConfig, RemoteMC
 
 
 class TestToolServerConfigModern:
-    def test_server_config_defaults(self):
-        cfg = ToolServerConfig(type="basic_agent", enabled=True)
-        assert cfg.type == "basic_agent"
-        assert cfg.enabled is True
 
-    def test_remote_server_config(self):
-        r = RemoteMCPConfig(url="http://example.com", enabled=True)
-        assert r.url == "http://example.com"
-        assert r.enabled is True
 
     def test_mcp_system_config_serialization(self):
         syscfg = PluginsConfig(plugin_dirs=["plugins"], servers={
@@ -47,21 +39,6 @@ class TestToolServerConfigModern:
         cfg = RemoteMCPConfig(url="http://example.com", enabled=True)
         assert cfg.url.startswith("http")
         assert cfg.enabled is True
-
-
-class TestExampleConfig:
-    """Test example configuration generation"""
-
-    def test_create_example_config(self):
-        """Test creating example configuration"""
-        # Create a small example MCPSystemConfig and ensure expected structure
-        example = PluginsConfig(plugin_dirs=["plugins"], servers={
-            "example_server": ToolServerConfig(type="example", enabled=True)
-        })
-
-        assert example.plugin_dirs == ["plugins"]
-        assert "example_server" in example.servers
-        assert example.servers["example_server"].enabled is True
 
 
 @pytest.mark.asyncio

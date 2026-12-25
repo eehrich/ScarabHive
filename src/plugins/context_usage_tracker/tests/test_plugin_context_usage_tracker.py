@@ -7,7 +7,7 @@ import pytest
 from unittest.mock import Mock
 
 from agent_system.hooks.plugin_hook import HookContext, HookType
-from plugins.context_usage_tracker.plugin import ContextUsageTrackerPlugin, ContextUsageTrackerHooks
+from plugins.context_usage_tracker.plugin import ContextUsageTrackerPlugin
 from plugins.context_usage_tracker.tracker import UsageTracker
 
 
@@ -75,14 +75,6 @@ def mock_hook_context():
         }
     }
     return context
-
-
-def test_plugin_initialization(plugin):
-    """Test that plugin initializes correctly."""
-    assert plugin.name == "context_usage_tracker"
-    assert isinstance(plugin.tracker, UsageTracker)
-    assert isinstance(plugin.hooks_plugin, ContextUsageTrackerHooks)
-    assert plugin.web_factory is not None
 
 
 def test_get_hooks(plugin):
@@ -615,7 +607,6 @@ def test_tracker_clear_history_clears_invalidations(tmp_path):
     latest = tracker.get_latest(session_id="session-1")
     assert latest is not None
     assert "is_stale" not in latest
-
 
 
 # ---------------------------------------------------------------------------

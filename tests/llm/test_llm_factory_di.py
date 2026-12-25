@@ -63,19 +63,6 @@ def test_llmfactory_returns_none_if_no_agent_config():
     assert f.create() is None
 
 
-def test_llmfactory_creates_llm_with_valid_configs():
-    """Test that LLMFactory creates an LLM client with valid configurations."""
-    config = make_config()
-    agent_config = make_agent_config()
-    
-    f = LLMFactory(config, agent_config)
-    llm = f.create()
-    
-    assert llm is not None
-    # The client should have the configured model
-    assert hasattr(llm, 'model')
-
-
 def test_llmfactory_respects_agent_profile():
     """Test that LLMFactory uses the profile specified in agent config."""
     config = make_config()

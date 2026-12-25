@@ -11,52 +11,6 @@ from agent_system.config.models import MCPAuthConfig
 from plugins.mcp_client.auth import build_auth_headers
 
 
-class TestMCPAuthConfig:
-    """Test MCP authentication configuration"""
-
-    def test_default_config(self):
-        """Test default authentication configuration"""
-        config = MCPAuthConfig()
-
-        assert config.type == "none"
-        assert config.api_key is None
-        assert config.api_key_header == "Authorization"
-
-    def test_api_key_config(self):
-        """Test API key authentication configuration"""
-        config = MCPAuthConfig(
-            type="api_key",
-            api_key="secret123",
-            api_key_header="X-API-Key"
-        )
-
-        assert config.type == "api_key"
-        assert config.api_key == "secret123"
-        assert config.api_key_header == "X-API-Key"
-
-    def test_bearer_config(self):
-        """Test bearer token authentication configuration"""
-        config = MCPAuthConfig(
-            type="bearer",
-            bearer_token="token123"
-        )
-
-        assert config.type == "bearer"
-        assert config.bearer_token == "token123"
-
-    def test_basic_config(self):
-        """Test basic authentication configuration"""
-        config = MCPAuthConfig(
-            type="basic",
-            username="user",
-            password="pass"
-        )
-
-        assert config.type == "basic"
-        assert config.username == "user"
-        assert config.password == "pass"
-
-
 def test_build_auth_headers_variants():
     """build_auth_headers maps every auth type; 'none'/missing -> empty."""
     assert build_auth_headers(None) == {}

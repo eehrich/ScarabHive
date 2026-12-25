@@ -329,25 +329,3 @@ async def test_multiple_plugins_with_same_hook_name(clean_registry):
     # Both should exist in registry
     assert clean_registry.get_hook_info('plugin_a.my_hook') is not None
     assert clean_registry.get_hook_info('plugin_b.my_hook') is not None
-
-
-@pytest.mark.asyncio
-async def test_hook_name_format_consistency():
-    """Test that hook names follow consistent plugin.hook_name format everywhere."""
-    # This test documents the expected format
-    
-    # 1. In plugin metadata (schema.yaml): just the hook name
-    schema_hook_name = 'inject_todo_tasks'
-    
-    # 2. In registry: full name with plugin prefix
-    registry_hook_name = f'todo.{schema_hook_name}'
-    assert registry_hook_name == 'todo.inject_todo_tasks'
-    
-    # 3. In agent config overrides: full name
-    override_key = 'todo.inject_todo_tasks'
-    
-    # 4. In hook filter: receives full name from registry
-    filter_receives = registry_hook_name
-    
-    # All must match for overrides to work
-    assert registry_hook_name == override_key == filter_receives

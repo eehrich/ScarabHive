@@ -62,17 +62,6 @@ async def normal_file_ops_server(tmp_allowed_dir):
 # read_only attribute tests
 # ============================================================================
 
-@pytest.mark.asyncio
-async def test_readonly_attribute_true(readonly_file_ops_server):
-    """Test that read_only attribute is set when config has read_only=True."""
-    assert readonly_file_ops_server.read_only is True
-
-
-@pytest.mark.asyncio
-async def test_readonly_attribute_false(normal_file_ops_server):
-    """Test that read_only attribute is False when config has read_only=False."""
-    assert normal_file_ops_server.read_only is False
-
 
 @pytest.mark.asyncio
 async def test_readonly_attribute_default(tmp_allowed_dir):

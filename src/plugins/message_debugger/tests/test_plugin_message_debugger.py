@@ -865,12 +865,6 @@ class TestMessageDebuggerWebEndpoints:
 class TestMessageDebuggerHybridPlugin:
     """Test hybrid plugin integration."""
 
-    def test_plugin_initialization(self, hybrid_plugin):
-        """Test that hybrid plugin initializes correctly."""
-        assert hybrid_plugin.name == "message_debugger"
-        assert hasattr(hybrid_plugin, "hooks_plugin")
-        assert hasattr(hybrid_plugin, "web_factory")
-        assert hybrid_plugin._db is not None
 
     def test_get_hooks(self, hybrid_plugin):
         """Test that hooks are properly exposed."""

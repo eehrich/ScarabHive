@@ -217,9 +217,6 @@ class TestSkillDirsConfig:
     def test_default_is_empty_so_fallback_applies(self):
         assert AgentSystemConfig().skills.skill_dirs == []
 
-    def test_dirs_from_config(self):
-        cfg = AgentSystemConfig(skills={"skill_dirs": ["a", "b"]})
-        assert cfg.skills.skill_dirs == ["a", "b"]
 
     def test_multiple_roots_are_scanned(self, tmp_path):
         a, b = tmp_path / "a", tmp_path / "b"

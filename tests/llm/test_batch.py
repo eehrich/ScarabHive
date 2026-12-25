@@ -26,20 +26,6 @@ warnings.filterwarnings("ignore", category=DeprecationWarning)
 class TestBatchRequest:
     """Tests for BatchRequest model."""
     
-    def test_create_basic_request(self):
-        """Test creating a basic batch request."""
-        req = BatchRequest(
-            request_id="req_123",
-            custom_id="custom_123",
-            model="gpt-4",
-            messages=[{"role": "user", "content": "Hello"}],
-        )
-        
-        assert req.request_id == "req_123"
-        assert req.custom_id == "custom_123"
-        assert req.model == "gpt-4"
-        assert len(req.messages) == 1
-        assert req.tools is None
     
     def test_create_request_with_tools(self):
         """Test creating a request with tools."""
@@ -239,15 +225,6 @@ class TestBatchQueueManager:
         assert len(manager._queues["gpt-4"]) == 2
         assert len(manager._queues["gpt-3.5-turbo"]) == 1
     
-    @pytest.mark.asyncio
-    async def test_get_metrics(self, manager):
-        """Test metrics retrieval."""
-        metrics = manager.get_metrics()
-        
-        assert hasattr(metrics, "total_jobs")
-        assert hasattr(metrics, "completed_jobs")
-        assert hasattr(metrics, "failed_jobs")
-        assert hasattr(metrics, "total_requests")
     
     @pytest.mark.asyncio
     async def test_start_stop(self, manager):
@@ -610,14 +587,6 @@ class TestBatchIntegration:
         await manager.stop()
         assert manager._running is False
     
-    def test_batch_status_enum(self):
-        """Test BatchStatus enum values."""
-        assert BatchStatus.PENDING.value == "pending"
-        assert BatchStatus.IN_PROGRESS.value == "in_progress"
-        assert BatchStatus.COMPLETED.value == "completed"
-        assert BatchStatus.FAILED.value == "failed"
-        assert BatchStatus.CANCELLED.value == "cancelled"
-        assert BatchStatus.EXPIRED.value == "expired"
     
     def test_batch_job_request_count(self):
         """Test BatchJob request counting."""

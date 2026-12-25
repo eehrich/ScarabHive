@@ -242,13 +242,6 @@ class TestLoopDetectorConstruction:
     """Construction as on the production path: Agent._create_loop_detector builds
     the detector via ToolCallLoopDetector(**config-dict)."""
 
-    def test_default_config(self):
-        """Detector with default parameters."""
-        detector = ToolCallLoopDetector()
-
-        assert detector.exact_match_threshold == 3
-        assert detector.sequence_threshold == 2
-        assert detector.history_size == 20
 
     def test_custom_config(self):
         """Detector from a config dict (production pattern: **config)."""

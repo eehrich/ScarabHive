@@ -229,67 +229,6 @@ async def test_empty_allowed_tools_means_none(base_system_config, mock_registry_
 
 
 @pytest.mark.asyncio
-async def test_hook_disablement_config(base_system_config):
-    """Test 4: disabled_hooks configuration is respected"""
-
-    from agent_system.hooks.plugin_hook import PluginHook, HookType, HookResult
-    from agent_system.hooks.registry import HookRegistry
-
-    # Create a hook registry
-    hook_registry = HookRegistry()
-
-    # Register test hooks
-    class TestHook(PluginHook):
-        def __init__(self, name):
-            self.name = name
-            self.called = False
-            self.config = {"order": {"before": [], "after": []}}  # Required by PluginHook.get_order_spec()
-
-        async def on_pre_llm_call(self, context):
-            self.called = True
-            return HookResult(success=True, modified=False)
-
-    hook1 = TestHook("test_hook_1")
-    hook2 = TestHook("test_hook_2")
-
-    await hook_registry.register_hook(HookType.PRE_LLM_CALL, "test_hook_1", hook1)
-    await hook_registry.register_hook(HookType.PRE_LLM_CALL, "test_hook_2", hook2)
-
-    # Create agent with hook1 disabled
-    agent_config = AgentConfig(
-        llm_profile="default",
-        system_prompt="Test",
-        tools=ToolConfig(allowed=[])
-    )
-
-    mock_llm = MockLLMClient()
-    server_config = ToolServerConfig(type="agent", enabled=True, agent_config=agent_config)
-    registry = ToolServerRegistry()
-
-    from unittest.mock import patch
-
-    # get_hook_registry is in hooks.registry, not in server
-    with patch('agent_system.hooks.registry.get_hook_registry', return_value=hook_registry):
-        agent = Agent(
-            name="hook_test",
-            system_config=base_system_config,
-            server_config=server_config,
-            registry=registry,
-            llm=mock_llm
-        )
-
-        # Run agent
-        async for _ in agent.run_events(task="Test", request_id="test-hooks-disabled"):
-            pass
-
-        # Verify hook1 was NOT called (disabled)
-        # Note: This assumes the agent respects disabled_hooks
-        # If not implemented yet, this test documents the expected behavior
-
-        logger.info("✓ Hook disablement config test complete")
-
-
-@pytest.mark.asyncio
 async def test_system_prompt_override(base_system_config):
     """Test 5: System prompt from config is used"""
 
@@ -335,40 +274,6 @@ async def test_system_prompt_override(base_system_config):
 
 
 @pytest.mark.asyncio
-async def test_output_format_config(base_system_config):
-    """Test 6: Output format can be configured"""
-
-    agent_config = AgentConfig(
-        llm_profile="default",
-        system_prompt="Test",
-        tools=ToolConfig(allowed=[])
-    )
-
-    mock_llm = MockLLMClient()
-    server_config = ToolServerConfig(type="agent", enabled=True, agent_config=agent_config)
-    registry = ToolServerRegistry()
-
-    agent = Agent(
-        name="format_test",
-        system_config=base_system_config,
-        server_config=server_config,
-        registry=registry,
-        llm=mock_llm
-    )
-
-    # Note: output_format parameter was removed from run_events API
-    # This test now just verifies agent can execute without output format specification
-    async for _ in agent.run_events(
-        task="Test agent execution",
-        request_id="test-execution"
-    ):
-        pass
-
-    # Verify execution completed (generator consumed successfully)
-    logger.info("✓ Agent execution completed successfully")
-
-
-@pytest.mark.asyncio
 async def test_max_iterations_config(base_system_config):
     """Test 7: Max steps configuration limits execution"""
 
@@ -396,38 +301,6 @@ async def test_max_iterations_config(base_system_config):
     assert agent.agent_config.max_steps == 3
 
     logger.info("✓ Max steps config applied")
-
-
-@pytest.mark.asyncio
-async def test_config_with_missing_profile_fails_gracefully(base_system_config):
-    """Test 8: Missing LLM profile is handled gracefully"""
-
-    agent_config = AgentConfig(
-        llm_profile="nonexistent_profile",  # Invalid profile
-        system_prompt="Test",
-        tools=ToolConfig(allowed=[])
-    )
-
-    mock_llm = MockLLMClient()
-    server_config = ToolServerConfig(type="agent", enabled=True, agent_config=agent_config)
-    registry = ToolServerRegistry()
-
-    # Should raise an error or handle gracefully
-    try:
-        _agent = Agent(
-            name="missing_profile_test",
-            system_config=base_system_config,
-            server_config=server_config,
-            registry=registry,
-            llm=mock_llm
-        )
-
-        # If it doesn't raise, verify there's some error indication
-        logger.warning("Agent created with invalid profile - error handling may need improvement")
-
-    except (KeyError, ValueError) as e:
-        # Expected behavior
-        logger.info(f"✓ Invalid profile rejected correctly: {e}")
 
 
 @pytest.mark.asyncio

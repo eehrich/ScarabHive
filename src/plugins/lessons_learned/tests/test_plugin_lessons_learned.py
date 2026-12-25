@@ -27,11 +27,6 @@ from agent_system.llm.message_roles import DEVELOPER
 
 from plugins.lessons_learned.models import (
     DEFAULT_CATEGORIES,
-    DeduplicationResult,
-    ExtractionResult,
-    Lesson,
-    LessonCandidate,
-    LessonStatus,
 )
 from plugins.lessons_learned.prompt_builder import build_lesson_prompt
 from plugins.lessons_learned.server import LessonsLearnedServer
@@ -809,34 +804,6 @@ class TestCategories:
 # =============================================================================
 # Test: Models
 # =============================================================================
-
-class TestModels:
-
-    def test_lesson_model(self):
-        """Lesson model should instantiate with defaults."""
-        lesson = Lesson(agent_name="test", title="T", content="C")
-        assert lesson.priority == 5
-        assert lesson.confidence == 0.5
-        assert lesson.status == LessonStatus.DRAFT
-        assert lesson.tags == []
-
-    def test_lesson_candidate(self):
-        """LessonCandidate should instantiate."""
-        candidate = LessonCandidate(title="T", content="C")
-        assert candidate.category == "general"
-        assert candidate.priority == 5
-
-    def test_deduplication_result(self):
-        """DeduplicationResult should instantiate."""
-        result = DeduplicationResult(is_duplicate=False)
-        assert result.action == "create"
-        assert result.similarity == 0.0
-
-    def test_extraction_result(self):
-        """ExtractionResult should instantiate."""
-        result = ExtractionResult(session_id="s1", agent_name="a")
-        assert result.created_count == 0
-        assert result.candidates == []
 
 
 # =============================================================================

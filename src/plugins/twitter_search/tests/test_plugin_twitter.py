@@ -1,4 +1,3 @@
-from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -25,31 +24,9 @@ def _server_with_tweets(system_config, server_config, tweets) -> TwitterSearchSe
     return server
 
 
-@pytest.mark.asyncio
-async def test_twitter_plugin_discovered(mock_system_config, mock_server_config):
-    repo_root = Path(__file__).resolve().parents[3]
-    default_dir = repo_root / 'plugins'
-    if not default_dir.exists():
-        alt = repo_root / 'src' / 'plugins'
-        if alt.exists():
-            default_dir = alt
-    # Note: Factory now requires (name, system_config, server_config) signature
-    # This test will be updated when bootstrap system is modernized
-        from agent_system.plugins import discover_all_plugins
-
-        plugins = discover_all_plugins([default_dir])
-        assert 'twitter_search' in plugins, "twitter_search plugin must be present in repository for this test"
-        factory = plugins['twitter_search']
-        assert callable(factory), "twitter_search factory should be callable"
-
-
 class TestTwitterSearchServer:
     """Test the Twitter Search server functionality."""
 
-    def test_twitter_server_initialization(self, mock_system_config, mock_server_config):
-        """Test Twitter Search server initialization."""
-        server = TwitterSearchServer("twitter", mock_system_config, mock_server_config)
-        assert server.name == "twitter"
 
     def test_twitter_server_initialization_with_config(self, mock_system_config, mock_server_config):
         """Test Twitter Search server initialization with config."""

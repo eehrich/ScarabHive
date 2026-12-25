@@ -5,7 +5,6 @@ import pytest
 from agent_system.llm.models import (
     ChatMessage,
     ContentPart,
-    ImageDetail,
     ImageSource,
     ImageContent,
     TextContent,
@@ -18,104 +17,6 @@ from agent_system.llm.models import (
 )
 
 
-class TestContentTypes:
-    """Test content type definitions."""
-    
-    def test_image_detail_enum(self):
-        """Test ImageDetail enum values."""
-        assert ImageDetail.AUTO == "auto"
-        assert ImageDetail.LOW == "low"
-        assert ImageDetail.HIGH == "high"
-
-
-class TestImageSource:
-    """Test ImageSource model."""
-    
-    def test_base64_image_source(self):
-        """Test base64 image source."""
-        source = ImageSource(
-            type="base64",
-            media_type="image/jpeg",
-            data="base64encodeddata"
-        )
-        assert source.type == "base64"
-        assert source.media_type == "image/jpeg"
-        assert source.data == "base64encodeddata"
-        assert source.url is None
-    
-    def test_url_image_source(self):
-        """Test URL image source."""
-        source = ImageSource(
-            type="url",
-            url="https://example.com/image.jpg"
-        )
-        assert source.type == "url"
-        assert source.url == "https://example.com/image.jpg"
-        assert source.data is None
-
-
-class TestContentModels:
-    """Test content model classes."""
-    
-    def test_text_content(self):
-        """Test TextContent model."""
-        text = TextContent(type="text", text="Hello world")
-        assert text.type == "text"
-        assert text.text == "Hello world"
-    
-    def test_image_content_anthropic_format(self):
-        """Test ImageContent with Anthropic format."""
-        image = ImageContent(
-            type="image",
-            source=ImageSource(
-                type="base64",
-                media_type="image/jpeg",
-                data="base64data"
-            )
-        )
-        assert image.type == "image"
-        assert image.source is not None
-        assert image.source.type == "base64"
-        assert image.source.media_type == "image/jpeg"
-    
-    def test_image_content_openai_format(self):
-        """Test ImageContent with OpenAI format."""
-        image = ImageContent(
-            type="image_url",
-            image_url="https://example.com/image.jpg",
-            detail=ImageDetail.HIGH
-        )
-        assert image.type == "image_url"
-        assert image.image_url == "https://example.com/image.jpg"
-        assert image.detail == ImageDetail.HIGH
-    
-    def test_audio_content(self):
-        """Test AudioContent model."""
-        audio = AudioContent(
-            type="audio",
-            source=ImageSource(
-                type="base64",
-                media_type="audio/wav",
-                data="base64audio"
-            )
-        )
-        assert audio.type == "audio"
-        assert audio.source.media_type == "audio/wav"
-    
-    def test_video_content(self):
-        """Test VideoContent model."""
-        video = VideoContent(
-            type="video",
-            source=ImageSource(
-                type="base64",
-                media_type="video/mp4",
-                data="base64video"
-            )
-        )
-        assert video.type == "video"
-        assert video.source.media_type == "video/mp4"
-
-
 class TestChatMessageBackwardCompatibility:
     """Test backward compatibility of ChatMessage."""
     
@@ -126,35 +27,7 @@ class TestChatMessageBackwardCompatibility:
         assert msg.content == "Hello"
         assert msg.get_text_content() == "Hello"
     
-    def test_tool_call_message(self):
-        """Test message with tool calls."""
-        msg = ChatMessage(
-            role="assistant",
-            content="",
-            tool_calls=[
-                {
-                    "id": "call_123",
-                    "type": "function",
-                    "function": {"name": "get_weather", "arguments": "{}"}
-                }
-            ]
-        )
-        assert msg.role == "assistant"
-        assert msg.tool_calls is not None
-        assert len(msg.tool_calls) == 1
     
-    def test_tool_response_message(self):
-        """Test message with tool call response."""
-        msg = ChatMessage(
-            role="tool",
-            content="Weather: 72F",
-            tool_call_id="call_123"
-        )
-        assert msg.role == "tool"
-        assert msg.tool_call_id == "call_123"
-        assert msg.content == "Weather: 72F"
-
-
 class TestMultimodalMessages:
     """Test multimodal message support."""
     

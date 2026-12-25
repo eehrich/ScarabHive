@@ -54,25 +54,6 @@ class TestBootstrapSubAgent:
         assert server.name == "test_sub"
         assert server.server_config.description == "Test agent"
         
-    def test_bootstrap_sub_agent_default_description(self):
-        """Test agent bootstrap with default description."""
-        config = create_test_config(
-            plugins=PluginsConfig(
-                servers={
-                    "my_sub": ToolServerConfig(
-                        type="agent",
-                        enabled=True,
-                        agent_config=AgentConfig()
-                    )
-                }
-            )
-        )
-        
-        registry = ToolServerRegistry()
-        bootstrap_servers(config, registry)
-        
-        server = registry.get("my_sub")
-        assert isinstance(server, Agent)
         # Description might be None or empty if not provided
         # Just verify the agent was created successfully
         

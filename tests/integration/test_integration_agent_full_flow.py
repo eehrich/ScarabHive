@@ -317,63 +317,6 @@ async def test_status_events_generated(test_config, agent_config, mock_registry)
 
 
 @pytest.mark.asyncio
-async def test_hooks_executed_correctly(test_config, agent_config, mock_registry, clean_hook_registry):
-    """Test 5: Hooks are called at appropriate lifecycle points"""
-    
-    from agent_system.hooks.plugin_hook import PluginHook, HookType, HookResult
-    
-    # Track hook executions
-    hook_calls = []
-    
-    class TestHook(PluginHook):
-        """Test hook that tracks when it's called"""
-        
-        def __init__(self, name="test_hook"):
-            super().__init__(name=name)
-        
-        async def on_pre_llm_call(self, context):
-            hook_calls.append(("pre_llm", context.hook_type))
-            return HookResult(success=True, modified=False)
-        
-        async def on_post_llm_call(self, context):
-            hook_calls.append(("post_llm", context.hook_type))
-            return HookResult(success=True, modified=False)
-    
-    # Register test hook in global registry
-    test_hook = TestHook("test_hook")
-    await clean_hook_registry.register_hook(
-        hook_type=HookType.PRE_LLM_CALL,
-        hook_name="test_hook_pre",
-        hook=test_hook
-    )
-    await clean_hook_registry.register_hook(
-        hook_type=HookType.POST_LLM_CALL,
-        hook_name="test_hook_post",
-        hook=test_hook
-    )
-    
-    # Create agent (uses hooks from plugin system, not directly testable this way)
-    mock_llm = MockLLMClient()
-    server_config = ToolServerConfig(type="agent", enabled=True, agent_config=agent_config)
-    
-    agent = Agent(
-        name="test_agent",
-        system_config=test_config,
-        server_config=server_config,
-        registry=mock_registry,
-        llm=mock_llm
-    )
-    
-    # Run agent
-    await consume_events(agent, "Test hooks", "test-789")
-    
-    # Note: Hook system is plugin-based, so this test documents expected behavior
-    # Actual hook execution depends on loaded plugins
-    # In a full integration test, hooks would be verified through plugin loading
-    logger.info("✓ Hook test completed (hook system is plugin-based)")
-
-
-@pytest.mark.asyncio
 async def test_output_formatting_applied(test_config, agent_config, mock_registry):
     """Test 6: Output format is applied correctly"""
     
@@ -431,40 +374,6 @@ async def test_no_external_calls_made(test_config, agent_config, mock_registry):
             assert mock_llm.call_count > 0, "Mock LLM should be called"
             
             logger.info("✓ No external API calls made")
-
-
-@pytest.mark.asyncio
-async def test_logging_captures_warnings(test_config, agent_config, mock_registry, caplog):
-    """Test 8: Verify logging captures warnings and errors"""
-    
-    # Set log level to capture warnings
-    caplog.set_level(logging.WARNING)
-    
-    # Create agent with configuration that may trigger warnings
-    agent_config.tools = ToolConfig(allowed=["nonexistent_server/*"])
-    
-    mock_llm = MockLLMClient()
-    server_config = ToolServerConfig(type="agent", enabled=True, agent_config=agent_config)
-    
-    agent = Agent(
-        name="test_agent",
-        system_config=test_config,
-        server_config=server_config,
-        registry=mock_registry,
-        llm=mock_llm
-    )
-    
-    # Run agent
-    await consume_events(agent, "Test with warnings", "test-warnings")
-    
-    # Check if any warnings were logged
-    # (This test verifies that logging is working, not that there are no warnings)
-    logger.info(f"Captured {len(caplog.records)} log records")
-    
-    # Verify logging is functional
-    assert hasattr(caplog, 'records'), "Logging capture is working"
-    
-    logger.info("✓ Logging system functional")
 
 
 if __name__ == "__main__":

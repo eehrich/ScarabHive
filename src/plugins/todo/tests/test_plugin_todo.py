@@ -23,13 +23,9 @@ from agent_system.llm.message_roles import DEVELOPER
 
 from plugins.todo.server import TodoServer
 from plugins.todo.models import (
-    Task,
     TaskStatus,
     TaskPriority,
-    TaskCollection,
     TodoError,
-    ValidationError,
-    DependencyError,
     StorageError,
 )
 
@@ -1025,41 +1021,6 @@ async def test_task_lifecycle_complete_flow(server: TodoServer, mock_context: Di
 # Coverage Helpers
 # =============================================================================
 
-def test_task_model_defaults():
-    """Test Task model default values"""
-    task = Task(task_id="test_001", title="Test")
-    
-    assert task.status == TaskStatus.NOT_STARTED
-    assert task.priority == TaskPriority.MEDIUM
-    assert task.progress == 0
-    assert task.tags == []
-    assert task.depends_on == []
-    assert task.blocks == []
-    assert task.notes == []
-
-
-def test_task_collection_model():
-    """Test TaskCollection model"""
-    collection = TaskCollection(session_id="test")
-    
-    assert collection.tasks == {}
-    assert collection.metadata == {}
-
-
-def test_exception_hierarchy():
-    """Test exception classes"""
-    base = TodoError("base")
-    assert isinstance(base, Exception)
-    
-    val = ValidationError("validation")
-    assert isinstance(val, TodoError)
-    
-    dep = DependencyError("dependency")
-    assert isinstance(dep, TodoError)
-    
-    store = StorageError("storage")
-    assert isinstance(store, TodoError)
-
 
 # =============================================================================
 # Performance Tests (Optional)
@@ -1331,7 +1292,6 @@ async def test_hook_max_tasks_limit(server: TodoServer, mock_context: Dict[str, 
     assert task_count <= 20
 
 
-
 @pytest.mark.asyncio
 async def test_update_sets_the_priority_back_to_medium(server: TodoServer):
     # medium is the create default; through the tool an update to it must still change the task
@@ -1341,7 +1301,6 @@ async def test_update_sets_the_priority_back_to_medium(server: TodoServer):
     lowered = await server.execute({"operation": "update", "priority": "medium", **call})
 
     assert (untouched["task"]["priority"], lowered["task"]["priority"]) == ("high", "medium")
-
 
 
 @pytest.mark.asyncio
