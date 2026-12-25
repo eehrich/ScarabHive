@@ -79,7 +79,7 @@ Each fix comes with a regression test (see the commit messages for the files).
 | `conversation_messages`, `is_compaction_system_message` | `llm/message_roles.py` | three "conversation only" filters |
 | `task_text(task)` | `llm/models.py` | two copies |
 | `lookup_agent` / `registered_agent` | `api/app_context.py` | seven agent lookups, now on the app's own registry |
-| `parse_json_object`, `errors_as_200` | `api/app_context.py` | inline body checks, seven try/log/return blocks |
+| `parse_json_object` | `api/app_context.py` | inline body checks |
 | `session_errors_as_http` | `api/session_http.py` | seven exception→status mappings |
 | `session_owner_agent` | `api/session_writes.py` | two copies |
 | `role_rank`, `meets_role` | `auth/enforcement.py` | five role rankings |
@@ -104,7 +104,7 @@ Each fix comes with a regression test (see the commit messages for the files).
 | hook registration inside `plugins/discovery.py` | `hooks/plugin_registration.py` |
 | `services/session_manager.py` (1266) | `session_manager.py` (life cycle) + `session_store.py` + `session_edits.py` + `session_tree.py`, mixins of one `SessionManager`; callers import a name from the module that defines it |
 
-The old import paths still work (re-exports). What moved as module state is not re-exported as a copy: `plugins.discovery._BOOTSTRAPPED_HOOKS_REGISTERED`.
+Import a name from the module that defines it: most of the old paths are gone.
 
 ### 1.4 Dead code removed
 
@@ -134,45 +134,19 @@ hook integration's auto-sync to the session tracker. `utils/__init__.py` and `pl
 
 ## Part 3 -- Open
 
-### 3.1 Bugs and gaps
+A third round went over the whole core once more; what it changed is in the
+[changelog](../CHANGELOG.md). What it left, in the recommended order:
 
-| # | Item | Why open |
-|---|---|---|
-| O2 | An archive pass that extends a zip left from an unfinished pass can leave newer members out of sync | Needs per-member mtime in the zip manifest |
-| O5 | Sync SQLite on the event loop for every authenticated request | Give the middleware a small dedicated executor; keep the token dependency synchronous (it relies on no await between check and write) |
-
-### 3.2 Structure (recommended order)
-
-1. **One identity resolver for requests** (`auth/request_user.py`:
-   `auth_enabled`, `signed_in_user`, `require_admin_user`; `require_admin_viewer`
-   moves there) replacing the four ways in `api/` and `plugins/agent_tasks.py`;
-   one user id with auth off.
-2. **The ten remaining upward imports** listed in `tests/test_import_layering.py`
-   (callbacks instead of imports), and the same test for `tools/`.
-3. **`session_writes.py` free of HTTP** (domain errors, mapped in the routes),
-   so the CLI can reuse it; `session_folders.py` → `services/`;
-   `_validate_session_id` callers (`api/chat_routes.py`, two plugins) onto
+1. **`api/session_writes.py` free of HTTP** (domain errors, mapped in the
+   routes), so the CLI can reuse it; `api/session_folders.py` -> `services/`;
+   the plugins that call `SessionManager._validate_session_id` onto
    `core.session_ids.validate_session_id`.
-4. **`utils/` regrouped**: provider wire formats → `llm/`; `tree_hierarchy` →
-   `tools/`; profiling → a diagnostics package; `path_sandbox`/`process_sandbox`
-   → a sandbox package (`process_sandbox` itself split per backend).
-5. **Agent components behind narrow protocols** instead of back-references
-   into the agent's private attributes; `SessionTracker` and
-   `AgentRequestManager` stop sharing `_active_requests`.
-6. **Split further large modules**: `llm/cache_key.py` (auto key / breakpoint
-   ladder / Anthropic marking), `llm/models.py` (errors / messages / client
-   base), `llm/token_utils.py`, `plugins/discovery.py` (module loading /
-   entry points), `ui/amigaguide.py`.
-7. **Fold `agent_run.py` onto the `run.py` step functions** (listing, LLM
-   override and session open are still duplicated).
-8. **Hook registry performance**: cache the order per hook type; avoid one
-   deep copy of the messages per hook.
-
-### 3.3 Remaining duplication
-
-- ISO timestamp parsing in two plugins → `utils.timeutil.parse_iso_utc`.
-- Hand-rolled atomic writes in `ui/help_index.py` (own retry window) and in
-  several plugins.
-- `run_events._cut` (strips trailing spaces before the ellipsis) vs `shorten`.
-- `services/agent_service.py` (unused stub), `agent_injection.inject_dependencies_into_agents`,
-  `enforcement.UserContext`: unused in production, still referenced by tests.
+2. **The remaining upward imports** listed in `tests/test_import_layering.py`
+   (callbacks instead of imports).
+3. **`utils/` regrouped**: provider wire formats -> `llm/`; profiling -> a
+   diagnostics package; the sandbox modules -> a package of their own.
+4. **Agent components behind narrow protocols** instead of back-references
+   into the agent's private attributes.
+5. **Split further large modules**: `llm/models.py` (errors / messages / client
+   base), `llm/cache_key.py` (auto key / breakpoint ladder / Anthropic marking),
+   `ui/amigaguide.py`.

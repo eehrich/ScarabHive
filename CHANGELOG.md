@@ -21,6 +21,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server's rights. Files that a filter writes are copied beforehand instead. What a repository holds is checked before a
   rewind relies on it: a name that leads out of the work tree, into `.git` or, on Windows, to a file by another name
   (`notes.txt.`) is not looked at -- a rewind could remove that file --, and an object must be the one its id names.
+- Tool calls:
+  - A tool an agent's config blocks no longer runs when the model calls it by its server's name or by the dotted name
+    of an external tool; the run's tool bindings hold there too. A call of a name the model was not offered is
+    answered with the offered one.
+  - For calls from scripts and slash commands, a pattern written for `<agent>/<agent>_execute_task` (allowed, blocked,
+    tool scope, bindings) also holds for the agent called by its bare name.
+- Plugins and external MCP servers:
+  - Only the tools a server declares can be called. Any other public method of a plugin (`reload_config`, `execute`)
+    used to run when a call named it, past the agent's allow and block lists. Such a call is now refused and told the
+    declared names.
+  - A plugin's role (`min_role` in `get_security_config()`) and its entry in `auth.plugin_security` hold for its
+    routes wherever its router puts them; they were found by the URL, so a router with another prefix lost its admin
+    role.
+  - A plugin whose `get_security_config()` fails is not served; until now its routes were open to every signed-in
+    user.
+  - The plugin guide taught a static route that served any file of the machine. A plugin names its folder in
+    `get_static_assets()` instead. **Check your own plugins** for a `serve_static` copied from the guide.
+  - `tools.blocked: [terminal_execute]`, a tool by the name the chat shows, blocks it (also in `tools.allowed`, tool
+    scopes and approval rules). It blocked nothing. A blocked pattern that matches none of the tools of a server the
+    agent has is a warning.
+  - The routes of a plugin keep the role they were mounted with; a second registration of the plugin that asked for
+    less, or failed, used to lower it.
+  - A plugin with a `list_tools()` of its own runs the tools it lists there and no other method.
+  - The log names the keys of a registered plugin's config, no longer their values.
+- agent-cli and agent-run:
+  - The terminal no longer obeys control characters in titles, names and requests: `agent-cli` shows sessions, runs,
+    archived conversations and accounts with them taken out. A new or changed full name has at most 200 characters.
+- Terminal chat:
+  - Terminal chat and `agent-cli run`: text that a model, a tool, a plugin or a stored title brought is shown and does
+    nothing to the terminal. An escape sequence in a status line, a tool call, an error or an answer moved the cursor,
+    and with it could rewrite the command of an open approval. That goes for a character an answer names by its HTML
+    entity too. A pipe still gets the answer as the model wrote it.
+  - Tool_approval: the label of what an approval covers shows invisible and control characters as escapes, as the
+    preview already did.
+- Sign-in and request guards:
+  - `GET /events` with a task is refused (405) when a browser sends it or the sign-in cookie authenticates it: another
+    site's page could start runs that way. Start runs with `POST /events`; clients with a Bearer token or `X-API-Key`
+    are not affected. With authentication off, any client that sends `Sec-Fetch-Mode` counts as a browser, Node's
+    `fetch` among them.
+  - With authentication off, the server refuses writes from other sites' pages and requests under an unknown host name
+    (`auth.trusted_hosts` adds names), and sends the security headers.
+  - The current password at `PATCH /auth/me` counts against the sign-in limit (429). Tries sent at the same time all
+    count.
+  - A `min_role` that names no role refuses everybody instead of letting everybody in.
+  - A deactivated account is nobody everywhere, also on routes open to visitors (the Users panel and the agent editor
+    answer 401 instead of 403).
+  - Routes that need admins ask the running config whether authentication is on; where that cannot be told, it counts
+    as on.
+  - Paths are judged exactly as the router matches them; a trailing slash is judged like the page without it. Rules
+    with `*` cover the whole path on every Python version. Path and agent name patterns mind upper and lower case on
+    every system.
+  - The agent_eval panel is for admins under any instance name.
+  - Two different `X-API-Key` headers in one request sign nobody in.
+  - The user name `local` is reserved.
 
 ### Changed
 
@@ -104,6 +158,234 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - file_ops: `grep_search` stops a regular expression whose matching has fallen five seconds behind, with a `RegexError`
   that names the file and never with a part of the answer. Such a pattern stopped the whole server. The `pathspec` package
   is no longer needed.
+- Chat: a session made for an agent the server does not offer the user says so and names the agent its messages go
+  to, instead of switching silently.
+- A server entry whose configuration does not resolve -- a list mixing `+x`/`!x` with plain items, a fixed name under
+  a filter -- is left out at the start and named among its problems; a mixed list used to start the entry on its own
+  keys, without what it inherits. Only an inheritance cycle still falls back to the entry's own keys.
+- Deleting an account deletes what was kept under it, for good (CRA Annex I part I (2)(m)): its sessions with
+  their sub-agent sessions and backups, its archive, the files agents handed it -- and what plugins keep by user
+  or by session (message_debugger, stategraph, forge, openai_api, coding_cli, comfyui, file_checkpoints, todo, memory,
+  context_usage_tracker, context_engineer). The admin API, the Users panel and `agent-cli users delete` say what
+  went. A plugin keeping data of its own registers `remove_user_data(username, session_ids)` with
+  `agent_system.services.user_data.register_user_data_holder`. Where the plugins are not built (the CLI) or one
+  fails, the app does their part at its next start (`data/user_removals.json`).
+- A new account cannot take a name under which a deleted account's sessions still lie: they would be its own.
+  `agent-cli users purge <name>` removes them; self-registration answers only that the name is not available.
+  The name also stays taken until the plugins have removed their part (`data/user_removals.json`).
+- A plugin's part of a removal made up for at the app's next start leaves what the user did since, where the
+  account was kept: `remove_user_data` gets the moment of the removal as `before`.
+- `session_archive.backup_retention_days` (shipped: 0, off) removes the copy a session delete keeps
+  (`.backup_<id>_<time>.json`) after that many days, by the archive's timer -- also with the archive switched off.
+- `auth.llm_security.audit_llm_requests` is gone: nothing read it, and no LLM request was ever logged for it. A
+  configuration that still sets it loads as before.
+- `agent-cli users purge` on an active account says to deactivate it first (it used to say to delete it).
+- context_engineer: the shipped values cut deep -- all three layers from 140k down to 25k in one run
+  (`layers_due_at_start`), a prune from 190 down to 40 messages; the window shares follow.
+- context_engineer: after a model switch the target model's cache is cold when the agent never called it in the
+  session or its last call is older than the ttl (`UsageTracker.last_call_time`, coding CLI calls included). A token
+  count another model took is read on a scale learned per session and model, or stands as is, and never moves the
+  hysteresis base.
+- context_summarizer: a token count another model took is ignored; its own estimate decides.
+- Tool calls:
+  - Tool arguments arrive in the types the tool declares where the value is unambiguous (`"false"` for a boolean,
+    `"5"` for an integer, JSON text for an array or object), before the `pre_tool_call` hooks, for the model's calls
+    and `Agent.dispatch_tool_call`, external tools included. Nothing is refused for its type.
+  - One rule says whether a tool result is a failure (`agent_system.tools.base.tool_error_of`), for the status row,
+    the hooks, auto-escalation, `tool_script` and the web UI. `"success": false` with an `error` always is one,
+    `"success": true` never.
+- Agents and their tools:
+  - **Operator-visible:** tool patterns respect upper and lower case on every platform, also those of tool approval,
+    tool bindings and `tool_script`. On Windows a pattern in wrong capitals matched so far, as it never did on Linux:
+    check `blocked` lists. A pattern that names no tool but would if capitals did not count is said once in the log,
+    with the tool it probably means: in both lists, approval rules, tool bindings and tool scopes.
+  - `agent_config.loop_detection`: unknown keys are refused, thresholds and `history_size` are at least 2, a
+    `history_size` too short for the thresholds is made long enough; `escalate_error_streak` is at least 1.
+  - A tool in a `schema.yaml` has a `function:` block; the plugin validators refuse the bare `name`/`inputSchema`
+    form.
+- Sessions and accounts:
+  - A session id has to be spelled as it is stored: another case answers 404 where the file system ignores case.
+    `/resume` and `--session` still find it.
+  - Nothing is created below a session that is being deleted, or was deleted since the server started (409).
+  - Deleting a conversation also deletes the copy of it that the session archive may still hold; while an archive pass
+    runs, right after it.
+  - Deleting an archived conversation removes the files its agents handed over before the archive itself. One that
+    cannot be deleted stays listed, without them.
+  - Deleting a conversation deletes the sessions of its sub-agents with it, each with a backup as before; their runs
+    are cancelled first.
+  - Deleting a session that is running in another process is refused with 409, unless `force=true` is sent. A lock
+    file left by a dead process does not count.
+  - A run on a session that cannot be read at that moment answers 503 (append, undo and the OpenAI-compatible API 409)
+    and runs nothing. It started an empty conversation before, and the save after it replaced the stored one.
+  - An archive pass and a restore for one user no longer run at the same time: the second is refused (409, one line in
+    the CLI).
+  - One rule for session ids everywhere: letters, digits, `_` and `-`, at most 128 characters, and not `index`. todo
+    and ComfyUI took 64 before, n8n and coding_cli 80. A state machine's run id may have 125.
+  - `GET /api/sessions` reads the main index only, and rebuilds it when it is lost.
+  - A run, or a new session, under the id of a session the archive took says "archived; restore it from the archive"
+    (409), not "deleted".
+  - For plugins: `SessionManager.list_sessions` is gone (`list_root_sessions`, `list_child_sessions`);
+    `SessionService.save_session` has no `was_new_session` and takes `title`, `after_run` and `llm_choice` by name;
+    `SessionManager.delete_session` takes `archived_mtime` instead of `keep_files`; `unregister_user_data_holder` is
+    gone (a stopped plugin's holder goes by itself).
+- Model providers:
+  - `network.ssl_verify` also reaches speech and decision models and `agent-cli reload`.
+  - A wait of more than 60 seconds that Google asks for is not slept: the call ends at once and the fallback takes
+    over.
+  - OpenRouter is recognised by its host. A proxy whose URL only contains the name no longer gets OpenRouter's routing
+    fields.
+  - A process that never loaded a configuration refuses no attachment and no longer loads the default one to decide.
+  - Provider clients: `LLMClient.close()` exists on every client; a client with its own `chat_tools_streaming` streams
+    without a `supports_streaming` of its own; `chat()` has no `status_scope`.
+- Batch:
+  - Batch provider plugins: `BatchProviderClient` implements `cancel_all_pending_batches` itself, `list_batches` and
+    `describe_listed_batch` are no longer asked for, an unknown batch is a `BatchNotFoundError`, `config_for(request)`
+    gives the model entry of a request, and a `provides_batch` factory may take `ssl_verify`.
+  - Batch: `BatchMetrics` counts every ended job; `total_prompt_tokens`, `total_completion_tokens`, `success_rate` and
+    `total_tokens`, which nothing filled or read, are gone.
+  - Batch monitor: a job taken over from an ended process shows no time and is in none of the totals.
+  - Batch monitor: `/queues` gives `collection_window_seconds` per queue instead of once.
+- Attachments and JSON:
+  - **Operator-visible:** `context.timezone` must be a known time zone name; a mistyped one stops the start with the
+    nearest name. Until now prompts silently carried the server's local time. For an offset (`UTC+2`) it names the
+    zone (`Etc/GMT-2`).
+  - **Plugin authors:** `simple_prompt_inject` renders in the prompt sandbox: a template cannot reach Python
+    internals.
+  - **Plugin authors:** `llm.models.read_part` reads a content part of any shape, `utils.media_types` holds the table
+    of media types, `utils.multimodal_media.encode_media(item, limits)` gives a tool's file or the reason it is not
+    shown. Gone: `create_multimodal_message` (use `create_multimodal_message_extended`), `create_gemini_parts`, the
+    `encoding` argument of `read_text_file`.
+- Configuration:
+  - `auth:` and `config/security.yaml` refuse a key, a role or a policy they do not know, and the start names it.
+    Before, a misspelt rule was accepted and asked for less than was written.
+  - `agent_config.tools`, `hooks`, `timeouts`, `skills`, `reasoning_loop` and a server's `metadata` refuse unknown
+    keys, as `agent_config` itself does.
+  - A config named by `--config` or `AGENT_CONFIG_PATH` that does not exist stops the start; only the default one may
+    be missing.
+  - `agent-cli reload` and `POST /admin/reload-config` are strict: a file that does not load, or a secrets file that
+    cannot be read, fails the reload, naming it, and the server runs on as it was. A file that was broken at the start
+    already does not. The answer's new `restart` lists what waits for a restart, and `agent-cli reload` prints it.
+    `config/local.env`, `config/secrets.env` and `paths.secrets_file` are read again; a key taken out of them stays
+    until a restart. The server answers other requests meanwhile.
+  - `external_servers` of several files are merged; before, the last file replaced the others' servers.
+  - `+x` and `!x` in an agent derived from another agent act on the list the parent really has,
+    `plugins.default_config` included. Where the parent's own list mixes `+x` with plain entries, the derived agent is
+    refused like the parent; it ran on the mixed list before.
+  - An agent with `allowed: ["+x/*"]` under a `plugins.default_config` with `["*"]` has every tool now; it had only
+    `x/*`. Write `["x/*"]` for that.
+  - `default_agent` has no made-up default: without the key the server `basic_agent` is meant, where one is enabled.
+    Without that one the command line asks for an agent, and the API runs a generic one and says which key is missing.
+  - `network.ssl_verify: false` sets no environment variables for other programs any more; it never reached them
+    reliably.
+  - A name for a key that no config can refer to (lower case) is refused in the Setup panel.
+- Hooks, skills and commands:
+  - `hooks.overrides`: an entry for one hook and one for the whole plugin are merged field by field; before, the exact
+    entry hid the other one completely.
+  - Of a context that a hook returns, `messages`, `llm_response`, `tool_call`, `tool_result` and `metadata` are taken
+    over; session, user, agent and step stay the caller's.
+  - `GET /hooks/{name}` has the order under `order` only (`order_spec` was a copy of it).
+  - `enabled` in an agent's `hooks.overrides` is read as a switch: `"false"` is off, an empty value sets nothing,
+    anything else that is no yes or no is refused by name.
+  - The copy of a conversation that every hook gets costs about 40 % less.
+  - A plugin that declares one command name twice gets a warning, and the first counts.
+- Plugins and external MCP servers:
+  - A shared package beside the plugins whose `__init__` fails takes the plugins that import it with it; each is named
+    in the log.
+  - A plugin whose entrypoint does not exist, or has no factory, is a warning and appears in the System panel; two
+    plugins of one name in one directory: the first is kept, with a warning.
+  - `external_servers.cache.enabled` and `max_size` have no effect any more and are named in a warning;
+    `tool_list_ttl` stays.
+- Folders, processes and lists of names:
+  - A setting that lists folders may hold one folder without a list; anything that is no folder is refused with the
+    name of the key.
+  - Every tool that keeps to its folders refuses Windows device names (`NUL`, `COM1.txt`) and writes to a data stream
+    (`file.txt:x`).
+  - A timeout or a stop also ends processes whose parent has ended: git helpers, Godot, the processes of an eval,
+    coding runs. On Linux and macOS these programs run in a session of their own.
+  - `processes.memory_limit_gb` also holds git calls, Godot, ffmpeg and the processes of an eval, and is read from
+    includes too.
+  - `processes.memory_limit_gb: .inf` is refused; write 0 for no limit.
+  - `sandbox.readable_roots:` without a value is refused; list the folders, or write `[]`. Without the key commands
+    read everywhere.
+  - Okf: `allowed_directories: []` opens no folder; before, it opened the default one.
+  - An empty `allowed_agents` of a sub-agent manager allows no agent in its workflows either.
+  - Lists that name agents, users, hosts, node types, tools or variables take only text: a mapping (`{writer}`, a name
+    with a colon) or a number is refused with the name of the key; write a list, a number in quotes. Holds for the
+    sub-agent manager (`allowed_agents`, `blocked_agents`, `advanced_*_only_agents`, `phase_agents`), openai_api,
+    stategraph, n8n, forge, coding_cli and tool_script. Before, such an entry was taken along and matched nothing: a
+    blocked agent ran.
+  - An empty value in `agents` of openai_api or `allowed_tools` of tool_script (an unset `${VAR}`) opens nothing;
+    before, it opened everything.
+  - `allow_advanced_model`: whatever is no clear yes is no. Without the key the caller may still ask. (replaces the
+    line in round 2's "Fixed")
+  - Web_scraper offers no download tool when `allowed_directories` holds only blank entries.
+- Vector stores, markdown and logs:
+  - Markdown rendered on the server (forum panel, help, `--color html`) is read as the chat reads it: lists nested by
+    two spaces, code in list items, `~~strike~~`, no lists made of dashes in a sentence. Needs `markdown-it-py`
+    instead of `markdown`.
+  - `markdown_to_html` has no `tables`, `code` and `sanitize` parameters any more.
+  - Vector stores raise when reading, searching or writing fails; a failure no longer reads as an empty store.
+  - Status events no longer carry `child_count` and `is_leaf`.
+  - Atomic writes wait up to about 1.5 s for a file that another process has open, and readers wait as long; `retries`
+    is gone. A read-only target fails at once.
+  - Markdown of more than 512 KB is shown as plain text. Comments, `<?` and brackets that nothing closes no longer
+    take seconds.
+  - `file_fingerprint` moved from `utils/clip` to `utils/io`. `VectorStore(embedding_model=...)`, the unread fields of
+    `MemoryDiff` and its `to_dict()` are gone.
+- agent-cli and agent-run:
+  - **agent-cli, agent-run:** a run its user stopped (Ctrl-C) ends with exit code 130, wherever the Ctrl-C landed; it
+    was 0 in the middle of a run. "Cancelled by user" is on stderr.
+  - **agent-cli:** log lines and the progress lines of `-v` go to stderr, as in agent-run: `run --raw` prints JSON and
+    nothing else.
+  - **agent-run** ends with one line and exit code 1 when the system does not start, as agent-cli does. It ran on
+    without tools and sessions, and answered with exit code 0.
+  - **agent-cli, agent-run:** into a pipe or a file the output is UTF-8, also on Windows.
+  - `agent-cli run`: `--list-archived`, `--restore-session`, `--archive-sessions` and `--list-sessions` read the
+    session store alone. They no longer start the configured servers, and one that does not start no longer hides the
+    sessions.
+  - `agent-cli run` refuses with exit code 2 what it ignored: an empty task that names no agent and attaches nothing,
+    `--dry-run` without `--archive-sessions`, an empty `--restore-session`, and an `--archive-sessions` that is no
+    number. That one and `0` archived with the configured age; `0` archives nothing now and ends with exit code 1.
+  - `agent-cli users`: options that contradict each other and an `update` that names nothing end with exit code 2; an
+    empty password, e-mail address or role is refused (it was skipped, with a success message); `-n ""` removes the
+    full name. Without `-p`, `create` reads the password from standard input when that is no terminal. Times are this
+    machine's, and the list says how many accounts there are.
+  - `agent-cli reload` names a changed list or section as "changed" (it was `None -> None`), and an answer that is no
+    reload report is an error in JSON with exit code 1.
+  - **agent-cli, agent-run:** the answer is printed before the session is saved, and a save that fails ends with exit
+    code 1 beside its line on stderr (it was 0).
+  - `agent-run --agent NAME ""` hands the empty request to the named agent; it was refused.
+  - `agent-cli` starts in about half the time for commands that run no agent.
+- Terminal chat:
+  - Terminal chat: a command that fails says so and the chat goes on; it ended the chat.
+  - Terminal chat: `/export` writes the file whole or not at all.
+  - `/undo`, `/retry`, session titles, the arrow-up history (terminal and browser) and the browser's `/undo` give back
+    what the person typed, without what a hook wrote in front of it.
+  - A note that a plugin's hook left under the role `user` reads as a note in `/history`, `/export` and the browser,
+    and the arrow-up history leaves it out.
+- Sign-in and request guards:
+  - `auth.llm_security.max_requests_per_hour_anonymous` works: per client address (IPv6: per /64), 429 with
+    `Retry-After`, for `/run`, `/events` and `/chat/command`; 0 means none, a negative number is refused at the start.
+  - JSON routes answer 415 to a body that is not declared as `application/json`.
+  - 503 instead of 401 while the account store cannot be read, so a browser keeps its login.
+  - Revoking an API key that does not exist answers 404. Unknown fields in creating or changing an account answer 422.
+  - The audit has the category "admin"; chat runs are in "agent".
+  - `users.db` uses a write-ahead log: a backup of the running server's file needs `users.db-wal` as well (or SQLite's
+    own backup).
+  - `/auth/refresh` answers "User not found or inactive" for a token from before a password change (401 as before).
+- HTTP API:
+  - `POST /run` with files is a job like every other run: it goes on when its client leaves, can be followed again by
+    its request id, sends keepalives, and no longer sends heartbeat events. When its connection breaks, the chat says
+    so and follows the run again after a reload.
+  - A forced cancel ends a waiting `POST /run`, which answers `cancelled`.
+  - `POST /run` and `/events` answer 400 for an unknown `llm_profile`, for a file of a type no model reads, and for a
+    field of the wrong type. Until now they ran on another model, without the file, or answered 500.
+  - `PATCH /api/sessions/{id}` answers 400 for metadata the server keeps itself (`tags`, `folder`, `category`,
+    `message_count`, `last_agent_response`, `parent_session`, `sub_agents`); `tags` has its own field.
+  - `POST /api/sessions` without `agent_name` creates the session for the entry agent and its profile.
+  - The chat's file picker offers what the server takes, now also BMP, TIFF, AAC, Swift and Kotlin files.
+  - A failing `/hooks...` route answers 500 instead of 200 with an `error`.
+  - What the tool calls of a detached run returned is dropped from its stored answer a day after its end.
 
 ### Added
 
@@ -263,38 +545,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   diff, and is written only if the configuration loads with it -- judged before a file is touched. Admins get the
   `llm_curator` agent in the chat: a cheap model with web search that brings the entries up to the providers'
   current models with the user's consent; a question it ends on comes with the likely reply, ready for Tab.
-
-### Changed
-
-- Chat: a session made for an agent the server does not offer the user says so and names the agent its messages go
-  to, instead of switching silently.
-- A server entry whose configuration does not resolve -- a list mixing `+x`/`!x` with plain items, a fixed name under
-  a filter -- is left out at the start and named among its problems; a mixed list used to start the entry on its own
-  keys, without what it inherits. Only an inheritance cycle still falls back to the entry's own keys.
-- Deleting an account deletes what was kept under it, for good (CRA Annex I part I (2)(m)): its sessions with
-  their sub-agent sessions and backups, its archive, the files agents handed it -- and what plugins keep by user
-  or by session (message_debugger, stategraph, forge, openai_api, coding_cli, comfyui, file_checkpoints, todo, memory,
-  context_usage_tracker, context_engineer). The admin API, the Users panel and `agent-cli users delete` say what
-  went. A plugin keeping data of its own registers `remove_user_data(username, session_ids)` with
-  `agent_system.services.user_data.register_user_data_holder`. Where the plugins are not built (the CLI) or one
-  fails, the app does their part at its next start (`data/user_removals.json`).
-- A new account cannot take a name under which a deleted account's sessions still lie: they would be its own.
-  `agent-cli users purge <name>` removes them; self-registration answers only that the name is not available.
-  The name also stays taken until the plugins have removed their part (`data/user_removals.json`).
-- A plugin's part of a removal made up for at the app's next start leaves what the user did since, where the
-  account was kept: `remove_user_data` gets the moment of the removal as `before`.
-- `session_archive.backup_retention_days` (shipped: 0, off) removes the copy a session delete keeps
-  (`.backup_<id>_<time>.json`) after that many days, by the archive's timer -- also with the archive switched off.
-- `auth.llm_security.audit_llm_requests` is gone: nothing read it, and no LLM request was ever logged for it. A
-  configuration that still sets it loads as before.
-- `agent-cli users purge` on an active account says to deactivate it first (it used to say to delete it).
-- context_engineer: the shipped values cut deep -- all three layers from 140k down to 25k in one run
-  (`layers_due_at_start`), a prune from 190 down to 40 messages; the window shares follow.
-- context_engineer: after a model switch the target model's cache is cold when the agent never called it in the
-  session or its last call is older than the ttl (`UsageTracker.last_call_time`, coding CLI calls included). A token
-  count another model took is read on a scale learned per session and model, or stands as is, and never moves the
-  hysteresis base.
-- context_summarizer: a token count another model took is ignored; its own estimate decides.
+- Sessions and accounts:
+  - `DELETE /api/sessions/{id}?force=true` deletes a session that is running in another process.
+  - Deleting an account also removes what its agents' runs said (`run_events`), and the export of one's own data has
+    it as `runs.json`.
+  - `SessionManager.change_session` changes some fields of a stored session without writing over what others wrote.
+- Background work and wakes:
+  - `reachable` beside `connected` in the external servers of `/tools/status`.
+- Hooks, skills and commands:
+  - A config reload, the browser's command list and an unknown `/name` in the browser look at the skill folders again:
+    a skill written meanwhile needs no restart.
+  - `SchemaBasedPluginHook` takes `server_config` and `name`: it lays the instance's `config:` over the schema's
+    defaults and fills in `{{ name }}`. Plugins that pass only `plugin_dir` work as before.
+  - `agent_system.hooks.agent_hook_config(agent, hook_name)`: what an agent's own `hooks.overrides` say for a hook.
+  - The browser's `/skills` also shows what the agent itself loads, `/session` how to resume.
+- Vector stores, markdown and logs:
+  - `utils/io.py`: `replace_file` for a writer with a temp file of its own; `atomic_write_text` takes `mode`.
+    `utils/text.py`: `one_line`, which leaves terminal control characters out.
+  - `utils/vector_store`: `chroma_holds` tells from chroma's own file whether a collection or a session's entry is in
+    it.
+  - Sqlite-vec: `where` filters in search and delete. A filter it does not support raises.
+- agent-cli and agent-run:
+  - `agent-run -s` is short for `--session`, as in agent-cli.
+- HTTP API:
+  - `GET /tools/status` and the System panel say why the tool servers did not start.
 
 ### Fixed
 
@@ -579,6 +853,430 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an HTTP MCP server at 60 s unless `MCP_TOOL_TIMEOUT` says otherwise, and the gateway answers when the tool is done.
   The model took the sub-agents for running on, ended its turn, and they were stopped with it. coding_cli now sets
   `MCP_TOOL_TIMEOUT` to the run's time limit, as it did the idle limit.
+- Runs:
+  - A step takes about 0.2 s less: the hook phases no longer wait a fixed tick.
+  - Runs that go through a job (`/events`, and `/run` without files) send no `heartbeat` events; `:keepalive` comments
+    keep `/events` open. `/run` with files still sends them.
+  - Stop ends a streaming model call whose provider sends nothing after about a second; the run waited for the next
+    bytes, up to the read timeout. A call that ends itself keeps its usage and its reason. A blocking client that
+    ignores the Stop is left after 75 s, sooner when the stop is forced.
+  - A run that ended right after a hook or a tool had replaced its history (the model call failed, the page was
+    closed, a hard stop) saved the old history: a compaction and messages handed over by a hook were lost. So was a
+    message typed during such a run.
+  - Messages between agents (debate forum) and webhook news (forge) count as delivered only once they are in the
+    conversation that was saved.
+  - Status lines, heartbeats and the calls of a script or a gateway show up while the model works, not after it, and a
+    "waiting N s" line when the wait begins.
+  - When a step asks the model again (an error, a reasoning loop, a fallback), the page drops the thinking of the
+    failed attempt (`reasoning_reset` event).
+  - When a run crashes, its sub-agents are stopped also if the caller stops reading at the error. A run that fails
+    before its first step saves the question, and its session is free when `end` arrives.
+  - A run stopped in its first moments reaches the session-end hooks as cancelled; one closed by its reader no longer
+    ends as "completed".
+  - A provider's 4xx is announced with its number ("HTTP 404"), not as "Connection error".
+- Tool calls:
+  - Two agents no longer run one session at the same time; the second run is refused and told which request has it.
+    Until now the one that saved last erased the other's turn.
+  - External MCP tools get exactly the arguments the model sent: no `request_id`/`requestId` of the framework, and a
+    parameter of that name arrives as sent.
+  - A call whose tool raises leaves a `tool_result` event with the error, so `/run`, `agent-run` and the chat show
+    what went wrong.
+  - Calls that never ran (refused by the run's scope or bindings, cancelled before their start) are not shown to the
+    tool hooks as ones that did.
+  - A cancelled tool gets the clean-up time of `timeouts.tool_cleanup_timeout` (30 s); it was cut after the run's
+    `cancellation.cleanup_timeout` (10 s).
+  - A message sent to a request that still waits for its session is no longer accepted and then lost.
+  - `hooks.enabled` changed by a config reload reaches `pre_llm_request` and `post_llm_response` too.
+  - An agent that has to run without its plugin or external tools says so in a warning.
+  - Credentials in tool results are redacted in the log, as they were in the parameters.
+- Agents and their tools:
+  - An agent called as a tool answers `status: error` (with the run's `error_type`) or `cancelled` when its run failed
+    or was cancelled. It had said `success`, with the error as its text or an empty one.
+  - Code that calls a sub-agent (`AgentCaller`) no longer takes a pause notice, an error text or a cancelled run for
+    the answer, and a message of the person no longer stops a run that code waits for. A refusal that the next try
+    would meet again, and a cancelled run, are not retried; a schema that cannot be checked is refused before the
+    first model call.
+  - Lists in a sub-agent's answer keep all their items: a list of one stays a list, a cut-off list keeps what it has,
+    one object per line is a list.
+  - Several JSON objects in one answer stay together when nothing but punctuation and line breaks stands between them,
+    when they are numbered (`Scene 1: {…}`, `Scene 2: {…}`), when they carry different values in an id-like field
+    (`id`, `nr`, `number`, `index`, `…Id`), or when there are more than two. Of two objects with the same fields and
+    words between them the later one counts (a draft, then the answer); a value on a line of its own counts before one
+    mentioned in a sentence, and an object without any items never takes the place of one that has some.
+  - An answer of nothing but opening brackets is refused at once instead of holding up the process for seconds.
+  - Identical tool calls side by side in one answer are no loop any more. A call repeated past `block_after_threshold`
+    is the only one that does not run, and it is answered (`ToolCallBlocked`) instead of left open in the history.
+  - `exact_match_threshold` above 3 has its effect without a change of `sequence_threshold`.
+  - Agents with `visibility: ui` or `private` are no longer offered to other agents as tools.
+  - A prompt's `tools` and `has_tool()` no longer name a server whose tools are all blocked.
+  - `tools.allowed` patterns with a wildcard in the server part (`fil*/files_read`) or without a server (`*_read`)
+    grant what they match.
+  - Two servers that offer a tool of the same name: a plugin's tool keeps it before the one of an external server,
+    otherwise the first one does, and the log names both.
+  - A server whose tool listing fails is named in the log with the reason, and so is a tool that a plugin does not
+    list as a function schema (`type: function` with a `function:` block): it is left out.
+  - A tool call that is not run because it repeats itself shows as a blocked call in the events of the run, like one a
+    hook stopped.
+  - An inline `system_prompt` that does not render is sent as it is, like a template file, instead of being replaced
+    by "You are an assistant agent.".
+  - A run whose reader fails is closed at once: the next run of the session starts.
+- Sessions and accounts:
+  - The session archive no longer loses turns: a conversation continued since an earlier pass is archived as it is
+    now, one continued while its sessions are being deleted stays, and another conversation under the same id replaces
+    nothing.
+  - Sub-agent sessions are archived with their conversation even when their index is missing or cannot be read.
+  - An archive index that cannot be read is reported. It was taken for an empty one, and the next pass wrote it anew
+    without the other archives.
+  - A restore whose archive file cannot be deleted is a success, with a warning in the log.
+  - A checkpoint no longer replaces a stored conversation with an empty one.
+  - Two processes that write one session at the same moment no longer lose each other's change.
+  - A session whose file cannot be looked at (a share that does not answer) is no longer taken for a new one, whose
+    first save replaced it.
+  - A conversation deleted during an archive pass is no longer listed in the archive.
+  - A tool session that began anew while its conversation was being archived no longer keeps it out of the archive for
+    good; the older copy stays in the zip.
+  - A restore that was cut off is finished by the next one: the sessions are listed, and an entry whose zip is gone
+    goes.
+  - A conversation archived by the command line can be restored in the app at once.
+  - A backup that cannot be written (a full disk) leaves no broken file.
+  - A first run no longer writes into another user's session of the same id.
+  - A session can be deleted during its first run, and when only its index row is left.
+  - `DELETE /api/sessions/{id}` with an invalid id answers 400 instead of 500.
+  - Deleting a session removes its lock, pending and stop files: a new session under the id is not woken for the old
+    one.
+  - A template variable removed in another process stays removed.
+  - A session created without a title gets one from its first message.
+  - Users with `/` or `\` in their name can open their sessions and restore archived ones.
+  - Removing a user's data stops a first run that has no file yet, waits for an archive pass over them, and is
+    finished at the next start for an account that stays too: what is older than the removal goes, what came since
+    stays.
+  - Deleting an account finishes at the next start when it was cut off, asks plugins for the sessions deleted before
+    too, and leaves alone a session that is another user's by now, one in its first run included. The server goes on
+    answering meanwhile.
+  - What is written under a name after its account was deleted, or after `agent-cli users purge`, stays at the next
+    start (`agent-cli --session-user` takes any name). The sessions the deleted account had go, with those below them.
+  - A save under way while an account is removed no longer brings the conversation back.
+  - A directory in the session store that cannot be entered (a volume's `lost+found`) no longer stops the removal of
+    accounts or new sessions. One warning in the log names it.
+  - Removing a user's data says what really went; it counted files that could not be deleted.
+  - A damaged entry in the list of unfinished removals, or in an archive index, no longer stops the others.
+  - One locked file no longer fails the whole export of a user's data; the zip names it.
+  - A session deleted by another process is no longer answered from memory.
+  - A save next to a broken session index repairs the index instead of failing.
+- Background work and wakes:
+  - A session that is held for longer than five minutes is still woken for background work that ended meanwhile: it is
+    rung once a minute after the first five minutes.
+  - News of finished work is no longer lost when the user's own run was faster than the woken turn.
+  - A message sent while its session is being woken in the API is taken instead of refused as "running in another
+    process".
+  - A brief sharing refusal by Windows no longer ends a wake or leaves a session unheld.
+  - A forced cancel answers as soon as the run has ended, never hits the next run under the same id, also ends woken
+    runs, and readers are told `cancelled`.
+  - A run that its user stopped before it had begun makes no model call, a machine addressed as an agent starts no run
+    then, and the cancel endpoint answers `cancelled` instead of `not_found`.
+  - A run that another process takes over while the start-up sweep looks at it is no longer marked as failed.
+  - The run event store is opened at start-up in a thread; a locked file no longer holds up every request.
+  - System panel: an external server counts as connected only with a live client that answers; a server that answers
+    without one reads "Reachable, but not connected". All servers are asked at once, IPv6 addresses included.
+  - Deleted sessions leave no presence files (`.pending`, `.taken`, `.woken`, `.stopped`).
+  - A cancel of an id that has no run leaves nothing behind that could end a later run, and a new run is not ended by
+    the stop of an earlier one in line with its id.
+  - Two background jobs that end at the same moment both leave their line in the session's marker.
+  - Agent_eval no longer takes a process that reuses its runner's pid for the runner; mail that joins a wake under way
+    is not lost.
+- Model providers:
+  - Text and tool results reach the model as they are spelled: no Unicode normalization, and joiners stay beside a
+    letter or an emoji that is not ASCII (Persian, Hindi, Malayalam, a Persian ending on a Latin word). Runs of three
+    or more are removed. An edit or a file name copied from a tool result matches again.
+  - A rate limit that a gateway wraps into a 200 answer is a rate limit on every OpenAI-compatible route: beside the
+    choices or on the first one, in an event or as one JSON body for a stream request. A last event without its line
+    end counts on the httpx and Responses routes. A spent quota goes to the fallback at once, and a 4xx that only
+    quotes a rate limit is a refusal.
+  - A pinned OpenRouter backend that reports its rate limit inside a 200 answer is left at once on the Responses route
+    too.
+  - An endpoint that ignores `stream` and answers with one JSON body gives its answer; it was empty.
+  - `"error": null` beside an answer no longer makes the answer an error.
+  - A `Retry-After` header with thousands of digits no longer holds up the server.
+  - Google's retry delay is honoured in every form it is sent. A 400 or 403 that mentions a quota is no longer retried
+    as a rate limit.
+  - A decisions client takes a key replaced in the Setup panel without a restart.
+  - Latency and batch discount in the usage records belong to the run's own call when runs share a client.
+  - An answer from a client without streaming of its own keeps its usage and its finish reason.
+  - Cache markers no longer stay in the run's tool list, where another model could be sent them.
+  - Structured output: a number too large for a float is an error the model is asked to repair; a `pattern` may use
+    named groups (`(?<name>...)`).
+  - A video whose name or tags hold certain characters has its duration on Windows. Durations are read from the
+    header; audio is decoded only when the header names none.
+  - A generated image is written although another program holds the file for a moment, with normal permissions on
+    Linux and macOS.
+  - A failing hook consumer is reported once per provider, phase and error type, for all kinds of clients.
+- Batch:
+  - Batch: a second process on the same data directory (a command-line run beside the server) no longer cancels the
+    first one's batch jobs at its start. Each process tracks its jobs in a file of its own; the jobs of processes that
+    ended are looked for at the start and every minute.
+  - Batch: `collection_window_seconds`, `max_requests_per_batch`, `poll_interval_seconds`, `max_wait_hours` and
+    `max_retries` apply per provider; the first provider's values applied to all.
+  - Batch: a job over `max_wait_hours` is cancelled at the provider, the answers it got to are handed out, and only
+    the open requests are submitted again. Without an end or any answer half an hour later it is given up.
+  - Batch: a failed status call, an unknown status or a single 404 changes nothing about a job any more; a network
+    that was away, or a laptop that slept past the limit, no longer costs a finished batch.
+  - Batch: a job is cancelled when its last caller gives up while the submit is still under way, and when the process
+    stops during it. A cancel the provider did not confirm is tried again every minute.
+  - Batch: finished results that could not be fetched are fetched again (10 polls in which the provider answers)
+    instead of failing the job.
+  - Batch: a job that the provider cancelled is submitted again and then reported as an error; it ended the run as
+    "cancelled by the user".
+  - Batch: an expired or cancelled batch hands out the answers it already has; only the open requests are submitted
+    again.
+  - Batch: server errors and unreachable endpoints lead to the profile fallback; with `fallback_to_sync` the sync API
+    is tried first, except for rate limits, spent quotas and dead endpoints.
+  - Batch: an agent's own `thinking_level`, `max_tokens` and safety settings reach the batch request on every route.
+  - Batch: a job whose callers give up while its results are being fetched counts as cancelled only.
+  - Batch: a request that failed is no longer logged as an unhandled error of the event loop.
+- Attachments and JSON:
+  - Attachments reach Anthropic's own API. A message whose content is a list (an upload with its question) went out
+    with empty content.
+  - A content part a provider cannot take (audio, video, a remote image, a form it does not know) leaves a note for
+    the model and a warning in the log on every route; most were dropped without a word. Images, recordings and text
+    files are read in every form they come in, audio uploads reach `provider: openai`, attached text files reach the
+    coding CLIs.
+  - A picture or recording of a tool that cannot be sent: the model reads which file and why (missing, changed since,
+    too large, no image) on every route and through the MCP gateway (`not_shown`).
+  - HEIC and HEIF pictures still reach Gemini, under the type of their bytes; on the other routes the model reads that
+    it was not shown one.
+  - Images over Anthropic's limits (5 MB as base64, 3000 pixels a side) are made smaller for Claude, on its own API,
+    behind a router and in Claude Code, and the model is told. Such an image was refused with every later request of
+    its session; one over 3000 pixels from the 21st image on.
+  - Audio is sent under the type of its bytes, not of its file name. A format the route does not take is converted to
+    MP3 once (needs ffmpeg), also for uploads; without ffmpeg OpenAI's own API gets a note instead of a request it
+    refuses. Gemini gets OGG, FLAC, AAC and AIFF as they are.
+  - A file that is no image (an error page saved as .png, a picture cut off, one of more than 89 megapixels) is a note
+    for the model. It went out as an image, and the provider refused every later request of the session. A PNG whose
+    texts or colour profile are large or damaged stays one.
+  - A note about an attachment names the file, and does not change when the file is deleted later (it broke the prompt
+    cache). For a file over the size a request carries it still does.
+  - A conversion that failed for want of memory, disk space or ffmpeg is tried again with the next request.
+  - Reading, converting and encoding attachments no longer holds up the server for all other users (Anthropic, Gemini,
+    OpenAI Responses, coding CLIs, MCP gateway).
+  - Text attachments in UTF-16 (PowerShell's `>`) and in the ANSI code page are read as text.
+  - JSON answers that quote a code block inside a string, or run a command or name a word in a fence before the JSON,
+    are read whole (`strip_markdown_fences`: json_store, agent calls, decisions, watchdog, lessons). So is JSON on a
+    line of its own behind prose with brackets (`[note]`, `{x}`).
+  - Tool arguments that are nested too deeply, hold `NaN`/`Infinity`, half a character (a lone surrogate) or a number
+    of thousands of digits are answered with an error the model can act on, whether the provider gives them as text or
+    as an object. Depth and digits ended the run, the others made a provider refuse every later request of the
+    session.
+  - Flags given as text (`"false"`, `"no"`) are read as such in basic_operations, sequential_thinking, blender,
+    openai_api and the context engineer's settings.
+  - Files that come from an MCP server or from ComfyUI get the type of their content (`.m4a`, `.flac`, `.webp`, JPEG
+    named PNG).
+- Configuration:
+  - Validation errors of the configuration no longer quote values, which could be credentials, into the log.
+  - A file whose `servers:`, `models:`, `profiles:` or `remote_servers:` is empty no longer deletes the entries of the
+    files before it; a list in such a place is refused by name.
+  - An include whose name ends in `llm.yaml` no longer replaces the whole LLM configuration.
+  - `blocked:` with every line commented out no longer wipes the blocks an agent inherits.
+  - A server the start left out is no longer built a second time from its raw entry, without its blocks.
+  - Config files left out at the start are shown among the problems of the system status. A project folder with
+    brackets in its name finds its agents.
+  - `agent-run --list-sessions` finds the sessions although `config/local.yaml` or `config/config.yaml` does not
+    parse.
+  - The API's start banner and the loader's early warnings reach the log files, those of the command line too.
+  - A key saved in the Setup panel replaces a line in another case (Windows), and two processes that write
+    `config/local.env` at the same time lose no key. Judging a config edit leaves nothing in the running process.
+  - The Setup panel shows what a config edit would change where `config/` is read-only, and refuses the write with the
+    reason.
+  - `export KEY=value` lines of a secrets file are read; a line whose name holds a space is named and left out.
+  - `models:` or `profiles:` at the top level of an included file, which nothing reads, is named at the start.
+  - What an interrupted write of a key file leaves is ignored by git and the image build.
+- Hooks, skills and commands:
+  - Two compactions with an `/undo` or `/resume` between them: the second worked on the conversation as it was before.
+  - A hook that names itself or its own category in its order no longer throws the order of all hooks away; the error
+    about a circle names the circle, once.
+  - A timeout or a cancelled task inside a hook is reported as an error of that hook; a cancelled task no longer ends
+    the run.
+  - A hook that returns a context it built itself no longer takes the other fields away from the hooks after it, and
+    cannot change its agent's configuration.
+  - One bad hook entry in a schema costs only itself; hooks of plugins that are started later in the process are
+    registered.
+  - `/stategraph-run`: a `#` in a value no longer cuts off the rest of the line.
+  - `//name` in the browser reaches the agent as `/name`; a pasted text over several lines is a message as it stands;
+    a tab or a no-break space ends a command word.
+  - `/skill key="two words"` is one argument.
+  - A skill file in another encoding, or a skill folder that cannot be read, costs only itself and is named; a header
+    line that starts with `---` no longer ends the header.
+  - A skill that a plugin command hides is no longer offered as `/name`.
+- Plugins and external MCP servers:
+  - The start of a run no longer waits for a busy external MCP server. What a server offers is asked in the background
+    and served as it was until the answer is there; only a server that was never listed is waited for, 11 seconds at
+    the most. A listing that failed is tried again after at most 30 seconds.
+  - The tools of external servers come in a fixed order, so a renewed list does not cost a running conversation its
+    prompt cache; a listing of several pages is read to its end.
+  - An external server that has resources or prompts and no tools offers them (`resources_and_prompts: true`); it
+    counted as a server whose listing failed.
+  - `list_tools()` of a plugin or an external server that fails is a warning in the log; the status showed a server
+    without tools and said nothing.
+  - A run started from a panel whose record could not be kept, or whose request was cancelled at that moment, no
+    longer leaves its session "at work" until the restart.
+  - Deleting an account removes the runs it started from panels; the next account of that name read them.
+  - A plugin's file cache never fails the tool call that uses it (half an emoji in a key, a value JSON cannot hold, a
+    damaged file), does its file work off the event loop, and removes expired entries by itself about once an hour.
+  - A SQLite COMMIT that is refused is rolled back; every later use of the plugin's connection failed.
+  - A cancelled tool call, or a stream its reader closed, ends as "cancelled" in the status view, not as a failure.
+    The text of an exception is cut to one line there.
+  - `self_tool_descriptions` reaches the model for every plugin, and a key that names no tool is a warning.
+  - An error inside a plugin's `list_tools()` is raised; a made-up tool of the plugin's name was listed instead. A
+    `schema.yaml` entry without `function.name` is an error at load.
+  - A shared package beside the plugins is executed once per process; a `conftest.py` there costs no discovery.
+- Folders, processes and lists of names:
+  - `allowed_directories: ./src` without the dash was read letter by letter and opened the project and the whole drive
+    (web_scraper, media_ops, okf, image_compose, stategraph; file_ops with its patch). A blank entry, an unset
+    `${VAR}`, opened the project; it opens nothing now.
+  - `allowed_agents`, `blocked_agents`, the `agents` of openai_api and the `allowed_commands` and `pass_env` of
+    coding_cli may be one value without a list; before, a single blocked agent was not blocked.
+  - Image_compose no longer writes the installation's private files, also without `output_directories`.
+  - Files a linked user store or session store leads to count as private in folder listings.
+  - An attachment path in a request's history that names a Windows device is no longer opened.
+  - Ffmpeg output in UTF-8 no longer breaks on a Windows code page; ffmpeg gets no input.
+  - Keep_awake starts no thread where it is switched off.
+  - `git_writable: "false"` is read as false; anything else than true or false is refused by name.
+  - Searches skip the session store whatever its folder is called, and no longer follow a junction on Python 3.11.
+  - One name without a list also works in `allowed_users`, `allowed_hosts`, the node type lists of n8n,
+    `allowed_tools` and `blocked_tools`; read letter by letter, a pattern such as `store_*` allowed everything. (goes
+    with the line on `allowed_agents` in round 2)
+  - An eval suite's own `processes.memory_limit_gb` also holds what the runner starts: setup, checks, the judge.
+  - A stopped tool call, or a Ctrl+C, ends ffmpeg, a fetch, push or LFS transfer of forge, and the git calls that
+    prepare a coding run, instead of waiting for them.
+- Vector stores, markdown and logs:
+  - Windows: a chromadb whose hnswlib does not load is not chosen any more; sqlite-vec is used. Entries stored with
+    chromadb are not read then, and the log says so once per folder.
+  - Credential masking covers camelCase and environment variable names, plurals, nested values, argument lists and
+    more URL parameters. The setup plugin and coding_cli use the same list.
+  - Credential masking: passwords with `#`, `?` or `/` in a URL, and values of several lines. A list in prose (`-
+    Reset password`) and references to stored credentials (`{"id": ..., "name": ...}`) are shown.
+  - Removing a user's memories, and removing or sweeping sessions of context_engineer, reports vectors that could not
+    be deleted, those included that chromadb stored where it no longer runs, and tries again.
+  - Windows: a deleted vector collection leaves the disk even if this process had not read it.
+  - Links and images of a README whose files have umlauts or spaces in their names open in the help viewer.
+  - A log file that cannot be opened leaves the log handlers as they were.
+  - Sqlite-vec embeds in one batch before its write transaction, and takes requests for more than 4096 results.
+  - The calls of an agent from number 1000 on keep their place under their run.
+  - An answer that names a tag such as `<title>` no longer shows the rest of itself as source; `<?php`, DOCTYPE and
+    CDATA stay visible.
+  - An MCP server's OAuth registration is no longer lost when the token file is busy.
+  - The panel catalogue reads the plugins' guides off the event loop.
+  - A guide's button with a missing target falls back, and the page says so.
+  - Log retention no longer loses a day from the middle; logs/profiling.log rotates.
+  - Timestamps outside the representable years read as none; a ComfyUI job with an unreadable start no longer breaks
+    the job list.
+- agent-cli and agent-run:
+  - Agent-run lost a finished run's answer when it went into a pipe or a file on Windows and had a character the
+    console's code page lacks.
+  - A Ctrl-C while the model answers left agent-cli's run parked until the process ended, where it could not save any
+    more: what the run had since its last step was lost.
+  - A run that was stopped or killed after a step continues on the model it was started with (`--llm`, `--llm-params`,
+    `--worker-llm`, `--advanced-llm`); agent-cli noted it only at the end.
+  - A Ctrl-C while agent-cli's tool servers connect shuts them down. One that lands while the batch system shuts down
+    no longer leaves the tool servers running, nor does, in agent-run, a batch system that fails there.
+  - A Ctrl-C while a finished run's session is saved no longer costs the answer of agent-run and `agent-cli --raw
+    run`.
+  - `agent-cli users delete` removes the account's data also when nobody reads its output any more (`| head`), and no
+    `users` command reports that as an error.
+  - Agent-run says why it ends with exit code 1 when a run has an answer and an error.
+  - A failed `--restore-session`, a refused or incomplete `--archive-sessions` and a session store that cannot be read
+    end with exit code 1 and a line on stderr (it was 0, on stdout).
+  - `agent-cli run --list-archived` shows ids whole, as `--restore-session` needs them.
+  - `| head` and a pager that is left early end the output without a traceback.
+  - In the chat, an answer of one's own that starts with a time or a range ("1:30", "1 - 2 hours") is no longer taken
+    for a choice.
+  - Listings keep their line and their columns with wide characters (Chinese, Japanese, emoji).
+  - A session listing reads a time without a zone as UTC, like the rest of the system.
+  - The last status line of a run is shown by `agent-cli run` and `agent-run` as well.
+  - A cancelled question of `agent-cli users` is no error, and `users purge` reports a file it may not remove in one
+    line.
+- Terminal chat:
+  - An emoji that a provider cuts in half between two chunks reaches everybody whole. Before, no later model call of
+    that session worked and it was not saved any more. A half that stays alone becomes U+FFFD.
+  - Terminal chat, saving: when the session cannot be written, the chat says so, once, and does not end with "Session
+    saved".
+  - Terminal chat, `/undo` and `/retry` after a message that never got into the session (refused, or a Ctrl-C or an
+    error before the run stored it): they took the exchange before it. `/retry` sends that message now.
+  - Terminal chat, Ctrl-C: during `/agent`, `/resume` or `/new` it leaves the chat wholly on the old or wholly on the
+    new session, and that session stays held; around a turn it leaves no running task, no reader of the keys and no
+    claim behind, and an answer that was already there is shown; in `/edit` it belongs to the editor. A Ctrl-C in the
+    moment a task finished broke the next command ("Event loop stopped before Future completed").
+  - Terminal chat, `/edit`: a file saved as UTF-16, with a BOM or in the system's code page is read; what was written
+    is kept, and its file named, when the editor fails.
+  - Terminal chat, typing during a turn: a line that is not sent yet when the turn ends goes on at the prompt, or into
+    the turn that follows; `à` is no longer lost on Windows; on Linux and macOS the characters typed just before a
+    turn are no longer dropped.
+  - Terminal chat: a message that arrives behind the answer is announced as waiting for the next run, as in the
+    browser.
+  - Terminal chat: a first task given on the command line runs at once, also while stdin is a pipe that stays open.
+  - Terminal chat on Windows: Ctrl-Z in a line with text is undo; it ended the chat. On an empty line it still does.
+  - Terminal chat: after `/resume` the farewell names the session that is open; after `/undo` the reply suggested for
+    the dropped answer is gone; the input row of a turn shows the end of a long line, where the cursor is.
+- Sign-in and request guards:
+  - Signing in, resetting a password and registering take an e-mail address in any case; a second account with the
+    same address in another case is refused.
+  - Checking a password no longer holds up all other requests, nor does a slow account store; signing in no longer
+    waits for long-running tools.
+  - An account whose stored role does not exist is refused instead of answering 500.
+  - The server starts with a `users.db` it cannot write to, with a warning.
+- HTTP API:
+  - Two uploads with the same name overwrote each other.
+  - A very long request id held up the whole server.
+  - A request that gave up on a session could take the conversation from under another one just starting on it.
+  - Sessions stayed in the memory of the server after their run, and a turn that began while the one before was being
+    saved could lose it.
+  - An id that is no session id gets a 400 on every session route; an empty update of an unknown session gets a 404.
+  - The chat routes no longer tell which gated agents exist.
+  - A part of the shutdown that fails no longer leaves plugin processes running, and the session list works when the
+    tool servers fail to start.
+
+### Removed
+
+- Tool calls:
+  - `SessionTracker.delete_session` (use `discard_session`), `AgentRequestManager.get_request_entry`,
+    `StatusEventForwarder.drain_pending_events`, `Agent._set_agent_reference_in_mcp`, the `message_event` of a request
+    entry; `execute_tools_streaming` takes no `available_tools`, and its `complete` item has no `results`.
+- Agents and their tools:
+  - `agent_config.loop_detection.auto_unblock_after_steps`: a file that still sets it loads with one warning. No tool
+    is blocked as a whole any more.
+  - (plugin authors) `ToolSchemaBuilder.build_schemas` returns three values (no display list);
+    `result_utils.extract_summary`, `ToolCallLoopDetector.reset`, `get_blocked_tools`; `RunOutcome`, `collect_outcome`
+    and `close_run` in `servers/agent/result_utils.py` are new.
+- Background work and wakes:
+  - `BackgroundJobManager.increment_sse_client`, `decrement_sse_client`, `job_count`, `active_job_count`: a reader
+    counts on its job, `job.reader_came()` / `job.reader_left()`.
+  - `ToolServerService.get_comprehensive_status(check_connectivity=...)`, `change_marks.unregister_mark`,
+    `request_context.release_request_user` (use `release_request_user_tree`), `AgentService`,
+    `app_state.tool_service`, `app_state.agent_service`.
+- Model providers:
+  - `ChatMessage.is_multimodal`, `has_images`, `count_images`, `models.ContentType`, `ImageClient.capabilities_dict`,
+    `TTSResult.save_wav`.
+- Batch:
+  - `BatchResult`, `BatchRequest.session_id`, `agent_name`, `metadata`, `response` and `error`, `is_batch_enabled`,
+    `cancel_job`, `cancel_all_jobs`, `get_queue_sizes`, `setup_batch_queue_manager_sync`, `start_batch_queue_manager`,
+    `clear_provider`, `get_all_tracked_jobs`. Nothing in the framework used them.
+- Configuration:
+  - `auth.llm_security.validate_session_ownership`, `.max_tokens_per_request_anonymous`;
+    `agent_config.timeouts.status_queue_put_timeout`; `external_servers.connection.parallel_connect`,
+    `remote_servers.*.features`, `*.auth.max_retries`, `*.auth.retry_delay`;
+    `network.http_connection_limit(_per_host)`; `status.drop_oldest_when_full`; the `vision:` section.
+- Hooks, skills and commands:
+  - Unused: `HookContext.to_dict`, the exception classes of `agent_system.hooks` other than `CircularDependencyError`,
+    `HookRegistry.clear_stats`, `reset_skill_registry`, the `skill_dirs` parameter of `get_skill_registry`.
+- Plugins and external MCP servers:
+  - `GET /tools/cache/statistics`, `POST /tools/cache/invalidate`, `agent_system.tools.tool_cache`, `schema.json` as a
+    plugin's schema file (only `schema.yaml` was ever read) and the `functions:` list in it.
+- Sign-in and request guards:
+  - The re-exports of `agent_system.auth` (import from its modules), `UserContext`, `EndpointPolicy.rule_description`,
+    `get_security_audit_middleware`, `UserDatabase.token_generation` and `api_key_generation` (`account_of_token`).
+- HTTP API:
+  - `GET /health` no longer lists `packages` and `python_version`.
+  - `/sessions/force_optimize`, `/sessions/{id}/force_optimize` (410 for a long time), `/api/debug/messages` (always
+    empty) and `/api/debug/context-stats` (constants only).
 
 ## [0.7.3] - 2026-12-04
 
