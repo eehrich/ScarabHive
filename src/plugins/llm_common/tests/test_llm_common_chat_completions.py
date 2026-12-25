@@ -144,7 +144,7 @@ async def test_the_calls_of_a_whole_answer_need_no_index():
              {"id": "c2", "function": {"name": "read", "arguments": None}}]
     answer, _ = await read(whole("tool_calls", content=None, tool_calls=calls), streamed=False)
 
-    assert functions(answer) == [("c1", "read", '{"a": 1}'), ("c2", "read", "")]
+    assert functions(answer) == [("c1", "read", '{"a": 1}'), ("c2", "read", "{}")]
 
 
 async def test_a_call_without_an_id_gets_one_of_its_own():

@@ -3442,3 +3442,30 @@ def test_git_worktree_refuses_unc_include_and_drops_entry_without_following_link
     fake_wt.mkdir()
     git_worktree._drop_worktree_entry(repo, fake_wt)
     assert fake_wt in called
+
+
+@pytest.mark.parametrize("scope", ["--local", "--global"])
+def test_what_an_ignore_file_names_stays_out_of_the_commit(own_repo, tmp_path, monkeypatch, scope):
+    """The repository's own ignore file was switched off, and its secret committed; the user's was passed over by the
+    look for links alone, which then refused the commit over a folder git ignores."""
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "users"))
+    ignored = tmp_path / "ignored"
+    ignored.write_text("secret.txt\nmodules\n")
+    for key, value in (("user.name", "u"), ("user.email", "u@example.com")):
+        subprocess.run(["git", "config", "--global", key, value], cwd=own_repo, check=True)
+    subprocess.run(["git", "config", scope, "core.excludesfile", str(ignored)], cwd=own_repo, check=True)
+    tree = tmp_path / "tree"
+    made = git_worktree.make_worktree(own_repo, tree, "run", ())
+    (tree / "ok.txt").write_text("ok")
+    (tree / "secret.txt").write_text("key")
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "package.js").write_text("x")
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(tmp_path / "elsewhere"), str(tree / "modules"))
+    else:
+        os.symlink(tmp_path / "elsewhere", tree / "modules")
+
+    assert git_worktree.commit_all(tree, made.git_dir, "the run's work")
+
+    assert git_worktree.git(tree, "show", "--name-only", "--format=", "HEAD").split() == ["ok.txt"]

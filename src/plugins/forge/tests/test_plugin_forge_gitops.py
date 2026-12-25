@@ -649,7 +649,7 @@ def test_a_way_to_the_platform_the_clone_names_itself_is_refused(platform, key):
     assert "somewhere" in str(gitops.rewrites(url, None, clone))
 
 
-def test_repo_local_excludesfile_and_unc_include_are_refused(tmp_path):
+def test_a_remote_excludesfile_and_unc_include_are_refused(tmp_path):
     clone = tmp_path / "repo"
     clone.mkdir()
     sh(clone, "init", "-q")
@@ -657,7 +657,9 @@ def test_repo_local_excludesfile_and_unc_include_are_refused(tmp_path):
     sh(clone, "config", "user.name", "t")
     commit(clone, "a.txt", "a\n")
 
-    sh(clone, "config", "core.excludesfile", "/etc/hosts")
+    sh(clone, "config", "core.excludesfile", str(tmp_path / "ignored"))
+    gitops._refuse_traps(clone)   # on this machine: it starts nothing
+    sh(clone, "config", "core.excludesfile", "//attacker/share/ignored")
     with pytest.raises(gitops.ForgeError, match="core.excludesfile"):
         gitops._refuse_traps(clone)
     sh(clone, "config", "--unset", "core.excludesfile")

@@ -13,11 +13,13 @@ import json
 import logging
 import os
 import re
+import shutil
 import stat
 import sys
+import time
 from dataclasses import dataclass, replace
 from pathlib import Path, PureWindowsPath
-from typing import Iterable
+from typing import Callable, Iterable
 
 from agent_system.paths import PROJECT_ROOT, _names_data, data_path, resolve_data_path
 from agent_system.utils.params import as_list
@@ -107,96 +109,124 @@ def _remove_link(path: str) -> None:
             os.unlink(path)
 
 
+#: ERROR_SHARING_VIOLATION: another program has it open.
+_IN_USE = 32
+
+
+def _remove_windows_tree(top: str, remove: Callable[[str], None], failed: Callable[[OSError], None]) -> None:
+    """Hand every entry below *top*, then *top*, to *remove*; a folder another program will not let go of, to
+    *failed*. Each folder is held open while it is emptied: without
+    write or delete sharing nobody can move it away or make it a junction (shutil.rmtree lists by path, and follows)."""
+    import _winapi
+
+    held: list[tuple[str, int, list[str]]] = []
+    patience = 2.0   # seconds, for the whole tree
+
+    def hold(folder: str) -> int:
+        nonlocal patience
+        while True:
+            try:   # FILE_LIST_DIRECTORY, FILE_SHARE_READ, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | _OPEN_REPARSE_POINT
+                return _winapi.CreateFile(folder, 0x1, 0x1, 0, 3, 0x02000000 | 0x00200000, 0)
+            except OSError as error:
+                if error.winerror != _IN_USE or patience <= 0:
+                    raise
+            patience -= 0.05
+            time.sleep(0.05)
+
+    def enter(folder: str) -> None:
+        handle = hold(folder)
+        try:
+            held.append((folder, handle, [] if is_link(folder) else os.listdir(folder)))
+        except BaseException:
+            _winapi.CloseHandle(handle)
+            raise
+
+    waiting: str | None = top
+    try:
+        while waiting is not None or held:
+            if waiting is not None:
+                entry, waiting = waiting, None
+                if os.path.isdir(entry) and not is_link(entry):
+                    try:
+                        enter(entry)
+                        continue
+                    except OSError as error:
+                        if error.winerror == _IN_USE:
+                            failed(error)
+                            continue
+                        # gone, or not to be listed: removing it says which
+                remove(entry)
+            elif held[-1][2]:
+                waiting = os.path.join(held[-1][0], held[-1][2].pop())
+            else:
+                folder, handle, _names = held.pop()
+                _winapi.CloseHandle(handle)
+                remove(folder)
+    finally:
+        for _folder, handle, _names in held:
+            _winapi.CloseHandle(handle)
+
+
 def remove_tree_no_follow(path: Path | str, *, ignore_errors: bool = False) -> None:
     """Delete *path* and everything inside it without ever following symlinks or NTFS junctions.
 
-    Safe across Python 3.11+ on Windows (where ``shutil.rmtree`` followed directory junctions) and
-    handles read-only files/junctions and long paths (``\\\\?\\``).
+    Handles read-only files/junctions and long paths (``\\\\?\\``) safely on Windows and POSIX.
     """
     target = _verbatim_path(path)
+    retried: set[str] = set()
 
-    def _run(fn, arg: str) -> None:
+    def again(function: Callable[..., object], failed: str | bytes, error: BaseException) -> None:
+        if isinstance(error, FileNotFoundError):
+            return
+        name = os.fsdecode(failed)
         try:
-            fn(arg)
-        except FileNotFoundError:
+            if name in retried or not isinstance(error, OSError):
+                raise error
+            retried.add(name)
+            if os.name != "nt":   # a folder closed to its owner: this one, or the one the entry lies in
+                for folder in (os.path.dirname(name), name):
+                    if _within(folder, target) and os.path.isdir(folder) and not is_link(folder):
+                        os.chmod(folder, 0o700)
+            if is_link(name):
+                _remove_link(name)
+            elif os.name == "nt":
+                _clear_windows_readonly(name)
+                (os.rmdir if os.path.isdir(name) else os.unlink)(name)   # rmdir: of a junction only the junction
+            elif os.path.isdir(name):
+                shutil.rmtree(name, onexc=again)
+            else:
+                os.unlink(name)
+        except FileNotFoundError:   # gone meanwhile
             return
         except OSError:
-            if ignore_errors:
-                return
-            raise
-
-    def _make_parent_writable(child_path: str) -> None:
-        parent = os.path.dirname(child_path)
-        if parent and _within(os.path.normcase(parent), os.path.normcase(target)):
-            os.chmod(parent, 0o700)
-
-    def _unlink_file(file_path: str) -> None:
-        try:
-            os.unlink(file_path)
-        except PermissionError:
-            if os.name == "nt":
-                _clear_windows_readonly(file_path)
-            else:
-                _make_parent_writable(file_path)
-            os.unlink(file_path)
-
-    def _rmdir(dir_path: str) -> None:
-        try:
-            os.rmdir(dir_path)
-        except PermissionError:
-            if os.name == "nt":
-                _clear_windows_readonly(dir_path)
-            else:
-                _make_parent_writable(dir_path)
-            os.rmdir(dir_path)
-
-    if not os.path.lexists(target):
-        return
-    if is_link(target):
-        _run(_remove_link, target)
-        return
-    if not os.path.isdir(target):
-        _run(_unlink_file, target)
-        return
-
-    stack: list[tuple[str, bool]] = [(target, False)]
-    while stack:
-        current, ready = stack.pop()
-        if ready:
-            _run(_rmdir, current)
-            continue
-        try:
-            with os.scandir(current) as it:
-                entries = list(it)
-        except FileNotFoundError:
-            continue
-        except PermissionError:
-            if os.name != "nt":
-                try:
-                    os.chmod(current, 0o700)
-                    with os.scandir(current) as it:
-                        entries = list(it)
-                except OSError:
-                    if ignore_errors:
-                        continue
-                    raise
-            else:
-                if ignore_errors:
-                    continue
+            if not ignore_errors:
                 raise
+
+    def remove(name: str) -> None:
+        try:
+            (os.rmdir if os.path.isdir(name) or is_link(name) else os.unlink)(name)
+        except OSError as error:
+            again(os.unlink, name, error)
+
+    def failed(error: OSError) -> None:
+        if not ignore_errors:
+            raise error
+
+    if is_link(target):
+        try:
+            _remove_link(target)
         except OSError:
-            if ignore_errors:
-                continue
-            raise
-        stack.append((current, True))
-        for entry in entries:
-            entry_path = entry.path
-            if is_link(entry):
-                _run(_remove_link, entry_path)
-            elif entry.is_dir(follow_symlinks=False):
-                stack.append((entry_path, False))
-            else:
-                _run(_unlink_file, entry_path)
+            if not ignore_errors:
+                raise
+    elif os.path.isdir(target) and os.name == "nt":
+        _remove_windows_tree(target, remove, failed)
+    elif os.path.isdir(target):
+        shutil.rmtree(target, onexc=again)   # by descriptor: what is swapped for a link meanwhile is not followed
+    elif os.path.lexists(target):
+        try:
+            os.unlink(target)
+        except OSError as error:
+            again(os.unlink, target, error)
 
 
 def is_link(path: Path | str | os.DirEntry[str]) -> bool:
@@ -389,18 +419,21 @@ def _latched_file(place: Path) -> tuple[str, ...]:
 
 
 def _latched_secret_links(secrets: Path) -> tuple[str, ...]:
+    """Where the credential links in *secrets* lead: now, and at the first look. Only the first is kept -- a command may
+    make up any number of them, each closing a folder until the restart."""
     key = str(secrets)
-    prior = list(_first_secret_links.get(key, ()))
     current: list[str] = []
-    for name in _names_in(secrets):
+    try:
+        names = _names_in(secrets)
+    except OSError:   # not listable at the moment: no reason to fail every check of an unrelated path
+        return _first_secret_links.get(key, ())
+    for name in names:
         entry = secrets / name
         if credential_name(name) and is_link(entry):
             if canon := _canonical(entry):
                 current.append(canon)
-    merged = tuple(dict.fromkeys((*prior, *current)))
-    if merged or key in _first_secret_links:
-        _first_secret_links[key] = merged
-    return merged
+    first = _first_secret_links.setdefault(key, tuple(current))
+    return tuple(dict.fromkeys((*first, *current)))
 
 
 def private_names() -> frozenset[str]:

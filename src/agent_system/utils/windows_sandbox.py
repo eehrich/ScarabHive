@@ -636,9 +636,18 @@ def _checked_project(state: State, sandbox: "ProcessSandbox") -> Project:
     if not project.ready:
         raise SandboxSetupError(f"setting up the Windows sandbox is under way or broke off. Where it broke off, an "
                                 f"administrator repeats it: {project.setup}")
+    _close_files(state)
     if open_places := _not_closed(state):
         raise SandboxSetupError(f"{open_places}. An administrator closes it with: {project.setup}")
     return project
+
+
+def _close_files(state: State) -> None:
+    """Before each command, as lock_git: a file saved anew has lost its entry, and a .env may be new. What the server
+    may not change stays open here, and _not_closed refuses the command."""
+    for file in _private_file_entries():
+        with contextlib.suppress(OSError, SandboxSetupError):
+            add_entries(file, [f"(D;;FA;;;{state.group_sid})"])
 
 
 def _not_closed(state: State) -> str:
@@ -1275,7 +1284,8 @@ def set_up(root: str, writable: Sequence[str], readable: Sequence[str], server: 
     fresh_private = private_places()
     file_entries = {_key(p) for p in _private_file_entries()}
     for old_place in list(state.private):
-        if old_place not in fresh_private:
+        # A folder stays closed: another configuration of this installation may name it, and it is set up here too.
+        if old_place not in fresh_private and not os.path.isdir(old_place):
             state.released.append(old_place)
             del state.private[old_place]
     for place, whole in fresh_private.items():

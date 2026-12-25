@@ -213,6 +213,7 @@ class SessionService:
 
         Raises:
             SessionPermissionError: the session is another user's
+            OSError: another agent is still writing the session
             OSError, ValueError: see load_and_restore_session
         """
         tracker = agent._session_tracker
@@ -220,6 +221,10 @@ class SessionService:
         if holding is None or tracker.check_session_locked(session_id) != (True, holding):
             opener = f"open_{uuid4().hex[:12]}"
             if not await tracker.acquire_session_lock(session_id, opener, timeout=5.0, writer=True):
+                if not tracker.check_session_locked(session_id)[0]:
+                    # Another agent's write outlasted the wait: nothing here holds the conversation, and a run on an
+                    # empty history would save over it.
+                    raise OSError(f"session {session_id} is still being written; try again in a moment")
                 # Marked before the look-up waits: the run that has the session may end meanwhile, and what
                 # settles it drops a session nobody has opened since (SessionTracker.forget_if_untouched).
                 opening = tracker.mark_opened(session_id)

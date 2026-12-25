@@ -288,12 +288,18 @@ class ScarabHiveBackend(RunTranscript):
             release_request_user_tree,
         )
 
-        if instance_id in self._busy:
-            raise ActivityError("config", f"instance {instance_id!r} is already running in this run: "
-                                          "one conversation takes one call at a time")
-        token = self._token_for(act)
-        if token is not None and token.is_cancelled:
-            raise asyncio.CancelledError("run cancelled")
+        from agent_system.llm.factory import close_client
+        try:
+            if instance_id in self._busy:
+                raise ActivityError("config", f"instance {instance_id!r} is already running in this run: "
+                                              "one conversation takes one call at a time")
+            token = self._token_for(act)
+            if token is not None and token.is_cancelled:
+                raise asyncio.CancelledError("run cancelled")
+        except BaseException:
+            if llm[0] is not None:
+                await close_client(llm[0])
+            raise
         request_id = act.request_id()
         act.meta["request_id"] = request_id
         user = self.user_id or "anonymous"
@@ -359,7 +365,6 @@ class ScarabHiveBackend(RunTranscript):
             else:
                 release()
             if llm[0] is not None:
-                from agent_system.llm.factory import close_client
                 if work is not None and not work.done():
                     work.add_done_callback(lambda _t, c=llm[0]: asyncio.ensure_future(close_client(c)))
                 else:

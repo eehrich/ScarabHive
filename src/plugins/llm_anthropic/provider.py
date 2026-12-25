@@ -49,7 +49,8 @@ def build_anthropic(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None) ->
         model=cfg.model,
         temperature=cfg.temperature,
         api_key=api_key,
-        base_url=endpoint,
+        # The entry's own key goes where the client's ANTHROPIC_BASE_URL says; the environment's only to its endpoint.
+        base_url=cfg.base_url or (None if cfg.api_key else endpoint),
         # Both fields have defaults of their own, so only what the entry sets counts.
         context_window=(cfg.context_window if "context_window" in cfg.model_fields_set
                         and cfg.context_window else 200000),

@@ -547,3 +547,31 @@ async def test_request_report_masks_password_in_url():
     async with RequestReport(DummyClient(), "ollama", is_streaming=False) as report:
         await report.start("https://alice:topsecret@ollama.internal:11434/api/chat", {})
     assert seen and all("topsecret" not in u and "ollama.internal" in u for u in seen)
+
+
+@pytest.mark.parametrize("reason, arguments", [("tool_calls", "{}"), ("stop", "{}"), ("length", ""), (None, "")])
+def test_a_call_without_arguments_is_whole_only_where_the_answer_ended(reason, arguments):
+    """Some servers send no arguments for a tool without parameters; cut off, the same text is half a call."""
+    from plugins.llm_common.chat_completions import ChatCompletionsAnswer
+
+    answer = ChatCompletionsAnswer("openai", "m")
+    answer.take({"choices": [{"delta": {"tool_calls": [
+        {"index": 0, "id": "c1", "type": "function", "function": {"name": "ping", "arguments": ""}}]}}]})
+    answer.take({"choices": [{"delta": {}, "finish_reason": reason}]})
+    assert answer.result()["assistant"]["tool_calls"][0]["function"]["arguments"] == arguments
+
+
+@pytest.mark.parametrize("factory, extra", [
+    ("plugins.llm_openai_compat.provider.build_openai_httpx", {"provider": "openai_httpx"}),
+    ("plugins.llm_ollama.provider.build_ollama", {"provider": "ollama", "ollama_mode": "openai_compat"}),
+], ids=["httpx", "ollama"])
+def test_a_model_that_declares_nothing_is_sent_the_image(factory, extra):
+    module, _, build = factory.rpartition(".")
+    client = getattr(importlib.import_module(module), build)(LLMModelConfig(
+        api_key="test-key", model="undeclared", base_url="https://api.example.com/v1", **extra))
+    data = base64.b64encode(_picture("PNG")).decode()
+    message = ChatMessage(role="user", content=[
+        ImageContent(source=ImageSource(type="base64", media_type="image/png", data=data))])
+    body = (client._serialize_messages([message]) if hasattr(client, "_serialize_messages")
+            else asyncio.run(client._request_body([message], [], None, False)))
+    assert data in json.dumps(body)

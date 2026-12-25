@@ -163,7 +163,7 @@ class HTTPXPayloadMixin:
     def _wire_content(self: HTTPXOpenAIClient, row: dict[str, Any]) -> Optional[dict[str, Any]]:
         """Put the content of *row* into the form of the API; for a tool's result with media in it, the user message
         that shows them."""
-        allow_image = check_vision_support(self.capabilities) if self.capabilities is not None else True
+        allow_image = check_vision_support(self.capabilities) if self.capabilities else True   # {}: none declared
         takes: dict[str, Any] = {"allow_image": allow_image,
                                  "allow_audio": bool(getattr(self.capabilities, "audio_input", False)),
                                  "allow_video": bool(getattr(self.capabilities, "video_input", False)),

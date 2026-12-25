@@ -313,6 +313,15 @@ class SessionTracker(SessionLocks):
             return own
         return self._last_opening.get(session_id)
 
+    def close_opening(self, session_id: str, opening: Optional[int]) -> None:
+        """*opening* is over; the session stays. For a run whose save failed: what the tracker holds is the only
+        copy, and the next run that is saved may let it go."""
+        active = self._openings.get(session_id)
+        if opening is not None and active is not None:
+            active.discard(opening)
+            if not active:
+                self._openings.pop(session_id, None)
+
     def forget_if_untouched(self, session_id: str, opening: Optional[int], holder: Optional[str] = None) -> bool:
         """Drop a stored session once its run is settled (discard_session); the next run reads it from disk. True
         when it went.
@@ -321,11 +330,7 @@ class SessionTracker(SessionLocks):
         will run on what the tracker holds (open_for_run), and on an empty one its save would replace the
         conversation. Nor one another run has right now (its lock; ``holder``: the caller's own request id, whose
         lock does not count)."""
-        active = self._openings.get(session_id)
-        if opening is not None and active is not None:
-            active.discard(opening)
-            if not active:
-                self._openings.pop(session_id, None)
+        self.close_opening(session_id, opening)
         locked, owner = self.check_session_locked(session_id)
         if self._openings.get(session_id) or (locked and owner != holder):
             return False

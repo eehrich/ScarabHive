@@ -14,7 +14,7 @@ import contextlib
 import math
 import os
 import re
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
@@ -34,16 +34,16 @@ PINS = tuple(arg for setting in (
 #: repository says, over a program if it says so. The second line is for a git that does not know the first.
 LOCAL = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none"}
 
-#: The git commands that may start what ``repository_commands`` finds, or write into the git directory.
-STARTING = frozenset({"add", "branch", "checkout", "commit", "diff", "fetch", "grep", "lfs", "merge", "push", "status",
-                      "switch", "update-index", "worktree"})
+#: The git commands that may start or open what ``repository_commands`` finds, or write into the git directory.
+STARTING = frozenset({"add", "branch", "checkout", "commit", "diff", "fetch", "grep", "lfs", "ls-files", "merge", "push",
+                      "status", "switch", "update-index", "worktree"})
 
 #: Settings whose value git, or git-lfs, starts as a program -- or that send a connection through one, or read a
 #: further config where a condition holds: it may not here, and then does in the worktree the call makes. And those
 #: that name a place anywhere: where git-lfs writes, where a fetch gets objects first, a file whose lines an error shows.
 _COMMANDS = re.compile(
     r"filter\..*\.(clean|smudge|process)|hook\..*\.command|gpg\.(.*\.)?program|gpg\.ssh\.defaultkeycommand"
-    r"|core\.(sshcommand|askpass|gitproxy|alternaterefscommand|attributesfile|excludesfile)|gc\.recentobjectshook|credential\.(.*\.)?helper"
+    r"|core\.(sshcommand|askpass|gitproxy|alternaterefscommand|attributesfile)|gc\.recentobjectshook|credential\.(.*\.)?helper"
     r"|remote\..*\.(uploadpack|receivepack|vcs)|includeif\..*\.path"
     r"|fetch\.(bundleuri|fsck\.skiplist)|lfs\.(storage|customtransfer\..*|extension\..*|standalonetransferagent|.*\.standalonetransferagent)", re.S)
 
@@ -133,49 +133,109 @@ def remote_include_paths(settings: Iterable[Setting], folder: Path) -> dict[str,
             and remote_outside(s.value, base, roots)}
 
 
-_CONFIG_SECTION = re.compile(r'^\s*\[\s*([A-Za-z0-9-]+)(?:\s+"(?:\\.|[^"\\])*"|\s+[^\]]+)?\s*\](.*)$')
-_CONFIG_KV = re.compile(r"^\s*([A-Za-z][A-Za-z0-9-]*)\s*=\s*(.*)$")
+#: A HEAD git accepts: a branch, or a commit.
+_HEAD = re.compile(rb"(ref: refs/[^\r\n]+|[0-9a-f]{40}|[0-9a-f]{64})\n?")
+#: Config files looked at for one repository: through links one file may be named without end.
+_MOST_INCLUDES = 500
 
 
-def _unquote_git_value(raw: str) -> str:
-    """Parse one git config value, respecting double quotes, escapes and inline # / ; comments."""
-    out: list[str] = []
-    in_quote = False
-    i = 0
-    n = len(raw)
-    while i < n:
-        ch = raw[i]
-        if ch == "\\" and i + 1 < n:
-            nxt = raw[i + 1]
-            out.append({"n": "\n", "t": "\t", "b": "\b"}.get(nxt, nxt))
-            i += 2
-            continue
-        if ch == '"':
-            in_quote = not in_quote
-            i += 1
-            continue
-        if not in_quote and ch in ("#", ";"):
-            break
-        out.append(ch)
-        i += 1
-    return "".join(out).strip()
+class _ConfigEnds(Exception):
+    """git reads no further here: a line it cannot parse."""
 
 
-def _logical_config_lines(text: str) -> Iterator[str]:
-    """Yield logical lines of a git config file, joining lines ended by an unescaped backslash."""
-    buf = ""
-    for line in text.splitlines():
-        if buf:
-            line = buf + line
-            buf = ""
-        # Count trailing backslashes: odd count means line continuation.
-        bs = len(line) - len(line.rstrip("\\"))
-        if bs % 2 == 1:
-            buf = line[:-1]
-            continue
-        yield line
-    if buf:
-        yield buf
+def _config_settings(text: str) -> Iterator[tuple[str, str]]:
+    """(key, value) as git's own parser (config.c) reads them, up to a line it refuses: a line ends at a line feed
+    alone, a comment does not go on over a backslash, a value does."""
+    chars = iter(text.replace("\r\n", "\n") + "\n\n")   # at its end git reads line feeds on: behind a backslash too
+    section = ""
+
+    def after_space(ch: str) -> str:
+        while ch in (" ", "\t"):
+            ch = next(chars)
+        return ch
+
+    def rest_of_line() -> None:
+        while next(chars) != "\n":
+            pass
+
+    def read_section() -> str:
+        name = ""
+        while (ch := next(chars)) != "]":
+            if ch in " \t\r":
+                while ch in " \t\r":
+                    ch = next(chars)
+                if ch != '"':
+                    raise _ConfigEnds
+                sub = ""
+                while (ch := next(chars)) != '"':
+                    if ch == "\\":
+                        ch = next(chars)
+                    if ch == "\n":
+                        raise _ConfigEnds
+                    sub += ch
+                if next(chars) != "]":
+                    raise _ConfigEnds
+                return f"{name}.{sub}"
+            if not (ch.isascii() and (ch.isalnum() or ch in "-.")):
+                raise _ConfigEnds
+            name += ch.lower()
+        return name
+
+    def read_value() -> str:
+        value, kept, quoted = "", 0, False   # kept: spaces behind it belong to the value only within quotes
+        while (ch := next(chars)) != "\n" or quoted:
+            if ch == "\n":
+                raise _ConfigEnds
+            if not quoted and ch in "#;":
+                rest_of_line()
+                break
+            if ch == '"':
+                quoted = not quoted
+                kept = len(value)
+                continue
+            if not quoted and ch in " \t\r":
+                value += ch if value else ""
+                continue
+            if ch == "\\":
+                ch = next(chars)
+                if ch == "\n":
+                    continue
+                if ch not in 'tbn\\"':
+                    raise _ConfigEnds
+                ch = {"t": "\t", "b": "\b", "n": "\n"}.get(ch, ch)
+            value += ch
+            kept = len(value)
+        return value[:kept]
+
+    try:
+        while True:
+            ch = next(chars)
+            if ch in " \t\r\n":
+                continue
+            if ch in "#;":
+                rest_of_line()
+            elif ch == "[":
+                section = read_section()
+            elif ch.isascii() and ch.isalpha():
+                name = ch
+                while (ch := next(chars)).isascii() and (ch.isalnum() or ch == "-"):
+                    name += ch
+                ch = after_space(ch)
+                if ch == "=":
+                    yield f"{section}.{name.lower()}", read_value()
+                elif ch != "\n":
+                    return
+            else:
+                return
+    except (StopIteration, _ConfigEnds):
+        return
+
+
+def named_path(value: str) -> str:
+    """The path a setting names: git (from 2.52) takes ``:(optional)`` off its front."""
+    while value.startswith(":(optional)"):
+        value = value.removeprefix(":(optional)")
+    return value
 
 
 def _guard_link(path: Path, roots: list[Path]) -> None:
@@ -192,8 +252,29 @@ def _guard_link(path: Path, roots: list[Path]) -> None:
         raise GitRefused(f"{path} links to a remote path on another machine: {target}")
 
 
-def _resolve_repo_git_dirs(folder: Path, git_dir: Path | None, common_dir: Path | None) -> tuple[Path | None, Path | None]:
-    """Locate (git_dir, common_dir) in Python without spawning git, refusing remote gitdir/commondir paths."""
+def _is_git_dir(folder: Path) -> bool:
+    """git's test in short: more counts here than for git, never less."""
+    return os.path.lexists(folder / "HEAD") and (
+        os.path.lexists(folder / "commondir") or os.path.lexists(folder / "objects"))
+
+
+def _is_surely_git_dir(folder: Path) -> bool:
+    """git takes *folder* and looks no further up. In doubt False."""
+    from agent_system.utils.path_sandbox import is_link
+
+    head = folder / "HEAD"
+    try:
+        return (head.is_file() and not is_link(head) and not os.path.lexists(folder / "commondir")
+                and _HEAD.fullmatch(first_bytes(head)) is not None
+                and (folder / "objects").is_dir() and (folder / "refs").is_dir())
+    except OSError:
+        return False
+
+
+def _repo_git_dirs(folder: Path, git_dir: Path | None, common_dir: Path | None) -> Iterator[tuple[Path, Path]]:
+    """Every (git_dir, common_dir) git may take for *folder*, found without starting it; remote ones are refused. git
+    goes on further up where a .git is none it can use, and a folder may be a bare repository itself: which one it
+    settles on is not foretold: each is looked at, up to a .git file or a directory git surely takes."""
     from agent_system.utils.path_sandbox import remote_outside
 
     base = Path(os.path.abspath(folder))
@@ -207,26 +288,30 @@ def _resolve_repo_git_dirs(folder: Path, git_dir: Path | None, common_dir: Path 
     if git_dir is not None:
         real = Path(os.path.abspath(git_dir))
         _guard_link(real, roots)
-    else:
-        top = next((f for f in (base, *base.parents) if os.path.lexists(f / ".git")), None)
-        if top is None:
-            return None, None
+        yield real, _common_dir(real, common_dir, roots, _safe_join)
+        return
+    for top in (base, *base.parents):
         dot_git = top / ".git"
         _guard_link(dot_git, roots)
-        if dot_git.is_dir():
-            real = dot_git
-        elif dot_git.is_file():
+        if dot_git.is_file():
             try:
                 raw = first_bytes(dot_git)
             except OSError:
-                return None, None
-            if not raw.startswith(b"gitdir: "):
-                return None, None
-            real = _safe_join(top, raw.removeprefix(b"gitdir: ").rstrip(b"\r\n").decode("utf-8", "surrogateescape"))
-            _guard_link(real, roots)
-        else:
-            return None, None
+                return
+            if raw.startswith(b"gitdir: "):
+                real = _safe_join(top, raw.removeprefix(b"gitdir: ").rstrip(b"\r\n").decode("utf-8", "surrogateescape"))
+                _guard_link(real, roots)
+                yield real, _common_dir(real, common_dir, roots, _safe_join)
+            return
+        for real in (dot_git, top):
+            if _is_git_dir(real):
+                yield real, _common_dir(real, common_dir, roots, _safe_join)
+                if _is_surely_git_dir(real):
+                    return
 
+
+def _common_dir(real: Path, common_dir: Path | None, roots: list[Path],
+                _safe_join: Callable[[Path, str], Path]) -> Path:
     if common_dir is not None:
         common = Path(os.path.abspath(common_dir))
         _guard_link(common, roots)
@@ -243,7 +328,7 @@ def _resolve_repo_git_dirs(folder: Path, git_dir: Path | None, common_dir: Path 
                 _guard_link(common, roots)
         else:
             common = real
-    return real, common
+    return common
 
 
 def check_repo_config_includes(
@@ -257,26 +342,27 @@ def check_repo_config_includes(
     """
     from agent_system.utils.path_sandbox import remote_outside
 
-    real, common = _resolve_repo_git_dirs(folder, git_dir, common_dir)
-    if real is None or common is None:
-        return
     base = Path(os.path.abspath(folder))
     roots = [Path(base.anchor)]
+    homes = [Path(home) for home in dict.fromkeys((os.environ.get("HOME"), os.path.expanduser("~"))) if home]
 
     queue: list[tuple[Path, int]] = []
-    for candidate in (common / "config", real / "config.worktree"):
-        _guard_link(candidate, roots)
-        if candidate.is_file():
-            queue.append((candidate, 0))
+    for real, common in _repo_git_dirs(folder, git_dir, common_dir):
+        for candidate in (common / "config", real / "config.worktree"):
+            _guard_link(candidate, roots)
+            if candidate.is_file():
+                queue.append((candidate, 0))
 
     seen: set[str] = set()
     while queue:
         cfg_file, depth = queue.pop(0)
         _guard_link(cfg_file, roots)
-        key = os.path.normcase(os.path.realpath(cfg_file))
+        key = os.path.normcase(os.path.abspath(cfg_file))   # as named: its relative includes count from there
         if key in seen:
             continue
         seen.add(key)
+        if len(seen) > _MOST_INCLUDES:
+            raise GitRefused("the git config includes more files than any in use")
         try:
             raw = first_bytes(cfg_file, MOST_SETTINGS + 1)
         except OSError:
@@ -284,37 +370,36 @@ def check_repo_config_includes(
         if len(raw) > MOST_SETTINGS:
             raise GitRefused("the git config, with what it includes, is larger than any in use")
         raw = raw.removeprefix(b"\xef\xbb\xbf")
-        section = ""
-        for line in _logical_config_lines(raw.decode("utf-8", "surrogateescape")):
-            remainder = line
-            while m_sec := _CONFIG_SECTION.match(remainder):
-                section = m_sec.group(1).lower()
-                remainder = m_sec.group(2)
-            if section not in ("include", "includeif"):
+        for setting, val in _config_settings(raw.decode("utf-8", "surrogateescape")):
+            val = named_path(val)
+            if not val or not (setting == "include.path"
+                               or (setting.startswith("includeif.") and setting.endswith(".path"))):
                 continue
-            if m_kv := _CONFIG_KV.match(remainder):
-                if m_kv.group(1).lower() != "path":
-                    continue
-                val = _unquote_git_value(m_kv.group(2))
-                if not val:
-                    continue
-                if remote_outside(val, cfg_file.parent, roots):
-                    raise GitRefused(f"{cfg_file} includes a remote path on another machine: {val}")
-                if depth < 10 and not val.startswith("~/"):
-                    nxt = cfg_file.parent / val
-                    _guard_link(nxt, roots)
-                    with contextlib.suppress(OSError):
-                        if nxt.is_file():
-                            queue.append((nxt, depth + 1))
+            if remote_outside(val, cfg_file.parent, roots):
+                raise GitRefused(f"{cfg_file} includes a remote path on another machine: {val}")
+            if depth >= 10:   # git's own limit
+                continue
+            for nxt in [home / val[2:] for home in homes] if val.startswith("~/") else [cfg_file.parent / val]:
+                _guard_link(nxt, roots)
+                with contextlib.suppress(OSError, ValueError):
+                    if nxt.is_file():
+                        queue.append((nxt, depth + 1))
+
+
+def _remote_ignores(setting: Setting) -> bool:
+    from agent_system.utils.path_sandbox import remote_outside
+    return setting.key == "core.excludesfile" and remote_outside(
+        named_path(setting.value), Path(os.path.abspath(".")), ())
 
 
 def repository_commands(settings: Iterable[Setting]) -> dict[str, str]:
     """The programs the repository's own config names, by setting -- but for git-lfs's own lines, and for those the
-    user's config sets to the same (a relative includeIf means another file there)."""
+    user's config sets to the same (a relative includeIf means another file there). Also an ignore file on another
+    machine: opening it signs in there. One on this machine is the repository's word on what git leaves alone."""
     settings = list(settings)
     users = {(s.key, s.value) for s in settings if not s.is_the_repositorys}
     return {s.key: s.value for s in settings
-            if s.is_the_repositorys and s.value and _COMMANDS.fullmatch(s.key)
+            if s.is_the_repositorys and s.value and (_COMMANDS.fullmatch(s.key) or _remote_ignores(s))
             and ((s.key, s.value) not in users or s.key.startswith("includeif."))
             and not (_FILTER.fullmatch(s.key) and s.value in LFS_FILTERS)}
 

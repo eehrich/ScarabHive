@@ -614,3 +614,100 @@ def test_remove_tree_no_follow_preserves_link_target(tmp_path, monkeypatch):
     path_sandbox.remove_tree_no_follow(tree)
     assert not tree.exists()
     assert precious.read_text(encoding="utf-8") == "safe"
+
+
+def test_a_folder_swapped_for_a_link_while_its_siblings_go_is_not_followed(tmp_path, monkeypatch):
+    """Something may still write in a tree that is being deleted."""
+    outside, tree = tmp_path / "outside", tmp_path / "tree"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("safe", encoding="utf-8")
+    for name in ("a", "z"):
+        (tree / name).mkdir(parents=True)
+        (tree / name / "f").write_text("x", encoding="utf-8")
+    real, swapped = os.unlink, []
+
+    def unlink(path, *args, **kwargs):
+        real(path, *args, **kwargs)
+        if not swapped:   # one folder is being emptied: the other becomes a link
+            waiting = next(folder for folder in (tree / "a", tree / "z") if (folder / "f").exists())
+            swapped.append(waiting)
+            real(waiting / "f")
+            os.rmdir(waiting)
+            if os.name == "nt":
+                import _winapi
+                with pytest.raises(PermissionError):   # the one being emptied stays where it is
+                    os.rename(tree / ("z" if waiting.name == "a" else "a"), tmp_path / "moved")
+                _winapi.CreateJunction(str(outside), str(waiting))
+            else:
+                os.symlink(outside, waiting)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    path_sandbox.remove_tree_no_follow(tree, ignore_errors=True)
+    assert swapped, "fixture: nothing was swapped"
+    assert (outside / "keep.txt").exists()
+
+
+def test_an_entry_gone_before_the_second_try_is_no_error(tmp_path, monkeypatch):
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "f").write_text("x", encoding="utf-8")
+    real = os.unlink
+
+    def unlink(path, *args, **kwargs):
+        real(path, *args, **kwargs)
+        raise PermissionError(13, "being deleted", str(path))   # and gone by the next try
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    path_sandbox.remove_tree_no_follow(tree)
+    assert not tree.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows shares folders by handle")
+def test_a_folder_another_program_holds_is_waited_for_then_named(tmp_path):
+    import _winapi
+    import threading
+
+    def tree(name):
+        (tmp_path / name / "held").mkdir(parents=True)
+        (tmp_path / name / "held" / "f").write_text("x", encoding="utf-8")
+        # DELETE access, everything shared
+        return tmp_path / name, _winapi.CreateFile(str(tmp_path / name / "held"), 0x10000, 0x7, 0, 3, 0x02000000, 0)
+
+    brief, handle = tree("brief")
+    timer = threading.Timer(0.3, _winapi.CloseHandle, [handle])
+    timer.start()
+    path_sandbox.remove_tree_no_follow(brief)
+    timer.join()
+    assert not brief.exists()
+
+    kept, handle = tree("kept")
+    try:
+        with pytest.raises(PermissionError) as refused:
+            path_sandbox.remove_tree_no_follow(kept)
+        assert refused.value.winerror == 32
+        path_sandbox.remove_tree_no_follow(kept, ignore_errors=True)
+    finally:
+        _winapi.CloseHandle(handle)
+
+
+def test_only_the_first_look_at_the_credential_links_is_kept(tmp_path, monkeypatch):
+    """A command that may write config/ could else close any folder until the restart."""
+    config = tmp_path / "config"
+    config.mkdir()
+    links: dict[str, str] = {}
+    monkeypatch.setattr(path_sandbox, "_first_secret_links", {})
+    monkeypatch.setattr(path_sandbox, "_names_in", lambda folder: list(links))
+    monkeypatch.setattr(path_sandbox, "is_link", lambda path: True)
+    monkeypatch.setattr(path_sandbox, "_canonical", lambda path: links[Path(path).name])
+
+    links["secrets.env"] = "/keys/first"
+    assert path_sandbox._latched_secret_links(config) == ("/keys/first",)
+    links.update({"secrets.env": "/keys/second", "x.env": "/project/src"})
+    assert path_sandbox._latched_secret_links(config) == ("/keys/first", "/keys/second", "/project/src")
+    links.clear()
+    assert path_sandbox._latched_secret_links(config) == ("/keys/first",)
+
+    def closed(folder):
+        raise PermissionError(folder)
+    monkeypatch.setattr(path_sandbox, "_names_in", closed)
+    assert path_sandbox._latched_secret_links(config) == ("/keys/first",)

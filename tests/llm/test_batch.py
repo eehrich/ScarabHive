@@ -753,17 +753,18 @@ class TestBatchLLMClient:
         assert result["usage"] == {"prompt_tokens": 3, "completion_tokens": 0}
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("reason", ["stop", "length"])
     @pytest.mark.parametrize("content", [None, ""])
-    async def test_chat_without_text_is_an_empty_answer(
-        self, mock_underlying_client, mock_queue_manager, batch_provider_config, content
+    async def test_chat_without_text_is_empty_or_an_error_where_it_was_cut_off(
+        self, mock_underlying_client, mock_queue_manager, batch_provider_config, content, reason
     ):
-        """An answer cut off while still thinking has no text; a caller of chat() writes what it
-        gets into a history or a summary."""
+        """A caller of chat() writes what it gets into a history or a summary: never None, and an answer cut off
+        while still thinking is none."""
         from agent_system.llm.batch.batch_client import BatchLLMClient
-        from agent_system.llm.models import ChatMessage
+        from agent_system.llm.models import ChatMessage, LLMServerError
 
         mock_queue_manager.submit_request = AsyncMock(return_value={
-            "choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": "length"}],
+            "choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": reason}],
         })
         client = BatchLLMClient(
             underlying_client=mock_underlying_client,
@@ -773,7 +774,12 @@ class TestBatchLLMClient:
             batch_provider="openai",
         )
 
-        assert await client.chat([ChatMessage(role="user", content="Hello")]) == ""
+        asked = client.chat([ChatMessage(role="user", content="Hello")])
+        if reason == "stop":
+            assert await asked == ""
+        else:
+            with pytest.raises(LLMServerError, match="no text"):
+                await asked
 
     @pytest.mark.asyncio
     async def test_fallback_on_batch_failure(

@@ -29,7 +29,7 @@ def _think(cfg: "LLMModelConfig") -> Any:
 
 def _without_developer_role(capabilities: Optional[ModelCapabilitiesConfig]) -> ModelCapabilitiesConfig:
     """Developer notes as system turns unless the entry says otherwise: a chat template drops a role it does not know."""
-    capabilities = capabilities or ModelCapabilitiesConfig()
+    capabilities = capabilities or ModelCapabilitiesConfig(image_input=True)   # none declared: images are sent
     return capabilities.model_copy(update={"developer_role": capabilities.developer_role or "system"})
 
 

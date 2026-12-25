@@ -263,7 +263,7 @@ def commit_all(path: Path, git_dir: str, message: str) -> Optional[str]:
     entries = [(entry, entry.partition("\t")[2]) for entry in
                git(path, "ls-files", "-s", "-z", pinned=pinned).split("\0") if entry]
     new = (git(path, "ls-files", "-o", "-z", "--exclude-standard",
-               pinned=[*pinned, "-c", "core.excludesfile="]).split("\0") if os.name == "nt" else ())
+               pinned=pinned).split("\0") if os.name == "nt" else ())
     if way := safe_git.way_out(path, [*(rel for _, rel in entries), *filter(None, new)]):
         raise GitError(f"{way} leads out of the worktree, to {os.path.realpath(way)}: git would commit what lies there")
     # A repository in a submodule's place: add would start a git of its own in it, with its config (measured).

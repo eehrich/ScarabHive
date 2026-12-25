@@ -425,6 +425,11 @@ class TestTheEntry:
         client = build_anthropic(LLMModelConfig(provider="anthropic", model="m"))
         assert client.base_url == "https://api.anthropic.com"
 
+    def test_an_entrys_own_key_goes_to_the_gateway_the_environment_names(self, monkeypatch):
+        monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://gateway.example/anthropic")
+        client = build_anthropic(LLMModelConfig(provider="anthropic", model="m", api_key="k"))
+        assert client.base_url == "https://gateway.example/anthropic"
+
     def test_signature_delta_appends_across_chunks(self):
         from plugins.llm_anthropic.anthropic_answer import AnthropicAnswer
 

@@ -310,3 +310,33 @@ async def test_overlapping_openings_and_withdrawals_do_not_leak_sessions(setup):
     assert tracker.forget_if_untouched("s-leak", op_run2) is False
     assert tracker.forget_if_untouched("s-leak", op_ok) is True
     assert tracker.get_session_messages("s-leak") == []
+
+
+async def test_a_session_another_agent_is_still_writing_is_not_opened_empty(setup, monkeypatch):
+    """The other agent's write (a compaction takes minutes) outlasts the wait. Opened all the same, the run began on
+    an empty history, and its save replaced the conversation."""
+    from agent_system.servers.agent.components.session_tracking import SessionTracker
+
+    agent, manager, service = setup
+    await _stored(manager, "alice", "s-busy", [{"role": "user", "content": "before"}], {})
+    other, mine = SessionTracker(), agent._session_tracker
+    acquire = mine.acquire_session_lock
+    monkeypatch.setattr(mine, "acquire_session_lock",
+                        lambda sid, rid, timeout, writer: acquire(sid, rid, timeout=0.05, writer=writer))
+    assert await other.acquire_session_lock("s-busy", "compact_1", writer=True)
+
+    with pytest.raises(OSError, match="still being written"):
+        await service.open_for_run(agent, "alice", "s-busy", "normal")
+
+    await other.release_session_lock("s-busy", "compact_1")
+    assert await service.open_for_run(agent, "alice", "s-busy", "normal") is True
+    assert [m.content for m in mine.get_session_messages("s-busy")] == ["before"]
+
+
+async def test_a_run_whose_save_failed_does_not_keep_the_session_for_good(setup):
+    tracker = setup[0]._session_tracker
+    first = tracker.mark_opened("s-unsaved")
+    tracker.set_session_messages("s-unsaved", [ChatMessage(role="user", content="only copy")])
+    tracker.close_opening("s-unsaved", first)
+    assert tracker.get_session_messages("s-unsaved"), "what no save holds stays"
+    assert tracker.forget_if_untouched("s-unsaved", tracker.mark_opened("s-unsaved")) is True

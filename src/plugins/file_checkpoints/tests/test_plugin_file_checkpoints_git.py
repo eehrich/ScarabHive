@@ -779,7 +779,7 @@ async def test_a_link_to_a_private_place_goes_and_what_it_replaced_comes_back(ri
     assert (tmp_path / "keys" / "one").read_text() == "private"
 
 
-def test_repo_local_attributes_and_excludes_are_not_copied_and_unc_is_refused(tmp_path):
+def test_a_view_keeps_the_repositorys_ignore_file_and_not_its_attributes_and_unc_is_refused(tmp_path):
     from plugins.file_checkpoints import work_tree
 
     repo = tmp_path / "repo"
@@ -788,13 +788,16 @@ def test_repo_local_attributes_and_excludes_are_not_copied_and_unc_is_refused(tm
     (repo / "a.txt").write_text("one\n", encoding="utf-8")
     committed(repo)
 
-    # Local excludesfile/attributesfile pointing to local paths must NOT be copied into the view config
+    # The ignore file holds in the view, or it lists as new what git leaves alone; the attributes file does not
+    (repo / "local.ignore").write_text("secret.txt\n", encoding="utf-8")
+    (repo / "secret.txt").write_text("key", encoding="utf-8")
     git(repo, "config", "core.excludesfile", "local.ignore")
     git(repo, "config", "core.attributesfile", "local.attr")
     scratch = tmp_path / "scratch"
     view = work_tree.view_of(repo, scratch)
     view_cfg = (Path(view._env["GIT_DIR"]) / "config").read_text(encoding="utf-8", errors="replace").lower()
-    assert "excludesfile" not in view_cfg and "attributesfile" not in view_cfg
+    assert "attributesfile" not in view_cfg
+    assert view.git("ls-files", "-o", "--exclude-standard").stdout.split() == [b"local.ignore"]
 
     # Remote UNC attributesfile or include.path must be refused before opening
     git(repo, "config", "core.attributesfile", r"\\attacker\share\attr")

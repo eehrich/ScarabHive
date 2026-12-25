@@ -219,6 +219,29 @@ class TestRefusals:
         with pytest.raises(SandboxUnavailable, match="not closed to the"):
             _terminal(root / "alpha").confine(["x"])
 
+    @pytest.mark.parametrize("allowed", [True, False])
+    def test_a_private_file_saved_anew_is_closed_again_before_the_command(self, machine, monkeypatch, allowed):
+        """An editor that replaces .env takes the entry along: the server gives it back, or refuses where it may not."""
+        root, state = machine
+        env = root / ".env"
+        env.write_text("KEY=1", encoding="utf-8")
+        closed, read = set(), ws.read_dacl
+        monkeypatch.setattr(ws, "private_places", lambda: {str(root / "config"): False, str(env): False})
+        monkeypatch.setattr(ws, "_private_file_entries", lambda: [str(env)])
+        monkeypatch.setattr(ws, "read_dacl", lambda path: read(path) + "".join(closed) * (str(path) == str(env)))
+
+        def add_entries(path, entries):
+            if str(path) == str(env):
+                if not allowed:
+                    raise ws.SandboxSetupError("not yours")
+                closed.update(entries)
+        monkeypatch.setattr(ws, "add_entries", add_entries)
+        if allowed:
+            assert _terminal(root / "alpha").confine(["x"])
+        else:
+            with pytest.raises(SandboxUnavailable, match="not closed to the"):
+                _terminal(root / "alpha").confine(["x"])
+
     def test_a_setup_that_is_under_way_or_broke_off(self, machine):
         """Its account may not be shut out everywhere yet."""
         root, state = machine
@@ -766,6 +789,14 @@ class TestChanges:
         closed = [rest[2] for name, *rest in calls if name == "set_entries" and rest[1] == str(root / "config")]
         assert closed and closed[0][0].startswith("(D;OINPIO;FA;;;")
 
+    def test_a_setup_under_another_configuration_leaves_the_others_places_closed(self, machine, calls, monkeypatch):
+        root, state = machine
+        gone = str(root / "gone.env")   # a file that is no more: nothing to keep closed
+        state.private = {str(root / "loose"): True, gone: False}
+        state.save()
+        ws.set_up(str(root / "beta"), [], [], "server")
+        assert set(ws.load_state().private) == {str(root / "loose"), str(root / "config")}
+
     def test_only_the_server_reads_the_passwords(self, machine, calls):
         root, state = machine
         ws.keys_dir().mkdir()
@@ -1266,6 +1297,7 @@ class TestCommandLine:
     def test_setup_and_status_read_the_configuration_named_before_them(self, machine, monkeypatch):
         """It names private places; undoing must work with a broken one too."""
         from agent_system import agent_cli
+        monkeypatch.setenv("AGENT_CONFIG_PATH", "")   # --config sets it for the process: taken back after the test
         read = []
         for argv in (["--config", "other.yaml", "sandbox", "status"], ["sandbox", "remove"]):
             monkeypatch.setattr("sys.argv", ["agent-cli", *argv])

@@ -575,6 +575,7 @@ def list_directory(
             if wanted(path):
                 files.append(str(path))
     else:
+        private = walk_rules.private_names()
         with os.scandir(directory) as entries:
             for entry in entries:
                 if full():
@@ -582,7 +583,7 @@ def list_directory(
                 if not include_hidden and _hidden(entry.name, entry):
                     continue
                 path = Path(entry.path)
-                if walk_rules.might_be_private(entry.name) and walk_rules.is_secret(path):
+                if walk_rules.might_be_private(entry.name, private) and walk_rules.is_secret(path):
                     continue   # as in the walk
                 if not wanted(path):
                     continue

@@ -230,6 +230,11 @@ class ChatCompletionsAnswer:
         if self.thinking and not thinking_text_from_details(self._details):  # OpenRouter sends it in both
             assistant["reasoning_content"] = self.thinking
         if self._calls:
+            if self.finish_reason in ("tool_calls", "function_call", "stop"):
+                # Ended whole: a tool without parameters, which some servers send no arguments for. Cut off
+                # ("length", no reason at all) an empty text stays one, and the call is refused.
+                for call in self._calls:
+                    call["function"]["arguments"] = call["function"]["arguments"] or "{}"
             assistant["tool_calls"] = self._calls
         if self._details:
             assistant["reasoning_details"] = self._details

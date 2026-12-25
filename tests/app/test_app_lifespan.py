@@ -243,6 +243,41 @@ async def test_the_runs_end_before_their_tools_are_shut_down(app_without_tools, 
     assert order == ["run ended", "tools shut down"], order
 
 
+async def test_a_woken_run_that_swallows_its_cancel_does_not_hold_the_stop(monkeypatch):
+    from types import SimpleNamespace
+
+    from agent_system import app as app_mod
+
+    done, let_go = [], asyncio.Event()
+
+    async def shutdown_tools():
+        done.append("tools")
+
+    async def stop():
+        pass
+
+    async def stubborn():
+        while not let_go.is_set():
+            try:
+                await let_go.wait()
+            except asyncio.CancelledError:
+                pass
+
+    monkeypatch.setattr(app_mod, "shutdown_tools", shutdown_tools)
+    monkeypatch.setattr(app_mod, "shutdown_window", lambda _interval: 0.05)
+    monkeypatch.setattr(app_mod.app_state, "shutdown_event", asyncio.Event())
+    app = SimpleNamespace(state=SimpleNamespace(session_archive=SimpleNamespace(stop=stop)))
+    woken = asyncio.ensure_future(stubborn())
+    await asyncio.sleep(0)
+    stopping = asyncio.ensure_future(app_mod._shut_down(app, asyncio.ensure_future(asyncio.sleep(0)), [], [woken]))
+    try:
+        await asyncio.wait([stopping], timeout=8)
+        assert done == ["tools"] and not woken.done()
+    finally:
+        let_go.set()
+        await asyncio.wait([stopping, woken], timeout=5)
+
+
 def _disable_auth(monkeypatch):
     from agent_system.config.models import AuthConfig
 

@@ -458,6 +458,8 @@ class ApiRun:
             self._withdraw()
         elif not self._unsaved:
             self.agent._session_tracker.forget_if_untouched(self.session_id, self._opening, self.request_id)
+        else:
+            self.agent._session_tracker.close_opening(self.session_id, self._opening)
         if self.llm_override is not None:
             try:
                 asyncio.get_running_loop().create_task(self.close_llm())

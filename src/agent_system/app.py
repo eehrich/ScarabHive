@@ -361,8 +361,11 @@ async def _shut_down(app: FastAPI, stop_runs: asyncio.Task, background: list[asy
             _, left = await asyncio.wait(pending_woken, timeout=min(window, 5.0))
             for task in left:
                 task.cancel()
-            if left:
-                await asyncio.gather(*left, return_exceptions=True)
+            if left:   # bounded: a run that swallows its cancel must not keep the tools from being stopped
+                _, stuck = await asyncio.wait(left, timeout=2.0)
+                if stuck:
+                    logger.warning("%d woken run(s) still running after their cancel; shutting down under them",
+                                   len(stuck))
 
     async def stop_background():
         for task in background:

@@ -31,8 +31,9 @@ _HARMLESS = re.compile(
     r"core\.(autocrlf|eol|safecrlf|symlinks|filemode|ignorecase|precomposeunicode|protectntfs|protecthfs|trustctime"
     r"|checkstat|bigfilethreshold|sparsecheckout|sparsecheckoutcone|longpaths"
     r"|checkroundtripencoding|untrackedcache|fscache|preloadindex)|index\..*")
-#: Path settings taken over only from the user's or system's config, never from the repository's own config.
-_USER_PATHS = frozenset({"core.excludesfile", "core.attributesfile"})
+#: Files of rules a view takes over. The repository's own ignore file too, where it lies on this machine: without it
+#: a view lists as new what git leaves alone, secrets among them. Its attributes file not: that one names filters.
+_RULES = frozenset({"core.excludesfile", "core.attributesfile"})
 #: What only the repository can say of itself.
 _FORMAT = re.compile(r"core\.repositoryformatversion|extensions\.objectformat")
 _FILTER = re.compile(r"filter\.(.*)\.(clean|smudge|process)", re.S)
@@ -175,8 +176,8 @@ class ReadOnlyView:
             if safe_git.has_includes(no_includes) else no_includes
         )
         for setting in self._settings:
-            if setting.is_the_repositorys and setting.key in _USER_PATHS and setting.value:
-                _here(top, setting.value, top)
+            if setting.is_the_repositorys and setting.key in _RULES and setting.value:
+                _here(top, safe_git.named_path(setting.value), top)
 
         (place / "refs").mkdir(parents=True)
         (place / "info").mkdir()
@@ -188,14 +189,21 @@ class ReadOnlyView:
                     raise GitRefused(f"{rules} is too large to copy")
                 shutil.copyfile(rules, place / name)
         (place / "config").write_bytes(b"".join(
-            _config_line(s) for s in self._settings
+            _config_line(self._placed(s)) for s in self._settings
             if _HARMLESS.fullmatch(s.key)
-            or (not s.is_the_repositorys and s.key in _USER_PATHS)
+            or (s.key in _RULES and not (s.is_the_repositorys and s.key == "core.attributesfile"))
             or (s.is_the_repositorys and _FORMAT.fullmatch(s.key))))
         (place / "none").touch()
         self._env = self._real | {
             "GIT_DIR": str(place), "GIT_INDEX_FILE": str(self.index), "GIT_OBJECT_DIRECTORY": str(self._common / "objects"),
             "GIT_CONFIG_GLOBAL": str(place / "none"), "GIT_CONFIG_NOSYSTEM": "1"}
+
+    def _placed(self, setting: Setting) -> Setting:
+        """The repository's ignore file by its whole path: a relative one counts from the work tree, not the view."""
+        named = safe_git.named_path(setting.value)
+        if setting.key != "core.excludesfile" or not setting.is_the_repositorys or not named or named.startswith("~"):
+            return setting
+        return setting._replace(value=(self.top / named).as_posix())
 
     def place_of(self, name: str) -> Path | None:
         """``place_of`` in this work tree."""
@@ -287,13 +295,13 @@ class ReadOnlyView:
         named = self._in_force("core.attributesfile")
         home = Path(self._real.get("HOME") or Path.home())
         users = Path(self._real.get("XDG_CONFIG_HOME") or home / ".config") / "git" / "attributes"
-        if named and named.value:
-            if named.value.startswith("~/"):
-                users = home / named.value[2:]
+        if named and (file := safe_git.named_path(named.value)):
+            if file.startswith("~/"):
+                users = home / file[2:]
             elif named.is_the_repositorys:
-                users = _here(self.top, named.value, self.top)
+                users = _here(self.top, file, self.top)
             else:
-                users = self.top / named.value
+                users = self.top / file
         systems = None
         with contextlib.suppress(OSError, subprocess.SubprocessError):
             systems = _systems_attributes(self._run)

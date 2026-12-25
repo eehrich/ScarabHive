@@ -676,6 +676,24 @@ async def test_one_instance_takes_one_call_at_a_time(tmp_path):
     assert [call["task"] for call in host.calls()] == ["t", "first"]
 
 
+async def test_a_call_refused_before_it_starts_closes_its_override_client(tmp_path, monkeypatch):
+    closed = []
+
+    class Override:
+        async def close(self):
+            closed.append(True)
+
+    host = AgentHost(tmp_path / "s", FakeAgent("writer"))
+    backend = ScarabHiveBackend(runner=host, system_config=None, session_id="sg_r1", user_id="ann")
+    _, instance = await backend.agent_create(activity(), agent="writer", task="t", advanced=False, vars={})
+    monkeypatch.setattr(backend, "_llm_for", lambda *a, **k: (Override(), "m"))
+    backend._busy.add(instance)
+    with pytest.raises(ActivityError, match="already running"):
+        await backend.agent_continue(activity("b"), agent="writer", instance_id=instance, message="m",
+                                     advanced=False, vars={})
+    assert closed == [True]
+
+
 async def test_the_stored_vars_are_the_last_calls_vars(tmp_path):
     """A save merges into the stored vars; the instance's own SAM hands the stored ones to its sub-agents."""
     host = AgentHost(tmp_path / "s", FakeAgent("writer"))
