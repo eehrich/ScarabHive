@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+from starlette.datastructures import Headers
+
 from agent_system.auth import dependencies
 from agent_system.auth.database import UserDatabase
 from agent_system.auth.models import UserCreate, UserRole, UserUpdate
@@ -21,7 +23,7 @@ async def test_an_account_demoted_during_the_login_wait_answers_as_it_is_now(tmp
         write_login(user_id)
     db.update_last_login = demoted_meanwhile
 
-    user = await dependencies._authenticate(SimpleNamespace(state=SimpleNamespace(), cookies={}), None, key, db,
-                                            bearer_keys=False)
+    request = SimpleNamespace(state=SimpleNamespace(), cookies={}, headers=Headers({"X-API-Key": key}))
+    user = await dependencies._authenticate(request, None, key, db, bearer_keys=False)
 
     assert (user.role, user.is_active) == (UserRole.GUEST, False)

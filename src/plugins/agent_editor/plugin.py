@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from agent_system.auth.agent_access import auth_is_on
 from agent_system.plugins.web_base import SchemaBasedPluginWebInterface
 
 from .endpoints import AgentEditorWebEndpoints
@@ -18,8 +19,7 @@ class AgentEditorPlugin(SchemaBasedPluginWebInterface):
 
     def __init__(self, name: str, system_config: "AgentSystemConfig", server_config: "ToolServerConfig"):
         super().__init__(name, system_config, server_config)
-        auth = getattr(system_config, "auth", None)
-        self.auth_enabled = bool(auth and auth.enabled)
+        self.auth_enabled = auth_is_on(getattr(system_config, "auth", None))
         self.web_endpoints = AgentEditorWebEndpoints(self)
 
     def get_web_router(self):

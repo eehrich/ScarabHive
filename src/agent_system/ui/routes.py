@@ -9,10 +9,10 @@ from typing import Any, Callable
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
-from fastapi.security import HTTPBearer
 
 from agent_system.auth.dependencies import require_admin
 from agent_system.auth.middleware import AUDIT_CATEGORIES, AUDIT_STATUS_CLASSES, security_audit_log
+from agent_system.auth.request_user import require_user as viewer_user
 
 from .catalog import (Panel, PanelSpecError, Widget, build_catalog, core_panels, plugin_panel, plugin_widget,
                       roles_allowed)
@@ -27,21 +27,6 @@ router = APIRouter(tags=["ui"])
 router.include_router(help_router)
 templates = ui_templates()
 CORE_PANELS = ("session", "system", "settings", "help", "memory_profile", "performance")
-
-
-async def viewer_user(request: Request) -> Any:
-    """The signed-in user (401 for nobody); None while auth is off -- one user, the owner."""
-    if not request.app.state.config.auth.enabled:
-        return None
-    from agent_system.auth.database import get_db
-    from agent_system.auth.dependencies import get_optional_user
-
-    credentials = await HTTPBearer(auto_error=False)(request)
-    user = await get_optional_user(request, credentials, request.headers.get("X-API-Key"), get_db())
-    # A deactivated account keeps its token until it expires; it is nobody here.
-    if user is None or not user.is_active:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-    return user
 
 
 async def viewer_role(request: Request) -> str:

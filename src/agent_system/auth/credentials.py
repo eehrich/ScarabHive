@@ -3,9 +3,9 @@
 For the layers that run before the route dependencies and must read the
 credentials exactly as those do (``fastapi.security.HTTPBearer`` and
 ``request.cookies``, both on Starlette): the endpoint security and the audit
-(auth/middleware/), and the cross-site guard (auth/cross_site.py). Read two
-ways, the layers named different users for one request -- ``bearer <key>``,
-a second Authorization header next to a cookie, two ``access_token`` cookies.
+(auth/middleware/), and the cross-site guard (auth/cross_site.py). Read in two
+ways, one request names two users: ``bearer <key>``, a second Authorization
+header next to a cookie, two ``access_token`` cookies.
 """
 from __future__ import annotations
 

@@ -26,6 +26,7 @@ import httpx
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, Field
 
+from agent_system.auth.request_user import admin_of, user_of
 from agent_system.chat_actions import last_answer, message_role, message_text, one_line, tool_call_summary, tool_calls_of
 from agent_system.llm.tls import httpx_verify
 from agent_system.plugins.sqlite_guard import connection
@@ -36,8 +37,9 @@ from agent_system.utils.id import short_id
 logger = logging.getLogger(__name__)
 
 MODES = ("person", "ai")
-#: Request headers that carry who is asking; passed on to /run, nothing else.
-_IDENTITY = ("cookie", "authorization", "x-api-key")
+#: Request headers that carry who is asking, and the name the server answers to (auth.trusted_hosts); passed on to
+#: the app's own routes, nothing else.
+_IDENTITY = ("cookie", "authorization", "x-api-key", "host")
 #: The runs started here, each until its end is kept and told (a bare task may be collected while it runs).
 _RUNNING: set[asyncio.Task] = set()
 #: The sessions a run of this process is working on now, until the run's end is kept.
@@ -434,38 +436,6 @@ async def read_session(request: Request, session_id: str) -> list[Any]:
     if answer.status_code >= 400:
         raise HTTPException(status_code=answer.status_code, detail=_detail(answer))
     return list((answer.json() or {}).get("messages") or [])
-
-
-async def user_of(request: Request) -> str:
-    """The signed-in user's name for the records; 'local' when the app runs without auth."""
-    auth = getattr(getattr(request.app.state, "config", None), "auth", None)
-    if auth is None or not auth.enabled:
-        return "local"
-    from agent_system.auth.database import get_db
-    from agent_system.auth.dependencies import bearer_scheme, get_optional_user
-
-    user = await get_optional_user(request, await bearer_scheme(request), request.headers.get("X-API-Key"), get_db())
-    if user is None or not user.is_active:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-    return user.username
-
-
-async def admin_of(request: Request) -> str:
-    """The signed-in user's name, refused (403) unless they are an admin; 'local' when the app runs without auth
-    (one user, its owner)."""
-    auth = getattr(getattr(request.app.state, "config", None), "auth", None)
-    if auth is None or not auth.enabled:
-        return "local"
-    from agent_system.auth.database import get_db
-    from agent_system.auth.dependencies import bearer_scheme, get_optional_user
-    from agent_system.auth.models import UserRole
-
-    user = await get_optional_user(request, await bearer_scheme(request), request.headers.get("X-API-Key"), get_db())
-    if user is None or not user.is_active:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-    if user.role != UserRole.ADMIN:
-        raise HTTPException(status_code=403, detail="Admin privileges required")
-    return user.username
 
 
 class AiChange(BaseModel):

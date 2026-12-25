@@ -2,7 +2,7 @@
 
 ## Overview
 
-The AgentSystem now supports multi-user authentication and authorization, enabling multiple users to access the API with isolated sessions and proper access controls. This feature is **disabled by default** and can be enabled through configuration.
+Several users share one server: each signs in, has their own sessions and reaches what their role allows. The shipped configuration has it **on** (`auth.enabled: true`); a configuration that names no `auth.enabled` runs without it.
 
 ## Security Architecture
 
@@ -39,7 +39,7 @@ The `EndpointSecurityEnforcer` class (`src/agent_system/auth/enforcement.py`) pr
 ## Components
 
 1. **User Database (`src/agent_system/auth/database.py`)**
-   - SQLite-based user storage (with PostgreSQL migration path)
+   - SQLite-based user storage
    - User CRUD operations
    - API key generation and management
    - Last login tracking
@@ -51,7 +51,7 @@ The `EndpointSecurityEnforcer` class (`src/agent_system/auth/enforcement.py`) pr
    - Configurable token expiration
 
 3. **Authentication Middleware (`src/agent_system/auth/middleware/`: `endpoint_security.py`, `audit.py`, `rate_limit.py`, `headers.py`, `setup.py`)**
-   - Rate limiting (60 requests/minute per IP)
+   - Rate limiting per client address (`auth.rate_limit_enabled`, off as shipped)
    - Security headers (X-Frame-Options, CSP, HSTS, etc.)
    - CORS configuration
 
@@ -106,7 +106,8 @@ agent serves. Without it an agent runs for every account. Details:
 
 1. **JWT Tokens**
    - Bearer token authentication
-   - 30-minute expiration (configurable)
+   - Ends 12 hours after the last request (`access_token_expire_minutes`; renewed while used) and 30 days after the
+     password was entered (`session_max_days`)
    - Header: `Authorization: Bearer <token>`
 
 2. **API Keys**
@@ -117,17 +118,39 @@ agent serves. Without it an agent runs for every account. Details:
    - Plugin routes take a key only when the plugin declares `accept_api_keys`
      in its security config (`openai_api` does); all others stay tokens-only
    - A plugin type that declares `min_role` in its security config
-     (`log_viewer`, `ssh_control`: `admin`) keeps that role under any instance
+     (`agent_eval`, `log_viewer`, `ssh_control`: `admin`) keeps that role under any instance
      name; a rule in `plugin_security` may ask for more, never for less
    - Routes that check their admin themselves (`user_management`,
-     `agent_editor`) use `get_token_user`: a token only, no key in either
-     header — `get_current_user` takes a Bearer key even when called with
-     `x_api_key=None`
+     `agent_editor`) ask for a token only, no key in either header
+     (`require_admin_user(request, tokens_only=True)`, see "Who is asking")
    - Both layers (middleware, dependencies) read the headers alike: the first
      of a repeated header, the `Bearer` scheme in any case, and of two
      `access_token` cookies the last (both parse the Cookie header with
-     Starlette's `cookie_parser`)
+     Starlette's `cookie_parser`); a request with two `X-API-Key` headers is
+     nobody's
    - Hashed with SHA-256 before storage
+
+### Who is asking
+
+A route of the app or of a plugin that needs the person behind a request asks
+`agent_system.auth.request_user`:
+
+| Function | Answer |
+|---|---|
+| `signed_in_user(request)` | the active account, or None |
+| `require_user(request)` | the active account; 401 for nobody; None while authentication is off |
+| `require_admin_user(request)` | the same, and 403 for anyone but an admin |
+| `user_of(request)`, `admin_of(request)` | the name for records; `local` while authentication is off |
+| `auth_enabled(request)` | whether the server asks for a login |
+
+- `tokens_only=True` takes an access token (Bearer or cookie) and no API key.
+- Authentication is off only where the running configuration says so. An app
+  without a configuration counts as on.
+- A deactivated account is nobody, also on routes that are open to visitors.
+- No account can be named `local`, `anonymous` or `cli_user`: records and
+  sessions made without a login are kept under these names.
+- While the account store cannot be read, a request that names a login is
+  answered 503, not 401: the login is still good.
 
 ## Configuration
 
@@ -204,12 +227,12 @@ auth:
 
 An entry of `allowed_endpoints` opens the method it names and no other: `"GET /health"` lets a visitor
 without an account read `/health`, not post to it. Without a method, or with `*`, it opens every method; the
-path is a glob. The app's routes, the security middleware and the plugin routes read the list the same way
+path is a glob, and upper and lower case differ on every system. The app's routes, the security middleware and the plugin routes read the list the same way
 (`auth.enforcement.anonymous_may_reach`).
 
 An entry waives the sign-in and the role every route asks for by default (`user`; for plugin routes
 `plugin_security.default_min_role`), not a stronger one: a route that a rule, a plugin override or the plugin's
-type (`min_role` in its security config, as `log_viewer` and `ssh_control` declare) keeps for admins answers a
+type (`min_role` in its security config, as `agent_eval`, `log_viewer` and `ssh_control` declare) keeps for admins answers a
 visitor without an account with 403 even when an entry such as `"GET /plugins/*"` matches it
 (`auth.enforcement.anonymous_meets_role`).
 
@@ -217,6 +240,10 @@ The route rules are in `config/security.yaml`, which `config/config.yaml` includ
 written into `config.yaml` are replaced by that file's. The whole `auth:` section is read strictly: a key it does
 not know, a role other than `guest`, `user` and `admin`, or an unknown policy stops the start and is named, since a
 misspelt rule would ask for less than was written.
+
+A rule's pattern has to match the whole path: `/admin` covers that path alone, `/admin/*` everything below it (`*`
+takes a `/` too). The path is judged as the router matches it. A path that no rule names is judged once more without
+its trailing slash.
 
 ```yaml
 auth:
@@ -244,6 +271,27 @@ auth:
     max_requests_per_hour_anonymous: 0  # 0 = anonymous users cannot make LLM requests
 ```
 
+`max_requests_per_hour_anonymous` counts what callers without a login start through `/run`, `/events` and
+`/chat/command`, per client address (IPv6: per /64) and over the last hour; one more is answered 429 with `Retry-After`. Following a
+run again does not count. The address is the one the rate limiter uses: behind a reverse proxy all visitors share the
+proxy's, unless uvicorn is told to trust it (`FORWARDED_ALLOW_IPS`). The count is kept in memory, so a restart
+forgets it.
+
+### Without authentication
+
+With `auth.enabled: false` everyone who reaches the server is its one user, the owner. What is checked then:
+
+- **Host name:** the server answers under `localhost` and under IP addresses. A page on the web can point a name of
+  its own at your machine; to reach the server by another name, list it in `auth.trusted_hosts`. Other names are
+  answered 400.
+- **Other sites:** a browser's request that comes from another site's page is refused (403), and so is a link that
+  would start a run (`GET /events` with a task: 405). A browser is known by its `Sec-Fetch-Mode` header; Node's
+  `fetch` sends it too and is refused the same way. `POST /events` starts a run from any client.
+- **Security headers** are sent as with authentication.
+
+What stays open: anyone in your network who can reach the port. Bind it to the loopback interface
+(`network.host: 127.0.0.1`, as shipped) or turn authentication on.
+
 ### Security Best Practices
 
 1. **Secret Key**
@@ -260,8 +308,8 @@ auth:
    - JWT tokens and API keys are sensitive credentials
 
 4. **Rate Limiting**
-   - Adjust `requests_per_minute` based on your needs
-   - Monitor for abuse patterns
+   - `rate_limit_enabled` and `requests_per_minute` limit all requests of an
+     address, the web UI's own included; failed sign-ins have their own limit
 
 5. **CORS Configuration**
    - Restrict `cors_origins` to trusted domains only
@@ -750,7 +798,7 @@ agent-cli users revoke-api-key johndoe
 
 ### From Single-User to Multi-User
 
-1. **Backup Your Data**
+1. **Backup Your Data** (stop the server first, see "Database Schema")
    ```bash
    # Backup configuration
    cp config/config.yaml config/config.yaml.backup
@@ -788,29 +836,22 @@ agent-cli users revoke-api-key johndoe
 
 ### Backward Compatibility
 
-When `auth.enabled: false` (default):
-- All endpoints work without authentication
-- No user isolation or access controls
-- Single-user mode (existing behavior)
+When `auth.enabled: false`:
+- Every request acts as the one user, the owner; there are no roles (see "Without authentication")
+- The routes under `/auth` and most under `/admin` do not exist
 
 When `auth.enabled: true`:
 - Authentication required for most endpoints
-- User isolation enforced
-- Rate limiting and security headers active
+- Each user sees and continues their own sessions only
 - Admin-only endpoints restricted
 
-### Session Isolation (Future Work)
-
-**Note:** The current implementation provides authentication and user management, but **session isolation is not yet implemented**. Task 9181 tracks this work.
-
-To implement full session isolation:
-1. Add `user_id` column to session storage
-2. Filter sessions by user in all session endpoints
-3. Update `/run` endpoint to associate requests with users
-4. Add user context to agent execution
-5. Implement session-level access controls
+What plugins keep for themselves is not separated per user everywhere: see "Known limitation" in `SECURITY.md`.
 
 ## Database Schema
+
+**Backups:** the database runs with a write-ahead log. Beside `users.db` lie `users.db-wal` and `users.db-shm`, and
+the latest changes may still be in the first of them: stop the server before you copy the file, or copy all three. On a
+disk that cannot do this (some network and container mounts) the server says so in its log and works without it.
 
 The user database (`data/users.db`) contains three tables, `users`,
 `user_preferences` and `token_generations`:
@@ -850,43 +891,6 @@ without it, the defaults or generation 0 apply.
 without it, every account counts as 0 again, and logins from before a password
 change are valid again.
 
-### PostgreSQL Migration
-
-To migrate to PostgreSQL:
-
-1. Install psycopg2: `pip install psycopg2-binary`
-2. Update database connection in `auth/database.py`
-3. Convert SQLite schema to PostgreSQL (adjust types as needed)
-4. Migrate user data (`users`, `user_preferences` and `token_generations`)
-
-Example PostgreSQL schema:
-```sql
-CREATE TABLE users (
-    id SERIAL PRIMARY KEY,
-    username VARCHAR(255) UNIQUE NOT NULL,
-    email VARCHAR(255) UNIQUE NOT NULL,
-    full_name VARCHAR(255),
-    hashed_password VARCHAR(255) NOT NULL,
-    is_active BOOLEAN DEFAULT true,
-    role VARCHAR(50) DEFAULT 'user',
-    api_key VARCHAR(255),
-    created_at TIMESTAMP NOT NULL,
-    updated_at TIMESTAMP,
-    last_login TIMESTAMP
-);
-
-CREATE TABLE user_preferences (
-    user_id INTEGER PRIMARY KEY REFERENCES users(id),
-    data JSONB NOT NULL,
-    updated_at TIMESTAMP NOT NULL
-);
-
-CREATE TABLE token_generations (
-    user_id INTEGER PRIMARY KEY REFERENCES users(id),
-    generation INTEGER NOT NULL
-);
-```
-
 ## Security Considerations
 
 ### Password Security
@@ -895,7 +899,7 @@ CREATE TABLE token_generations (
 - Minimum password complexity enforced by applications
 
 ### Token Security
-- JWT tokens expire after 30 minutes (configurable)
+- A login ends 12 hours after its last request and 30 days after the password was entered (both configurable)
 - Tokens signed with HS256 algorithm
 - Secret key must be kept secure
 
@@ -904,10 +908,15 @@ CREATE TABLE token_generations (
 - Original key shown only once at generation
 - Revocation immediately invalidates key
 
+### Guessing Passwords
+- Failed sign-ins are counted per account (`login_attempts_per_minute`, 10) and per client address (five times as
+  many); past the limit the next try waits a minute, then longer, up to 15 minutes
+- A try counts from the moment it is made until the password turns out right, so guesses sent at once count too
+- The current password that a change of password or address asks for (`PATCH /auth/me`) is counted the same way
+
 ### Rate Limiting
-- 60 requests per minute per IP (configurable)
-- Protects against brute-force attacks
-- Sliding window implementation
+- Off as shipped (`rate_limit_enabled`): it counts every request of an address, the web UI's own included, and behind
+  a reverse proxy all users share one
 
 ### Security Headers
 - X-Frame-Options: DENY -- except for the pages the shell shows in frames (`/ui/`, `/plugins/`, `/debug/`), which get SAMEORIGIN
@@ -944,7 +953,7 @@ Test coverage includes:
 
 1. **"Authentication failed" errors**
    - Check that `auth.enabled: true` in config
-   - Verify token hasn't expired (30-minute default)
+   - Verify the login has not ended (12 hours after its last request)
    - Ensure correct Authorization header format
 
 2. **"User not found" errors**

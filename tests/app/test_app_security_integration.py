@@ -55,7 +55,6 @@ class TestSecurityEnforcerIntegration:
         from agent_system.auth.enforcement import (
             EndpointSecurityEnforcer,
             AnonymousUser,
-            UserContext,
             EndpointPolicy,
             has_role,
         )
@@ -63,7 +62,6 @@ class TestSecurityEnforcerIntegration:
         # Verify classes/functions exist
         assert EndpointSecurityEnforcer is not None
         assert AnonymousUser is not None
-        assert UserContext is not None
         assert EndpointPolicy is not None
         assert has_role is not None
     

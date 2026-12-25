@@ -29,6 +29,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from agent_system.auth.models import User, UserRole
+from agent_system.auth.request_user import auth_enabled, require_user
 from agent_system.core.request_context import in_request_tree
 from agent_system.core.run_questions import NOT_WAITING, AnswerRejected, Question, QuestionBroker
 
@@ -40,25 +41,6 @@ class AnswerBody(BaseModel):
     question_id: str = Field(min_length=1, max_length=64)
     choices: List[Annotated[str, Field(max_length=1000)]] = Field(default_factory=list, max_length=64)
     text: str = Field(default="", max_length=100_000)
-
-
-def auth_enabled(request: Request) -> bool:
-    """Off only when the app's config says so; anything unclear counts as on."""
-    auth = getattr(getattr(request.app.state, "config", None), "auth", None)
-    return not (auth is not None and getattr(auth, "enabled", True) is False)
-
-
-async def person(request: Request) -> Optional[User]:
-    """The signed-in person answering, or None while authentication is off."""
-    if not auth_enabled(request):
-        return None
-    from agent_system.auth.database import get_db
-    from agent_system.auth.dependencies import bearer_scheme, get_token_user
-
-    user = await get_token_user(request, await bearer_scheme(request), get_db())
-    if not user.is_active:
-        raise HTTPException(status_code=403, detail="Inactive user")
-    return user
 
 
 def may_answer(enabled: bool, user: Optional[User], question: Question) -> bool:
@@ -80,7 +62,7 @@ def question_router(prefix: str, broker: QuestionBroker, answer_url: str) -> API
 
     async def answer(request: Request, body: AnswerBody) -> Dict[str, Any]:
         """Hand a waiting question a person's answer."""
-        user = await person(request)
+        user = await require_user(request, tokens_only=True)
         question = broker.get(body.question_id)
         if question is None:
             raise HTTPException(status_code=404, detail=NOT_WAITING)
@@ -102,7 +84,7 @@ def question_router(prefix: str, broker: QuestionBroker, answer_url: str) -> API
         every level below it (session_chain)."""
         from ..servers.agent.components.session_tracking import session_chain
 
-        user = await person(request)
+        user = await require_user(request, tokens_only=True)
         enabled = auth_enabled(request)
         questions = [
             {**q.to_public(), "answer_url": answer_url}

@@ -10,9 +10,8 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from starlette.concurrency import run_in_threadpool
 
 from agent_system.auth.agent_access import agent_allowed
-from agent_system.auth.database import get_db
-from agent_system.auth.dependencies import bearer_scheme, get_token_user
-from agent_system.auth.models import UserRole
+from agent_system.auth.cross_site import is_json
+from agent_system.auth.request_user import require_admin_user
 from agent_system.plugins.schema_router import create_schema_router
 from agent_system.ui.resources import ui_templates
 
@@ -116,16 +115,14 @@ class AgentEditorWebEndpoints:
 
     async def _admin(self, request: Request) -> None:
         """An active admin, checked against the database here, whatever the route rules in the config say."""
-        if not self.plugin.auth_enabled:
+        user = await require_admin_user(request, tokens_only=True) if self.plugin.auth_enabled else None
+        if user is None:
             raise HTTPException(status_code=403, detail="The agent editor needs authentication to be enabled")
-        user = await get_token_user(request, await bearer_scheme(request), get_db())
-        if not user.is_active or user.role != UserRole.ADMIN:
-            raise HTTPException(status_code=403, detail="Admin privileges required")
 
     async def _body(self, request: Request) -> dict:
         await self._admin(request)
         # A write without a JSON Content-Type is a simple cross-site request.
-        if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
+        if not is_json(request.headers.get("content-type")):
             raise HTTPException(status_code=415, detail="Send the request as JSON")
         try:
             body = await request.json()

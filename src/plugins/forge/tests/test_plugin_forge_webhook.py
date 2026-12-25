@@ -549,17 +549,13 @@ async def test_the_status_shows_the_callers_sessions_only(tmp_path, monkeypatch)
 
 
 def panel_client(server, monkeypatch, role):
-    import plugins.forge.web_endpoints as web
+    from agent_system.auth import database, dependencies
 
     async def user(*_args, **_kwargs):
         return type("U", (), {"is_active": True, "role": role, "username": "admin"})()
 
-    async def no_bearer(_request):
-        return None
-
-    monkeypatch.setattr(web, "get_optional_user", user)
-    monkeypatch.setattr(web, "bearer_scheme", no_bearer)
-    monkeypatch.setattr(web, "get_db", lambda: None)
+    monkeypatch.setattr(dependencies, "get_optional_user", user)
+    monkeypatch.setattr(database, "get_db", lambda: None)
     app = FastAPI()
     app.include_router(server.get_web_router())
     return TestClient(app)

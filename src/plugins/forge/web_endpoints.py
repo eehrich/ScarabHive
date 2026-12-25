@@ -10,11 +10,9 @@ import asyncio
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Request
 
-from agent_system.auth.database import get_db
-from agent_system.auth.dependencies import bearer_scheme, get_optional_user
-from agent_system.auth.models import UserRole
+from agent_system.auth.request_user import require_admin_user
 from agent_system.plugins.schema_router import create_schema_router
 from agent_system.ui.resources import ui_templates
 
@@ -31,16 +29,8 @@ class ForgeWebEndpoints:
     async def _viewer(self, request: Request) -> Optional[str]:
         """The admin asking (their username: the sessions' user id), or None when the app runs without auth;
         anyone else is refused."""
-        auth = getattr(getattr(request.app.state, "config", None), "auth", None)
-        if auth is not None and not auth.enabled:
-            return None
-        user = await get_optional_user(request, await bearer_scheme(request), request.headers.get("X-API-Key"),
-                                       get_db())
-        if user is None or not user.is_active:
-            raise HTTPException(status_code=401, detail="Not authenticated")
-        if user.role != UserRole.ADMIN:
-            raise HTTPException(status_code=403, detail="The forge panel lists every user's sessions: admins only")
-        return user.username
+        user = await require_admin_user(request, "The forge panel lists every user's sessions: admins only")
+        return None if user is None else user.username
 
     async def render_panel(self, request: Request):
         viewer = await self._viewer(request)

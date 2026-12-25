@@ -22,7 +22,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from agent_system.auth import security
 from agent_system.auth.credentials import ACCESS_TOKEN_COOKIE, access_token_cookie, bearer_credentials, first_headers
-from agent_system.auth.middleware.endpoint_security import IDENTITY_SCOPE_KEY, EndpointSecurityMiddleware
+from agent_system.auth.middleware.endpoint_security import EndpointSecurityMiddleware
 
 if TYPE_CHECKING:
     from agent_system.config.models import AuthConfig
@@ -39,7 +39,7 @@ class SessionRenewalMiddleware:
         self._identity = EndpointSecurityMiddleware(app, auth_config)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        fresh = self._fresh_token(scope) if scope["type"] == "http" else None
+        fresh = await self._fresh_token(scope) if scope["type"] == "http" else None
         if fresh is None:
             await self.app(scope, receive, send)
             return
@@ -62,7 +62,7 @@ class SessionRenewalMiddleware:
 
         await self.app(scope, receive, send_renewed)
 
-    def _fresh_token(self, scope: Scope) -> "str | None":
+    async def _fresh_token(self, scope: Scope) -> "str | None":
         """The renewed token of this request's cookie login, or None (no cookie, a bearer or API key, too young,
         past the limit, an account that no longer holds)."""
         headers = first_headers(scope)
@@ -79,7 +79,7 @@ class SessionRenewalMiddleware:
         if fresh is None:
             return None
         # the account must still hold, as the endpoint security judges it; the layers inside reuse this lookup
-        identity = scope[IDENTITY_SCOPE_KEY] = self._identity._extract_user_info(scope)
+        identity = await self._identity.identify(scope)
         if identity[0] is None or identity[0] != payload.get("sub"):
             return None
         return fresh

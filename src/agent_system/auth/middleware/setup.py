@@ -1,4 +1,4 @@
-"""Putting the security middleware on an app: CORS, and the rest in the order they must wrap each other."""
+"""Putting the request guards on an app, in the order they must wrap each other."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from typing import Optional, TYPE_CHECKING
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 
+from agent_system.auth.cross_site import install as install_cross_site_guard
 from agent_system.auth.middleware.audit import SecurityAuditMiddleware
 from agent_system.auth.middleware.endpoint_security import EndpointSecurityMiddleware
 from agent_system.auth.middleware.headers import SecurityHeadersMiddleware
@@ -27,27 +28,13 @@ def configure_cors(
     allow_methods: Optional[list] = None,
     allow_headers: Optional[list] = None,
 ) -> None:
-    """
-    Configure CORS middleware.
+    """Which other origins' pages may read the answers. ``allow_origins``: None for every one, empty for none.
 
-    Args:
-        app: FastAPI application
-        allow_origins: Allowed origins (default: ["*"])
-        allow_credentials: Allow credentials
-        allow_methods: Allowed methods (default: ["*"])
-        allow_headers: Allowed headers (default: ["*"])
-
-    Security: credentials are never combined with a wildcard origin. Starlette's
-    CORSMiddleware does NOT answer wildcard+credentials with a literal "*"; it
-    reflects the *request* Origin and emits Access-Control-Allow-Credentials:true
-    whenever a cookie is present. So allow_origins=["*"] + allow_credentials=True
-    lets any cross-origin page (e.g. another port/subdomain that still receives
-    the SameSite=Lax auth cookie) read authenticated responses. When that
-    combination is requested we drop credentials and warn; to use credentialed
-    CORS, configure an explicit cors_origins allowlist (no "*").
+    A wildcard drops the credentials, with a warning: for a request with a cookie Starlette's CORSMiddleware answers
+    not "*" but the request's own Origin with Access-Control-Allow-Credentials, so any page that still gets the
+    SameSite=Lax cookie sent (another port, a subdomain) could read what the account may.
     """
-    # None: every origin (the caller's own wildcard); an empty list: no foreign origin -- no CORS layer at all,
-    # so a browser keeps every other origin's page from reading an answer (the default, auth.cors_origins)
+    # Without the CORS layer a browser keeps every other origin's page from reading an answer.
     resolved_origins = ["*"] if allow_origins is None else list(allow_origins)
     if not resolved_origins:
         logger.info("CORS: no foreign origin allowed (auth.cors_origins is empty)")
@@ -75,6 +62,33 @@ def configure_cors(
     )
 
 
+def install_request_guards(app, auth: "AuthConfig") -> None:
+    """Put everything between the network and the routes on the app, with auth on and off.
+
+    With auth off there is no account to judge by, but a website open in a browser on this machine reaches the
+    server all the same: the cross-site guard judges every request then (auth/cross_site.py)."""
+    configure_security_middleware(
+        app,
+        auth_config=auth,
+        rate_limit_enabled=auth.enabled and auth.rate_limit_enabled,
+        requests_per_minute=auth.requests_per_minute,
+        security_headers_enabled=auth.security_headers_enabled,
+        trusted_hosts=auth.trusted_hosts if auth.enabled else None,  # auth off: the cross-site guard takes them
+        audit_enabled=auth.endpoint_security.audit_enabled,
+    )
+    install_cross_site_guard(app, auth)
+    # add_middleware prepends, so CORS, registered last, is the outermost: it answers a browser's preflight, which
+    # carries no sign-in and would get a 401 further in, and puts its headers on the refusals of the layers inside.
+    if auth.enabled and auth.cors_enabled:
+        configure_cors(
+            app,
+            allow_origins=auth.cors_origins,
+            allow_credentials=auth.cors_credentials,
+            allow_methods=auth.cors_methods,
+            allow_headers=auth.cors_headers,
+        )
+
+
 def configure_security_middleware(
     app,
     auth_config: Optional["AuthConfig"] = None,
@@ -84,19 +98,8 @@ def configure_security_middleware(
     trusted_hosts: Optional[list] = None,
     audit_enabled: bool = True,
 ) -> None:
-    """
-    Configure all security middleware.
-    
-    Args:
-        app: FastAPI application
-        auth_config: Authentication configuration for endpoint security enforcement
-        rate_limit_enabled: Enable rate limiting
-        requests_per_minute: Maximum requests per minute per IP
-        security_headers_enabled: Enable security headers
-        trusted_hosts: List of trusted host patterns (e.g., ["*.example.com"])
-        audit_enabled: Enable security audit logging
-    """
-    # Endpoint security enforcement (must be early to block unauthorized requests)
+    """The guards but the cross-site one and CORS, innermost first: add_middleware prepends, so each wraps those
+    added before it. ``trusted_hosts``: host names or patterns ("*.example.com"); none for every name."""
     if auth_config and auth_config.enabled:
         app.add_middleware(
             EndpointSecurityMiddleware,
@@ -104,9 +107,8 @@ def configure_security_middleware(
         )
         logger.info("Endpoint security enforcement middleware enabled")
 
-    # Security audit. add_middleware prepends, so it wraps the endpoint security (keeping its
-    # 401/403 and reusing the account it looked up) and sits inside the rate limiter and host
-    # check on purpose: a flood they refuse must not reach the audit's buffer, file and lookups.
+    # Around the endpoint security, to keep its 401 and 403 as well; inside the rate limiter and the host check: a
+    # flood they refuse must not reach the audit's buffer, file and lookups.
     if audit_enabled and auth_config and auth_config.enabled:
         app.add_middleware(SecurityAuditMiddleware, auth_config=auth_config)
         logger.info("Security audit middleware enabled")
@@ -115,8 +117,7 @@ def configure_security_middleware(
     # security, so the Set-Cookie reaches every answer; it looks the account up the way they do.
     if auth_config and auth_config.enabled:
         app.add_middleware(SessionRenewalMiddleware, auth_config=auth_config)
-
-    # Rate limiting. The anonymous share applies while anonymous access is on: otherwise a caller without
+    # The anonymous share applies while anonymous access is on: otherwise a caller without
     # credentials reaches only the sign-in and the public routes, and the login page keeps the full limit.
     if rate_limit_enabled:
         anonymous = auth_config.anonymous_access if auth_config and auth_config.enabled else None
@@ -128,12 +129,10 @@ def configure_security_middleware(
         )
         logger.info(f"Rate limiting enabled: {requests_per_minute} requests/minute")
     
-    # Security headers
     if security_headers_enabled:
         app.add_middleware(SecurityHeadersMiddleware)
         logger.info("Security headers middleware enabled")
     
-    # Trusted host middleware
     if trusted_hosts:
         app.add_middleware(
             TrustedHostMiddleware,

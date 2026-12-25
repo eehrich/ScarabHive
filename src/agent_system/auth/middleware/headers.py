@@ -6,27 +6,18 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 
 class SecurityHeadersMiddleware:
-    """
-    Security headers middleware (Pure ASGI implementation).
-    
-    Adds security headers to all responses.
-    Allows SAMEORIGIN for plugin panels that need iframe embedding.
-    Uses Pure ASGI for better performance (no BaseHTTPMiddleware overhead).
-    """
+    """Adds the headers a route did not set itself. Only panels may be framed, and only by this server's own pages."""
     
     def __init__(self, app: ASGIApp):
         self.app = app
     
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        """Add security headers to response."""
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
         
-        # Get path for plugin detection
         path = scope.get("path", "")
-        # Allow iframes for panels: the shell shows every panel in a frame
-        # (agent_system.ui.catalog lists them).
+        # The shell shows every panel in a frame (ui/catalog.py lists them).
         is_embeddable_path = (
             path.startswith("/plugins/") or
             path.startswith("/ui/") or
@@ -35,11 +26,9 @@ class SecurityHeadersMiddleware:
         
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
-                # Get existing headers
                 headers = list(message.get("headers", []))
                 header_names = {h[0].lower() for h in headers}
                 
-                # Add security headers if not already present
                 if b"x-content-type-options" not in header_names:
                     headers.append((b"x-content-type-options", b"nosniff"))
                 

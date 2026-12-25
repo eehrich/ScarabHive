@@ -37,10 +37,11 @@ from fastapi import APIRouter, HTTPException, Query, Request
 
 from agent_system import app_state
 from agent_system.api.run_start import sse_response
+from agent_system.auth.request_user import signed_in_user, user_of
 from agent_system.auth.session_access import viewer
 from agent_system.change_marks import mark_names, mark_versions
 from agent_system.core import turn_runs
-from agent_system.plugins.agent_tasks import cancel_run, user_of
+from agent_system.plugins.agent_tasks import cancel_run
 from agent_system.run_events import HELD, in_store, run_event_bus, run_event_store
 from agent_system.run_tree import render
 from agent_system.services.session_index import list_version
@@ -113,12 +114,8 @@ async def _session_list_of(request: Request) -> tuple[Path, str] | None:
     manager = getattr(request.app.state, "session_manager", None)
     if manager is None:
         return None
-    from agent_system.auth.database import get_db
-    from agent_system.auth.dependencies import bearer_scheme, get_optional_user
-
     try:
-        user = await get_optional_user(request, await bearer_scheme(request), request.headers.get("X-API-Key"),
-                                       get_db())
+        user = await signed_in_user(request)
     except Exception as e:  # noqa: BLE001 -- the runs are the stream's business; a list it cannot place is left out
         logger.warning("The run event stream tells no session list changes: %s", e)
         return None

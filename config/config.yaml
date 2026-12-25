@@ -162,7 +162,8 @@ auth:
   cors_headers:
     - "*"
 
-  # Trusted hosts (optional, uncomment and configure for production)
+  # Trusted hosts (optional, uncomment and configure for production). With enabled: false the server answers to
+  # localhost and IP addresses anyway, and to the names listed here
   # trusted_hosts:
   #   - "localhost"
   #   - "127.0.0.1"

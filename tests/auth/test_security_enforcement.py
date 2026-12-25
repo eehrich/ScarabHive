@@ -13,7 +13,6 @@ from agent_system.auth.enforcement import (
     EndpointSecurityEnforcer,
     EndpointPolicy,
     AnonymousUser,
-    UserContext,
     has_role,
     ROLE_HIERARCHY,
 )
@@ -96,35 +95,6 @@ class TestAnonymousUser:
         """Test anonymous user with custom role."""
         anon = AnonymousUser(role="limited")
         assert anon.role == "limited"
-
-
-class TestUserContext:
-    """Tests for UserContext dataclass."""
-    
-    def test_from_authenticated_user(self):
-        """Create context from authenticated user."""
-        user = MagicMock()
-        user.id = 42
-        user.username = "testuser"
-        user.role = "user"
-        
-        ctx = UserContext.from_user(user)
-        assert ctx.user_id == "42"
-        assert ctx.username == "testuser"
-        assert ctx.role == "user"
-        assert ctx.is_authenticated
-        assert not ctx.is_anonymous
-    
-    def test_from_anonymous_user(self):
-        """Create context from anonymous user."""
-        anon = AnonymousUser(role="guest")
-        
-        ctx = UserContext.from_user(anon)
-        assert ctx.user_id == "anonymous"
-        assert ctx.username == "anonymous"
-        assert ctx.role == "guest"
-        assert not ctx.is_authenticated
-        assert ctx.is_anonymous
 
 
 class TestEndpointSecurityEnforcer:
@@ -339,7 +309,7 @@ class TestEndpointSecurityEnforcerAsync:
         """Authenticated user should pass security check."""
         request = MagicMock()
         request.method = "POST"
-        request.url.path = "/run"
+        request.scope = {"path": "/run"}
         
         user = MagicMock()
         user.username = "testuser"
@@ -356,7 +326,7 @@ class TestEndpointSecurityEnforcerAsync:
         """Anonymous access on allowed endpoint should return AnonymousUser."""
         request = MagicMock()
         request.method = "GET"
-        request.url.path = "/health"
+        request.scope = {"path": "/health"}
         
         async def get_user(req):
             return None
@@ -369,7 +339,7 @@ class TestEndpointSecurityEnforcerAsync:
         """Anonymous access on protected endpoint should raise 401."""
         request = MagicMock()
         request.method = "POST"
-        request.url.path = "/run"
+        request.scope = {"path": "/run"}
         
         async def get_user(req):
             return None
@@ -384,7 +354,7 @@ class TestEndpointSecurityEnforcerAsync:
         """User with insufficient role should get 403."""
         request = MagicMock()
         request.method = "POST"
-        request.url.path = "/run"
+        request.scope = {"path": "/run"}
         
         guest_user = MagicMock()
         guest_user.username = "guest"
@@ -407,13 +377,11 @@ class TestEndpointPolicyDataclass:
         policy = EndpointPolicy(
             requires_auth=True,
             min_role="admin",
-            rule_description="Admin only",
             matched_pattern="/admin/*",
         )
         
         assert policy.requires_auth
         assert policy.min_role == "admin"
-        assert policy.rule_description == "Admin only"
         assert policy.matched_pattern == "/admin/*"
     
     def test_policy_no_auth(self):
@@ -421,7 +389,6 @@ class TestEndpointPolicyDataclass:
         policy = EndpointPolicy(
             requires_auth=False,
             min_role=None,
-            rule_description="Public endpoint",
             matched_pattern=None,
         )
         
@@ -525,10 +492,69 @@ async def test_the_enforcer_keeps_a_stronger_role_from_an_anonymous_visitor():
 
     def request(path):
         req = MagicMock()
-        req.method, req.url.path = "GET", path
+        req.method, req.scope = "GET", {"path": path}
         return req
 
     assert (await enforcer.enforce_endpoint_security(request("/agents"), nobody)).role == "guest"
     with pytest.raises(HTTPException) as refused:
         await enforcer.enforce_endpoint_security(request("/admin/users"), nobody)
     assert refused.value.status_code == 403
+
+
+# ===========================
+# a pattern reaches as far on every system and Python version
+# ===========================
+
+@pytest.mark.parametrize("pattern, path, covered", [
+    ("/reports/*/admin", "/reports/7/admin", True),
+    ("/reports/*/admin", "/reports/7/admin/delete", False),
+    ("/reports/*", "/reports/7/admin/delete", True),
+    ("/reports", "/reports/7", False),
+])
+def test_a_rule_covers_the_whole_path_or_not_at_all(monkeypatch, pattern, path, covered):
+    import fnmatch
+
+    from agent_system.auth.enforcement import compile_endpoint_rules, first_matching_rule
+
+    rule = EndpointSecurityRule(pattern=pattern, policy="require_auth", min_role="admin")
+    translate = fnmatch.translate
+    for ending in (translate("")[-2:], r"\Z"):  # this Python's, and what every one before 3.14 writes
+        monkeypatch.setattr(fnmatch, "translate", lambda glob, ending=ending: translate(glob)[:-2] + ending)
+        assert (first_matching_rule(compile_endpoint_rules([rule]), "GET", path) is rule) is covered, ending
+
+
+def test_what_a_visitor_may_reach_minds_upper_and_lower_case_on_every_system():
+    from agent_system.auth.enforcement import anonymous_may_reach
+
+    access = AnonymousAccessConfig(enabled=True, allowed_endpoints=["GET /Shared/*"])
+    assert anonymous_may_reach(access, "GET", "/Shared/x")
+    assert not anonymous_may_reach(access, "GET", "/shared/x")
+
+
+@pytest.mark.parametrize("rules", [[], [EndpointSecurityRule(pattern="* /x*", policy="require_auth", min_role="admin")]])
+async def test_a_line_break_in_the_path_forges_no_log_line(rules, caplog):
+    enforcer = EndpointSecurityEnforcer(AuthConfig(
+        enabled=True, anonymous_access=AnonymousAccessConfig(enabled=bool(rules), allowed_endpoints=["GET /*"]),
+        endpoint_security=EndpointSecurityConfig(default_policy="require_auth", rules=rules)))
+
+    async def nobody(request):
+        return None
+
+    request = MagicMock(method="GET", scope={"path": "/x\n2026-01-01 INFO [SECURITY] all is well"})
+    with caplog.at_level("DEBUG", logger="agent_system.auth.enforcement"), pytest.raises(HTTPException):
+        await enforcer.enforce_endpoint_security(request, nobody)
+    said = [record.getMessage() for record in caplog.records]
+    assert any("/x%0A" in line for line in said), said
+    assert not any("\n" in line for line in said), said
+
+
+async def test_a_store_that_cannot_be_read_is_not_a_visitor():
+    enforcer = EndpointSecurityEnforcer(AuthConfig(
+        enabled=True, anonymous_access=AnonymousAccessConfig(enabled=True, allowed_endpoints=["GET /*"])))
+
+    async def unreadable(request):
+        raise HTTPException(status_code=503, detail="locked")
+
+    with pytest.raises(HTTPException) as refused:
+        await enforcer.enforce_endpoint_security(MagicMock(method="GET", scope={"path": "/x"}), unreadable)
+    assert refused.value.status_code == 503

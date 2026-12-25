@@ -411,8 +411,8 @@ def signed_in(app, monkeypatch):
     monkeypatch.setattr(dependencies, "get_optional_user", current_viewer)
     monkeypatch.setattr(database, "get_db", lambda: None)
 
-    def as_role(role, active=True):
-        viewer["user"] = None if role is None else SimpleNamespace(role=SimpleNamespace(value=role), is_active=active)
+    def as_role(role):
+        viewer["user"] = None if role is None else SimpleNamespace(role=SimpleNamespace(value=role), is_active=True)
         return TestClient(app).get("/api/ui/catalog")
     return as_role
 
@@ -458,11 +458,10 @@ def test_without_plugin_route_security_no_plugin_panel_is_offered(app, registere
     assert any("security is not set up" in record.getMessage() for record in caplog.records)
 
 
-@pytest.mark.parametrize("role, active", [(None, True), ("admin", False)])
-def test_without_an_active_account_there_is_no_catalogue(app, signed_in, role, active):
+def test_without_an_account_there_is_no_catalogue(app, signed_in):
     app.state.config = auth(True)
 
-    assert signed_in(role, active).status_code == 401
+    assert signed_in(None).status_code == 401
 
 
 @pytest.mark.parametrize("name, script", [

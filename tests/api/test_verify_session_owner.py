@@ -15,6 +15,7 @@ from fastapi import HTTPException
 from agent_system import app_state
 from agent_system.api import app_context as app_context_mod
 from agent_system.api.app_context import AppContext
+from agent_system.config.models import AgentSystemConfig
 
 pytestmark = pytest.mark.anyio
 
@@ -48,7 +49,7 @@ class _Store:
 @pytest.fixture
 def ctx(monkeypatch):
     monkeypatch.setattr(app_context_mod, "get_background_job_manager", lambda: _NoJobs())
-    return AppContext(app=None, config=None, agent=SimpleNamespace(_session_tracker=_Tracker()),
+    return AppContext(app=None, config=AgentSystemConfig(), agent=SimpleNamespace(_session_tracker=_Tracker()),
                       config_path="", security_enforcer=None)
 
 

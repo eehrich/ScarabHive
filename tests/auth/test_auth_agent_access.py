@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import closing
+from types import SimpleNamespace
 
 import pytest
 
@@ -68,9 +69,9 @@ def test_no_min_role_is_no_gate_and_asks_no_store(monkeypatch):
     assert agent_run_denial(None, "bob", _auth()) is None
 
 
-@pytest.mark.parametrize("auth", [None, AuthConfig(enabled=False)])
-def test_without_auth_there_is_no_role_to_compare(auth, monkeypatch):
+def test_without_auth_there_is_no_role_to_compare(monkeypatch):
     monkeypatch.setattr(database, "_db", _StoreNobodyMayAsk())
+    auth = AuthConfig(enabled=False)
     assert agent_run_denial("admin", None, auth) is None
     assert agent_run_denial("admin", "bob", auth) is None
 
@@ -334,3 +335,16 @@ def test_an_older_account_named_like_the_operator_keeps_its_own_state(store, loc
 def test_an_unreadable_store_keeps_the_operator_itself(monkeypatch, local_process):
     monkeypatch.setattr(database, "_db", _StoreNobodyMayAsk())
     assert operator_account("cli_user", _auth(default_admin_username="root")) == "cli_user"
+
+
+def test_a_name_pattern_minds_upper_and_lower_case_on_every_system():
+    assert agent_access.agent_allowed("Coder", ["Coder*"], [])
+    assert not agent_access.agent_allowed("coder", ["Coder*"], [])
+
+
+@pytest.mark.parametrize("auth, on", [
+    (None, True), (SimpleNamespace(), True), (SimpleNamespace(enabled=None), True), (AuthConfig(enabled=True), True),
+    (AuthConfig(enabled=False), False),
+])
+def test_authentication_is_off_only_where_the_config_says_so(auth, on):
+    assert agent_access.auth_is_on(auth) is on

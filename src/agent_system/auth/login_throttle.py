@@ -9,11 +9,11 @@ guesses at others would reset the address (password spraying). Kept in memory: a
 second process.
 
 Locking an account by failing on purpose is the price of the per-account count: the wait ends by itself after at
-most 15 minutes, and the address count keeps one attacker from trying many accounts. An address counts
-``ADDRESS_FACTOR`` times the failures an account does: behind a proxy the server does not trust (uvicorn's
+most 15 minutes, and the address count keeps one attacker from trying many accounts. An address may fail
+``ADDRESS_FACTOR`` times as often as an account: behind a proxy the server does not trust (uvicorn's
 FORWARDED_ALLOW_IPS: only the loopback by default, so not a proxy in front of the container), or Docker Desktop's
-port forwarding, every client has the same address, and a few people
-mistyping would otherwise hold back everyone's sign-in.
+port forwarding, every client has the same address, and a few people mistyping would otherwise hold back everyone's
+sign-in.
 
 Memory: a failure is forgotten after the quarter hour, the whole table is swept once a minute, an account key
 keeps at most the length a username may have, and past ``MAX_KEYS`` the oldest keys go first.

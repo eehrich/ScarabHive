@@ -79,8 +79,10 @@ in it: handlers read them from `app_state` at call time.
 ### Authentication (`auth/`)
 
 `security.py` (passwords with bcrypt, JWTs, API key hashing),
-`dependencies.py` (`get_current_user`, `require_admin`), `middleware.py`
-(rate limiting, security audit), `enforcement.py` (`EndpointSecurityEnforcer`,
+`dependencies.py` (`get_current_user`, `require_admin`), `request_user.py`
+(who is asking, for every route of the app and of the plugins), `middleware/`
+(rate limiting, security audit, endpoint security), `cross_site.py` (another
+site's page acting through a user's browser), `enforcement.py` (`EndpointSecurityEnforcer`,
 route security from `auth.endpoint_security`; `compile_endpoint_rules` and
 `first_matching_rule` read those rules for it and for the
 `EndpointSecurityMiddleware` alike), `remote_paths.py` (which paths
@@ -207,7 +209,13 @@ restart loses it with the run.
 
 **`GET /events`** takes `task`, `session_id`, `agent` (or `agent_name`),
 `llm_profile`, `request_id`, `force`, `session_title`, `attended` as query
-parameters (`task` is required); `POST /events` takes the same as JSON. `attended` says that a person watches
+parameters (`task` is required); `POST /events` takes the same as JSON. A
+browser follows runs with the GET (an empty `task`) and starts them with the
+POST only: a GET with a task that carries the sign-in cookie, or that a browser
+sent, answers 405, since any website's link could be it. `Sec-Fetch-Mode` counts
+as a browser, and Node's `fetch` sends it as well; with a Bearer token or an
+`X-API-Key` the GET works from there too. Every route that reads
+a JSON body answers 415 when it is not sent as `application/json`. `attended` says that a person watches
 the stream and may be asked (see `request_context.set_run_attended`).
 
 ## 5. How a run travels
@@ -217,7 +225,7 @@ the stream and may be asked (see `request_context.set_run_attended`).
 1. `AppContext.enforce_endpoint_security` -- the route security of
    `auth.endpoint_security` (`EndpointSecurityEnforcer`) -- and
    `AppContext.validate_llm_access` (`auth.llm_security`: may this caller, an
-   anonymous one say, start an LLM run at all).
+   anonymous one say, start an LLM run at all, and how many an hour: 429).
 2. `get_agent_with_overrides` (`api/run_start.py`) picks the agent; an unknown
    name answers 404 (`agent_not_found:<name>`).
 3. `open_session_for_run` -> `SessionService.open_for_run` opens the session
@@ -307,7 +315,7 @@ run ends with a `cancelled` event.
 |------|-----------|-----|
 | **JWT** | `Authorization: Bearer <jwt>` or the HttpOnly `access_token` cookie set at login | Web UI, CLI |
 | **API key** | `X-API-Key: <key>`, or `Authorization: Bearer <key>` (no dots: never a JWT) | Services, OpenAI-compatible clients (`openai_api` plugin) |
-| **None** | `auth.enabled: false` | Local use |
+| **None** | `auth.enabled: false` | Local use: `localhost`, IP addresses and `auth.trusted_hosts` only |
 
 `get_current_user` tries the Bearer header, then the cookie, then the API key.
 `POST /auth/login` answers `{access_token, refresh_token, token_type,
@@ -322,7 +330,7 @@ auth:
   enabled: true
   secret_key: ${JWT_SECRET}
   algorithm: HS256
-  access_token_expire_minutes: 30
+  access_token_expire_minutes: 720
   refresh_token_expire_days: 30
 ```
 

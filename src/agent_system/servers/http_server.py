@@ -23,6 +23,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel
 import uvicorn
 
+from ..auth.cross_site import is_json
 from ..plugins import capabilities
 from ..tools.base import ToolServer
 from .agent.components.tool_invocation import call_server
@@ -85,7 +86,7 @@ def require_call_auth(auth_key: str | None):
         # A browser sends a cross-site POST without a preflight only with a
         # "simple" content type; FastAPI would parse its body as JSON anyway.
         # Requiring application/json forces the preflight, which goes unanswered.
-        if (content_type or "").split(";")[0].strip().lower() != "application/json":
+        if not is_json(content_type):
             raise HTTPException(status_code=415, detail="Content-Type must be application/json")
         if not auth_key:
             if not is_loopback_host(_url_hostname(f"//{host or ''}")):

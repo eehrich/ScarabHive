@@ -7,12 +7,12 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, TYPE_CHECKING
-from urllib.parse import quote
 
 from fastapi import HTTPException, Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from agent_system.auth.middleware.endpoint_security import IDENTITY_SCOPE_KEY, EndpointSecurityMiddleware
+from agent_system.auth.enforcement import log_field
+from agent_system.auth.middleware.endpoint_security import EndpointSecurityMiddleware
 from agent_system.utils.logging import loggable_path, rotating_file_handler
 
 if TYPE_CHECKING:
@@ -21,7 +21,14 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 #: What the audit log sorts a request into; static files are never kept.
-AUDIT_CATEGORIES = ("plugin", "api", "agent", "auth", "tools", "debug", "health", "other")
+AUDIT_CATEGORIES = ("plugin", "api", "agent", "auth", "admin", "tools", "debug", "health", "other")
+#: Path prefix -> category; what fits none is "other". The chat starts its runs with POST /events and its commands
+#: with POST /chat/command.
+_CATEGORY_OF = (
+    ("/plugins/", "plugin"), ("/api/", "api"), ("/run", "agent"), ("/events", "agent"), ("/chat/", "agent"),
+    ("/static/", "static"), ("/favicon", "static"), ("/auth/", "auth"), ("/login", "auth"), ("/admin/", "admin"),
+    ("/tools/", "tools"), ("/debug/", "debug"), ("/health", "health"),
+)
 AUDIT_STATUS_CLASSES = ("2xx", "3xx", "4xx", "5xx")
 #: Where the Security Audit panel reads the log (api/admin_endpoints.py).
 AUDIT_LOG_PATH = "/admin/security/audit"
@@ -32,7 +39,7 @@ def security_audit_logger() -> logging.Logger:
     """The writer of logs/security.log, shared by every auditor in the process.
 
     One handler per process: the endpoint audit and the plugin route audit both
-    write here, and a handler each wrote every line twice.
+    write here, and with a handler each every line would be there twice.
     """
     security_logger = logging.getLogger(AUDIT_LOGGER_NAME)
     if not security_logger.handlers:
@@ -45,22 +52,8 @@ def security_audit_logger() -> logging.Logger:
     return security_logger
 
 
-def log_field(value: Any) -> str:
-    """A value as one field of a security.log line, percent-encoded.
-
-    A decoded path (or a name) may carry a newline, which would forge the next line,
-    or " | user=root", which would forge a field of this one. Normal path characters stay.
-    """
-    return quote(str(value), safe="/:@!$&'()*+,;=[]")
-
-
 class SecurityAuditMiddleware:
-    """
-    Security audit middleware (Pure ASGI implementation).
-
-    Logs every HTTP request (static files aside) to logs/security.log and keeps
-    the latest in memory for the Security Audit panel.
-    """
+    """Logs every HTTP request (static files aside) and keeps the latest in memory for the Security Audit panel."""
 
     _instance: Optional["SecurityAuditMiddleware"] = None
 
@@ -71,13 +64,6 @@ class SecurityAuditMiddleware:
         enabled: bool = True,
         max_memory_entries: int = 1000,
     ):
-        """
-        Args:
-            app: ASGI application
-            auth_config: resolves who sent a request exactly as the endpoint security does
-            enabled: Whether audit logging is enabled
-            max_memory_entries: Maximum entries to keep in memory
-        """
         self.app = app
         self.enabled = enabled
         self._audit_log: List[Dict[str, Any]] = []
@@ -88,7 +74,6 @@ class SecurityAuditMiddleware:
         SecurityAuditMiddleware._instance = self
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        """Process request with audit logging."""
         if scope["type"] != "http" or not self.enabled:
             await self.app(scope, receive, send)
             return
@@ -104,12 +89,7 @@ class SecurityAuditMiddleware:
         response_status = 0
         # Before the route runs: a request that changes its own credentials (DELETE /auth/api-key)
         # is named by what it authenticated with. Reuse any lookup SessionRenewalMiddleware already did.
-        identity = (
-            scope[IDENTITY_SCOPE_KEY]
-            if IDENTITY_SCOPE_KEY in scope
-            else self._identity._extract_user_info(scope)
-        )
-        scope[IDENTITY_SCOPE_KEY] = identity
+        identity = await self._identity.identify(scope)
 
         async def send_wrapper(message: Message) -> None:
             nonlocal response_status
@@ -137,25 +117,7 @@ class SecurityAuditMiddleware:
             )
 
     def _get_category(self, path: str) -> str:
-        """Categorize the endpoint."""
-        if path.startswith("/plugins/"):
-            return "plugin"
-        elif path.startswith("/api/"):
-            return "api"
-        elif path.startswith("/run") or path.startswith("/stream"):
-            return "agent"
-        elif path.startswith("/static/") or path.startswith("/favicon"):
-            return "static"
-        elif path.startswith("/auth/") or path.startswith("/login") or path.startswith("/logout"):
-            return "auth"
-        elif path.startswith("/tools/"):
-            return "tools"
-        elif path.startswith("/debug/"):
-            return "debug"
-        elif path.startswith("/health") or path.startswith("/meta"):
-            return "health"
-        else:
-            return "other"
+        return next((category for prefix, category in _CATEGORY_OF if path.startswith(prefix)), "other")
 
     def _audit_access(
         self,
@@ -168,7 +130,6 @@ class SecurityAuditMiddleware:
         category: str,
         allowed: bool
     ) -> None:
-        """Log endpoint access for auditing."""
         entry = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "path": loggable_path(path),  # the Security Audit panel shows it
@@ -204,9 +165,8 @@ class SecurityAuditMiddleware:
         """The newest ``limit`` kept entries, newest first.
 
         Args:
-            category: only this category (plugin, api, agent, ...)
-            status_classes: only these status classes ("2xx" ... "5xx"); empty for all
-            limit: Maximum entries to return
+            category: one of AUDIT_CATEGORIES; None for all
+            status_classes: of AUDIT_STATUS_CLASSES; empty for all
         """
         return [
             entry for entry in reversed(self._audit_log)
@@ -221,13 +181,8 @@ class SecurityAuditMiddleware:
 
     @classmethod
     def get_instance(cls) -> Optional["SecurityAuditMiddleware"]:
-        """Get the singleton instance."""
+        """The audit of the app this process built last; None without one."""
         return cls._instance
-
-
-def get_security_audit_middleware() -> Optional[SecurityAuditMiddleware]:
-    """Get the global security audit middleware instance."""
-    return SecurityAuditMiddleware.get_instance()
 
 
 def security_audit_log(request: Request) -> SecurityAuditMiddleware:

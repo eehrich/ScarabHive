@@ -35,7 +35,7 @@ PORTS = {"starttls": 587, "ssl": 465, "none": 25}
 COOLDOWN_SECONDS = 120
 PER_DAY = 5
 _DAY = 24 * 3600
-# ponytail: per process, forgotten on restart; a store of its own if requests come from several processes
+# Per process, forgotten on restart.
 _sent: dict[int, list[float]] = {}
 _sent_lock = threading.Lock()  # the sending runs in the thread pool
 
@@ -99,8 +99,8 @@ def reset_link(auth: AuthConfig, token: str) -> str:
 
 
 def reset_mail(auth: AuthConfig, username: str, address: str, link: str) -> EmailMessage:
-    # The default policy: smtplib turns to SMTPUTF8 by itself for an address beyond ASCII, and a sender's name
-    # beyond ASCII is encoded for any server (policy.SMTPUTF8 sent it raw, also to servers without SMTPUTF8).
+    # The default policy, not policy.SMTPUTF8: that one sends a sender's name beyond ASCII raw, also to a server
+    # that cannot take it. For an address beyond ASCII smtplib turns to SMTPUTF8 by itself.
     message = EmailMessage()
     message["From"] = auth.mail.sender
     message["To"] = f"{username} <{address}>"  # a username is letters, digits, _ and -
@@ -120,7 +120,7 @@ def send_reset_link(auth: AuthConfig, db: Any, address: str) -> None:
         user = db.get_user_by_email(address)
         if user is None or not user.is_active or not may_send(user.id):
             return
-        token = reset_token(user, db.token_generation(user.id), auth.password_reset.link_minutes)
+        token = reset_token(user, user.generation, auth.password_reset.link_minutes)
         message = reset_mail(auth, user.username, user.email, reset_link(auth, token))
     except Exception as exc:  # nobody waits for this: the log is the only place to say it
         logger.error("Password reset link for %s not prepared: %s", address, exc)

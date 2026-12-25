@@ -10,6 +10,8 @@
   and gone at the run's next save.
 - GET /events with no task starts nothing: the chat's reconnect URL carries none,
   and an id whose job is gone would have started an empty turn.
+- GET /events with a task starts nothing for a browser: a link on any website
+  sends that request, with the sign-in cookie.
 
 Drives the real build_app with auth ON, signed in as the real accounts of
 data/users.db (read-only), the way tests/app/test_session_resolve_endpoint.py does.
@@ -184,6 +186,52 @@ async def test_a_reconnect_to_a_job_that_is_gone_starts_nothing(app, admin, monk
                                     headers=_headers(admin))
     assert response.status_code == 404, response.text
     assert not started, "a reconnect without a job started a run"
+
+
+@pytest.fixture
+def bobs_token(tmp_path, monkeypatch):
+    """An access token for an account of a user store of the test's own. Named before ``app``, which opens that store."""
+    from agent_system.auth import database
+    from agent_system.auth.models import UserCreate, UserRole
+
+    users = database.UserDatabase(tmp_path / "users.db")
+    monkeypatch.setattr(database, "_db", users)
+    monkeypatch.setattr(database, "setup_database", lambda db_path=None: users)
+    account = users.create_user(UserCreate(username="bob", email="bob@example.com", password="correct-horse",
+                                           role=UserRole.USER))
+    return create_access_token({"sub": "bob", "user_id": account.id, "role": "user"},
+                               secret_key=signing_key(), algorithm="HS256")
+
+
+async def test_a_link_on_another_site_starts_no_run(bobs_token, app, monkeypatch):
+    started = []
+
+    async def run_events(self, task, *args, **kwargs):
+        started.append(task)
+        yield {"type": "final", "summary": "done"}
+        yield {"type": "end"}
+
+    monkeypatch.setattr(Agent, "run_events", run_events)
+    cookie, bearer = {"Cookie": f"access_token={bobs_token}"}, {"Authorization": f"Bearer {bobs_token}"}
+    running, done = await _a_waiting_job(owner="bob")
+    async with _client(app) as client:
+        link = await client.get("/events?task=from+a+link", headers=cookie)
+        form = await client.post("/events", headers={**cookie, "Sec-Fetch-Site": "same-site"},
+                                 json={"task": "from a page on another port"})
+        assert started == [], "a page of another site started a run"
+        assert (link.status_code, form.status_code) == (405, 403), (link.text, form.text)
+
+        # what the shell does with the same cookie: follow a run by GET, start one by POST
+        following = asyncio.create_task(client.get(f"/events?task=&request_id={running}", headers=cookie))
+        await asyncio.sleep(0.2)
+        done.set()
+        followed = await following
+        assert followed.status_code == 200 and '"type": "reconnect"' in followed.text, followed.text
+        posted = await client.post("/events", headers=cookie, json={"task": "from the shell"})
+        # a header no page can set across origins: an API client
+        by_client = await client.get("/events?task=from+a+client", headers=bearer)
+    assert (posted.status_code, by_client.status_code) == (200, 200), (posted.text, by_client.text)
+    assert started == ["from the shell", "from a client"]
 
 
 async def test_a_session_another_users_run_holds_takes_no_message_from_anyone_else(app, user, monkeypatch):

@@ -1,20 +1,8 @@
-"""
-Endpoint Security Enforcement
+"""What the rules of the config ask of a request: the ranking of the roles, the reading of
+``auth.endpoint_security.rules`` and ``auth.anonymous_access``, and the enforcer the app's own routes ask.
 
-Provides centralized security enforcement for API endpoints based on
-configuration rules. This module handles:
-- Endpoint pattern matching against security rules
-- Role-based access control validation
-- Anonymous user handling
-- User context propagation
-
-Usage:
-    from agent_system.auth.enforcement import EndpointSecurityEnforcer
-    
-    enforcer = EndpointSecurityEnforcer(auth_config)
-    policy = enforcer.get_endpoint_policy("POST", "/run")
-    if policy.requires_auth:
-        user = await enforcer.validate_request(request)
+EndpointSecurityMiddleware around the routes and the plugin routes' check (plugins/web_adapter.py) judge by the same
+functions, so no two layers read one rule in two ways.
 """
 
 from __future__ import annotations
@@ -24,6 +12,7 @@ import logging
 import re
 from dataclasses import dataclass
 from typing import Optional, TYPE_CHECKING, Any
+from urllib.parse import quote
 
 from fastapi import HTTPException, Request, status
 
@@ -41,13 +30,25 @@ ROLE_HIERARCHY = {
     "admin": 3,
 }
 
+#: What a request is told (503) that cannot be judged because the account store cannot be read.
+STORE_UNREADABLE_DETAIL = "The account store cannot be read right now; try again"
+
+
+def log_field(value: Any) -> str:
+    """A value a client chose, for a log line: percent-encoded.
+
+    A decoded path (or a name) may carry a newline, which would forge the next line,
+    or " | user=root", which would forge a field of this one. Normal path characters stay.
+    """
+    return quote(str(value), safe="/:@!$&'()*+,;=[]")
+
 
 def role_rank(role: Any) -> int:
     """The role's rank in ROLE_HIERARCHY; 0 for anything that is not a known role.
 
     Takes a name ("Admin", " user") or a UserRole -- a str enum whose str() is
-    "UserRole.ADMIN", so its value is what is ranked. THE ranking every role
-    check makes (the middleware, the enforcer, the agent gate, the plugin routes).
+    "UserRole.ADMIN", so its value is what is ranked. Every role check ranks
+    with this (the middleware, the enforcer, the agent gate, the plugin routes).
     """
     value = getattr(role, "value", role)
     if not isinstance(value, str):
@@ -58,13 +59,13 @@ def role_rank(role: Any) -> int:
 def meets_role(role: Any, min_role: Optional[str]) -> bool:
     """Whether ``role`` is ``min_role`` or above; no ``min_role`` asks for nothing.
 
-    An unknown ``min_role`` ranks 0 and so asks for nothing either, as every
-    check that compared ranks did; the agent gate (agent_access) refuses an
-    unknown required role itself.
+    An unknown ``min_role`` is met by nobody, as in the agent gate (agent_access): it ranks 0, and a misspelt
+    "admin" would let everyone in.
     """
     if not min_role:
         return True
-    return role_rank(role) >= role_rank(min_role)
+    required = role_rank(min_role)
+    return required > 0 and role_rank(role) >= required
 
 
 #: The methods a rule or an allowed endpoint may name in front of its path.
@@ -90,14 +91,8 @@ def split_method_prefix(pattern: str) -> tuple[str, str]:
 def anonymous_may_reach(anonymous_access: "AnonymousAccessConfig", method: str, path: str) -> bool:
     """Whether ``anonymous_access`` lets a visitor without an account call ``method path``.
 
-    THE reading of ``anonymous_access.allowed_endpoints``, for every layer that
-    asks: EndpointSecurityEnforcer (the app's routes), EndpointSecurityMiddleware
-    and the plugin routes' security dependency (plugins/web_adapter.py). An
-    entry names the method it opens ("GET /health"), or none or ``*`` for every
-    method; the path is a glob. The three layers read the list three ways
-    before: the plugin layer took only the last word of an entry and ignored its
-    method, so "GET /plugins/x/data" let an anonymous POST through wherever the
-    plugin layer was the one that decided.
+    An entry of ``allowed_endpoints`` names the method it opens ("GET /health"), or none or ``*`` for every method;
+    the path is a glob.
     """
     if not anonymous_access.enabled:
         return False
@@ -106,7 +101,7 @@ def anonymous_may_reach(anonymous_access: "AnonymousAccessConfig", method: str, 
         allowed_method, allowed_path = split_method_prefix(allowed.strip())
         if allowed_method != "*" and allowed_method != method:
             continue
-        if fnmatch.fnmatch(path, allowed_path):
+        if fnmatch.fnmatchcase(path, allowed_path):  # as the router matches it, on every system
             return True
     return False
 
@@ -117,14 +112,13 @@ def anonymous_meets_role(min_role: Optional[str], default_role: Optional[str], a
     The allowlist waives the sign-in and the role every route asks for by default
     (``default_role``: "user" for the app's routes, plugin_security.default_min_role
     for a plugin's) -- an entry would open nothing otherwise. It does not waive a
-    stronger one that a rule, a plugin override or the plugin's type asks for: an
-    entry such as "GET /plugins/*" let a guest into admin-only plugin types
-    (log_viewer, ssh_control) and "GET /*" into admin routes. Such a role holds
-    against the visitor's own (``anonymous_access.role``).
+    stronger one that a rule, a plugin override or the plugin's type asks for, or
+    "GET /*" would open the admin routes: such a role holds against the visitor's
+    own (``anonymous_access.role``).
     """
     if not min_role:
         return True
-    if role_rank(min_role) <= role_rank(default_role or "user"):
+    if 0 < role_rank(min_role) <= role_rank(default_role or "user"):
         return True
     return meets_role(anonymous_role, min_role)
 
@@ -132,37 +126,16 @@ def anonymous_meets_role(min_role: Optional[str], default_role: Optional[str], a
 def compile_endpoint_rules(
     rules: "list[EndpointSecurityRule]",
 ) -> list[tuple[re.Pattern, str, "EndpointSecurityRule"]]:
-    """Compile endpoint patterns into regex for efficient matching.
-
-    One ``(regex, method, rule)`` per rule, in config order. Both readers of
-    ``endpoint_security.rules`` -- EndpointSecurityEnforcer here and the
-    EndpointSecurityMiddleware in auth/middleware.py -- compile through this,
-    so the two layers cannot read one rule two ways again.
-    """
+    """One ``(regex, method, rule)`` per rule, in config order."""
     compiled_rules: list[tuple[re.Pattern, str, "EndpointSecurityRule"]] = []
 
     for rule in rules:
         pattern = rule.pattern.strip()
 
-        # Parse method prefix if present (e.g., "POST /run")
         method, path_pattern = split_method_prefix(pattern)
 
-        # Convert glob pattern to regex
-        regex_pattern = fnmatch.translate(path_pattern)
-
-        # Only remove \Z for wildcard patterns (to allow prefix matching).
-        # For exact patterns keep \Z — unconditional removal degraded
-        # every exact rule to a prefix match ("GET /" matched ALL paths).
-        # auth/middleware.py fixed this first; the enforcer had its own copy
-        # of this loop until both compiled through here.
-        if '*' in path_pattern or '?' in path_pattern:
-            regex_pattern = regex_pattern.replace(r'\Z', '')
-
-        try:
-            compiled = re.compile(regex_pattern, re.IGNORECASE)
-            compiled_rules.append((compiled, method, rule))
-        except re.error as e:
-            logger.warning(f"Invalid pattern '{pattern}': {e}")
+        # The whole path has to match. "*" takes a "/" too, so "/x/*" covers everything below /x/.
+        compiled_rules.append((re.compile(fnmatch.translate(path_pattern), re.IGNORECASE), method, rule))
     return compiled_rules
 
 
@@ -176,11 +149,9 @@ def first_matching_rule(
     ``method`` is expected upper-case.
     """
     for compiled_pattern, rule_method, rule in compiled_rules:
-        # Check method match
         if rule_method != "*" and rule_method != method:
             continue
 
-        # Check path match
         if compiled_pattern.match(path):
             return rule
     return None
@@ -188,165 +159,74 @@ def first_matching_rule(
 
 @dataclass
 class EndpointPolicy:
-    """Security policy for an endpoint."""
+    """What the rules ask of one request."""
     requires_auth: bool
     min_role: Optional[str]
-    rule_description: Optional[str]
-    matched_pattern: Optional[str]
+    matched_pattern: Optional[str]  # None: no rule, the default policy
 
 
 @dataclass
 class AnonymousUser:
-    """Represents an anonymous (unauthenticated) user.
-    
-    Used when anonymous_access is enabled to provide a consistent
-    user object with limited permissions.
-    """
+    """A visitor without a login, where ``anonymous_access`` is enabled: stands where a User would."""
     username: str = "anonymous"
     role: str = "guest"
     is_active: bool = True
     is_authenticated: bool = False
     id: Optional[int] = None
+    client: str = "unknown"  # the address the request came from: what tells one anonymous caller from another
     
     @property
     def user_id(self) -> str:
-        """Return user identifier for session tracking."""
         return "anonymous"
 
 
-@dataclass
-class UserContext:
-    """User context for request processing.
-    
-    Contains user information and authentication status for
-    propagation through the request lifecycle.
-    """
-    user_id: str
-    username: str
-    role: str
-    is_authenticated: bool
-    is_anonymous: bool = False
-    
-    @classmethod
-    def from_user(cls, user: Any) -> "UserContext":
-        """Create UserContext from a User or AnonymousUser object."""
-        if isinstance(user, AnonymousUser):
-            return cls(
-                user_id="anonymous",
-                username="anonymous",
-                role=user.role,
-                is_authenticated=False,
-                is_anonymous=True,
-            )
-        else:
-            return cls(
-                user_id=str(user.id) if hasattr(user, 'id') else user.username,
-                username=user.username,
-                role=user.role if hasattr(user, 'role') else "user",
-                is_authenticated=True,
-                is_anonymous=False,
-            )
-
-
 class EndpointSecurityEnforcer:
-    """
-    Enforces endpoint security based on configuration rules.
-    
-    This class provides centralized security enforcement by:
-    1. Matching request paths against configured rules
-    2. Determining authentication requirements
-    3. Validating user roles
-    4. Handling anonymous access when permitted
-    
-    Example:
-        enforcer = EndpointSecurityEnforcer(config.auth)
-        policy = enforcer.get_endpoint_policy("POST", "/run")
-        
-        if policy.requires_auth:
-            user = await get_current_user(request)
-            enforcer.validate_role(user, policy.min_role)
-    """
+    """Judges requests by the rules of one ``AuthConfig``."""
     
     def __init__(self, auth_config: "AuthConfig"):
-        """Initialize the enforcer with auth configuration.
-        
-        Args:
-            auth_config: Authentication configuration from config.yaml
-        """
         self.config = auth_config
         self._compiled_patterns: list[tuple[re.Pattern, str, "EndpointSecurityRule"]] = []
         self._compile_patterns()
     
     def _compile_patterns(self) -> None:
-        """Compile endpoint patterns into regex for efficient matching."""
         self._compiled_patterns = compile_endpoint_rules(self.config.endpoint_security.rules)
     
     def get_endpoint_policy(self, method: str, path: str) -> EndpointPolicy:
-        """Get the security policy for an endpoint.
-        
-        Args:
-            method: HTTP method (GET, POST, etc.)
-            path: Request path (e.g., "/run", "/admin/users")
-        
-        Returns:
-            EndpointPolicy with authentication requirements
-        """
-        # Check if auth is disabled entirely
+        """What the first matching rule asks of this method and path, or the default policy."""
         if not self.config.enabled:
             return EndpointPolicy(
                 requires_auth=False,
                 min_role=None,
-                rule_description="Authentication disabled",
                 matched_pattern=None,
             )
         
         method = method.upper()
         
-        # Check configured rules in order
         rule = first_matching_rule(self._compiled_patterns, method, path)
+        if rule is None and path.endswith("/"):
+            # The router answers /login/ with a redirect to /login: whoever may open the page gets it.
+            rule = first_matching_rule(self._compiled_patterns, method, path.rstrip("/") or "/")
         if rule is not None:
             requires_auth = rule.policy == "require_auth"
             return EndpointPolicy(
                 requires_auth=requires_auth,
                 min_role=rule.min_role if requires_auth else None,
-                rule_description=rule.description,
                 matched_pattern=rule.pattern,
             )
         
-        # No rule matched, use default policy
         default_requires_auth = self.config.endpoint_security.default_policy == "require_auth"
         return EndpointPolicy(
             requires_auth=default_requires_auth,
             min_role="user" if default_requires_auth else None,
-            rule_description="Default policy",
             matched_pattern=None,
         )
     
     def is_endpoint_allowed_anonymous(self, method: str, path: str) -> bool:
-        """Check if an endpoint allows anonymous access.
-        
-        This checks the anonymous_access.allowed_endpoints list
-        for endpoints that should be accessible without authentication.
-        
-        Args:
-            method: HTTP method
-            path: Request path
-        
-        Returns:
-            True if anonymous access is allowed for this endpoint
-        """
+        """``anonymous_may_reach`` for this config."""
         return anonymous_may_reach(self.config.anonymous_access, method, path)
     
     def validate_role(self, user: Any, min_role: Optional[str]) -> None:
-        """Validate that a user has the required role.
-        
-        Args:
-            user: User object (User or AnonymousUser)
-            min_role: Minimum required role (None = any authenticated user)
-        
-        Raises:
-            HTTPException: 403 if user lacks required role
-        """
+        """403 unless ``user`` (a User or AnonymousUser) has the role; None asks for none."""
         if min_role is None:
             return
         
@@ -360,89 +240,61 @@ class EndpointSecurityEnforcer:
                 detail=f"Insufficient permissions. Required role: {min_role}",
             )
     
-    def create_anonymous_user(self) -> AnonymousUser:
-        """Create an anonymous user with configured guest role.
-        
-        Returns:
-            AnonymousUser with role from anonymous_access.role config
-        """
-        return AnonymousUser(role=self.config.anonymous_access.role)
+    def create_anonymous_user(self, request: Optional[Request] = None) -> AnonymousUser:
+        """The visitor who sent ``request``, with the role ``anonymous_access.role``."""
+        client = request.scope.get("client") if request is not None else None  # as the rate limiter reads it
+        return AnonymousUser(role=self.config.anonymous_access.role, client=client[0] if client else "unknown")
     
     async def enforce_endpoint_security(
         self,
         request: Request,
         get_user_func,
     ) -> Optional[Any]:
-        """Enforce security for a request and return the user.
-        
-        This is the main entry point for security enforcement.
-        It checks the endpoint policy, validates authentication,
-        and returns the user (or AnonymousUser if permitted).
-        
-        Args:
-            request: FastAPI Request object
-            get_user_func: Async function to get current user from request
-        
-        Returns:
-            User object (User or AnonymousUser)
-        
-        Raises:
-            HTTPException: 401 if authentication required but not provided
-            HTTPException: 403 if user lacks required role
+        """The User who sent the request, an AnonymousUser where a visitor may, None where nobody is asked for.
+
+        ``get_user_func``: async, takes the request; None or a 401 for nobody. Raises 401 without the login the
+        endpoint asks for, 403 without its role, 503 if the account store cannot be read.
         """
         method = request.method
-        path = request.url.path
+        # Not request.url.path: a URL is put together with the Host header, which the client writes.
+        path = request.scope["path"]
+        shown = log_field(path[:200])
         
-        # Get policy for this endpoint
         policy = self.get_endpoint_policy(method, path)
         
         logger.debug(
-            f"[SECURITY] {method} {path} - requires_auth={policy.requires_auth}, "
+            f"[SECURITY] {method} {shown} - requires_auth={policy.requires_auth}, "
             f"min_role={policy.min_role}, pattern={policy.matched_pattern}"
         )
         
-        # If auth not required, still try to get user for context
-        if not policy.requires_auth:
-            try:
-                user = await get_user_func(request)
-                if user:
-                    return user
-            except Exception:
-                pass
-            
-            # No user and not required - allow access
-            if self.config.anonymous_access.enabled:
-                return self.create_anonymous_user()
-            return None
-        
-        # Auth required - try to get user
-        user = None
+        # Also where no login is asked for: the run is the caller's then
         try:
             user = await get_user_func(request)
-        except HTTPException:
-            # Auth failed
-            pass
-        except Exception as e:
-            logger.debug(f"[SECURITY] Error getting user: {e}")
+        except HTTPException as exc:
+            if exc.status_code != status.HTTP_401_UNAUTHORIZED:
+                raise
+            user = None
+        
+        if not policy.requires_auth:
+            if user is None and self.config.anonymous_access.enabled:
+                return self.create_anonymous_user(request)
+            return user
         
         if user is not None:
-            # User authenticated - validate role
             self.validate_role(user, policy.min_role)
             return user
         
-        # No authenticated user - check if anonymous allowed
         if self.is_endpoint_allowed_anonymous(method, path):
-            anonymous = self.create_anonymous_user()
+            anonymous = self.create_anonymous_user(request)
             if not anonymous_meets_role(policy.min_role, "user", anonymous.role):
-                logger.info(f"[SECURITY] Forbidden for anonymous access: {method} {path} requires {policy.min_role}")
+                logger.info(f"[SECURITY] Forbidden for anonymous access: {method} {shown} requires {policy.min_role}")
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail=f"Insufficient permissions. Required role: {policy.min_role}",
                 )
             return anonymous
         
-        # Not allowed - raise 401
-        logger.info(f"[SECURITY] Unauthorized access attempt: {method} {path}")
+        logger.info(f"[SECURITY] Unauthorized access attempt: {method} {shown}")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication required",
@@ -451,15 +303,7 @@ class EndpointSecurityEnforcer:
 
 
 def has_role(user: Any, required_role: str) -> bool:
-    """Check if a user has at least the required role.
-    
-    Args:
-        user: User object
-        required_role: Required role name
-    
-    Returns:
-        True if user has required role or higher
-    """
+    """Whether ``user`` has at least this role; nobody (None) has none."""
     if user is None:
         return False
     

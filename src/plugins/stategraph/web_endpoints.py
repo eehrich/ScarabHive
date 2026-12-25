@@ -20,10 +20,9 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from agent_system.auth.database import get_db
-from agent_system.auth.dependencies import bearer_scheme, get_optional_user
 from agent_system.api.question_routes import question_router
-from agent_system.auth.models import UserRole
+from agent_system.auth.cross_site import is_json
+from agent_system.auth.request_user import require_admin_user
 from agent_system.plugins.schema_router import create_schema_router
 from agent_system.ui.resources import ui_templates
 
@@ -107,19 +106,11 @@ class StateGraphWebEndpoints:
 
     async def _user(self, request: Request) -> Optional[str]:
         """The admin asking (their username), or None when the app runs without auth; anyone else is refused."""
-        auth = getattr(getattr(request.app.state, "config", None), "auth", None)
-        if auth is not None and not auth.enabled:
-            return None
-        user = await get_optional_user(request, await bearer_scheme(request), request.headers.get("X-API-Key"),
-                                       get_db())
-        if user is None or not user.is_active:
-            raise HTTPException(status_code=401, detail="Not authenticated")
-        if user.role != UserRole.ADMIN:
-            raise HTTPException(status_code=403, detail="State machines run Python on the server: admins only")
-        return user.username
+        user = await require_admin_user(request, "State machines run Python on the server: admins only")
+        return None if user is None else user.username
 
     async def _body(self, request: Request) -> dict[str, Any]:
-        if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
+        if not is_json(request.headers.get("content-type")):
             raise HTTPException(status_code=415, detail="Send the request as JSON")
         try:
             body = await request.json()

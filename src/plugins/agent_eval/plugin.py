@@ -24,6 +24,11 @@ class AgentEvalPlugin(SchemaBasedPluginWebInterface):
     def get_web_router(self):
         return self.web_endpoints.get_web_router()
 
+    def get_security_config(self) -> dict:
+        """Admins only, under any instance name: a suite's runs execute commands. config/security.yaml's rule matches
+        the name ``agent_eval`` alone (PluginWebRegistry.effective_policy)."""
+        return {"min_role": "admin"}
+
     def get_static_assets(self) -> Path:
         """The panel's script, served under /plugins/<name>/static/."""
         return Path(__file__).parent / "static"

@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import re
 import smtplib
+import sqlite3
+from contextlib import closing
 import asyncio
 from types import SimpleNamespace
 
@@ -131,7 +133,7 @@ def test_a_link_for_an_account_made_inactive_since_sets_nothing(client, db, mail
 
 def test_an_expired_link_or_a_login_token_sets_nothing(client, db):
     alice = db.get_user_by_username("alice")
-    expired = password_reset.reset_token(alice, db.token_generation(alice.id), minutes=-1)
+    expired = password_reset.reset_token(alice, alice.generation, minutes=-1)
     login = create_access_token({"sub": "alice", "user_id": alice.id, "role": "user", "gen": 0, "uid": alice.id})
 
     assert set_password(client, expired).status_code == 400
@@ -177,6 +179,7 @@ async def test_the_login_page_offers_forgot_password_only_where_a_mail_can_go_ou
 
     app = build_app()
     app.state.config = app.state.config.model_copy(update={"auth": auth})
+    app.state.auth_config = auth
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         page = await client.get("/login")
 
@@ -202,7 +205,7 @@ def test_a_link_sent_before_the_address_changed_sets_nothing(client, db, mails):
 
 def test_neither_the_signing_key_nor_another_purpose_makes_a_reset_token(client, db):
     alice = db.get_user_by_username("alice")
-    claims = password_reset.read_reset_token(password_reset.reset_token(alice, db.token_generation(alice.id), 30))
+    claims = password_reset.read_reset_token(password_reset.reset_token(alice, alice.generation, 30))
     assert claims is not None, "fixture: a real token does not read"
     _, generation, print_ = claims
     good = {"purpose": password_reset.PURPOSE, "uid": alice.id, "gen": generation, "fp": print_}
@@ -276,3 +279,21 @@ def test_an_account_gets_a_few_mails_a_day_at_most(client, mails, monkeypatch):
         ask(client)
 
     assert len(mails) == password_reset.PER_DAY
+
+
+def test_the_link_is_mailed_whatever_case_the_address_is_typed_in(client, db, mails):
+    db.create_user(UserCreate(username="dora", email="Dora@Example.com", password=OLD, role=UserRole.USER))
+    ask(client, email="DORA@example.com")
+    assert [message["To"] for _, message in mails] == ["dora <dora@example.com>"]
+
+
+def test_of_two_old_accounts_under_one_address_the_one_spelt_so_gets_the_link(client, db, mails):
+    """An older store took addresses that differ only in case for two."""
+    for name in ("erin", "erin2"):
+        db.create_user(UserCreate(username=name, email=f"{name}@example.com", password=OLD, role=UserRole.USER))
+    with closing(sqlite3.connect(db.db_path)) as conn, conn:
+        conn.execute("DROP INDEX idx_email_nocase")
+        conn.execute("UPDATE users SET email = 'Erin@example.com' WHERE username = 'erin2'")
+    ask(client, email="Erin@example.com")
+    ask(client, email="erin@example.com")
+    assert [message["To"] for _, message in mails] == ["erin2 <Erin@example.com>", "erin <erin@example.com>"]

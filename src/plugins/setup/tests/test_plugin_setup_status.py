@@ -4,7 +4,9 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -382,6 +384,18 @@ class TestTheAdminsPassword:
         result = self.status_of(users, username="root", password="MyPrivate-Secret-77")
 
         assert (result["admin"], result["default_admin_password"]) == ("root", True), result
+
+    def test_a_store_no_server_of_this_version_has_opened_yet_is_read_as_it_is(self, users, monkeypatch):
+        """Without the table of the password generations, and reading creates none: the setup changes no account."""
+        self.add(users, "admin", "admin123")
+        with closing(sqlite3.connect(users.db_path)) as conn, conn:
+            conn.execute("DROP TABLE token_generations")
+        from agent_system.auth import database
+        monkeypatch.setattr(database, "_db", None)  # asked outside the API: no store of this process is open
+
+        assert self.status_of(users)["default_admin_password"] is True
+        with closing(sqlite3.connect(users.db_path)) as conn:
+            assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'token_generations'").fetchall()
 
     def test_a_changed_password_is_seen(self, users):
         self.add(users, "admin", "a-long-own-password")

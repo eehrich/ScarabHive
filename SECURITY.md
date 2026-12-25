@@ -137,7 +137,14 @@ inherited one.
 Remaining limits:
 
 - Without `auth.enabled` there are no roles and no gate; the server logs the
-  gated agents it cannot enforce at start.
+  gated agents it cannot enforce at start. Everyone who reaches the port is the
+  owner. A browser's requests from other sites' pages are refused, and so are
+  host names that are neither `localhost`, an IP address nor listed in
+  `auth.trusted_hosts`; over plain HTTP to another machine a browser does not
+  say that a link came from elsewhere, so a link is not told apart there. The
+  other way round, `GET /events` with a task is refused (405) to any client that
+  sends `Sec-Fetch-Mode` as a browser does, Node's `fetch` among them: use
+  `POST /events`.
 - `agent-cli` and `agent-run` are local and trusted: their default user
   `cli_user` passes every gate there (not in the API, and not while an account
   of that name exists).
@@ -168,8 +175,9 @@ Remaining limits:
   (`auth.access_token_expire_minutes`, `auth.session_max_days`). The session
   cookie is HttpOnly, SameSite=Lax and Secure over HTTPS (`auth.cookie_secure:
   auto`; behind a reverse proxy it reads `X-Forwarded-Proto`). Ten failed
-  sign-ins a minute from one address or for one account make the next try wait
-  (`auth.login_attempts_per_minute`).
+  sign-ins a minute for one account, or fifty from one address, make the next
+  try wait (`auth.login_attempts_per_minute`; an address may fail five times as
+  often).
 - `auth.cors_origins` is empty: no other origin's page reads an answer. List
   only the origins of a front end you serve elsewhere.
 - `POST /auth/register` is off: an admin creates the accounts. Switched on

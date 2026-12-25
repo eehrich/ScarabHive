@@ -28,6 +28,9 @@ class ReadOnlyUsers(database.UserDatabase):
     """A users.db read and never set up: UserDatabase's own __init__ writes its schema into
     the file, and its connection creates one where there is none."""
 
+    #: Without the token generations: a file from before that table stays readable, and nobody signs in here.
+    _ACCOUNTS = "SELECT u.*, 0 AS generation FROM users u"
+
     def __init__(self, path: Path) -> None:  # no super().__init__: that writes
         self.db_path = path
 

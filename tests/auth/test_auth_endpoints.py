@@ -6,8 +6,6 @@ and authentication middleware.
 """
 
 import pytest
-import tempfile
-from pathlib import Path
 from datetime import timedelta
 
 from fastapi import FastAPI
@@ -31,12 +29,9 @@ def reset_global_db():
 
 
 @pytest.fixture
-def temp_db():
+def temp_db(tmp_path):
     """Create a temporary database for testing."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        db_path = Path(tmpdir) / "test_auth_endpoints.db"
-        db = setup_database(db_path)
-        yield db
+    return setup_database(tmp_path / "test_auth_endpoints.db")
 
 
 @pytest.fixture

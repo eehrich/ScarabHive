@@ -1750,6 +1750,7 @@
         },
         "max_requests_per_hour_anonymous": {
           "default": 0,
+          "minimum": 0,
           "title": "Max Requests Per Hour Anonymous",
           "type": "integer"
         }

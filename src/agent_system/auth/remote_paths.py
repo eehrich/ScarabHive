@@ -5,7 +5,7 @@ would otherwise offer everything else to the network too: the login, the
 self-registration, every agent. ``network.remote_paths`` names what a remote
 client may reach; everything else answers it 404, before any other layer
 sees the request. Clients on this machine (loopback) are not affected.
-Unset, nothing is restricted (the API's behaviour before this setting).
+Unset, nothing is restricted.
 
 The client is the ASGI scope's: the direct peer, or what a proxy on loopback
 forwards (uvicorn trusts forwarded headers from 127.0.0.1 only). "This machine"

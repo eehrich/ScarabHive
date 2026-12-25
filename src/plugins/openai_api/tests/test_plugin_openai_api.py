@@ -490,7 +490,7 @@ def build(tmp_path, *agents: Any, hidden: tuple[str, ...] = (), unbuilt: tuple[s
                                                                  **config))
     app = FastAPI()
     app.state.tool_registry = Registry(list(agents), hidden, unbuilt)
-    app.state.config = None  # no auth: every caller is "anonymous"
+    app.state.config = SimpleNamespace(auth=SimpleNamespace(enabled=False))  # every caller is "anonymous"
     app.include_router(plugin.get_web_router())
     return app, plugin
 

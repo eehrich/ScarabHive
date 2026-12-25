@@ -74,7 +74,7 @@ def test_an_admin_lists_every_account_without_credentials(db):
     ("nobody", 401),
     ("a user", 403),
     ("a user whose token claims admin", 403),
-    ("an inactive admin", 403),
+    ("an inactive admin", 401),
     ("a refresh token", 401),
     ("a deleted admin", 401),
     ("an admin's API key", 401),
@@ -218,7 +218,7 @@ def test_an_admin_removes_a_users_data_and_the_account_stays(db, tmp_path, monke
 def test_creating_validates_and_answers_without_credentials(db):
     web = client()
     new = {"username": "carol", "email": "carol@example.com", "password": PASSWORD, "full_name": "Carol", "role": "guest",
-           "is_active": False, "hashed_password": "$2b$12$forged", "api_key": "forged"}
+           "is_active": False}
     created = web.post("/plugins/user_management/users", headers=as_user("root"), json=new)
     assert created.status_code == 200 and set(created.json()) == PUBLIC and created.json()["has_api_key"] is False
     carol = db.get_user_by_username("carol")
@@ -233,6 +233,8 @@ def test_creating_validates_and_answers_without_credentials(db):
         "role in capitals": ({**new, "username": "dave", "email": "d@example.com", "role": "ADMIN"}, 422),
         "bad email": ({**new, "username": "dave", "email": "not-an-email"}, 422),
         "bad username": ({**new, "username": "da ve", "email": "d@example.com"}, 422),
+        "a hash of its own": ({**new, "username": "dave", "email": "d@example.com", "hashed_password": "$2b$12$forged"}, 422),
+        "a key of its own": ({**new, "username": "dave", "email": "d@example.com", "api_key": "forged"}, 422),
     }
     for name, (body, status) in refused.items():
         assert web.post("/plugins/user_management/users", headers=as_user("root"), json=body).status_code == status, name

@@ -7,13 +7,17 @@
 from __future__ import annotations
 
 import logging
+import os
 import sqlite3
+import subprocess
+import sys
 from contextlib import closing, contextmanager
+from pathlib import Path
 
 import pytest
 
 from agent_system.auth import agent_access, database
-from agent_system.auth.enforcement import has_role, meets_role, role_rank
+from agent_system.auth.enforcement import anonymous_meets_role, has_role, meets_role, role_rank
 from agent_system.auth.models import USERNAME_RE, UserCreate, UserRegister, UserRole, UserSelfUpdate, UserUpdate
 from agent_system.config.models import AuthConfig
 from agent_system.paths import DATA_DIR_ENV
@@ -155,6 +159,138 @@ def test_the_account_name_pattern_is_what_creating_one_accepts(name, ok):
         created = False
     if name != "alice\n":
         assert created is ok
+
+
+# -- one address in any case ------------------------------------------------------
+
+def test_an_account_is_found_by_its_address_in_any_case(tmp_path):
+    users = database.UserDatabase(tmp_path / "users.db")
+    carl = users.create_user(_new("carl", "Carl@Example.com"))
+    for typed in ("Carl@Example.com", "carl@example.com", "CARL@EXAMPLE.COM"):
+        found = users.get_user_by_email(typed)
+        assert found and found.id == carl.id, typed
+    anne = users.create_user(_new("anne", "\u00c4nne@example.com"))  # the store's own NOCASE knows ASCII only
+    found = users.get_user_by_email("\u00e4nne@example.com")
+    assert found and found.id == anne.id
+    with pytest.raises(ValueError, match="already exists"):
+        users.create_user(_new("carl2", "cARL@example.com"))
+    with closing(sqlite3.connect(users.db_path)) as conn, pytest.raises(sqlite3.IntegrityError):
+        conn.execute("INSERT INTO users (username, email, hashed_password, created_at) "
+                     "VALUES ('carl2', 'CARL@example.com', 'x', '2026-01-01')")
+
+
+def _store_with(path, *accounts) -> None:
+    """A store as an older version left it: addresses as typed, no index over them, no token generations."""
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("""CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL,
+                        email TEXT UNIQUE NOT NULL, full_name TEXT, hashed_password TEXT NOT NULL,
+                        api_key TEXT UNIQUE, is_active INTEGER NOT NULL DEFAULT 1,
+                        role TEXT NOT NULL DEFAULT 'user', created_at TEXT NOT NULL, updated_at TEXT,
+                        last_login TEXT)""")
+        for name, email in accounts:
+            conn.execute("INSERT INTO users (username, email, hashed_password, created_at) VALUES (?, ?, 'x', ?)",
+                         (name, email, "2026-01-01T00:00:00+00:00"))
+        conn.commit()
+
+
+def test_addresses_of_an_older_store_are_found_and_twins_among_them_kept_apart(tmp_path, caplog):
+    _store_with(tmp_path / "users.db", ("one", "Dana@example.com"), ("two", "dana@example.com"),
+                ("three", "Eve@example.com"))
+    with caplog.at_level(logging.WARNING, logger="agent_system.auth.database"):
+        users = database.UserDatabase(tmp_path / "users.db")
+    assert any("email addresses that differ only in case" in r.message for r in caplog.records)
+    assert users.get_user_by_email("Dana@example.com").username == "one"
+    assert users.get_user_by_email("dana@example.com").username == "two"
+    assert users.get_user_by_email("eve@example.com").username == "three"
+
+
+def test_an_address_taken_while_an_account_changes_to_it_is_a_value_error(tmp_path, monkeypatch):
+    users = database.UserDatabase(tmp_path / "users.db")
+    users.create_user(_new("alice", "a@example.com"))
+    bob = users.create_user(_new("bob", "b@example.com"))
+    monkeypatch.setattr(users, "get_user_by_email", lambda email: None)  # the check missed it
+    with pytest.raises(ValueError, match="Email 'a@example.com' already exists"):
+        users.update_user(bob.id, UserUpdate(email="a@example.com"))
+
+
+# -- the name of whoever runs the server without a login ----------------------------
+
+@pytest.mark.parametrize("name", ["local", "Local", "anonymous", "cli_user"])
+def test_no_account_takes_the_name_records_without_a_login_are_kept_under(tmp_path, name):
+    with pytest.raises(ValueError, match="reserved"):
+        database.UserDatabase(tmp_path / "users.db").create_user(_new(name, "x@example.com"))
+
+
+# -- reading beside a writer --------------------------------------------------------
+
+def test_a_lookup_does_not_wait_for_a_process_that_writes(tmp_path, monkeypatch):
+    users = database.UserDatabase(tmp_path / "users.db")
+    users.create_user(_new("alice", "a@example.com"))
+    connect = sqlite3.connect
+    monkeypatch.setattr(database.sqlite3, "connect", lambda *args, **kw: connect(*args, **{**kw, "timeout": 0}))
+    with closing(connect(users.db_path, isolation_level=None)) as writer:
+        writer.execute("BEGIN EXCLUSIVE")
+        writer.execute("UPDATE users SET full_name = 'x'")
+        assert users.get_user_by_username("alice").full_name is None
+        writer.execute("ROLLBACK")
+
+
+def test_a_store_on_a_disk_without_a_write_ahead_log_works_all_the_same(tmp_path, monkeypatch, caplog):
+    connect = sqlite3.connect
+
+    class NoSharedMemory(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if "journal_mode" in sql:
+                raise sqlite3.OperationalError("locking protocol")
+            return super().execute(sql, *args)
+
+    monkeypatch.setattr(database.sqlite3, "connect", lambda *args, **kw: connect(*args, **kw, factory=NoSharedMemory))
+    with caplog.at_level(logging.WARNING, logger="agent_system.auth.database"):
+        users = database.UserDatabase(tmp_path / "users.db")
+    users.create_user(_new("alice", "a@example.com"))
+    assert users.get_user_by_username("alice")
+    assert any("without a write-ahead log" in r.message for r in caplog.records)
+
+
+@pytest.mark.parametrize("journal", ["delete", "wal"])
+def test_a_store_that_cannot_be_written_opens_without_what_it_lacks(tmp_path, monkeypatch, caplog, journal):
+    """Read-only on purpose, or a disk mounted so: an update that wants a new index must not keep the server down."""
+    path = tmp_path / "users.db"
+    users = database.UserDatabase(path)
+    users.create_user(_new("alice", "a@example.com"))
+    del users  # closes the connection it keeps
+    connect = sqlite3.connect
+    with closing(connect(path)) as conn:
+        assert conn.execute(f"PRAGMA journal_mode = {journal}").fetchone() == (journal,)
+        conn.execute("DROP INDEX idx_email_nocase")
+        conn.execute("DROP INDEX idx_username_nocase")
+
+    monkeypatch.setattr(database.sqlite3, "connect",
+                        lambda *args, **kw: connect(f"{path.as_uri()}?mode=ro", uri=True, **kw))
+    with caplog.at_level(logging.WARNING, logger="agent_system.auth.database"):
+        users = database.UserDatabase(path)
+    assert users.get_user_by_email("A@example.com").username == "alice"
+    said = [r.getMessage() for r in caplog.records if "readonly" in r.getMessage()]
+    assert any("email addresses" in line for line in said) and any("usernames" in line for line in said), caplog.text
+
+
+# -- roles nobody has ---------------------------------------------------------------
+
+@pytest.mark.parametrize("role", ["guest", "user", "admin"])
+def test_a_misspelt_role_in_a_rule_lets_nobody_in(role):
+    assert not meets_role(role, "admn")
+    assert not anonymous_meets_role("admn", "user", role)
+
+
+# -- what loads with it -------------------------------------------------------------
+
+def test_the_agent_gate_loads_no_web_framework():
+    """The command line and every sub-agent ask it; the package used to pull in the routes' dependencies."""
+    code = ("import sys, agent_system.auth.agent_access, agent_system.auth.database\n"
+            "print(sorted({'fastapi', 'agent_system.auth.dependencies'} & set(sys.modules)))")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120,
+                          env={**os.environ, "PYTHONPATH": str(Path(database.__file__).parents[2])})
+    assert done.stdout.strip() == "[]", done.stdout + done.stderr
 
 
 # -- full names ------------------------------------------------------------------

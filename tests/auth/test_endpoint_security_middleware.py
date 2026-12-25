@@ -13,6 +13,7 @@ from agent_system.auth.middleware import (
     EndpointSecurityMiddleware,
     ROLE_HIERARCHY,
 )
+from agent_system.auth.enforcement import meets_role
 from agent_system.config.models import (
     AuthConfig,
     AnonymousAccessConfig,
@@ -45,6 +46,12 @@ def account_token(accounts, name: str, role: str = "user", secret: str = "test-s
     """An access token as login signs it: name, the account's id, role."""
     from jose import jwt
     return jwt.encode({"sub": name, "user_id": accounts(name, role), "role": role, **claims}, secret, algorithm="HS256")
+
+
+def policy_of(middleware, method: str, path: str) -> tuple:
+    """What the middleware asks of a request: (requires_auth, min_role, pattern)."""
+    policy = middleware._enforcer.get_endpoint_policy(method, path)
+    return policy.requires_auth, policy.min_role, policy.matched_pattern or "default"
 
 
 class TestRoleHierarchyMiddleware:
@@ -102,7 +109,7 @@ class TestEndpointSecurityMiddlewareInit:
         app = AsyncMock()
         middleware = EndpointSecurityMiddleware(app, auth_config)
         
-        assert len(middleware._compiled_patterns) == 4
+        assert len(middleware._enforcer._compiled_patterns) == 4
     
     def test_middleware_parses_method_prefix(self, auth_config):
         """Middleware should parse method prefix from patterns."""
@@ -110,7 +117,7 @@ class TestEndpointSecurityMiddlewareInit:
         middleware = EndpointSecurityMiddleware(app, auth_config)
         
         # Check that methods were extracted correctly
-        methods = [m for _, m, _ in middleware._compiled_patterns]
+        methods = [m for _, m, _ in middleware._enforcer._compiled_patterns]
         assert "GET" in methods  # "GET /public"
         assert "*" in methods    # "* /admin/*"
         assert "POST" in methods # "POST /run"
@@ -165,55 +172,55 @@ class TestEndpointSecurityMiddlewarePatternMatching:
     
     def test_exact_match_root(self, middleware):
         """Exact match for root should not match other paths."""
-        requires_auth, min_role, pattern = middleware._get_endpoint_policy("GET", "/")
+        requires_auth, min_role, pattern = policy_of(middleware, "GET", "/")
         assert not requires_auth
         assert min_role is None
         assert pattern == "GET /"
         
         # /debug should NOT match "GET /" - it should match /debug/* rule
-        requires_auth, min_role, pattern = middleware._get_endpoint_policy("GET", "/debug")
+        requires_auth, min_role, pattern = policy_of(middleware, "GET", "/debug")
         # Falls through to default since /debug doesn't match /debug/*
         assert requires_auth
     
     def test_wildcard_pattern(self, middleware):
         """Wildcard patterns should match subpaths."""
-        requires_auth, min_role, pattern = middleware._get_endpoint_policy("GET", "/public/css/style.css")
+        requires_auth, min_role, pattern = policy_of(middleware, "GET", "/public/css/style.css")
         assert not requires_auth
         assert pattern == "GET /public/*"
         
-        requires_auth, min_role, pattern = middleware._get_endpoint_policy("GET", "/public/anything")
+        requires_auth, min_role, pattern = policy_of(middleware, "GET", "/public/anything")
         assert not requires_auth
     
     def test_admin_wildcard_any_method(self, middleware):
         """* /admin/* should match any method."""
         for method in ["GET", "POST", "PUT", "DELETE", "PATCH"]:
-            requires_auth, min_role, pattern = middleware._get_endpoint_policy(method, "/admin/users")
+            requires_auth, min_role, pattern = policy_of(middleware, method, "/admin/users")
             assert requires_auth
             assert min_role == "admin"
     
     def test_method_specific_rule(self, middleware):
         """Method-specific rules should only match that method."""
         # POST /run matches
-        requires_auth, min_role, pattern = middleware._get_endpoint_policy("POST", "/run")
+        requires_auth, min_role, pattern = policy_of(middleware, "POST", "/run")
         assert requires_auth
         assert min_role == "user"
         assert pattern == "POST /run"
         
         # GET /run falls to default
-        requires_auth, min_role, pattern = middleware._get_endpoint_policy("GET", "/run")
+        requires_auth, min_role, pattern = policy_of(middleware, "GET", "/run")
         assert requires_auth
         assert pattern == "default"
     
     def test_exact_match_docs(self, middleware):
         """GET /docs should match exactly, not /docs/anything."""
-        requires_auth, min_role, pattern = middleware._get_endpoint_policy("GET", "/docs")
+        requires_auth, min_role, pattern = policy_of(middleware, "GET", "/docs")
         assert requires_auth
         assert min_role == "admin"
         assert pattern == "GET /docs"
     
     def test_default_policy_fallback(self, middleware):
         """Unknown endpoints should use default policy."""
-        requires_auth, min_role, pattern = middleware._get_endpoint_policy("GET", "/unknown/path")
+        requires_auth, min_role, pattern = policy_of(middleware, "GET", "/unknown/path")
         assert requires_auth
         assert min_role == "user"  # default
         assert pattern == "default"
@@ -235,59 +242,60 @@ class TestEndpointSecurityMiddlewareRoleCheck:
     
     def test_check_role_guest_for_guest(self, middleware):
         """Guest should have guest role."""
-        assert middleware._check_role("guest", "guest")
+        assert meets_role("guest", "guest")
     
     def test_check_role_guest_for_user(self, middleware):
         """Guest should NOT have user role."""
-        assert not middleware._check_role("guest", "user")
+        assert not meets_role("guest", "user")
     
     def test_check_role_guest_for_admin(self, middleware):
         """Guest should NOT have admin role."""
-        assert not middleware._check_role("guest", "admin")
+        assert not meets_role("guest", "admin")
     
     def test_check_role_user_for_guest(self, middleware):
         """User should have guest role (hierarchy)."""
-        assert middleware._check_role("user", "guest")
+        assert meets_role("user", "guest")
     
     def test_check_role_user_for_user(self, middleware):
         """User should have user role."""
-        assert middleware._check_role("user", "user")
+        assert meets_role("user", "user")
     
     def test_check_role_user_for_admin(self, middleware):
         """User should NOT have admin role."""
-        assert not middleware._check_role("user", "admin")
+        assert not meets_role("user", "admin")
     
     def test_check_role_admin_for_all(self, middleware):
         """Admin should have all roles."""
-        assert middleware._check_role("admin", "guest")
-        assert middleware._check_role("admin", "user")
-        assert middleware._check_role("admin", "admin")
+        assert meets_role("admin", "guest")
+        assert meets_role("admin", "user")
+        assert meets_role("admin", "admin")
     
     def test_check_role_none_min_role(self, middleware):
         """None min_role should always pass."""
-        assert middleware._check_role("guest", None)
-        assert middleware._check_role("user", None)
-        assert middleware._check_role("admin", None)
+        assert meets_role("guest", None)
+        assert meets_role("user", None)
+        assert meets_role("admin", None)
     
     def test_check_role_none_user_role(self, middleware):
         """None user role should always fail."""
-        assert not middleware._check_role(None, "guest")
-        assert not middleware._check_role(None, "user")
-        assert not middleware._check_role(None, "admin")
+        assert not meets_role(None, "guest")
+        assert not meets_role(None, "user")
+        assert not meets_role(None, "admin")
     
     def test_check_role_case_insensitive(self, middleware):
         """Role check should be case insensitive."""
-        assert middleware._check_role("ADMIN", "admin")
-        assert middleware._check_role("Admin", "ADMIN")
-        assert middleware._check_role("USER", "user")
+        assert meets_role("ADMIN", "admin")
+        assert meets_role("Admin", "ADMIN")
+        assert meets_role("USER", "user")
     
     def test_check_role_unknown_role(self, middleware):
         """Unknown roles should have level 0."""
         # Unknown user role vs known min_role
-        assert not middleware._check_role("unknown", "guest")
+        assert not meets_role("unknown", "guest")
         
-        # Known user role vs unknown min_role (min_role level = 0, so user passes)
-        assert middleware._check_role("user", "unknown")
+        # An unknown min_role (a misspelt one) lets nobody in
+        assert not meets_role("user", "unknown")
+        assert not meets_role("admin", "unknown")
 
 
 class TestEndpointSecurityMiddlewareJWTExtraction:
@@ -1071,19 +1079,19 @@ class TestEndpointSecurityMiddlewareSecurityVectors:
     def test_role_case_manipulation_attack(self, middleware):
         """Attackers should not bypass role check with case manipulation."""
         # Case variations of admin should all work (case-insensitive)
-        assert middleware._check_role("ADMIN", "admin")
-        assert middleware._check_role("Admin", "admin")
-        assert middleware._check_role("admin", "admin")
+        assert meets_role("ADMIN", "admin")
+        assert meets_role("Admin", "admin")
+        assert meets_role("admin", "admin")
         
         # User trying to become admin - should NEVER work regardless of case
-        assert not middleware._check_role("user", "admin")
-        assert not middleware._check_role("USER", "admin")
-        assert not middleware._check_role("User", "admin")
-        assert not middleware._check_role("user", "ADMIN")
+        assert not meets_role("user", "admin")
+        assert not meets_role("USER", "admin")
+        assert not meets_role("User", "admin")
+        assert not meets_role("user", "ADMIN")
         
         # User can access user-level endpoints
-        assert middleware._check_role("user", "user")
-        assert middleware._check_role("USER", "user")
+        assert meets_role("user", "user")
+        assert meets_role("USER", "user")
     
     def test_none_algorithm_attack(self, middleware):
         """Tokens with 'none' algorithm should be rejected."""
@@ -1128,80 +1136,6 @@ class TestEndpointSecurityMiddlewareSecurityVectors:
             if username is not None:
                 assert role != "admin"
     
-    def test_path_traversal_with_dotdot(self, middleware):
-        """Path traversal with .. should be normalized."""
-        # /admin/../public should normalize to /public (which is allowed)
-        requires_auth, min_role, pattern = middleware._get_endpoint_policy(
-            "GET", "/admin/../public/file.txt"
-        )
-        assert not requires_auth  # Should match /public/* after normalization
-    
-    def test_path_traversal_to_admin(self, middleware):
-        """Path traversal trying to access admin should be blocked."""
-        # /public/../admin/users should normalize to /admin/users
-        requires_auth, min_role, pattern = middleware._get_endpoint_policy(
-            "GET", "/public/../admin/users"
-        )
-        assert requires_auth
-        assert min_role == "admin"
-    
-    def test_url_encoded_path_traversal(self, middleware):
-        """URL-encoded path traversal should be normalized."""
-        # %2e%2e is URL-encoded ..
-        requires_auth, min_role, pattern = middleware._get_endpoint_policy(
-            "GET", "/public/%2e%2e/admin/users"
-        )
-        assert requires_auth
-        assert min_role == "admin"
-    
-    def test_double_slash_normalization(self, middleware):
-        """Double slashes should be normalized."""
-        requires_auth, min_role, pattern = middleware._get_endpoint_policy(
-            "GET", "/admin//users"
-        )
-        assert requires_auth
-        assert min_role == "admin"
-    
-    def test_dot_segment_normalization(self, middleware):
-        """Single dot segments should be normalized."""
-        requires_auth, min_role, pattern = middleware._get_endpoint_policy(
-            "GET", "/admin/./users"
-        )
-        assert requires_auth
-        assert min_role == "admin"
-    
-    @pytest.mark.asyncio
-    async def test_path_traversal_attack(self, middleware):
-        """Path traversal should not bypass security."""
-        app = AsyncMock()
-        middleware.app = app
-        
-        attack_paths = [
-            "/admin/../public",
-            "/public/../admin/users",
-            "/admin/./users",
-            "/admin//users",
-        ]
-        
-        for path in attack_paths:
-            scope = {
-                "type": "http",
-                "path": path,
-                "method": "GET",
-                "headers": [],
-                "query_string": b"",
-            }
-            receive = AsyncMock()
-            send = AsyncMock()
-            app.reset_mock()
-            
-            await middleware(scope, receive, send)
-            
-            # If path contains /admin/, it should require auth
-            if "/admin" in path.replace("..", ""):
-                # Either blocked (401) or requires the rule check
-                pass
-    
     def test_jwt_tampering_attack(self, middleware, accounts):
         """Tampered JWT should be rejected."""
         # Create valid token
@@ -1234,71 +1168,54 @@ class TestEndpointSecurityMiddlewareSecurityVectors:
         assert role is None
 
 
-class TestPathNormalization:
-    """Tests for path normalization security feature."""
-    
+class TestThePathIsJudgedAsTheRouterMatchesIt:
+    """Decoded once more or resolved, a request would pass under one route's rule and run another route."""
+
     @pytest.fixture
-    def middleware(self) -> EndpointSecurityMiddleware:
-        """Create middleware."""
-        config = AuthConfig(
-            enabled=True,
-            secret_key="test-secret-key",
-            algorithm="HS256",
-        )
-        app = AsyncMock()
-        return EndpointSecurityMiddleware(app, config)
-    
-    def test_normalize_simple_path(self, middleware):
-        """Simple paths should remain unchanged."""
-        assert middleware._normalize_path("/admin/users") == "/admin/users"
-        assert middleware._normalize_path("/") == "/"
-        assert middleware._normalize_path("/api/v1/run") == "/api/v1/run"
-    
-    def test_normalize_double_slash(self, middleware):
-        """Double slashes should be collapsed."""
-        assert middleware._normalize_path("//admin//users") == "/admin/users"
-        assert middleware._normalize_path("/api//v1///run") == "/api/v1/run"
-    
-    def test_normalize_dotdot(self, middleware):
-        """Parent directory references should be resolved."""
-        assert middleware._normalize_path("/admin/../public") == "/public"
-        assert middleware._normalize_path("/a/b/c/../../d") == "/a/d"
-        assert middleware._normalize_path("/admin/users/../config") == "/admin/config"
-    
-    def test_normalize_dot(self, middleware):
-        """Current directory references should be removed."""
-        assert middleware._normalize_path("/admin/./users") == "/admin/users"
-        assert middleware._normalize_path("/./api/./v1/./run") == "/api/v1/run"
-    
-    def test_normalize_url_encoded_dotdot(self, middleware):
-        """URL-encoded .. should be decoded and normalized."""
-        # %2e = .
-        assert middleware._normalize_path("/%2e%2e/admin") == "/admin"
-        assert middleware._normalize_path("/public/%2e%2e/admin") == "/admin"
-    
-    def test_normalize_url_encoded_slash(self, middleware):
-        """URL-encoded slash should be decoded."""
-        # %2f = /
-        assert middleware._normalize_path("/admin%2fusers") == "/admin/users"
-    
-    def test_normalize_traversal_above_root(self, middleware):
-        """Traversal above root should stay at root."""
-        assert middleware._normalize_path("/../../../etc/passwd") == "/etc/passwd"
-        assert middleware._normalize_path("/admin/../../..") == "/"
-    
-    def test_normalize_mixed_encoded(self, middleware):
-        """Mixed encoded and plain paths should work."""
-        assert middleware._normalize_path("/admin/%2e%2e/public/../api") == "/api"
-    
-    def test_normalize_empty_path(self, middleware):
-        """Empty path should become root."""
-        assert middleware._normalize_path("") == "/"
-    
-    def test_normalize_preserves_query_independence(self, middleware):
-        """Path normalization doesn't affect query strings (they're separate)."""
-        # Query strings are handled separately in ASGI scope
-        # This just tests the path component
-        assert middleware._normalize_path("/api/search") == "/api/search"
+    def client(self, accounts):
+        import httpx
+        from fastapi import FastAPI
+
+        app = FastAPI()
+
+        @app.get("/public/file")
+        async def public():
+            return "public"
+
+        @app.get("/hooks/{name}")
+        async def hook(name: str):
+            return name
+
+        @app.get("/{path:path}")
+        async def rest(path: str):
+            return path
+
+        config = AuthConfig(enabled=True, secret_key="test-secret-key-12345", endpoint_security=EndpointSecurityConfig(
+            default_policy="require_auth",
+            rules=[EndpointSecurityRule(pattern="GET /public/*", policy="allow_anonymous"),
+                   EndpointSecurityRule(pattern="* /admin/*", policy="require_auth", min_role="admin")]))
+        # not TestClient: it decodes the path twice
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=EndpointSecurityMiddleware(app, config)),
+                                 base_url="http://testserver")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", [
+        "/hooks/..%252Fpublic%252Ffile",  # the route gets "..%2Fpublic%2Ffile"
+        "/hooks/%252E%252E%252Fpublic%252Ffile",
+        "//public//file",
+    ])
+    async def test_no_spelling_of_another_route_passes_as_a_public_one(self, client, path):
+        async with client:
+            assert (await client.get("/public/file")).json() == "public"
+            answer = await client.get(path)
+        assert answer.status_code == 401, answer.text
+
+    @pytest.mark.parametrize("path", ["/admin/users", "/admin/users/", "/ADMIN/users", "/admin/./users", "/admin//users"])
+    def test_what_lies_below_a_rules_path_is_under_it_in_every_spelling(self, path):
+        config = AuthConfig(enabled=True, secret_key="test-secret-key-12345", endpoint_security=EndpointSecurityConfig(
+            default_policy="allow_anonymous",
+            rules=[EndpointSecurityRule(pattern="* /admin/*", policy="require_auth", min_role="admin")]))
+        assert policy_of(EndpointSecurityMiddleware(AsyncMock(), config), "GET", path)[:2] == (True, "admin")
 
 
 class TestBearerApiKey:
@@ -1357,6 +1274,7 @@ class TestBearerApiKey:
                                                          (b"cookie", f"access_token={cookie_jwt}".encode())], None),
             "same key twice": ([(b"authorization", b"Bearer " + key), (b"x-api-key", key)], "keyuser"),
             "two different keys": ([(b"authorization", b"Bearer " + key), (b"x-api-key", other)], None),
+            "two X-API-Key headers": ([(b"x-api-key", key), (b"x-api-key", other)], None),
             "a JWT is still a JWT": ([(b"authorization", f"Bearer {cookie_jwt}".encode())], "otheruser"),
             # read as the dependencies read them: the scheme in any case, the first of a repeated header
             "lower-case scheme": ([(b"authorization", b"bearer " + key),
@@ -1371,8 +1289,9 @@ class TestBearerApiKey:
 
     @pytest.mark.parametrize("case", ["bearer key", "bearer key wins over a cookie",
                                       "unknown bearer key, no cookie stands in", "same key twice",
-                                      "two different keys", "a JWT is still a JWT", "lower-case scheme",
-                                      "padded value", "a second Authorization header", "two access_token cookies"])
+                                      "two different keys", "two X-API-Key headers", "a JWT is still a JWT",
+                                      "lower-case scheme", "padded value", "a second Authorization header",
+                                      "two access_token cookies"])
     async def test_both_layers_decide_alike(self, middleware, keys, accounts, case):
         headers, expected = self.cases(keys, accounts)[case]
 
@@ -1447,3 +1366,108 @@ def test_an_allowed_anonymous_endpoint_keeps_a_stronger_role_its_rule_asks_for()
 
     assert web.get("/x").status_code == 200
     assert web.get("/debug/profile").status_code == 403
+
+
+class TestTheAccountStoreIsSlowOrGone:
+    """Who a request is, is looked up in a file other processes write to as well."""
+
+    SECRET = "test-secret-key-for-a-slow-store-0123456"  # set_jwt_config refuses keys under 32 characters
+
+    @pytest.fixture
+    def guarded(self, accounts, monkeypatch):
+        """(app with the guards and one route that asks for its user, headers of a signed-in user)"""
+        import logging
+
+        from fastapi import Depends, FastAPI
+
+        from agent_system.auth.dependencies import get_current_user
+        from agent_system.auth.middleware import audit
+        from agent_system.auth.middleware.setup import install_request_guards
+        from agent_system.auth.security import set_jwt_config
+
+        monkeypatch.setattr(audit, "security_audit_logger", lambda: logging.getLogger("test.audit"))
+        monkeypatch.setattr(audit.SecurityAuditMiddleware, "_instance", None)
+        set_jwt_config(self.SECRET, "HS256")
+        app = FastAPI()
+        app.get("/api/me")(lambda user=Depends(get_current_user): {"user": user.username})
+        app.get("/open")(lambda: {"ok": True})
+        app.get("/closed")(lambda: {"ok": True})  # needs a login by the rules; the route itself asks for nobody
+        install_request_guards(app, AuthConfig(enabled=True, secret_key=self.SECRET, endpoint_security=
+                               EndpointSecurityConfig(rules=[EndpointSecurityRule(pattern="GET /open",
+                                                                                  policy="allow_anonymous")])))
+        return app, {"Authorization": f"Bearer {account_token(accounts, 'alice', secret=self.SECRET)}"}
+
+    @staticmethod
+    def client(app):
+        import httpx
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+
+    async def test_the_loop_runs_on_while_a_lookup_waits(self, guarded, accounts, monkeypatch):
+        import asyncio
+        import threading
+
+        app, alice = guarded
+        waiting, go_on, lookup = threading.Event(), threading.Event(), accounts.db.account_of_token
+
+        def waits_for_a_writer(token):
+            if threading.current_thread() is not threading.main_thread():  # the route's own read comes later
+                waiting.set()
+                assert go_on.wait(20), "nothing else ran while the lookup waited"
+            return lookup(token)
+
+        monkeypatch.setattr(accounts.db, "account_of_token", waits_for_a_writer)
+        async with self.client(app) as client:
+            asked = asyncio.create_task(client.get("/api/me", headers=alice))
+            assert await asyncio.to_thread(waiting.wait, 20), "the lookup ran on the event loop"
+            other = await client.get("/open")
+            go_on.set()
+            answer = await asked
+        assert (other.status_code, answer.json()) == (200, {"user": "alice"})
+
+    async def test_passwords_being_hashed_hold_up_no_lookup(self, guarded):
+        """Anybody can have passwords hashed; every request with credentials needs a lookup."""
+        import asyncio
+        import threading
+
+        from agent_system.auth.threads import account_work
+
+        app, alice = guarded
+        go_on, begun = threading.Event(), threading.Semaphore(0)
+        hashing = [asyncio.create_task(account_work(lambda: begun.release() or go_on.wait(60))) for _ in range(12)]
+        try:
+            assert await asyncio.to_thread(begun.acquire, timeout=20)
+            async with self.client(app) as client:
+                answer = await asyncio.wait_for(client.get("/closed", headers=alice), 20)
+        finally:
+            go_on.set()
+        await asyncio.gather(*hashing)
+        assert answer.status_code == 200
+
+    async def test_the_guards_look_an_account_up_once(self, guarded, accounts, monkeypatch):
+        app, alice = guarded
+        asked, lookup = [], accounts.db.account_of_token
+        monkeypatch.setattr(accounts.db, "account_of_token", lambda token: asked.append(token.username) or lookup(token))
+        async with self.client(app) as client:
+            assert (await client.get("/closed", headers=alice)).status_code == 200
+        assert asked == ["alice"], "the audit and the endpoint security each asked the store"
+
+    async def test_a_store_that_cannot_be_read_is_no_ended_login(self, guarded, accounts, monkeypatch):
+        """401 sends a browser to the login page, and its login is still good; 500 came with a traceback a request."""
+        import sqlite3
+
+        app, alice = guarded
+        lookup = accounts.db.account_of_token
+        locked = [True, False, True]  # the guards' lookup; then theirs, and the route's of the same request
+
+        def unreadable(token):
+            if locked.pop(0):
+                raise sqlite3.OperationalError("database is locked")
+            return lookup(token)
+
+        monkeypatch.setattr(accounts.db, "account_of_token", unreadable)
+        async with self.client(app) as client:
+            guards = await client.get("/api/me", headers=alice)
+            nobody = await client.get("/api/me")
+            route = await client.get("/api/me", headers=alice)
+        assert (guards.status_code, nobody.status_code, route.status_code) == (503, 401, 503)
+        assert guards.json()["detail"] == route.json()["detail"] and "locked" not in guards.text

@@ -14,10 +14,10 @@ The caller (``who``) comes in the shapes the system carries:
 
 * an account object with a ``role`` -- ``User``/``UserInDB`` from a token,
   ``AnonymousUser`` from the endpoint enforcer;
-* a user NAME, as sessions and the request-ownership map store it: the local
+* a user name, as sessions and the request-ownership map store it: the local
   operator ``cli_user`` (only in agent-cli and agent-run, see
   ``local_operator_trusted``), ``anonymous``, or an account name, whose
-  CURRENT role is read from the user store -- a run woken hours after its
+  current role is read from the user store -- a run woken hours after its
   session was created answers to the role the account has now;
 * None: nobody could be named, which is refused. A run without any identity
   cannot start a gated agent.
@@ -43,11 +43,10 @@ logger = logging.getLogger(__name__)
 #: opts in with :func:`local_operator_trusted` (agent_cli.main, agent_run.main).
 #: In the API process the name is a name like any other, and no account holds it.
 #:
-#: The name is reserved: no account can be registered under it
-#: (UserDatabase.RESERVED_USERNAMES) -- but only since the reservation exists,
-#: and it is checked at registration, not at login. So even where it is trusted,
-#: the name counts as the operator only while the user store holds no account of
-#: it; an older account under it answers with its own role, like any other.
+#: No account can be registered under the name (UserDatabase.RESERVED_USERNAMES),
+#: but an older store may hold one. So even where it is trusted, the name counts
+#: as the operator only while the store holds no account of it; such an account
+#: answers with its own role, like any other.
 LOCAL_OPERATOR = "cli_user"
 
 #: Whether this process takes LOCAL_OPERATOR for the local operator. Off unless
@@ -59,6 +58,12 @@ _UNREADABLE = object()
 
 #: The identity of an unauthenticated web caller, as sessions store it.
 ANONYMOUS = "anonymous"
+
+
+def auth_is_on(auth: Optional[Any]) -> bool:
+    """Whether this ``AuthConfig`` asks for a login. Off only when it says so: None (a config without the section, an
+    app without a config) counts as on, since the other answer opens the door."""
+    return getattr(auth, "enabled", True) is not False
 
 
 def _role_text(role: Any) -> str:
@@ -81,13 +86,12 @@ def _stored_account(username: str, auth: Any) -> Any:
     if store is not None:
         try:
             user = store.get_user_by_username(username)
-        except Exception:  # noqa: BLE001 - a broken row (unknown role) or store is a refusal, not a crash
+        except Exception:  # a broken row (unknown role) or store is a refusal, not a crash
             logger.warning("agent gate: could not read account %r from the user store", username, exc_info=True)
             return _UNREADABLE
         return (user.role, bool(user.is_active)) if user is not None else None
 
-    # Resolved as UserDatabase resolves it (database.user_db_path): read raw, a relative
-    # "data/users.db" named the working directory's file, not the data directory's the app opened.
+    # As UserDatabase resolves it: a relative "data/users.db" is in the data directory, not in the working directory.
     path = database.user_db_path(getattr(auth, "database_path", None))
     if not path.is_file():
         return None
@@ -150,11 +154,11 @@ def agent_run_denial(min_role: Optional[str], who: Any, auth: Optional[Any], *,
         who: the caller: an account object with ``role`` (User, UserInDB,
             AnonymousUser), a user name (``cli_user``, ``anonymous``, an
             account name), or None.
-        auth: the ``AuthConfig`` in force; None or disabled means no gate --
-            without accounts there is no role to compare.
+        auth: the ``AuthConfig`` in force; disabled means no gate -- without
+            accounts there is no role to compare (``auth_is_on``).
         local_operator: whether ``cli_user`` may count as the local operator;
             None is this process's own setting (:func:`local_operator_trusted`).
-            True is for judging a run ANOTHER process will start -- a wake
+            True is for judging a run another process will start -- a wake
             spawns agent-cli, which trusts it.
 
     Returns:
@@ -162,7 +166,7 @@ def agent_run_denial(min_role: Optional[str], who: Any, auth: Optional[Any], *,
     """
     if min_role is None:
         return None
-    if auth is None or not getattr(auth, "enabled", False):
+    if not auth_is_on(auth):
         return None
 
     from agent_system.auth.enforcement import role_rank
@@ -227,14 +231,14 @@ def agent_min_role(registry: Any, name: str) -> Optional[str]:
     if callable(describe):
         try:
             view = describe(name)
-        except Exception:  # noqa: BLE001 - the fallback below asks the instance
+        except Exception:  # the fallback below asks the instance
             view = None
         # isinstance, not "is not None": a Mock registry answers with a Mock.
         if isinstance(view, ServerView):
             return view.min_role
     try:
         instance = registry.get(name)
-    except Exception:  # noqa: BLE001 - an unknown name is no agent, so no gate
+    except Exception:  # an unknown name is no agent, so no gate
         return None
     from agent_system.servers.agent.server import Agent
 
@@ -251,7 +255,7 @@ def manager_lists(config: Any) -> tuple[List[str], List[str]]:
 
 
 def agent_allowed(agent_name: str, allowed: List[str], blocked: List[str]) -> bool:
-    """Whether a manager with these lists may spawn the agent: blocked (exact) first, then `*`, exact, fnmatch.
+    """Whether a manager with these lists may spawn the agent: blocked (exact) first, then `*`, exact, a pattern.
 
     The sub-agent manager's rule, used by the agent editor and the state graph
     too -- here so that using it does not import the whole sub-agent manager.
@@ -260,4 +264,4 @@ def agent_allowed(agent_name: str, allowed: List[str], blocked: List[str]) -> bo
         return False
     if '*' in allowed or agent_name in allowed:
         return True
-    return any(fnmatch.fnmatch(agent_name, pattern) for pattern in allowed)
+    return any(fnmatch.fnmatchcase(agent_name, pattern) for pattern in allowed)  # fnmatch folds case on Windows only

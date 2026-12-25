@@ -4,6 +4,7 @@ import asyncio
 import json
 import threading
 import time
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -59,11 +60,17 @@ def events(tmp_path):
     use_run_events(None, RunEventBus())
 
 
+def app_without_login() -> FastAPI:
+    app = FastAPI()
+    app.state.config = SimpleNamespace(auth=SimpleNamespace(enabled=False))
+    return app
+
+
 @pytest.fixture
 def app(tmp_path, monkeypatch, events):
     monkeypatch.setattr(agent_tasks, "START_WAIT", 0.5)
     routes = Routes(Server(tmp_path / "plugin.db"))
-    app = FastAPI()
+    app = app_without_login()
     app.post("/p/ai/{task}/run")(routes.post_ai_run)
     app.include_router(run_event_routes.router)
 
@@ -224,7 +231,7 @@ def test_a_review_task_from_the_panel_ends_waiting_for_its_person(tmp_path, monk
                                                                 review=True),))
     server.settings.set("assess", "ai", None, "2026-10-31T12:00:00+00:00", "local")
     routes = Routes(server)
-    review_app = FastAPI()
+    review_app = app_without_login()
     review_app.post("/p/ai/{task}/run")(routes.post_ai_run)
     review_app.include_router(run_event_routes.router)
     sent = []
@@ -253,7 +260,7 @@ def test_the_three_parts_are_asked_for_in_the_panels_language():
 def test_a_task_a_person_does_not_check_asks_for_no_parts(tmp_path, monkeypatch, events):
     monkeypatch.setattr(agent_tasks, "START_WAIT", 0.5)
     routes = Routes(Server(tmp_path / "plugin.db"))
-    plain = FastAPI()
+    plain = app_without_login()
     plain.post("/p/ai/{task}/run")(routes.post_ai_run)
     sent = []
 
@@ -275,7 +282,7 @@ def test_a_run_at_work_is_cancelled_and_says_who_cancelled(tmp_path, monkeypatch
     store, _ = events
     monkeypatch.setattr(agent_tasks, "START_WAIT", 0.1)
     routes = Routes(Server(tmp_path / "plugin.db"))
-    slow_app = FastAPI()
+    slow_app = app_without_login()
     slow_app.post("/p/ai/{task}/run")(routes.post_ai_run)
     slow_app.include_router(run_event_routes.router)
 
@@ -304,7 +311,7 @@ def test_a_run_waiting_for_its_persons_answer_can_be_cancelled(tmp_path, monkeyp
     store, _ = events
     monkeypatch.setattr(agent_tasks, "START_WAIT", 0.1)
     routes = Routes(Server(tmp_path / "plugin.db"))
-    slow_app = FastAPI()
+    slow_app = app_without_login()
     slow_app.post("/p/ai/{task}/run")(routes.post_ai_run)
     slow_app.include_router(run_event_routes.router)
 
@@ -588,7 +595,6 @@ async def test_the_stream_tells_the_change_marks_of_the_panels_the_asker_may_ope
     """Data other processes write without a run event (a forum a worker's agents post to) has a change mark: the
     stream says its version as it opens and whenever it moves. Only the marks of panels the catalogue lists for the
     asker -- a mark of an admin's panel tells a user nothing."""
-    from types import SimpleNamespace
 
     from agent_system import change_marks
     from agent_system.ui import routes as ui_routes
@@ -599,7 +605,6 @@ async def test_the_stream_tells_the_change_marks_of_the_panels_the_asker_may_ope
     forum = {"version": "1"}
     change_marks.register_mark("forum", lambda: forum["version"])
     change_marks.register_mark("secret", lambda: "7")
-    app.state.config = SimpleNamespace(auth=None)
 
     async def a_user(request):
         return "user"

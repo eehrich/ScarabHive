@@ -35,6 +35,7 @@ from agent_system.api.run_start import (
     validate_client_request_id,
 )
 from agent_system.api.session_writes import claim_session, hold_fresh_session, let_go
+from agent_system.auth.cross_site import any_page_can_send
 from agent_system.auth.session_access import viewer
 from agent_system.core.request_context import (
     register_request_user,
@@ -137,7 +138,7 @@ async def _handle_events(
     current_user = await ctx.enforce_endpoint_security(request)
 
     # SECURITY: Validate LLM access (this is an LLM-consuming endpoint)
-    ctx.validate_llm_access(current_user, is_llm_request=True)
+    ctx.validate_llm_access(current_user, is_llm_request=True, follows=not (task or "").strip())
 
     # Determine user_id for session management
     user_id = viewer(current_user)
@@ -489,8 +490,15 @@ async def events_get(
       without an answer, not cancelled) runs again instead of replaying its
       end; default false
 
-    Note: For long task texts, prefer POST /events to avoid URL length limits.
+    A browser only follows a run this way (empty task) and starts one with
+    POST /events: a GET with a task that it sends itself, or that the sign-in
+    cookie authenticates, is answered 405. An API client with a Bearer token
+    or an X-API-Key may start a run by GET too; for long task texts, prefer
+    POST to avoid URL length limits.
     """
+    if task.strip() and any_page_can_send(request.scope):
+        raise HTTPException(status_code=405, headers={"Allow": "POST"},
+                            detail="GET /events follows a run; start one with POST /events")
     # Prioritize 'agent' parameter over 'agent_name' for backwards compatibility
     effective_agent_name = agent or agent_name
     return await _handle_events(

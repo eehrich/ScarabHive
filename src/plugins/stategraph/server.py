@@ -296,8 +296,9 @@ class StateGraphServer(SchemaBasedToolServer):
             self._registry = registry
 
     def _auth_enabled(self) -> bool:
-        auth = getattr(self.system_config, "auth", None)
-        return auth is not None and bool(getattr(auth, "enabled", False))
+        from agent_system.auth.agent_access import auth_is_on
+
+        return auth_is_on(getattr(self.system_config, "auth", None))
 
     def _is_admin(self, user_id: Any) -> bool:
         """The core's role gate (agent_access): an active admin account -- and in agent-cli or agent-run the local

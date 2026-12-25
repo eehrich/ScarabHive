@@ -83,6 +83,6 @@ def test_the_package_answers_every_name_the_module_did():
     for name in ("AUDIT_CATEGORIES", "AUDIT_LOG_PATH", "AUDIT_LOGGER_NAME", "AUDIT_STATUS_CLASSES",
                  "IDENTITY_SCOPE_KEY", "ROLE_HIERARCHY", "EndpointSecurityMiddleware", "RateLimitMiddleware",
                  "SecurityAuditMiddleware", "SecurityHeadersMiddleware", "configure_cors",
-                 "configure_security_middleware", "get_security_audit_middleware", "log_field",
+                 "configure_security_middleware", "log_field",
                  "security_audit_log", "security_audit_logger"):
         assert hasattr(middleware, name), name

@@ -5,8 +5,6 @@ Test for PATCH /auth/me endpoint
 import pytest
 from fastapi.testclient import TestClient
 from fastapi import FastAPI
-import tempfile
-from pathlib import Path
 
 from agent_system.api.auth_endpoints import router
 from agent_system.auth.database import setup_database, get_db
@@ -14,12 +12,9 @@ from agent_system.auth.models import UserCreate, UserRole
 
 
 @pytest.fixture
-def temp_db():
+def temp_db(tmp_path):
     """Create a temporary database for testing."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        db_path = Path(tmpdir) / "test_users.db"
-        db = setup_database(db_path)
-        yield db
+    return setup_database(tmp_path / "test_users.db")
 
 
 @pytest.fixture
@@ -238,3 +233,20 @@ def test_patch_me_email_is_refused_when_a_reset_came_between_the_check_and_the_w
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+def test_the_current_password_cannot_be_tried_without_limit(client, test_user, temp_db):
+    """Whoever holds the cookie alone must not find out the password here: the sign-in's limit counts these tries."""
+    login = client.post("/auth/login", json={"username": "testuser", "password": "password123"})
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    change = {"email": "thief@example.com"}
+
+    wrong = [client.patch("/auth/me", headers=headers, json={**change, "current_password": f"guess-number-{n}"})
+             for n in range(10)]
+    held = client.patch("/auth/me", headers=headers, json={**change, "current_password": "password123"})
+
+    assert {answer.status_code for answer in wrong} == {403}
+    assert held.status_code == 429 and int(held.headers["Retry-After"]) > 0, held.text
+    assert temp_db.get_user_by_username("testuser").email == "test@example.com"
+    sign_in = client.post("/auth/login", json={"username": "testuser", "password": "password123"})
+    assert sign_in.status_code == 429, "one count: the guesses hold back the sign-in as well"

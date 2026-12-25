@@ -713,7 +713,6 @@ def build_app(config_path: Optional[str] = None) -> FastAPI:
 
         # Setup auth database and configuration
         from .auth.database import setup_database, user_db_path
-        from .auth.middleware import configure_cors, configure_security_middleware
         from .auth.models import UserCreate, UserRole
 
         # Setup database -- at the path every other reader of the store resolves
@@ -757,36 +756,6 @@ def build_app(config_path: Optional[str] = None) -> FastAPI:
                 reason = validation_reasons(e) if isinstance(e, ValidationError) else e
                 logger.error(f"Failed to create default admin user: {reason}")
 
-        # Configure security middleware
-        configure_security_middleware(
-            app,
-            auth_config=config.auth,
-            rate_limit_enabled=config.auth.rate_limit_enabled,
-            requests_per_minute=config.auth.requests_per_minute,
-            security_headers_enabled=config.auth.security_headers_enabled,
-            trusted_hosts=config.auth.trusted_hosts,
-            audit_enabled=config.auth.endpoint_security.audit_enabled,
-        )
-        # The sign-in cookie acts only from this origin's own pages (auth/cross_site.py); inside CORS, so a refusal
-        # carries CORS headers like any other answer.
-        from .auth.cross_site import install as install_cross_site_guard
-        install_cross_site_guard(app, config.auth)
-
-        # Configure CORS if enabled. Registered AFTER the security middleware
-        # on purpose: add_middleware prepends, so the last registration is the
-        # OUTERMOST layer. CORS must wrap the security stack — otherwise
-        # browser preflights (OPTIONS without Authorization) die with a 401
-        # inside EndpointSecurityMiddleware and 401/403 responses carry no
-        # CORS headers, which browsers report as an opaque "CORS error".
-        if config.auth.cors_enabled:
-            configure_cors(
-                app,
-                allow_origins=config.auth.cors_origins,
-                allow_credentials=config.auth.cors_credentials,
-                allow_methods=config.auth.cors_methods,
-                allow_headers=config.auth.cors_headers,
-            )
-
         # Include auth and admin routers
         from .api.auth_endpoints import router as auth_router
         from .api.admin_endpoints import router as admin_router
@@ -799,6 +768,9 @@ def build_app(config_path: Optional[str] = None) -> FastAPI:
         logger.info("Authentication system initialized successfully")
     else:
         logger.info("Multi-user authentication is disabled")
+
+    from .auth.middleware.setup import install_request_guards
+    install_request_guards(app, config.auth)
 
     # The session routes take an optional user: with auth off a request acts as
     # "anonymous", the user its runs are made as. The shell's session list reads

@@ -29,6 +29,7 @@ GRACEFUL_S = 6
 SERVER = textwrap.dedent('''
     import asyncio, contextlib, signal, sys, threading, time
     from pathlib import Path
+    from types import SimpleNamespace
     import uvicorn
     from fastapi import FastAPI
     from agent_system import app_state
@@ -48,6 +49,7 @@ SERVER = textwrap.dedent('''
         app_state.shutdown_event.set()
 
     app = FastAPI(lifespan=lifespan)
+    app.state.config = SimpleNamespace(auth=SimpleNamespace(enabled=False))
     app.include_router(run_event_routes.router)
 
     @app.post("/__stop")

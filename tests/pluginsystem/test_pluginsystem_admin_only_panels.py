@@ -35,18 +35,20 @@ def _shipped_auth() -> AuthConfig:
 
 @pytest.fixture
 def panels(tmp_path, monkeypatch):
-    return _mounted(tmp_path, monkeypatch, {"log_viewer": "log_viewer", "ssh_control": "ssh_control"})
+    return _mounted(tmp_path, monkeypatch, {"log_viewer": "log_viewer", "ssh_control": "ssh_control", "agent_eval": "agent_eval"})
 
 
 @pytest.fixture
 def renamed_panels(tmp_path, monkeypatch):
-    # A second or renamed instance of either type: names no rule in the shipped config knows.
-    return _mounted(tmp_path, monkeypatch, {"log_viewer": "ops_logs", "ssh_control": "ssh_lab"})
+    # A second or renamed instance of a type: names no rule in the shipped config knows.
+    return _mounted(tmp_path, monkeypatch, {"log_viewer": "ops_logs", "ssh_control": "ssh_lab",
+                                            "agent_eval": "evals_lab"})
 
 
 def _mounted(tmp_path, monkeypatch, names):
     from agent_system.auth import database, security
     from agent_system.auth.models import UserCreate, UserRole
+    from plugins.agent_eval.plugin import AgentEvalPlugin
     from plugins.log_viewer.plugin import LogViewerHybridPlugin
     from plugins.ssh_control.auth import SSHAuthenticator
     from plugins.ssh_control.plugin import PLUGIN_FACTORY as SSH_FACTORY
@@ -75,6 +77,8 @@ def _mounted(tmp_path, monkeypatch, names):
     log_name, ssh_name = names["log_viewer"], names["ssh_control"]
     registry.register_web_plugin(log_name, LogViewerHybridPlugin(log_name, AgentSystemConfig(), log_config))
     registry.register_web_plugin(ssh_name, SSH_FACTORY(ssh_name, AgentSystemConfig(), ssh_config))
+    registry.register_web_plugin(names["agent_eval"],
+                                 AgentEvalPlugin(names["agent_eval"], AgentSystemConfig(), ToolServerConfig()))
     app = FastAPI()
     registry.apply_to_app(app, _shipped_auth())
     app.state.panel_registry = registry
@@ -104,12 +108,14 @@ def test_a_user_reaches_no_route_of_either_panel(panels):
 def test_a_renamed_instance_answers_admins_only_too(renamed_panels):
     # The rules match instance names; the plugin types declare admin themselves.
     app, client, headers = renamed_panels
-    routes = _routes(app, ("ops_logs", "ssh_lab"))
-    assert {path.split("/")[2] for _, path in routes} == {"ops_logs", "ssh_lab"}, routes
+    renamed = ("ops_logs", "ssh_lab", "evals_lab")
+    routes = _routes(app, renamed)
+    assert {path.split("/")[2] for _, path in routes} == set(renamed), routes
     answers = {(method, path): client.request(method, path, headers=headers("bob"), json={}).status_code
                for method, path in routes}
     assert answers and set(answers.values()) == {403}, answers
-    for path in ("/plugins/ops_logs/", "/plugins/ops_logs/logs/list", "/plugins/ssh_lab/api/machines"):
+    for path in ("/plugins/ops_logs/", "/plugins/ops_logs/logs/list", "/plugins/ssh_lab/api/machines",
+                 "/plugins/evals_lab/"):
         assert client.get(path, headers=headers("root")).status_code == 200, path
 
 
@@ -128,7 +134,15 @@ def test_the_catalogue_offers_a_renamed_instance_to_admins_only(renamed_panels, 
 
     roles = {panel.url.split("/")[2]: panel.roles for panel in plugin_panels(_shipped_auth())}
 
-    assert roles == {"ops_logs": ["admin"], "ssh_lab": ["admin"]}, roles
+    assert roles == {"ops_logs": ["admin"], "ssh_lab": ["admin"], "evals_lab": ["admin"]}, roles
+
+
+def test_the_path_the_router_takes_is_judged_whatever_the_host_header_says(panels):
+    # request.url is put together from the Host header: a "/" and a "?" in it named another path to the guard
+    _, client, headers = panels
+    answers = {host: client.get("/plugins/log_viewer/logs/list", headers={**headers("bob"), "Host": host}).status_code
+               for host in ("testserver", "testserver/plugins/harmless/?", "testserver/plugins/harmless/#")}
+    assert set(answers.values()) == {403}, answers
 
 
 def test_an_admin_opens_both_panels(panels):

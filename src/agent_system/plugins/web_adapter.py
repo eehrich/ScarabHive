@@ -13,6 +13,7 @@ from fastapi import APIRouter, FastAPI, Request, Depends, HTTPException
 from fastapi.staticfiles import StaticFiles
 from starlette import status
 
+from agent_system.auth.request_user import signed_in_user
 from agent_system.ui.resources import revalidated
 
 if TYPE_CHECKING:
@@ -239,7 +240,7 @@ class PluginWebRegistry:
         """The dependency on every route of one plugin: its role, its overrides and whether it takes API keys are the
         plugin's own, wherever its router puts the routes. The rules in the config match the path."""
         async def plugin_security_dependency(request: Request):
-            path = request.url.path
+            path = request.scope["path"]  # not request.url.path: the client writes the Host header a URL is built from
             method = request.method
             
             # Get security policy
@@ -253,26 +254,8 @@ class PluginWebRegistry:
             # An API key only for a plugin that declares ``accept_api_keys`` in
             # its security config (openai_api: OpenAI clients send the key as the
             # Bearer value); every other plugin route stays tokens-only.
-            user = None
-            user_id = None
-            try:
-                from agent_system.auth.database import get_db
-                from agent_system.auth.dependencies import bearer_scheme, get_optional_user
-                from agent_system.auth.security import bearer_api_key
-
-                credentials = await bearer_scheme(request)
-                takes_keys = bool(self._declared(plugin_name).get("accept_api_keys"))
-                if not takes_keys and credentials is not None and bearer_api_key(credentials.credentials):
-                    found = None
-                else:
-                    found = await get_optional_user(request, credentials,
-                                                    request.headers.get("X-API-Key") if takes_keys else None,
-                                                    get_db())
-                if found and found.is_active:
-                    user = found
-                    user_id = user.username
-            except Exception as e:
-                logger.warning(f"Plugin security auth check failed: {e}")
+            takes_keys = bool(self._declared(plugin_name).get("accept_api_keys"))
+            user = await signed_in_user(request, tokens_only=not takes_keys)
             
             # Check if user is authenticated
             min_role = policy.get("min_role")
@@ -310,7 +293,7 @@ class PluginWebRegistry:
                 from agent_system.auth.enforcement import has_role
                 if not has_role(user, min_role):
                     security_enforcer.audit_denied(
-                        plugin_name, path, method, user_id,
+                        plugin_name, path, method, user.username,
                         f"Insufficient role: required {min_role}"
                     )
                     raise HTTPException(
@@ -406,4 +389,4 @@ class PluginWebRegistry:
 
 
 #: The process's registry.
-plugin_web_registry = PluginWebRegistry()
+plugin_web_registry = PluginWebRegistry()

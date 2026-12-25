@@ -1,13 +1,9 @@
-"""
-Authentication API Endpoints
-
-Provides user registration, login, logout, and authentication management endpoints.
-"""
+"""The /auth routes: registration, login and logout, one's own account, its API key and data, password reset by mail."""
 
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Optional
+from typing import Callable, Optional, TypeVar
 import functools
 import hmac
 import logging
@@ -31,16 +27,17 @@ from agent_system.auth.models import (
     PasswordResetRequest,
     PasswordReset,
     APIKeyResponse,
+    UserInDB,
     public_user,
 )
 from agent_system.auth.database import get_db, PasswordChangedMeanwhile, UserDatabase
 from agent_system.auth import password_reset
+from agent_system.auth.enforcement import log_field
 from agent_system.auth.login_throttle import LoginThrottle, keys_of
+from agent_system.auth.request_user import auth_settings
+from agent_system.auth.threads import account_work
 from agent_system.config.models import AuthConfig, RegistrationConfig
-# Module import on purpose: the expiry values are rebound by
-# set_jwt_config() at startup. A from-import copies the value at import
-# time, so tokens were issued with the module DEFAULTS (7d/30d) instead of
-# the configured lifetimes. Read them via the module attribute at call time.
+# The module, for the lifetimes: set_jwt_config() rebinds them at startup, and a from-import would keep the defaults.
 from agent_system.auth import security as _security
 from agent_system.auth.security import (
     verify_password,
@@ -53,6 +50,7 @@ from agent_system.auth.dependencies import get_current_active_user
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["authentication"])
+T = TypeVar("T")
 
 
 @functools.cache
@@ -65,18 +63,29 @@ def _claims(user, generation: int, signed_in: float) -> dict:
     """What a token of this account says: who, which account, the role, the password generation it is valid for,
     and when the password was entered (``auth``): renewal stops ``session_max_days`` after it.
 
-    The generation is the one the caller read BEFORE it checked the credentials: read after, a password changed in
+    The generation is the one the caller read before it checked the credentials: read after, a password changed in
     between -- by another process, the CLI -- would pass its new count to a login the change has already ended.
     """
     return {"sub": user.username, "user_id": user.id, "role": user.role.value, "gen": generation,
             "auth": int(signed_in)}
 
 
-def auth_settings(request: Optional[Request]) -> AuthConfig:
-    """The auth config this process enforces (app.state.auth_config); the defaults when the app carries none."""
-    state = getattr(getattr(request, "app", None), "state", None)
-    settings = getattr(state, "auth_config", None) or getattr(getattr(state, "config", None), "auth", None)
-    return settings if isinstance(settings, AuthConfig) else AuthConfig()
+def _token_pair(user: UserInDB, signed_in: float, now: float) -> Token:
+    """The access and refresh token of a login whose password was entered at ``signed_in``; neither outlives
+    ``session_max_days`` after it."""
+    lifetime = _security.access_lifetime(signed_in, now)
+    left = signed_in + _security.SESSION_MAX_DAYS * 86400 - now
+    claims = _claims(user, user.generation, signed_in)
+    return Token(
+        access_token=create_access_token(
+            data=claims, expires_delta=lifetime,
+            token_type="access"),  # noqa: S106 -- a token type or marker, not a secret
+        refresh_token=create_access_token(
+            data=claims, expires_delta=timedelta(seconds=min(_security.REFRESH_TOKEN_EXPIRE_DAYS * 86400, left)),
+            token_type="refresh"),  # noqa: S106 -- a token type or marker, not a secret
+        token_type="bearer",  # noqa: S106 -- a token type or marker, not a secret
+        expires_in=int(lifetime.total_seconds()),
+    )
 
 
 def _cookie_secure_for(request: Optional[Request]) -> bool:
@@ -95,7 +104,7 @@ def _set_session_cookie(response: Response, access_token: str, request: Optional
 def renew_own_login(response: Response, user, generation: int, request: Optional[Request] = None) -> None:
     """A password change ends every login made before; the browser that changed its own account's stays in.
 
-    ``generation`` is the account's count read BEFORE the change: the cookie is valid for the count this change
+    ``generation`` is the account's count read before the change: the cookie is valid for the count this change
     makes, so a change another process added meanwhile (an admin's reset from the CLI) ends this login as well.
     The password was just entered: the session limit counts from now.
     """
@@ -116,6 +125,31 @@ def _login_throttle(request: Request) -> LoginThrottle:
     return throttle
 
 
+async def _try_password(request: Request, account: str, check: Callable[[], T]) -> T:
+    """Runs ``check`` -- one try at the password of ``account``; what it returns is true when it was right -- in a
+    thread, within the limit on failed sign-ins: 429 past it.
+
+    The try counts as failed until it turns out right: counted only afterwards, guesses sent at once would all be
+    let through while the first is still being hashed. A request cancelled meanwhile leaves its try counted: taken
+    back, hanging up early would make any number of tries free.
+    """
+    throttle = _login_throttle(request)
+    keys = keys_of(request.client.host if request.client else "", account)
+    wait = throttle.wait(keys)
+    if wait:
+        logger.warning("Sign-in refused for %ss after repeated failures (%s)", wait, log_field(account[:50]))
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Too many failed sign-ins: try again in {wait} seconds",
+            headers={"Retry-After": str(wait)},
+        )
+    throttle.failed(keys)
+    outcome = await account_work(check)
+    if outcome:
+        throttle.succeeded(keys)
+    return outcome
+
+
 def _jwt_claims(token: str) -> dict:
     """The claims of a token already verified (decode_access_token); {} for one that cannot be read."""
     from jose import JWTError, jwt
@@ -133,9 +167,7 @@ class MessageResponse(BaseModel):
 
 def registration_settings(request: Request) -> RegistrationConfig:
     """auth.registration of the running app; the defaults when it carries no config."""
-    auth = getattr(getattr(request.app.state, "config", None), "auth", None)
-    settings = getattr(auth, "registration", None)
-    return settings if isinstance(settings, RegistrationConfig) else RegistrationConfig()
+    return auth_settings(request).registration
 
 
 @router.post("/register", response_model=User, status_code=status.HTTP_201_CREATED)
@@ -158,20 +190,22 @@ async def register(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Self-registration is disabled on this server")
     from agent_system.services.user_data import NameHoldsData, refuse_name_with_data
-    try:
+
+    def create() -> UserInDB:
         refuse_name_with_data(user_data.username)
+        return db.create_user(UserCreate(
+            **user_data.model_dump(), role=UserRole(settings.default_role),
+            is_active=not settings.require_approval))
+
+    try:
+        user_in_db = await account_work(create)
+        logger.info(f"User registered: {user_in_db.username}")
+
+        return public_user(user_in_db)
     except NameHoldsData:
         # whoever registers learns nothing about a deleted account: the name is just not free
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                             detail=f"Username '{user_data.username}' is not available")
-    try:
-        user_in_db = db.create_user(UserCreate(
-            **user_data.model_dump(), role=UserRole(settings.default_role),
-            is_active=not settings.require_approval))
-        logger.info(f"User registered: {user_in_db.username}")
-
-        # Convert to User (remove sensitive data)
-        return public_user(user_in_db)
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -186,96 +220,38 @@ async def login(
     response: Response,
     db: UserDatabase = Depends(get_db),
 ) -> Token:
+    """Sign in with the username or the email address, and the password.
+
+    The answer carries an access and a refresh token; a browser gets the access token as an HttpOnly cookie as well.
+    401 for a wrong name or password, 403 for an inactive account, 429 with Retry-After after too many failed tries.
     """
-    Login and get access token.
+    def account_with_password() -> Optional[UserInDB]:
+        user = db.get_user_by_username(login_data.username) or db.get_user_by_email(login_data.username)
+        right = verify_password(login_data.password, user.hashed_password if user else _unknown_user_hash())
+        return user if right else None
 
-    Accepts either username or email for login.
-    Sets both JSON response and HttpOnly cookie for compatibility.
-
-    Args:
-        login_data: Login credentials (username or email + password)
-        response: FastAPI response object to set cookie
-        db: Database instance
-
-    Returns:
-        JWT access token
-
-    Raises:
-        HTTPException: If credentials are invalid
-    """
-    # Too many failed sign-ins from this address or for this account: the next try waits (auth/login_throttle.py)
-    throttle = _login_throttle(request)
-    keys = keys_of(request.client.host if request.client else "", login_data.username)
-    wait = throttle.wait(keys)
-    if wait:
-        logger.warning("Sign-in refused for %ss after repeated failures (%s)", wait,
-                       str(login_data.username).replace("\n", "")[:50])
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=f"Too many failed sign-ins: try again in {wait} seconds",
-            headers={"Retry-After": str(wait)},
-        )
-
-    # Get user from database - try username first, then email
-    user = db.get_user_by_username(login_data.username)
+    user = await _try_password(request, login_data.username, account_with_password)
     if not user:
-        # Try as email if username lookup failed
-        user = db.get_user_by_email(login_data.username)
-    # the generation first, then the hash checked against it (_claims)
-    generation = db.token_generation(user.id) if user else 0
-    user = user and db.get_user_by_id(user.id)
-
-    # Verify credentials
-    if not user:
-        verify_password(login_data.password, _unknown_user_hash())
-    if not user or not verify_password(login_data.password, user.hashed_password):
-        throttle.failed(keys)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect username or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    # Check if user is active
     if not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="User account is inactive -- a new account may still need an administrator's activation"
         )
 
-    throttle.succeeded(keys)
     signed_in = time.time()
+    tokens = _token_pair(user, signed_in, signed_in)
+    await account_work(db.update_last_login, user.id)
 
-    # Create access token
-    access_token_expires = _security.access_lifetime(signed_in, signed_in)
-    access_token = create_access_token(
-        data=_claims(user, generation, signed_in),
-        expires_delta=access_token_expires,
-        token_type="access",  # noqa: S106 -- a token type or marker, not a secret
-    )
-
-    # Create refresh token (never longer than the session limit)
-    refresh_token_expires = timedelta(days=min(_security.REFRESH_TOKEN_EXPIRE_DAYS, _security.SESSION_MAX_DAYS))
-    refresh_token = create_access_token(
-        data=_claims(user, generation, signed_in),
-        expires_delta=refresh_token_expires,
-        token_type="refresh",  # noqa: S106 -- a token type or marker, not a secret
-    )
-
-    # Update last login
-    db.update_last_login(user.id)
-
-    # Set secure cookie for browser clients
-    _set_session_cookie(response, access_token, request)
+    _set_session_cookie(response, tokens.access_token, request)
 
     logger.info(f"User logged in: {user.username}")
-
-    return Token(
-        access_token=access_token,
-        refresh_token=refresh_token,
-        token_type="bearer",  # noqa: S106 -- a token type or marker, not a secret
-        expires_in=int(access_token_expires.total_seconds()),
-    )
+    return tokens
 
 
 @router.post("/logout", response_model=MessageResponse)
@@ -284,22 +260,11 @@ async def logout(
     response: Response,
     current_user: User = Depends(get_current_active_user),
 ) -> MessageResponse:
+    """Sign this browser out: removes the access token's cookie.
+
+    A token is valid until it expires; a client that keeps one itself has to drop it.
     """
-    Logout (removes HttpOnly cookie and returns success message).
-
-    Note: JWT tokens are stateless, so logout is handled by:
-    1. Removing the HttpOnly cookie (server-side)
-    2. Client should also clear localStorage/sessionStorage tokens
-
-    Args:
-        request: Incoming FastAPI request (used for cookie Secure flag)
-        response: FastAPI response object to delete cookie
-        current_user: Current authenticated user
-
-    Returns:
-        Success message
-    """
-    # Delete the cookie with the same Secure policy it was set with
+    # The attributes it was set with: browsers keep a Secure cookie that a plain one tries to replace
     response.delete_cookie(
         key="access_token",
         httponly=True,
@@ -319,20 +284,8 @@ async def refresh_token(
     refresh_request: RefreshTokenRequest,
     db: UserDatabase = Depends(get_db),
 ) -> Token:
-    """
-    Refresh access token using refresh token.
-
-    Args:
-        refresh_request: Refresh token request with refresh_token
-        db: Database instance
-
-    Returns:
-        New access token (and optionally new refresh token)
-
-    Raises:
-        HTTPException: If refresh token is invalid or expired
-    """
-    # Decode and validate refresh token
+    """A new access and refresh token for a refresh token; 401 for one that is invalid, expired or past the session
+    limit (auth.session_max_days after the sign-in)."""
     token_data = decode_access_token(refresh_request.refresh_token)
 
     if not token_data or token_data.token_type != "refresh":  # noqa: S105 -- a name or marker, not a secret
@@ -342,23 +295,16 @@ async def refresh_token(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    # Get user from database
-    user = db.get_user_by_username(token_data.username)
-    if not user or user.id != token_data.user_id or not user.is_active:
+    user = db.account_of_token(token_data)
+    if not user or not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User not found or inactive",
-        )
-    # issued before the password changed: it would mint fresh tokens for a login that ended
-    if token_data.generation != db.token_generation(user.id):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid refresh token",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    # The sign-in it stands on: renewal ends session_max_days after it, however often it is refreshed. A refresh
-    # token from before sign-in times were kept counts from now -- it runs out within its own days anyway.
+    # The sign-in it stands on: renewal ends session_max_days after it, however often it is refreshed. One without a
+    # sign-in time counts from now: it runs out within its own days anyway.
     signed_in = _jwt_claims(refresh_request.refresh_token).get("auth")
     now = time.time()
     signed_in = signed_in if isinstance(signed_in, (int, float)) else now
@@ -370,45 +316,15 @@ async def refresh_token(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    # Create new access token
-    access_token_expires = _security.access_lifetime(signed_in, now)
-    access_token = create_access_token(
-        data=_claims(user, token_data.generation, signed_in),  # the count just checked, not one read again
-        expires_delta=access_token_expires,
-        token_type="access",  # noqa: S106 -- a token type or marker, not a secret
-    )
-
-    # Optionally create new refresh token (rotation)
-    refresh_token_expires = timedelta(seconds=min(_security.REFRESH_TOKEN_EXPIRE_DAYS * 86400, left))
-    new_refresh_token = create_access_token(
-        data=_claims(user, token_data.generation, signed_in),
-        expires_delta=refresh_token_expires,
-        token_type="refresh",  # noqa: S106 -- a token type or marker, not a secret
-    )
-
     logger.info(f"Token refreshed for user: {user.username}")
-
-    return Token(
-        access_token=access_token,
-        refresh_token=new_refresh_token,
-        token_type="bearer",  # noqa: S106 -- a token type or marker, not a secret
-        expires_in=int(access_token_expires.total_seconds()),
-    )
+    return _token_pair(user, signed_in, now)
 
 
 @router.get("/me", response_model=User)
 async def get_current_user_info(
     current_user: User = Depends(get_current_active_user),
 ) -> User:
-    """
-    Get current user information.
-
-    Args:
-        current_user: Current authenticated user
-
-    Returns:
-        Current user data
-    """
+    """The signed-in user's account."""
     return current_user
 
 
@@ -498,14 +414,11 @@ async def update_current_user(
     key included; the browser that changed it gets a new cookie and stays in (a
     client holding its token logs in again).
 
-    Raises:
-        HTTPException: 403 on a wrong current password, 400 if it is missing,
-            409 if the password was changed elsewhere after the request came in.
+    400 without the current password, 403 for a wrong one, 429 with Retry-After
+    after too many wrong ones, 409 if the password was changed elsewhere after
+    the request came in.
     """
     try:
-        # the generation first, then the hash checked against it, as at login; the change below is written only
-        # while it still holds (a reset by an admin meanwhile wins, and this request gets a 409)
-        generation = db.token_generation(current_user.id)
         user_in_db = db.get_user_by_id(current_user.id)
         if not user_in_db:
             raise HTTPException(
@@ -513,27 +426,28 @@ async def update_current_user(
                 detail="User not found"
             )
 
-        new_email = user_update.email is not None and user_update.email != user_in_db.email
+        new_email = user_update.email is not None and user_update.email != user_in_db.email.lower()
         if user_update.password is not None or new_email:
             if not user_update.current_password:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"current_password is required to change the {'password' if user_update.password is not None else 'email'}"
                 )
-            if not verify_password(user_update.current_password, user_in_db.hashed_password):
+            if not await _try_password(request, user_in_db.username, lambda: verify_password(
+                    user_update.current_password, user_in_db.hashed_password)):
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Current password is incorrect"
                 )
 
         try:
-            # a new email is checked against the password like a new password: written only while that password
-            # still holds, so a reset meanwhile shuts out the old one's change
-            updated_user = db.update_user(current_user.id, UserUpdate(
+            # What the current password was asked for is written only while that password still holds: a reset by an
+            # admin meanwhile wins.
+            updated_user = await account_work(db.update_user, current_user.id, UserUpdate(
                 email=user_update.email,
                 full_name=user_update.full_name,
                 password=user_update.password,
-            ), expected_generation=generation if user_update.password is not None or new_email else None)
+            ), expected_generation=user_in_db.generation if user_update.password is not None or new_email else None)
         except PasswordChangedMeanwhile:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -547,9 +461,8 @@ async def update_current_user(
 
         logger.info(f"User {current_user.username} updated their profile")
         if user_update.password is not None:
-            renew_own_login(response, updated_user, generation, request)
+            renew_own_login(response, updated_user, user_in_db.generation, request)
 
-        # Return User model (without sensitive data)
         return public_user(updated_user)
 
     except HTTPException:
@@ -573,21 +486,9 @@ async def generate_api_key(
     current_user: User = Depends(get_current_active_user),
     db: UserDatabase = Depends(get_db),
 ) -> APIKeyResponse:
-    """
-    Generate a new API key for the current user.
-
-    Warning: The API key is only shown once. Save it securely.
-
-    Args:
-        request: carries the generation of the login that asks (get_current_user)
-        current_user: Current authenticated user
-        db: Database instance
-
-    Returns:
-        Generated API key
-    """
+    """A new API key for the signed-in user; the one before stops working. This answer is the only place it is shown."""
     try:
-        # Only while that login holds: a password changed since -- from another process too -- ended it
+        # Only while the login that asks holds: a password changed since -- by another process, too -- ended it
         api_key = db.generate_user_api_key(current_user.id, expected_generation=request.state.login_generation)
     except PasswordChangedMeanwhile:
         raise HTTPException(
@@ -617,16 +518,7 @@ async def revoke_api_key(
     current_user: User = Depends(get_current_active_user),
     db: UserDatabase = Depends(get_db),
 ) -> MessageResponse:
-    """
-    Revoke the current user's API key.
-
-    Args:
-        current_user: Current authenticated user
-        db: Database instance
-
-    Returns:
-        Success message
-    """
+    """Revoke the signed-in user's API key; 404 when there is none."""
     if db.revoke_user_api_key(current_user.id):
         logger.info(f"API key revoked for user: {current_user.username}")
         return MessageResponse(message="API key revoked successfully")
@@ -635,12 +527,6 @@ async def revoke_api_key(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="No API key found to revoke"
         )
-
-
-def _auth_config(request: Request) -> AuthConfig:
-    """auth of the running app; the defaults when it carries no config."""
-    auth = getattr(getattr(request.app.state, "config", None), "auth", None)
-    return auth if isinstance(auth, AuthConfig) else AuthConfig()
 
 
 def _reset_offered(auth: AuthConfig) -> None:
@@ -654,7 +540,7 @@ def _reset_offered(auth: AuthConfig) -> None:
 async def request_password_reset(
     reset_request: PasswordResetRequest,
     background: BackgroundTasks,
-    auth: AuthConfig = Depends(_auth_config),
+    auth: AuthConfig = Depends(auth_settings),
     db: UserDatabase = Depends(get_db),
 ) -> MessageResponse:
     """Mail a link to set a new password to the account with this address (auth.password_reset).
@@ -673,7 +559,7 @@ async def request_password_reset(
 @router.post("/password-reset", response_model=MessageResponse)
 async def reset_password(
     reset_data: PasswordReset,
-    auth: AuthConfig = Depends(_auth_config),
+    auth: AuthConfig = Depends(auth_settings),
     db: UserDatabase = Depends(get_db),
 ) -> MessageResponse:
     """Set the password a reset link was mailed for. It ends every login of the account, as any password change
@@ -690,8 +576,8 @@ async def reset_password(
     if user is None or not user.is_active or not hmac.compare_digest(password_reset.fingerprint(user), print_):
         raise spent
     try:
-        updated = db.update_user(user_id, UserUpdate(password=reset_data.new_password),
-                                 expected_generation=generation)
+        updated = await account_work(db.update_user, user_id, UserUpdate(password=reset_data.new_password),
+                                     expected_generation=generation)
     except PasswordChangedMeanwhile:
         raise spent
     if updated is None:

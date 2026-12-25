@@ -19,7 +19,7 @@ auth:
         description: "GitLab webhook (forge): the route checks X-Gitlab-Token itself"
       - pattern: "* /plugins/mcp_gateway*/*/*"
         policy: "require_auth"
-        description: "Deeper paths under a gateway instance's name stay closed: the glob below would reach them (its * crosses '/', the endpoint layer matches a prefix)"
+        description: "Deeper paths under a gateway instance's name stay closed: the glob below would reach them (its * crosses '/')"
       - pattern: "* /plugins/mcp_gateway*/mcp"
         policy: "allow_anonymous"
         description: "MCP for outside CLIs (every mcp_gateway instance, named mcp_gateway or mcp_gateway_<purpose>): the route checks the run's bearer token itself"
@@ -27,10 +27,6 @@ auth:
       - pattern: "GET /agents"
         policy: "allow_anonymous"
         description: "Agent listing for UI dropdown"
-      
-      - pattern: "GET /llm/overrides"
-        policy: "allow_anonymous"
-        description: "LLM override listing for UI dropdown"
       
       # Login/Auth endpoints - must be public
       - pattern: "* /auth/*"
@@ -232,7 +228,7 @@ auth:
         description: "Plugin admin endpoints require admin role"
       - pattern: "/plugins/mcp_gateway*/*/*"
         policy: "require_auth"
-        description: "Deeper paths under a gateway instance's name stay closed: the glob below would reach them (its * crosses '/', the endpoint layer matches a prefix)"
+        description: "Deeper paths under a gateway instance's name stay closed: the glob below would reach them (its * crosses '/')"
       - pattern: "/plugins/mcp_gateway*/mcp"
         policy: "allow_anonymous"
         description: "MCP for outside CLIs (every mcp_gateway instance, named mcp_gateway or mcp_gateway_<purpose>): the route checks the run's bearer token itself"

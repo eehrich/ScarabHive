@@ -7,6 +7,7 @@ local owner through (agent_tasks.admin_of answers "local").
 from __future__ import annotations
 
 import os
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -25,9 +26,10 @@ class Web(FolderRoutes):
         return self.roots
 
 
-def client_for(roots) -> TestClient:
+def client_for(roots, web=Web) -> TestClient:
     app = FastAPI()
-    app.get("/p/dirs")(Web(roots).get_dirs)
+    app.state.config = SimpleNamespace(auth=SimpleNamespace(enabled=False))
+    app.get("/p/dirs")(web(roots).get_dirs)
     return TestClient(app)
 
 
@@ -86,10 +88,7 @@ def test_with_no_root_there_the_refusal_names_the_setting_a_plugin_gives(tmp_pat
     class Named(Web):
         folders_setting = "some_plugin.some_setting"
 
-    app = FastAPI()
-    app.get("/p/dirs")(Named([tmp_path / "missing"]).get_dirs)
-
-    answer = TestClient(app).get("/p/dirs")
+    answer = client_for([tmp_path / "missing"], Named).get("/p/dirs")
 
     assert answer.status_code == 422 and "some_plugin.some_setting" in answer.json()["detail"]
 

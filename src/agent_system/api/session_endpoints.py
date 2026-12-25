@@ -20,6 +20,7 @@ from agent_system import app_state
 from agent_system.auth.session_access import viewer
 from agent_system.auth.models import User
 from agent_system.auth.dependencies import get_current_active_user, get_optional_user
+from agent_system.auth.request_user import running_auth
 from agent_system.api.app_context import NotAnAgent, registered_agent
 from agent_system.api.dependencies import get_session_manager, get_agent_optional, get_tool_registry
 from agent_system.api.json_answer import json_answer
@@ -109,12 +110,7 @@ def _refuse_gated_agent(http_request: Request, agent_name: str, who: Any) -> Non
     min_role = agent_min_role(registry, agent_name) if registry is not None else None
     if min_role is None:
         return
-    # The auth the process enforces (app.state.auth_config, see build_app); the
-    # live config only where an app was built without it.
-    auth = getattr(state, "auth_config", None)
-    if auth is None:
-        auth = getattr(getattr(state, "config", None), "auth", None)
-    reason = agent_run_denial(min_role, who, auth)
+    reason = agent_run_denial(min_role, who, running_auth(http_request))
     if reason:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail=f"Agent '{agent_name}' may not be run: {reason}")

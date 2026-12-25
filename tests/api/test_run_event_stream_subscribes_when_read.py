@@ -7,6 +7,7 @@ filling, for the life of the process.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -27,8 +28,10 @@ def bus(tmp_path):
 
 
 def _request():
+    app = FastAPI()
+    app.state.config = SimpleNamespace(auth=SimpleNamespace(enabled=False))
     return Request({"type": "http", "method": "GET", "path": "/api/agent-runs/stream", "query_string": b"",
-                    "headers": [], "app": FastAPI()})
+                    "headers": [], "app": app})
 
 
 async def test_a_stream_nobody_reads_holds_no_subscription(bus):

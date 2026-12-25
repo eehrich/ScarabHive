@@ -14,6 +14,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
+from ..auth.request_user import require_admin_user
 from ..utils import profiling
 from ..utils.profiling import (
     PROFILING_ENABLED,
@@ -55,10 +56,7 @@ async def health_check() -> dict[str, Any]:
 
 async def require_admin_viewer(request: Request) -> None:
     """Administrators only, checked here and not only by the route rules in config/security.yaml: 401 or 403."""
-    from ..ui.routes import viewer_role
-
-    if await viewer_role(request) != "admin":
-        raise HTTPException(status_code=403, detail="Administrators only")
+    await require_admin_user(request, "Administrators only")
 
 
 def _check_memory_profiling_enabled():

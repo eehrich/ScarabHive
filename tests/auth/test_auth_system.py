@@ -5,9 +5,7 @@ Comprehensive tests for user management, authentication, and authorization.
 """
 
 import pytest
-from pathlib import Path
 from datetime import datetime, timedelta
-import tempfile
 
 from agent_system.auth.models import (
     UserCreate,
@@ -27,12 +25,9 @@ from agent_system.auth.security import (
 
 
 @pytest.fixture
-def temp_db():
+def temp_db(tmp_path):
     """Create a temporary database for testing."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        db_path = Path(tmpdir) / "test_users.db"
-        db = setup_database(db_path)
-        yield db
+    return setup_database(tmp_path / "test_users.db")
 
 
 @pytest.fixture

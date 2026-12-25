@@ -1,7 +1,6 @@
-"""
-Authentication and Security Utilities
+"""Passwords, access and refresh tokens, API keys, the session cookie, and the checks of the signing key at start.
 
-Provides password hashing, JWT token management, and API key handling.
+The settings below are this process's own: set_jwt_config rebinds them at start, so read them through the module.
 """
 
 from __future__ import annotations
@@ -17,6 +16,7 @@ import hmac
 
 import bcrypt
 from jose import JWTError, jwt
+from pydantic import ValidationError
 
 from agent_system.auth.models import PASSWORD_MAX_BYTES, TokenData, UserRole
 
@@ -26,8 +26,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-# JWT settings (will be overridden by config)
-# Use environment variable or generate secure random key
+# Until set_jwt_config: a random key, so a process without a config accepts no token it did not make itself.
 SECRET_KEY = os.environ.get("JWT_SECRET_KEY") or secrets.token_urlsafe(64)
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 10080  # 7 days (7 * 24 * 60)
@@ -46,25 +45,20 @@ AUTH_ENFORCED = False
 
 
 def get_password_hash(password: str) -> str:
-    """Hash a password using bcrypt directly."""
-    # bcrypt requires bytes
+    """The password's bcrypt hash. Slow by design: not on the event loop."""
     password_bytes = password.encode('utf-8')
-    # Generate salt and hash
     salt = bcrypt.gensalt()
     hashed = bcrypt.hashpw(password_bytes, salt)
-    # Return as string (decode from bytes)
     return hashed.decode('utf-8')
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
-    """Verify a password against its bcrypt hash."""
-    # bcrypt requires bytes
+    """Whether the password has this bcrypt hash. Slow by design: not on the event loop."""
     password_bytes = plain_password.encode('utf-8')
     if len(password_bytes) > PASSWORD_MAX_BYTES:
         # bcrypt raises here; no stored password can be this long, so it is simply wrong.
         return False
     hashed_bytes = hashed_password.encode('utf-8')
-    # Verify password
     return bcrypt.checkpw(password_bytes, hashed_bytes)
 
 
@@ -75,19 +69,10 @@ def create_access_token(
     algorithm: Optional[str] = None,
     token_type: str = "access",  # noqa: S107 -- a token type, not a secret
 ) -> str:
-    """
-    Create a JWT access token.
+    """A signed JWT with these claims, of ``token_type`` "access" or "refresh".
 
-    Args:
-        data: Payload data to encode
-        expires_delta: Token expiration time delta (default: ACCESS_TOKEN_EXPIRE_MINUTES,
-            7 days until set_jwt_config sets the configured value, never past SESSION_MAX_DAYS)
-        secret_key: Secret key for signing (default: module SECRET_KEY)
-        algorithm: JWT algorithm (default: HS256)
-        token_type: Token type ("access" or "refresh")
-
-    Returns:
-        Encoded JWT token string
+    ``expires_delta``: how long it is valid; None for ACCESS_TOKEN_EXPIRE_MINUTES, never past SESSION_MAX_DAYS. Key and
+    algorithm are the configured ones unless named.
     """
     to_encode = data.copy()
 
@@ -113,17 +98,7 @@ def decode_access_token(
     secret_key: Optional[str] = None,
     algorithm: Optional[str] = None,
 ) -> Optional[TokenData]:
-    """
-    Decode and validate a JWT access token.
-
-    Args:
-        token: JWT token string
-        secret_key: Secret key for validation (default: module SECRET_KEY)
-        algorithm: JWT algorithm (default: HS256)
-
-    Returns:
-        TokenData if valid, None otherwise
-    """
+    """What a valid token says, None for any other. Access or refresh: the caller looks at ``token_type``."""
     try:
         payload = jwt.decode(
             token,
@@ -140,7 +115,6 @@ def decode_access_token(
         if token_type in ("access", "refresh") and not within_session(payload):
             return None
 
-        # Convert role string to enum
         role = None
         if role_str:
             try:
@@ -148,15 +122,15 @@ def decode_access_token(
             except ValueError:
                 pass
 
-        # a token from before generations were counted is one of the first: 0
+        # without a generation it counts 0, as an account whose password was never changed
         return TokenData(username=username, user_id=user_id, role=role, token_type=token_type,
                          generation=payload.get("gen", 0))
-    except JWTError:
+    except (JWTError, ValidationError):  # ValidationError: signed with this key, but by something else
         return None
 
 
 def generate_api_key() -> str:
-    """Generate a secure random API key."""
+    """A new random API key; without a dot (bearer_api_key)."""
     return secrets.token_urlsafe(32)
 
 
@@ -174,24 +148,20 @@ def bearer_api_key(token: Optional[str]) -> Optional[str]:
 
 
 def hash_api_key(api_key: str) -> str:
-    """Hash an API key for storage (using SHA-256)."""
+    """What the store keeps of a key. A plain SHA-256: the key is random, so there is nothing to guess."""
     return hashlib.sha256(api_key.encode()).hexdigest()
 
 
 def verify_api_key(plain_key: str, hashed_key: str) -> bool:
-    """Verify an API key against its hash."""
     return hmac.compare_digest(hash_api_key(plain_key), hashed_key)
 
 
 #: Shorter signing keys are refused at startup.
 MIN_SECRET_KEY_LENGTH = 32
 
-#: Every signing key the repository has printed -- config.yaml's, the examples in the docs,
-#: reviews and templates, the tests' -- found in its history on 28.09.2026. The history keeps
-#: them known for good, whatever the files say today. The guard below refuses or reports each of
-#: them; the Setup panel (plugins/setup/status.py) names the same list. setup's
-#: test_every_key_the_repository_prints_is_known holds every literal key a commit puts into a
-#: file outside the tests against it.
+#: Every signing key the repository has printed, in configs, docs, templates and tests: its history keeps them
+#: known for good, whatever the files say today. check_secret_key refuses or reports each of them; the Setup panel
+#: (plugins/setup/status.py) names the same list.
 PUBLISHED_SIGNING_KEYS = (
     "published-signing-key-replace-with-your-own-0000000000",
     "CHANGE_THIS_SECRET_KEY_IN_PRODUCTION_USE_RANDOM_STRING",
@@ -210,7 +180,7 @@ PUBLISHED_SIGNING_KEYS = (
     "test-key-min-32-chars-long-secure",
     "secure-secret-key-32chars!",
     "not-the-secret-" * 4,
-    "your-secure-key-here-min-32-chars",  # user_management's auth_disabled.html offered it to paste, for months
+    "your-secure-key-here-min-32-chars",
     "test-only-secret-not-the-config-one",
     "test-only-secret-not-the-config-one-0123456789",
     "jwt-signing-key-42",
@@ -219,9 +189,7 @@ PUBLISHED_SIGNING_KEYS = (
     "reloaded-own-key-0123456789abcdef",
 )
 
-#: sha256 of every key above and of the AuthConfig.secret_key default. It held five of them alone,
-#: so nine published keys of 32 characters or more passed the start without a word -- even with
-#: reject_default_secret_key.
+#: sha256 of every key above and of the AuthConfig.secret_key default.
 _PUBLIC_SECRET_KEY_SHA256 = frozenset(
     hashlib.sha256(key.encode()).hexdigest()
     for key in (*PUBLISHED_SIGNING_KEYS, "CHANGE_THIS_SECRET_KEY_IN_PRODUCTION"))
@@ -275,7 +243,7 @@ def check_auth_enabled(enabled: bool) -> None:
 
 def within_session(payload: Mapping[str, Any], now: Optional[float] = None) -> bool:
     """Whether an access token's lifetime keeps to the session limit. One valid for longer than SESSION_MAX_DAYS
-    from now was issued before the limit was set (the ten-year tokens of a development config): refused. A token
+    from now was issued under another config: refused. A token
     without an expiry this server never issues -- only the signing key's holder mints one, and that holder can sign
     any expiry: there is nothing to judge."""
     expires = payload.get("exp")
@@ -297,8 +265,8 @@ def access_lifetime(signed_in: float, now: Optional[float] = None) -> timedelta:
 def renewed_token(payload: Mapping[str, Any], now: Optional[float] = None) -> Optional[str]:
     """A fresh token for a browser login in use: the same account, role, password generation and sign-in time,
     valid for another ACCESS_TOKEN_EXPIRE_MINUTES -- never past SESSION_MAX_DAYS after the sign-in. None while the
-    token is young (RENEW_AFTER_SECONDS), for one without a sign-in time (issued before renewal existed: it runs
-    out as it was issued), for a refresh token, and once the limit is reached."""
+    token is young (RENEW_AFTER_SECONDS), for one without a sign-in time (it runs out as it was issued), for a
+    refresh token, and once the limit is reached."""
     now = time.time() if now is None else now
     signed_in, issued = payload.get("auth"), payload.get("iat")
     if payload.get("type", "access") != "access" or not isinstance(signed_in, (int, float)) \
@@ -338,18 +306,11 @@ def set_session_cookie(response: "Response", access_token: str, *, secure: bool)
 
 def set_jwt_config(secret_key: str, algorithm: str = "HS256", expire_minutes: int = 30, refresh_expire_days: int = 30,
                    reject_default_key: bool = True, session_max_days: int = 30) -> None:
-    """
-    Configure JWT settings from application config.
+    """Sets what this process signs and accepts tokens by, once at start.
 
     The key is checked first (check_secret_key): an empty or short one raises
     WeakSecretKeyError, a published one logs an error -- or raises with
     ``reject_default_key``.
-
-    Args:
-        secret_key: Secret key for JWT signing
-        algorithm: JWT algorithm
-        expire_minutes: Token expiration time in minutes
-        refresh_expire_days: Refresh token expiration time in days
     """
     global SECRET_KEY, ALGORITHM, ACCESS_TOKEN_EXPIRE_MINUTES, REFRESH_TOKEN_EXPIRE_DAYS, AUTH_ENFORCED, SESSION_MAX_DAYS
     from agent_system.config.models import AuthConfig

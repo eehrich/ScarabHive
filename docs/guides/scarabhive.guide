@@ -981,7 +981,7 @@ Key | Shipped | Meaning
 @{tt}rate_limit_enabled@{utt}, @{tt}requests_per_minute@{utt} | @{tt}false@{utt}, @{tt}60@{utt} | requests per client address and minute -- every request counts (scripts, icons, the panels' refresh), and behind a reverse proxy all users share one address; failed sign-ins have their own check
 @{tt}security_headers_enabled@{utt} | @{tt}true@{utt} | security headers on every answer
 @{tt}cors_enabled@{utt}, @{tt}cors_origins@{utt}, @{tt}cors_credentials@{utt}, @{tt}cors_methods@{utt}, @{tt}cors_headers@{utt} | on, none, off | CORS for a front end on another origin (list its origins); the web UI needs none, and with no origin listed no other origin's page reads an answer
-@{tt}trusted_hosts@{utt} | unset | the host names the server answers to (patterns such as @{tt}*.example.com@{utt}); unset, any
+@{tt}trusted_hosts@{utt} | unset | the host names the server answers to (patterns such as @{tt}*.example.com@{utt}); unset, any -- with authentication off, @{tt}localhost@{utt}, IP addresses and the names listed here
 @{body}
 
 All of them are read at the start and only from @{tt}config.yaml@{utt} or
@@ -1191,7 +1191,7 @@ authentication on; with it off, @{tt}/api/sessions@{utt} acts as the user
 @{table}
 Route | Purpose
 @{tt}POST /events@{utt} | start a run and stream its events (SSE); what the web chat uses
-@{tt}GET /events@{utt} | follow a run again, e.g. after a reload
+@{tt}GET /events@{utt} | follow a run again, e.g. after a reload; a browser starts none with it (405)
 @{tt}POST /events/{request_id}/append@{utt} | add a message to a running turn
 @{tt}POST /run@{utt} | run a task; also accepts files (multipart), which the web chat uses for attachments
 @{tt}GET /api/requests/{id}/status@{utt}, @{tt}POST /api/requests/{id}/cancel@{utt} | a run's state; cancel it

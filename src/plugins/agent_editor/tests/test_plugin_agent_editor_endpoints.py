@@ -127,12 +127,14 @@ def tree(tmp_path):
 
 
 def make_client(tree: Path, state: SimpleState | None = None, auth_enabled: bool = True) -> TestClient:
-    plugin = PLUGIN_FACTORY("agent_editor", AgentSystemConfig(auth=AuthConfig(enabled=auth_enabled)),
+    auth = AuthConfig(enabled=auth_enabled)
+    plugin = PLUGIN_FACTORY("agent_editor", AgentSystemConfig(auth=auth),
                             ToolServerConfig(config_path=str(tree), root=str(tree.parent.parent)))
     app = FastAPI()
     app.include_router(plugin.get_web_router())
     for key, value in (state.__dict__ if state else {}).items():
         setattr(app.state, key, value)
+    app.state.auth_config = auth  # what the process enforces; the tree's own config leaves authentication off
     app.state.editor_under_test = plugin  # for forget_snapshots: app.routes lists no included route since fastapi 0.13x
     return TestClient(app)
 
@@ -187,7 +189,7 @@ def put(web, name: str, entry: dict, version: str, dry_run: bool = False):
 # ---------------------------------------------------------------------- access
 
 
-@pytest.mark.parametrize("who, status", [("nobody", 401), ("a user", 403), ("a deactivated admin", 403)])
+@pytest.mark.parametrize("who, status", [("nobody", 401), ("a user", 403), ("a deactivated admin", 401)])
 def test_everyone_but_an_admin_is_refused(db, tree, app_state, tmp_path, who, status):
     web = make_client(tree, app_state)
     if who == "a deactivated admin":

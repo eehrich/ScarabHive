@@ -1,8 +1,4 @@
-"""
-User Models and Schemas
-
-Defines the data models for user authentication and authorization.
-"""
+"""The accounts as data: what a request may set, what the store holds, what a client sees."""
 
 from __future__ import annotations
 
@@ -34,12 +30,15 @@ def _check_password_bytes(password: str) -> str:
 
 
 Password = Annotated[str, Field(min_length=8), AfterValidator(_check_password_bytes)]
+#: An address as it is stored and looked for: in lower case, since nobody types theirs the same way every time.
+#: Not in UserBase: an older store holds addresses as typed, and those accounts are read as they are stored.
+Email = Annotated[EmailStr, AfterValidator(str.lower)]
 #: Checked where a name is given, not in UserBase: an account whose name is longer must stay readable.
 FullName = Annotated[str, Field(max_length=200)]
 
 
 class UserRole(str, Enum):
-    """User role enumeration for access control."""
+    """What an account may do; ranked in enforcement.ROLE_HIERARCHY."""
     ADMIN = "admin"
     USER = "user"
     GUEST = "guest"
@@ -56,6 +55,9 @@ class UserBase(BaseModel):
 
 class UserCreate(UserBase):
     """Schema for user creation with password."""
+    model_config = {"extra": "forbid"}
+
+    email: Email
     full_name: Optional[FullName] = None
     password: Password
 
@@ -70,14 +72,17 @@ class UserRegister(BaseModel):
     model_config = {"extra": "forbid"}
 
     username: str = Field(..., min_length=3, max_length=50, pattern=USERNAME_PATTERN)
-    email: EmailStr
+    email: Email
     full_name: Optional[FullName] = None
     password: Password
 
 
 class UserUpdate(BaseModel):
-    """Schema for user updates (all fields optional)."""
-    email: Optional[EmailStr] = None
+    """What an admin may change on an account; a field it does not know is refused, not ignored: ``active: false``
+    answered with 200 reads as an account that is blocked."""
+    model_config = {"extra": "forbid"}
+
+    email: Optional[Email] = None
     full_name: Optional[FullName] = None
     is_active: Optional[bool] = None
     role: Optional[UserRole] = None
@@ -93,7 +98,7 @@ class UserSelfUpdate(BaseModel):
     """
     model_config = {"extra": "forbid"}
 
-    email: Optional[EmailStr] = None
+    email: Optional[Email] = None
     full_name: Optional[FullName] = None
     password: Optional[Password] = None
     current_password: Optional[str] = None
@@ -110,9 +115,8 @@ class ChatPreferences(BaseModel):
     thinking: Literal["collapsed", "expanded"] = "collapsed"
     # Whether a sub-agent's run, shown inside the call that started it, starts open.
     sub_agents: Literal["expanded", "collapsed"] = "expanded"
-    # Whether a sub-agent's answer, inside its run, is shown folded. Folded by default:
-    # several sub-agents streaming their answers at once turned the chat into a wall
-    # that kept moving under the reader.
+    # Whether a sub-agent's answer, inside its run, is shown folded. Folded by default: several of them
+    # streaming at once keep the chat moving under the reader.
     sub_agent_output: Literal["collapsed", "expanded"] = "collapsed"
     # Whether a tool line shows its request id. Hidden by default: it says nothing to whoever
     # is not debugging, and a sub-agent's call's id fills half the line. Hidden, the time of
@@ -155,15 +159,16 @@ class UserInDB(User):
     """User schema with hashed password (internal use only)."""
     hashed_password: str
     api_key: Optional[str] = None
+    #: How often the password was changed: what a token of this account must carry (``gen``) to sign in.
+    generation: int = 0
 
 
 def public_user(user_in_db: User) -> User:
     """The User a client may see of an account row: every User field, no secrets.
 
-    Built field by field on purpose: ``User.model_validate`` of a UserInDB
-    returns that same UserInDB (pydantic does not revalidate an instance of
-    a subclass), password hash and API key included. The admin and auth
-    routes and the auth dependencies each had their own copy of this.
+    Built field by field: ``User.model_validate`` of a UserInDB returns that
+    same UserInDB (pydantic does not revalidate an instance of a subclass),
+    password hash and API key included.
     """
     return User(
         id=user_in_db.id,
@@ -192,7 +197,7 @@ class TokenData(BaseModel):
     user_id: Optional[int] = None
     role: Optional[UserRole] = None
     token_type: Optional[str] = "access"  # "access" or "refresh"  # noqa: S105 -- a name or marker, not a secret
-    generation: int = 0  # the account's password changes when issued (UserDatabase.token_generation)
+    generation: int = 0  # the account's password changes when issued (UserInDB.generation)
 
 
 class LoginRequest(BaseModel):
@@ -208,6 +213,7 @@ class RefreshTokenRequest(BaseModel):
 
 class PasswordResetRequest(BaseModel):
     """Password reset request schema."""
+    # As typed: of two accounts an older store holds under one address in different case, the one spelt so is meant.
     email: EmailStr
 
 

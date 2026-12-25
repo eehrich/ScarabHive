@@ -265,6 +265,7 @@ def panel_app(root: Path, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
 
     app = FastAPI()
     app.state.config = config
+    app.state.auth_config = auth  # what the process enforces; the tree's own config leaves authentication off
     app.state.config_path = str(config_path)
     app.state.runtime = running_app(config)
     app.state.tool_registry = registry

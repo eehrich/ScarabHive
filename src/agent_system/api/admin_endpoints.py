@@ -1,8 +1,4 @@
-"""
-Admin API Endpoints
-
-Provides administrative endpoints for user management.
-"""
+"""The /admin routes: accounts, config reload, stop and restart, the runs at work, health, the security audit."""
 
 from __future__ import annotations
 
@@ -14,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, status, Query, Request, R
 from pydantic import BaseModel
 
 from agent_system import app_state
-from agent_system.api.auth_endpoints import renew_own_login
+from agent_system.api.auth_endpoints import MessageResponse, renew_own_login
 from agent_system.auth.models import User, UserCreate, UserUpdate, UserRole, public_user
 from agent_system.auth.database import get_db, PasswordChangedMeanwhile, UserDatabase
 from agent_system.auth.dependencies import require_admin
@@ -25,10 +21,15 @@ from agent_system.auth.middleware import (
     SecurityAuditMiddleware,
     security_audit_log,
 )
+from agent_system.services import accounts
 
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/admin", tags=["admin"])
+
+
+def _not_found(user_id: int) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"User with ID {user_id} not found")
 
 
 class UserListResponse(BaseModel):
@@ -37,12 +38,6 @@ class UserListResponse(BaseModel):
     total: int
     skip: int
     limit: int
-
-
-class MessageResponse(BaseModel):
-    """Generic message response."""
-    message: str
-    detail: Optional[str] = None
 
 
 class ReloadConfigResponse(BaseModel):
@@ -155,9 +150,8 @@ async def _reload_app_config(app: Any) -> Dict[str, Any]:
                                                      servers_waiting_for_a_start)
 
     # Authentication is set up once, at start: the middleware, the signing key, the plugin route rules. A reloaded
-    # auth section would change only what the app says -- who viewer_role takes for an admin, which panels a role
-    # is shown -- while the one it started with is enforced: `auth.enabled: false` on disk made every signed-in
-    # user an admin viewer. It stays as running until a restart.
+    # auth section would change only what the app says, while the one it started with is enforced: with
+    # `auth.enabled: false` on disk every signed-in user would count as an admin viewer.
     running_auth = app.state.config.auth
     auth_changed = fresh.auth != running_auth
     fresh.auth = running_auth
@@ -182,28 +176,15 @@ async def list_users(
     admin_user: User = Depends(require_admin),
     db: UserDatabase = Depends(get_db),
 ) -> UserListResponse:
-    """
-    List all users (admin only).
-    
-    Args:
-        skip: Number of users to skip
-        limit: Maximum number of users to return
-        admin_user: Current admin user
-        db: Database instance
-    
-    Returns:
-        List of users with pagination info
-    """
+    """The accounts, newest first, one page of them (admin only). ``total`` counts them all."""
     users_in_db = db.list_users(skip=skip, limit=limit)
     
-    # Convert to User models (remove sensitive data)
     users = [public_user(u) for u in users_in_db]
     
     logger.debug(f"Admin {admin_user.username} listed users (skip={skip}, limit={limit})")
     
     return UserListResponse(
         users=users,
-        # Real total, not the page size -- clients paginate on skip+limit >= total.
         total=db.count_users(),
         skip=skip,
         limit=limit,
@@ -216,27 +197,11 @@ async def get_user(
     admin_user: User = Depends(require_admin),
     db: UserDatabase = Depends(get_db),
 ) -> User:
-    """
-    Get user by ID (admin only).
-    
-    Args:
-        user_id: User ID
-        admin_user: Current admin user
-        db: Database instance
-    
-    Returns:
-        User data
-    
-    Raises:
-        HTTPException: If user not found
-    """
+    """One account by its ID (admin only); 404 for an unknown one."""
     user_in_db = db.get_user_by_id(user_id)
     
     if not user_in_db:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"User with ID {user_id} not found"
-        )
+        raise _not_found(user_id)
     
     logger.debug(f"Admin {admin_user.username} retrieved user {user_in_db.username}")
     
@@ -249,24 +214,10 @@ async def create_user_admin(
     admin_user: User = Depends(require_admin),
     db: UserDatabase = Depends(get_db),
 ) -> User:
-    """
-    Create a new user (admin only).
-    
-    Args:
-        user_data: User creation data
-        admin_user: Current admin user
-        db: Database instance
-    
-    Returns:
-        Created user
-    
-    Raises:
-        HTTPException: If username or email already exists
-    """
-    from agent_system.services.user_data import refuse_name_with_data
+    """Create an account (admin only). 400 when the name or the address is taken, or the name is reserved or still
+    holds a deleted account's data."""
     try:
-        refuse_name_with_data(user_data.username)
-        user_in_db = db.create_user(user_data)
+        user_in_db = accounts.create_account(db, user_data)
         logger.info(f"Admin {admin_user.username} created user: {user_in_db.username}")
         
         return public_user(user_in_db)
@@ -286,36 +237,22 @@ async def update_user(
     admin_user: User = Depends(require_admin),
     db: UserDatabase = Depends(get_db),
 ) -> User:
+    """Change an account's address, name, role, active state or password (admin only).
+
+    404 for an unknown one, 400 when the address is taken or the admin would demote or deactivate themselves, 409 when
+    their own password was changed elsewhere meanwhile. A new password ends the account's logins and its API key; an
+    admin's own login is renewed.
     """
-    Update a user (admin only).
-    
-    Args:
-        user_id: User ID to update
-        update_data: Update data
-        admin_user: Current admin user
-        db: Database instance
-    
-    Returns:
-        Updated user
-    
-    Raises:
-        HTTPException: If user not found, or 400 if the email belongs to another user
-            or the admin would demote or deactivate themselves
-    """
-    # Same guard as /demote and /deactivate: this route must not be the way around them.
-    if user_id == admin_user.id and (
-        update_data.role not in (None, UserRole.ADMIN) or update_data.is_active is False
-    ):
+    generation = request.state.login_generation
+    try:
+        updated_user, ended_login = accounts.change_account(db, admin_user, user_id, update_data, generation)
+    except accounts.OwnAccount:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cannot demote or deactivate your own account"
         )
-    own_password = user_id == admin_user.id and update_data.password is not None
-    # One's own, as PATCH /auth/me: only while this login holds -- a reset from another process since is not
-    # overwritten by the login it ended -- and the fresh cookie is for the count this change makes
-    generation = request.state.login_generation if own_password else None
-    try:
-        updated_user = db.update_user(user_id, update_data, expected_generation=generation)
+    except accounts.NoSuchAccount:
+        raise _not_found(user_id)
     except PasswordChangedMeanwhile:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -324,14 +261,8 @@ async def update_user(
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
-    if not updated_user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"User with ID {user_id} not found"
-        )
-
     logger.info(f"Admin {admin_user.username} updated user ID {user_id}")
-    if own_password:
+    if ended_login:
         renew_own_login(response, updated_user, generation, request)
 
     return public_user(updated_user)
@@ -346,34 +277,18 @@ async def delete_user(
     """
     Delete a user (admin only), and with the account everything kept under it: sessions, their
     backups, the archive, handed-over files and what plugins hold (services/user_data.py).
-    
-    Args:
-        user_id: User ID to delete
-        admin_user: Current admin user
-        db: Database instance
-    
-    Returns:
-        Success message
-    
-    Raises:
-        HTTPException: If user not found or trying to delete self
+
+    404 for an unknown user, 400 for the admin's own account.
     """
-    # Prevent admin from deleting themselves
-    if user_id == admin_user.id:
+    try:
+        removal = await accounts.delete_account(db, admin_user, user_id)
+    except accounts.OwnAccount:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cannot delete your own account"
         )
-    
-    user = db.get_user_by_id(user_id)
-    if user is None or not db.delete_user(user_id):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"User with ID {user_id} not found"
-        )
-    # The account first, so nobody signs in with it while its data goes.
-    from agent_system.services.user_data import remove_user_data
-    removal = await remove_user_data(user.username)
+    except accounts.NoSuchAccount:
+        raise _not_found(user_id)
     logger.info(f"Admin {admin_user.username} deleted user ID {user_id}")
     return MessageResponse(
         message=f"User {user_id} deleted successfully. {removal.summary()}."
@@ -391,24 +306,19 @@ async def remove_user_data_keep_account(
     what plugins hold -- and keep the account (admin only): someone has left, and the account stays
     for the record. Runs still going in their sessions are stopped first.
 
-    Raises:
-        HTTPException: 404 for an unknown user, 400 for the admin's own account
+    404 for an unknown user, 400 for the admin's own account.
     """
-    if user_id == admin_user.id:
+    try:
+        removal = await accounts.remove_account_data(db, admin_user, user_id)
+    except accounts.OwnAccount:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cannot remove your own data here"
         )
-    user = db.get_user_by_id(user_id)
-    if user is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"User with ID {user_id} not found"
-        )
-    from agent_system.services.user_data import remove_user_data
-    removal = await remove_user_data(user.username, account_stays=True)
+    except accounts.NoSuchAccount:
+        raise _not_found(user_id)
     logger.info(f"Admin {admin_user.username} removed the data of user ID {user_id}")
-    return MessageResponse(message=f"{removal.summary()}; the account {user.username} stays.")
+    return MessageResponse(message=f"{removal.summary()}; the account {removal.username} stays.")
 
 
 def _apply_user_update(
@@ -426,10 +336,7 @@ def _apply_user_update(
     updated_user = db.update_user(user_id, update_data)
 
     if not updated_user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"User with ID {user_id} not found"
-        )
+        raise _not_found(user_id)
 
     logger.info(f"Admin {admin_user.username} {did}")
 
@@ -442,17 +349,7 @@ async def activate_user(
     admin_user: User = Depends(require_admin),
     db: UserDatabase = Depends(get_db),
 ) -> User:
-    """
-    Activate a user account (admin only).
-    
-    Args:
-        user_id: User ID to activate
-        admin_user: Current admin user
-        db: Database instance
-    
-    Returns:
-        Updated user
-    """
+    """Let an account sign in (again) (admin only)."""
     return _apply_user_update(
         db, user_id, UserUpdate(is_active=True), admin_user,
         f"activated user ID {user_id}")
@@ -464,21 +361,7 @@ async def deactivate_user(
     admin_user: User = Depends(require_admin),
     db: UserDatabase = Depends(get_db),
 ) -> User:
-    """
-    Deactivate a user account (admin only).
-    
-    Args:
-        user_id: User ID to deactivate
-        admin_user: Current admin user
-        db: Database instance
-    
-    Returns:
-        Updated user
-    
-    Raises:
-        HTTPException: If trying to deactivate self
-    """
-    # Prevent admin from deactivating themselves
+    """Keep an account from signing in, at once and with every login it has (admin only); 400 for one's own."""
     if user_id == admin_user.id:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -496,17 +379,7 @@ async def promote_to_admin(
     admin_user: User = Depends(require_admin),
     db: UserDatabase = Depends(get_db),
 ) -> User:
-    """
-    Promote a user to admin (admin only).
-    
-    Args:
-        user_id: User ID to promote
-        admin_user: Current admin user
-        db: Database instance
-    
-    Returns:
-        Updated user
-    """
+    """Make an account an admin (admin only)."""
     return _apply_user_update(
         db, user_id, UserUpdate(role=UserRole.ADMIN), admin_user,
         f"promoted user ID {user_id} to admin")
@@ -518,21 +391,7 @@ async def demote_from_admin(
     admin_user: User = Depends(require_admin),
     db: UserDatabase = Depends(get_db),
 ) -> User:
-    """
-    Demote a user from admin to regular user (admin only).
-    
-    Args:
-        user_id: User ID to demote
-        admin_user: Current admin user
-        db: Database instance
-    
-    Returns:
-        Updated user
-    
-    Raises:
-        HTTPException: If trying to demote self
-    """
-    # Prevent admin from demoting themselves
+    """Make an admin a regular user (admin only); 400 for one's own account."""
     if user_id == admin_user.id:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -565,54 +424,32 @@ class ActiveSessionsResponse(BaseModel):
 async def list_active_sessions(
     admin_user: User = Depends(require_admin),
 ) -> ActiveSessionsResponse:
-    """
-    List all currently active agent sessions (admin only).
-    
-    Returns active requests across all agents with:
-    - Request ID (for cancellation)
-    - User running the request
-    - Agent name
-    - Session ID
-    - Duration (how long it's been running)
-    - Status (running/cancelling)
-    - LLM profile
-    
-    Args:
-        admin_user: Current admin user (verified by require_admin)
-    
-    Returns:
-        List of active sessions with details
-    """
-    # Import here to avoid circular imports
+    """The requests at work in this process, of every agent and user, the longest running first (admin only)."""
+    # Imported here: at the top they would close an import circle
     from agent_system.core.request_context import request_user_map as _request_user_map
     from agent_system.servers.agent.server import Agent
     
     sessions = []
     
     try:
-        # Iterate through all agents in registry
         for agent_name in app_state.app_registry.list():
             try:
                 srv = app_state.app_registry.get(agent_name)
                 if not isinstance(srv, Agent):
                     continue
                 
-                # Get active requests from this agent
                 active_requests_info = srv._request_manager.get_active_requests_info()
                 
                 for req_info in active_requests_info:
                     request_id = req_info['request_id']
                     
-                    # Get user_id from the global map
                     user_id = _request_user_map.get(request_id, "unknown")
                     
-                    # Get session_id and metadata from session tracker
                     session_id = srv._session_tracker.get_session_for_request(request_id)
                     session_metadata = {}
                     if session_id:
                         session_metadata = srv._session_tracker.get_session_metadata(session_id) or {}
                     
-                    # Determine status
                     status_str = "cancelling" if req_info.get('is_cancelled', False) else "running"
                     
                     sessions.append(ActiveSessionInfo(
@@ -636,7 +473,6 @@ async def list_active_sessions(
             detail=f"Failed to list active sessions: {str(e)}"
         )
     
-    # Sort by duration (longest first)
     sessions.sort(key=lambda s: s.duration_seconds, reverse=True)
     
     logger.info(f"Admin {admin_user.username} listed {len(sessions)} active sessions")
@@ -652,22 +488,9 @@ async def cancel_active_session(
     request_id: str,
     admin_user: User = Depends(require_admin),
 ) -> Dict[str, Any]:
-    """Cancel an active session by request ID (admin only).
+    """Cancel a request at work, a sub-agent's too, by its request ID (admin only).
 
-    Delegates to the canonical ``BackgroundJobManager.cancel_job`` path
-    that walks the agent registry + sets the cancellation token + force-
-    cancels the task after the grace period. The previously-duplicated
-    walk-the-registry loop lived here AND in ``/api/requests/{rid}/
-    cancel`` AND was the only one that worked correctly for sub-agent
-    requests — consolidated 2026-06-27 so there's a single
-    implementation everyone shares.
-
-    Args:
-        request_id: The request ID to cancel
-        admin_user: Current admin user (verified by require_admin)
-
-    Returns:
-        Status of the cancellation
+    ``status`` is ``cancelled``, or ``not_found`` for one this process does not run.
     """
     from agent_system.services.background_job_manager import (
         get_background_job_manager,
@@ -677,7 +500,7 @@ async def cancel_active_session(
         success = await get_background_job_manager().cancel_job(
             request_id, force_timeout=5.0,
         )
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.exception(
             "Admin %s: cancel for request_id=%s failed: %s",
             admin_user.username, request_id, exc,

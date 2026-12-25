@@ -1,24 +1,27 @@
-"""
-FastAPI Authentication Dependencies
+"""FastAPI dependencies: the account a request signs in as, and the checks built on it.
 
-Provides dependency injection functions for authentication and authorization.
+A route or plugin that asks whoever is there, with auth on or off, goes by auth/request_user.py instead.
 """
 
 from __future__ import annotations
 
-import asyncio
+import logging
+import sqlite3
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Awaitable, Optional
 from fastapi import Depends, HTTPException, status, Header, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from pydantic import ValidationError
 
-from agent_system.auth.models import User, UserRole, public_user
+from agent_system.auth.models import User, UserRole, public_user, validation_reasons
 from agent_system.auth.database import get_db, UserDatabase
+from agent_system.auth.enforcement import STORE_UNREADABLE_DETAIL
+from agent_system.auth.threads import account_work
 from agent_system.utils.timeutil import parse_iso_utc
 from agent_system.auth.security import bearer_api_key, decode_access_token, verify_api_key, hash_api_key
 
+logger = logging.getLogger(__name__)
 
-# Security schemes
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
@@ -28,29 +31,14 @@ async def get_current_user(
     x_api_key: Optional[str] = Header(None),
     db: UserDatabase = Depends(get_db),
 ) -> User:
-    """
-    Get the current authenticated user from JWT token (Bearer or Cookie) or API key.
-    A caller that takes tokens only uses get_token_user: here a key in the
-    Bearer value counts even when ``x_api_key`` is None.
-    
-    This dependency checks (in order):
-    1. Bearer token in Authorization header
-    2. JWT token in access_token cookie
-    3. API key in X-API-Key header -- or an API key sent as the Bearer value
-       (``security.bearer_api_key``), which then counts as that header, exactly
-       as in EndpointSecurityMiddleware
-    
-    Args:
-        request: FastAPI request object
-        credentials: Optional Bearer token from Authorization header
-        x_api_key: Optional API key from header
-        db: Database instance
-    
-    Raises:
-        HTTPException: If authentication fails
-    
-    Returns:
-        Authenticated user
+    """The account a request signs in as, active or not. In this order, as in EndpointSecurityMiddleware:
+
+    1. the access token in the Authorization header (Bearer)
+    2. the one in the ``access_token`` cookie
+    3. an API key in X-API-Key, or as the Bearer value (``security.bearer_api_key``)
+
+    401 for nobody, 503 if the account store cannot be read. A caller that takes tokens only uses get_token_user:
+    here a key in the Bearer value counts even when ``x_api_key`` is None.
     """
     return await _authenticate(request, credentials, x_api_key, db, bearer_keys=True)
 
@@ -78,83 +66,86 @@ async def _authenticate(
     bearer_keys: bool,
 ) -> User:
     """get_current_user; ``bearer_keys=False`` takes a key in the Bearer value for the (invalid) token it is."""
-    credentials_exception = HTTPException(
+    try:
+        return await _account_of(request, credentials, x_api_key, db, bearer_keys=bearer_keys)
+    except sqlite3.Error as exc:  # not 401: the browser would take it for a login that ended
+        logger.error("The account store could not be read (%s: %s); the request is answered 503",
+                     type(exc).__name__, exc)
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=STORE_UNREADABLE_DETAIL) from exc
+    except ValueError as exc:  # one broken row, such as a role that does not exist: nobody, as in the middleware
+        logger.error("An account cannot be read (%s); the request signs nobody in",
+                     validation_reasons(exc) if isinstance(exc, ValidationError) else exc)
+        raise _nobody() from exc
+
+
+def _nobody() -> HTTPException:
+    return HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
-    
+
+
+async def _account_of(
+    request: Request,
+    credentials: Optional[HTTPAuthorizationCredentials],
+    x_api_key: Optional[str],
+    db: UserDatabase,
+    *,
+    bearer_keys: bool,
+) -> User:
     token = None
     
-    # 1. Try Bearer token from Authorization header (stripped, as the middleware reads it)
     if credentials:
-        token = credentials.credentials.strip()
+        token = credentials.credentials.strip()  # as the middleware reads it
     bearer_key = bearer_api_key(token) if bearer_keys else None
     if bearer_key:
         if x_api_key and x_api_key.strip() != bearer_key:
-            raise credentials_exception  # two different keys: whose request is it?
+            raise _nobody()  # two different keys: whose request is it?
         x_api_key, token = bearer_key, None
     
-    # 2. Try JWT token from cookie
     if not token and not bearer_key:
         token = request.cookies.get("access_token")
     
-    # Process JWT token if found
     if token:
         token_data = decode_access_token(token)
-        # Only real access tokens authenticate here. A refresh token is
-        # longer-lived and must stay exchange-only (/auth/refresh checks the
-        # mirror condition) -- accepting it would void the short expiry.
-        if token_data and token_data.username and token_data.token_type == "access":  # noqa: S105 -- a name or marker, not a secret
-            user_in_db = db.get_user_by_username(token_data.username)
-            # The id binds the token to this account: a later account under a
-            # deleted user's name must not inherit that user's tokens. The
-            # generation to its password: a change ends the logins made before.
-            if (user_in_db and user_in_db.id == token_data.user_id
-                    and token_data.generation == db.token_generation(user_in_db.id)):
+        # A refresh token lives longer and only buys a new pair (/auth/refresh): taken here, it would void the
+        # access token's short life.
+        if token_data and token_data.token_type == "access":  # noqa: S105 -- a name or marker, not a secret
+            user_in_db = db.account_of_token(token_data)
+            if user_in_db:
                 # What the request writes for this login holds only while it does (POST /auth/api-key)
-                request.state.login_generation = token_data.generation
-                # Convert to User (remove sensitive data)
+                request.state.login_generation = user_in_db.generation
                 return public_user(user_in_db)
     
-    # 3. Try API key
     if x_api_key:
+        if len(request.headers.getlist("x-api-key")) > 1:
+            raise _nobody()  # two keys could name two users (EndpointSecurityMiddleware)
         api_key_hash = hash_api_key(x_api_key)
         user_in_db = db.get_user_by_api_key(api_key_hash)
         if user_in_db and user_in_db.api_key:
             if verify_api_key(x_api_key, user_in_db.api_key):
-                # API-key users never hit /auth/login, so this is their only
-                # last_login writer. Throttled to once per hour and off-loop:
-                # the old code wrote SQLite synchronously on EVERY request,
-                # which both blocked the event loop and turned last_login
-                # into "time of the latest request".
+                # A key never passes /auth/login, so its last_login is written here: once an hour, and off the
+                # event loop, since a write may wait for another one.
                 last = parse_iso_utc(user_in_db.last_login)  # naive is UTC
                 if (last is None
                         or (datetime.now(timezone.utc) - last).total_seconds() > 3600):
-                    await asyncio.to_thread(db.update_last_login, user_in_db.id)
-                # Read with the key, after the wait above: a password changed since the lookup revoked it,
+                    await account_work(db.update_last_login, user_in_db.id)
+                # Read again after the wait above: a password changed since the lookup revoked the key,
                 # and a demotion or deactivation since the lookup is the account this request acts as
-                request.state.login_generation = db.api_key_generation(api_key_hash)
                 user_in_db = db.get_user_by_api_key(api_key_hash)
-                if request.state.login_generation is None or user_in_db is None:
-                    raise credentials_exception
+                if user_in_db is None:
+                    raise _nobody()
+                request.state.login_generation = user_in_db.generation
                 return public_user(user_in_db)
     
-    raise credentials_exception
+    raise _nobody()
 
 
 async def get_current_active_user(
     current_user: User = Depends(get_current_user),
 ) -> User:
-    """
-    Get the current active user.
-    
-    Raises:
-        HTTPException: If user is inactive
-    
-    Returns:
-        Active user
-    """
+    """``get_current_user``, and 403 for a deactivated account."""
     if not current_user.is_active:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -166,15 +157,7 @@ async def get_current_active_user(
 async def require_admin(
     current_user: User = Depends(get_current_active_user),
 ) -> User:
-    """
-    Require admin role for the current user.
-    
-    Raises:
-        HTTPException: If user is not an admin
-    
-    Returns:
-        Admin user
-    """
+    """``get_current_active_user``, and 403 for anyone but an admin."""
     if current_user.role != UserRole.ADMIN:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -189,16 +172,25 @@ async def get_optional_user(
     x_api_key: Optional[str] = Header(None),
     db: UserDatabase = Depends(get_db),
 ) -> Optional[User]:
-    """
-    Get the current user if authenticated, None otherwise.
-    
-    This is useful for optional authentication where endpoints can work
-    with or without authentication.
-    
-    Returns:
-        User if authenticated, None otherwise
-    """
+    """``get_current_user``, None for nobody; a deactivated account is nobody. 503 if the account store cannot be
+    read."""
+    return await _or_nobody(get_current_user(request, credentials, x_api_key, db))
+
+
+async def get_optional_token_user(
+    request: Request,
+    credentials: Optional[HTTPAuthorizationCredentials],
+    db: UserDatabase,
+) -> Optional[User]:
+    """``get_optional_user`` for a caller that takes access tokens only (``get_token_user``)."""
+    return await _or_nobody(get_token_user(request, credentials, db))
+
+
+async def _or_nobody(authentication: Awaitable[User]) -> Optional[User]:
     try:
-        return await get_current_user(request, credentials, x_api_key, db)
-    except HTTPException:
+        user = await authentication
+    except HTTPException as exc:
+        if exc.status_code != status.HTTP_401_UNAUTHORIZED:
+            raise
         return None
+    return user if user.is_active else None

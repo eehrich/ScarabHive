@@ -152,36 +152,38 @@ def test_a_login_the_password_changes_under_is_ended_by_that_change(client, db, 
 
 
 def test_a_login_checks_the_password_the_generation_it_signs_belongs_to(client, db, monkeypatch):
-    """A change landing after the account was looked up, before its generation is read: the old password, checked
-    against the hash looked up first, would get a token of the new generation."""
-    real = db.token_generation
+    """A change landing after the account was looked up: the old password, checked against the hash looked up first,
+    would get a token of the new generation if that were read on its own."""
+    real = db.get_user_by_username
 
-    def after_a_change(user_id):
-        _changed_by_another_process(db)
-        return real(user_id)
+    def then_a_change(name):
+        found = real(name)
+        db.update_user(found.id, UserUpdate(password="set-by-the-admin-1"))
+        return found
 
-    monkeypatch.setattr(db, "token_generation", after_a_change)
+    monkeypatch.setattr(db, "get_user_by_username", then_a_change)
     answer = client.post("/auth/login", json={"username": "alice", "password": OLD})
-    monkeypatch.setattr(db, "token_generation", real)
+    monkeypatch.setattr(db, "get_user_by_username", real)
 
-    assert answer.status_code == 401 or _me(client, answer.json()["access_token"]) == 401
+    assert answer.status_code == 200, "fixture: the old password was checked before the change"
+    assert _me(client, answer.json()["access_token"]) == 401
 
 
 def test_a_refresh_the_password_changes_under_mints_nothing_that_outlives_it(client, db, monkeypatch):
     refresh = _login(client)["refresh_token"]
-    real = db.token_generation
+    real = db.account_of_token
     changed = []
 
-    def check_then_change(user_id):  # the refresh token checked, then a change lands before the new ones are signed
-        value = real(user_id)
+    def check_then_change(token):  # the refresh token checked, then a change lands before the new ones are signed
+        account = real(token)
         if not changed:
             _changed_by_another_process(db)
             changed.append(True)
-        return value
+        return account
 
-    monkeypatch.setattr(db, "token_generation", check_then_change)
+    monkeypatch.setattr(db, "account_of_token", check_then_change)
     answer = client.post("/auth/refresh", json={"refresh_token": refresh})
-    monkeypatch.setattr(db, "token_generation", real)
+    monkeypatch.setattr(db, "account_of_token", real)
 
     assert answer.status_code == 200 and changed, "fixture: the refresh was not answered after the change"
     assert _me(client, answer.json()["access_token"]) == 401
@@ -254,7 +256,7 @@ def test_an_account_deleted_before_its_new_api_key_is_written_gets_none(client, 
 def _reset_wins(client, db, answer, token):
     """An admin's reset landed during the account's own change: the reset stands, the change and its login do not."""
     assert answer.status_code == 409, answer.text
-    assert db.token_generation(db.get_user_by_username("alice").id) == 1  # the reset's count; the refusal added none
+    assert db.get_user_by_username("alice").generation == 1  # the reset's count; the refusal added none
     assert "access_token" not in answer.cookies
     assert _me(client, token) == 401
     assert client.post("/auth/login", json={"username": "alice", "password": NEW}).status_code == 401

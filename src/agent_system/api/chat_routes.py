@@ -345,6 +345,8 @@ async def chat_command(request: Request, ctx: AppContext = Depends(app_context))
         raise HTTPException(
             status_code=404,
             detail=f"'{name}' is not a command this agent can run")
+    # Whether a command calls a model (/compact does) is its tool's business: each counts as one that does.
+    ctx.validate_llm_access(current_user, is_llm_request=True)
 
     if not session_id or agent._session_tracker.run_has(session_id):
         # A run of this process has the session: its copy is the live one, and the run takes up what the

@@ -1,9 +1,9 @@
 """The admin an installation starts with, given a password of its own before the API first runs.
 
 On a start that finds no user the API creates auth.default_admin_username with auth.default_admin_password, or
-with a generated one it shows on the console once. config/config.yaml shipped admin123 there until 10/2026: an
-admin created then still opens with it, for everyone on the network. The install scripts run this before the
-API starts. Only the password's hash reaches the user database; nothing is written in clear text.
+with a generated one it shows on the console once. An older config/config.yaml shipped admin123 there: an admin
+created with it still opens with it, for everyone on the network. The install scripts run this before the API
+starts. Only the password's hash reaches the user database; nothing is written in clear text.
 
     python -m agent_system.auth.first_admin [config.yaml]
 
@@ -25,10 +25,9 @@ from pydantic import TypeAdapter, ValidationError
 
 from agent_system.auth.models import Password, UserCreate, UserRole, UserUpdate, validation_reasons
 
-#: Passwords the repository has printed for the default admin: config/config.yaml shipped admin123 until
-#: 10/2026, docs/multi_user_authentication.md's example config CHANGE_THIS_PASSWORD. The history keeps them
-#: known for good. A password changed in the config after the first start changes nothing: the admin is
-#: created once, while there are no users.
+#: Passwords the repository has printed for the default admin, in config/config.yaml and in the docs' example: its
+#: history keeps them known for good. A password changed in the config after the first start changes nothing: the
+#: admin is created once, while there are no users.
 PUBLISHED_PASSWORDS = ("admin123", "CHANGE_THIS_PASSWORD")
 SHIPPED_USERNAME = "admin"
 
@@ -161,7 +160,7 @@ def main(argv: list[str]) -> int:
     from agent_system.paths import default_config_path, enter_project, user_path
     named = user_path(argv[0]) if argv else None  # typed where the person stands
     # Run from the project, as agent-api does: a relative auth.database_path ("data/users.db") is the
-    # project's, not the one of wherever this was started -- there it made a second admin beside the API's.
+    # project's; in the directory this was started from it would make a second admin beside the API's.
     enter_project()
     cfg_path = named or default_config_path()
     if not cfg_path.is_file():

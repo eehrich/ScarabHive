@@ -1,16 +1,12 @@
 """Who may see what a plugin keeps per session.
 
 Plugins record by session id and keep no owner (the usage tracker, the
-context engineer's stores, the summarizer's events), and their panels answered
-anyone signed in about any session -- or all of them at once. A session is
-held against its owner as the app knows it. Read-only views fail closed: a
+context engineer's stores, the summarizer's events), so a panel holds the
+session against its owner as the app knows it. Read-only views fail closed: a
 session whose owner nobody knows is shown to nobody but an admin.
 
-Known gap, left for the per-user separation of plugin data
-(the data in the user's own path,
-not a WHERE on an owner): the rows carry no owner, so an id another user's
-DELETED session had, taken for a new session of one's own, brings that
-user's old rows along.
+Known gap: the rows carry no owner, so an id another user's deleted session
+had, taken for a new session of one's own, brings that user's old rows along.
 """
 from __future__ import annotations
 
@@ -20,6 +16,7 @@ from fastapi import HTTPException, Request
 
 from agent_system import app_state
 from agent_system.auth.models import User, UserRole
+from agent_system.auth.request_user import auth_enabled
 
 
 def viewer(current_user: Optional[User]) -> str:
@@ -31,8 +28,7 @@ def viewer(current_user: Optional[User]) -> str:
 def sees_everything(request: Request, current_user: Optional[User]) -> bool:
     """An admin sees every session, and so does everyone while authentication is
     off (one person uses the instance)."""
-    auth = getattr(getattr(request.app.state, "config", None), "auth", None)
-    if auth is not None and not getattr(auth, "enabled", True):
+    if not auth_enabled(request):
         return True
     return getattr(current_user, "role", None) == UserRole.ADMIN
 

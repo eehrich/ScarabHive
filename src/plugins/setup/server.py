@@ -22,6 +22,7 @@ from agent_system.api.admin_endpoints import ConfigReloadFailed, ConfigReloadUna
 from agent_system.api.agent_routes import listed_agent
 from agent_system.api.app_context import registry_of
 from agent_system.api.debug_endpoints import require_admin_viewer
+from agent_system.auth.cross_site import is_json
 from agent_system.config.local_layer import SIGNING_KEY_VARIABLE, ensure_signing_key, write_secret, writing
 from agent_system.config.settings import LOCAL_SECRETS, environment_takes, set_before_local_env, take_secret
 from agent_system.plugins.schema_router import create_schema_router
@@ -564,7 +565,7 @@ def agent_names(registry: Any) -> set[str]:
 def require_json(request: Request) -> None:
     """JSON only, so a page elsewhere cannot send it on the admin's cookie (a cross-site form post is a "simple"
     request, which a JSON Content-Type is not)."""
-    if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
+    if not is_json(request.headers.get("content-type")):
         raise HTTPException(status_code=415, detail="Send the request as JSON")
 
 

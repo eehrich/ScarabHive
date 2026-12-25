@@ -31,6 +31,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
 
 from agent_system.api import debug_endpoints
+from agent_system.auth.models import UserRole
 from agent_system.config.models import AuthConfig
 from agent_system.ui.resources import STATIC_DIR
 from agent_system.ui.routes import router as ui_router
@@ -99,7 +100,7 @@ def panel_app(monkeypatch: pytest.MonkeyPatch) -> FastAPI:
 
     async def current_viewer(request, credentials, api_key, db):
         role = request.cookies.get("stub_role")
-        return SimpleNamespace(role=SimpleNamespace(value=role), is_active=True) if role else None
+        return SimpleNamespace(role=UserRole(role), is_active=True) if role else None
     monkeypatch.setattr(dependencies, "get_optional_user", current_viewer)
     monkeypatch.setattr(database, "get_db", lambda: None)
     seed(clock)

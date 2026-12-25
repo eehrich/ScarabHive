@@ -9,11 +9,14 @@ address, and the bundled UI alone would hit it.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import threading
 import time
 from datetime import timedelta
 from pathlib import Path
 
+import httpx
 import pytest
 import yaml
 from fastapi import FastAPI, Response
@@ -379,3 +382,112 @@ def test_the_container_does_not_start_without_sign_in_and_a_checkout_says_so(mon
     with caplog.at_level(logging.ERROR, logger="agent_system.auth.security"):
         security.check_auth_enabled(False)
     assert "no sign-in" in caplog.text
+
+
+# ── the password check beside the event loop ─────────────────────────────────
+
+def _beside(web: TestClient):
+    """The app of *web* asked from this event loop, so that several requests are under way at once."""
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app, client=("192.0.2.7", 1)),
+                             base_url="http://testserver")
+
+
+async def test_guesses_sent_at_once_do_not_get_past_the_limit(signing, auth_web):
+    guess = {"username": "alice", "password": "wrong-pw-123"}
+    async with _beside(auth_web()) as web:
+        answers = await asyncio.gather(*(web.post("/auth/login", json=guess) for _ in range(25)))
+    codes = sorted(answer.status_code for answer in answers)
+    assert codes == [401] * 10 + [429] * 15
+
+
+async def test_a_right_password_takes_its_own_try_back(signing, auth_web):
+    right = {"username": "alice", "password": "alice-pw-12345"}
+    async with _beside(auth_web()) as web:
+        for _ in range(15):  # more than the limit lets fail
+            assert (await web.post("/auth/login", json=right)).status_code == 200
+
+
+async def test_no_password_is_hashed_on_the_event_loop(signing, auth_web, accounts, monkeypatch):
+    """A hash takes a quarter of a second: on the loop, no other request and no stream moves meanwhile."""
+    from agent_system.auth import password_reset
+    from agent_system.config.models import RegistrationConfig
+
+    monkeypatch.setattr(password_reset, "reset_problem", lambda auth: None)  # as if a mail server were set up
+    loop_thread, hashed = threading.get_ident(), []
+    for name in ("hashpw", "checkpw"):
+        real = getattr(security.bcrypt, name)
+        monkeypatch.setattr(security.bcrypt, name,
+                            lambda *args, real=real: hashed.append(threading.get_ident()) or real(*args))
+    db, alice = accounts
+    async with _beside(auth_web(registration=RegistrationConfig(enabled=True))) as web:
+        async def asked(method, path, body, status, **more):
+            hashed.clear()
+            answer = await web.request(method, path, json=body, **more)
+            assert answer.status_code == status, (path, answer.text)
+            assert hashed, f"fixture: {path} hashed nothing"
+            assert loop_thread not in hashed, path
+            return answer
+
+        login = await asked("POST", "/auth/login", {"username": "alice", "password": "alice-pw-12345"}, 200)
+        await asked("POST", "/auth/login", {"username": "nobody", "password": "alice-pw-12345"}, 401)
+        await asked("POST", "/auth/register", {"username": "bob", "email": "bob@example.com",
+                                               "password": "bobs-pw-12345"}, 201)
+        await asked("PATCH", "/auth/me", {"password": "alice-pw-67890", "current_password": "alice-pw-12345"}, 200,
+                    headers={"Authorization": f"Bearer {login.json()['access_token']}"})
+        alice = db.get_user_by_id(alice.id)
+        link = password_reset.reset_token(alice, alice.generation, 30)
+        await asked("POST", "/auth/password-reset", {"token": link, "new_password": "alice-pw-abcde"}, 200)
+
+
+async def test_a_sign_in_does_not_wait_for_the_event_loops_threads(signing, auth_web, accounts, monkeypatch):
+    """Tools that run for minutes may hold all of them."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from agent_system.auth import password_reset
+    from agent_system.config.models import RegistrationConfig
+
+    monkeypatch.setattr(password_reset, "reset_problem", lambda auth: None)
+    db, alice = accounts
+    done, pool = threading.Event(), ThreadPoolExecutor(max_workers=1)
+    asyncio.get_running_loop().set_default_executor(pool)
+    pool.submit(done.wait)
+    try:
+        async with _beside(auth_web(registration=RegistrationConfig(enabled=True))) as web:
+            async def asked(method, path, status, **request):
+                try:
+                    answer = await asyncio.wait_for(web.request(method, path, **request), 20)
+                except TimeoutError:
+                    pytest.fail(f"{method} {path} waited for a tool")
+                assert answer.status_code == status, (path, answer.text)
+                return answer
+
+            key = db.generate_user_api_key(alice.id)
+            await asked("GET", "/auth/me", 200, headers={"X-API-Key": key})  # writes last_login
+            login = await asked("POST", "/auth/login", 200, json={"username": "alice", "password": "alice-pw-12345"})
+            await asked("POST", "/auth/register", 201,
+                        json={"username": "bob", "email": "bob@example.com", "password": "bobs-pw-12345"})
+            await asked("PATCH", "/auth/me", 200,
+                        json={"password": "alice-pw-67890", "current_password": "alice-pw-12345"},
+                        headers={"Authorization": f"Bearer {login.json()['access_token']}"})
+            alice = db.get_user_by_id(alice.id)
+            link = password_reset.reset_token(alice, alice.generation, 30)
+            await asked("POST", "/auth/password-reset", 200, json={"token": link, "new_password": "alice-pw-abcde"})
+    finally:
+        done.set()
+
+
+async def test_a_try_cancelled_while_the_password_is_checked_stays_counted(signing, auth_web, monkeypatch):
+    from agent_system.api import auth_endpoints
+
+    right = {"username": "alice", "password": "alice-pw-12345"}
+    checking, go_on, real = threading.Event(), threading.Event(), auth_endpoints.verify_password
+    monkeypatch.setattr(auth_endpoints, "verify_password",
+                        lambda *args: checking.set() or go_on.wait(20) and real(*args))
+    async with _beside(auth_web()) as web:
+        tries = [asyncio.create_task(web.post("/auth/login", json=right)) for _ in range(10)]  # as many as may fail
+        assert await asyncio.to_thread(checking.wait, 20)
+        for one in tries:
+            one.cancel()
+        assert all(isinstance(end, asyncio.CancelledError) for end in await asyncio.gather(*tries, return_exceptions=True))
+        go_on.set()
+        assert (await web.post("/auth/login", json=right)).status_code == 429

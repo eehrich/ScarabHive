@@ -289,7 +289,7 @@ def test_the_panels_own_answered_reads_stay_out_of_memory_but_not_out_of_the_fil
         kept(client, users)
     client.get(DATA, headers=token(users, "bob"))
 
-    reads = [e for e in kept(client, users, category="other") if e["path"] == DATA]
+    reads = [e for e in kept(client, users, category="admin") if e["path"] == DATA]
 
     assert [(e["status_code"], e["user_id"]) for e in reads] == [(403, "bob")]
     assert security_log(tmp_path).count(f"GET {DATA} | user=root") == 4
@@ -328,3 +328,16 @@ def test_every_audited_request_is_one_line_in_the_security_log(users, tmp_path):
     assert [line.count(" | user=") for line in lines] == [1, 1, 1, 1], log
     assert log.count("GET /tools/probe/line%0AFORGED%20%7C%20GET%20/admin | user=anonymous") == 1
     assert "plugin=pro%20%7C%20be | user=bob%20%7C%20user=root" in log
+
+
+@pytest.mark.parametrize("method, path, category", [
+    ("POST", "/events", "agent"), ("POST", "/chat/command", "agent"), ("POST", "/run", "agent"),
+    ("GET", DATA, "admin"), ("GET", "/something", "other"),
+])
+def test_what_starts_a_run_is_an_agent_request_and_admin_work_has_a_category(users, method, path, category):
+    from agent_system.auth.middleware import AUDIT_CATEGORIES
+
+    client = TestClient(make_app(auth_config()))
+    client.request(method, path)
+    assert category in AUDIT_CATEGORIES
+    assert path in [entry["path"] for entry in kept(client, users, category=category)]

@@ -527,8 +527,9 @@ class OpenAIApiPlugin(SchemaBasedPluginWebInterface):
     async def _body(self, request: Request) -> dict[str, Any]:
         # JSON only: a form or text/plain POST is what a page of another origin can send with the user's cookie
         # and without asking first.
-        kind = request.headers.get("content-type", "").split(";")[0].strip().lower()
-        if kind != "application/json":
+        from agent_system.auth.cross_site import is_json
+
+        if not is_json(request.headers.get("content-type")):
             raise ApiError(415, "Content-Type must be application/json")
         raw = bytearray()
         async for chunk in request.stream():
@@ -545,15 +546,12 @@ class OpenAIApiPlugin(SchemaBasedPluginWebInterface):
 
     async def _user(self, request: Request) -> str:
         """The caller's username ("anonymous" when the app runs without auth)."""
-        from agent_system.auth.database import get_db
-        from agent_system.auth.dependencies import bearer_scheme, get_optional_user
+        from agent_system.auth.request_user import auth_enabled, signed_in_user
 
-        auth = getattr(getattr(request.app.state, "config", None), "auth", None)
-        if auth is None or not auth.enabled:
+        if not auth_enabled(request):
             return "anonymous"
-        user = await get_optional_user(request, await bearer_scheme(request), request.headers.get("X-API-Key"),
-                                       get_db())
-        if user is None or not user.is_active:
+        user = await signed_in_user(request)
+        if user is None:
             raise ApiError(401, "Incorrect API key provided", type_="invalid_request_error", code="invalid_api_key")
         # The account, for the agents' role gate (_agent_names): every route asks this first.
         request.state.openai_api_account = user
@@ -572,11 +570,12 @@ class OpenAIApiPlugin(SchemaBasedPluginWebInterface):
         model_not_found, as for an unknown model. The caller is the account ``_user`` kept; none with
         auth on is refused every gated agent."""
         from agent_system.auth.agent_access import agent_min_role, agent_run_denial
+        from agent_system.auth.request_user import running_auth
         from agent_system.runtime import ServerView
         from agent_system.servers.agent.server import Agent
 
         registry = self._registry(request)
-        auth = getattr(getattr(request.app.state, "config", None), "auth", None)
+        auth = running_auth(request)
         caller = getattr(request.state, "openai_api_account", None)
         names = []
         for name in registry.list():

@@ -76,6 +76,7 @@ def app(tmp_path, monkeypatch):
     httpx_verify(True)
     routes = Routes(Server(tmp_path / "plugin.db"))
     app = FastAPI()
+    app.state.config = SimpleNamespace(auth=SimpleNamespace(enabled=False))
     app.state.store = routes.server.settings
     app.state.runs, app.state.sessions, app.state.result = [], {}, {"status": "success", "summary": "Assessed."}
     app.get("/p/ai")(routes.get_ai)
@@ -88,7 +89,8 @@ def app(tmp_path, monkeypatch):
     @app.post("/run")
     async def run(request: Request):
         body = await request.json()
-        app.state.runs.append({**body, "cookie": request.headers.get("cookie"), "other": request.headers.get("x-other")})
+        app.state.runs.append({**body, "cookie": request.headers.get("cookie"), "other": request.headers.get("x-other"),
+                               "host": request.headers.get("host")})
         if body["agent_name"] == "ghost":
             raise HTTPException(status_code=404, detail="Agent 'ghost' not found")
         if body["agent_name"] == "slow":
@@ -191,12 +193,13 @@ def test_the_run_goes_to_run_as_the_person_who_asked(app):
     client = TestClient(app)
     client.post("/p/ai/assess", json={"mode": "ai"})
     answer = client.post("/p/ai/assess/run", json={"target": "VULN-1"},
-                         headers={"cookie": "session=abc", "x-other": "not passed on"})
+                         headers={"cookie": "session=abc", "x-other": "not passed on", "host": "hive.example"})
     assert answer.status_code == 200 and answer.json()["state"] == "done" and answer.json()["agent"] == "assessor"
     run = app.state.runs[0]
     assert (run["agent_name"], run["task"], run["session_title"]) == ("assessor", "Do assess on VULN-1 (by assessor)", "assess VULN-1")
     assert run["session_id"] == answer.json()["session_id"]
-    assert (run["cookie"], run["other"]) == ("session=abc", None)
+    # the host too: the app's guard refuses a name nobody gave this server (auth/cross_site.py)
+    assert (run["cookie"], run["host"], run["other"]) == ("session=abc", "hive.example", None)
 
 
 def test_a_batch_task_runs_without_a_target_and_a_targeted_one_does_not(app):

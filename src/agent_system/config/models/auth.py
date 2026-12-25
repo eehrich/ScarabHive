@@ -92,7 +92,7 @@ class LLMSecurityConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     require_valid_user: bool = True
-    max_requests_per_hour_anonymous: int = 0  # 0: no LLM call without a login
+    max_requests_per_hour_anonymous: int = Field(default=0, ge=0)  # 0: no LLM call without a login
 
     @model_validator(mode="before")
     @classmethod

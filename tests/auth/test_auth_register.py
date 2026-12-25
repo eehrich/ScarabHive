@@ -2,7 +2,6 @@
 able to choose its own privileges. It took the admin creation schema and
 wrote the requested role straight to the database."""
 
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -17,9 +16,8 @@ NEW_USER = {"username": "newbie", "email": "newbie@example.com", "password": "pa
 
 
 @pytest.fixture
-def temp_db():
-    with tempfile.TemporaryDirectory() as tmpdir:
-        yield setup_database(Path(tmpdir) / "users.db")
+def temp_db(tmp_path):
+    return setup_database(tmp_path / "users.db")
 
 
 #: registration as these tests exercise it: open, the account active at once (the defaults keep it off)

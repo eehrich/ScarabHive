@@ -29,16 +29,20 @@ from typing import Any, Optional
 from fastapi import FastAPI, HTTPException, Request, status
 
 from agent_system import app_state
+from agent_system.auth.anonymous_limit import HourlyLimit
+from agent_system.auth.cross_site import is_json
 from agent_system.auth.enforcement import AnonymousUser, EndpointSecurityEnforcer
+from agent_system.auth.request_user import signed_in_user
 from agent_system.services.background_job_manager import get_background_job_manager
 
 logger = logging.getLogger(__name__)
 
 
 async def parse_json_body(request: Request) -> Any:
-    """Parse the request's JSON body — THE single place mapping malformed
-    input to HTTP 400 (client error) instead of an unhandled 500. Used by
-    every endpoint that reads a JSON body (/run, /events, session appends)."""
+    """The request's JSON body: 415 unless it is declared as JSON (another site's page could have sent it,
+    auth/cross_site.is_json), 400 when it does not parse."""
+    if not is_json(request.headers.get("content-type")):
+        raise HTTPException(status_code=415, detail="Content-Type must be application/json")
     try:
         return await request.json()
     except Exception:
@@ -133,53 +137,6 @@ def chat_agent(request: Request, agent_name: Optional[str]):
         return None
 
 
-# Helper function for optional user authentication
-async def _get_current_user_optional(request: Request) -> Optional[Any]:
-    """Get current user if authenticated, None otherwise.
-
-    Checks multiple auth methods in order (via get_current_user dependency):
-    1. Bearer token in Authorization header
-    2. JWT token in access_token cookie (browser, including EventSource)
-    3. X-API-Key header (for programmatic access)
-
-    No ``?token=`` query parameter: see EndpointSecurityMiddleware._extract_user_info.
-    """
-    try:
-        from agent_system.auth.dependencies import get_current_user as get_user_dep
-        from agent_system.auth.database import get_db
-        from fastapi.security import HTTPBearer
-
-        bearer_scheme = HTTPBearer(auto_error=False)
-        credentials = await bearer_scheme(request)
-        x_api_key = request.headers.get("X-API-Key")
-
-        # Debug: Check what auth methods are available
-        has_bearer = credentials is not None
-        has_cookie = request.cookies.get("access_token") is not None
-        has_api_key = x_api_key is not None
-        logger.debug(f"[AUTH_DEBUG] Auth methods - Bearer: {has_bearer}, Cookie: {has_cookie}, API-Key: {has_api_key}")
-
-        # Get database instance (NOT a generator!)
-        db = get_db()
-
-        # Call get_current_user with the database instance
-        user = await get_user_dep(
-            request=request,
-            credentials=credentials,
-            x_api_key=x_api_key,
-            db=db
-        )
-        if user:
-            logger.debug(f"[AUTH_DEBUG] ✅ Authenticated user: {user.username}, role: {user.role}")
-        else:
-            logger.debug("[AUTH_DEBUG] ⚠️ get_current_user returned None")
-        return user
-    except Exception as e:
-        # User not authenticated
-        logger.debug(f"[AUTH_DEBUG] ❌ Authentication failed: {e}")
-        return None
-
-
 class AppContext:
     """The state the app's own routes share, and the checks built on it (``app.state.context``)."""
 
@@ -194,6 +151,7 @@ class AppContext:
         #: The config file build_app loaded (GET /health reads its version from it).
         self.config_path = config_path
         self._security_enforcer = security_enforcer
+        self._anonymous_llm = HourlyLimit(config.auth.llm_security.max_requests_per_hour_anonymous)
 
     def live_config(self):
         """The config THIS app currently runs on.
@@ -227,18 +185,20 @@ class AppContext:
         """
         return await self._security_enforcer.enforce_endpoint_security(
             request,
-            _get_current_user_optional
+            signed_in_user
         )
 
-    def validate_llm_access(self, user: Any, is_llm_request: bool = False) -> None:
-        """Validate that user is allowed to make LLM requests.
+    def validate_llm_access(self, user: Any, is_llm_request: bool = False, *, follows: bool = False) -> None:
+        """Validate that user is allowed to make LLM requests: what each route that starts a model call asks.
 
         Args:
             user: User object (User or AnonymousUser)
             is_llm_request: Whether this is an LLM API call
+            follows: the request only follows a run that was counted when it started
 
         Raises:
-            HTTPException: 403 if user not allowed LLM access
+            HTTPException: 403 if user not allowed LLM access, 429 for an anonymous caller whose address has used up
+                its hour (auth.llm_security.max_requests_per_hour_anonymous)
         """
         if not is_llm_request:
             return
@@ -258,6 +218,13 @@ class AppContext:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Anonymous users are not allowed to make LLM requests. Please log in."
+                )
+            wait = 0 if follows else self._anonymous_llm.wait(getattr(user, "client", "unknown"))
+            if wait:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="No more requests without a login this hour. Please log in, or try again later.",
+                    headers={"Retry-After": str(wait)},
                 )
 
         if user is None:

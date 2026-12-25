@@ -12,6 +12,7 @@ import yaml
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from agent_system.auth import database, dependencies
 from agent_system.auth.models import UserRole
 from http_routes import http_routes
 from plugins.stategraph import web_endpoints
@@ -226,8 +227,8 @@ def test_start_run_is_awaited_and_runs_as_the_admin_asking(monkeypatch):
     async def found(*args: Any) -> Any:
         return admin
 
-    monkeypatch.setattr(web_endpoints, "get_optional_user", found)
-    monkeypatch.setattr(web_endpoints, "get_db", lambda: None)
+    monkeypatch.setattr(dependencies, "get_optional_user", found)
+    monkeypatch.setattr(database, "get_db", lambda: None)
     service.answers["start_run"] = {"run_id": "r7"}
 
     answer = test_client.post("/plugins/stategraph/api/runs", json={"machine_id": "review", "mock_only": True,
@@ -242,16 +243,15 @@ def test_start_run_is_awaited_and_runs_as_the_admin_asking(monkeypatch):
 @pytest.mark.parametrize("user, status", [
     (None, 401),
     (SimpleNamespace(username="bob", is_active=True, role=UserRole.USER), 403),
-    (SimpleNamespace(username="old", is_active=False, role=UserRole.ADMIN), 401),
 ])
-def test_only_active_admins_reach_the_api_when_auth_is_on(monkeypatch, user, status):
+def test_only_admins_reach_the_api_when_auth_is_on(monkeypatch, user, status):
     test_client, service = client(auth=True)
 
     async def found(*args: Any) -> Any:
         return user
 
-    monkeypatch.setattr(web_endpoints, "get_optional_user", found)
-    monkeypatch.setattr(web_endpoints, "get_db", lambda: None)
+    monkeypatch.setattr(dependencies, "get_optional_user", found)
+    monkeypatch.setattr(database, "get_db", lambda: None)
 
     answer = test_client.get("/plugins/stategraph/api/machines")
     page = test_client.get("/plugins/stategraph/")
@@ -280,8 +280,8 @@ def test_a_run_is_read_evented_and_controlled_as_the_admin_asking(monkeypatch):
     async def found(*args: Any) -> Any:
         return admin
 
-    monkeypatch.setattr(web_endpoints, "get_optional_user", found)
-    monkeypatch.setattr(web_endpoints, "get_db", lambda: None)
+    monkeypatch.setattr(dependencies, "get_optional_user", found)
+    monkeypatch.setattr(database, "get_db", lambda: None)
 
     run = test_client.get("/plugins/stategraph/api/runs/r1?steps=200")
     event = test_client.post("/plugins/stategraph/api/runs/r1/events", json={"name": "approve"})
@@ -300,8 +300,8 @@ def test_the_page_names_its_viewer_whose_sessions_the_chat_can_open(monkeypatch)
     async def found(*args: Any) -> Any:
         return admin
 
-    monkeypatch.setattr(web_endpoints, "get_optional_user", found)
-    monkeypatch.setattr(web_endpoints, "get_db", lambda: None)
+    monkeypatch.setattr(dependencies, "get_optional_user", found)
+    monkeypatch.setattr(database, "get_db", lambda: None)
 
     page = test_client.get("/plugins/stategraph/")
 
