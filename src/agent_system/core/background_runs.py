@@ -20,9 +20,9 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from agent_system import app_state
+from agent_system.core.status_ids import parse_request_id_hierarchy
 from agent_system.run_events import END_TRIES, INTERRUPTED, RunReporter
 from agent_system.utils.id import short_id
-from agent_system.utils.tree_hierarchy import parse_request_id_hierarchy
 
 logger = logging.getLogger(__name__)
 

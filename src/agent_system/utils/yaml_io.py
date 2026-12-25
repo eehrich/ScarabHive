@@ -1,17 +1,7 @@
-"""YAML loading through libyaml when it is available.
+"""YAML loading through libyaml where it is there, several times as fast as the Python parser.
 
-``yaml.safe_load`` always runs the pure-Python parser, even when PyYAML was
-built with libyaml — the C parser is only reachable through
-``yaml.load(..., Loader=yaml.CSafeLoader)``. Measured 2026-09-04 on the real
-config tree: the pure-Python parser spent 1.2 s of the 0.7 s config load
-(under the profiler) and 4.5 s of a single ``agent-cli run`` on 452 schema
-loads; libyaml is 8.8x faster on the same files and produced identical
-results for every one of the 80 YAML documents in the repo.
-
-Same safety as ``yaml.safe_load``: ``CSafeLoader`` is the SafeLoader
-implemented in C — no arbitrary object construction. On an interpreter whose
-PyYAML lacks the C extension the pure-Python ``SafeLoader`` is used, so a
-missing libyaml changes speed, never behaviour.
+``yaml.safe_load`` always runs the Python parser; the C one is only reached through ``Loader=yaml.CSafeLoader``. It is
+as safe: neither builds arbitrary objects.
 """
 from __future__ import annotations
 
@@ -21,30 +11,16 @@ import yaml
 
 
 def loader() -> type:
-    """The loader class ``safe_load`` uses right now (resolved per call, so a
-    test can take libyaml away and see the fallback)."""
+    """The loader class ``safe_load`` uses."""
     return getattr(yaml, "CSafeLoader", None) or yaml.SafeLoader
 
 
 def safe_load(stream: str | bytes | IO[str] | IO[bytes]) -> Any:
-    """Drop-in for ``yaml.safe_load``: same contract, C parser when present.
+    """``yaml.safe_load`` with the C parser where it is there.
 
-    Anything the C parser rejects is handed to the pure-Python loader, which
-    settles both halves of the contract at once:
-
-    * it is an ACCELERATOR, not a stricter parser. libyaml rejects documents
-      SafeLoader accepts -- a ``%YAML 1.3`` directive, a BOM in the middle of
-      a document -- and those loaded before this module existed. They still do.
-    * when it fails too, its error is the better one: libyaml reports line and
-      column, the Python parser also prints the offending line with a caret.
-
-    ``UnicodeEncodeError`` belongs in the same net: libyaml raises it on a lone
-    surrogate, which is not a ``YAMLError`` at all, so no caller catching YAML
-    errors would ever see it. SafeLoader turns the same input into a
-    ``ReaderError``.
-
-    Only on the error path, and only for text (a file object is already
-    consumed by then).
+    A text the C parser rejects is given to the Python parser: it takes documents libyaml refuses (a ``%YAML 1.3``
+    directive, a BOM in the middle), and where it fails too, its error also shows the line. A lone surrogate, on which
+    libyaml raises a UnicodeEncodeError, becomes a YAMLError that way. Not for a file object: it is read by then.
     """
     active = loader()
     try:

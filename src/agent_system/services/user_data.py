@@ -50,6 +50,8 @@ from .session_archive_store import (
 )
 from .session_index import MAIN_INDEX, SUBS_PREFIX, SUBS_SUFFIX
 from .session_paths import is_session_id, is_there, sanitize_user_id
+from ..utils.io import atomic_write_json, read_json_retrying
+from ..utils.timeutil import parse_iso_utc
 
 if TYPE_CHECKING:
     from agent_system.run_events import RunEventStore
@@ -663,7 +665,7 @@ def _ledger_path(data_dir: Optional[Path]) -> Path:
 
 def _read_ledger(path: Path) -> List[Dict[str, Any]]:
     try:
-        entries = json.loads(path.read_text(encoding="utf-8"))
+        entries = read_json_retrying(path)
         if not isinstance(entries, list):
             raise ValueError("it holds no list")
     except FileNotFoundError:
@@ -680,9 +682,7 @@ def _write_ledger(path: Path, entries: List[Dict[str, Any]]) -> None:
         path.unlink(missing_ok=True)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(entries, ensure_ascii=False, indent=1), encoding="utf-8")
-    os.replace(tmp, path)
+    atomic_write_json(path, entries, indent=1)
 
 
 def _edit_ledger(data_dir: Optional[Path], username: str,
@@ -752,11 +752,11 @@ async def _finish(entry: Dict[str, Any], data_dir: Optional[Path]) -> Optional[D
     holders = user_data_holders()
     removal = Removal(username=entry["username"], session_ids=list(entry.get("session_ids") or []))
     done = set(entry.get("done") or [])
-    try:
-        before = datetime.fromisoformat(entry["removed_at"]).timestamp()
-    except (KeyError, TypeError, ValueError):
+    removed_at = parse_iso_utc(entry.get("removed_at"))
+    if removed_at is None:
         logger.warning("user data of %s: no time of removal in %s; left as it is", removal.username, LEDGER_NAME)
         return entry
+    before = removed_at.timestamp()
     gone = not entry.get("kept") and _account_gone(removal.username)
     named = set(removal.session_ids)
     try:

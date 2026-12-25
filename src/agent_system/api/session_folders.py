@@ -29,11 +29,8 @@ plugin that changes its declaration reaches them.
 from __future__ import annotations
 
 import functools
-import json
 import logging
-import os
 import re
-import tempfile
 import tomllib
 from pathlib import Path
 from typing import Iterable, List
@@ -42,6 +39,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from agent_system.services.session_index import mark_list_changed
 from agent_system.services.session_paths import user_dir_of
+from agent_system.utils.io import atomic_write_text, read_json_retrying
 
 logger = logging.getLogger(__name__)
 
@@ -140,7 +138,7 @@ def folders_path(root: Path, user_id: str) -> Path:
 def _read_stored(root: Path, user_id: str) -> _Stored:
     path = folders_path(root, user_id)
     try:
-        return _Stored.model_validate(json.loads(path.read_text(encoding="utf-8")))
+        return _Stored.model_validate(read_json_retrying(path))
     except FileNotFoundError:
         pass
     except (ValueError, OSError) as exc:
@@ -207,15 +205,6 @@ def write_folders(root: Path, user_id: str, wanted: SessionFolders, declared: It
         if not more:
             break
         kept |= more
-    path = folders_path(root, user_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".folders.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(stored.model_dump_json(indent=2))
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+    atomic_write_text(folders_path(root, user_id), stored.model_dump_json(indent=2), mkdir=True)
     mark_list_changed(root, user_id)  # the folders are part of the list, and this write passes no index
     return _merged(stored, declared.values())

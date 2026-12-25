@@ -1,10 +1,7 @@
-"""The sqlite-vec backend of `VectorStore`: the fallback where chromadb is not installed.
+"""The sqlite-vec backend of `VectorStore`: the fallback where chromadb does not run.
 
-One sqlite database per store path (``vectors.db``) holds a ``vec0`` virtual
-table of vectors and a ``meta_`` table of documents and metadata per
-collection, and answers in ChromaDB's shapes so callers need not know which
-backend runs. Without chromadb the embedding model runs on sentence-transformers
-(`embeddings._load_embedding_model`).
+One sqlite database per store path (``vectors.db``) with two tables per collection: ``vec_<name>`` holds the vectors,
+``meta_<name>`` the documents and their metadata.
 """
 
 import json
@@ -15,15 +12,19 @@ import struct
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .base import VectorBackend, VectorStoreError
+from .base import VectorBackend, VectorStoreError, chroma_holds
 from . import embeddings as _embeddings
 from .embeddings import EMBEDDING_DIM
 
 logger = logging.getLogger(__name__)
 
-#: What a collection name may hold: it becomes part of the table names (vec_<name>, meta_<name>), which SQL
-#: cannot take as parameters. A name with anything else never made a valid table name anyway.
+#: What a collection name may hold: it becomes part of the table names, which SQL cannot take as parameters.
 _COLLECTION_NAME = re.compile(r"[A-Za-z0-9_]+")
+#: The most neighbours vec0 looks for; asked for more, it raises.
+_MAX_RESULTS = 4096
+
+#: The folders whose unread chroma store the log has named: once per process, not once per session's store.
+_CHROMA_LEFT_UNREAD: set[Path] = set()
 
 
 def _checked(collection: str) -> str:
@@ -33,17 +34,34 @@ def _checked(collection: str) -> str:
     return collection
 
 
+def _filter_sql(where: Dict[str, Any]) -> tuple[str, List[Any]]:
+    """*where* as a condition on a ``meta_`` table's ``metadata`` column, and its parameters.
+
+    ChromaDB's form for equality: ``{key: value}``, or ``{"$and": [...]}`` for several. Any other
+    filter raises: left out, a search would answer with entries the caller excluded.
+    """
+    conditions = where["$and"] if list(where) == ["$and"] else [where]
+    pairs = [pair for condition in conditions for pair in condition.items()]
+    if not pairs or len(pairs) != len(conditions) or any(
+            key.startswith("$") or '"' in key or not isinstance(value, (str, int, float)) for key, value in pairs):
+        raise VectorStoreError(
+            f"sqlite-vec: no such filter: {where!r} -- it takes {{key: value}} and {{'$and': [...]}} of those")
+    return (" AND ".join("json_extract(metadata, ?) = ?" for _ in pairs),
+            [param for key, value in pairs for param in (f'$."{key}"', value)])
+
+
 class SqliteVecBackend(VectorBackend):
-    """A sqlite-vec store at one path, embedding with the model it was given."""
+    """A sqlite-vec store at one path."""
 
     name = "sqlite-vec"
 
-    def __init__(self, persist_path: Path, embedding_model_name: str) -> None:
+    def __init__(self, persist_path: Path) -> None:
         self.persist_path = persist_path
-        self.embedding_model_name = embedding_model_name
-        # sqlite-vec state
+        if persist_path not in _CHROMA_LEFT_UNREAD and (persist_path / "chroma.sqlite3").is_file():
+            _CHROMA_LEFT_UNREAD.add(persist_path)
+            logger.warning("%s holds entries stored with chromadb; this process runs on sqlite-vec and does not "
+                           "read them", persist_path)
         self._conn: Optional[sqlite3.Connection] = None
-        self._model_logged = False
 
     def close(self) -> None:
         """Close the connection."""
@@ -64,45 +82,33 @@ class SqliteVecBackend(VectorBackend):
         embeddings: Optional[List[List[float]]],
         metadatas: Optional[List[Dict[str, Any]]]
     ) -> None:
-        """Add documents to sqlite-vec collection."""
+        """Embed the documents that come without vectors, then upsert them in one transaction."""
         self._ensure_table(collection)
         conn = self._get_conn()
+        if documents and not embeddings:
+            # Before the first statement: it opens the transaction, and the model runs for seconds.
+            embeddings = _embeddings.compute_embeddings(documents)
+        columns = (ids, embeddings or [], documents or [None] * len(ids), metadatas or [None] * len(ids))
+        if any(len(column) != len(ids) for column in columns):
+            raise VectorStoreError("sqlite-vec: {} ids, but {} embeddings, {} documents and {} metadatas".format(
+                *(len(column) for column in columns)))
 
         try:
-            for i, item_id in enumerate(ids):
-                # Get or compute embedding
-                if embeddings and i < len(embeddings):
-                    emb = embeddings[i]
-                elif documents and i < len(documents):
-                    emb = self._compute_embedding(documents[i])
-                else:
-                    raise VectorStoreError(f"No document or embedding for id {item_id}")
-
-                # Get document and metadata
-                doc = documents[i] if documents and i < len(documents) else None
-                meta = metadatas[i] if metadatas and i < len(metadatas) else None
-
-                # Upsert vector. vec0 refuses INSERT OR REPLACE on an id it
-                # already holds ("UNIQUE constraint failed", sqlite_vec 0.1.6):
-                # a re-add raised where ChromaDB's upsert replaces. Removed
-                # first, it replaces here too.
+            for item_id, vector, document, metadata in zip(*columns):
+                # vec0 refuses INSERT OR REPLACE on an id it already holds: removed first, a re-add replaces.
                 conn.execute(f"DELETE FROM vec_{collection} WHERE item_id = ?", (item_id,))
                 conn.execute(
                     f"INSERT INTO vec_{collection}(item_id, embedding) VALUES (?, ?)",
-                    (item_id, self._serialize_embedding(emb))
+                    (item_id, self._serialize_embedding(vector))
                 )
-
-                # Upsert metadata
                 conn.execute(
                     f"INSERT OR REPLACE INTO meta_{collection}(item_id, document, metadata) VALUES (?, ?, ?)",
-                    (item_id, doc, json.dumps(meta) if meta else None)
+                    (item_id, document, json.dumps(metadata) if metadata else None)
                 )
 
             conn.commit()
         except BaseException:
-            # sqlite3 leaves the implicit transaction open on an error: the
-            # items before the failing one would be saved by whatever commits
-            # on this connection next.
+            # sqlite3 leaves the transaction open on an error: the next commit would save the items before this one.
             conn.rollback()
             raise
 
@@ -115,27 +121,32 @@ class SqliteVecBackend(VectorBackend):
         where: Optional[Dict[str, Any]],
         include: Optional[List[str]]
     ) -> Dict[str, Any]:
-        """Query sqlite-vec collection; *where* and *include* are ChromaDB's alone."""
+        """The nearest entries among those *where* matches; *include* is ChromaDB's alone."""
         self._ensure_table(collection)
         conn = self._get_conn()
-        
-        # Get or compute query embedding
+        among, among_params = "", []
+        if where:
+            # In the search, not on its answer: k nearest entries that do not match would leave none that do.
+            condition, among_params = _filter_sql(where)
+            among = f"AND v.item_id IN (SELECT item_id FROM meta_{collection} WHERE {condition})"
+
         if query_embedding:
             emb = query_embedding
         elif query_text:
-            emb = self._compute_embedding(query_text)
+            emb = _embeddings.compute_embedding(query_text)
         else:
             raise VectorStoreError("Either query_text or query_embedding required")
         
-        # Query vectors (sqlite-vec requires k parameter in MATCH clause)
+        # vec0 takes the number of results as a condition on k, not as a LIMIT.
         rows = conn.execute(f'''
             SELECT v.item_id, v.distance, m.document, m.metadata
             FROM vec_{collection} v
             LEFT JOIN meta_{collection} m ON v.item_id = m.item_id
             WHERE v.embedding MATCH ?
               AND k = ?
+              {among}
             ORDER BY v.distance
-        ''', (self._serialize_embedding(emb), n_results)).fetchall()
+        ''', (self._serialize_embedding(emb), min(n_results, _MAX_RESULTS), *among_params)).fetchall()
         
         ids = []
         distances = []
@@ -149,7 +160,6 @@ class SqliteVecBackend(VectorBackend):
             meta_str = row["metadata"]
             metadatas.append(json.loads(meta_str) if meta_str else None)
         
-        # Return format compatible with ChromaDB (list of lists for batch queries)
         return {
             "ids": [ids],
             "distances": [distances],
@@ -163,18 +173,18 @@ class SqliteVecBackend(VectorBackend):
         ids: Optional[List[str]],
         where: Optional[Dict[str, Any]]
     ) -> None:
-        """Delete from sqlite-vec collection; a *where* filter is ChromaDB's alone."""
-        if not ids:
-            return
-        
+        """Remove *ids*, or what *where* matches, or with both the ids it matches."""
         self._ensure_table(collection)
         conn = self._get_conn()
-        
-        # One statement per id, not one ``IN (?,?,...)``: that took a bound
-        # variable per id and raised "too many SQL variables" once a pass
-        # deleted more than SQLITE_MAX_VARIABLE_NUMBER (999 on older builds)
-        # ids at once — e.g. after a branch switch removed many files.
-        # item_id is the primary key of both tables, so each is a key lookup.
+        if where:
+            condition, params = _filter_sql(where)
+            matching = {row[0] for row in conn.execute(
+                f"SELECT item_id FROM meta_{collection} WHERE {condition}", params)}
+            ids = list(matching & set(ids) if ids else matching)
+        if not ids:
+            return
+
+        # One statement per id: ``IN (?,?,...)`` raises past SQLite's limit of variables (999 on older builds).
         params = [(item_id,) for item_id in ids]
         try:
             conn.executemany(f"DELETE FROM vec_{collection} WHERE item_id = ?", params)
@@ -209,32 +219,28 @@ class SqliteVecBackend(VectorBackend):
         ]
 
     def count(self, collection: str) -> int:
-        """Get the number of documents in a collection."""
+        """The number of documents in a collection."""
         self._ensure_table(collection)
         cursor = self._get_conn().execute(
             f"SELECT COUNT(*) FROM vec_{collection}"
         )
         return cursor.fetchone()[0]
 
-    def delete_collection(self, name: str) -> bool:
-        """Delete an entire collection."""
-        try:
-            _checked(name)
-            conn = self._get_conn()
-            conn.execute(f"DROP TABLE IF EXISTS vec_{name}")
-            # The metadata table must go too -- leaving it made list_ids
-            # report documents whose vectors no longer existed.
-            conn.execute(f"DROP TABLE IF EXISTS meta_{name}")
-            conn.commit()
-            logger.info(f"Deleted sqlite-vec tables: vec_{name}, meta_{name}")
-            return True
-        except Exception as e:
-            logger.warning(f"Failed to delete sqlite-vec table vec_{name}: {e}")
-            return False
+    def delete_collection(self, name: str) -> None:
+        """Delete an entire collection: its vectors and its metadata, which list_ids reads. One that chromadb stored in
+        this folder is out of reach here: that raises, after this backend's own is gone."""
+        _checked(name)
+        conn = self._get_conn()
+        conn.execute(f"DROP TABLE IF EXISTS vec_{name}")
+        conn.execute(f"DROP TABLE IF EXISTS meta_{name}")
+        conn.commit()
+        logger.info(f"Deleted sqlite-vec tables: vec_{name}, meta_{name}")
+        if chroma_holds(self.persist_path, name):
+            raise VectorStoreError(f"{self.persist_path / 'chroma.sqlite3'} still has the entries stored with chromadb, "
+                                   "which does not run here")
 
     def reset(self) -> None:
         """Reset/clear all data (for testing)."""
-        # Drop all vec_ and meta_ tables
         conn = self._get_conn()
         tables = conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' "
@@ -248,7 +254,7 @@ class SqliteVecBackend(VectorBackend):
     # ===== Internals =====
 
     def _get_conn(self) -> sqlite3.Connection:
-        """Get or create sqlite-vec connection."""
+        """The connection, opened at its first use with the sqlite-vec extension loaded."""
         if self._conn is None:
             import sqlite_vec
             
@@ -256,7 +262,6 @@ class SqliteVecBackend(VectorBackend):
             self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
             self._conn.row_factory = sqlite3.Row
             
-            # Load sqlite-vec extension
             self._conn.enable_load_extension(True)
             sqlite_vec.load(self._conn)
             self._conn.enable_load_extension(False)
@@ -265,48 +270,18 @@ class SqliteVecBackend(VectorBackend):
         
         return self._conn
     
-    def _get_embedding_function(self):
-        """The embedding model of the sqlite-vec backend (`_load_embedding_model`).
-
-        No stand-in when it cannot load: the vectors of another model -- or of
-        a hash, as there used to be -- would be stored for good and rank every
-        later query by noise. The ImportError says what to install.
-
-        Asked on every call, through the module, not kept on the instance:
-        _load_embedding_model caches per model already (a dict lookup), and a
-        copy here -- or a reference imported by name -- was a second way to the
-        model that whatever replaces the loader in embeddings never reached.
-        """
-        if not self._model_logged:
-            logger.info(f"Using embedding model: {self.embedding_model_name}")
-            self._model_logged = True
-        return _embeddings._load_embedding_model(self.embedding_model_name)
-
-    def _compute_embedding(self, text: str) -> List[float]:
-        """Compute embedding for text."""
-        model = self._get_embedding_function()
-        embedding = model.encode(text, convert_to_numpy=True)
-        return embedding.tolist()
-    
     def _serialize_embedding(self, embedding: List[float]) -> bytes:
-        """Serialize embedding to bytes for sqlite-vec."""
+        """The vector as vec0 stores it: 32-bit floats, one after the other."""
         return struct.pack(f'{len(embedding)}f', *embedding)
     
     def _ensure_table(self, collection: str) -> None:
-        """Ensure sqlite-vec virtual table exists; every method that formats ``collection`` in comes here first."""
+        """Create the collection's tables where they are missing. Every method that formats ``collection`` into a
+        statement comes here first: this checks the name."""
         _checked(collection)
         conn = self._get_conn()
         
-        # Create vec0 virtual table
-        # ``distance_metric=cosine`` is LOAD-BEARING, not taste: without it
-        # vec0 computes L2 while ChromaDB uses cosine. The two backends
-        # would then return distances on DIFFERENT scales, and every consumer
-        # that turns them into a similarity silently gets wrong values on
-        # fallback. Measured 2026-08-06: the same search gave a Chroma
-        # distance of ~0.46 (similarity 0.77) and a sqlite-vec distance of
-        # ~1.36 (0.32) — under a minimum threshold of 0.5 EVERY hit was
-        # dropped on fallback. The search then reported zero results
-        # instead of an error.
+        # cosine, as in the ChromaDB backend: with vec0's own L2 the distances are on another scale, and a caller that
+        # turns them into a similarity with a threshold finds nothing.
         conn.execute(f'''
             CREATE VIRTUAL TABLE IF NOT EXISTS vec_{collection} USING vec0(
                 item_id TEXT PRIMARY KEY,
@@ -314,7 +289,6 @@ class SqliteVecBackend(VectorBackend):
             )
         ''')
         
-        # Create metadata table
         conn.execute(f'''
             CREATE TABLE IF NOT EXISTS meta_{collection} (
                 item_id TEXT PRIMARY KEY,

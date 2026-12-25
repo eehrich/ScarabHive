@@ -12,6 +12,7 @@ from agent_system.plugins.cache import PluginCache
 from agent_system.tools.schema_based import SchemaBasedToolServer
 from agent_system.utils.params import bool_param
 from agent_system.utils.path_sandbox import PathSandbox, PathSandboxDenied
+from agent_system.utils.text import one_line
 
 from . import machine_store
 from .background import RemoteProcessManager
@@ -67,8 +68,7 @@ async def _flags(params: dict[str, Any], defaults: dict[str, bool]) -> dict[str,
 
 def _short(command: str, limit: int = 60) -> str:
     """One status row has to stay readable; a full pipeline does not fit."""
-    one_line = " ".join(command.split())
-    return one_line if len(one_line) <= limit else one_line[:limit - 3] + "..."
+    return one_line(command, limit, ellipsis="...")
 
 
 class SSHControlBase(SchemaBasedToolServer):

@@ -40,7 +40,6 @@ import threading
 import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
@@ -48,6 +47,7 @@ from urllib.parse import urlsplit
 from agent_system.hooks import HookContext, HookResult, SchemaBasedPluginHook
 from agent_system.servers.agent.components.session_tracking import callers_session
 from agent_system.utils.fields import field_of
+from agent_system.utils.timeutil import parse_iso_utc
 
 from .settings import TelemetrySettings
 
@@ -143,16 +143,8 @@ def _ns(seconds: Any) -> Optional[int]:
 
 def _stamp_ns(stamp: Any) -> Optional[int]:
     """A message timestamp (datetime, or ISO text from a dict) in ns, or None."""
-    if isinstance(stamp, str):
-        try:
-            stamp = datetime.fromisoformat(stamp)
-        except ValueError:
-            return None
-    if isinstance(stamp, datetime):
-        if stamp.tzinfo is None:
-            stamp = stamp.replace(tzinfo=timezone.utc)
-        return int(stamp.timestamp() * 1_000_000_000)
-    return None
+    at = parse_iso_utc(stamp)
+    return int(at.timestamp() * 1_000_000_000) if at else None
 
 
 def _text_of(content: Any) -> str:

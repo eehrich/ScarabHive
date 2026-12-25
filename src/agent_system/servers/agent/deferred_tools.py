@@ -25,6 +25,7 @@ import re
 from typing import Any, Dict, Iterable, List, Optional
 
 from ...utils.fields import field_of
+from ...utils.text import shorten
 from .tool_schema_builder import tool_matches_patterns
 
 logger = logging.getLogger(__name__)
@@ -47,7 +48,7 @@ def _summary(description: str) -> str:
     """The first sentence, at most 120 characters: what the index shows."""
     text = " ".join((description or "").split())
     first = re.split(r"(?<=[.!?])\s", text, maxsplit=1)[0]
-    return first if len(first) <= 120 else first[:117] + "..."
+    return shorten(first, 120, ellipsis="...")
 
 
 class DeferredTools:

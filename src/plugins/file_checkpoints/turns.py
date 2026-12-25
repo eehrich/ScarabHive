@@ -29,11 +29,11 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from typing import Any, Iterable, List, Optional, Sequence, Tuple
 
 from agent_system.chat_actions import message_role, message_text, one_line, starts_a_turn
 from agent_system.utils.fields import field_of
+from agent_system.utils.timeutil import parse_iso_utc
 
 #: Length of a turn key in hex digits (64 bits).
 KEY_LENGTH = 16
@@ -46,18 +46,10 @@ BEFORE_EVERYTHING = -0.5
 def _timestamp_text(value: Any) -> str:
     """A message timestamp in one spelling, whether it is the datetime a
     ChatMessage holds or the ISO text a session file stores."""
-    if value is None or value == "":
+    if value is None:
         return ""
-    if isinstance(value, str):
-        try:
-            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        except ValueError:
-            return value
-    if isinstance(value, datetime):
-        if value.tzinfo is None:
-            value = value.replace(tzinfo=timezone.utc)
-        return value.astimezone(timezone.utc).isoformat(timespec="microseconds")
-    return str(value)
+    stamp = parse_iso_utc(value)
+    return stamp.isoformat(timespec="microseconds") if stamp else str(value)
 
 
 def head_key(message: Any) -> str:

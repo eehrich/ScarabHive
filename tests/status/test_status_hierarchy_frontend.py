@@ -6,7 +6,6 @@ import pytest
 from agent_system.tools.status import (
     StatusEvent, StatusBus, SSEStatusHandler, StatusPhase
 )
-from agent_system.utils.tree_hierarchy import get_tree_builder
 
 
 class TestStatusHierarchyFrontend:
@@ -15,9 +14,6 @@ class TestStatusHierarchyFrontend:
     @pytest.mark.asyncio
     async def test_sse_hierarchy_metadata_generation(self):
         """Test that SSE events contain proper tree metadata for frontend."""
-        # Clear tree builder state
-        get_tree_builder().clear()
-        
         sse_queue = asyncio.Queue()
         handler = SSEStatusHandler(sse_queue)
         bus = StatusBus()
@@ -73,15 +69,10 @@ class TestStatusHierarchyFrontend:
             assert "tree" in event
             assert "depth_level" in event["tree"]
             assert "parent_id" in event["tree"]
-            assert "child_count" in event["tree"]
-            assert "is_leaf" in event["tree"]
     
     @pytest.mark.asyncio
     async def test_concurrent_hierarchical_branches(self):
         """Test hierarchy with concurrent branches."""
-        # Clear tree builder state
-        get_tree_builder().clear()
-        
         sse_queue = asyncio.Queue()
         handler = SSEStatusHandler(sse_queue)
         bus = StatusBus()
@@ -137,9 +128,6 @@ class TestStatusHierarchyFrontend:
     @pytest.mark.asyncio
     async def test_deep_nesting_hierarchy(self):
         """Test deep nesting hierarchy handling."""
-        # Clear tree builder state
-        get_tree_builder().clear()
-        
         sse_queue = asyncio.Queue()
         handler = SSEStatusHandler(sse_queue)
         bus = StatusBus()
@@ -182,9 +170,6 @@ class TestStatusHierarchyFrontend:
     @pytest.mark.asyncio 
     async def test_tree_metadata_consistency(self):
         """Test that tree metadata remains consistent across operations."""
-        # Clear tree builder state
-        get_tree_builder().clear()
-        
         sse_queue = asyncio.Queue()
         handler = SSEStatusHandler(sse_queue)
         bus = StatusBus()

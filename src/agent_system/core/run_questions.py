@@ -16,6 +16,8 @@ import weakref
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Type, TypeVar
 
+from ..utils.text import one_line
+
 #: A status row is cut at this width.
 STATUS_WIDTH = 140
 #: How often a token without ``wait_for_cancellation`` is looked at, in seconds.
@@ -34,8 +36,7 @@ NOT_WAITING = "No such question is waiting -- it was answered, timed out or its 
 
 def status_line(text: str) -> str:
     """One status row: a single line within STATUS_WIDTH."""
-    flat = " ".join(str(text).split())
-    return flat if len(flat) <= STATUS_WIDTH else flat[:STATUS_WIDTH - 1] + "…"
+    return one_line(text, STATUS_WIDTH)
 
 
 class AnswerRejected(Exception):

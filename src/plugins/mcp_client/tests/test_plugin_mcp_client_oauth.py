@@ -9,6 +9,7 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -382,3 +383,59 @@ def test_a_half_written_answer_is_read_again_not_taken(tmp_path):
     assert _read_answer(answer) is None
     answer.write_text('{"code": "abc"}')
     assert _read_answer(answer) == {"code": "abc"}
+
+
+async def test_a_token_kept_while_the_file_cannot_be_read_does_not_cost_the_registration(tmp_path, monkeypatch):
+    """Windows refuses the file while another process replaces it. Read as empty, it was written back with the tokens
+    alone, and the next refresh needed a person again."""
+    from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
+
+    from agent_system.utils import io
+    from plugins.mcp_client.oauth import FileTokenStorage
+
+    storage = FileTokenStorage("probe", MCPAuthConfig(type="oauth"), REDIRECT, tmp_path)
+    await storage.set_client_info(OAuthClientInformationFull(client_id="registered", redirect_uris=[REDIRECT]))
+    refused = [True, True]
+
+    def busy(*args, **kwargs):
+        if refused:
+            refused.pop()
+            raise PermissionError(13, "Access is denied")
+        return open(*args, **kwargs)
+
+    monkeypatch.setattr(io, "open", busy, raising=False)
+    monkeypatch.setattr(io.time, "sleep", lambda pause: None)
+    await storage.set_tokens(OAuthToken(access_token="t", token_type="Bearer"))
+    assert (await storage.get_client_info()).client_id == "registered" and not refused
+
+    kept = storage.path.read_bytes()
+    refused = [True] * 100
+    with pytest.raises(PermissionError):
+        await storage.set_tokens(OAuthToken(access_token="u", token_type="Bearer"))
+    assert storage.path.read_bytes() == kept
+
+
+async def test_what_two_flows_keep_at_once_is_all_there_and_no_loop_waits_for_the_file(tmp_path, monkeypatch):
+    from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
+
+    from plugins.mcp_client import oauth
+
+    read, readers = oauth.read_json_retrying, set()
+
+    def slow(path):
+        readers.add(threading.get_ident())
+        data = read(path)
+        time.sleep(0.2)
+        return data
+
+    first, second = (oauth.FileTokenStorage("probe", MCPAuthConfig(type="oauth"), REDIRECT, tmp_path) for _ in range(2))
+    client = OAuthClientInformationFull(client_id="registered", redirect_uris=[REDIRECT])
+    await first.set_client_info(client)
+    await first.drop_client_info()
+    assert await second.get_client_info() is None
+    monkeypatch.setattr(oauth, "read_json_retrying", slow)
+    await asyncio.gather(first.set_tokens(OAuthToken(access_token="t", token_type="Bearer", expires_in=60)),
+                         second.set_client_info(client))
+    assert (await first.get_tokens()).access_token == "t" and (await first.get_client_info()).client_id == "registered"
+    assert await first.expiry() > time.time()
+    assert readers and threading.get_ident() not in readers

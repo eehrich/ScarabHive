@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from agent_system.run_events import ACTIVE, FINAL
+from agent_system.utils.timeutil import parse_iso_utc
 
 #: The ended runs listed, the newest -- and only those that ended within this many seconds: "just".
 ENDED = 6
@@ -66,13 +67,8 @@ def ended(runs: list[dict[str, Any]], limit: int = ENDED, now: Optional[datetime
 
 def _seconds_since(iso: Optional[str], now: datetime) -> float:
     """The seconds since ``iso``, -1 where it is no time."""
-    try:
-        start = datetime.fromisoformat(str(iso or "").replace("Z", "+00:00"))
-    except ValueError:
-        return -1.0
-    if start.tzinfo is None:
-        start = start.replace(tzinfo=timezone.utc)
-    return max(0.0, (now - start).total_seconds())
+    start = parse_iso_utc(iso)
+    return max(0.0, (now - start).total_seconds()) if start else -1.0
 
 
 def since(iso: Optional[str], now: Optional[datetime] = None) -> str:

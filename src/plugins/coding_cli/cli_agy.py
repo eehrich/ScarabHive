@@ -3,18 +3,18 @@ the workspace roots it may not be handed, attached media, and its usage readout.
 from __future__ import annotations
 
 import contextlib
-import datetime
 import json
 import mimetypes
 import os
 import re
 import shutil
 import subprocess
-import time
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
+from agent_system.utils.io import atomic_write_json
 from agent_system.utils.media_types import extension_of, plain_mime
+from agent_system.utils.timeutil import parse_iso_utc
 
 from .cli_claude import GATEWAY_SERVER
 
@@ -100,9 +100,7 @@ def agy_home(root: Path, env: dict) -> None:
     # Rewritten only when it holds anything else -- in one step, while parallel runs start: a truncated file is no
     # settings at all.
     if current != AGY_SETTINGS:
-        tmp = settings.with_name(f"settings.{os.getpid()}.{time.monotonic_ns()}.tmp")
-        tmp.write_text(json.dumps(AGY_SETTINGS), encoding="utf-8")
-        os.replace(tmp, settings)
+        atomic_write_json(settings, AGY_SETTINGS)
     for key in [k for k in env if k.upper() in CLAUDE_ONLY_ENV | {"HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH"}]:
         del env[key]
     env["HOME"] = str(root)
@@ -279,16 +277,13 @@ def parse_agy_usage(text: str) -> Optional[dict]:
             continue
         group, window, remaining, resets = cells
         share = re.fullmatch(r"(\d+(?:\.\d+)?)\s*%", remaining)
-        try:
-            resets_at = datetime.datetime.fromisoformat(resets.replace("Z", "+00:00")).timestamp()
-        except ValueError:
-            continue
-        if not share or not group or not window:
+        resets_at = parse_iso_utc(resets)
+        if resets_at is None or not share or not group or not window:
             continue
         window = re.sub(r"(?i)\s*limit\s+remaining\s*$", "", window)
         name = f"{_slug(group)}:{_slug(window)}"
-        found[name] = {"utilization": max(0.0, min(1.0, (100 - float(share[1])) / 100)), "resetsAt": resets_at,
-                       "group": group}
+        found[name] = {"utilization": max(0.0, min(1.0, (100 - float(share[1])) / 100)),
+                       "resetsAt": resets_at.timestamp(), "group": group}
     return {"unifiedWindows": found} if found else None
 
 

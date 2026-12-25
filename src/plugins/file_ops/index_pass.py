@@ -14,6 +14,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from agent_system.utils.io import replace_file
 from agent_system.utils.vector_store import (
     VectorStore,
     VectorStoreError,
@@ -924,7 +925,7 @@ class IndexPass(SearchEngineBase):
             self._state_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self._state_path.with_suffix(".json.tmp")
             tmp.write_text(json.dumps(payload), encoding="utf-8")
-            tmp.replace(self._state_path)  # never a half-written state file
+            replace_file(tmp, self._state_path)  # never a half-written state file
             stamps = self._stamps
             if stamps is not None:
                 # This process's own write: the state stamp is there to notice

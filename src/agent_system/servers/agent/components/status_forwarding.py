@@ -13,8 +13,8 @@ from collections import deque
 from typing import Any, AsyncIterator, Callable, Deque, Dict, List, Optional, Set
 
 from ....core.request_context import in_request_tree
+from ....core.status_ids import parse_request_id_hierarchy
 from ....tools.status import status_bus, StatusHandler, StatusEvent
-from ....utils.tree_hierarchy import parse_request_id_hierarchy
 
 logger = logging.getLogger(__name__)
 
@@ -26,7 +26,7 @@ MAX_STEP_LINES = 200
 MAX_LINE_CHARS = 300
 #: The phases that end an operation: its line does not change after one.
 _FINAL_PHASES = frozenset({"end", "error"})
-#: The level of a request id that says "a run started under the one before it" (utils/tree_hierarchy.py: the
+#: The level of a request id that says "a run started under the one before it" (core/status_ids.py: the
 #: forms sub_agent_manager and a coding CLI's view give their runs).
 _RUN_BELOW = re.compile(r"_(?:sub_cont|sub|async|minlen)_[0-9a-zA-Z]+(?=_|$)")
 #: The runs under another whose status lines nothing else keeps, by run id: the run above keeps them with its step.
@@ -295,8 +295,6 @@ class DirectStatusHandler(StatusHandler):
             "tree": {
                 "parent_id": event.parent_id,
                 "depth_level": event.depth_level,
-                "child_count": event.child_count,
-                "is_leaf": event.is_leaf,
             },
         }
         self.events_list.append(status_sse_event)

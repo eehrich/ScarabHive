@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Dict, List, TYPE_CHECKING
 
+from ..utils.text import shorten
+
 if TYPE_CHECKING:
     from agent_system.config.models import AgentSystemConfig, ToolServerConfig
 
@@ -108,7 +110,7 @@ def _error_result_message(result: Any) -> str | None:
     # stream. The status row is one line -- the full payload is in the result
     # the caller already has. This caps only what THIS net publishes; a plugin
     # that calls status.error itself is responsible for its own length.
-    return text if len(text) <= _STATUS_MESSAGE_LIMIT else text[:_STATUS_MESSAGE_LIMIT - 3] + "..."
+    return shorten(text, _STATUS_MESSAGE_LIMIT, ellipsis="...")
 
 
 class ToolServer(ABC):

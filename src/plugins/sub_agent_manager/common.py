@@ -6,11 +6,11 @@ import asyncio
 import contextvars
 import logging
 from collections.abc import Coroutine, Iterable
-from datetime import datetime
-from typing import Any, Optional
+from typing import Any
 
 from agent_system.core.request_context import OutsideContent, current_outside_content
 from agent_system.servers.agent.components.data_notice import note_outside_content
+from agent_system.utils.timeutil import parse_iso_utc
 from plugins.sub_agent_manager.manager import CallerMistake
 
 from . import constants
@@ -29,14 +29,6 @@ def _blocking_ending(outcome: str) -> str:
 def _ran_on(run: dict[str, Any]) -> dict[str, Any]:
     """``ran_on`` for the caller's answer: the models that answered in *run* (_consume_run), a fallback's too."""
     return {"ran_on": run["ran_on"]} if run.get("ran_on") else {}
-
-
-def _stamp(value: Any) -> Optional[datetime]:
-    """A stored time. Every one written carries its zone (measured: 4326 of 4326)."""
-    try:
-        return datetime.fromisoformat(value)
-    except (TypeError, ValueError):
-        return None
 
 
 #: The stored activity of a run that waits for a place (max_concurrent_runs).
@@ -58,7 +50,7 @@ def _left_mid_run(metadata: dict[str, Any]) -> bool:
     ends (9 "⚙️ Calling LLM ...", 1 whose caller died). The words cannot tell them apart: mid-run
     a tool's status line ends with "completed" too.
     """
-    written, ended = _stamp(metadata.get("activity_updated_at")), _stamp(metadata.get("last_used"))
+    written, ended = parse_iso_utc(metadata.get("activity_updated_at")), parse_iso_utc(metadata.get("last_used"))
     return bool(metadata.get("current_activity")) and written is not None \
         and (ended is None or written > ended)
 

@@ -63,8 +63,9 @@ from html import escape as html_escape
 from html import unescape as html_unescape
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Callable, Iterator
-from urllib.parse import urlencode
+from urllib.parse import unquote, urlencode
 
+from agent_system.utils.io import file_fingerprint
 from agent_system.utils.markdown_render import DEFAULT_ALLOWED_TAGS, markdown_to_html
 
 PENS = frozenset({"text", "shine", "shadow", "fill", "filltext", "background", "highlight"})
@@ -193,21 +194,12 @@ def lines_of(text: str) -> list[str]:
     return lines[:-1] if lines[-1] == "" else lines
 
 
-def stamp(path: Path) -> tuple[int, int] | None:
-    """(mtime, size) of a file, None when there is none: a guide is read again when a stamp changes."""
-    try:
-        stat = path.stat()
-    except (OSError, ValueError):
-        return None
-    return stat.st_mtime_ns, stat.st_size
-
-
 def _below(folder: Path | None, relative: str) -> Path | None:
     """``relative`` resolved below ``folder``, whether it exists or not; None when it names anything outside.
 
     An absolute, drive or UNC path is refused before the file system is asked: resolving
     ``//host/share/x`` on Windows is already a network request to that host. A NUL or a path
-    too long for the system is no path at all (it raised, and the request answered 500).
+    too long for the system is no path at all.
     """
     if folder is None or not relative or PureWindowsPath(relative).anchor or PurePosixPath(relative).anchor:
         return None
@@ -347,7 +339,7 @@ def _embed(guide: Guide, node: Node | None, args: list[str], number: int) -> Non
     """@embed: the file joins the node, never read as guide commands."""
     wanted = _below(guide.folder, args[0] if args else "")
     if wanted is not None:
-        guide.embeds[wanted] = stamp(wanted)  # before reading: a write in between shows next time
+        guide.embeds[wanted] = file_fingerprint(wanted)  # before reading: a write in between shows next time
     path = inside(guide.folder, args[0] if args else "")
     lines = _file_lines(guide, path, number) if node is not None and path is not None else None
     if node is None or lines is None:
@@ -436,10 +428,6 @@ def _give_index(guide: Guide) -> None:
     guide.index = "index"
 
 
-# ---------------------------------------------------------------------------
-# layout
-# ---------------------------------------------------------------------------
-
 def _pieces(text: str) -> Iterator[tuple[str, int, int]]:
     """A line's raw pieces with their span: an ``escape`` (``\\@``, ``\\\\``, ``\\|``), a ``command``
     ``@{...}``, an ``unclosed`` ``@{`` (shown as text, and named), or a ``char``. The one scanner behind
@@ -510,9 +498,9 @@ def _segments(line: str) -> list[tuple[str, str | None]]:
 def _closings(text: str) -> Callable[[int], int | None]:
     """Where a command body starting at a position ends: the next ``}`` outside double quotes, or None.
 
-    One pass for the whole line: looking afresh from every ``@{`` ran to the end of the line each
-    time, and a line of ``@{"`` took seconds. A ``}`` is outside the quotes seen from ``start`` when
-    an even number of quotes lies between them -- when both have the same quote parity.
+    One pass for the whole line: looking afresh from every ``@{`` would be quadratic on a line full of
+    ``@{"``. A ``}`` is outside the quotes seen from ``start`` when an even number of quotes lies between
+    them -- when both have the same quote parity.
     """
     parity, quotes = [], 0
     for char in text:
@@ -565,7 +553,6 @@ class _Layout:
         self.counters: list[int] = []             # numbered items per level, while the list lasts
         self.region: dict[str, Any] | None = None  # a code block or table, collected until @{body}
 
-    # -- output --------------------------------------------------------
     def _line(self, blank: bool = False) -> dict[str, Any]:
         if self.current is None:
             line: dict[str, Any] = {"n": self.number, "align": self.align,
@@ -614,7 +601,6 @@ class _Layout:
         self.current = None
         self.join = False
 
-    # -- blocks --------------------------------------------------------
     def start_block(self, name: str, argument: str) -> None:
         """A heading, list item or quote begins: a paragraph of its own from here."""
         self.end_line()
@@ -687,7 +673,6 @@ class _Layout:
             entry["rows"] = rows
         self.lines.append(entry)
 
-    # -- commands ------------------------------------------------------
     def command(self, args: list[str], label: str | None) -> None:
         if label is not None:
             self.link(label, args)
@@ -894,7 +879,7 @@ def _markdown_html(md: Markdown, guide: Guide, image: ImageUrl) -> str | None:
         return None
 
     def local(target: str) -> str:
-        return posixpath.normpath(posixpath.join(md.base, target.split("#")[0]))
+        return posixpath.normpath(posixpath.join(md.base, unquote(target.split("#")[0])))
 
     def tag(match: re.Match[str]) -> str:
         name = match.group(1)

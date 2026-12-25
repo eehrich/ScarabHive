@@ -19,13 +19,14 @@ import hashlib
 import json
 import logging
 import os
-import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, Optional
 from urllib.parse import parse_qs, urlsplit
 
 from agent_system.paths import data_path
+from agent_system.utils.io import atomic_write_text, read_json_retrying
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +34,8 @@ logger = logging.getLogger(__name__)
 AUTHORIZE_WAIT_S = 600.0
 #: How often a waiting authorization looks for the browser's answer.
 POLL_S = 1.0
+#: Held while a token file is read and written back, so that no thread writes over what another just kept.
+_FILE_LOCK = threading.Lock()
 
 
 class AuthorizationRequired(RuntimeError):
@@ -47,7 +50,8 @@ class FileTokenStorage:
     """The SDK's TokenStorage, one JSON file per server: the tokens and the registered client.
 
     A ``client_id`` set in the config wins over a registered one: a server without dynamic registration
-    (GitHub) is used with an OAuth app made by hand.
+    (GitHub) is used with an OAuth app made by hand. The files are read and written in threads: a file another
+    process holds is waited for.
     """
 
     def __init__(self, server: str, config: Any, redirect_uri: str, directory: Optional[Path] = None) -> None:
@@ -57,42 +61,36 @@ class FileTokenStorage:
         self.redirect_uri = redirect_uri
 
     def _read(self) -> Dict[str, Any]:
+        # A file that is there and cannot be opened raises: read as empty, the next token written would take the
+        # registered client out of it.
         try:
-            return json.loads(self.path.read_text(encoding="utf-8"))
+            return read_json_retrying(self.path)
         except FileNotFoundError:
             return {}
-        except (OSError, ValueError) as e:
+        except ValueError as e:
             logger.warning("MCP OAuth: %s is unreadable (%s); authorize again", self.path, e)
             return {}
 
     def _write(self, data: Dict[str, Any]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        # A temporary name of its own (two processes may refresh at once), owner only from the
-        # first byte on POSIX (mkstemp): the file holds a refresh token.
-        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=self.path.stem, suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(data, f)
-            os.replace(tmp, self.path)
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
+        atomic_write_text(self.path, json.dumps(data), mkdir=True)  # the owner's alone: it holds a refresh token
+
+    def _update(self, **fields: Any) -> None:
+        with _FILE_LOCK:
+            self._write({**self._read(), **fields})
 
     async def get_tokens(self):
         from mcp.shared.auth import OAuthToken
 
-        raw = self._read().get("tokens")
+        raw = (await asyncio.to_thread(self._read)).get("tokens")
         return OAuthToken.model_validate(raw) if raw else None
 
     async def set_tokens(self, tokens) -> None:
-        data = self._read()
-        data["tokens"] = tokens.model_dump(mode="json", exclude_none=True)
-        data["tokens_saved_at"] = time.time()
-        self._write(data)
+        await asyncio.to_thread(self._update, tokens=tokens.model_dump(mode="json", exclude_none=True),
+                                tokens_saved_at=time.time())
 
-    def expiry(self) -> Optional[float]:
+    async def expiry(self) -> Optional[float]:
         """When the stored access token runs out (epoch seconds); None if unknown."""
-        data = self._read()
+        data = await asyncio.to_thread(self._read)
         expires_in = (data.get("tokens") or {}).get("expires_in")
         saved_at = data.get("tokens_saved_at")
         return float(saved_at) + float(expires_in) if expires_in is not None and saved_at else None
@@ -107,7 +105,7 @@ class FileTokenStorage:
                 client_id=client_id, client_secret=secret or None,
                 redirect_uris=[self.redirect_uri],
                 token_endpoint_auth_method="client_secret_post" if secret else "none")
-        raw = self._read().get("client_info")
+        raw = (await asyncio.to_thread(self._read)).get("client_info")
         # Kept even when registered for another callback address: the refresh grant needs the
         # client, not the address. Only an authorization needs the address (see the redirect handler).
         return OAuthClientInformationFull.model_validate(raw) if raw else None
@@ -118,15 +116,11 @@ class FileTokenStorage:
             return False
         return self.redirect_uri not in [str(uri) for uri in getattr(info, "redirect_uris", None) or []]
 
-    def drop_client_info(self) -> None:
-        data = self._read()
-        if data.pop("client_info", None) is not None:
-            self._write(data)
+    async def drop_client_info(self) -> None:
+        await asyncio.to_thread(self._update, client_info=None)
 
     async def set_client_info(self, client_info) -> None:
-        data = self._read()
-        data["client_info"] = client_info.model_dump(mode="json", exclude_none=True)
-        self._write(data)
+        await asyncio.to_thread(self._update, client_info=client_info.model_dump(mode="json", exclude_none=True))
 
 
 def _read_answer(path: Path) -> Optional[Dict[str, Any]]:
@@ -180,7 +174,7 @@ def _provider_class():
             # ponytail: overrides a private SDK hook (mcp 2.2); the probe test fails if it is renamed
             await super()._initialize()
             if self.context.current_tokens is not None and self.context.token_expiry_time is None:
-                self.context.token_expiry_time = self.context.storage.expiry()
+                self.context.token_expiry_time = await self.context.storage.expiry()
 
     return Provider
 
@@ -238,7 +232,7 @@ class OAuthBroker:
             if storage.registered_for_another_address(provider.context.client_info):
                 # redirect_uri or the port changed since the registration: the authorization server
                 # would refuse this address. Forgotten here, the next authorization registers anew.
-                storage.drop_client_info()
+                await storage.drop_client_info()
                 raise AuthorizationRequired(
                     f"MCP server '{server}': this app was registered there for another callback address; "
                     f"the registration is dropped -- call {self.authorize_tool} again")

@@ -1,7 +1,8 @@
 """The shared result clip of the socket/subprocess plugins (blender, godot)."""
 import json
 
-from agent_system.utils.clip import clip_value, file_fingerprint, middle_cut
+from agent_system.utils.clip import clip_value, middle_cut
+from agent_system.utils.io import file_fingerprint
 
 
 def _size(value):
@@ -40,6 +41,7 @@ def test_middle_cut_keeps_both_ends():
 
 def test_fingerprint(tmp_path):
     assert file_fingerprint(tmp_path / "missing") is None
+    assert file_fingerprint(tmp_path / "a\0name") is None
     (tmp_path / "f").write_text("abc")
     assert file_fingerprint(tmp_path / "f")[1] == 3
 

@@ -1,13 +1,5 @@
-"""Performance profiling utilities for async debugging.
-
-This module provides tools to diagnose performance issues in the async FastAPI application:
-- Request timing middleware
-- Async task listing
-- Event loop lag
-- Memory and thread details
-
-Enable via environment variable: AGENT_ENABLE_PROFILING=1
-"""
+"""Why the server is slow: request times, the event loop's lag, its tasks, the threads and the memory. On with
+AGENT_ENABLE_PROFILING=1."""
 
 from __future__ import annotations
 
@@ -21,68 +13,45 @@ import time
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Optional, TYPE_CHECKING
 
-from agent_system.utils.logging import loggable_path
+from agent_system.utils.logging import loggable_path, rotating_file_handler
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
 
 logger = logging.getLogger(__name__)
 
-# Dedicated profiling logger - writes to separate file
 profiling_logger = logging.getLogger("agent_system.profiling")
 
 
 def setup_profiling_logger() -> None:
-    """Setup dedicated file logging for profiling output.
-    
-    Profiling logs go to logs/profiling.log instead of api.log
-    to avoid cluttering the main log file.
-    """
-    from pathlib import Path
-    
-    # Create logs directory if needed
-    log_dir = Path("logs")
-    log_dir.mkdir(exist_ok=True)
-    
-    log_file = log_dir / "profiling.log"
-    
-    # Remove existing handlers to prevent duplicates
-    for handler in profiling_logger.handlers[:]:
-        profiling_logger.removeHandler(handler)
-    
-    # File handler for profiling logs
-    file_handler = logging.FileHandler(log_file, mode="a", encoding="utf-8")
-    file_handler.setLevel(logging.DEBUG)
-    file_handler.setFormatter(logging.Formatter(
-        "%(asctime)s %(levelname)s [%(name)s] %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S"
-    ))
-    
-    profiling_logger.addHandler(file_handler)
-    profiling_logger.setLevel(logging.DEBUG)
-    # Don't propagate to root logger (avoids duplicate output in api.log)
-    profiling_logger.propagate = False
-    
-    # Also redirect asyncio logger to profiling log (for slow callback warnings from loop.set_debug(True))
+    """Send the profiling output, and asyncio's warnings of slow callbacks, to logs/profiling.log and nowhere else."""
     asyncio_logger = logging.getLogger("asyncio")
-    asyncio_logger.addHandler(file_handler)
-    asyncio_logger.propagate = False
-    
+    for old in list(profiling_logger.handlers):  # of an earlier call
+        for one in (profiling_logger, asyncio_logger):
+            one.removeHandler(old)
+        old.close()
+
+    handler = rotating_file_handler(Path("logs") / "profiling.log", logging.Formatter(
+        "%(asctime)s %(levelname)s [%(name)s] %(message)s", datefmt="%Y-%m-%d %H:%M:%S"))
+    profiling_logger.setLevel(logging.DEBUG)
+    for one in (profiling_logger, asyncio_logger):
+        one.addHandler(handler)
+        one.propagate = False
+
     profiling_logger.info("=" * 60)
     profiling_logger.info("Profiling log started")
     profiling_logger.info("=" * 60)
 
 
-# Configuration from environment
 PROFILING_ENABLED = os.getenv("AGENT_ENABLE_PROFILING", "0") == "1"
 SLOW_REQUEST_THRESHOLD = float(os.getenv("AGENT_SLOW_REQUEST_MS", "1000")) / 1000
 
 
 @dataclass
 class RequestMetrics:
-    """Metrics for a single request."""
     request_id: str
     path: str
     method: str
@@ -103,15 +72,14 @@ class RequestProfiler:
         self._max_history = 1000
         self._lock = threading.Lock()
         
-        # Aggregated stats
-        self._request_counts: dict[str, int] = defaultdict(int)  # path -> count
-        self._total_duration_by_path: dict[str, float] = defaultdict(float)  # path -> total_ms
-        self._slow_count_by_path: dict[str, int] = defaultdict(int)  # path -> slow_count
-        self._min_duration_by_path: dict[str, float] = {}  # path -> min_ms
-        self._max_duration_by_path: dict[str, float] = {}  # path -> max_ms
+        # By route (end_request's stats_path); durations in ms.
+        self._request_counts: dict[str, int] = defaultdict(int)
+        self._total_duration_by_path: dict[str, float] = defaultdict(float)
+        self._slow_count_by_path: dict[str, int] = defaultdict(int)
+        self._min_duration_by_path: dict[str, float] = {}
+        self._max_duration_by_path: dict[str, float] = {}
     
     def start_request(self, request_id: str, path: str, method: str) -> None:
-        """Record start of a request."""
         metrics = RequestMetrics(
             request_id=request_id,
             path=path,
@@ -123,10 +91,10 @@ class RequestProfiler:
     
     def end_request(self, request_id: str, status_code: int, error: Optional[str] = None,
                     stats_path: Optional[str] = None) -> Optional[RequestMetrics]:
-        """Record end of a request and return metrics.
+        """The finished request's metrics, None for one that was never started.
 
-        stats_path: what the aggregated stats count the request under -- the route
-        template, so /sessions/<id> does not open a new row for every id. Defaults to the path.
+        ``stats_path``: the row the request is counted under, the route's template; the path itself would open a row
+        for every id in it.
         """
         with self._lock:
             metrics = self._active_requests.pop(request_id, None)
@@ -137,7 +105,6 @@ class RequestProfiler:
                 metrics.error = error
                 key = stats_path or metrics.path
 
-                # Update aggregated stats
                 self._request_counts[key] += 1
                 self._total_duration_by_path[key] += metrics.duration_ms
                 if metrics.duration_ms > self.slow_threshold * 1000:
@@ -147,7 +114,6 @@ class RequestProfiler:
                 self._max_duration_by_path[key] = max(self._max_duration_by_path.get(key, metrics.duration_ms),
                                                       metrics.duration_ms)
                 
-                # Keep history
                 self._completed_requests.append(metrics)
                 if len(self._completed_requests) > self._max_history:
                     self._completed_requests = self._completed_requests[-self._max_history:]
@@ -156,12 +122,11 @@ class RequestProfiler:
         return None
     
     def get_active_requests(self) -> list[RequestMetrics]:
-        """Get currently active requests."""
+        """The requests under way, each with its time so far."""
         with self._lock:
             now = time.perf_counter()
             result = []
             for metrics in self._active_requests.values():
-                # Create a copy with current duration
                 m = RequestMetrics(
                     request_id=metrics.request_id,
                     path=metrics.path,
@@ -173,13 +138,13 @@ class RequestProfiler:
             return result
     
     def get_slow_requests(self, limit: int = 20) -> list[RequestMetrics]:
-        """Get recent slow requests."""
+        """The slowest of the last requests that took longer than the threshold."""
         with self._lock:
             slow = [r for r in self._completed_requests if r.duration_ms and r.duration_ms > self.slow_threshold * 1000]
             return sorted(slow, key=lambda r: r.duration_ms or 0, reverse=True)[:limit]
     
     def get_stats(self) -> dict[str, Any]:
-        """Get aggregated statistics."""
+        """Per route: how many requests, how long they took, how many were slow."""
         with self._lock:
             stats = {}
             for path in self._request_counts:
@@ -197,7 +162,6 @@ class RequestProfiler:
             return stats
     
     def reset_stats(self) -> None:
-        """Reset all statistics."""
         with self._lock:
             self._request_counts.clear()
             self._total_duration_by_path.clear()
@@ -208,13 +172,9 @@ class RequestProfiler:
 
 
 def get_async_tasks(limit: int) -> dict[str, Any]:
-    """The pending asyncio tasks of the running loop: how many, and the first ``limit`` by coroutine, then name.
-
-    One enumeration for both, so the count and the list describe the same moment. all_tasks()
-    is a set in no particular order: sorted before it is cut, the same tasks give the same list.
-    """
+    """The pending asyncio tasks of the running loop: how many, and the first ``limit`` by coroutine, then name."""
     try:
-        tasks = list(asyncio.all_tasks())  # only pending tasks: a done one is no longer listed
+        tasks = list(asyncio.all_tasks())
     except RuntimeError:  # no running loop
         tasks = []
     listed = sorted(({"name": task.get_name(), "coro": getattr(task.get_coro(), "__qualname__", str(task.get_coro()))}
@@ -223,7 +183,7 @@ def get_async_tasks(limit: int) -> dict[str, Any]:
 
 
 class EventLoopMonitor:
-    """Monitors event loop health and detects blocking."""
+    """Measures how late the event loop wakes up: what blocks it holds everything up."""
     
     def __init__(self):
         self._last_tick: float = 0
@@ -233,7 +193,6 @@ class EventLoopMonitor:
         self._running = False
     
     async def start(self) -> None:
-        """Start the event loop monitor."""
         if self._running:
             return
         self._running = True
@@ -241,7 +200,6 @@ class EventLoopMonitor:
         profiling_logger.info("Event loop monitor started")
     
     async def stop(self) -> None:
-        """Stop the event loop monitor."""
         self._running = False
         if self._monitor_task:
             self._monitor_task.cancel()
@@ -252,17 +210,15 @@ class EventLoopMonitor:
         profiling_logger.info("Event loop monitor stopped")
     
     async def _monitor_loop(self) -> None:
-        """Background task that measures event loop responsiveness."""
-        expected_interval = 0.1  # 100ms check interval
+        expected_interval = 0.1
         
         while self._running:
             start = time.perf_counter()
             await asyncio.sleep(expected_interval)
             actual = time.perf_counter() - start
             
-            # Lag is how much longer than expected. A wake-up measured early (the loop's
-            # clock is coarser than perf_counter, ~15 ms on Windows) is no lag, but still a
-            # sample: skipped, "current" would keep showing an older one.
+            # A wake-up measured early (the loop's clock is coarser than perf_counter, ~15 ms on Windows) is no lag,
+            # but a sample all the same: without it "current" would keep showing an older one.
             lag = max((actual - expected_interval) * 1000, 0.0)
             self._lag_samples.append(lag)
             if len(self._lag_samples) > self._max_samples:
@@ -271,7 +227,7 @@ class EventLoopMonitor:
                 profiling_logger.warning(f"Event loop lag detected: {lag:.1f}ms")
     
     def get_lag_stats(self) -> dict[str, float]:
-        """Get event loop lag statistics."""
+        """The lag over the last samples, in ms."""
         if not self._lag_samples:
             return {"current_ms": 0, "avg_ms": 0, "max_ms": 0, "samples": 0}
         
@@ -284,17 +240,16 @@ class EventLoopMonitor:
 
 
 class MemoryMonitor:
-    """Tracks memory usage."""
+    """The process's memory, as the system counts it."""
     
     @staticmethod
     def get_memory_mb() -> float:
-        """Get current process memory usage in MB."""
+        """The resident memory; without psutil its peak, and 0.0 where nothing tells it."""
         try:
             import psutil
             process = psutil.Process()
             return process.memory_info().rss / (1024 * 1024)
         except ImportError:
-            # Fallback without psutil - only works on Unix
             try:
                 import resource  # type: ignore[import-not-found]
                 return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024  # type: ignore[attr-defined]
@@ -305,7 +260,6 @@ class MemoryMonitor:
     
     @staticmethod
     def get_memory_details() -> dict[str, Any]:
-        """Get detailed memory information."""
         try:
             import psutil
             process = psutil.Process()
@@ -316,8 +270,8 @@ class MemoryMonitor:
                 "percent": process.memory_percent(),
                 "num_fds": process.num_fds() if hasattr(process, 'num_fds') else None,
                 "num_threads": process.num_threads(),
-                # No len(gc.get_objects()): it walks every live object on the event loop,
-                # and the Performance panel asks for this report every few seconds.
+                # Not the number of objects: counting them walks the heap on the event loop, and the panel asks every
+                # few seconds.
                 "gc_counts": gc.get_count(),
             }
         except ImportError:
@@ -326,13 +280,12 @@ class MemoryMonitor:
             return {"error": str(e)}
 
 
-# Global profiler instances
 _request_profiler: Optional[RequestProfiler] = None
 _loop_monitor: Optional[EventLoopMonitor] = None
 
 
 def get_profiler() -> RequestProfiler:
-    """Get the global request profiler."""
+    """The process's one request profiler."""
     global _request_profiler
     if _request_profiler is None:
         _request_profiler = RequestProfiler()
@@ -340,7 +293,7 @@ def get_profiler() -> RequestProfiler:
 
 
 def get_loop_monitor() -> EventLoopMonitor:
-    """Get the global event loop monitor."""
+    """The process's one event loop monitor."""
     global _loop_monitor
     if _loop_monitor is None:
         _loop_monitor = EventLoopMonitor()
@@ -348,12 +301,10 @@ def get_loop_monitor() -> EventLoopMonitor:
 
 
 def _include_prefix(scope: dict[str, Any], route: Any) -> str:
-    """The prefix of the routers a route was included through, which its own template lacks.
+    """The prefix of the routers a route was included through, which its own template lacks ("" when nothing is nested).
 
-    fastapi 0.115 copied an included route under its full path; newer versions leave the
-    original route in the scope, so debug_endpoints' /memory nested under /debug reports
-    /memory/... . The route's regex still matches the end of the path: what stands before
-    the match is that prefix ("" when nothing is nested).
+    FastAPI newer than 0.115 leaves the original route in the scope, not a copy under the full path. Its regex matches
+    the end of the path: what stands before the match is the prefix.
     """
     path = scope.get("path", "")
     root_path = scope.get("root_path", "")
@@ -365,12 +316,11 @@ def _include_prefix(scope: dict[str, Any], route: Any) -> str:
 
 
 def _stats_key(scope: dict[str, Any]) -> str:
-    """The row a finished request is counted under -- never its raw path, so the rows stay a bounded set.
+    """The row a finished request is counted under: never its raw path, so that the rows stay a bounded set.
 
-    Routing leaves its result in the scope the middleware passed down: the matched
-    route (its template, below the root path of the app it lives in), or a mount it
-    entered (static files: no route, but a root path of its own). Anything else --
-    a 404, a slash redirect, a request refused before routing -- shares one row.
+    Routing leaves its result in the scope the middleware passed down: the matched route, or a mount it entered (static
+    files: no route, but a root path of its own). Anything else (a 404, a redirect, a request refused before routing)
+    shares one row.
     """
     root_path = scope.get("root_path", "")
     route = scope.get("route")
@@ -382,19 +332,13 @@ def _stats_key(scope: dict[str, Any]) -> str:
 
 
 def add_profiling_middleware(app: "FastAPI") -> None:
-    """Add profiling middleware to FastAPI app.
-    
-    Uses Pure ASGI to avoid BaseHTTPMiddleware overhead.
-    Must be called synchronously during app setup, before startup.
-    """
+    """Time every request of ``app``. To be called while the app is set up: a started app takes no middleware."""
     import uuid
     from starlette.types import ASGIApp, Receive, Scope, Send
     
     profiler = get_profiler()
     
     class ProfilingMiddleware:
-        """Pure ASGI profiling middleware."""
-        
         def __init__(self, app: ASGIApp):
             self.app = app
         
@@ -431,13 +375,12 @@ def add_profiling_middleware(app: "FastAPI") -> None:
                         f"(threshold: {SLOW_REQUEST_THRESHOLD*1000:.0f}ms)"
                     )
     
-    # Wrap the ASGI app - this must be done synchronously before app starts
     app.add_middleware(ProfilingMiddleware)
     logger.info("Profiling middleware added to app")
 
 
 def get_profiling_report() -> dict[str, Any]:
-    """Generate a comprehensive profiling report."""
+    """What the Performance panel shows."""
     profiler = get_profiler()
     loop_monitor = get_loop_monitor()
     
@@ -476,10 +419,8 @@ def get_profiling_report() -> dict[str, Any]:
     }
 
 
-#: Where a waiting thread's innermost Python frame sits: (file name, function name).
-#: Only the innermost frame counts -- every executor thread has thread.py:_worker
-#: somewhere below it, the busy ones too. A wait inside C (time.sleep, a socket
-#: read) leaves the caller as innermost frame: such a thread shows as active.
+#: Where a waiting thread's innermost Python frame is: (file name, function name). Not any frame: a busy executor thread
+#: has thread.py:_worker further down as well. A thread that waits inside C (time.sleep, a socket read) shows as active.
 _IDLE_FRAMES = frozenset({
     ("threading.py", "wait"),          # Event.wait(), Condition.wait(), queue.Queue.get()
     ("selectors.py", "select"),        # an event loop waiting for I/O
@@ -507,7 +448,6 @@ def _get_thread_details() -> dict[str, Any]:
             "idle_reason": f"{where[0]}:{where[1]}" if is_idle else None,
         })
 
-    # Sort: active first, then by name
     threads_info.sort(key=lambda t: (t["idle"], t["name"]))
 
     return {
@@ -519,12 +459,11 @@ def _get_thread_details() -> dict[str, Any]:
 
 
 async def start_profiling() -> None:
-    """Start all profiling components."""
+    """Open the profiling log and start the event loop monitor; nothing where profiling is off."""
     if not PROFILING_ENABLED:
         logger.info("Profiling disabled (set AGENT_ENABLE_PROFILING=1 to enable)")
         return
     
-    # Setup dedicated profiling logger
     setup_profiling_logger()
     
     profiling_logger.info("Starting performance profiling...")
@@ -538,7 +477,6 @@ async def start_profiling() -> None:
 
 
 async def stop_profiling() -> None:
-    """Stop all profiling components."""
     loop_monitor = get_loop_monitor()
     await loop_monitor.stop()
     

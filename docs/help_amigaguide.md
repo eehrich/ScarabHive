@@ -61,7 +61,8 @@ Extensions (what Markdown has, in AmigaGuide syntax):
 
 What the reader cannot place is shown below the page (`problems`) instead of
 disappearing: a `@{` without a closing `}` (shown as text; the commands after it
-keep working), a block command inside a code block, a dead link.
+keep working), a block command inside a code block, a dead link, a `@next`, `@prev`, `@toc` or `@index`
+that names a missing page (the button then leads where it would without the command).
 
 Syntax colours: on the first code block `<pk-guide>` loads the chat's Prism
 (`static/vendor/prism/prism.js`, `data-manual`: it only colours what it is given) and colours
@@ -77,9 +78,7 @@ again: otherwise only every coloured block would be a tab stop. Colours: kit tok
 palette as in the chat.
 
 Markdown files are rendered by `markdown_to_html` (the sanitized server renderer; the chat
-draws its answers in the browser) with `line_breaks=False`: a line break is a
-space, the list rescue for answers stays off, and a list directly under a paragraph line gets the blank line
-that Python-Markdown needs (like GitHub).
+draws its answers in the browser) with `line_breaks=False`: a line break is a space, as on GitHub.
 
 ## The viewer
 

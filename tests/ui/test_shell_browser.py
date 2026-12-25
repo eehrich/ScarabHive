@@ -777,8 +777,7 @@ def stub_app() -> FastAPI:
                 async for chunk in saving(session_id, request_id, request_goes_on=True):
                     yield chunk
             if ending == "background":  # its tool starts work that goes on after the turn (core/background_runs)
-                call, tree = f"{request_id}_001", {"parent_id": request_id, "depth_level": 1, "child_count": 0,
-                                                   "is_leaf": True}
+                call, tree = f"{request_id}_001", {"parent_id": request_id, "depth_level": 1}
                 work = f"{call}_sub_bgbgbg"
                 yield event({"type": "status", "server": "coding_cli.run_task()", "phase": "start", "request_id": call,
                              "message": "starting", "meta": {}, "tree": tree})
@@ -827,24 +826,24 @@ def stub_app() -> FastAPI:
                 # `_sub_<id>` and counts ITS OWN steps.
                 yield event({"type": "status", "server": "coordinator", "phase": "start",
                              "request_id": f"{request_id}_001", "message": "started", "meta": {},
-                             "tree": {"parent_id": request_id, "depth_level": 1, "child_count": 0, "is_leaf": True}})
+                             "tree": {"parent_id": request_id, "depth_level": 1}})
                 yield event({"type": "thinking", "step": 1})
                 yield event({"type": "status", "server": "coordinator", "phase": "progress",
                              "request_id": f"{request_id}_001", "message": "step 1/30",
-                             "meta": {"step": 1}, "tree": {"parent_id": request_id, "depth_level": 1, "child_count": 0, "is_leaf": True}})
+                             "meta": {"step": 1}, "tree": {"parent_id": request_id, "depth_level": 1}})
                 yield event({"type": "status", "server": "worker", "phase": "progress",
                              "request_id": f"{request_id}_002", "message": "Calling LLM (one)",
-                             "meta": {"step": 1}, "tree": {"parent_id": request_id, "depth_level": 1, "child_count": 0, "is_leaf": True}})
+                             "meta": {"step": 1}, "tree": {"parent_id": request_id, "depth_level": 1}})
                 for delta in ("weighing the ", "first move."):
                     yield event({"type": "reasoning_delta", "step": 1, "delta": delta})
                 yield event({"type": "thinking", "step": 1, "assistant": {
                     "content": "", "tool_calls": [{"function": {"name": "file_ops_read_file"}}]}})
                 yield event({"type": "status", "server": "file_ops.read_file()", "phase": "start",
                              "request_id": f"{request_id}_003", "message": "started", "meta": {},
-                             "tree": {"parent_id": request_id, "depth_level": 1, "child_count": 0, "is_leaf": True}})
+                             "tree": {"parent_id": request_id, "depth_level": 1}})
                 yield event({"type": "status", "server": "file_ops.read_file()", "phase": "end",
                              "request_id": f"{request_id}_003", "message": "Read README.md", "meta": {},
-                             "tree": {"parent_id": request_id, "depth_level": 1, "child_count": 0, "is_leaf": True}})
+                             "tree": {"parent_id": request_id, "depth_level": 1}})
                 # Same request id as the scope above, and after its lines -- the shape a
                 # real run sends. The result is deliberately past the page's cap.
                 yield event({"type": "tool_call", "step": 1, "server": "file_ops",
@@ -858,8 +857,7 @@ def stub_app() -> FastAPI:
                 # was asked and answered as ONE event after it (status_forwarding.report_dispatched_call).
                 yield event({"type": "status", "server": "datetime.now()", "phase": "end",
                              "request_id": f"{request_id}_003_ts01", "message": "scripted: 10:00", "meta": {},
-                             "tree": {"parent_id": f"{request_id}_003", "depth_level": 2, "child_count": 0,
-                                      "is_leaf": True}})
+                             "tree": {"parent_id": f"{request_id}_003", "depth_level": 2}})
                 yield event({"type": "dispatched_call", "action": "datetime_now",
                              "request_id": f"{request_id}_003_ts01", "params": {"tz": "UTC"},
                              "result": {"status": "ok", "now": "10:00"}})
@@ -873,24 +871,21 @@ def stub_app() -> FastAPI:
                 # never runs). Sent here to measure what that machinery does with the
                 # shape the server would send, BEFORE anything starts sending it:
                 # registerNode hides a child whose parent it does not know yet.
-                # Depths and parents as utils/tree_hierarchy computes them.
+                # Depths and parents as core/status_ids computes them.
                 yield event({"type": "status", "server": "sub_agent_manager.spawn()", "phase": "start",
                              "request_id": f"{request_id}_sub_001", "message": "spawning", "meta": {},
-                             "tree": {"parent_id": request_id, "depth_level": 1,
-                                      "child_count": 1, "is_leaf": False}})
+                             "tree": {"parent_id": request_id, "depth_level": 1}})
                 yield event({"type": "status", "server": "sub_agent.coordinator", "phase": "start",
                              "request_id": f"{request_id}_sub_001_001",
                              "message": "sub-agent at work", "meta": {"step": 1},
-                             "tree": {"parent_id": f"{request_id}_sub_001", "depth_level": 2,
-                                      "child_count": 0, "is_leaf": True}})
+                             "tree": {"parent_id": f"{request_id}_sub_001", "depth_level": 2}})
                 # An ORPHAN: its parent is never sent at all. This is the case that
                 # decides whether a tree can be forwarded safely, because registerNode
                 # hides a child whose parent it does not know and waits for it.
                 yield event({"type": "status", "server": "orphan.worker()", "phase": "start",
                              "request_id": f"{request_id}_sub_002_001", "message": "no parent sent",
                              "meta": {},
-                             "tree": {"parent_id": f"{request_id}_sub_002", "depth_level": 2,
-                                      "child_count": 0, "is_leaf": True}})
+                             "tree": {"parent_id": f"{request_id}_sub_002", "depth_level": 2}})
                 # TWO calls to the same tool that open NO status scope -- what an
                 # unknown tool does. There is no row to hang them on, and only the
                 # request id tells them apart.
@@ -915,7 +910,7 @@ def stub_app() -> FastAPI:
                 # row where it already is, wherever that is.)
                 yield event({"type": "status", "server": "lessons_learned.extract()", "phase": "start",
                              "request_id": f"{request_id}_009", "message": "after the answer", "meta": {},
-                             "tree": {"parent_id": request_id, "depth_level": 1, "child_count": 0, "is_leaf": True}})
+                             "tree": {"parent_id": request_id, "depth_level": 1}})
                 yield event({"type": "status", "server": "coordinator", "phase": "end",
                              "request_id": request_id, "message": "completed (2 steps)", "meta": {}})
                 yield event({"type": "end"})
@@ -979,7 +974,7 @@ def stub_app() -> FastAPI:
         The sub-agent's own events come as the server relays them since the relay was
         built: `sub_run`, with the id of its run and of the call that started it. Its
         status lines come as they always have, over the status bus, with the tree
-        utils/tree_hierarchy computes. The sub-agent starts a grandchild in its step 2.
+        core/status_ids computes. The sub-agent starts a grandchild in its step 2.
         The run pauses 1.5 s in its second call, while the sub-agent is still at work.
         """
         sub = f"{rid}_003_async_x1"
@@ -998,7 +993,7 @@ def stub_app() -> FastAPI:
         def status(server, request_id, phase, message, parent, depth):
             return event({"type": "status", "server": server, "phase": phase, "request_id": request_id,
                           "message": message, "meta": {},
-                          "tree": {"parent_id": parent, "depth_level": depth, "child_count": 0, "is_leaf": True}})
+                          "tree": {"parent_id": parent, "depth_level": depth}})
 
         def relayed(run_id, spawned_by, depth, agent, inner):
             return event({"type": "sub_run", "run_id": run_id, "spawned_by": spawned_by, "depth_level": depth,
@@ -1186,12 +1181,11 @@ def stub_app() -> FastAPI:
                 def line(n, call, message):
                     return event({"type": "status", "server": "file_ops.read_file()", "phase": "start",
                                   "request_id": f"{_section(n)}_{call}", "message": message, "meta": {},
-                                  "tree": {"parent_id": _section(n), "depth_level": 3, "child_count": 0,
-                                           "is_leaf": True}})
+                                  "tree": {"parent_id": _section(n), "depth_level": 3}})
                 # the pipeline's own line: never waits for anything
                 yield event({"type": "status", "server": "report_pipeline.execute_task()", "phase": "start",
                              "request_id": f"{PIPING}_001", "message": "the pipeline writes", "meta": {},
-                             "tree": {"parent_id": PIPING, "depth_level": 1, "child_count": 0, "is_leaf": True}})
+                             "tree": {"parent_id": PIPING, "depth_level": 1}})
                 # 0 (read already): its call's line before any event naming a step, the tail
                 # of its step 1 once more, its call's result; a line of its own work; then
                 # its step 2
@@ -1201,25 +1195,23 @@ def stub_app() -> FastAPI:
                                      "request_id": f"{_section(0)}_001", "result": {"status": "success"}})
                 yield event({"type": "status", "server": "file_ops.read_file()", "phase": "start",
                              "request_id": f"{_section(0)}_003", "message": "section 0 reads on", "meta": {},
-                             "tree": {"parent_id": _section(0), "depth_level": 3, "child_count": 0, "is_leaf": True}})
+                             "tree": {"parent_id": _section(0), "depth_level": 3}})
                 # 3 (read already): a word of its step 2, and no more
                 yield of_section(UNENDED, {"type": "reasoning_delta", "step": 2, "delta": "section 3 goes on."})
                 yield relayed(f"{_section(UNENDED)}_001", _section(UNENDED), 3, {"type": "start", "task": "a tool agent of 3"})
                 yield event({"type": "status", "server": "tool_agent.call()", "phase": "start",
                              "request_id": f"{_section(UNENDED)}_001", "message": "section 3 asks its tool agent", "meta": {},
-                             "tree": {"parent_id": _section(UNENDED), "depth_level": 3, "child_count": 0, "is_leaf": True}})
+                             "tree": {"parent_id": _section(UNENDED), "depth_level": 3}})
                 # 4 (read already, ended): a line of the async helper it left at work
                 yield event({"type": "status", "server": "file_ops.read_file()", "phase": "start",
                              "request_id": f"{_section(4)}_001_async_a0400_002", "message": "the async helper reads",
-                             "meta": {}, "tree": {"parent_id": f"{_section(4)}_001_async_a0400", "depth_level": 5,
-                                                  "child_count": 0, "is_leaf": True}})
+                             "meta": {}, "tree": {"parent_id": f"{_section(4)}_001_async_a0400", "depth_level": 5}})
                 # 45 (unread): the line of the call it waits in says the first word, then
                 # the tail of its step 2 -- read afterwards
                 yield line(45, "001", "section 45 reads")
                 yield event({"type": "status", "server": "file_ops.read_file()", "phase": "start",
                              "request_id": f"{_section(45)}_001_001", "message": "section 45 reads page 1", "meta": {},
-                             "tree": {"parent_id": f"{_section(45)}_001", "depth_level": 4, "child_count": 0,
-                                      "is_leaf": True}})
+                             "tree": {"parent_id": f"{_section(45)}_001", "depth_level": 4}})
                 yield of_section(45, {"type": "reasoning_delta", "step": 2, "delta": "section 45 is planned."})
                 # 60 (unread, read slowly): its call's line and result, then a step 2 whose marker
                 # the page never saw, and a line of that step
@@ -1234,7 +1226,7 @@ def stub_app() -> FastAPI:
                 # the line of the call that called the editor (the editor's run id is the call's)
                 yield event({"type": "status", "server": "report_editor.call()", "phase": "start",
                              "request_id": EDITOR, "message": "the editor edits", "meta": {},
-                             "tree": {"parent_id": PIPING, "depth_level": 1, "child_count": 0, "is_leaf": True}})
+                             "tree": {"parent_id": PIPING, "depth_level": 1}})
                 yield relayed(EDITOR_HELPER, EDITOR, 3, {"type": "thinking", "step": 2})
                 yield relayed(EDITOR_HELPER, EDITOR, 3, {"type": "reasoning_delta", "step": 2,
                                                          "delta": "the editor's helper goes on."})
@@ -1285,7 +1277,7 @@ def stub_app() -> FastAPI:
                 # after its answer: a line of its own, open while section 35's async helper
                 # says its first word -- the page reads 35 for it meanwhile
                 save_scope = {"server": "report_pipeline.save()", "request_id": f"{PIPING}_003", "meta": {},
-                          "tree": {"parent_id": PIPING, "depth_level": 1, "child_count": 0, "is_leaf": True}}
+                          "tree": {"parent_id": PIPING, "depth_level": 1}}
                 yield event({"type": "status", "phase": "start", "message": "the pipeline saves", **save_scope})
                 yield relayed(f"{_section(ASYNC_OUT)}_001_async_a0350", f"{_section(ASYNC_OUT)}_001", 4,
                               {"type": "thinking", "step": 2})

@@ -1,19 +1,11 @@
-"""Log lines kept for so many days at most: ``logging.retention_days`` (0, the default, keeps them as
-rotation does -- until ``backup_count`` files of ``max_bytes`` are full).
+"""Log lines kept for so many days at most: ``logging.retention_days`` (0, the default: until ``backup_count`` files of
+``max_bytes`` are full, which on a quiet installation takes months).
 
-The logs hold who did what: ``logs/security.log`` names every request's user and address, the
-process logs name users, sessions and, at DEBUG, what was sent. Rotation by size alone keeps a quiet
-installation's lines for months. With a retention:
-
-- a log file whose first line is more than a day old is rotated (by the handler that writes it, under
-  its lock, so a process writing it at the same moment loses nothing) -- each rotated file then holds
-  about a day;
-- a rotated file (``<name>.log.<n>``) last written before the retention is deleted.
-
-So a line is gone ``retention_days`` after it was written, a day later at most. The app does it every
-hour; every process does it once when it sets up its logging (``agent-cli`` rotates its own file then).
-Only files that rotate are covered: with ``rotation_enabled: false`` the file starts afresh at each
-start and is left alone.
+The logs name users, addresses and sessions. With a retention, a log file whose first line is more than a day old is
+rotated by the handler that writes it, so that each copy holds about a day, and a copy last written before the retention
+is deleted: a line is gone ``retention_days`` after it was written, a day later at most. There can be more copies than
+``backup_count`` then. The app does it every hour, every process once when it sets up its logging. A file that does not
+rotate (``rotation_enabled: false``) is left alone: it starts afresh at each start.
 """
 from __future__ import annotations
 
@@ -33,7 +25,7 @@ logger = logging.getLogger(__name__)
 DAY = 86400.0
 CHECK_INTERVAL_SECONDS = 3600.0
 
-# Every log line starts with its time: "%(asctime)s ..." writes "2026-12-11 16:46:12,123", local time.
+# What "%(asctime)s ..." writes in front of every line: "2026-12-11 16:46:12,123", local time.
 _STAMP = re.compile(rb"(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})")
 
 
@@ -80,25 +72,21 @@ def _older_than_a_day(active: Path, now: float) -> bool:
 
 
 def _roll(handler: logging.Handler, now: float) -> bool:
-    """Rotate the handler's file now, under the lock its writes take. Every rotated copy is kept (the
-    retention deletes them by age): ``backup_count`` would otherwise drop the oldest day each time."""
+    """Rotate the handler's file now, under the lock its writes take."""
     active = Path(handler.baseFilename)  # type: ignore[attr-defined]
     concurrent = isinstance(handler, ConcurrentRotatingFileHandler)
     if concurrent:
         handler._do_lock()  # the file lock other processes writing this file take too
     else:
         handler.acquire()
-    keep = handler.backupCount  # type: ignore[attr-defined]
     try:
         if not _older_than_a_day(active, now):  # another process rotated it meanwhile
             return False
-        handler.backupCount = max(keep, len(rotated_files(active)) + 1)  # type: ignore[attr-defined]
         handler.doRollover()  # type: ignore[attr-defined]
         return not _older_than_a_day(active, now)  # a rename Windows refused leaves the file where it was
     except OSError:
         return False
     finally:
-        handler.backupCount = keep  # type: ignore[attr-defined]
         if concurrent:
             handler._do_unlock()
         else:
@@ -117,7 +105,11 @@ def keep_logs_within(days: int, *, now: Optional[float] = None,
     for handler in rotating_handlers() if handlers is None else handlers:
         active = Path(handler.baseFilename)  # type: ignore[attr-defined]
         actives.add(active)
-        if _older_than_a_day(active, now) and _roll(handler, now):
+        due = _older_than_a_day(active, now)
+        # A rollover deletes the copy with the number backupCount and moves only those below it: with more copies than
+        # that, one day out of the middle. So no fewer than there are, one more for the rotation of today's.
+        handler.backupCount = max(handler.backupCount, len(rotated_files(active)) + due)  # type: ignore[attr-defined]
+        if due and _roll(handler, now):
             rotated += 1
     cutoff = now - days * DAY
     # a file just rotated is there again only at its next line: its own name counts all the same
@@ -140,6 +132,6 @@ async def retention_loop(days: int, interval: float = CHECK_INTERVAL_SECONDS) ->
     while True:
         try:
             await asyncio.to_thread(keep_logs_within, days)
-        except Exception:  # noqa: BLE001 - the next round tries again
+        except Exception:  # the next round tries again
             logger.warning("log retention failed", exc_info=True)
         await asyncio.sleep(interval)

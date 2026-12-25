@@ -15,7 +15,7 @@ from datetime import datetime
 import asyncio
 from contextvars import ContextVar
 
-from ..utils.tree_hierarchy import get_tree_builder
+from ..core.status_ids import parse_request_id_hierarchy
 
 logger = logging.getLogger(__name__)
 
@@ -37,11 +37,9 @@ class StatusEvent:
     sequence: int = 0  # Will be assigned by bus if 0
     level: str = "info"  # info, warning, error
     meta: Optional[Dict[str, Any]] = None
-    # Tree hierarchy metadata
+    # Its place under the run, read from the request id by StatusBus.publish
     parent_id: Optional[str] = None
     depth_level: int = 0
-    child_count: int = 0
-    is_leaf: bool = True
 
     def to_dict(self) -> dict:
         return {
@@ -55,9 +53,7 @@ class StatusEvent:
             "meta": self.meta,
             "tree": {
                 "parent_id": self.parent_id,
-                "depth_level": self.depth_level,
-                "child_count": self.child_count,
-                "is_leaf": self.is_leaf
+                "depth_level": self.depth_level
             }
         }
 
@@ -89,9 +85,7 @@ class SSEStatusHandler(StatusHandler):
                 "meta": event.meta,
                 "tree": {
                     "parent_id": event.parent_id,
-                    "depth_level": event.depth_level,
-                    "child_count": event.child_count,
-                    "is_leaf": event.is_leaf
+                    "depth_level": event.depth_level
                 }
             })
         except Exception as e:
@@ -222,25 +216,10 @@ class StatusBus:
                 self.sequence_counter += 1
                 event.sequence = self.sequence_counter
             
-            # Compute tree hierarchy metadata if request_id is available.
-            # Feed the REAL event into the tree (server/message/phase):
-            # _ensure_node_exists created every node as an empty "progress"
-            # stub and never updated it, so trees never counted as completed
-            # (cleanup waited the full max_age) and never got kept alive.
             if event.request_id:
-                tree_builder = get_tree_builder()
-                _phase = event.phase.value if hasattr(event.phase, "value") else str(event.phase)
-                node = tree_builder.add_status_event(
-                    event.request_id,
-                    server=event.server or "",
-                    message=event.message or "",
-                    phase=_phase,
-                )
-                event.parent_id = node.parent_id
-                event.depth_level = node.depth
-                event.child_count = len(node.children)
-                event.is_leaf = len(node.children) == 0
-            
+                place = parse_request_id_hierarchy(event.request_id)
+                event.parent_id, event.depth_level = place["parent_id"], place["depth"]
+
             # Copy handler list to avoid holding lock during I/O
             handlers_snapshot = self.handlers.copy()
         
@@ -317,28 +296,10 @@ def get_status_metrics() -> Dict[str, Any]:
     return status_bus.get_status_metrics()
 
 
-def _calculate_tree_metadata(request_id: Optional[str]) -> tuple[Optional[str], int]:
-    """Calculate parent_id and depth_level from request_id.
-    Returns (parent_id, depth_level)."""
-    parent_id = None
-    depth_level = 0
-    if request_id:
-        from ..utils.tree_hierarchy import parse_request_id_hierarchy
-        try:
-            hierarchy = parse_request_id_hierarchy(request_id)
-            parent_id = hierarchy.get("parent_id")
-            depth_level = hierarchy.get("depth", 0)
-        except Exception:
-            # If parsing fails, fall back to defaults
-            pass
-    return parent_id, depth_level
-
-
 async def publish_status(server: str, message: str, request_id: Optional[str] = None, 
                         phase: StatusPhase = StatusPhase.PROGRESS, level: str = "info",
                         meta: Optional[Dict[str, Any]] = None) -> None:
-    """Publish a status event with guaranteed delivery.
-    Automatically calculates tree hierarchy metadata from request_id."""
+    """Publish a status event with guaranteed delivery."""
     # Auto-escalate level based on phase
     if phase == StatusPhase.ERROR and level == "info":
         level = "error"
@@ -353,9 +314,6 @@ async def publish_status(server: str, message: str, request_id: Optional[str] = 
             # ignore context var errors
             pass
 
-    # Calculate tree hierarchy metadata from request_id
-    parent_id, depth_level = _calculate_tree_metadata(request_id)
-
     # Create StatusEvent and let bus.publish handle sequencing
     event = StatusEvent(
         server=server,
@@ -364,9 +322,7 @@ async def publish_status(server: str, message: str, request_id: Optional[str] = 
         phase=phase,
         sequence=0,  # Bus will assign sequence
         level=level,
-        meta=meta,
-        parent_id=parent_id,
-        depth_level=depth_level
+        meta=meta
     )
     await status_bus.publish(event)
 
@@ -397,16 +353,13 @@ class StatusScope:
         the operation that reports it: logged as *failure* when given, else
         dropped silently."""
         try:
-            parent_id, depth_level = _calculate_tree_metadata(self.request_id)
             await self.bus.publish(StatusEvent(
                 server=self.server,
                 request_id=self.request_id,
                 message=message,
                 phase=phase,
                 level=level,
-                meta=meta,
-                parent_id=parent_id,
-                depth_level=depth_level
+                meta=meta
             ))
         except Exception as e:
             if failure is not None:
@@ -470,4 +423,4 @@ async def status_scope(bus: StatusBus, name: str, request_id: Optional[str] = No
     """
     scope = StatusScope(bus, name, request_id, start_msg=start_msg, end_msg=end_msg)
     async with scope:
-        yield scope
+        yield scope

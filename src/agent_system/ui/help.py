@@ -28,8 +28,9 @@ from fastapi.responses import FileResponse
 
 from agent_system.config.settings import _resolve_server_inheritance
 from agent_system.plugins.plugin_manifest import load_plugin_metadata
+from agent_system.utils.io import file_fingerprint
 
-from .amigaguide import Guide, Node, decode, escape, file_node, inside, layout, parse, plain_text, stamp
+from .amigaguide import Guide, Node, decode, escape, file_node, inside, layout, parse, plain_text
 from .resources import find_resource_dir
 
 logger = logging.getLogger(__name__)
@@ -52,9 +53,9 @@ def _cached(path: Path, guide_id: str, build: Callable[[str], str], folder: Path
             also: tuple[Path, ...] = ()) -> Guide:
     """The guide built from ``path``; parsed again when it, a file in ``also`` or a file it @embeds changed."""
     hit = _cache.get((path, guide_id))
-    if hit is not None and hit[0] == [stamp(one) for one in (path, *also, *hit[1].embeds)]:
+    if hit is not None and hit[0] == [file_fingerprint(one) for one in (path, *also, *hit[1].embeds)]:
         return hit[1]
-    stamps = [stamp(one) for one in (path, *also)]  # before reading: a write in between shows next time
+    stamps = [file_fingerprint(one) for one in (path, *also)]  # before reading: a write in between shows next time
     guide = parse(build(decode(path.read_bytes())), guide_id, folder)
     for warning in guide.warnings:
         logger.warning("%s: %s", path, warning)
@@ -236,9 +237,15 @@ class Library:
         at = order.index(key) if key in order else None
         neighbour = {"prev": order[at - 1] if at else None,
                      "next": order[at + 1] if at is not None and at + 1 < len(order) else None}
-        contents = self._target(guide, node.toc or "main") or self._target(guide, order[0] if order else None)
         laid_out = layout(node, guide, lambda target: self.resolve(guide.id, target),
                           lambda path: self._image_url(guide, path))
+
+        def button(command: str, named: str | None, *otherwise: str | None) -> dict[str, str] | None:
+            """Where the page names it, else where the button leads without the command."""
+            if named and self._target(guide, named) is None:
+                laid_out["problems"].append(f"@{command} {named!r} leads nowhere")
+            return next((target for name in (named, *otherwise) if (target := self._target(guide, name))), None)
+
         return {
             "guide": guide.id,
             "node": None if file is not None else key,
@@ -248,10 +255,10 @@ class Library:
             "author": guide.author,
             "version": guide.version,
             "nav": {
-                "contents": contents,
-                "index": self._target(guide, node.index or guide.index),
-                "prev": self._target(guide, node.prev or neighbour["prev"]),
-                "next": self._target(guide, node.next or neighbour["next"]),
+                "contents": button("toc", node.toc, "main", order[0] if order else None),
+                "index": button("index", node.index or guide.index, guide.index),
+                "prev": button("prev", node.prev, neighbour["prev"]),
+                "next": button("next", node.next, neighbour["next"]),
             },
             **laid_out,
         }
@@ -280,7 +287,7 @@ class Library:
 
 
 def node_text(guide: Guide, node: Node) -> str:
-    """A node as plain text, laid out once: rendering Markdown for every search costs 0.7 s over all READMEs."""
+    """A node as plain text, laid out once: rendering every README's Markdown for each search is slow."""
     if node.search_text is None:
         node.search_text = plain_text(layout(node, guide, lambda _target: None))
     return node.search_text
@@ -293,8 +300,8 @@ def _snippet(text: str, term: str, width: int = 140) -> str:
     return ("…" if start else "") + flat[start:start + width] + ("…" if start + width < len(flat) else "")
 
 
-#: Seconds a search waits for the ranking before the words answer: the index of a new installation takes half a
-#: minute and more, and the viewer asks again (``building``).
+#: Seconds a search waits for the ranking before the words answer: a new installation builds its index first,
+#: which takes far longer, and the viewer asks again (``building``).
 SEARCH_PATIENCE = 2.0
 
 router = APIRouter(tags=["help"])

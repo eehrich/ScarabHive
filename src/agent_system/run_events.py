@@ -28,6 +28,7 @@ from agent_system.core import keep_awake
 from agent_system.core.session_presence import alive
 from agent_system.paths import data_path
 from agent_system.plugins.sqlite_guard import connection
+from agent_system.utils.text import one_line
 
 logger = logging.getLogger(__name__)
 
@@ -158,8 +159,7 @@ def needs_you(state: str, acked: Any) -> bool:
 
 
 def _cut(text: str, limit: int) -> str:
-    text = " ".join(str(text or "").split())
-    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+    return one_line(text or "", limit)
 
 
 class RunEventStore:

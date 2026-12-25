@@ -1,15 +1,11 @@
 """Search the help by meaning: every node of every guide embedded once, a query ranked against them.
 
-The model is the one the core already runs without torch (all-MiniLM-L6-v2 on ONNX, see
-``agent_system.utils.vector_store``). Measured on the 583 nodes of 06.10.2026: 9.3 s to embed them all, so the
-vectors are kept on disk and a guide is embedded again only when its file changed. English only: on German
-queries the model found the right guide 3 times in 8, and the multilingual models measured worse overall.
+The model is the one the core runs without torch (all-MiniLM-L6-v2 on ONNX, ``agent_system.utils.vector_store``);
+it knows English only. The vectors are kept on disk, and a guide is embedded again only when its file changed.
 
 Where the model cannot be readied (no network on the first use), the search falls back on the words
-(``Library.search``) and says so in the result -- it never fails its caller over the index.
-
-The first search of an installation downloads the model and embeds every guide: half a minute and more. A caller
-with ``patience`` gets the words' hits meanwhile, marked ``building``, and asks again.
+(``Library.search``) and says so in the result. The first search of an installation downloads the model and embeds
+every guide: a caller with ``patience`` gets the words' hits meanwhile, marked ``building``, and asks again.
 """
 from __future__ import annotations
 
@@ -18,7 +14,6 @@ import base64
 import hashlib
 import json
 import logging
-import os
 import re
 import threading
 import time
@@ -28,18 +23,16 @@ from typing import Any
 
 from agent_system.paths import PROJECT_ROOT, data_path
 from agent_system.utils import vector_store
+from agent_system.utils.io import atomic_write_text, read_json_retrying
 
 from .help import MANUAL, Library, _snippet, node_text
 
 logger = logging.getLogger(__name__)
 
-#: What the index embeds of a node: its title and the start of its text (as measured).
+#: What the index embeds of a node: its title and the start of its text.
 TEXT_CHARS = 1500
 #: Bump when the stored layout or what is embedded changes: an older file is then rebuilt, not misread.
 FORMAT = 1
-#: Windows refuses a file another process is replacing that moment (the API and agent-cli share the index):
-#: tries, and the pause before the next.
-SHARING_TRIES, SHARING_PAUSE = 40, 0.05  # as coding_cli measured it (22.09.2026)
 #: Seconds the words answer after the model failed before it is tried again: offline, each try is a
 #: download attempt that holds the search for seconds.
 RETRY_MODEL_AFTER = 300.0
@@ -47,17 +40,6 @@ RETRY_MODEL_AFTER = 300.0
 
 def _document(title: str, text: str) -> str:
     return f"{title}\n{text[:TEXT_CHARS]}"
-
-
-def _shared(action: Any) -> Any:
-    """``action()``, tried again while another process holds the file (a PermissionError on Windows)."""
-    for attempt in range(SHARING_TRIES):
-        try:
-            return action()
-        except PermissionError:
-            if attempt == SHARING_TRIES - 1:
-                raise
-            time.sleep(SHARING_PAUSE)
 
 
 class _Index:
@@ -81,7 +63,7 @@ class _Index:
     def _read(self) -> dict[str, dict[str, Any]]:
         import numpy as np
         try:
-            data = json.loads(_shared(lambda: self.file.read_text(encoding="utf-8")))
+            data = read_json_retrying(self.file)
             if data.get("format") != FORMAT:
                 return {}
             return {guide: {"key": entry["key"], "nodes": list(entry["nodes"]),
@@ -100,14 +82,7 @@ class _Index:
                     "vectors": base64.b64encode(entry["vectors"].astype("float32").tobytes()).decode("ascii")}
             for guide, entry in (self.guides or {}).items()}}
         try:
-            self.file.parent.mkdir(parents=True, exist_ok=True)
-            # a temporary name of this writer's own, replaced onto the index: never a half-written index
-            temporary = self.file.with_name(f"{self.file.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-            try:
-                temporary.write_text(json.dumps(data), encoding="utf-8")
-                _shared(lambda: os.replace(temporary, self.file))
-            finally:
-                temporary.unlink(missing_ok=True)
+            atomic_write_text(self.file, json.dumps(data), mode=0o666, mkdir=True)
         except OSError as error:  # the next process embeds again; this one has its vectors
             logger.warning("Help search index not saved to %s: %s", self.file, error)
 
@@ -130,8 +105,8 @@ class _Index:
                     documents = [_document(node.title, node_text(guide, node)) for _, node in nodes]
                     key = "sha1:" + hashlib.sha1("\0".join(documents).encode("utf-8"), usedforsecurity=False).hexdigest()
                 known = self.guides.get(guide.id)
-                # the names too: a stamp that did not move (a copy keeping its mtime) must not serve rows
-                # of nodes the guide no longer has -- a KeyError on every search, kept on disk
+                # the names too: a stamp that did not move (a copy keeping its mtime) would serve rows of nodes
+                # the guide does not have, a KeyError on every search
                 if known is not None and known["key"] == key and known["nodes"] == [name for name, _ in nodes]:
                     fresh[guide.id] = known
                     continue
@@ -184,8 +159,8 @@ def _normal(text: str) -> str:
 def _exact(library: Library, query: str) -> dict[str, str] | None:
     """The node ``query`` names: "guide/node" or a guide's id.
 
-    Not a node title: "Export", "Status" or "Files" are each the title of one node of one plugin, and
-    opening that for a one-word question hid the list it belongs in. A title ranks like any other text.
+    Not a node title: "Export" or "Status" is the title of one node of one plugin, and opening that for a
+    one-word question would hide the list it belongs in. A title ranks like any other text.
     """
     wanted = _normal(query)
     if not wanted:
@@ -285,8 +260,8 @@ async def find_help(library: Library, query: str, *, limit: int = 8, patience: f
     ``{"query": <as typed>, "exact": {"guide", "node", "title"} | None,
     "hits": [{"guide", "node", "title", "database", "snippet", "score"}, ...]}`` -- best first, at most
     ``limit``. With ``"fallback": "lexical"`` when the embedding model could not be readied: the hits are then
-    the nodes holding every word (``Library.search``), ``score`` None. The first call builds the index (half a minute
-    and more): past ``patience`` seconds the answer is that fallback with ``"building": True``, and asked again later
-    it is the ranking; None waits for it. The embedding runs off the event loop.
+    the nodes holding every word (``Library.search``), ``score`` None. The first call builds the index: past
+    ``patience`` seconds the answer is that fallback with ``"building": True``, and asked again later it is the
+    ranking; None waits for it. The embedding runs off the event loop.
     """
     return await asyncio.to_thread(_search, library, query, limit, patience)

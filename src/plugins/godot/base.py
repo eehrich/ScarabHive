@@ -9,7 +9,8 @@ from typing import TYPE_CHECKING, Any
 
 from agent_system.paths import data_path
 from agent_system.tools.schema_based import SchemaBasedToolServer
-from agent_system.utils.clip import clip_value, file_fingerprint, middle_cut
+from agent_system.utils.clip import clip_value, middle_cut
+from agent_system.utils.io import file_fingerprint
 from agent_system.utils.path_sandbox import remote_outside
 
 from .stderr import _is_script

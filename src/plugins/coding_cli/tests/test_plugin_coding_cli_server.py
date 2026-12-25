@@ -336,17 +336,21 @@ def test_every_file_holding_an_excluded_secret_is_hidden_too(tmp_path, encoding)
     (repo / "config").mkdir()
     (repo / "config" / "secrets.env").write_text('API_KEY="k3y-value-123"\nSHORT=abc\n', encoding=encoding)
     (repo / "config" / "config.yaml").write_text(
-        "auth:\n  secret_key: jwt-signing-key-42\n  expire_minutes: 12345678\n  title: public-name-value\n",
+        "auth:\n  secret_key: jwt-signing-key-42\n  expire_minutes: 12345678\n  title: public-name-value\n"
+        "env:\n  GITHUB_PAT: ghp-value-0123\n  tokens_of_the_bot: bot-value-0123\n",
         encoding="utf-8")
     (repo / "docs").mkdir()
     (repo / "docs" / "review.md").write_text("the key was k3y-value-123\n", encoding="utf-8")
     (repo / "check.py").write_text("KEY = 'jwt-signing-key-42'\n", encoding="utf-8")
+    (repo / "docs" / "pat.md").write_text("ghp-value-0123\n", encoding="utf-8")
+    (repo / "docs" / "bot.md").write_text("bot-value-0123\n", encoding="utf-8")   # a name that only holds a word
     (repo / "plain.md").write_text("public-name-value abc 12345678\n", encoding="utf-8")
     git(repo, "add", ".")
     git(repo, "commit", "-q", "-m", "leaks")
     worktree = tmp_path / "wt"
     made = git_worktree.make_worktree(repo, worktree, "b1", ["config/secrets.env", "config/config.yaml"])
-    assert made.hidden == ["check.py", "config/config.yaml", "config/secrets.env", "docs/review.md"]
+    assert made.hidden == ["check.py", "config/config.yaml", "config/secrets.env", "docs/bot.md", "docs/pat.md",
+                           "docs/review.md"]
     assert not any((worktree / rel).exists() for rel in made.hidden) and (worktree / "plain.md").exists()
     assert git(worktree, "status", "--porcelain") == ""
 

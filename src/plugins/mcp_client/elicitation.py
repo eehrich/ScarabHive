@@ -31,6 +31,7 @@ from urllib.parse import urlsplit
 from agent_system.core.run_questions import (AnswerRejected, CANCELLED, GONE, Question, QuestionBroker,
                                              is_read, put_to_person, status_line)
 from agent_system.tools.status import StatusScope, get_status_bus
+from agent_system.utils.text import shorten
 
 logger = logging.getLogger(__name__)
 
@@ -128,8 +129,7 @@ def _picked(spec: Dict[str, Any], choices: Sequence[str]) -> List[Any]:
 
 
 def _cut(text: Any, limit: int) -> str:
-    text = str(text)
-    return text if len(text) <= limit else text[:limit] + "…"
+    return shorten(str(text), limit)
 
 
 def _safe_url(url: str) -> bool:

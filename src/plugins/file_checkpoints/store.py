@@ -30,6 +30,8 @@ from typing import Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
 from agent_system.core.session_ids import is_session_id, sanitize_user_id as safe_user
 
+from agent_system.utils.io import replace_file
+
 from .fs import State
 from .turns import TurnRef
 
@@ -187,7 +189,7 @@ class Journal:
         try:
             with os.fdopen(handle, "wb") as out:
                 out.write(content)
-            os.replace(temp, target)
+            replace_file(temp, target)
         except BaseException:
             try:
                 os.unlink(temp)

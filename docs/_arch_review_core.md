@@ -146,7 +146,7 @@ move the shared constant or small function **down** (for example
 - `utils/` is half generic (`id`, `io`, `json_utils`, `params`, `redact`,
   `yaml_io`) and half domain code that belongs elsewhere: provider wire formats
   (`multimodal_tool_content`, `reasoning_artifacts`, `multimodal_processor`) →
-  `llm/`; `tree_hierarchy` → `tools/`; `profiling`/`memory_profiling` → a
+  `llm/`; `profiling`/`memory_profiling` → a
   diagnostics package; `path_sandbox`/`process_sandbox` → a sandbox package.
 - `agent_run.py` re-implements most steps of `cli_utils/commands/run.py`, and
   the copies have drifted (stdout vs stderr for meta lines, title resolution).

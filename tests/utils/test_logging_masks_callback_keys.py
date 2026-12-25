@@ -102,6 +102,9 @@ def test_the_access_log_masks_the_key_whichever_handler_writes_it(app_log, tmp_p
     (f"/plugins/stategraph/callback?token={KEY}&Token=x", "/plugins/stategraph/callback?token=***&Token=***"),
     (f"/plugins/stategraph/callback?token=x&token={KEY}", "/plugins/stategraph/callback?token=***&token=***"),
     (f"/plugins/stategraph/callback?next=/x&token={KEY}", "/plugins/stategraph/callback?next=/x&token=***"),
+    # no route answers these, the log line is written all the same
+    (f"/plugins/stategraph/Callback/{KEY}", "/plugins/stategraph/Callback/***"),
+    (f"/plugins/stategraph/CALLBACK?token={KEY}", "/plugins/stategraph/CALLBACK?token=***"),
     (f"/plugins/stategraph/callback?next=%2Fplugins%2Fb%2Fcallback%2F{KEY}&token=x",
      "/plugins/stategraph/callback?next=%2Fplugins%2Fb%2Fcallback%2F***&token=***"),
 ])

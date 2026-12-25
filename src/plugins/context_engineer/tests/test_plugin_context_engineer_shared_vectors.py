@@ -550,6 +550,50 @@ def test_sweep_keeps_the_directory_when_vectors_cannot_be_dropped(plugin, monkey
     assert old.exists(), "directory removed although its vectors could not be — orphaned for good"
 
 
+@pytest.fixture
+def left_vectors(plugin):
+    """The plugin of a process that has not opened the shared store, in which "gone" and "stays" have vectors."""
+    _require_chromadb()
+    base = plugin._storage_base
+    base.mkdir(parents=True)
+    with VectorStore(base / hooks_mod._SHARED_VECTORS_DIRNAME) as store:
+        store.add(ARCHIVAL_COLLECTION, ids=["a", "b"], documents=[_HARDWARE, _HORSE],
+                  embeddings=[[1.0] + [0.0] * 383] * 2, metadatas=[{"session_id": "gone"}, {"session_id": "stays"}])
+    for name in ("gone", "without"):
+        _session_dir(base, name, days_old=3)
+    return plugin
+
+
+def _sessions_with_vectors(plugin) -> list[str]:
+    with VectorStore(plugin._storage_base / hooks_mod._SHARED_VECTORS_DIRNAME) as store:
+        return sorted(entry["metadata"]["session_id"] for entry in store.list_entries(ARCHIVAL_COLLECTION))
+
+
+def test_vectors_go_in_a_process_that_has_not_opened_their_store(left_vectors):
+    """Mutation: answer True without a look when no store is open → the vectors of "gone" stay for good."""
+    plugin = left_vectors
+    assert plugin._sweep_stale_session_dirs() == 2
+    assert _sessions_with_vectors(plugin) == ["stays"]
+
+
+@pytest.mark.parametrize("removal", ["sweep", "remove_sessions"])
+def test_vectors_that_chromadb_left_where_it_does_not_run_keep_their_directory(left_vectors, monkeypatch, removal):
+    """Mutation: answer True when the store does not open → "gone" counts as removed, its texts stay."""
+    from agent_system.utils import vector_store
+    plugin = left_vectors
+    monkeypatch.setattr(vector_store, "get_vector_backend", lambda: "sqlite-vec")
+
+    if removal == "sweep":
+        assert plugin._sweep_stale_session_dirs() == 1
+    else:
+        with pytest.raises(RuntimeError, match="1 session"):
+            plugin.remove_sessions(["gone", "without"])
+
+    base = plugin._storage_base
+    assert (base / "gone").is_dir() and not (base / "without").exists()
+    assert _sessions_with_vectors(plugin) == ["gone", "stays"]
+
+
 def test_shared_store_failure_is_retried_and_the_half_built_store_closed(tmp_path, monkeypatch):
     """A failed construction must neither leak nor become permanent.
 

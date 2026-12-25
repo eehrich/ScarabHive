@@ -16,6 +16,8 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+import pytest
+
 from agent_system.utils.logging import setup_logging
 from concurrent_log_handler import ConcurrentRotatingFileHandler
 
@@ -49,6 +51,36 @@ def test_rotation_enabled_uses_concurrent_handler(tmp_path: Path) -> None:
                 h.close()
             except Exception:
                 pass
+
+
+def test_a_line_in_the_file_has_no_colour_codes_and_no_character_utf_8_cannot_write(tmp_path: Path) -> None:
+    log_file = tmp_path / "plain.log"
+    try:
+        setup_logging(enabled=True, level="INFO", file_path=str(log_file))
+        logging.getLogger("agent_system.probe").info("\x1b[31mred\x1b[0m \udcff grün")
+        assert log_file.read_text(encoding="utf-8").endswith("INFO agent_system.probe red ? grün\n")
+    finally:
+        for h in list(logging.getLogger().handlers):
+            h.close()
+
+
+@pytest.mark.parametrize("rotation", [True, False])
+def test_a_log_that_cannot_be_opened_leaves_the_old_handlers(tmp_path: Path, rotation: bool) -> None:
+    root = logging.getLogger()
+    before, level = list(root.handlers), root.level
+    (tmp_path / "file").write_text("no folder")
+    old = logging.FileHandler(tmp_path / "old.log", encoding="utf-8")
+    root.addHandler(old)
+    try:
+        with pytest.raises(OSError):
+            setup_logging(enabled=True, level="INFO", file_path=str(tmp_path / "file" / "api.log"),
+                          rotation_enabled=rotation)
+        assert root.handlers == [*before, old] and root.level == level
+        logging.getLogger("agent_system.probe").error("still written")
+        assert (tmp_path / "old.log").read_text(encoding="utf-8") == "still written\n"
+    finally:
+        root.removeHandler(old)
+        old.close()
 
 
 def test_rotation_actually_rotates_on_size_limit(tmp_path: Path) -> None:

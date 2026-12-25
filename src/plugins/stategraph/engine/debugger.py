@@ -15,6 +15,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any, Optional
 
+from agent_system.utils.text import shorten
 from plugins.stategraph.model.code import CodeError, jsonable, plain
 
 if TYPE_CHECKING:
@@ -437,5 +438,4 @@ def _data(value: Any) -> Any:
 
 
 def _short(value: Any) -> str:
-    text = repr(value)
-    return text if len(text) <= 60 else text[:57] + "..."
+    return shorten(repr(value), 60, ellipsis="...")

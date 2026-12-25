@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 from agent_system.paths import data_path, resolve_data_path
 from agent_system.servers.agent.components.data_notice import OUTSIDE_MARK, is_outside_content, outside_content_in
 from agent_system.utils.media_types import MEDIA_TYPES
+from agent_system.utils.text import one_line
 
 from .archival_memory import ArchivalMemory
 from .core_memory import CoreMemory
@@ -136,8 +137,7 @@ def _page_start(offset: int | None, total: int, limit: int) -> int:
 
 def _one_line(text: str, limit: int) -> str:
     """Collapse to a single bounded line — list rows must stay scannable."""
-    flat = " ".join(str(text or "").split())
-    return flat if len(flat) <= limit else flat[: limit - 1] + "…"
+    return one_line(text or "", limit)
 
 
 def _around(content: str, needle: str, context_chars: int) -> str:

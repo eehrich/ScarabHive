@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterator, Optional
 
 from .model.spec import check_name, parse_duration
+from .service_common import _timestamp
 
 logger = logging.getLogger(__name__)
 
@@ -183,7 +184,7 @@ class Scheduler:
                 continue  # first seen too late: this slot is left out, the next one runs (a run it has goes on)
             if last is not None and last["status"] == "failed" and (
                     store.count_by_key(key) >= ATTEMPTS
-                    or now - datetime.datetime.fromisoformat(last["finished_at"]).timestamp() < RETRY_AFTER):
+                    or now - (_timestamp(last["finished_at"]) or 0.0) < RETRY_AFTER):
                 continue  # tried often enough, or not long ago: a failure that repeats costs a run per tick
             try:  # the slot's run key: its run is attached to, resumed where nothing runs it, or -- ended -- left;
                 # only a transient failure starts it again (service.start_run)

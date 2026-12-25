@@ -19,7 +19,7 @@ import pytest
 
 from agent_system.servers.agent.components import status_forwarding
 from agent_system.servers.agent.components.status_forwarding import relay_run_event
-from agent_system.utils.tree_hierarchy import parse_request_id_hierarchy
+from agent_system.core.status_ids import parse_request_id_hierarchy
 from test_reasoning_loop_wiring import _real_agent
 
 PARENT = "prt"

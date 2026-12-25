@@ -22,6 +22,9 @@ def test_a_timestamp_comes_back_aware_in_utc(value):
     assert parsed == UTC_MIDNIGHT and parsed.tzinfo == timezone.utc
 
 
-@pytest.mark.parametrize("value", [None, "", "yesterday", "2026-13-01", 1767225600, {}])
+@pytest.mark.parametrize("value", [
+    None, "", "yesterday", "2026-13-01", 1767225600, {},
+    "0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00",  # in UTC outside the years a datetime has
+])
 def test_anything_else_is_none(value):
     assert parse_iso_utc(value) is None

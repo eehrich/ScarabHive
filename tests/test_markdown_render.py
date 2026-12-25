@@ -2,15 +2,16 @@
 
 Shared by the debate forum, the help viewer and ``agent-cli --color html``.
 """
+import time
+from html import escape
+
 import pytest
 
+from agent_system.utils import markdown_render
 from agent_system.utils.markdown_render import (
     extract_markdown_content,
     markdown_to_html,
 )
-
-# All conversion tests need the optional ``markdown`` dependency.
-pytest.importorskip("markdown")
 
 
 def test_basic_elements():
@@ -27,12 +28,11 @@ def test_lists():
 
 def test_fenced_code_has_prism_language_class():
     html = markdown_to_html("```python\ndef f():\n    return 1\n```")
-    # fenced_code with lang_prefix='language-' → Prism.highlightAllUnder colours it
+    # the class Prism.highlightAllUnder colours by
     assert '<pre><code class="language-python">' in html
 
 
 def test_an_answer_cut_off_in_its_code_shows_the_code_as_code():
-    """Left open, the code was one paragraph of many lines: slow (200 KB took 48 s) and not code."""
     html = markdown_to_html("Intro\n\n```python\n" + "x = 1\n" * 2000)
     assert html.rstrip().endswith("</code></pre>") and "<br" not in html
     # a line that only starts like the fence does not close it
@@ -43,19 +43,76 @@ def test_an_answer_cut_off_in_its_code_shows_the_code_as_code():
 def test_tables_without_inline_styles():
     html = markdown_to_html("| A | B |\n|:--|--:|\n| 1 | 2 |")
     assert "<table>" in html and "<th" in html
-    # the tables extension's inline text-align styles must be stripped
+    # a column's alignment comes as an inline style, which the page's CSS has to decide
     assert "style=" not in html
+
+
+def test_nested_lists_of_two_spaces_and_code_in_an_item_are_read_as_the_chat_reads_them():
+    html = markdown_to_html("- a\n  - b\n    - c\n- d\n\n1. Install:\n   ```bash\n   pip install x\n   ```\n2. ~~Done~~")
+    assert html == ("<ul>\n<li>a\n<ul>\n<li>b\n<ul>\n<li>c</li>\n</ul>\n</li>\n</ul>\n</li>\n<li>d</li>\n</ul>\n"
+                    '<ol>\n<li>Install:<pre><code class="language-bash">pip install x\n</code></pre>\n</li>\n'
+                    "<li><s>Done</s></li>\n</ol>")
+
+
+@pytest.mark.parametrize("text, html", [
+    ("The plan - as agreed - is good.", "<p>The plan - as agreed - is good.</p>"),
+    ("Compute `a - b - c` now.", "<p>Compute <code>a - b - c</code> now.</p>"),
+    ('[x](http://a.example "one - two - three")', '<p><a href="http://a.example" title="one - two - three">x</a></p>'),
+    ("Intro\n- a\n- b", "<p>Intro</p>\n<ul>\n<li>a</li>\n<li>b</li>\n</ul>"),
+])
+def test_only_a_list_becomes_a_list(text, html):
+    assert markdown_to_html(text) == html
+
+
+def test_deeply_nested_items_are_all_shown():
+    html = markdown_to_html("\n".join("  " * depth + f"- level {depth}" for depth in range(14)))
+    assert html.count("<li>") == 14 and "level 13" in html
+
+
+@pytest.mark.parametrize("piece, end, size", [
+    ("![", "", 60_000), ("[" + "*a" * 50, "", 60_000), ("*a_", "", 120_000), ("<![CDATA[", "", 100_000),
+    ("<?", "", 60_000), ("<!--", "x--->", 40_000),  # what markdown-it's own pattern does not take for an end
+])
+def test_a_text_that_repeats_itself_is_rendered_in_seconds(piece, end, size):
+    text = piece * (size // len(piece)) + end
+    begun = time.process_time()
+    html = markdown_to_html(text)
+    assert time.process_time() - begun < 8
+    if not end and "*" not in piece:  # a comment is not shown, emphasis has tags
+        assert html == f"<p>{escape(text, quote=False)}</p>"
+
+
+@pytest.mark.parametrize("text, html", [
+    ("a <!-- b --> c <!-- d", "a  c &lt;!-- d"),
+    ("a <!-- b -- > c -->d", "a d"),
+    ("a <? b `<!--` c ?> d <!-- e", "a &lt;? b `&lt;!--` c ?&gt; d &lt;!-- e"),
+    ("a <![CDATA[ b <br> *c*", "a &lt;![CDATA[ b <br> <em>c</em>"),
+    ("a `<!--` b <!DOCTYPE c", "a <code>&lt;!--</code> b &lt;!DOCTYPE c"),
+    ("a [ <!-- b --> c <!-- d", "a [  c &lt;!-- d"),  # the search for a "]" meets the second one first
+    ("a <!-- b [c](d)\n\ne --> f", "a &lt;!-- b <a href=\"d\">c</a></p>\n<p>e --&gt; f"),  # an end in another paragraph
+])
+def test_markup_that_nothing_ends_is_text_and_the_markdown_behind_it_works(text, html):
+    assert markdown_to_html(text) == f"<p>{html}</p>"
+
+
+def test_the_search_for_a_links_end_has_a_limit_that_a_document_does_not_reach(monkeypatch):
+    text = "[a *b* `c` [d]](e) and x[0]\n" * 3000
+    assert markdown_to_html(text).count('<a href="e">') == 3000
+    monkeypatch.setattr(markdown_render, "_MAX_LABEL_TOKENS", 100)
+    html = markdown_to_html(text)  # each text counts from the start
+    assert 0 < html.count('<a href="e">') < 100 and html.endswith("[a <em>b</em> <code>c</code> [d]](e) and x[0]</p>")
+
+
+def test_a_text_too_long_to_render_is_shown_as_it_is(monkeypatch):
+    monkeypatch.setattr(markdown_render, "MAX_CHARS", 20)
+    assert markdown_to_html("*a* <b> & c\n" + "d" * 9) == "<pre>*a* &lt;b&gt; &amp; c\nddddddddd</pre>"
+    assert markdown_to_html("*a* <script> & c\nddd") == "<p><em>a</em>  &amp; c<br>\nddd</p>"
 
 
 def test_sanitizes_script_and_handlers():
     html = markdown_to_html('<script>alert(1)</script>Hallo **x**')
     assert "<script" not in html
     assert "<strong>x</strong>" in html
-
-
-def test_sanitize_can_be_disabled():
-    html = markdown_to_html("<script>x</script>", sanitize=False)
-    assert "<script" in html
 
 
 def test_empty_or_non_string_returns_none():
@@ -72,9 +129,8 @@ def test_unwraps_markdown_code_fence():
     assert "<h1>Echt</h1>" in html
 
 
-def test_reset_between_calls_no_reference_leak():
-    """The shared converter must reset() between calls so a reference-link
-    definition in one message doesn't leak into the next."""
+def test_a_link_reference_of_one_text_is_unknown_to_the_next():
+    """The converter is shared between calls."""
     first = markdown_to_html("[x][ref]\n\n[ref]: https://example.com")
     assert "https://example.com" in first
     # A later message that references [ref] without defining it must NOT resolve.
@@ -123,17 +179,34 @@ class TestAllowlistSanitizer:
         assert "href" not in html, html
         assert "link" in html
 
+    @pytest.mark.parametrize("target", [
+        "javascript:alert(1)", "<java\tscript:alert(1)>", "java&#10;script:alert(1)", "&#x6a;avascript:alert(1)",
+        "data:text/html,x", "<vbscript:msgbox(1)>"])
+    def test_a_markdown_link_or_image_to_a_script_loses_its_target_too(self, target):
+        allowed = markdown_render.DEFAULT_ALLOWED_TAGS | {"img"}
+        assert markdown_to_html(f"[x]({target}) ![y]({target})", allowed_tags=allowed) == \
+            '<p><a>x</a> <img alt="y"></p>'
+
+    def test_a_target_is_taken_as_written_and_stays_an_attributes_value(self):
+        assert markdown_to_html('[x](docs/übersicht.md) [y](<My File.md>) [z](<a" onclick="b>)') == (
+            '<p><a href="docs/übersicht.md">x</a> <a href="My File.md">y</a> '
+            '<a href="a&quot; onclick=&quot;b">z</a></p>')
+
     def test_a_web_link_keeps_its_target(self):
         html = markdown_to_html('<a href="https://example.com/a?b=1&c=2">x</a> [y](/rel)')
 
         assert 'href="https://example.com/a?b=1&amp;c=2"' in html
         assert 'href="/rel"' in html
 
-    def test_markdown_output_is_unchanged(self):
+    def test_what_markdown_writes_passes_the_allowlist(self):
         source = ('# T\n\nA **b** `c` [l](https://example.com "t").\n\n'
                   "| A |\n|---|\n| 1 |\n\n```python\nx = '<b>' + \"q\"\n```\n\n> q")
 
-        assert markdown_to_html(source) == markdown_to_html(source, sanitize=False)
+        assert markdown_to_html(source) == (
+            '<h1>T</h1>\n<p>A <strong>b</strong> <code>c</code> <a href="https://example.com" title="t">l</a>.</p>\n'
+            "<table>\n<thead>\n<tr>\n<th>A</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>1</td>\n</tr>\n</tbody>\n</table>\n"
+            "<pre><code class=\"language-python\">x = '&lt;b&gt;' + &quot;q&quot;\n</code></pre>\n"
+            "<blockquote>\n<p>q</p>\n</blockquote>")
 
     def test_a_placeholder_in_angle_brackets_stays_visible(self):
         html = markdown_to_html("Reicht er DELTA_DOC=<id> weiter?")
@@ -145,6 +218,33 @@ class TestAllowlistSanitizer:
 
         assert "schreibt weiter" in html
         assert "<script" not in html
+
+    @pytest.mark.parametrize("tag", ["title", "textarea", "iframe", "xmp", "plaintext", "noembed", "noframes", "script",
+                                     "style"])
+    def test_a_tag_named_in_prose_leaves_the_markdown_behind_it_alone(self, tag):
+        """html.parser reads what follows such a tag as plain text up to its end tag, which prose does not have."""
+        html = markdown_to_html(f"Use the <{tag}> tag.\n\n**bold** and `code`")
+
+        assert html == "<p>Use the  tag.</p>\n<p><strong>bold</strong> and <code>code</code></p>"
+
+    @pytest.mark.parametrize("tag", ["script", "style"])
+    def test_a_script_goes_with_its_content_and_the_next_one_too(self, tag):
+        html = markdown_to_html(f"a <{tag}>x &lt; 1</{tag}> b <{tag.upper()}>**y**</{tag.upper()} > c <{tag}> d")
+
+        assert html == "<p>a  b  c  d</p>"
+
+    @pytest.mark.parametrize("tag", ["script", "style"])
+    def test_a_self_closed_script_takes_nothing_with_it(self, tag):
+        assert markdown_to_html(f"a <{tag}/> b <{tag}>x</{tag}> c") == "<p>a  b  c</p>"
+
+    @pytest.mark.parametrize("tag", ["strong", "code", "h1", "ul", "em"])
+    def test_a_self_closed_tag_is_closed(self, tag):
+        # HTML knows no self-closed <strong/>: the browser would leave it open over all that follows
+        assert markdown_to_html(f"The <{tag}/> tag.") == f"<p>The <{tag}> tag.</{tag}></p>"
+
+    @pytest.mark.parametrize("text", ["<?php echo 1; ?>", "<!DOCTYPE html>", "<![CDATA[x < y]]>"])
+    def test_a_declaration_named_in_prose_stays_visible(self, text):
+        assert markdown_to_html(f"Write {text} there") == f"<p>Write {escape(text)} there</p>"
 
     def test_a_tag_named_in_prose_is_closed_within_its_paragraph(self):
         # the page puts several messages side by side: an open tag would take over all that follow
@@ -166,12 +266,13 @@ class TestAllowlistSanitizer:
         assert "<table" not in html
         assert "<strong>fett</strong>" in html
 
-    @pytest.mark.parametrize("text", ["x<!-->", "a <!-- --!> b", "Siehe `a;<!-->` hier"])
-    def test_a_broken_comment_does_not_hang_the_renderer(self, text):
-        # Markdown 3.10's raw-HTML block parser never returns on these; the
-        # API event loop hung on the reply and on every reload of the session.
-        # In a subprocess: a hung render holds the module lock, and in-process
-        # it would stall every later test instead of failing this one.
+    @pytest.mark.parametrize("text, html", [
+        ("x<!-->", "<p>x</p>"),  # an empty comment, as a browser reads it
+        ("a <!-- --!> b", "<p>a &lt;!-- --!&gt; b</p>"),
+        ("Siehe `a;<!-->` hier", "<p>Siehe <code>a;&lt;!--&gt;</code> hier</p>"),
+    ])
+    def test_a_broken_comment_does_not_hang_the_renderer(self, text, html):
+        # In a subprocess: a render that never returns would stall every later test instead of failing this one.
         import subprocess
         import sys
         from pathlib import Path
@@ -187,7 +288,7 @@ class TestAllowlistSanitizer:
             pytest.fail("markdown_to_html did not return")
 
         assert done.returncode == 0, done.stderr
-        assert "&lt;!--" in done.stdout
+        assert done.stdout.strip() == html
 
     def test_a_raw_html_table_stays_a_table(self):
         html = markdown_to_html(

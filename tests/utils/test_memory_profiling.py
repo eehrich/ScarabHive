@@ -36,15 +36,16 @@ class TestMemoryLeakDetector:
         assert len(snapshot.object_counts) > 0
         assert snapshot.timestamp is not None
 
-    def test_compare_snapshots(self):
-        detector = MemoryLeakDetector()
-        s1 = detector.take_snapshot()
-        s2 = detector.take_snapshot()
+    def test_compare_snapshots(self, heap):
+        """Growth above the threshold, the largest first; a type that is new counts in full."""
+        detector = MemoryLeakDetector(min_growth_threshold=5)
+        old = detector.take_snapshot()
+        heap.update({"dict": 110, "list": 20, "tuple": 12, "set": 30})
+        del heap["gone"]
 
-        diff = detector.compare_snapshots(s1, s2)
+        diff = detector.compare_snapshots(old, detector.take_snapshot())
 
-        assert isinstance(diff, MemoryDiff)
-        assert diff.time_delta_seconds >= 0
+        assert diff == MemoryDiff(time_delta_seconds=1.0, memory_delta_mb=0.0, top_growth=[("set", 30), ("dict", 10)])
 
     def test_get_latest_diff_no_snapshots(self):
         assert MemoryLeakDetector().get_latest_diff() is None
@@ -118,20 +119,6 @@ class TestMemoryLeakDetector:
         memory_profiling.get_leak_detector().take_snapshot(include_allocations=True)  # tracemalloc is off here
 
         assert memory_summary()["allocations"] is None
-
-
-class TestSnapshotSerialization:
-
-    def test_snapshot_to_dict(self):
-        data = MemoryLeakDetector().take_snapshot().to_dict()
-
-        assert {"timestamp", "total_mb", "object_counts"} <= set(data)
-
-    def test_diff_to_dict(self):
-        detector = MemoryLeakDetector()
-        data = detector.compare_snapshots(detector.take_snapshot(), detector.take_snapshot()).to_dict()
-
-        assert {"time_delta_seconds", "memory_delta_mb", "object_count_changes"} <= set(data)
 
 
 @pytest.fixture

@@ -27,6 +27,7 @@ from agent_system.config.layers import AUTH_RULE_SECTIONS, LOCAL_CONFIG, MASTER_
     config_files, pending, read_config_bytes, read_layers, read_master
 from agent_system.llm import pricing
 from agent_system.utils import yaml_io
+from agent_system.utils.redact import is_secret_name
 from plugins.agent_editor.config_view import PLACEHOLDER, _secret_names, hide_environment
 from plugins.agent_editor.errors import StoreError
 from plugins.agent_editor.yaml_text import dump, render, to_node, unified_diff, update_node
@@ -35,11 +36,6 @@ from . import llm_models
 from .llm_models import _Plan, _read, _rel
 
 TARGETS = ("config", "local")
-#: A key whose value is a secret -- and everything below it: in a file it may only name a variable (`${NAME}`,
-#: also inside a text: "Bearer ${TOKEN}"), and a read shows no literal one. A true/false is no secret
-#: (auth.reject_default_secret_key, auth.cors_credentials).
-SECRET = re.compile(r"(?:\A|[-_])(?:api[-_]?key|secret(?:[-_]key)?|password|passwd|token|access[-_]token|"
-                    r"private[-_]key|credentials?|authorization)\Z", re.IGNORECASE)
 HIDDEN = "<hidden: a literal secret>"
 #: A value read longer than this (as JSON) is shown as its keys: read one below it.
 SHOWN_CHARS = 12000
@@ -74,13 +70,14 @@ def _depth(data: Any, keys: list[str]) -> int:
 
 
 def _secret(keys: list[str]) -> bool:
-    """Whether a value at this path is a secret: some key on it names one."""
-    return any(SECRET.search(str(key)) for key in keys)
+    """Whether a value at this path is a secret -- some key on it names one: in a file it may only name a variable
+    (`${NAME}`, also inside a text: "Bearer ${TOKEN}"), and a read shows no literal one."""
+    return any(is_secret_name(key) for key in keys)
 
 
 def _literal(value: Any) -> bool:
-    """A value that would be a literal secret under a secret's key: no true/false, no null, no empty text, no text
-    naming a variable."""
+    """A value that would be a literal secret under a secret's key: no true/false (auth.reject_default_secret_key),
+    no null, no empty text, no text naming a variable."""
     if value is None or isinstance(value, bool):
         return False
     if isinstance(value, str):
@@ -91,7 +88,7 @@ def _literal(value: Any) -> bool:
 def mask(value: Any, secret: bool = False) -> Any:
     """`value` with every literal secret hidden: a scalar under a key naming a secret, at any depth below it."""
     if isinstance(value, dict):
-        return {k: mask(v, secret or bool(SECRET.search(str(k)))) for k, v in value.items()}
+        return {k: mask(v, secret or is_secret_name(k)) for k, v in value.items()}
     if isinstance(value, list):
         return [mask(item, secret) for item in value]
     return HIDDEN if secret and _literal(value) else value

@@ -35,7 +35,8 @@ import socket
 from pathlib import Path, PureWindowsPath
 from typing import Any, TYPE_CHECKING
 
-from agent_system.utils.clip import clip_value, file_fingerprint, middle_cut
+from agent_system.utils.clip import clip_value, middle_cut
+from agent_system.utils.io import file_fingerprint
 from agent_system.paths import data_path
 from agent_system.tools.schema_based import SchemaBasedToolServer
 from agent_system.utils.params import bool_param
@@ -76,12 +77,6 @@ _EXPORTERS: dict[str, dict[str, Any]] = {
 #: A scene dump of a large file is unbounded; the addon caps its object list at
 #: 4000, which is ~21x this budget, so that cap does not protect us.
 MAX_RESULT_CHARS = 60_000
-
-#: One status row. Same number as ``tools/base.py`` and the fleet guard in
-#: ``tests/plugins/test_status_end_lines.py`` — a Blender object name may be 63
-#: characters and ``get_object_info`` returns unrounded floats, so an ordinary
-#: asset name overruns this without help.
-STATUS_LINE_LIMIT = 140
 
 
 class BlenderNotReachable(RuntimeError):

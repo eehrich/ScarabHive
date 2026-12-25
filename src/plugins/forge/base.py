@@ -17,6 +17,7 @@ from agent_system.services.user_data import register_user_data_holder
 from agent_system.tools.schema_based import SchemaBasedToolServer
 from agent_system.utils.params import as_int, name_list
 from agent_system.utils.proctree import ThreadCall
+from agent_system.utils.text import shorten
 
 from . import gitops
 from .events import Store
@@ -174,8 +175,7 @@ def _cap(text: str, limit: int) -> str:
 
 
 def _short(value: Any, limit: int = 50) -> str:
-    text = str(value)
-    return text if len(text) <= limit else text[:limit - 1] + "…"
+    return shorten(str(value), limit)
 
 
 def _number(value: Any) -> Optional[int]:

@@ -122,6 +122,8 @@ def test_a_query_does_not_search_a_secret_s_value(tree):
     (["headers", "Authorization"], "Bearer sk-0123456789"),
     (["credentials"], {"user": "me", "pass": "hunter22"}),
     (["password"], 123456),
+    (["env"], {"PGPASSWORD": "hunter22"}),
+    (["clientSecret"], "s3cret-0123456789"),
 ])
 def test_a_secret_is_known_by_header_names_below_its_key_and_as_a_number(tree, path, value):
     keys = ["plugins", "servers", "worker", *path]
@@ -133,7 +135,7 @@ def test_a_secret_is_known_by_header_names_below_its_key_and_as_a_number(tree, p
 
 
 @pytest.mark.parametrize("key, value", [("reject_default_secret_key", False), ("cors_credentials", True),
-                                        ("Authorization", "Bearer ${SOME_TOKEN}")])
+                                        ("Authorization", "Bearer ${SOME_TOKEN}"), ("first_pass", 0.85)])
 def test_a_switch_and_a_text_naming_a_variable_are_no_secret(tree, key, value):
     result = config_edit.write(tree, ["plugins", "servers", "worker", key], value, "local", dry_run=False)
 

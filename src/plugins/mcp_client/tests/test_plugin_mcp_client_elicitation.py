@@ -465,6 +465,11 @@ async def test_a_form_the_chat_cannot_ask_is_not_put(monkeypatch, spec):
     assert result.action == "cancel" and broker.pending() == []
 
 
+def test_a_long_title_is_cut_to_its_limit():
+    detail = _form({"type": "string", "title": "t" * 5000})["detail"]
+    assert len(detail) == elicitation.MAX_LABEL_CHARS and detail.endswith("…")
+
+
 def test_a_field_shows_its_default():
     assert "(default: 3)" in _form({"type": "integer", "default": 3})["detail"]
 

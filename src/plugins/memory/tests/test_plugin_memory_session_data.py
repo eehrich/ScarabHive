@@ -46,3 +46,22 @@ def test_another_process_answers_from_the_file(storage):
     assert fresh.has_session_data("s-kept", "ada") is True
     assert fresh.has_session_data("s-emptied", "ada") is False
     assert fresh.has_session_data("s-none", "ada") is False
+
+
+def test_memories_whose_vectors_cannot_be_deleted_are_reported_and_kept_for_the_next_try(storage, monkeypatch):
+    """The vectors hold each memory's text: a deleted user's are not gone while these are left. The removal says so,
+    after the other sessions, and is made up for at the app's next start."""
+    path, plugin = storage
+    deleted = []
+
+    def delete_collection(name):
+        if name != "session_s_kept":
+            deleted.append(name)
+        return name in deleted
+    monkeypatch.setattr(plugin.server.vector_store, "delete_collection", delete_collection, raising=False)
+
+    with pytest.raises(Exception, match="1 session"):
+        asyncio.run(plugin.remove_user_data("ada", ["s-kept", "s-emptied"]))
+
+    assert (path / "s-kept.json").exists() and not (path / "s-emptied.json").exists()
+    assert deleted == ["session_s_emptied"]

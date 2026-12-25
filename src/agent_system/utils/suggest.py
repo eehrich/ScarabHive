@@ -1,16 +1,7 @@
-"""Near-miss suggestions for paths an agent got slightly wrong.
+"""Near-miss suggestions for paths an agent got slightly wrong: ``reference/x.md`` for ``references/x.md``.
 
-An LLM that asks for ``reference/seitenformat.md`` when the bundle holds
-``references/seitenformat.md`` has made a typo, and a "did you mean" turns a
-wasted turn into a corrected one.
-
-The reason this needs its own module rather than a two-line ``get_close_matches``
-call at each site is the case where a suggestion is WORSE than the error:
-``kapitel_15.md`` does not exist while ``kapitel_16.md`` does. Those are two
-different chapters, not two spellings of one, and pointing an agent at the
-neighbour invites it to write the right content into the wrong document —
-silently, and past every conformance check. Numeric siblings are therefore
-suppressed by construction, not by tuning a similarity cutoff.
+Names that differ only in digits are never suggested: ``chapter_16.md`` is another document than ``chapter_15.md``, and
+an agent pointed at it writes the right content into the wrong file.
 """
 from __future__ import annotations
 
@@ -18,8 +9,7 @@ import re
 from difflib import SequenceMatcher
 from typing import Iterable, List, Optional, Sequence
 
-#: Below this ratio a "suggestion" is a guess, and a wrong guess costs more than
-#: the plain not-found it replaces.
+#: Below this ratio a suggestion is a guess, and a wrong one costs more than a plain "not found".
 DEFAULT_CUTOFF = 0.72
 
 _DIGITS_RE = re.compile(r"\d+")
@@ -30,11 +20,7 @@ def _digits_stripped(text: str) -> str:
 
 
 def differ_only_in_digits(a: str, b: str) -> bool:
-    """Whether two names are the same apart from their digits.
-
-    ``kapitel_15.md`` / ``kapitel_16.md`` -> True (different chapters)
-    ``reference/x.md`` / ``references/x.md`` -> False (one is a typo)
-    """
+    """Whether two different names are the same apart from their digits."""
     return a != b and _digits_stripped(a) == _digits_stripped(b)
 
 
@@ -42,11 +28,7 @@ def suggest_path(wanted: str, candidates: Iterable[str],
                  cutoff: float = DEFAULT_CUTOFF) -> Optional[str]:
     """The one candidate ``wanted`` was probably meant to be, or None.
 
-    Only ONE suggestion is ever returned: a list of maybes is noise the agent
-    has to re-decide, and it already gets the real listing alongside.
-
-    Cost is linear in the candidate count — measured at ~95 ms for 5000, which
-    is why this stays on the error path and is never used to answer a hit.
+    For the error path only: it compares every candidate, about 0.1 s for 5000.
     """
     wanted = (wanted or "").strip()
     pool = [c for c in candidates if c]
@@ -54,7 +36,7 @@ def suggest_path(wanted: str, candidates: Iterable[str],
         return None
 
     lowered = wanted.lower()
-    for c in pool:  # a pure case slip is not a guess — take it
+    for c in pool:  # another case is not a guess
         if c.lower() == lowered:
             return c
 
@@ -69,12 +51,8 @@ def suggest_path(wanted: str, candidates: Iterable[str],
 
 
 def siblings_of(wanted: str, candidates: Sequence[str], limit: int = 20) -> List[str]:
-    """What actually exists next to ``wanted``, for the not-a-typo case.
-
-    When the wanted document simply is not there yet, the useful answer is the
-    directory listing, not a guess: the agent can see the gap and decide whether
-    to create it.
-    """
+    """What exists in the folder of ``wanted``, or anywhere if that is nothing: the answer where no typo explains the
+    missing file."""
     wanted = (wanted or "").strip()
     prefix = wanted.rsplit("/", 1)[0] + "/" if "/" in wanted else ""
     same_dir = [c for c in candidates if c.rsplit("/", 1)[0] + "/" == prefix] \

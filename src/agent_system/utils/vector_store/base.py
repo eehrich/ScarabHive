@@ -1,80 +1,64 @@
-"""What a vector backend is, and which one this process uses.
+"""What a vector backend is, and which one this process uses."""
 
-`get_vector_backend` picks the backend by what is installed, `VectorBackend` is
-the contract `VectorStore` delegates every operation to, and `VectorStoreError`
-is what a backend raises for a request it cannot serve. Its own module because
-both backends and the store build on it, and the store imports the backends.
-"""
-
+import importlib
+import importlib.util
 import logging
 import platform
+import sqlite3
 from abc import ABC, abstractmethod
-from typing import Any, Dict, List, Optional
+from contextlib import closing
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
-# Cached backend detection
+# The answers of get_vector_backend and chromadb_imports
 _VECTOR_BACKEND: Optional[str] = None
 _CHROMADB_IMPORTS: Optional[bool] = None
 
 
+def _loads(module: str) -> bool:
+    """Whether *module* is installed and loads here. Finding it is not enough: one built for another
+    Python, or whose DLL the system refuses, is found and fails at its first use."""
+    try:
+        importlib.import_module(module)
+    except Exception as error:  # whatever its import runs
+        if not (isinstance(error, ModuleNotFoundError) and error.name == module):
+            logger.warning("%s is installed but does not load here: %s", module, error)
+        return False
+    return True
+
+
 def chromadb_imports() -> bool:
-    """Whether chromadb is installed AND imports. Installed is not enough: 1.5.0 is there on
-    Python 3.14 and fails at import (its settings ran on pydantic v1)."""
+    """Whether chromadb is installed and loads here (asked once per process)."""
     global _CHROMADB_IMPORTS
     if _CHROMADB_IMPORTS is None:
-        try:
-            import chromadb  # noqa: F401
-            _CHROMADB_IMPORTS = True
-        except ImportError:
-            _CHROMADB_IMPORTS = False
-        except Exception as error:  # installed, but broken in this Python
-            logger.warning("chromadb is installed but does not import here: %s", error)
-            _CHROMADB_IMPORTS = False
+        _CHROMADB_IMPORTS = _loads("chromadb")
     return _CHROMADB_IMPORTS
 
 
 def get_vector_backend() -> str:
-    """Detect which vector backend to use.
-    
-    Returns:
-        'chromadb' (preferred, uses SegmentAPI workaround on Windows)
-        'sqlite-vec' as fallback
-        
-    Note: On Windows, ChromaDB's Rust bindings hang/crash (GitHub issue #5937).
-    We use chroma_api_impl="chromadb.api.segment.SegmentAPI" to bypass this.
-    That Python implementation needs hnswlib (chroma-hnswlib), which chromadb
-    does not install (a dev extra of its own) and which has no wheel for every
-    Python (none for 3.14): without it every store failed at its first use, so
-    Windows takes chromadb only where hnswlib imports, and sqlite-vec otherwise.
+    """The vector backend of this process: "chromadb" where it runs, else "sqlite-vec".
+
+    On Windows chromadb's Rust bindings hang or crash (chromadb issue 5937), so it runs on its Python implementation
+    (SegmentAPI) there. That one needs hnswlib, which chromadb does not install and which has no wheel for every Python.
     """
     global _VECTOR_BACKEND
     if _VECTOR_BACKEND is not None:
         return _VECTOR_BACKEND
 
-    # Try ChromaDB first (works on all platforms with SegmentAPI workaround)
-    import importlib.util
-    chroma_usable = chromadb_imports() and (
-        platform.system() != "Windows" or importlib.util.find_spec("hnswlib") is not None)
-    if chroma_usable:
+    windows = platform.system() == "Windows"
+    if chromadb_imports() and (not windows or _loads("hnswlib")):
         _VECTOR_BACKEND = "chromadb"
-        if platform.system() == "Windows":
-            logger.info("Vector backend: chromadb (SegmentAPI mode for Windows)")
-        else:
-            logger.info("Vector backend: chromadb")
+        logger.info("Vector backend: chromadb%s", " (SegmentAPI mode for Windows)" if windows else "")
         return _VECTOR_BACKEND
-    
-    # Fallback to sqlite-vec
+
     if importlib.util.find_spec("sqlite_vec") is not None:
         _VECTOR_BACKEND = "sqlite-vec"
-        if importlib.util.find_spec("chromadb") is None:
-            logger.info("Vector backend: sqlite-vec (fallback)")
-        elif not chromadb_imports():
-            logger.info("Vector backend: sqlite-vec (chromadb does not import, see the warning above)")
-        else:
-            logger.info("Vector backend: sqlite-vec (chromadb's Windows mode needs hnswlib, which is not installed)")
+        missing = "hnswlib, which chromadb needs on Windows," if chromadb_imports() else "chromadb"
+        logger.info("Vector backend: sqlite-vec (%s is not installed or does not load)", missing)
         return _VECTOR_BACKEND
-    
+
     raise RuntimeError(
         "No vector backend available. Install one of:\n"
         "  pip install chromadb  (recommended)\n"
@@ -83,21 +67,42 @@ def get_vector_backend() -> str:
     )
 
 
+def chroma_holds(folder: Path, collection: str, metadata: Optional[Tuple[str, str]] = None) -> bool:
+    """Whether the chroma store in *folder* has the collection -- with *metadata*, an entry of that key and value in it.
+
+    Read from chroma's own file, for a process that does not run chromadb or has not opened the store. True when the
+    file does not say: what may be there must not be reported as gone.
+    """
+    file = folder / "chroma.sqlite3"
+    if not file.is_file():
+        return False
+    try:
+        with closing(sqlite3.connect(f"{file.resolve().as_uri()}?mode=ro", uri=True)) as conn:
+            if metadata is None:
+                row = conn.execute("SELECT 1 FROM collections WHERE name = ? LIMIT 1", (collection,)).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT 1 FROM embedding_metadata AS m JOIN embeddings AS e ON e.id = m.id"
+                    " JOIN segments AS s ON s.id = e.segment_id JOIN collections AS c ON c.id = s.collection"
+                    " WHERE c.name = ? AND m.key = ? AND m.string_value = ? LIMIT 1", (collection, *metadata)).fetchone()
+    except sqlite3.Error as error:
+        logger.warning("%s cannot be read (%s): %s may still be in it", file, error, collection)
+        return True
+    return row is not None
+
+
 class VectorStoreError(Exception):
-    """Vector store operation errors."""
+    """A request a backend cannot serve."""
     pass
 
 
 class VectorBackend(ABC):
-    """One engine behind `VectorStore`, for one persist path.
+    """One engine behind `VectorStore`, for one persist path. The arguments: see the `VectorStore` methods.
 
-    `VectorStore` creates one per instance and calls it only under the path's
-    lock (`_synchronized`): a backend is never used from two threads at once
-    and takes no lock of its own for that. The answers have one shape across
-    backends -- a query returns ChromaDB's list-of-lists, a missing collection
-    lists as empty -- so no caller needs to know which one runs. The arguments
-    and their meaning are documented on the `VectorStore` methods of the same
-    name.
+    Called only under the path's lock (`_synchronized`), so never from two threads at once. The answers have one shape
+    across backends: a query returns ChromaDB's list of lists, a missing collection lists as empty. Whatever fails
+    raises: a caller must not take it for an empty or an emptied store (only `VectorStore.delete_collection` answers
+    False instead).
     """
 
     #: The name `get_vector_backend` reports for this backend.
@@ -112,7 +117,7 @@ class VectorBackend(ABC):
         embeddings: Optional[List[List[float]]],
         metadatas: Optional[List[Dict[str, Any]]],
     ) -> None:
-        """Upsert *ids*; documents without a vector are embedded first."""
+        """Upsert *ids*, all or nothing; documents without vectors are embedded before the store is locked."""
 
     @abstractmethod
     def query(
@@ -124,7 +129,7 @@ class VectorBackend(ABC):
         where: Optional[Dict[str, Any]],
         include: Optional[List[str]],
     ) -> Dict[str, Any]:
-        """The nearest entries; *where* and *include* only where the backend supports them."""
+        """The nearest entries among those *where* matches; *include* only where the backend supports it."""
 
     @abstractmethod
     def delete(
@@ -133,7 +138,7 @@ class VectorBackend(ABC):
         ids: Optional[List[str]],
         where: Optional[Dict[str, Any]],
     ) -> None:
-        """Remove *ids*, or what *where* matches where the backend supports it."""
+        """Remove *ids*, or what *where* matches, or with both the ids it matches."""
 
     @abstractmethod
     def get_or_create_collection(self, name: str) -> Any:
@@ -156,8 +161,8 @@ class VectorBackend(ABC):
         """The number of entries in the collection."""
 
     @abstractmethod
-    def delete_collection(self, name: str) -> bool:
-        """Drop the collection; whether it is gone. A failure is logged, not raised."""
+    def delete_collection(self, name: str) -> None:
+        """Drop the collection; one that does not exist is left at that."""
 
     @abstractmethod
     def reset(self) -> None:

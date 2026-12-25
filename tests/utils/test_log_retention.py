@@ -52,12 +52,66 @@ def test_a_file_with_a_day_old_line_is_rotated_and_rotated_files_past_the_retent
     assert (tmp_path / "api.log.1").read_text(encoding="utf-8").startswith(line(now - 2 * DAY))
     assert (tmp_path / "api.log.2").read_text(encoding="utf-8") == "old\n"  # the three-day-old one, moved on
     assert not (tmp_path / "api.log.3").exists()                             # the ten-day-old one, gone
-    assert handler.backupCount == 1  # the configured count again: only the retention's rotation kept them all
     assert not other_old.exists() and other_young.exists() and other_active.exists()
 
     handler.emit(logging.LogRecord("x", logging.INFO, __file__, 1, "after", None, None))
     handler.flush()
     assert "after" in active.read_text(encoding="utf-8")
+
+
+def test_a_rotation_by_size_after_the_daily_ones_takes_no_day_out_of_the_middle(handler, tmp_path):
+    """More copies than the configured count are there then, and a rollover moves only as many as that count."""
+    now = time.time()
+    active = tmp_path / "api.log"
+    for days in (5, 4, 3, 2):
+        active.write_text(line(now - days * DAY, f"day-{days}"), encoding="utf-8")
+        os.utime(active, (now - days * DAY,) * 2)
+        log_retention.keep_logs_within(30, now=now, handlers=[handler])
+    log_retention.keep_logs_within(30, now=now, handlers=[handler])  # the next hour's round
+
+    handler.maxBytes = 200
+    for text in ("today " + "x" * 200, "later"):
+        handler.emit(logging.LogRecord("x", logging.INFO, __file__, 1, text, None, None))
+
+    days = [path.read_text(encoding="utf-8").split()[-1] for path in
+            sorted(log_retention.rotated_files(active), key=lambda path: int(path.suffix[1:]))]
+    assert days[1:] == ["day-2", "day-3", "day-4"], days
+
+
+def test_the_first_round_of_a_process_knows_the_copies_of_the_ones_before(handler, tmp_path):
+    now = time.time()
+    for number in (1, 2, 3):
+        aged(tmp_path / f"api.log.{number}", number, now, f"day-{number}\n")
+    handler.emit(logging.LogRecord("x", logging.INFO, __file__, 1, "today", None, None))
+    log_retention.keep_logs_within(30, now=now, handlers=[handler])
+    handler.maxBytes = 10
+    handler.emit(logging.LogRecord("x", logging.INFO, __file__, 1, "now", None, None))
+    assert (tmp_path / "api.log.2").read_text(encoding="utf-8") == "day-1\n"
+    assert (tmp_path / "api.log.3").read_text(encoding="utf-8") == "day-2\n", "a day from the middle was deleted"
+
+
+def test_the_profiling_log_rotates_and_is_kept_as_long_as_the_others(tmp_path, monkeypatch):
+    from agent_system.utils import profiling
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(profiling, "profiling_logger", logging.getLogger("test.profiling"))
+    asyncio_logger = logging.getLogger("asyncio")
+    before, propagated = list(asyncio_logger.handlers), asyncio_logger.propagate
+    try:
+        profiling.setup_profiling_logger()
+        profiling.setup_profiling_logger()  # again: not a second copy of every line
+        [made] = profiling.profiling_logger.handlers
+        assert [one for one in asyncio_logger.handlers if one not in before] == [made]
+        assert made in log_retention.rotating_handlers()
+        profiling.profiling_logger.warning("GET /plugins/x/callback/the-key slow")
+        text = (tmp_path / "logs" / "profiling.log").read_text(encoding="utf-8")
+        assert text.count("slow") == 1 and "the-key" not in text
+    finally:
+        for made in list(profiling.profiling_logger.handlers):
+            profiling.profiling_logger.removeHandler(made)
+            asyncio_logger.removeHandler(made)
+            made.close()
+        asyncio_logger.propagate = propagated
 
 
 def test_a_young_file_is_not_rotated_and_no_retention_touches_nothing(handler, tmp_path):

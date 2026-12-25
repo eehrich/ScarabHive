@@ -1,9 +1,5 @@
-"""Utility modules for the agent system.
-
-Importing the package stays light: ``agent_system.utils.id`` and friends must
-not drag the vector store's backend wiring along. The names re-exported here
-are resolved on first use (PEP 562).
-"""
+"""Helpers without a home of their own. The names re-exported here are resolved at their first use (PEP 562), so that
+``agent_system.utils.id`` and the like do not import the vector store."""
 from __future__ import annotations
 
 from importlib import import_module

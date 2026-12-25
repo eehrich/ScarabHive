@@ -82,8 +82,10 @@ class MemoryBase(SchemaBasedHookToolServer):
 
     def remove_sessions(self, session_ids: list[str]) -> int:
         """Delete the memories of sessions whose user was deleted (agent_system/services/user_data.py): the
-        metadata file and the vector collection of each. The sessions that had memories."""
+        vector collection, which holds each memory's text, and the metadata file of each. The sessions that had
+        memories. One whose vectors cannot be deleted raises after the rest: the app tries again at its next start."""
         removed = 0
+        failed: list[str] = []
         for session_id in session_ids:
             try:
                 path = self._get_metadata_path(session_id)
@@ -92,10 +94,14 @@ class MemoryBase(SchemaBasedHookToolServer):
             self._collections_cache.pop(session_id, None)
             self._cache_access_times.pop(session_id, None)
             self._memory_counters.pop(session_id, None)
+            if not self.vector_store.delete_collection(self._get_collection_name(session_id)):
+                failed.append(session_id)
+                continue
             if path.exists():
                 path.unlink(missing_ok=True)
                 removed += 1
-            self.vector_store.delete_collection(self._get_collection_name(session_id))
+        if failed:
+            raise StorageError(f"the memories of {len(failed)} sessions were not deleted; tried again at the next start")
         return removed
 
     def export_sessions(self, session_ids: list[str]) -> dict[str, bytes]:

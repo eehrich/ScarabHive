@@ -60,6 +60,8 @@ from typing import Any, AsyncIterator, Callable, Optional
 
 import anyio
 
+from agent_system.utils.timeutil import parse_iso_utc
+
 logger = logging.getLogger(__name__)
 
 #: How long a stopped run gets before the turn gives up waiting and settles once the run has ended.
@@ -514,13 +516,8 @@ class AgentTurn:
     def _made_by_the_turn(self, row: dict[str, Any]) -> bool:
         """Whether a session's index row says it was created since the turn opened -- asked by its creation, not
         by whether open() found it: a listing that failed there does not make a session stored before the turn's."""
-        try:
-            created = datetime.fromisoformat(str(row.get("created_at")))
-        except ValueError:
-            return False
-        if created.tzinfo is None:
-            created = created.replace(tzinfo=timezone.utc)
-        return self._opened_at is not None and created >= self._opened_at
+        created = parse_iso_utc(row.get("created_at"))
+        return created is not None and self._opened_at is not None and created >= self._opened_at
 
     async def _keep_below(self) -> None:
         """What _put_back_below puts back: each stored session below the conversation (_stored_below) as the turn

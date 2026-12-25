@@ -1157,35 +1157,6 @@ class TestConcurrentWrites:
         missing = [i for i in range(n) if f"key{i}:" not in text]
         assert not missing, f"frontmatter keys lost: {missing}"
 
-    def test_scratch_name_is_unique_per_writer(self, tmp_path, monkeypatch):
-        """A FIXED temp name is worse than none: two writers interleave their
-        bytes into one scratch file, then both rename it over the target — a
-        corrupted concept rather than a merely lost one.
-
-        Tested on _atomic_write directly: the bundle lock now makes this
-        unreachable WITHIN a process, so the property only shows across
-        processes, where no in-process test can observe it.
-        """
-        import threading
-        from plugins.okf import storage as srv
-
-        target = tmp_path / "c.md"
-        names = []
-        real_write = type(target).write_text
-
-        def capture(self, *a, **kw):
-            names.append(self.name)
-            return real_write(self, *a, **kw)
-
-        monkeypatch.setattr(type(target), "write_text", capture)
-        srv._atomic_write(target, "one")
-        t = threading.Thread(target=srv._atomic_write, args=(target, "two"))
-        t.start(); t.join()
-
-        scratch = [n for n in names if n.endswith(".tmp")]
-        assert len(scratch) == 2
-        assert scratch[0] != scratch[1], f"writers shared a scratch file: {scratch}"
-
     @pytest.mark.asyncio
     async def test_no_scratch_files_are_left_behind(self, server, tmp_path):
         import asyncio

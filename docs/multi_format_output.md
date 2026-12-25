@@ -57,10 +57,12 @@ relative (a terminal makes them clickable); under `TERM=dumb` a link appears as
 
 ## Server renderer
 
-`utils/markdown_render.markdown_to_html` (Python-Markdown with its own
-allowlist sanitizer) remains for the pages that render on the server: the
-debate forum panel, the help viewer (AmigaGuide Markdown nodes) and
-`--color html`.
+`utils/markdown_render.markdown_to_html` renders for the pages that do it on
+the server: the debate forum panel, the help viewer (AmigaGuide Markdown nodes)
+and `--color html`. It reads Markdown as the chat does (markdown-it-py, the
+Python port of the chat's markdown-it), except that raw HTML is HTML here: an
+allowlist sanitizer keeps the tags Markdown itself writes and shows or drops
+the rest.
 
 ## Tests
 

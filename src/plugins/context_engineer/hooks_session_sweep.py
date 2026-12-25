@@ -14,9 +14,10 @@ import time
 from typing import TYPE_CHECKING
 
 from agent_system.core.session_ids import is_session_id
+from agent_system.utils.vector_store import chroma_holds
 
 from .archival_records import ARCHIVAL_COLLECTION
-from .hooks_shared_vectors import _shared_vector_store
+from .hooks_shared_vectors import _SHARED_VECTORS_DIRNAME, _shared_vector_store
 
 if TYPE_CHECKING:
     from .hooks import ContextEngineerPlugin
@@ -217,17 +218,24 @@ class SessionDataSweep:
         return removed
 
     def _forget_session_vectors(self: ContextEngineerPlugin, session_id: str) -> bool:
-        """Drop a session's vectors from the shared store; False if that failed.
+        """Drop a session's vectors from the shared store; False if they are
+        still there.
 
-        True without doing anything when this process holds no shared store:
-        legacy directories kept their vectors inside themselves, and with
-        semantic search switched off nothing reads _shared_vectors — whatever
-        an earlier deploy left there is unused; delete that directory by hand
-        if the space matters.
+        A process that has not opened the store looks into its file first: it
+        is opened only for a session with vectors in it. Where chromadb does
+        not run (any more), those stay until it does or the directory
+        _shared_vectors is deleted by hand.
         """
         store = _shared_vector_store(self._storage_base, create=False)
         if store is None:
-            return True
+            if not chroma_holds(self._storage_base / _SHARED_VECTORS_DIRNAME, ARCHIVAL_COLLECTION,
+                                ("session_id", session_id)):
+                return True
+            store = _shared_vector_store(self._storage_base)
+        if store is None:
+            logger.warning("sweep: vectors of %s not removed, their store does not open here; directory kept for the "
+                           "next run", session_id)
+            return False
         try:
             store.delete(ARCHIVAL_COLLECTION, where={"session_id": session_id})
             return True

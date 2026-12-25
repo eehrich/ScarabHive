@@ -1,9 +1,12 @@
 """Tests for the VectorStore utility."""
 
-import tempfile
-import pytest
+import contextlib
 import gc
+import platform
+import tempfile
 from pathlib import Path
+
+import pytest
 
 from agent_system.utils.vector_store import (
     VectorStore,
@@ -33,31 +36,41 @@ class TestGetVectorBackend:
         assert backend1 == backend2
 
 
-def test_a_chromadb_that_does_not_import_is_not_chosen(monkeypatch):
-    """chromadb 1.5.0 is installed on Python 3.14 and fails at import: found by name, it was chosen,
-    and every store failed at its first use instead of falling back to sqlite-vec."""
+@pytest.mark.parametrize("broken, error", [
+    ("chromadb", RuntimeError("unable to infer type for attribute")),
+    ("hnswlib", ImportError("DLL load failed while importing hnswlib"))])  # what chromadb runs on under Windows
+def test_a_chromadb_that_does_not_load_is_not_chosen(monkeypatch, caplog, broken, error):
+    """Installed is not enough: found by its name only, a module that fails at import was chosen, and every
+    store failed at its first use instead of falling back to sqlite-vec."""
     import importlib.abc
     import importlib.machinery
     import sys
     from agent_system.utils.vector_store import base
     pytest.importorskip("sqlite_vec")
+    if broken == "hnswlib":
+        pytest.importorskip("chromadb")
 
     class Broken(importlib.abc.MetaPathFinder, importlib.abc.Loader):
         def find_spec(self, name, path=None, target=None):
-            return importlib.machinery.ModuleSpec(name, self) if name == "chromadb" else None
+            return importlib.machinery.ModuleSpec(name, self) if name == broken else None
 
         def create_module(self, spec):
             return None
 
         def exec_module(self, module):
-            raise RuntimeError("unable to infer type for attribute")
+            raise error
 
-    monkeypatch.delitem(sys.modules, "chromadb", raising=False)
+    monkeypatch.delitem(sys.modules, broken, raising=False)
     monkeypatch.setattr(sys, "meta_path", [Broken(), *sys.meta_path])
+    monkeypatch.setattr(base.platform, "system", lambda: "Windows")
     monkeypatch.setattr(base, "_CHROMADB_IMPORTS", None)
     monkeypatch.setattr(base, "_VECTOR_BACKEND", None)
 
-    assert base.get_vector_backend() == "sqlite-vec"
+    with caplog.at_level("WARNING"):
+        assert base.get_vector_backend() == "sqlite-vec"
+
+    said = [record.getMessage() for record in caplog.records if broken in record.getMessage()]
+    assert said and str(error) in said[0], "the reason is not in the log"
 
 
 class TestGetAvailableOnnxProviders:
@@ -105,6 +118,232 @@ class TestVectorStoreInit:
             assert store.backend in ("chromadb", "sqlite-vec")
         gc.collect()
         tmpdir_obj.cleanup()
+
+
+@pytest.fixture
+def on_sqlite_vec(monkeypatch):
+    """Every VectorStore of the test runs on sqlite-vec, whatever the machine would choose."""
+    from agent_system.utils.vector_store import store as store_module
+    pytest.importorskip("sqlite_vec")
+    monkeypatch.setattr(store_module, "get_vector_backend", lambda: "sqlite-vec")
+
+
+def test_a_chroma_store_that_sqlite_vec_does_not_read_is_named_once(on_sqlite_vec, tmp_path, caplog):
+    """A machine that changes to sqlite-vec starts with an empty store beside the old one: said, or the
+    entries look lost."""
+    (tmp_path / "old").mkdir()
+    (tmp_path / "old" / "chroma.sqlite3").write_bytes(b"")
+
+    with caplog.at_level("WARNING"):
+        for folder in ("old", "old", "new"):
+            VectorStore(tmp_path / folder).close()
+
+    said = [record.getMessage() for record in caplog.records if "chroma" in record.getMessage().lower()]
+    assert len(said) == 1 and str(tmp_path / "old") in said[0], said
+
+
+def _rows(folder, table):
+    """How many rows chroma's own file has in *table*."""
+    import sqlite3
+    with contextlib.closing(sqlite3.connect(folder / "chroma.sqlite3")) as conn:
+        return conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+
+
+@pytest.fixture
+def written_with_chromadb(tmp_path):
+    """The folder of a store that a process with chromadb filled and closed."""
+    if get_vector_backend() != "chromadb":
+        pytest.skip("the chromadb backend is not in use here")
+    with VectorStore(tmp_path / "store") as store:
+        store.add("notes", ids=["a", "b"], documents=["one text", "another"],
+                  embeddings=[[1.0] + [0.0] * 383, [0.0, 1.0] + [0.0] * 382],
+                  metadatas=[{"session_id": "s-1"}, {"session_id": "s-2"}])
+    assert _rows(tmp_path / "store", "embedding_metadata") == 4
+    return tmp_path / "store"
+
+
+def test_a_collection_leaves_the_disk_though_this_process_never_read_it(written_with_chromadb):
+    with VectorStore(written_with_chromadb) as store:
+        assert store.delete_collection("notes") is True
+    assert _rows(written_with_chromadb, "embedding_metadata") == _rows(written_with_chromadb, "embeddings") == 0
+    if platform.system() == "Windows":  # chromadb's Rust client, used elsewhere, leaves the folder of the index
+        assert not [path.name for path in written_with_chromadb.iterdir() if path.is_dir()]
+
+
+def test_what_chromadb_stored_is_not_reported_deleted_where_it_does_not_run(
+        written_with_chromadb, on_sqlite_vec, caplog):
+    folder = written_with_chromadb
+    with VectorStore(folder) as store:
+        store.add("notes", ids=["c"], documents=["here"], embeddings=[[1.0] + [0.0] * 383])
+        assert store.delete_collection("notes") is False
+        assert store.list_ids("notes") == []  # its own entries are gone all the same
+        assert "stored with chromadb" in caplog.text and _rows(folder, "embeddings") == 2
+        assert store.delete_collection("made_here") is True
+        (folder / "chroma.sqlite3").write_bytes(b"not a database, or none this process can read")
+        assert store.delete_collection("made_here") is False  # nobody knows
+        (folder / "chroma.sqlite3").unlink()
+        assert store.delete_collection("notes") is True
+
+
+def test_a_chroma_file_is_asked_for_an_entry_by_its_metadata(written_with_chromadb):
+    from agent_system.utils.vector_store import chroma_holds
+    assert chroma_holds(written_with_chromadb, "notes") and not chroma_holds(written_with_chromadb, "other")
+    held = [(name, session) for name in ("notes", "other") for session in ("s-1", "s-2", "s-3")
+            if chroma_holds(written_with_chromadb, name, ("session_id", session))]
+    assert held == [("notes", "s-1"), ("notes", "s-2")]
+    assert not chroma_holds(written_with_chromadb.parent, "notes")
+
+
+@pytest.fixture(params=["chromadb", "sqlite-vec"])
+def each_backend(request, monkeypatch):
+    """The test once per backend; chromadb's turn is skipped where chromadb does not run."""
+    from agent_system.utils.vector_store import store as store_module
+    if request.param == "chromadb" and get_vector_backend() != "chromadb":
+        pytest.skip("the chromadb backend is not in use here")
+    monkeypatch.setattr(store_module, "get_vector_backend", lambda: request.param)
+    return request.param
+
+
+class TestAFailureIsNoEmptyStore:
+    """A collection that is not there lists as empty and deletes as done. Everything else raises, or answers False for
+    a delete: taken for "nothing there", a failure had every entry embedded again, or was reported as deleted."""
+
+    @pytest.fixture
+    def failing(self, each_backend, tmp_path, monkeypatch):
+        """A store with one entry that can neither be read nor written."""
+        import sqlite3
+        with VectorStore(tmp_path / "store") as store:
+            store.add("notes", ids=["a"], documents=["text"], embeddings=[[1.0] + [0.0] * 383])
+            if each_backend == "sqlite-vec":
+                store._backend._get_conn().execute("PRAGMA busy_timeout = 0")
+                other = sqlite3.connect(tmp_path / "store" / "vectors.db", isolation_level=None)
+                other.execute("BEGIN EXCLUSIVE")
+                yield store
+                other.close()
+                return
+            from chromadb.api.models.Collection import Collection
+
+            def locked(*_args, **_kwargs):
+                raise RuntimeError("database is locked")
+            with monkeypatch.context() as patched:  # chromadb itself waits 1000 s for a lock
+                patched.setattr(Collection, "get", locked)
+                patched.setattr(Collection, "query", locked)
+                patched.setattr(type(store._backend._get_client()), "delete_collection", locked)
+                patched.setattr(type(store._backend._get_client()), "reset", locked)
+                yield store
+
+    @pytest.mark.parametrize("call, more", [("list_ids", {}), ("list_entries", {}),
+                                            ("query", {"query_embedding": [1.0] + [0.0] * 383})])
+    def test_a_call_that_fails_raises(self, failing, call, more):
+        with pytest.raises(Exception, match="locked"):
+            getattr(failing, call)("notes", **more)
+
+    def test_a_delete_that_fails_says_so(self, failing, caplog):
+        assert failing.delete_collection("notes") is False
+        assert "locked" in caplog.text
+
+    def test_a_reset_that_fails_raises(self, failing):
+        with pytest.raises(Exception, match="locked"):
+            failing.reset()
+
+    def test_a_collection_that_is_not_there_is_empty_and_costs_no_write(self, each_backend, tmp_path, caplog):
+        from agent_system.utils.vector_store.chroma import _CHROMA_GENERATION
+        counter = tmp_path / "store" / _CHROMA_GENERATION
+        with VectorStore(tmp_path / "store") as store:
+            store.add("notes", ids=["a"], documents=["text"], embeddings=[[1.0] + [0.0] * 383])
+            writes = counter.read_text(encoding="utf-8") if each_backend == "chromadb" else None
+
+            assert store.delete_collection("never") is True
+
+            assert not [record for record in caplog.records if record.levelname == "WARNING"], caplog.text
+            if writes is not None:  # a raised counter has every other process reopen the store
+                assert counter.read_text(encoding="utf-8") == writes
+            assert store.list_ids("other") == [] and store.list_entries("other") == []
+            assert store.list_ids("notes") == ["a"]
+
+
+def test_sqlite_vec_embeds_all_documents_in_one_call_and_before_its_transaction(on_sqlite_vec, tmp_path, monkeypatch):
+    """The model runs for seconds, and the transaction has every other process wait for it."""
+    import numpy as np
+    from agent_system.utils.vector_store import embeddings
+    calls = []
+
+    class Model:
+        def encode(self, texts, **_options):
+            calls.append((texts, store._backend._get_conn().in_transaction))
+            return np.ones(384) if isinstance(texts, str) else np.ones((len(texts), 384))
+    monkeypatch.setitem(embeddings._embedding_models, "all-MiniLM-L6-v2", Model())
+    with VectorStore(tmp_path / "store") as store:
+        store.add("notes", ids=["a", "b", "c"], documents=["one", "two", "three"], metadatas=[{"n": 1}, None, {"n": 3}])
+
+        assert calls == [(["one", "two", "three"], False)]
+        assert store.list_entries("notes") == [{"id": "a", "metadata": {"n": 1}}, {"id": "b", "metadata": {}},
+                                               {"id": "c", "metadata": {"n": 3}}]
+
+
+def test_more_results_than_sqlite_vec_answers_with_are_all_there_are(on_sqlite_vec, tmp_path):
+    """vec0 refuses a k above 4096; chromadb takes any."""
+    with VectorStore(tmp_path / "store") as store:
+        store.add("notes", ids=["a", "b"], documents=["one", "two"], embeddings=[[1.0] + [0.0] * 383, [0.0, 1.0] + [0.0] * 382])
+
+        found = store.query("notes", query_embedding=[1.0] + [0.0] * 383, n_results=5000)
+
+        assert found["ids"] == [["a", "b"]]
+
+
+class TestAMetadataFilter:
+    """``where`` means the same on both backends; sqlite-vec left it out without a word."""
+
+    @pytest.fixture
+    def store(self, each_backend, tmp_path):
+        with VectorStore(tmp_path / "store") as store:
+            # forty entries of one session right at the query, three of another far from it
+            near, far = [1.0] + [0.0] * 383, [0.0, 1.0] + [0.0] * 382
+            store.add("notes", ids=[f"near{i}" for i in range(40)] + ["far0", "far1", "far2"],
+                      documents=["text"] * 43, embeddings=[near] * 40 + [far] * 3,
+                      metadatas=[{"session": "x", "part": 1}] * 40
+                      + [{"session": "y", "part": part} for part in (1, 2, 2)])
+            yield store
+
+    #: the query beside the forty: what does not match must not use up the places of what does
+    QUERY = [1.0] + [0.0] * 383
+
+    def test_a_search_finds_what_matches_behind_nearer_entries_that_do_not(self, store):
+        found = store.query("notes", query_embedding=self.QUERY, n_results=3, where={"session": "y"})
+
+        assert sorted(found["ids"][0]) == ["far0", "far1", "far2"]
+        assert {metadata["session"] for metadata in found["metadatas"][0]} == {"y"}
+
+    def test_two_conditions_must_both_hold(self, store):
+        found = store.query("notes", query_embedding=self.QUERY, n_results=3,
+                            where={"$and": [{"session": "y"}, {"part": 2}]})
+
+        assert sorted(found["ids"][0]) == ["far1", "far2"]
+
+    def test_a_delete_removes_what_matches_and_nothing_else(self, store):
+        store.delete("notes", ids=["near0", "far0"], where={"session": "y"})
+        assert sorted(set(store.list_ids("notes")) - {f"near{i}" for i in range(40)}) == ["far1", "far2"]
+        assert store.count("notes") == 42
+
+        store.delete("notes", where={"session": "y"})
+        assert store.count("notes") == 40
+
+        store.delete("notes", where={"session": "nobody"})
+        assert store.count("notes") == 40
+
+
+@pytest.mark.parametrize("where", [{"part": {"$gt": 1}}, {"$or": [{"part": 1}, {"part": 2}]}, {"part": None},
+                                   {"part": 1, "session": "x"}, {"$and": []}, {"$contains": "x"}, {'a"b': 1}])
+def test_sqlite_vec_refuses_a_filter_it_does_not_know(on_sqlite_vec, tmp_path, where):
+    """Refused, not left out: a search would answer with entries the caller excluded, a delete with none."""
+    from agent_system.utils.vector_store import VectorStoreError
+    with VectorStore(tmp_path / "store") as store:
+        store.add("notes", ids=["a"], documents=["text"], embeddings=[[1.0] + [0.0] * 383], metadatas=[{"part": 1}])
+        with pytest.raises(VectorStoreError, match="filter"):
+            store.query("notes", query_embedding=[1.0] + [0.0] * 383, where=where)
+        with pytest.raises(VectorStoreError, match="filter"):
+            store.delete("notes", where=where)
+        assert store.count("notes") == 1
 
 
 class TestVectorStoreOperations:
@@ -447,7 +686,7 @@ class TestVectorStoreMetadata:
         from agent_system.utils.vector_store import VectorStoreError
         from agent_system.utils.vector_store.sqlite_vec import SqliteVecBackend, _checked
 
-        backend = SqliteVecBackend(Path("unused"), "unused")
+        backend = SqliteVecBackend(Path("unused"))
         with pytest.raises(VectorStoreError, match="letters, digits and _"):
             backend.count(name)
         assert _checked("lessons_coder_2") == "lessons_coder_2"

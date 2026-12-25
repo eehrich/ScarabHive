@@ -181,12 +181,10 @@ def owner_gone(owner: str, lease_until: Optional[str]) -> bool:
 
 
 def _timestamp(text: Optional[str]) -> Optional[float]:
-    from datetime import datetime
+    from agent_system.utils.timeutil import parse_iso_utc
 
-    try:
-        return datetime.fromisoformat(str(text)).timestamp() if text else None
-    except ValueError:
-        return None
+    stamp = parse_iso_utc(text)
+    return stamp.timestamp() if stamp else None
 
 
 def _utc_in(seconds: float) -> str:

@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from agent_system.utils.io import file_fingerprint
+
 from . import text_sniff
 
 logger = logging.getLogger(__name__)
@@ -87,11 +89,7 @@ def _stat_ns(path: Any) -> Optional[int]:
 
 
 def _state_stamp(path: Optional[Path]) -> Optional[Tuple[int, int]]:
-    try:
-        info = os.stat(path) if path else None
-    except OSError:
-        return None
-    return (info.st_mtime_ns, info.st_size) if info else None
+    return file_fingerprint(path) if path else None
 
 
 def _changes_since(stamps: _Stamps, state_path: Optional[Path]) -> int:

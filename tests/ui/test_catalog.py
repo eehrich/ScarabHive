@@ -1,6 +1,7 @@
 """The panel catalogue: what a plugin declares, what a viewer sees, and the route serving it."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import sys
@@ -300,6 +301,32 @@ def test_a_plugin_panel_names_its_guide_for_the_shell_help_button(app, registere
     panels = {p["id"]: p for p in TestClient(app).get("/api/ui/catalog").json()["panels"]}
 
     assert (panels["docs_instance"]["help"], panels["silent"]["help"], panels["help"]["help"]) == ("documented", "", "")
+
+
+def test_the_guides_are_read_off_the_event_loop_and_only_for_the_catalogue(app, registered, monkeypatch, tmp_path):
+    """Every plugin's folder is looked through for them: on the loop, no other request, stream or tool goes on."""
+    from agent_system.ui import routes
+    from agent_system.ui.views import ViewStore
+    asked = []
+
+    def guides_of(config, instances):
+        try:
+            asyncio.get_running_loop()
+            asked.append("on the loop")
+        except RuntimeError:
+            asked.append("in a thread")
+        return {"probe": "probe"}
+    monkeypatch.setattr(routes, "panel_guides", guides_of)
+    app.state.ui_views = ViewStore(tmp_path / "views.json")
+    registered("probe", {"panel": spec()})
+    client = TestClient(app)
+
+    panels = {panel["id"]: panel for panel in client.get("/api/ui/catalog").json()["panels"]}
+    assert panels["probe"]["help"] == "probe" and asked == ["in a thread"]
+
+    assert "probe" in {panel["id"] for panel in client.get("/api/ui/user-view").json()["available"]}
+    assert client.put("/api/ui/user-view", json={"panels": ["probe"]}).json()["panels"] == ["probe"]
+    assert asked == ["in a thread"]
 
 
 def test_a_plugin_loaded_like_production_reaches_the_catalogue(app, tmp_path, monkeypatch):

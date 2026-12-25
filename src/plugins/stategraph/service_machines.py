@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 from typing import Any, Optional
 
+from agent_system.utils.io import file_fingerprint
+
 from .kinds import describe_kinds
 from .machine_head import _head
 from .model.loader import MachineTree, load_snapshot
@@ -113,13 +115,7 @@ class MachineOps(ServiceBase):
         return counts
 
     def _check_stamp(self, paths: tuple[str, ...]) -> tuple[Any, ...]:
-        def stat(path: str) -> Any:
-            try:
-                st = os.stat(path)
-            except OSError:
-                return None
-            return st.st_mtime_ns, st.st_size
-        return paths, tuple(stat(p) for p in paths), tuple(sorted(self.runs.semaphores or {}))
+        return paths, tuple(file_fingerprint(Path(p)) for p in paths), tuple(sorted(self.runs.semaphores or {}))
 
     def get_machine(self, machine_id: str) -> dict[str, Any]:
         self._require(machine_id)

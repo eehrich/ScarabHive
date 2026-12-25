@@ -17,9 +17,11 @@ from agent_system.config.settings import _secrets_file_entries, without_file_sec
 from agent_system.utils import proctree as _proctree
 from agent_system.utils import safe_git, yaml_io
 from agent_system.utils.path_sandbox import is_link
+from agent_system.utils.redact import is_secret_name
 
-# Secret values an excluded file holds: a .env line's value, a YAML key named like one.
-_SECRET_KEY = re.compile(r"(?i)secret|password|passwd|token|api[_-]?key|private[_-]?key")
+# Secret values an excluded file holds: a .env line's value, a YAML key named like one -- also one that only has
+# such a word in it: a value taken for a secret hides a few files more, a missed one shows the key.
+_SECRET_WORD = re.compile(r"(?i)secret|password|passwd|token|api[_-]?key|private[_-]?key")
 MIN_SECRET_CHARS = 8
 
 logger = logging.getLogger(__name__)
@@ -201,7 +203,7 @@ def secret_values(path: Path) -> set[str]:
 def _secret_leaves(node: Any, found: set[str]) -> None:
     if isinstance(node, dict):
         for key, value in node.items():
-            if isinstance(value, str) and _SECRET_KEY.search(str(key)):
+            if isinstance(value, str) and (is_secret_name(key) or _SECRET_WORD.search(str(key))):
                 found.add(value)
             _secret_leaves(value, found)
     elif isinstance(node, list):

@@ -14,6 +14,8 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
+from agent_system.utils.timeutil import parse_iso_utc
+
 logger = logging.getLogger(__name__)
 
 # a job in one of these is still to be finished by ComfyUI
@@ -189,16 +191,8 @@ class ComfyUIJobTracker:
                     )
                     conn.commit()
                     return
-                duration = None
-                if row and row[0]:
-                    try:
-                        started = datetime.fromisoformat(row[0])
-                        # Legacy/migration rows may be naive — treat as UTC.
-                        if started.tzinfo is None:
-                            started = started.replace(tzinfo=timezone.utc)
-                        duration = (datetime.now(timezone.utc) - started).total_seconds()
-                    except (ValueError, TypeError):
-                        pass
+                started = parse_iso_utc(row[0]) if row else None
+                duration = (datetime.now(timezone.utc) - started).total_seconds() if started else None
                 
                 conn.execute(
                     """

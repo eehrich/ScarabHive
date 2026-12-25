@@ -12,7 +12,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import secrets
 import threading
@@ -22,6 +21,7 @@ from typing import Any, Dict, List, Optional
 
 from agent_system.core.session_presence import alive as process_alive
 from agent_system.paths import data_path
+from agent_system.utils.io import atomic_write_json, atomic_write_text, read_json_retrying
 
 _RUN_ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{4}")
 _lock = threading.Lock()
@@ -49,14 +49,11 @@ def now() -> str:
 
 
 def write_meta(run_id: str, meta: Dict[str, Any]) -> None:
-    path = run_dir(run_id) / "meta.json"
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(path)
+    atomic_write_json(run_dir(run_id) / "meta.json", meta)
 
 
 def read_meta(run_id: str) -> Dict[str, Any]:
-    return json.loads((run_dir(run_id) / "meta.json").read_text(encoding="utf-8"))
+    return read_json_retrying(run_dir(run_id) / "meta.json")
 
 
 def append_record(run_id: str, record: Dict[str, Any]) -> None:
@@ -135,10 +132,7 @@ def set_baseline(suite: str, run_id: str) -> None:
     if status != "done":
         raise ValueError(f"{run_id} is {status}; only a finished run can be a baseline")
     folder = root() / "baselines"
-    folder.mkdir(parents=True, exist_ok=True)
-    tmp = folder / f"{suite}.{os.getpid()}.{threading.get_ident()}.tmp"
-    tmp.write_text(run_id, encoding="utf-8")
-    tmp.replace(folder / f"{suite}.txt")
+    atomic_write_text(folder / f"{suite}.txt", run_id, mode=0o666, mkdir=True)
 
 
 def baseline_for(suite: str) -> Optional[str]:

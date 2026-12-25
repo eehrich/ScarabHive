@@ -31,11 +31,11 @@
     renderRunEvent,
   } = C;
 
-  // A request id's levels as the server counts them (utils/tree_hierarchy.py,
-  // SUFFIX_PATTERN), peeled off its right edge: `_nnn` a tool call, `_sub_x`,
+  // A request id's levels as the server counts them (core/status_ids.py,
+  // ID_LEVEL), peeled off its right edge: `_nnn` a tool call, `_sub_x`,
   // `_sub_cont_x`, `_async_x`, `_minlen_n` the runs sub_agent_manager starts. A run's
   // depth (a sub_run envelope's depth_level) is its number of levels.
-  const ID_LEVEL = /_((?:sub_cont|sub|async|minlen)_[0-9a-zA-Z]+|\d{3})$/;
+  const ID_LEVEL = /_((?:sub_cont|sub|async|minlen)_[0-9a-zA-Z]+|\d{3}|[1-9]\d{3,5})$/;
   function parentOf(id) {
     const level = ID_LEVEL.exec(id || '');
     return level && level.index > 0 ? id.slice(0, level.index) : null;

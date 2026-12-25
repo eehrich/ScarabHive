@@ -16,6 +16,7 @@ from agent_system.auth.models import User
 from agent_system.auth.session_access import may_see_session, sees_everything, viewer
 from agent_system.plugins.schema_router import create_schema_router
 from agent_system.ui.resources import ui_templates
+from agent_system.utils.timeutil import parse_iso_utc
 
 from .job_tracker import ACTIVE_STATUSES
 
@@ -49,11 +50,9 @@ async def session_tree(current_user: Optional[User], session_id: str) -> list[st
         return [session_id]
 
 
-def since(stamp: str, now: datetime) -> float:
-    started = datetime.fromisoformat(stamp)
-    if started.tzinfo is None:  # rows written before the tracker stored UTC offsets
-        started = started.replace(tzinfo=timezone.utc)
-    return (now - started).total_seconds()
+def since(stamp: str, now: datetime) -> Optional[float]:
+    started = parse_iso_utc(stamp)
+    return (now - started).total_seconds() if started else None
 
 
 def job_row(job: dict[str, Any], now: datetime) -> dict[str, Any]:

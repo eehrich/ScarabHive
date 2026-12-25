@@ -26,6 +26,8 @@ from typing import Dict, Iterator, List, Optional, Tuple
 
 from agent_system.utils.path_sandbox import is_link
 
+from agent_system.utils.io import replace_file
+
 ABSENT = "absent"
 FILE = "file"
 DIR = "dir"
@@ -310,7 +312,7 @@ def write_file(path: Path, content: bytes, mode: Optional[int]) -> None:
         if mode is not None:
             os.chmod(temp, mode)
         with _writable(path):
-            os.replace(temp, path)
+            replace_file(temp, path)
     except BaseException:
         _discard(Path(temp))
         raise

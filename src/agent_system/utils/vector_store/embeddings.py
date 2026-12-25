@@ -1,12 +1,7 @@
 """The embedding model of this process: all-MiniLM-L6-v2, readied once and shared by every caller.
 
-It holds the ONNX provider detection, the bundled MiniLM embedder that runs on
-chromadb's ONNX export without torch (`_OnnxMiniLM`), the loading of a model
-once per process behind a lock file in its cache (`_load_embedding_model`,
-`_cache_lock`), and the helpers that need no store at all
-(`compute_embedding(s)`, `cosine_similarity`, `texts_are_duplicate`). Its own
-module because nothing here knows a backend: the help index and file_ops embed
-through it directly, and both backends of `VectorStore` embed through it.
+It runs on chromadb's ONNX export, without torch (`_OnnxMiniLM`). Nothing here knows a store: both backends embed
+through `compute_embedding` and `compute_embeddings`, and so may any caller that only compares texts.
 """
 
 import contextlib
@@ -23,19 +18,15 @@ from .base import chromadb_imports
 
 logger = logging.getLogger(__name__)
 
-# Vector dimension for MiniLM-L6-v2 (default embedding model)
+#: The length of a vector of the default model.
 EMBEDDING_DIM = 384
 
-# Cached provider detection
+# The answer of get_available_onnx_providers
 _ONNX_PROVIDERS: Optional[List[str]] = None
 
 
 def get_available_onnx_providers() -> List[str]:
-    """Detect available ONNX Runtime execution providers.
-    
-    Returns providers in priority order: GPU first, then CPU fallback.
-    Result is cached for performance.
-    """
+    """The ONNX Runtime execution providers of this machine, a GPU's before the CPU's (asked once per process)."""
     global _ONNX_PROVIDERS
     if _ONNX_PROVIDERS is not None:
         return _ONNX_PROVIDERS
@@ -45,7 +36,6 @@ def get_available_onnx_providers() -> List[str]:
         available = ort.get_available_providers()
         logger.debug(f"Available ONNX providers: {available}")
         
-        # Prefer GPU providers, fallback to CPU
         preferred_order = [
             "CUDAExecutionProvider",
             "ROCMExecutionProvider", 
@@ -55,10 +45,8 @@ def get_available_onnx_providers() -> List[str]:
             "CPUExecutionProvider"
         ]
         
-        # Filter to only available providers, maintaining priority order
         _ONNX_PROVIDERS = [p for p in preferred_order if p in available]
         
-        # If none of our preferred are available, use whatever is available
         if not _ONNX_PROVIDERS:
             _ONNX_PROVIDERS = available if available else ["CPUExecutionProvider"]
         
@@ -75,31 +63,24 @@ def get_available_onnx_providers() -> List[str]:
         return _ONNX_PROVIDERS
 
 
-# ---------------------------------------------------------------------------
-# Standalone embedding utilities (no VectorStore instance required)
-# ---------------------------------------------------------------------------
 _embedding_models: dict = {}
 
 #: The model chromadb ships as an ONNX export -- the one model that runs without torch.
 _ONNX_MODEL_NAMES = {"all-MiniLM-L6-v2", "sentence-transformers/all-MiniLM-L6-v2"}
 
-#: Each model loaded once in this process: eight first uses at once built eight copies. One lock
-#: per model (both names of all-MiniLM-L6-v2 share one) -- a SentenceTransformer loading for
-#: seconds holds up no other model.
+#: One lock per model: first uses at the same time load one copy, and a model that loads for seconds holds up no other.
 _LOADING: dict[str, threading.Lock] = {}
 
-#: The longest one process waits for another to ready the model: an unpack takes seconds, a
-#: download a minute. Past it the model is readied without the lock.
+#: The longest one process waits for another to ready the model (an unpack takes seconds, a download a minute); past it
+#: the model is readied without the lock.
 _MODEL_LOCK_TIMEOUT = 600.0
 
 
 def _refuses_flock(file: Any) -> None:
-    """Raise where the file system refuses flock itself -- ENOLCK on NFS without lockd, EOPNOTSUPP.
+    """Raise where the file system refuses flock itself (ENOLCK on NFS without lockd, EOPNOTSUPP).
 
-    filelock takes any refusal but ENOSYS for a lock held elsewhere and waits the
-    whole timeout out; a lock that is held answers EWOULDBLOCK -- or EACCES, where
-    flock is emulated through fcntl locks and on CIFS. Without fcntl (Windows)
-    there is nothing to ask.
+    filelock takes any refusal but ENOSYS for a lock held elsewhere and waits its whole timeout. A lock that is held
+    answers EWOULDBLOCK, or EACCES on CIFS and where flock is emulated. Without fcntl (Windows) there is nothing to ask.
     """
     try:
         import fcntl
@@ -116,23 +97,18 @@ def _refuses_flock(file: Any) -> None:
 
 @contextlib.contextmanager
 def _cache_lock(model_dir: Path):
-    """A lock file beside the model's cache folder, held while one process -- or thread -- readies the model.
+    """A lock file beside the model's cache folder, held while one process or thread readies the model.
 
-    Threads as well: each takes the lock through a handle of its own, and the
-    operating system serializes them as it does processes.
-
-    A cache the process may not write -- a unit under ProtectHome=read-only, as
-    the writer worker's -- gets none: nothing can be downloaded or unpacked there
-    either, the model is provisioned or it is not.
+    A cache the process may not write (a systemd unit under ProtectHome=read-only) gets none: nothing can be
+    downloaded or unpacked there either.
     """
     lock_path = model_dir.parent / f"{model_dir.name}.lock"
     lock = FileLock(str(lock_path))
     held = False
     try:
         model_dir.parent.mkdir(parents=True, exist_ok=True)
-        # Asked first: filelock takes "access denied" on Windows for a lock another process
-        # holds, and waits out the whole timeout (measured 28.09.2026). Not for a soft lock (no fcntl):
-        # there the file's existence is the lock, and this open would take it for good.
+        # Asked first: filelock takes "access denied" on Windows for a lock another process holds and waits its whole
+        # timeout. Not for a soft lock (no fcntl): there the file's existence is the lock, and this open would take it.
         if FileLock is not SoftFileLock:
             with open(lock_path, "a", encoding="utf-8") as probe:
                 _refuses_flock(probe)
@@ -152,48 +128,37 @@ def _cache_lock(model_dir: Path):
 
 
 class _OnnxMiniLM:
-    """all-MiniLM-L6-v2 through chromadb's ONNX export, with the `encode` of a SentenceTransformer.
+    """all-MiniLM-L6-v2 through chromadb's ONNX export, with the `encode` of a SentenceTransformer and its vectors.
 
-    The vectors are sentence-transformers' own (cosine 1.000000 over code, German
-    prose over 256 tokens, short queries and non-Latin scripts), and what it saves
-    is torch, which the core needed for this model alone. It runs the export
-    itself instead of through chromadb's call, which pads every text to 256
-    tokens: here a batch is sorted by length and padded to its longest text, as
-    sentence-transformers does. Measured 28.09.2026 on 2000 file_ops documents:
-    7.7 ms a text against 7.3 for sentence-transformers (chromadb's call: 13.9);
-    a single query 1.4 against 6.4 ms. The vectors always come back at unit
-    length, `normalize_embeddings` or not -- every store and comparison here
-    ranks by cosine, where the length is moot.
+    It runs the export itself: chromadb's call pads every text to 256 tokens, here a batch is sorted by length and
+    padded to its longest text, which takes about half the time. The vectors always have unit length,
+    `normalize_embeddings` or not.
     """
 
     #: sentence-transformers' max_seq_length for this model; chromadb truncates there too.
     MAX_TOKENS = 256
 
-    #: Texts per ONNX run, whatever the caller asks: chromadb's call ran 32; at 128 onnxruntime's
-    #: arena grew the process by 0.9-1.4 GB for good and ran slower (measured 28.09.2026).
+    #: Texts per ONNX run, whatever the caller asks: at 128 onnxruntime takes about 1 GB, never gives it back, and is
+    #: slower.
     MAX_BATCH = 32
 
     def __init__(self) -> None:
         from chromadb.utils.embedding_functions import ONNXMiniLM_L6_V2
-        # Never DirectML: it takes one Run at a time per session (onnxruntime's DirectML docs), and this
-        # one session serves every store and thread of the process.
+        # Never DirectML: it takes one run at a time, and this session serves every store and thread of the process.
         providers = [name for name in get_available_onnx_providers() if name != "DmlExecutionProvider"]
         self._function = ONNXMiniLM_L6_V2(preferred_providers=providers or ["CPUExecutionProvider"])
         self._tokenizer = self._ready()
-        # Configured once, read by every thread after: a tokenizer changed while in use raises.
+        # Once, here: a tokenizer changed while another thread uses it raises.
         self._tokenizer.enable_truncation(max_length=self.MAX_TOKENS)
-        self._tokenizer.enable_padding(pad_id=0, pad_token="[PAD]")  # to the batch's longest  # noqa: S106 -- a token type or marker, not a secret
+        self._tokenizer.enable_padding(pad_id=0, pad_token="[PAD]")  # to the batch's longest  # noqa: S106 -- a marker
 
     def _ready(self) -> Any:
         """Download, unpack and open the model, one process at a time; its tokenizer.
 
-        chromadb does it on first use without a lock and checks only that the
-        files exist: measured 28.09.2026, eight first uses at once failed seven
-        times opening a model.onnx another one was still unpacking, and a file
-        cut short by an interrupted unpack failed on every later call. A model
-        that does not open is unpacked again from the archive, which is verified
-        by its hash -- only where the archive is there: without it the folder is
-        all there is.
+        chromadb does it at the first use without a lock and checks only that the files exist: it opens what another
+        process is still unpacking, and fails for good on a file that an interrupted unpack cut short. So a model that
+        does not open is unpacked again from the archive, whose hash is verified. Without the archive the folder stays:
+        it is all there is.
         """
         import shutil
         function = self._function
@@ -211,12 +176,12 @@ class _OnnxMiniLM:
                     function(["ready"])
                 except Exception as again:
                     raise self._not_ready(model_dir, again) from again
-            # Under the lock: a process unpacking again cannot take the file away mid-read.
+            # Still under the lock: a process unpacking again would take the file away.
             return function.Tokenizer.from_file(str(folder / "tokenizer.json"))
 
     def _not_ready(self, model_dir: Path, error: Exception) -> RuntimeError:
-        # chromadb's own error names neither the model nor where it goes (a bare ConnectError offline).
-        # The remedy first: callers cut the message (file_ops keeps 300 characters).
+        # chromadb's own error (a bare ConnectError offline) names neither the model nor where it goes. The remedy comes
+        # first: callers cut the message.
         return RuntimeError(
             f"The embedding model all-MiniLM-L6-v2 could not be readied in {model_dir}: ready it once, as this "
             f"user, where it may write and reach {self._function.MODEL_DOWNLOAD_URL}. Cause: {error}")
@@ -224,7 +189,7 @@ class _OnnxMiniLM:
     def encode(self, texts, batch_size: int = 32, normalize_embeddings: bool = False,
                convert_to_numpy: bool = True, show_progress_bar: bool = False):
         import numpy as np
-        # anything but a list of texts is one text: bytes or None must not be taken apart first
+        # Anything but a list is one text: bytes must not be taken apart.
         single = not isinstance(texts, (list, tuple, np.ndarray))
         texts = [texts] if single else list(texts)
         for text in texts:  # else the sort below fails on len(None)
@@ -249,9 +214,8 @@ class _OnnxMiniLM:
 def _sentence_transformer(factory: Any, model_name: str) -> Any:
     """``factory(model_name)`` from the cache when the cache holds the whole model, else fetched.
 
-    A cache with only the transformers files (another loader fetched them) still loads offline, but
-    as a plain BERT: no sentence-transformers config, so 512 tokens instead of the model's own
-    length and no Normalize -- other vectors, without an error.
+    A cache with only the transformers files (another loader fetched them) loads offline as well, but as a plain BERT
+    with 512 tokens and no normalising: other vectors, without an error.
     """
     from huggingface_hub import try_to_load_from_cache
     repo = model_name if "/" in model_name else f"sentence-transformers/{model_name}"
@@ -275,11 +239,10 @@ def _sentence_transformer(factory: Any, model_name: str) -> Any:
 def _load_embedding_model(model_name: str):
     """The embedding model *model_name*, loaded once for the lifetime of the process.
 
-    all-MiniLM-L6-v2 runs on chromadb's ONNX export when chromadb is there.
-    Any other model is a SentenceTransformer: sentence-transformers (and with
-    it torch) is then the dependency of the plugin that names the model.
+    all-MiniLM-L6-v2 runs on chromadb's ONNX export when chromadb is there. Any other model needs
+    sentence-transformers, and torch with it: a dependency of the plugin that names it.
     """
-    # One model under both of its names: one copy and one lock, not two unpacking the same folder.
+    # Both names of the model share one copy and one lock.
     key = "all-MiniLM-L6-v2" if model_name in _ONNX_MODEL_NAMES else model_name
     model = _embedding_models.get(key)
     if model is not None:
@@ -304,13 +267,13 @@ def _load_embedding_model(model_name: str):
 
 
 def get_embedding_model():
-    """Lazy-load and cache the default embedding model (all-MiniLM-L6-v2)."""
+    """The default model, all-MiniLM-L6-v2, loaded at the first call."""
     return _load_embedding_model("all-MiniLM-L6-v2")
 
 
 def compute_embedding(text: str) -> List[float]:
-    """Return 384-dim embedding for *text*."""
-    if not isinstance(text, str):  # a list here came back as one vector per item
+    """The vector of one text."""
+    if not isinstance(text, str):  # of a list the model would return one vector per item
         raise TypeError(f"A text to embed must be a str, got {type(text).__name__}")
     model = get_embedding_model()
     return model.encode(text, convert_to_numpy=True).tolist()
@@ -318,19 +281,10 @@ def compute_embedding(text: str) -> List[float]:
 
 def compute_embeddings(texts: List[str], batch_size: int = 128,
                        normalize: bool = True) -> List[List[float]]:
-    """Embed many texts in one batched pass.
+    """Embed many texts in one batched pass, about three times as fast as one by one.
 
-    Measured on this machine (18.09.2026, CPU, all-MiniLM-L6-v2): letting the
-    store embed document by document costs 26 ms each -- 22 minutes for the
-    51.730 documents of one code tree. The same texts through one batched
-    encode take about 8 ms each, the store write included. Callers that index
-    a corpus should compute the vectors here and hand them to
-    :meth:`VectorStore.add`.
-
-    `normalize` is on by default so that an L2 store ranks by direction, which
-    is what a text query means. A caller that normalises its documents MUST
-    normalise its queries the same way -- mixing the two compares vectors of
-    different length and quietly reorders the results.
+    ``normalize``: to unit length. Documents and queries must agree on it wherever they are compared by another measure
+    than cosine.
     """
     if not texts:
         return []
@@ -356,15 +310,10 @@ def texts_are_duplicate(
     text_b: str,
     threshold: float = 0.85,
 ) -> tuple[bool, float]:
-    """Check whether two texts are near-duplicates via embedding similarity.
+    """Whether two texts say nearly the same, and their similarity.
 
-    Returns ``(is_duplicate, similarity_score)``.
-
-    Typical cosine ranges for German prose:
-    - Unrelated scenes: 0.30 – 0.50
-    - Same setting, advancing plot: 0.50 – 0.70
-    - True continuation (same characters, different events): 0.70 – 0.85
-    - Near-identical / duplicate content: > 0.85
+    Typical for prose: below 0.5 unrelated, up to 0.7 the same setting, up to 0.85 a continuation, above that nearly
+    identical.
     """
     if not text_a.strip() or not text_b.strip():
         return False, 0.0

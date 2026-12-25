@@ -16,6 +16,7 @@ import threading
 import time
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -24,7 +25,7 @@ from agent_system.ui import help as help_module
 from agent_system.ui import help_index
 from agent_system.ui.help import Library
 from agent_system.ui.routes import router
-from agent_system.utils import vector_store
+from agent_system.utils import io, vector_store
 
 MANUAL = '@database "Probe manual"\n@node main "Probe manual"\nWelcome to the probe manual.\n@endnode\n'
 
@@ -383,21 +384,18 @@ def test_the_route_does_not_wait_for_the_index(plugins, monkeypatch, tmp_path):
     assert found["building"] is True and found["total"] == 1 and found["hits"][0]["node"] == "cats"
 
 
-def test_a_file_another_process_is_replacing_is_tried_again(monkeypatch):
+def test_an_index_another_process_is_replacing_is_tried_again(monkeypatch, tmp_path):
     """Windows refuses the index while the API or agent-cli replaces it: a PermissionError, for moments."""
-    monkeypatch.setattr(help_index, "SHARING_PAUSE", 0)
+    kept = help_index._Index(tmp_path / "help" / "index.json")
+    kept.guides = {"guide": {"key": "k", "nodes": ["a"], "vectors": np.ones((1, vector_store.EMBEDDING_DIM), dtype=np.float32)}}
+    kept._write()
     attempts = []
 
-    def busy_twice():
+    def busy_twice(*args, **kwargs):
         attempts.append(1)
         if len(attempts) < 3:
             raise PermissionError(5, "Access is denied")
-        return "read"
+        return open(*args, **kwargs)
 
-    assert help_index._shared(busy_twice) == "read" and len(attempts) == 3
-
-    def always_busy():
-        raise PermissionError(5, "Access is denied")
-
-    with pytest.raises(PermissionError):
-        help_index._shared(always_busy)
+    monkeypatch.setattr(io, "open", busy_twice, raising=False)
+    assert list(help_index._Index(kept.file)._read()) == ["guide"] and len(attempts) == 3

@@ -17,6 +17,7 @@ from agent_system.plugins.cache import PluginCache
 from agent_system.paths import launch_dir
 from agent_system.tools.schema_based import SchemaBasedToolServer
 from agent_system.utils.params import bool_param
+from agent_system.utils.text import one_line
 
 from .executor import CommandExecutor
 from .platform_detect import PlatformDetector
@@ -73,10 +74,7 @@ def _short_cmd(command: str, limit: int = _CMD_DISPLAY_LIMIT) -> str:
     writes both into the same row, so the end message REPLACES the progress
     message and is all that survives (static/js/chat/status_tree.js, phase 'end').
     """
-    single_line = " ".join(command.split())
-    if len(single_line) <= limit:
-        return single_line
-    return single_line[:limit - 3] + "..."
+    return one_line(command, limit, ellipsis="...")
 
 
 def _output_size(result: dict[str, Any]) -> str:

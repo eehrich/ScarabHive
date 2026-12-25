@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Optional
 from agent_system.plugins.cache import PluginCache
 from agent_system.tools.schema_based import SchemaBasedToolServer
 from agent_system.utils.params import as_int, flag_param, name_list
+from agent_system.utils.text import shorten
 
 from .client import N8nClient, N8nError, N8nNotFound, mcp_error
 from .validate import (
@@ -121,8 +122,7 @@ def _untrusted(content: Any) -> dict:
 
 
 def _short(value: Any, limit: int = 40) -> str:
-    text = str(value)
-    return text if len(text) <= limit else text[:limit - 1] + "…"
+    return shorten(str(value), limit)
 
 
 def _bounded(value: Any, default: int, low: int, high: int) -> Optional[int]:

@@ -1,12 +1,8 @@
 """The ChromaDB backend of `VectorStore`, and the cross-process guards a chroma store needs.
 
-A chroma store on disk is shared: by every `VectorStore` of this process on the
-same path (one client, `_ChromaAccess`) and by every process that opens it (the
-init and write locks and the write counter next to them). The measurements
-behind each guard are on the constants below. `ChromaBackend` is the one
-instance's part -- its collection handles and the operations -- and works
-through the path's access, which `VectorStore` acquires for either backend:
-its lock is the path's, whichever backend runs.
+A store on disk is shared by every `VectorStore` of this process on the same path (one client, `_ChromaAccess`) and by
+every process that opens it (the locks and the write counter below). `ChromaBackend` is one instance's part: its
+collection handles and the operations.
 """
 
 import contextlib
@@ -23,64 +19,36 @@ from .embeddings import compute_embedding, compute_embeddings, get_available_onn
 
 logger = logging.getLogger(__name__)
 
-#: Held while a process opens a chroma store and while it gets or creates a
-#: collection -- the two steps that write chroma's schema. Measured 21.09.2026
-#: (chromadb 1.5.9): four processes opening a NEW store at once, one died on
-#: "table embeddings_queue_config already exists" and its documents were
-#: never written. Taken once per process and name; writes have their own lock.
+#: Held while a process opens a store and while it gets or creates a collection: both write chroma's schema, and of
+#: several processes that do it at once all but one fail with "table ... already exists". Writes have their own lock.
 _CHROMA_INIT_LOCK = ".agent_system_init.lock"
-#: A first open after a chroma upgrade migrates the whole store; on the
-#: 233 MB memory store that is not seconds. Waiting beats dying half-way.
+#: Long: a first open after an upgrade of chroma migrates the whole store.
 _CHROMA_INIT_TIMEOUT = 600.0
-#: Held for every chroma WRITE, across processes, and the counter next to it
-#: says how many writes the store has seen. A process whose view is older than
-#: the counter reopens the store before it writes. Why both: every process
-#: keeps its own copy of a collection's vector index in memory, and saves it
-#: with the claim "complete up to my last write". A process that writes on a
-#: view without the other processes' writes therefore saves an index that
-#: lacks them -- counted, never found again. The lock ALONE is worse than no
-#: guard: it lines the writers up, and each saves its stale view after the one
-#: before. Measured 21.09.2026 (chromadb 1.5.9, Windows, 16 writers x 200
-#: documents, found again by their own vector, of 640): one after another
-#: 638; no guard 596-639, a race; the lock alone 200 and 444; lock + reopen
-#: 635-639. On Linux (Rust bindings, WSL): one after another 636; the lock
-#: alone 405 and 246; lock + reopen 637-638; and no guard left a store whose
-#: count() hangs for every process that opens it, twice in two runs. That is a
-#: MEASUREMENT, not a unit test -- at test sizes the race does not happen with
-#: or without the guard -- and it is re-runnable:
-#: scripts/measure_vector_store_processes.py.
+#: Held for every write, across processes; the counter beside it says how many writes the store has seen, and a process
+#: whose view is older reopens the store before it writes. Each process keeps a collection's vector index in memory and
+#: saves it as complete: written on a view without the others' documents, those are counted and never found again. The
+#: lock alone makes that worse, as each writer in line saves its stale view over the one before. At the sizes of a unit
+#: test the race does not happen; scripts/measure_vector_store_processes.py measures it.
 _CHROMA_WRITE_LOCK = ".agent_system_write.lock"
 _CHROMA_GENERATION = ".agent_system_generation"
 _CHROMA_WRITE_TIMEOUT = 600.0
-#: A query takes the write lock too, where its view is older than the counter or
-#: the collection's index is not loaded yet, and loads under it: an open store
-#: never hears of another process's writes (it missed what was added and still
-#: found what was deleted), and a load that hits another process's save may read
-#: half a file ("EOFError: Ran out of input"). A reopen takes 0.1 s with a few
-#: thousand documents, about 1 s with 30,000. This long a query waits for the
-#: writers; then it answers from the view it has. Counts and listings come from
-#: SQLite, always as it is now.
+#: A query takes the write lock too, where its view is older than the counter or the collection's index is not loaded
+#: yet, and loads under it: an open store never hears of another process's writes, and a load beside another process's
+#: save may read half a file. This long a query waits for the writers; then it answers from the view it has. Counts and
+#: listings come from SQLite, always as it is now.
 _CHROMA_READ_PATIENCE = 5.0
 
 
 class _ChromaAccess:
-    """What one PROCESS holds for one store path -- shared by every VectorStore on it.
+    """What this process holds for one store path, shared by every VectorStore on it.
 
-    chromadb keeps one System per persist directory in a process-global
-    registry and stops it only when the LAST client on it closes. Two
-    VectorStores on the same path in one process -- file_ops and
-    workspace_file_ops both default to data/cache/file_ops_chromadb -- therefore
-    share one in-memory view, and "reopen to see the other processes' writes"
-    handed the reopening instance the same stale System back, because the
-    other instance still held it. So the client, the write counter it has
-    seen, and the lock live here, once per path: a reopen replaces the view
-    for every instance at once, and ``epoch`` tells each of them to drop the
-    collection handles it cached from the old one. Measured with a second
-    store open in every writing process (16 x 200): one access per instance
-    638 and 206 of 640 found again, shared 637 and 639.
+    chromadb keeps one System per directory and stops it only when the last client on it closes: with a client per
+    instance, one that reopens the store gets the same stale view back while another instance holds it. So the client,
+    the write counter it has seen and the lock are the path's, and ``epoch`` tells each instance to drop the collection
+    handles that came from a replaced client.
     """
 
-    # Set once the first time close() meets a chromadb without Client.close().
+    # Whether a chromadb without Client.close() has been reported.
     _close_unsupported_warned: bool = False
 
     def __init__(self) -> None:
@@ -93,26 +61,16 @@ class _ChromaAccess:
         self.loaded: Set[str] = set()
 
     def close_client(self) -> None:
-        """Stop the PATH's chroma client -- for every instance on it; the next access opens a new one."""
+        """Stop the path's chroma client, for every instance on it; the next access opens a new one."""
         self.epoch += 1
         self.loaded.clear()
         if self.client is not None:
-            # Dropping the reference is NOT enough. chromadb keeps every System in
-            # a process-global registry (SharedSystemClient._identifier_to_system,
-            # keyed by persist_directory), and each System owns a tokio runtime
-            # with its own threads, epoll and eventfd handles. Callers give every
-            # session its own persist path, so no client is ever reused and a
-            # dropped one leaks ~6 descriptors and ~5 threads that nothing
-            # reclaims — measured on a production host at 229 leaked clients and 460
-            # tokio threads, which ran the API into the 1024 descriptor limit and
-            # turned every X-API-Key request into a 401. close() drops the
-            # refcount and stops the System.
+            # Dropping the reference is not enough: chromadb keeps every System in a registry of its own, each with a
+            # runtime of its own threads and descriptors. Where every session has its own path, the dropped ones pile
+            # up to the process's descriptor limit.
             close = getattr(self.client, "close", None)
             if close is None:
-                # chromadb < 1.5 has no close() at all, so the leak cannot be
-                # avoided there. That is a property of the installation, not of
-                # this call — reported once per process instead of on every
-                # cleanup, which would be pure noise.
+                # chromadb < 1.5: the leak cannot be avoided there, so it is said once and not at every cleanup.
                 if not _ChromaAccess._close_unsupported_warned:
                     _ChromaAccess._close_unsupported_warned = True
                     logger.warning(
@@ -124,7 +82,7 @@ class _ChromaAccess:
             else:
                 try:
                     close()
-                except Exception as exc:  # noqa: BLE001 — cleanup must not raise
+                except Exception as exc:  # cleanup must not raise
                     logger.warning(
                         "ChromaDB client close failed (%s) — its tokio runtime "
                         "stays alive and keeps leaking file descriptors",
@@ -162,23 +120,16 @@ def _release_access(access: _ChromaAccess, key: str) -> bool:
 class ChromaBackend(VectorBackend):
     """A chroma store at one path, through the path's shared client (`_ChromaAccess`).
 
-    Every write runs under `_write`: alone across processes and on a view that
-    holds every other process's writes (see _CHROMA_WRITE_LOCK), every query
-    under `_on_current_vectors`, on such a view too (_CHROMA_READ_PATIENCE). Opening the
-    store and making a collection run under `_init_lock` (_CHROMA_INIT_LOCK).
-    The collection handles are this instance's cache; `epoch` tells it when
-    another instance on the path replaced the client they came from.
+    Every write runs under `_write` (_CHROMA_WRITE_LOCK), every query under `_on_current_vectors`
+    (_CHROMA_READ_PATIENCE), opening the store and making a collection under `_init_lock` (_CHROMA_INIT_LOCK).
     """
 
     name = "chromadb"
 
     def __init__(self, persist_path: Path, access: _ChromaAccess) -> None:
         self.persist_path = persist_path
-        # ChromaDB state. The client and the write counter it has seen are the
-        # PATH's, shared with every other VectorStore of this process on the
-        # same directory (see _ChromaAccess); the collection handles are this
-        # instance's cache, valid for as long as the shared client is.
         self._access = access
+        # This instance's handles, valid as long as the client they came from (epoch).
         self._collections: Dict[str, Any] = {}
         self._epoch = access.epoch
         #: The write counter these handles were fetched at: a collection made anew since is another one.
@@ -199,8 +150,7 @@ class ChromaBackend(VectorBackend):
 
     @property
     def _seen_generation(self) -> Optional[int]:
-        """The store's write counter as it stood when the shared client opened,
-        or after this process's own last write -- see _CHROMA_WRITE_LOCK."""
+        """The write counter as it stood when the shared client opened, or after this process's own last write."""
         return self._access.seen_generation
 
     @_seen_generation.setter
@@ -208,7 +158,7 @@ class ChromaBackend(VectorBackend):
         self._access.seen_generation = value
 
     def _close_client(self) -> None:
-        """Drop this instance's handles and stop the PATH's chroma client -- for every instance on it."""
+        """Drop this instance's handles and stop the path's chroma client, for every instance on it."""
         self._collections.clear()
         self._access.close_client()
 
@@ -224,10 +174,9 @@ class ChromaBackend(VectorBackend):
     ) -> None:
         """Embed the documents that come without vectors, then upsert them under the write lock."""
         if documents and not embeddings:
-            # The model of the collection's own function, through the lock that readies it and without
-            # chromadb's padding to 256 tokens: the vectors are the same (_OnnxMiniLM). Before the store's
-            # write lock: a first use may wait minutes for another process to ready the model, and a
-            # model that fails has written nothing the other processes must reopen for.
+            # The same vectors as the collection's own function gives, faster (_OnnxMiniLM). Before the write lock: a
+            # first use may wait minutes for another process to ready the model, and one that fails has written nothing
+            # the other processes must reopen for.
             embeddings = compute_embeddings(documents)
         with self._write():
             self._upsert(collection, ids, documents, embeddings, metadatas)
@@ -241,7 +190,7 @@ class ChromaBackend(VectorBackend):
         where: Optional[Dict[str, Any]],
         include: Optional[List[str]]
     ) -> Dict[str, Any]:
-        """Query ChromaDB collection."""
+        """The nearest entries, as a list of lists."""
         if query_text and not query_embedding:
             query_embedding = compute_embedding(query_text)  # as add embeds the documents: before the store's lock
         with self._on_current_vectors(collection):
@@ -255,10 +204,10 @@ class ChromaBackend(VectorBackend):
         where: Optional[Dict[str, Any]],
         include: Optional[List[str]]
     ) -> Dict[str, Any]:
-        """The query itself, its answer as a list of lists."""
+        """The query itself, on the view it finds."""
         coll = self._get_collection(collection)
 
-        # Prevent warning: adjust n_results if collection has fewer items
+        # chromadb warns when asked for more results than there are.
         count = coll.count()
         actual_n_results = min(n_results, max(1, count)) if count > 0 else n_results
         
@@ -272,12 +221,9 @@ class ChromaBackend(VectorBackend):
         
         results = coll.query(**kwargs)
         
-        # Normalize format: ChromaDB 0.6.x returns flat lists, 1.x returns list-of-lists
-        # Keep as list-of-lists for consistency with batch query interface
+        # ChromaDB 0.6 answers with flat lists, 1.x with a list of lists.
         if results.get('ids'):
-            # Check if already nested (ChromaDB 1.x) or flat (ChromaDB 0.6.x)
             if not isinstance(results['ids'][0], list):
-                # ChromaDB 0.6.x format - wrap in list
                 return {
                     "ids": [results.get("ids", [])],
                     "distances": [results.get("distances", [])],
@@ -285,7 +231,6 @@ class ChromaBackend(VectorBackend):
                     "metadatas": [results.get("metadatas", [])],
                 }
         
-        # ChromaDB 1.x format or empty - return as-is
         return results
 
     def delete(
@@ -308,89 +253,83 @@ class ChromaBackend(VectorBackend):
         return self.get_or_create_collection(name)
 
     def list_ids(self, collection: str) -> List[str]:
-        """All ids of the collection; none when it cannot be read."""
-        try:
-            coll = self._get_collection(collection)
-            return list(coll.get(include=[]).get("ids") or [])
-        except Exception as e:
-            logger.debug("list_ids(%s): %s", collection, e)
-            return []
+        """All ids of the collection."""
+        return list(self._get_collection(collection).get(include=[]).get("ids") or [])
 
     def list_entries(self, collection: str) -> List[Dict[str, Any]]:
-        """All ids with their metadata, from chroma's ``get``; none when it cannot be read."""
-        try:
-            coll = self._get_collection(collection)
-            got = coll.get(include=["metadatas"])
-            ids = list(got.get("ids") or [])
-            metadatas = list(got.get("metadatas") or [])
-            return [
-                {"id": item_id,
-                 "metadata": dict(metadatas[i]) if i < len(metadatas) and metadatas[i] else {}}
-                for i, item_id in enumerate(ids)
-            ]
-        except Exception as e:
-            logger.debug("list_entries(%s): %s", collection, e)
-            return []
+        """All ids with their metadata, from chroma's ``get``."""
+        got = self._get_collection(collection).get(include=["metadatas"])
+        ids = list(got.get("ids") or [])
+        metadatas = list(got.get("metadatas") or [])
+        return [
+            {"id": item_id,
+             "metadata": dict(metadatas[i]) if i < len(metadatas) and metadatas[i] else {}}
+            for i, item_id in enumerate(ids)
+        ]
 
     def count(self, collection: str) -> int:
-        """Get the number of documents in a collection."""
+        """The number of documents in a collection."""
         coll = self._get_collection(collection)
         return coll.count()
 
-    def delete_collection(self, name: str) -> bool:
-        """Delete an entire collection.
+    def delete_collection(self, name: str) -> None:
+        """Delete an entire collection. Whether it exists is asked before the write, which would have every
+        other process reopen the store."""
+        from chromadb.errors import NotFoundError
+        try:
+            self._get_client().get_collection(name)
+        except NotFoundError:
+            return
+        except Exception as error:  # one that cannot be read is there, and deleting it is the cure
+            logger.debug("%s is there but does not open: %s", name, error)
+        try:
+            # chromadb's Python implementation (_get_client) deletes what it has loaded: the texts and the index of a
+            # collection that this process has not read would stay on the disk.
+            self._drop(name, load=platform.system() == "Windows")
+        except Exception as error:
+            # Windows deletes no file that somebody has open, and by then the texts are gone. The failed write has the
+            # store opened anew; with no index loaded the collection goes and its files stay.
+            logger.info("Deleting %s without its index files: %s", name, error)
+            with contextlib.suppress(NotFoundError):
+                self._drop(name, load=False)
+        self._collections.pop(name, None)
+        logger.info(f"Deleted ChromaDB collection: {name}")
 
-        chroma drops the documents, then the index files, then the collection:
-        a file somebody has open on Windows (a scanner, a backup) leaves one
-        that counts nothing and still answers with the old vectors. The second
-        try is on a store opened anew, which has no index loaded and leaves
-        its files alone.
-        """
-        for last in (False, True):
-            try:
-                with self._write():
-                    client = self._get_client()
-                    client.delete_collection(name)
-                self._collections.pop(name, None)
-                logger.info(f"Deleted ChromaDB collection: {name}")
-                return True
-            except Exception as e:
-                gone = "does not exist" in str(e)
-                if gone or last:
-                    logger.warning(f"Failed to delete ChromaDB collection {name}: {e}")
-                    return gone
-        return False
+    def _drop(self, name: str, *, load: bool) -> None:
+        """One try at deleting a collection, with its index loaded first or not."""
+        with self._write():
+            client = self._get_client()
+            if load:
+                try:
+                    client.get_collection(name).get(limit=1, include=["embeddings"])
+                except Exception as error:
+                    logger.debug("%s is deleted without its files: %s", name, error)
+            client.delete_collection(name)
 
     def reset(self) -> None:
         """Reset/clear all data (for testing)."""
-        try:
-            with self._write():
-                client = self._get_client()
-                client.reset()
-            self._collections.clear()
-            logger.info("ChromaDB reset complete")
-        except Exception as e:
-            logger.warning(f"ChromaDB reset failed: {e}")
+        with self._write():
+            self._get_client().reset()
+        self._collections.clear()
+        logger.info("ChromaDB reset complete")
 
     # ===== Internals =====
 
     def _get_client(self):
-        """Get or create ChromaDB client."""
+        """The path's client, opened at its first use."""
         if self._client is None:
             import chromadb
             from chromadb.config import Settings
 
-            # WORKAROUND: On Windows, Rust bindings hang/crash (GitHub issue #5937)
-            # Use Python SegmentAPI implementation instead
-            with self._init_lock():  # opening writes the schema -- see _CHROMA_INIT_LOCK
-                # Read BEFORE the open: a write in between then costs one reopen
-                # too many at the next write, never one too few.
+            with self._init_lock():
+                # Read before the open: a write in between then costs one reopen too many at the next write, never one
+                # too few.
                 self._seen_generation = self._read_generation()
-                if platform.system() == "Windows":
+                if platform.system() == "Windows":  # get_vector_backend says why
                     settings = Settings(
                         anonymized_telemetry=False,
                         allow_reset=True,
-                        chroma_api_impl="chromadb.api.segment.SegmentAPI",  # Bypass Rust bindings
+                        chroma_api_impl="chromadb.api.segment.SegmentAPI",
                         persist_directory=str(self.persist_path),
                         is_persistent=True
                     )
@@ -412,11 +351,7 @@ class ChromaBackend(VectorBackend):
         return FileLock(str(self.persist_path / _CHROMA_INIT_LOCK), timeout=_CHROMA_INIT_TIMEOUT)
 
     def _read_generation(self) -> int:
-        """How many chroma writes this store has seen; 0 when nothing says.
-
-        Unreadable counts as 0, which can only make a later write reopen once
-        more than it had to -- never skip a reopen it needed.
-        """
+        """How many writes this store has seen. Unreadable counts as 0: that can cost a reopen, never skip one."""
         try:
             return int((self.persist_path / _CHROMA_GENERATION).read_text(encoding="utf-8").strip())
         except (OSError, ValueError):
@@ -466,13 +401,11 @@ class ChromaBackend(VectorBackend):
         with FileLock(str(self.persist_path / _CHROMA_WRITE_LOCK), timeout=_CHROMA_WRITE_TIMEOUT):
             current = self._read_generation()
             if self._client is not None and current != self._seen_generation:
-                # Somebody wrote since this client opened: drop it, and the
-                # write below opens the store as it is now.
+                # Somebody wrote since this client opened: the write below opens the store as it is now.
                 self._close_client()
             counter = self.persist_path / _CHROMA_GENERATION
-            # Before the write as well: a process killed in it has changed the
-            # store, and nobody would reopen for that. And once more after it,
-            # for whoever opened the store meanwhile.
+            # Before the write as well, for a process killed in it, and once more after it, for whoever opened the store
+            # meanwhile.
             counter.write_text(str(current + 1), encoding="utf-8")
             if self._handles_generation == current:
                 self._handles_generation = current + 1
@@ -482,9 +415,7 @@ class ChromaBackend(VectorBackend):
                 finally:
                     self._let_go_of_index_files()
             except BaseException:
-                # Part of it may be in the store. The others must reopen, and so
-                # must this process -- its own view is now anybody's guess. One
-                # reopen too many is cheap; one too few loses documents.
+                # Part of it may be in the store: every process must reopen, this one too.
                 counter.write_text(str(current + 2), encoding="utf-8")
                 self._seen_generation = None
                 raise
@@ -494,7 +425,7 @@ class ChromaBackend(VectorBackend):
                 self._handles_generation = current + 2  # the write was this instance's own
     
     def _get_embedding_fn(self):
-        """Get or create ChromaDB embedding function."""
+        """The embedding function chromadb wants on every collection."""
         if self._embedding_fn is None:
             from chromadb.utils import embedding_functions
             
@@ -506,12 +437,10 @@ class ChromaBackend(VectorBackend):
         return self._embedding_fn
     
     def _get_collection(self, name: str):
-        """Get or create ChromaDB collection."""
+        """The collection's handle, created when missing."""
         generation = self._read_generation()  # before the fetch: too old costs one fetch more, never a stale handle
         if self._epoch != self._access.epoch or generation != self._handles_generation:
-            # Another instance on this path replaced the shared client, and the
-            # handles cached here belong to the stopped one -- or somebody
-            # wrote, and may have made a collection anew.
+            # Another instance on this path replaced the client, or somebody wrote and may have made a collection anew.
             self._collections.clear()
             self._epoch = self._access.epoch
             self._handles_generation = generation
@@ -519,18 +448,15 @@ class ChromaBackend(VectorBackend):
             client = self._get_client()
             embedding_fn = self._get_embedding_fn()
 
-            # Under the init lock: two processes that both miss the get would
-            # both create, and the second one's create raises "already exists".
+            # Under the init lock: of two processes that both miss the get, the second one's create would raise.
             with self._init_lock():
                 try:
-                    # Try to get existing collection
                     self._collections[name] = client.get_collection(
                         name=name,
                         embedding_function=embedding_fn
                     )
                     logger.debug(f"Loaded ChromaDB collection: {name}")
                 except Exception:
-                    # Create new collection
                     self._collections[name] = client.create_collection(
                         name=name,
                         metadata={"hnsw:space": "cosine"},
@@ -548,7 +474,7 @@ class ChromaBackend(VectorBackend):
         embeddings: Optional[List[List[float]]],
         metadatas: Optional[List[Dict[str, Any]]]
     ) -> None:
-        """Add documents to ChromaDB collection."""
+        """Upsert in batches of the size chroma takes."""
         coll = self._get_collection(collection)
         kwargs: Dict[str, Any] = {"ids": ids}
         if documents:
@@ -566,7 +492,7 @@ class ChromaBackend(VectorBackend):
             coll.upsert(**{key: values[i:i + size] for key, values in kwargs.items()})
 
     def _max_batch_size(self) -> int:
-        """How many records chroma takes in one call (5,461 on common SQLite builds); more raise."""
+        """How many records chroma takes in one call; more raise."""
         return max(1, int(self._get_client().get_max_batch_size()))
 
     def _delete(
@@ -575,12 +501,11 @@ class ChromaBackend(VectorBackend):
         ids: Optional[List[str]],
         where: Optional[Dict[str, Any]]
     ) -> None:
-        """Delete from ChromaDB collection."""
+        """Delete in batches of the size chroma takes."""
         coll = self._get_collection(collection)
         
         if where:
-            # Named by id first: a filter that matches more than one batch
-            # raises in chroma's delete just as a list of ids that long does.
+            # As ids: a filter that matches more than one batch raises in chroma's delete.
             ids = coll.get(ids=ids or None, where=where, include=[])["ids"]
         if not ids:
             return

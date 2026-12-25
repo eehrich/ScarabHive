@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List
 
 from filelock import FileLock
+
+from agent_system.utils.io import atomic_write_text
 
 from . import core
 from .base import OUTSIDE_CONTENT_KEY, _outside_of
@@ -18,26 +19,8 @@ logger = logging.getLogger(__name__)
 
 
 def _atomic_write(path: Path, text: str) -> None:
-    """Write via tmp-file + replace so a reader never sees a half-written file
-    and a crash can't truncate the target (bundles are git-versioned).
-
-    The temp name carries pid and thread id. A FIXED name would be worse than no
-    temp file at all under concurrency: two writers would interleave their bytes
-    into the SAME scratch file and then both rename it over the target — a
-    corrupted concept instead of a merely lost one. On Windows the second
-    ``replace`` can also fail outright while the first writer holds the handle.
-    """
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    try:
-        tmp.write_text(text, encoding="utf-8")
-        tmp.replace(path)
-    finally:
-        # A failed replace must not leave scratch files lying in the bundle.
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except OSError:  # pragma: no cover - best effort
-                pass
+    """A bundle's file, whole or not at all, with the permissions any new file gets (bundles are git-versioned)."""
+    atomic_write_text(path, text, mode=0o666)
 
 
 def _keep_frontmatter(index_path: Path, text: str, outside: Iterable[str] = ()) -> str:

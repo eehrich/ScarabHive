@@ -14,8 +14,7 @@ from typing import Any, Optional, Sequence
 
 from .llm.message_roles import opens_a_turn
 from .utils.fields import field_of
-from .utils.json_utils import dumps_lenient
-from .utils.text import shorten
+from .utils.text import one_line
 
 logger = logging.getLogger(__name__)
 
@@ -74,13 +73,6 @@ def tool_call_summary(call: Any) -> tuple[str, Any]:
     # `or`, not a default: the value may be an explicit null
     name = fn.get("name") or call.get("name") or "?"
     return str(name), fn.get("arguments") or call.get("arguments")
-
-
-def one_line(value: Any, limit: int = 60) -> str:
-    """Compact single-line form of a tool argument or result value."""
-    # Lenient: a tool result may hold a datetime or a Path
-    text = value if isinstance(value, str) else dumps_lenient(value)
-    return shorten(" ".join(text.split()), limit)
 
 
 def note_line(message: Any) -> str:

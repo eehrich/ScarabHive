@@ -47,7 +47,7 @@ def revalidated(files: ASGIApp) -> ASGIApp:
 
     Given to /static and to every plugin's static folder alike: without a rule the browser keeps a panel
     script for a while on its own, and a page mixes a fresh kit with a stale panel. A wrapping ASGI app,
-    not middleware: BaseHTTPMiddleware costs 100 ms and more per request.
+    not a BaseHTTPMiddleware, which would slow down every request.
     """
     async def serve(scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":

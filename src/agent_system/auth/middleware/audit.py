@@ -9,12 +9,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, TYPE_CHECKING
 from urllib.parse import quote
 
-from concurrent_log_handler import ConcurrentRotatingFileHandler
 from fastapi import HTTPException, Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from agent_system.auth.middleware.endpoint_security import IDENTITY_SCOPE_KEY, EndpointSecurityMiddleware
-from agent_system.utils.logging import KeyInPathFilter, loggable_path
+from agent_system.utils.logging import loggable_path, rotating_file_handler
 
 if TYPE_CHECKING:
     from agent_system.config import AuthConfig
@@ -39,17 +38,8 @@ def security_audit_logger() -> logging.Logger:
     if not security_logger.handlers:
         security_logger.setLevel(logging.INFO)
         security_logger.propagate = False
-        log_dir = Path("logs")
-        log_dir.mkdir(exist_ok=True)
-        # Several processes (server, worker, test runs) write this file. The stdlib
-        # RotatingFileHandler cannot rename it on Windows while another holds it open:
-        # each failed rollover lost the line and pushed the backups away. The file lock
-        # of ConcurrentRotatingFileHandler rotates it safely, as utils/logging.py does.
-        handler = ConcurrentRotatingFileHandler(log_dir / "security.log", maxBytes=10 * 1024 * 1024,
-                                                backupCount=5, encoding="utf-8", use_gzip=False)
-        handler.setFormatter(logging.Formatter("%(asctime)s | %(levelname)s | %(message)s",
-                                               datefmt="%Y-%m-%d %H:%M:%S"))
-        handler.addFilter(KeyInPathFilter())
+        handler = rotating_file_handler(Path("logs") / "security.log", logging.Formatter(
+            "%(asctime)s | %(levelname)s | %(message)s", datefmt="%Y-%m-%d %H:%M:%S"))
         security_logger.addHandler(handler)
         logger.info("Security audit logger initialized: logs/security.log")
     return security_logger

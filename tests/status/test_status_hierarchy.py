@@ -7,7 +7,6 @@ from agent_system.tools.status import (
     StatusEvent, StatusBus, SSEStatusHandler,
     publish_status, get_status_bus
 )
-from agent_system.utils.tree_hierarchy import get_tree_builder
 
 
 @pytest.fixture
@@ -38,15 +37,11 @@ class TestStatusEventHierarchy:
             request_id="test_001",
             message="Test message",
             parent_id="test",
-            depth_level=1,
-            child_count=2,
-            is_leaf=False
+            depth_level=1
         )
         
         assert event.parent_id == "test"
         assert event.depth_level == 1
-        assert event.child_count == 2
-        assert event.is_leaf is False
     
     def test_status_event_to_dict_includes_tree(self):
         """Test that to_dict includes tree metadata."""
@@ -55,9 +50,7 @@ class TestStatusEventHierarchy:
             request_id="test_001",
             message="Test message",
             parent_id="test",
-            depth_level=1,
-            child_count=2,
-            is_leaf=False
+            depth_level=1
         )
         
         event_dict = event.to_dict()
@@ -66,8 +59,6 @@ class TestStatusEventHierarchy:
         tree_data = event_dict["tree"]
         assert tree_data["parent_id"] == "test"
         assert tree_data["depth_level"] == 1
-        assert tree_data["child_count"] == 2
-        assert tree_data["is_leaf"] is False
 
 
 class TestStatusBusHierarchy:
@@ -76,9 +67,6 @@ class TestStatusBusHierarchy:
     @pytest.mark.asyncio
     async def test_publish_computes_hierarchy(self, status_bus):
         """Test that publishing computes hierarchy metadata."""
-        # Clear tree builder state
-        get_tree_builder().clear()
-        
         event = StatusEvent(
             server="test_server",
             request_id="main_001",
@@ -90,15 +78,10 @@ class TestStatusBusHierarchy:
         # Check that hierarchy was computed
         assert event.parent_id == "main"
         assert event.depth_level == 1
-        assert event.child_count == 0
-        assert event.is_leaf is True
     
     @pytest.mark.asyncio
     async def test_publish_nested_hierarchy(self, status_bus):
         """Test hierarchy computation for nested request IDs."""
-        # Clear tree builder state
-        get_tree_builder().clear()
-        
         # Publish parent first
         parent_event = StatusEvent(
             server="root_agent",
@@ -115,15 +98,13 @@ class TestStatusBusHierarchy:
         )
         await status_bus.publish(child_event)
         
-        # Check parent metadata (should be updated with child count)
+        # Check parent metadata
         assert parent_event.parent_id == "main"
         assert parent_event.depth_level == 1
         
         # Check child metadata
         assert child_event.parent_id == "main_001"
         assert child_event.depth_level == 2
-        assert child_event.child_count == 0
-        assert child_event.is_leaf is True
     
     @pytest.mark.asyncio
     async def test_publish_without_request_id(self, status_bus):
@@ -139,8 +120,6 @@ class TestStatusBusHierarchy:
         # Hierarchy fields should remain at defaults
         assert event.parent_id is None
         assert event.depth_level == 0
-        assert event.child_count == 0
-        assert event.is_leaf is True
 
 
 class TestSSEHierarchy:
@@ -149,9 +128,6 @@ class TestSSEHierarchy:
     @pytest.mark.asyncio
     async def test_sse_includes_tree_metadata(self, status_bus, sse_handler, sse_queue):
         """Test that SSE events include tree metadata."""
-        # Clear tree builder state
-        get_tree_builder().clear()
-        
         status_bus.add_handler(sse_handler)
         
         await status_bus.publish(StatusEvent(
@@ -167,15 +143,10 @@ class TestSSEHierarchy:
         tree_data = sse_event["tree"]
         assert tree_data["parent_id"] == "main"
         assert tree_data["depth_level"] == 1
-        assert tree_data["child_count"] == 0
-        assert tree_data["is_leaf"] is True
     
     @pytest.mark.asyncio
     async def test_sse_hierarchical_events(self, status_bus, sse_handler, sse_queue):
         """Test SSE events for hierarchical structure."""
-        # Clear tree builder state
-        get_tree_builder().clear()
-        
         status_bus.add_handler(sse_handler)
         
         # Publish hierarchical events
@@ -222,9 +193,6 @@ class TestPublishStatusHierarchy:
     @pytest.mark.asyncio
     async def test_publish_status_with_hierarchy(self, sse_queue):
         """Test that publish_status function works with hierarchy."""
-        # Clear tree builder state
-        get_tree_builder().clear()
-        
         # Add SSE handler to global bus
         handler = SSEStatusHandler(sse_queue)
         get_status_bus().add_handler(handler)
@@ -264,9 +232,6 @@ class TestHierarchyIntegrationEdgeCases:
     @pytest.mark.asyncio
     async def test_out_of_order_events(self, status_bus):
         """Test that out-of-order events still build correct hierarchy."""
-        # Clear tree builder state
-        get_tree_builder().clear()
-        
         # Publish child before parent
         child_event = StatusEvent(
             server="worker",
@@ -314,4 +279,3 @@ class TestHierarchyIntegrationEdgeCases:
             # Should have some reasonable defaults
             assert event.parent_id is not None or event.request_id == request_id
             assert event.depth_level >= 0
-            assert event.child_count >= 0

@@ -172,6 +172,19 @@ def test_a_link_names_another_guide_by_its_id_or_its_file(plugins, target):
     assert Library([root]).resolve("scarabhive", target) == ("guided", "main")
 
 
+def test_a_button_that_names_a_missing_page_falls_back_and_the_page_says_so(plugins):
+    root, plugin = plugins
+    plugin("guided", guide='@database "Guided"\n@node main "Guided"\n@endnode\n@node two "Two"\n@next missing\n'
+                           "@prev gone\n@toc lost\n@index nowhere\n@endnode\n@node three \"Three\"\n@endnode")
+
+    page = Library([root]).page("guided", "two")
+
+    assert {name: target and target["node"] for name, target in page["nav"].items()} == {
+        "contents": "main", "index": "index", "prev": "main", "next": "three"}
+    assert page["problems"] == ["@toc 'lost' leads nowhere", "@index 'nowhere' leads nowhere",
+                                "@prev 'gone' leads nowhere", "@next 'missing' leads nowhere"]
+
+
 def test_previous_and_next_follow_the_file_unless_a_node_names_them(plugins):
     root, plugin = plugins
     plugin("guided", guide='@node main "M"\n@endnode\n@node two "T"\n@endnode\n@node three "3"\n@prev main\n@endnode')
@@ -693,6 +706,24 @@ def test_a_readme_opens_its_docs_in_the_viewer_and_keeps_the_rest_as_text(plugin
     for file in ("secrets.env", "schema.yaml", "../other/x.md", "docs/missing.md"):
         with pytest.raises(KeyError):
             library.page("docs", file=file)
+
+
+def test_a_readme_reaches_files_with_umlauts_and_spaces_in_their_names(plugins):
+    root, plugin = plugins
+    folder = plugin("names", readme="[a](docs/übersicht.md) [b](<docs/My File.md>) ![c](docs/bild_ü.png) "
+                                     "[d](docs/My%20File.md) [e](docs/x.md%00) [f](%2e%2e/%2Fetc/passwd)\n")
+    (folder / "docs").mkdir()
+    for name in ("übersicht.md", "My File.md"):
+        (folder / "docs" / name).write_text("# Found", encoding="utf-8")
+    (folder / "docs" / "bild_ü.png").write_bytes(PNG)
+    library = Library([root])
+
+    html = markup(library.page("names", "main"))
+
+    assert 'data-file="docs/übersicht.md">a</a>' in html and 'data-file="docs/My File.md">b</a>' in html
+    assert 'data-file="docs/My File.md">d</a>' in html and "<a>e</a>" in html and "<a>f</a>" in html
+    assert 'path=docs%2Fbild_%C3%BC.png"' in html
+    assert "<h1>Found</h1>" in markup(library.page("names", file="docs/übersicht.md"))
 
 
 @pytest.mark.parametrize("path", ["//evil.example/share/x.png", "\\\\evil.example\\share\\x.png", "C:/x.png",

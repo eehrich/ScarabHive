@@ -7,13 +7,13 @@ import math
 import os
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from itertools import islice
 from pathlib import Path
 from typing import Any, Callable, Deque, Dict, Iterator, List, NamedTuple, Optional, Set, Tuple
 
 from agent_system.llm.message_roles import ASSISTANT, opens_a_turn, role_of
 from agent_system.utils.fields import field_of
+from agent_system.utils.timeutil import parse_iso_utc
 
 from .index_records import content_digest
 
@@ -354,14 +354,5 @@ def _last_answer(messages: List[Any]) -> Optional[float]:
 
 def _message_time(message: Any) -> Optional[float]:
     """Wall-clock seconds of a message's timestamp (the loop stamps in UTC)."""
-    stamp = field_of(message, "timestamp")
-    if isinstance(stamp, str):
-        try:
-            stamp = datetime.fromisoformat(stamp)
-        except ValueError:
-            return None
-    if stamp is None or not hasattr(stamp, "timestamp"):
-        return None
-    if stamp.tzinfo is None:
-        stamp = stamp.replace(tzinfo=timezone.utc)
-    return stamp.timestamp()
+    stamp = parse_iso_utc(field_of(message, "timestamp"))
+    return stamp.timestamp() if stamp else None

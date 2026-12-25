@@ -281,3 +281,14 @@ def test_comfyui_panel(results, name):
 
 def test_the_page_runs_exactly_the_expected_checks(results):
     assert sorted(results) == sorted(EXPECTED)
+
+
+def test_a_job_whose_start_cannot_be_read_is_listed_without_a_duration():
+    """One such row must not take the whole list with it."""
+    from plugins.comfyui.web_endpoints import job_row
+
+    job = {"prompt_id": "p", "workflow_id": "w", "status": "running", "submitted_at": "yesterday"}
+    now = datetime(2026, 1, 1, 12, tzinfo=timezone.utc)
+
+    assert job_row(job, now)["seconds"] is None
+    assert job_row({**job, "started_at": "2026-01-01T11:59:00"}, now)["seconds"] == 60  # no zone: UTC

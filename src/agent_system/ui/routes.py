@@ -106,11 +106,12 @@ def _plugin_ui(auth_config, key: str, parse: Callable[[str, Any], Any]) -> list[
 @router.get("/api/ui/catalog")
 async def catalog(request: Request):
     """Every panel this viewer may open, with the categories they are in."""
-    return catalog_for(request, await viewer_role(request))
+    return await asyncio.to_thread(catalog_for, request, await viewer_role(request), guides=True)
 
 
-def catalog_for(request: Request, role: str) -> dict[str, Any]:
-    """The catalogue as a viewer of ``role`` gets it."""
+def catalog_for(request: Request, role: str, *, guides: bool = False) -> dict[str, Any]:
+    """The catalogue as a viewer of ``role`` gets it. With ``guides``, the plugins' panels name theirs: that reads every
+    plugin's folder, so not on the event loop."""
     from agent_system.utils.memory_profiling import MEMORY_PROFILING_ENABLED
     from agent_system.utils.profiling import PROFILING_ENABLED
 
@@ -121,9 +122,10 @@ def catalog_for(request: Request, role: str) -> dict[str, Any]:
         memory_profiling_enabled=MEMORY_PROFILING_ENABLED,
     )
     plugins = plugin_panels(config.auth)
-    guides = panel_guides(config, [panel.id for panel in plugins])
-    for panel in plugins:
-        panel.help = guides.get(panel.id, "")
+    if guides:
+        guide_of = panel_guides(config, [panel.id for panel in plugins])
+        for panel in plugins:
+            panel.help = guide_of.get(panel.id, "")
     return build_catalog(role, core, plugins, plugin_widgets(config.auth))
 
 
@@ -192,9 +194,8 @@ async def user_view(request: Request) -> dict[str, Any]:
 async def set_user_view(request: Request, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     """An admin releases panels to users."""
     username = await _admin(request)
-    available = [panel["id"] for panel in catalog_for(request, "user")["panels"]]
     try:
-        return await asyncio.to_thread(views_store(request).set_user_view, body.get("panels"), available,
+        return await asyncio.to_thread(views_store(request).set_user_view, body.get("panels"), _user_panels(request),
                                        username or "owner")
     except ViewError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
