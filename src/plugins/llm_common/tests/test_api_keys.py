@@ -55,6 +55,8 @@ def test_known_and_local_hosts_get_their_variable(url, var):
     "https://evilapi.openai.com/v1",            # the known host as a suffix without a dot
     "https://api.openai.com@evil.example/v1",   # userinfo, the real host follows the @
     "https://gw.example.com/openrouter.ai/v1",  # the known host only in the path
+    "http://evil\u3002example/v1",              # httpx reads the ideographic full stop as a dot
+    "http://xn--a/v1",                          # no name IDNA allows
     "http://100.64.1.1/v1",                     # CGNAT is a carrier's, not ours
     "http://[::ffff:8.8.8.8]/v1",               # v4-mapped public address
     # Integer and hex spellings: the resolver reads both as 8.8.8.8, and the

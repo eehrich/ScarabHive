@@ -43,6 +43,9 @@ OPENROUTER_CREDITS = '{"error": {"message": "Insufficient credits. Add more usin
     # a day's quota comes with a short wait, too, after which it is still spent
     (GOOGLE_PER_DAY.replace("details.", "details. Please retry in 36.2s."), True),
     ("You have used all available credits or reached your monthly spending limit.", True),   # xAI wording
+    # the type of every 429 of Anthropic's names no limit
+    ('{"type": "error", "error": {"type": "rate_limit_error", "message": "You have reached your usage limits."}}', True),
+    ('{"type": "error", "error": {"type": "rate_limit_error", "message": "Error"}}', False),
     ("", False),
     (None, False),
 ])

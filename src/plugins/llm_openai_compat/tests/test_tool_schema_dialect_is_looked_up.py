@@ -39,7 +39,7 @@ def chat_tools(dialect: str | None) -> list:
     payload: dict = {}
     client = HTTPXOpenAIClient(model="some/model", api_key="test-key", base_url=OPENROUTER,
                               tool_schema_dialect=dialect)
-    client._apply_tool_fields(payload, json.loads(json.dumps(TOOLS)), [])
+    client._apply_tool_fields(payload, json.loads(json.dumps(TOOLS)))
     return payload["tools"]
 
 

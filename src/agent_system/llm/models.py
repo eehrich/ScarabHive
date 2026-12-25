@@ -301,10 +301,9 @@ class ChatMessage(BaseModel):
     thinking_blocks: Optional[List[Dict[str, Any]]] = None
     # Model that produced them. A record, not a filter: another Claude model accepts them, so a fallback sends them too.
     thinking_model: Optional[str] = None
-    # OpenRouter backend that served this turn, by its display name. The run's next request puts it first in
-    # provider.order: it holds the prompt cache and is the only one that can verify replayed encrypted reasoning
-    # (llm_openai_compat.openrouter_routing). A switch of model needs no reset, because the pin only reorders the new
-    # model's own backends. Never sent.
+    # OpenRouter backend that served this turn, by its display name. The run's next request to the same model goes to it
+    # alone: it holds the prompt cache and is the only one that can verify replayed encrypted reasoning
+    # (llm_openai_compat.openrouter_routing). Never sent.
     served_by: Optional[str] = None
     # Fingerprint of the tool list the request behind this answer carried. Claude 5.x binds its thinking to that list;
     # another one later unbinds it (llm_loop.fallback). Never sent.

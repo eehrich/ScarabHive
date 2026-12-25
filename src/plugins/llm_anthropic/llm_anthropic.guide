@@ -7,8 +7,8 @@
 @{h1}Anthropic LLM provider
 
 This plugin lets agents talk to Claude through Anthropic's own Messages API,
-using the official @{tt}anthropic@{utt} SDK, and runs Claude requests through
-the Message Batches API. It is an LLM provider plugin: it has no tools, no
+over plain HTTP without an SDK, and runs Claude requests through the Message
+Batches API. It is an LLM provider plugin: it has no tools, no
 hooks and no panel. You use it by writing @{tt}provider: anthropic@{utt} in a
 model entry of @{tt}config/llm.yaml@{utt}; agents reach that entry through a
 profile.
@@ -54,12 +54,12 @@ Key | Default | What the client does with it
 provider | -- | anthropic
 model | -- | the model id sent to the API
 api_key | ANTHROPIC_API_KEY | without either, building the client fails ("ANTHROPIC_API_KEY is required when provider=anthropic"); the variable serves api.anthropic.com only, an entry with another base_url names its key
-base_url | the SDK's: ANTHROPIC_BASE_URL, else https://api.anthropic.com | the endpoint, without /v1
+base_url | ANTHROPIC_BASE_URL, else https://api.anthropic.com | the endpoint, without /v1
 context_window | 200000 | only reported to the core (compaction, context sizing), never sent
 request_timeout | 180 | seconds; see @{" Timeouts and streaming " link timeouts}
 max_tokens | 8192 | output cap, always sent; 0 also means 8192
 temperature | none | sent when set -- except to a model that thinks (thinking on, or an adaptive one)
-include_thoughts | false | asks for thinking on tool calls (see @{" Thinking " link thinking})
+include_thoughts | false | asks for thinking (see @{" Thinking " link thinking})
 thinking_level | none | output_config.effort: low, medium, high, xhigh or max; another value is not sent
 thinking_request_shape | adaptive | adaptive or budget: the form of the thinking request
 thinking_budget | 8192 | budget_tokens, only with thinking_request_shape: budget
@@ -101,18 +101,18 @@ llm_system:
 
 @{h2}Streaming or not
 
-The client always streams on the wire for the agent's calls: with
+The client always streams on the wire: with
 @{tt}capabilities.streaming: false@{utt} the agent server waits for the whole
 answer instead of showing it as it arrives, but the request underneath is the
-same stream. Only @{tt}chat()@{utt} -- a plain text call without tools, which
-the @{" LLM router " link llm_router/main} and other helpers use -- sends one
-non-streamed request.
+same stream. So is that of @{tt}chat()@{utt}, the plain text call without
+tools which the @{" LLM router " link llm_router/main} and other helpers use. A
+server that answers with a whole message instead is read as well.
 
 @{h2}The timeout
 
-@{tt}request_timeout@{utt} (default 180 s) is handed to the SDK as one number,
-so it is the connect, read, write and pool timeout at once. While streaming,
-read means the longest gap between two pieces of the stream. The API sends
+@{tt}request_timeout@{utt} (default 180 s) is the longest gap between two
+pieces of the stream, the wait for the first one included; a connection has
+30 s to stand. The API sends
 keep-alive pings during long pauses, which reset it; a model thinking for
 minutes without visible output is therefore not cut, but neither is an
 upstream that only pings. @{tt}httpx_timeouts@{utt} and the system's
@@ -123,22 +123,22 @@ upstream that only pings. @{tt}httpx_timeouts@{utt} and the system's
 A cancelled run ends the stream at once, also while nothing but pings
 arrives -- the pause of a model thinking with its text omitted is not billed
 to the end. The cancellation reaches the agent as a cancellation, never as an
-answer. @{tt}chat()@{utt} is watched the same way while its request is out.
+answer.
 
 @{h2}How a stream ends
 
-An answer is handed over when the SDK has assembled the final message: its
-text, tool calls, thinking blocks with their signatures, usage and stop
-reason. A stream that breaks off before (dropped connection, read timeout,
-an error event from the API) is retried from scratch, see
-@{" Retries " link retries}.
+An answer is handed over at its @{tt}message_stop@{utt}: text, tool calls,
+thinking blocks with their signatures, usage and stop reason. A stream that
+breaks off before its stop reason (dropped connection, read timeout, an error
+event from the API) is retried from scratch, see @{" Retries " link retries}.
+One that merely ends there is handed over with the finish reason
+@{tt}incomplete_stream@{utt}, and the agent loop asks once more.
 @endnode
 
 @node retries "Retries"
 @{h1}Retries
 
-The SDK's own retries are off; the client retries itself. Every retry is
-reported to the post_llm_response hooks as its own row (@{tt}[RETRY n/m]
+Every retry is reported to the post_llm_response hooks as its own row (@{tt}[RETRY n/m]
 ...@{utt}, finish reason @{tt}retry@{utt}) and as a status line in the chat.
 A cancelled run interrupts every wait. A retry starts from scratch: when the
 caller has already received deltas of the failed attempt, the stream first
@@ -147,19 +147,21 @@ what it has shown of that attempt.
 
 @{table}
 What happened | What the client does
-HTTP 429, or a rate_limit_error event in the stream | up to 2 retries; wait: the retry-after header's seconds, else 60 s, plus 0-50 % jitter (a value that is no wait -- negative, inf, nan -- counts as none). A retry-after above 60 s is not slept: LLMRateLimitError at once with that retry_after, so the server blocks the model and falls back. After the retries: LLMQuotaExhaustedError if the message says "quota" or "exhausted", else LLMRateLimitError
-HTTP 5xx (529 overloaded included), or an overloaded_error / api_error event in the stream | up to 3 retries after 2 s, 4 s, 8 s, then LLMServerError
-connection error, read timeout, a stream that drops or a damaged TLS record (a raw ssl.SSLError) | up to 3 retries after 2 s, 4 s, 8 s, then LLMConnectionError
+HTTP 429, or a rate_limit_error event in the stream | 2 retries after the wait it asks for (retry-after, or one named in the text), else after 60 s; up to a quarter more, so that agents refused together do not return together. Then LLMRateLimitError
+429 naming a wait over 60 s | LLMRateLimitError at once, with that wait as retry_after, so the server blocks the model and falls back
+429 of a spent quota | LLMQuotaExhaustedError at once
+HTTP 5xx (529 overloaded included), or an overloaded_error / api_error event in the stream | 3 retries after 2 s, 4 s, 8 s, then LLMServerError
+connection error, read timeout, a dropped stream, a damaged TLS record | 3 retries after 2 s, 4 s, 8 s, then LLMConnectionError
+a 200 that is no message | the same, then LLMServerError
+400 that names a thinking block of a changed conversation | once more at once without it, see @{" Thinking " link thinking}; it costs none of the retries
 a certificate that fails verification, a URL without a scheme | no retry: LLMConnectionError at once
 any other 4xx | no retry: httpx.HTTPStatusError
 @{body}
 
 All retries share one attempt counter: at most four attempts in all, and a
 429 is retried only while fewer than three attempts have been made. The counts
-are fixed by the provider (max_retries 3, rate limit 2); no entry key changes
-them.
-
-@{tt}chat()@{utt} makes a single attempt; its failures are typed the same way.
+are fixed by the provider; no entry key changes them. @{tt}chat()@{utt} retries
+in the same way.
 
 The agent server's own fallback chain (@{tt}llm_profile@{utt} with more than
 one profile) takes over where these retries end; see
@@ -171,8 +173,8 @@ one profile) takes over where these retries end; see
 
 @{h2}Asking for it
 
-@{tt}include_thoughts: true@{utt} adds a thinking request to every tool call
-(the agent's steps). @{tt}chat()@{utt} never asks for thinking. A 5.x model
+@{tt}include_thoughts: true@{utt} adds a thinking request to every call,
+@{tt}chat()@{utt} included. A 5.x model
 thinks all the same: without the field it thinks adaptively, so
 @{tt}include_thoughts: false@{utt} does not switch thinking off there.
 @{tt}thinking_level@{utt} sets how much it thinks (@{tt}output_config.effort@{utt}).
@@ -282,8 +284,7 @@ invalidates the conversation's cache.
 @{h1}Usage, cost and the hooks
 
 Each request is reported to the @{tt}pre_llm_request@{utt} hooks before it
-is sent, and to the @{tt}post_llm_response@{utt} hooks when it ends --
-@{tt}chat()@{utt} as well as the agent's tool calls. The message debugger,
+is sent, and to the @{tt}post_llm_response@{utt} hooks when it ends. The message debugger,
 the OpenTelemetry chat span and the cost figures are built from these reports
 (@{" Hooks " link scarabhive/hooks},
 @{" The capture hooks " link message_debugger/hooks},
@@ -292,10 +293,10 @@ the OpenTelemetry chat span and the cost figures are built from these reports
 
 @{h2}What the hooks see
 
-The pre_llm_request report carries the request as sent to the SDK: model,
-messages, system, tools, max_tokens, thinking, output_config -- with its
-cache markers. Provider @{tt}anthropic@{utt}, the endpoint as url,
-@{tt}is_streaming@{utt} true for tool calls and false for @{tt}chat()@{utt}.
+The pre_llm_request report carries the body as it was sent, cache markers
+included. Provider @{tt}anthropic@{utt}, the endpoint as url;
+@{tt}is_streaming@{utt} says whether the caller receives the deltas, not how
+the request travels.
 
 @{h2}One report per ending
 
@@ -303,17 +304,14 @@ cache markers. Provider @{tt}anthropic@{utt}, the endpoint as url,
 The request ended with | post_llm_response carries
 an answer | usage, finish reason
 a retry | an error @{tt}[RETRY n/m] ...@{utt}, finish reason retry, no usage
-a refusal after the retries | the error (@{tt}HTTP 400: ...@{utt}, @{tt}Rate limit: ...@{utt}, @{tt}HTTP 529: ...@{utt}, @{tt}Network/protocol error: ...@{utt}), no usage
-a cancellation while the request was out | the error @{tt}Request cancelled during streaming@{utt} (or @{tt}cancelled@{utt} when the run's task itself was cancelled)
-a cancellation during a retry wait | the error @{tt}Request cancelled during retry wait@{utt}, after the retry's row
-a cancellation before it was sent | the error @{tt}Request cancelled by user@{utt}
-a stream the caller stopped reading | the error @{tt}stream abandoned by the caller@{utt}
+a refusal or a lost connection after the retries | the error (@{tt}HTTP 400: ...@{utt}, @{tt}Rate limit exceeded: ...@{utt}, @{tt}Network/protocol error: ...@{utt}, ...), and the usage as far as it had arrived
+a cancellation | the error @{tt}Request cancelled ...@{utt} (or @{tt}cancelled@{utt} when the run's task itself was cancelled), and the usage as far as it had arrived
+a stream the caller stopped reading | the error @{tt}stream abandoned by the caller@{utt}, and the usage as far as it had arrived
 anything unexpected | the exception's text
 @{body}
 
-A cancelled stream is billed for what the model generated, but its usage
-comes with the final message, so the report has none: the tokens of a
-cancelled call are missing from the figures.
+The counts of the input come first in a stream, those of the output last: the
+report of a cancelled stream names what went in, not all that is billed.
 
 @{h2}The usage
 
@@ -340,23 +338,23 @@ cost of its own.
 
 What reaches the agent server when a request cannot be answered. The server
 decides from the type whether to fall back to the next profile of the chain
-(@{" Writing an agent " link scarabhive/agentdev}); none of the SDK's own
-exceptions is such a type, so the client translates them.
+(@{" Writing an agent " link scarabhive/agentdev}).
 
 @{table}
 Raised | When
 LLMRateLimitError | 429 after the retries, with a retry_after; marked retried when the client waited on a 429 itself, so the agent loop skips its own short retry
-LLMQuotaExhaustedError | the same, with "quota" or "exhausted" in the message. Unverified: an exhausted credit balance is said to come as a 400 invalid_request_error ("Your credit balance is too low"), which is raised as httpx.HTTPStatusError, not as this; no such answer has been seen here
+LLMQuotaExhaustedError | a 429 of a spent quota, at once.
 LLMServerError | 5xx or an overload/api error event after the retries; its status is the HTTP status, 529 for an overload event inside a stream
-httpx.HTTPStatusError | any other 4xx; the message is @{tt}HTTP <status>: <the API's message>@{utt}. 401 to 404 make the server block this model for every agent for a while
+httpx.HTTPStatusError | any other 4xx, and a redirect, which is not followed with the key; the message is @{tt}HTTP <status>: <what the API answered>@{utt}. 401 to 404 make the server block this model for every agent for a while. A 400 over an empty credit balance counts as 402
 LLMConnectionError | connection error, timeout or dropped stream after the retries; a failed certificate at once
 asyncio.CancelledError | the run was cancelled
 StructuredOutputUnsupported | a response format this entry cannot send, refused before the request
 ValueError at build time | no API key; an unknown thinking_request_shape or reasoning_details_mode; thinking with the budget form whose budget is not below max_tokens
 @{body}
 
-An error event of another kind inside a stream (an invalid request found
-mid-way) is raised as httpx.HTTPStatusError with the stream's status 200.
+An error event inside a stream counts as the HTTP status its type has outside
+one: @{tt}overloaded_error@{utt} is a 529, @{tt}invalid_request_error@{utt} a
+400.
 
 @{h2}Stop reasons
 
@@ -415,18 +413,20 @@ lowered.
 Images a tool returned follow as a user message. An entry without a
 @{tt}capabilities@{utt} block sends them; one with a block but without
 @{tt}image_input: true@{utt} replaces them by a text note. Images in the
-user's own messages are always sent.
-@{bullet}Audio and video parts are dropped; text files become text blocks
-starting @{tt}[File: <name>]@{utt}.
-@{bullet}Arguments of an earlier tool call that are not valid JSON are
-repaired for the replay, else sent as @{tt}{}@{utt}. The arguments of a new
-call reach the agent exactly as the model sent them.
+user's own messages are always sent. An image over 5 MB as base64 text or over
+3000 pixels a side goes out smaller, with a line that says so; one that is no
+image leaves a note.
+@{bullet}Audio and video parts leave a note that names them; text files become
+text blocks starting @{tt}[File: <name>]@{utt}.
+@{bullet}Arguments of an earlier tool call that are no JSON object go back as
+@{tt}{}@{utt}. The arguments of a new call reach the agent exactly as the
+model sent them.
 
 @{h2}Tools
 
-Tool schemas are sent as @{tt}input_schema@{utt} with
-@{tt}additionalProperties@{utt}, @{tt}examples@{utt}, @{tt}$schema@{utt} and
-@{tt}$id@{utt} removed; every other constraint (minimum, pattern, enum,
+Tool schemas are sent as @{tt}input_schema@{utt} without
+@{tt}examples@{utt}, @{tt}$schema@{utt}, @{tt}$id@{utt} and an
+@{tt}additionalProperties@{utt} that is no schema; every other constraint (minimum, pattern, enum,
 oneOf ...) stays. A tool without parameters gets an empty object schema. The
 model chooses freely whether to call a tool.
 
@@ -456,16 +456,13 @@ provides_batch | anthropic
 
 @{h2}Dependencies
 
-The @{tt}anthropic@{utt} SDK, at least 0.77.0 (the first version that takes
-@{tt}output_config@{utt}) and below 1.0 (1.x is untested here); it is imported when the first client is built, so
-a missing package fails there with the plugin named. @{tt}httpx@{utt} comes
-with it.
+None of its own: the client speaks HTTP through @{tt}httpx@{utt}, which the
+core brings.
 
 @{h2}TLS
 
-With the app's @{tt}network.ssl_verify: false@{utt} the client uses its own
-HTTP connection without certificate checks, for TLS-intercepting proxies. The
-batch backend follows it, too.
+With the app's @{tt}network.ssl_verify: false@{utt} the client checks no
+certificates, for TLS-intercepting proxies. The batch backend follows it, too.
 
 @{h2}Where things live
 

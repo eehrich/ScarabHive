@@ -1,8 +1,8 @@
-# Anthropic Claude: chat over the SDK, message batches over plain HTTP.
+# Anthropic Claude: chat and message batches over plain HTTP.
 [plugin]
 name = "llm_anthropic"
 version = "1.0.0"
-description = "Anthropic Claude LLM provider (SDK client + message batch backend)"
+description = "Anthropic Claude LLM provider (chat client + message batch backend)"
 author = "AgentSystem"
 type = ["llm-provider"]
 provides = ["anthropic"]
@@ -11,6 +11,4 @@ provides_batch = ["anthropic"]
 default_base_url = { anthropic = "https://api.anthropic.com" }
 requires = { agent_system = ">=0.6.0" }
 plugins = ["llm_common"]
-# 0.77.0: the first SDK whose messages.create and stream take output_config (structured output).
-# <1: 1.x moves to httpx2; untested here.
-dependencies = ["anthropic>=0.77.0,<1"]
+dependencies = []

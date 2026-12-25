@@ -12,6 +12,8 @@ import socket
 from typing import Optional
 from urllib.parse import urlparse
 
+import httpx
+
 #: Hostname (or parent domain) -> the environment variable that serves it. Compared with the parsed hostname: a path may
 #: name another host.
 _HOST_KEYS = {
@@ -24,6 +26,14 @@ _HOST_KEYS = {
 }
 #: A local server of the OpenAI format (LM Studio, vLLM, llama.cpp) usually ignores the key, and it stays in the network.
 _LOCAL_KEY_VAR = "OPENAI_API_KEY"
+
+
+def _hostname(url: Optional[str]) -> str:
+    """The host as the client will connect to it: httpx reads some signs as a dot. "" without one."""
+    try:
+        return httpx.URL(url or "").host.lower()
+    except (httpx.InvalidURL, UnicodeError):  # the second for a name IDNA does not allow
+        return ""
 
 
 #: IPv6 "local" is spelled out: ``is_private`` also covers 6to4 (2002::/16)
@@ -59,7 +69,7 @@ def _is_local(hostname: str) -> bool:
 
 def key_var_for(base_url: str) -> Optional[str]:
     """Environment variable that serves this endpoint, or None if none does."""
-    hostname = (urlparse(base_url or "").hostname or "").lower()
+    hostname = _hostname(base_url)
     if not hostname:
         return None
     return remote_key_var(base_url) or (_LOCAL_KEY_VAR if _is_local(hostname) else None)
@@ -68,7 +78,7 @@ def key_var_for(base_url: str) -> Optional[str]:
 def remote_key_var(base_url: Optional[str]) -> Optional[str]:
     """The variable resolve_api_key falls back to for a known remote host (openrouter.ai, ...); None for a local one,
     whose need of a key depends on the client, and for a host no variable serves."""
-    hostname = (urlparse(base_url or "").hostname or "").lower()
+    hostname = _hostname(base_url)
     for host, var in _HOST_KEYS.items():
         if hostname == host or hostname.endswith("." + host):
             return var
@@ -82,8 +92,7 @@ def targets_openai(base_url: Optional[str]) -> bool:
     """
     if not (base_url or "").strip():
         return True
-    hostname = (urlparse(base_url).hostname or "").lower()
-    return f".{hostname}".endswith(".api.openai.com")
+    return f".{_hostname(base_url)}".endswith(".api.openai.com")
 
 
 def shown_url(url: str) -> str:
@@ -116,7 +125,7 @@ def resolve_api_key(
     api_key = clean_key(api_key, f"api_key of the model entry (provider={provider})")
     if api_key:
         return api_key, effective_url
-    hostname = (urlparse(effective_url).hostname or "").lower()
+    hostname = _hostname(effective_url)
     # A url without a scheme has no hostname, and "" would pass as local.
     if not local_fallback and hostname and _is_local(hostname):
         return "", effective_url

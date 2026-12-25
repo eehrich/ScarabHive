@@ -7,6 +7,8 @@ from __future__ import annotations
 import os
 from types import SimpleNamespace
 
+import pydantic
+
 from agent_system.api import page_routes
 from agent_system.utils import yaml_io
 
@@ -90,3 +92,9 @@ def test_package_versions_are_found_once_and_each_answer_has_its_own_copy(tmp_pa
     assert page_routes._package_versions() is page_routes._package_versions()
     first["fastapi"] = "changed by a caller"
     assert _health(config)["packages"]["fastapi"] != "changed by a caller"
+
+
+def test_a_package_that_is_not_installed_hides_no_other(monkeypatch):
+    monkeypatch.setattr(page_routes, "_KEY_PACKAGES", ("no-such-package", *page_routes._KEY_PACKAGES))
+    versions = page_routes._package_versions.__wrapped__()
+    assert "no-such-package" not in versions and versions["pydantic"] == pydantic.VERSION

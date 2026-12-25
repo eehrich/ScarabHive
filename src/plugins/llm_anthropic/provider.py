@@ -7,10 +7,8 @@ from typing import Optional, TYPE_CHECKING
 from plugins.llm_common.api_keys import remote_key_var, resolve_api_key
 from plugins.llm_common.model_dialects import warn_unwired
 
-from .anthropic_client import AnthropicAsyncClient
+from .anthropic_client import ANTHROPIC_URL, AnthropicAsyncClient
 
-#: Anthropic's own endpoint, without the version: the SDK adds it.
-ANTHROPIC_URL = "https://api.anthropic.com"
 #: The ``output_config.effort`` levels the Messages API takes.
 ANTHROPIC_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
@@ -35,9 +33,7 @@ def _api_key(cfg: "LLMModelConfig") -> str:
 def build_anthropic(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None) -> "LLMClient":
     api_key = _api_key(cfg)
 
-    # thinking_level is output_config.effort here. A level Anthropic does not
-    # know (an llm_params "*" overlay meant for another provider) is a 400 on
-    # every call: dropped, and said so.
+    # A level Anthropic does not know, set for a whole fallback chain, would be refused in every call.
     effort = cfg.thinking_level
     if effort and effort not in ANTHROPIC_EFFORTS:
         logger.warning(
@@ -48,17 +44,13 @@ def build_anthropic(cfg: "LLMModelConfig", ssl_verify: Optional[bool] = None) ->
     warn_unwired(cfg, provider="anthropic", logger=logger,
                  wired=("reasoning_details_mode", "thinking_request_shape", "enable_prompt_caching"))
 
-    # Only forward temperature when configured: a None would override
-    # provider-side defaults.
-    temp_kw = {} if cfg.temperature is None else {"temperature": cfg.temperature}
     return AnthropicAsyncClient(
         ssl_verify=ssl_verify,
         model=cfg.model,
-        **temp_kw,
+        temperature=cfg.temperature,
         api_key=api_key,
         base_url=cfg.base_url,
-        # Set in the entry, not merely present: both fields have model defaults
-        # (32768, 120), and truthiness left this route's own unreachable.
+        # Both fields have defaults of their own, so only what the entry sets counts.
         context_window=(cfg.context_window if "context_window" in cfg.model_fields_set
                         and cfg.context_window else 200000),
         request_timeout=(cfg.request_timeout if "request_timeout" in cfg.model_fields_set

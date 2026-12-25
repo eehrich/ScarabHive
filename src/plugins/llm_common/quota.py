@@ -14,8 +14,9 @@ from typing import Optional
 
 __all__ = ["quota_exhausted"]
 
-#: A link names no limit: Google links ".../rate-limits" from every quota message.
-_URL = re.compile(r"https?://\S+")
+#: What names no limit: a link (Google's ".../rate-limits" in every quota message), and the type of every 429 of
+#: Anthropic's API.
+_NO_LIMIT = re.compile(r"https?://\S+|rate_limit_error")
 #: A throttle, whatever else the text says.
 _THROTTLE = re.compile(
     r"per[-_\s]?minute|perminute|rate[-_\s]?limit|too[-_\s]?many[-_\s]?requests|rate increased too quickly"
@@ -40,7 +41,7 @@ def quota_exhausted(text: str, wait: Optional[float] = None) -> bool:
 
     *wait* is what the answer asks for outside its text (``Retry-After``), in seconds.
     """
-    plain = _URL.sub(" ", str(text or ""))
+    plain = _NO_LIMIT.sub(" ", str(text or ""))
     if _THROTTLE.search(plain):
         return False
     if _PER_DAY.search(plain):

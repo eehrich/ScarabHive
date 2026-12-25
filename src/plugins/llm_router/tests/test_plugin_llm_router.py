@@ -159,7 +159,7 @@ async def test_a_cancel_the_user_did_not_ask_for_ends_the_tool(router):
     (NetworkConfig(), True), (NetworkConfig(ssl_verify=False), False), (NetworkConfig(ssl_verify=True), True)])
 def test_certificates_are_checked_unless_the_config_says_no(mock_system_config, monkeypatch, network, verified):
     built = {}
-    monkeypatch.setattr("agent_system.llm.factory.create_llm_from_profile",
+    monkeypatch.setattr("plugins.llm_router.server.create_llm_from_profile",
                         lambda config, profile, ssl_verify=None: built.update({profile: ssl_verify}))
     mock_system_config.llm_system, mock_system_config.network = CONFIG.llm_system, network
     LLMRouterServer("llm_router", mock_system_config, ToolServerConfig(type="llm_router"))._make_client("fast")

@@ -152,14 +152,9 @@ def _openai(caps=None) -> list[tuple[str, str]]:
 
 
 def _anthropic(caps=None) -> list[tuple[str, str]]:
-    from unittest.mock import MagicMock, patch
-    with patch("anthropic.AsyncAnthropic") as sdk:
-        sdk.return_value = MagicMock()
-        from plugins.llm_anthropic.anthropic_client import AnthropicAsyncClient
-        client = AnthropicAsyncClient(model="claude-sonnet-4-5", api_key="k",
-                                      capabilities=caps)
-    _system, messages = client._convert_messages(history())
-    return [(m.get("role", "?"), _text_of(m.get("content"))) for m in messages]
+    from plugins.llm_anthropic.anthropic_client import AnthropicAsyncClient
+    client = AnthropicAsyncClient(model="claude-sonnet-4-5", api_key="k", capabilities=caps)
+    return [(m.get("role", "?"), _text_of(m.get("content"))) for m in client.request_body(history(), [])["messages"]]
 
 
 def _gemini(caps=None) -> list[tuple[str, str]]:
@@ -489,25 +484,17 @@ def _cache_marked(content) -> bool:
 
 
 def test_the_anthropic_payload_never_marks_the_note():
-    """Driven through _convert_messages, which is where the breakpoint is set.
-
-    The note is lowered to a user turn inside that same function, so a guard
-    that only knows the `developer` role sees nothing -- exactly how this went
-    wrong the first time. The order is what makes it hold: markers first,
-    rung last.
-    """
-    from unittest.mock import MagicMock, patch
-    with patch("anthropic.AsyncAnthropic") as sdk:
-        sdk.return_value = MagicMock()
-        from plugins.llm_anthropic.anthropic_client import AnthropicAsyncClient
-        client = AnthropicAsyncClient(model="claude-sonnet-4-5", api_key="k",
-                                      enable_prompt_caching=True, prompt_cache_mode=None)
+    """The note is lowered to a user turn on the way, where a guard that only knows the `developer` role sees
+    nothing: markers first, rung last."""
+    from plugins.llm_anthropic.anthropic_client import AnthropicAsyncClient
+    client = AnthropicAsyncClient(model="claude-sonnet-4-5", api_key="k",
+                                  enable_prompt_caching=True, prompt_cache_mode=None)
     # the note LAST, which is where `injection_position: end` puts it
     messages = [*history(), ChatMessage(role=DEVELOPER, content=NOTE,
                                         injected_by="test.budget")]
     del messages[3]
 
-    _system, converted = client._convert_messages(messages)
+    converted = client.request_body(messages, [])["messages"]
 
     marked = [m for m in converted if _cache_marked(m.get("content"))]
     assert marked, "nothing was marked at all -- the fixture does not reach the caching branch"
@@ -756,13 +743,9 @@ def test_a_note_alone_is_still_a_conversation_anthropic():
     the input messages and wants a `user` turn first. A wake is a run's ONLY
     input, so if the lowering ran on freshly built notes rather than on the
     whole converted list, this is where it would 400."""
-    from unittest.mock import MagicMock, patch
-    with patch("anthropic.AsyncAnthropic") as sdk:
-        sdk.return_value = MagicMock()
-        from plugins.llm_anthropic.anthropic_client import AnthropicAsyncClient
-        client = AnthropicAsyncClient(model="claude-sonnet-4-5", api_key="k")
+    from plugins.llm_anthropic.anthropic_client import AnthropicAsyncClient
 
-    _system, messages = client._convert_messages(_woken_history())
+    messages = AnthropicAsyncClient(model="claude-sonnet-4-5", api_key="k").request_body(_woken_history(), [])["messages"]
 
     assert [m.get("role") for m in messages] == [USER], messages
     assert NOTE in _text_of(messages[0].get("content"))

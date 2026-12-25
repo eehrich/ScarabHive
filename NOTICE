@@ -33,7 +33,6 @@ their own respective licenses:
   - Pydantic (MIT License)
   - Uvicorn (BSD License)
   - OpenAI Python SDK (Apache 2.0)
-  - Anthropic Python SDK (MIT License)
   - Google GenAI SDK (Apache 2.0)
   - httpx (BSD License)
   - aiohttp (Apache 2.0)

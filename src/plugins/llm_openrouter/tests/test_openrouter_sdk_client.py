@@ -369,8 +369,8 @@ class TestItIsDistinguishableFromTheHttpxRoute:
         from plugins.llm_openai_compat.openai_responses_client import (
             OpenAIResponsesClient,
         )
-        assert OpenRouterSDKClient._PROVIDER == "openrouter_sdk"
-        assert OpenAIResponsesClient._PROVIDER == "openai_responses"
+        assert OpenRouterSDKClient.PROVIDER == "openrouter_sdk"
+        assert OpenAIResponsesClient.PROVIDER == "openai_responses"
 
     @needs_the_sdk
     @pytest.mark.asyncio

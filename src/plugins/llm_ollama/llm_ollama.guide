@@ -274,7 +274,7 @@ the OpenTelemetry chat span and the cost figures are built from these reports
 The request ended with | post_llm_response carries
 an answer | usage and finish reason; a blocking request also the whole response body
 a retry | an error @{tt}[RETRY n/4] ...@{utt}, finish reason retry
-a refusal | the error of the exception raised: @{tt}HTTP 404: model 'x' not found@{utt} (Ollama's own reason), @{tt}Network/protocol error: ...@{utt}, @{tt}Ollama answered 200 with a body that is no JSON: ...@{utt}
+a refusal | the error of the exception raised: @{tt}HTTP 404: @{utt} and Ollama's answer with its reason, @{tt}Network/protocol error: ...@{utt}, @{tt}Ollama answered 200 with a body that is no JSON: ...@{utt}
 an error after the 200 | @{tt}Ollama: <reason>@{utt}
 a cancel before it was sent, or while it was out | @{tt}Request cancelled by user@{utt} (@{tt}cancelled@{utt} when the run's task was cancelled)
 a cancel during a retry wait | @{tt}Request cancelled during retry wait@{utt}, after the retry's row
@@ -361,15 +361,14 @@ request always goes as a user message wrapped in note tags: a request that
 ends on a system message asks for nothing and gets nothing.
 @{bullet}Content is plain text. Images go in the message's
 @{tt}images@{utt} field as base64 -- from data URLs and base64 image parts;
-an image given as a web URL is dropped. Text files become
-@{tt}[File: name]@{utt} followed by their text. Audio and video are dropped.
+Text files become @{tt}[File: name]@{utt} followed by their text. An image
+given as a web URL, audio and video leave a note in the text that names them.
 @{bullet}Images a tool returns follow the tool result as a user message; a
 model without @{tt}image_input@{utt} gets a text note in their place.
 @{bullet}A cache breakpoint in a text (the mark a task sets for providers that
 cache on request) is removed.
-@{bullet}Tool call arguments go back as objects, as Ollama expects; a stored
-argument string that is no valid JSON is repaired if possible, else sent as
-@{tt}{}@{utt}.
+@{bullet}Tool call arguments go back as objects, as Ollama expects; what is no
+JSON object goes as @{tt}{}@{utt}.
 
 @{h2}Tools
 

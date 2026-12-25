@@ -67,7 +67,7 @@ def _responses(messages, **keys):
 
 
 def _anthropic(messages):
-    return _client("plugins.llm_anthropic.provider.build_anthropic", "anthropic", max_tokens=1000)._convert_messages(messages)
+    return _client("plugins.llm_anthropic.provider.build_anthropic", "anthropic", max_tokens=1000).request_body(messages, [])
 
 
 def _gemini(messages):
@@ -219,6 +219,41 @@ def test_a_part_of_one_wire_goes_out_on_that_one_only(route, part):
     assert (json.dumps(item) in body) == (route in routes)
     taken = route in routes or (part, route) == ("pdf", "gemini")  # inline data, as every file goes there
     assert _has_note(body) != taken and (taken or not any(sent in body for sent in ("NATIVE", DATA)))
+
+
+#: The routes that mark what the provider caches, as an entry asks for it.
+MARKED = {"prompt_cache_marker_style": "anthropic", "prompt_cache_mode": "multi_turn", "prompt_cache_ttl": "long"}
+MARKING_ROUTES = {
+    "anthropic": lambda messages: _client(
+        "plugins.llm_anthropic.provider.build_anthropic", "anthropic", max_tokens=1000, prompt_cache_mode="multi_turn",
+        prompt_cache_ttl="long").request_body(messages, []),
+    "openai_httpx": lambda messages: asyncio.run(_client(
+        "plugins.llm_openai_compat.provider.build_openai_httpx", "openai_httpx", **MARKED)._request_body(
+            messages, None, None, False)),
+    "openai_responses": lambda messages: _client(
+        "plugins.llm_openai_compat.provider.build_openai_responses", "openai_responses", **MARKED)._build_payload(messages, None),
+}
+
+
+@pytest.mark.parametrize("block", [
+    {"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": "D"}},
+    {"type": "tool_result", "tool_use_id": "t", "content": "r"}, {"type": "file", "file": {"file_id": "f"}},
+    {"type": "input_file", "file_id": "f"}], ids=lambda block: block["type"])
+@pytest.mark.parametrize("marked", [True, False], ids=["marked", "plain"])
+@pytest.mark.parametrize("route", MARKING_ROUTES)
+def test_a_request_leaves_the_session_as_it_was(route, block, marked):
+    """Its cache markers belong to one request; in the session they would pile up, and the caller's own get lost."""
+    own = {"cache_control": {"type": "ephemeral"}} if marked else {}
+    messages = [ChatMessage(role="system", content="S"),
+                ChatMessage(role="user", content=[{**block, **own} for _ in range(6)])]
+    before = [message.model_dump() for message in messages]
+
+    body = json.dumps(MARKING_ROUTES[route](messages))
+
+    assert '"cache_control"' in body, "fixture: nothing is marked"
+    assert [message.model_dump() for message in messages] == before
+    # Four are the most Anthropic takes. A gateway's Responses API reads the one at the top of the body alone.
+    assert body.count('"cache_control"') <= 4 or route == "openai_responses"
 
 
 def test_a_video_goes_to_a_router_in_the_form_routers_document():

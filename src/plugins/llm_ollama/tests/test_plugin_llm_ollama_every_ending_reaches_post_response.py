@@ -256,13 +256,13 @@ async def test_a_stream_closed_after_its_answer_reports_nothing_more():
 # -------------------------------------------------- refused after the retries
 
 @pytest.mark.parametrize("streaming", [True, False], ids=["stream", "no stream"])
-@pytest.mark.parametrize("script, raised, error", [
-    (status(404, '{"error": "model \'m\' not found"}'), httpx.HTTPStatusError, "HTTP 404: model 'm' not found"),
-    (status(500, '{"error": "runner crashed"}'), LLMServerError, "HTTP 500: runner crashed"),
-    (status(429, '{"error": "slow down"}'), LLMRateLimitError, "Rate limit exceeded: HTTP 429: slow down"),
-    (silent(), LLMConnectionError, "Network/protocol error: "),
+@pytest.mark.parametrize("script, raised, error, reason", [
+    (status(404, '{"error": "model \'m\' not found"}'), httpx.HTTPStatusError, "HTTP 404: ", "model 'm' not found"),
+    (status(500, '{"error": "runner crashed"}'), LLMServerError, "HTTP 500: ", "runner crashed"),
+    (status(429, '{"error": "slow down"}'), LLMRateLimitError, "Rate limit exceeded: HTTP 429: ", "slow down"),
+    (silent(), LLMConnectionError, "Network/protocol error: ", "Timeout"),
 ], ids=["4xx", "5xx", "429", "timeout"])
-async def test_a_refusal_is_raised_typed_and_reported_once(streaming, script, raised, error):
+async def test_a_refusal_is_raised_typed_and_reported_once(streaming, script, raised, error, reason):
     """The agent server falls back (and blocks a dead model) on these types; as an
     error answer the streaming path was asked once more on the same model first."""
     async with Upstream(script) as upstream:
@@ -271,7 +271,7 @@ async def test_a_refusal_is_raised_typed_and_reported_once(streaming, script, ra
         with pytest.raises(raised):
             await _ask(client, streaming)
     assert len(hooks.post) == 1, hooks.post
-    assert hooks.post[0]["error"].startswith(error), hooks.post[0]["error"]
+    assert hooks.post[0]["error"].startswith(error) and reason in hooks.post[0]["error"], hooks.post[0]["error"]
     assert hooks.post[0]["is_streaming"] is streaming
 
 

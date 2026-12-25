@@ -138,7 +138,7 @@ class TestResolveCallCost:
 
     def test_writes_for_an_hour_cost_twice_the_input(self, table):
         """Anthropic bills a 1 h write 2x input, not 1.25x: the part written for an hour carries the input rate
-        as its premium. The native client reports that part beside the writes (anthropic_utils.usage_to_openai)."""
+        as its premium. The native client reports that part beside the writes (anthropic_answer.usage_to_openai)."""
         cost, _ = resolve_call_cost(
             {"prompt_tokens": 1_000_000,
              "prompt_tokens_details": {"cache_creation_tokens": 1_000_000,

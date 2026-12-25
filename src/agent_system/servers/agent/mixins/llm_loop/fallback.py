@@ -454,9 +454,8 @@ class FallbackMixin:
                   else getattr(current_llm, "_notify_post_response", None))
         if notify is not None:
             await notify({
-                # Most clients have no _PROVIDER; the class name still says whose row it is.
-                "provider": (getattr(current_llm, "_PROVIDER", None)
-                             or type(current_llm).__name__),
+                # Without a PROVIDER the class name still says whose row it is.
+                "provider": getattr(current_llm, "PROVIDER", None) or type(current_llm).__name__,
                 "model": getattr(current_llm, "model", "?"),
                 "url": "", "is_streaming": True,
                 "duration_ms": (asyncio.get_event_loop().time()

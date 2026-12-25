@@ -69,8 +69,7 @@ class HTTPXPayloadMixin:
         if self.prompt_cache_options:
             payload["prompt_cache_options"] = self.prompt_cache_options
 
-    def _apply_tool_fields(self: HTTPXOpenAIClient, payload: dict, tools: Optional[list],
-                           message_dicts: list) -> None:
+    def _apply_tool_fields(self: HTTPXOpenAIClient, payload: dict, tools: Optional[list]) -> None:
         """The tools in the entry's schema dialect, with its cache marker, and whether several may be called at once."""
         if not tools:
             return
@@ -83,7 +82,6 @@ class HTTPXPayloadMixin:
             payload["tools"] = tools
         if self._marker_style() == MARKER_STYLE_ANTHROPIC:
             mark_last_tool(payload["tools"])
-            cap_cache_control([payload["tools"], message_dicts])  # in the order of Anthropic's prefix
         payload["tool_choice"] = "auto"
         # None leaves the field out: a backend that does not know it refuses the request. False has to be said, the
         # default is true: an OpenAI model that thinks loses the order of its items in a turn with parallel calls, and
@@ -322,9 +320,11 @@ class HTTPXPayloadMixin:
         if self.service_tier:
             body["service_tier"] = self.service_tier
         self._apply_gateway_extras(body, cache_key)
-        self._apply_tool_fields(body, tools, rows)
+        self._apply_tool_fields(body, tools)
         if self._marker_style() == MARKER_STYLE_ANTHROPIC:
-            stamp_cache_ttl([body.get("tools"), rows], self.prompt_cache_ttl)  # one ttl on all, so after the last
+            groups = [body.get("tools"), rows]  # in the order of Anthropic's prefix
+            cap_cache_control(groups)
+            stamp_cache_ttl(groups, self.prompt_cache_ttl)  # one ttl on all, so after the last
         if response_format is not None:
             body["response_format"] = chat_completions_response_format(response_format)
         if self.safety_settings:

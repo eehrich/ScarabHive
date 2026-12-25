@@ -19,14 +19,14 @@ __all__ = ["place_developer_notes"]
 
 
 def place_developer_notes(messages: list[dict[str, Any]], declared: Optional[str], *, default: str, route: str,
-                          text_type: str = "text") -> None:
+                          ceiling: str = DEVELOPER, text_type: str = "text") -> None:
     """Give each developer message of *messages* the role that *route* takes, in place.
 
-    *declared* is the entry's ``capabilities.developer_role``, *default* what goes without one. A note that asks goes
-    as a user turn on any route (``message_roles.rung_for_position``), in tags that say no person speaks.
-    ``injected_by``, which tells a wake from a note, is read here and goes.
+    *declared* is the entry's ``capabilities.developer_role``, *default* what goes without one, *ceiling* the highest
+    role the route has. A note that asks goes as a user turn on any route (``message_roles.rung_for_position``), in
+    tags that say no person speaks. ``injected_by``, which tells a wake from a note, is read here and goes.
     """
-    rung = resolve_rung(declared, ceiling=DEVELOPER, default=default, route=route)
+    rung = resolve_rung(declared, ceiling=ceiling, default=default, route=route)
     asking, opener = notes_that_ask(messages), conversation_opener(messages)
     for message in messages:
         message.pop("injected_by", None)

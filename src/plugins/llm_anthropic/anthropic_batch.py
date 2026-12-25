@@ -19,11 +19,10 @@ from agent_system.llm.tls import httpx_verify
 from plugins.llm_common.batch_http import (
     answered, ask, build_requests, chat_clients, create, failed_result, read_lines, unsent_results,
 )
-from plugins.llm_common.refusal import refusal_reason
 
-from . import anthropic_utils, thinking_layout
-from .anthropic_client import AnthropicAsyncClient
-from .provider import ANTHROPIC_URL, build_anthropic
+from .anthropic_answer import AnthropicAnswer
+from .anthropic_client import ANTHROPIC_URL, API_VERSION
+from .provider import build_anthropic
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +37,7 @@ class AnthropicBatchClient(BatchProviderClient):
         self.api_key = api_key
         self._url = f"{base_url.rstrip('/')}/v1/messages/batches"
         self._http = httpx.AsyncClient(timeout=_TIMEOUT_SECONDS, verify=httpx_verify(ssl_verify),
-                                       headers={"x-api-key": api_key, "anthropic-version": "2023-06-01"})
+                                       headers={"x-api-key": api_key, "anthropic-version": API_VERSION})
 
     async def close(self) -> None:
         await self._http.aclose()
@@ -74,25 +73,11 @@ class AnthropicBatchClient(BatchProviderClient):
         chat = chat_clients(self, build_anthropic, api_key=self.api_key, enable_prompt_caching=False)
 
         def params(request: BatchRequest) -> Dict[str, Any]:
-            return _params(chat(request), [ChatMessage.model_validate(m) for m in request.messages], request.tools or [])
+            return chat(request).request_body(
+                [ChatMessage.model_validate(message) for message in request.messages], request.tools or [])
 
         return json.dumps({"requests": [{"custom_id": custom_id, "params": built}
                                         for custom_id, built in build_requests(job, params).items()]}).encode()
-
-
-def _params(chat: AnthropicAsyncClient, messages: List[ChatMessage], tools: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """The Messages request *chat* would send."""
-    system, converted = chat._convert_messages(messages)
-    params: Dict[str, Any] = {"model": chat.model, "messages": converted, "max_tokens": chat.max_tokens}
-    if system:
-        params["system"] = system
-    if functions := chat._convert_tools(tools):
-        params["tools"] = functions
-    chat._add_sampling(params, "stop_sequences")
-    if chat.include_thinking:
-        params["thinking"] = chat._build_thinking_param()
-    chat._add_output_config(params, None)
-    return params
 
 
 def _status(batch_id: str, batch: Dict[str, Any]) -> BatchStatus:
@@ -122,20 +107,6 @@ def _result(line: Dict[str, Any], models: Dict[str, str]) -> Dict[str, Any]:
 
 def _answer(message: Dict[str, Any], model: str) -> Dict[str, Any]:
     """A Message as the chat client returns it."""
-    blocks = message.get("content") or []
-    assistant: Dict[str, Any] = {
-        "role": "assistant", "content": "".join(b.get("text") or "" for b in blocks if b.get("type") == "text")}
-    if calls := [{"id": b.get("id") or "", "type": "function",
-                  "function": {"name": b.get("name") or "", "arguments": json.dumps(b.get("input") or {})}}
-                 for b in blocks if b.get("type") == "tool_use"]:
-        assistant["tool_calls"] = calls
-    if thinking := thinking_layout.capture(blocks):
-        assistant.update(thinking_blocks=thinking, thinking_model=model or message.get("model"))
-    answer = {"assistant": assistant, "usage": anthropic_utils.usage_to_openai(message.get("usage") or {})}
-    if reason := anthropic_utils.finish_reason(message.get("stop_reason")):
-        answer["finish_reason"] = reason
-    if message.get("stop_reason") == "refusal":
-        details = message.get("stop_details") or {}
-        if why := refusal_reason(details.get("category"), details.get("explanation")):
-            answer["refusal"] = why
-    return answer
+    answer = AnthropicAnswer("anthropic_batch", model or message.get("model") or "")
+    answer.take(message)
+    return answer.result()

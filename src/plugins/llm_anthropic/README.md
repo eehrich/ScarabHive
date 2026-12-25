@@ -1,6 +1,6 @@
 # Anthropic LLM Provider
 
-Claude through Anthropic's own Messages API, via the official `anthropic` SDK. An LLM provider plugin: no tools, no
+Claude through Anthropic's own Messages API, over plain HTTP: no SDK is needed. An LLM provider plugin: no tools, no
 hooks, no panel.
 
 - **`anthropic`** -- chat for agents: streaming, extended/adaptive thinking with verbatim thinking-block replay,

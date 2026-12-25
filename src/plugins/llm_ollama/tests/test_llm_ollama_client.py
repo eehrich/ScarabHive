@@ -68,7 +68,7 @@ def test_a_message_goes_out_in_ollama_s_form(message, sent):
     assert _client()._map_messages([ChatMessage(**message)]) == [sent]
 
 
-@pytest.mark.parametrize("stored, sent", [('{"a": 1}', {"a": 1}), ({"a": 1}, {"a": 1}), ('{"a": 1', {"a": 1}), ("[1]", {})])
+@pytest.mark.parametrize("stored, sent", [('{"a": 1}', {"a": 1}), ({"a": 1}, {"a": 1}), ('{"a": 1', {}), ("[1]", {}), ("", {})])
 def test_the_arguments_of_a_call_go_back_as_an_object(stored, sent):
     call = {"id": "c", "type": "function", "function": {"name": "f", "arguments": stored}}
     [mapped] = _client()._map_messages([ChatMessage(role="assistant", content=None, tool_calls=[call])])
@@ -196,7 +196,7 @@ async def test_the_entry_s_timeout_and_the_tls_setting_reach_the_connection(monk
                                              base_url=upstream.url, **entry), ssl_verify=ssl_verify)
         await client.chat_tools(MESSAGES, [])
     [options] = built
-    assert options["timeout"] == timeout
+    assert options["timeout"] == httpx.Timeout(timeout)
     assert options["verify"].verify_mode == (ssl.CERT_REQUIRED if checked else ssl.CERT_NONE)
 
 

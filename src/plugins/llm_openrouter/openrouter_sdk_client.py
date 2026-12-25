@@ -113,7 +113,7 @@ def _refuse_what_the_sdk_cannot_type(model: str, name: str, value: Any) -> None:
 class OpenRouterSDKClient(OpenAIResponsesClient):
     """The Responses client whose POST goes through the OpenRouter SDK."""
 
-    _PROVIDER = "openrouter_sdk"
+    PROVIDER = "openrouter_sdk"
 
     #: The sibling reads an event stream with httpx, past the SDK: this route never streams.
     _STREAMS_SSE = False
@@ -201,7 +201,7 @@ class OpenRouterSDKClient(OpenAIResponsesClient):
     def _refused(self, why: str) -> LLMServerError:
         """For a request that is not sent. Typed: the next profile of the chain can still answer."""
         return LLMServerError(f"openrouter_sdk: {why}, nothing was sent. The httpx route (provider: openai_responses) "
-                              f"sends it.", provider=self._PROVIDER, model=self.model)
+                              f"sends it.", provider=self.PROVIDER, model=self.model)
 
 
 def build_openrouter_sdk_client(

@@ -751,8 +751,8 @@ def _starts_over(accumulated: str, seen: str, delta: str) -> bool:
     """Whether a delta starts a new call: its ``accumulated`` (the call's text so far, as its client keeps it)
     does not go on from the one before.
 
-    It goes on when it grew by the delta -- also with thinking grown in front of the text (Anthropic's client
-    keeps it there, Gemini's its thoughts): what follows the common start then still ends it, with the delta
+    It goes on when it grew by the delta -- also with thinking grown in front of the text, where a client may
+    keep it: what follows the common start then still ends it, with the delta
     after it, or without, when the delta was a thought put in front. It starts over when it grew by less than
     the delta (a new call has only its own text), or when the text before does not end it any more (a new call
     that thought longer before it wrote)."""

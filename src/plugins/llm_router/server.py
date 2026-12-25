@@ -2,10 +2,9 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
-import logging
 from typing import Any, TYPE_CHECKING
 
+from agent_system.llm.factory import close_client, create_llm_from_profile
 from agent_system.llm.models import ChatMessage
 from agent_system.llm.text_sanitizer import sanitize_for_llm
 from agent_system.llm.tls import network_ssl_verify
@@ -16,8 +15,6 @@ from plugins.llm_common.request_end import ending_error
 
 if TYPE_CHECKING:
     from agent_system.config.models import AgentSystemConfig, ToolServerConfig
-
-logger = logging.getLogger(__name__)
 
 _ROLES = ("system", "user", "assistant")
 
@@ -53,7 +50,7 @@ class LLMRouterServer(SchemaBasedToolServer):
             try:
                 result = await client.chat_tools(messages, [], cancellation_token=token)
             finally:
-                await _close_client(client)
+                await close_client(client)
             content, reason = answer_text(result, model=model), result.get("finish_reason")
             if not content.strip():
                 raise ValueError(f"the model answered without text (finish_reason: {reason})")
@@ -91,8 +88,6 @@ class LLMRouterServer(SchemaBasedToolServer):
 
     def _make_client(self, profile: str) -> Any:
         """A client for one call, built as the core builds an agent's."""
-        from agent_system.llm.factory import create_llm_from_profile
-
         try:
             return create_llm_from_profile(self.system_config, profile, ssl_verify=self.ssl_verify)
         except Exception as error:
@@ -136,16 +131,3 @@ def _field(entry: Any, name: str) -> Any:
 
 def _cancelled(token: Any) -> dict[str, Any]:
     return {"error": "LLM routing request cancelled by user", "cancelled": True, "forced": token.is_forced}
-
-
-async def _close_client(client: Any) -> None:
-    """Close a client built for one call: the SDK clients hold a connection pool."""
-    close = getattr(client, "close", None)
-    if not callable(close):
-        return
-    try:
-        result = close()
-        if inspect.isawaitable(result):
-            await result
-    except Exception as error:  # closing must not turn an answer into an error
-        logger.debug("llm_router: closing the client failed: %s", error)

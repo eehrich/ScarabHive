@@ -334,7 +334,8 @@ class TestTheRunLoopRetriesOnce:
             f"expected the watchdog armed again in step 2, got {llm.calls} calls")
 
     @pytest.mark.asyncio
-    async def test_the_abort_reports_the_aborted_attempt(self):
+    @pytest.mark.parametrize("route", [None, "some_route"])
+    async def test_the_abort_reports_the_aborted_attempt(self, route):
         """An aborted call was still paid for, so it must be recorded.
 
         The client's own post-response notification sits after the stream,
@@ -344,6 +345,8 @@ class TestTheRunLoopRetriesOnce:
         structurally cannot contain the calls this guard aborted.
         """
         llm = _RecordingLLM(loops_for_calls=1)
+        if route:
+            llm.PROVIDER = route
         agent = _real_agent()
         agent.llm = llm
 
@@ -355,10 +358,8 @@ class TestTheRunLoopRetriesOnce:
         assert "reasoning loop" in aborts[0]["error"]
         assert aborts[0]["is_streaming"] is True
         assert aborts[0]["model"] == "test/thinking-model"
-        # Attributable to a client. Most clients carry no _PROVIDER at all, so
-        # a bare getattr default files their aborts under "unknown" while
-        # every other row of the same client names its provider.
-        assert aborts[0]["provider"] == "_RecordingLLM"
+        # Attributable to a client, also to one without a PROVIDER.
+        assert aborts[0]["provider"] == (route or "_RecordingLLM")
         # How much thinking was produced — the tokens are unknown at abort
         # time, so this is what a later recalibration can use.
         assert aborts[0]["response_data"]["reasoning_loop"]["characters"] >= 20_000

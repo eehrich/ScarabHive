@@ -108,8 +108,8 @@ class StreamFilter:
     """Holds back the streamed part of an answer that may be the tag.
 
     Looks at the answer alone, built from the deltas: a client may put the call's thinking in front
-    of it in ``accumulated`` (the Anthropic client does), which must neither be cut into the deltas
-    nor be searched for the tag. ``accumulated`` loses only the held tail, so each delta let through
+    of it in ``accumulated``, which must neither be cut into the deltas nor be searched for the tag.
+    ``accumulated`` loses only the held tail, so each delta let through
     still continues the ``accumulated`` of the last one. A held part that turns out to be text (a
     ``<b>``, a mention followed by more) goes out with the next delta; one still held at the end
     reaches the user with the whole answer (thinking_complete), as the chat draws it then.

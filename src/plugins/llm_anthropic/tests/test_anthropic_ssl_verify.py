@@ -1,41 +1,26 @@
-"""`network.ssl_verify: false` has to reach this provider too.
+"""``network.ssl_verify`` reaches the chat connection, and a certificate that fails is not asked again."""
+import ssl
 
-Every other TLS provider (openai, openai_httpx, openai_responses, gemini,
-ollama) wires the flag through. The Anthropic factory accepted it and threw
-it away, so behind a TLS-intercepting proxy this one provider kept failing
-on the certificate with nothing pointing at the setting.
-"""
-from __future__ import annotations
-
-import sys
-from pathlib import Path
-from unittest.mock import patch
-
-
-sys.path.insert(0, str(Path(__file__).parents[3]))
+import httpx
+import pytest
 
 from agent_system.config.models import LLMModelConfig
+from agent_system.llm.models import ChatMessage, LLMConnectionError
 from plugins.llm_anthropic.provider import build_anthropic
 
 
-def _build(ssl_verify):
-    with patch("anthropic.AsyncAnthropic") as sdk:
-        build_anthropic(
-            LLMModelConfig(provider="anthropic", model="claude-sonnet-4-6",
-                           api_key="sk-test"),
-            ssl_verify=ssl_verify)
-    return sdk.call_args.kwargs
+@pytest.mark.parametrize("ssl_verify,checked", [(False, ssl.CERT_NONE), (True, ssl.CERT_REQUIRED), (None, ssl.CERT_REQUIRED)])
+async def test_a_refused_certificate_ends_the_request_at_once(monkeypatch, ssl_verify, checked):
+    """The handshake's failure as httpcore raises it, under the client's own attempts."""
+    contexts = []
 
+    async def handshake_fails(self, request):
+        contexts.append(self._pool._ssl_context.verify_mode)
+        failed = ssl.SSLCertVerificationError(1, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed")
+        raise httpx.ConnectError(str(failed)) from failed
 
-def test_ssl_verify_false_reaches_the_sdk():
-    kwargs = _build(False)
-    http_client = kwargs.get("http_client")
-    assert http_client is not None, "ssl_verify=False was dropped"
-    # httpx keeps the verify setting on the transport's SSL context.
-    assert http_client._transport._pool._ssl_context.verify_mode.name == "CERT_NONE"
-
-
-def test_the_default_keeps_verification_on():
-    """Counter-check: nothing may switch verification off implicitly."""
-    assert "http_client" not in _build(None)
-    assert "http_client" not in _build(True)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handshake_fails)
+    client = build_anthropic(LLMModelConfig(provider="anthropic", model="m", api_key="k"), ssl_verify=ssl_verify)
+    with pytest.raises(LLMConnectionError):
+        await client.chat([ChatMessage(role="user", content="hi")])
+    assert contexts == [checked]

@@ -9,6 +9,7 @@ from agent_system.llm.cache_key import (
     MAX_EXPLICIT_BREAKPOINTS,
     PREFIX_CHARS,
     PROMPT_CACHE_KEY_AUTO,
+    cap_cache_control,
     derive_prompt_cache_key,
     split_cache_breakpoint_blocks,
     strip_cache_breakpoints,
@@ -478,3 +479,17 @@ class TestBreakpointSplit:
         ]
         assert derive_prompt_cache_key("auto", with_sent) == \
             derive_prompt_cache_key("auto", without)
+
+
+def test_a_request_keeps_its_last_four_cache_markers():
+    """Anthropic refuses a fifth; the last one covers what the earlier ones would."""
+    def block(number: int, **more) -> dict:
+        return {"type": "text", "text": str(number), "cache_control": {"type": "ephemeral"}, **more}
+
+    tools, system = [{"name": "f", "cache_control": {"type": "ephemeral"}}], [block(1), block(2)]
+    turns = [{"role": "user", "content": [block(3), {"type": "text", "text": "plain"}, block(4)]},
+             {"role": "user", "content": [block(5)]}]
+    cap_cache_control([tools, system, turns])
+    marked = [part["text"] for part in [*system, *(part for turn in turns for part in turn["content"])]
+              if "cache_control" in part]
+    assert marked == ["2", "3", "4", "5"] and "cache_control" not in tools[0]

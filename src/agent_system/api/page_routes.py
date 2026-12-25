@@ -11,11 +11,13 @@ the generated /docs page.
 """
 from __future__ import annotations
 
+import contextlib
 import functools
 import logging
 import os
 import time
 from datetime import datetime
+from importlib import metadata
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import FileResponse, HTMLResponse
@@ -47,47 +49,17 @@ def _config_name_version(text: str) -> tuple[str, str]:
     return agent_config.get("name", "AgentSystem"), agent_config.get("version", "unknown")
 
 
+#: The packages GET /health names, as far as they are installed.
+_KEY_PACKAGES = ("fastapi", "uvicorn", "pydantic", "httpx", "openai", "google-genai", "chromadb")
+
+
 @functools.cache
 def _package_versions() -> dict[str, str]:
-    """The versions of the key packages, found once: a module is imported once per process, so its version cannot
-    change while the process runs, and a missing one was searched for on disk at every call."""
+    """The versions of the key packages, found once: they cannot change while the process runs."""
     packages = {}
-    try:
-        import fastapi
-        import anthropic
-        import openai
-        import uvicorn
-        import pydantic
-
-        packages["fastapi"] = getattr(fastapi, "__version__", "unknown")
-        packages["anthropic"] = getattr(anthropic, "__version__", "unknown")
-        packages["openai"] = getattr(openai, "__version__", "unknown")
-        packages["uvicorn"] = getattr(uvicorn, "__version__", "unknown")
-        packages["pydantic"] = getattr(pydantic, "__version__", "unknown")
-
-        # Try to get Google Gemini version
-        try:
-            from google import genai
-            packages["google-genai"] = getattr(genai, "__version__", "unknown")
-        except ImportError:
-            pass
-
-        # Try to get httpx version
-        try:
-            import httpx
-            packages["httpx"] = getattr(httpx, "__version__", "unknown")
-        except ImportError:
-            pass
-
-        # Try to get chromadb version
-        try:
-            import chromadb
-            packages["chromadb"] = getattr(chromadb, "__version__", "unknown")
-        except ImportError:
-            pass
-
-    except Exception as e:
-        logger.debug(f"Failed to get package versions: {e}")
+    for name in _KEY_PACKAGES:
+        with contextlib.suppress(metadata.PackageNotFoundError):
+            packages[name] = metadata.version(name)
     return packages
 
 

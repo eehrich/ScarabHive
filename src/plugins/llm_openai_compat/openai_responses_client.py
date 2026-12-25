@@ -21,11 +21,11 @@ from typing import Any, AsyncIterator, Optional
 import httpx
 
 from agent_system.llm.factory import is_openrouter
-from agent_system.llm.models import ChatMessage, LLMClient
-from agent_system.llm.structured_output import JSON_OBJECT, JSON_SCHEMA, ResponseFormat
+from agent_system.llm.structured_output import JSON_OBJECT, JSON_SCHEMA
 from agent_system.llm.tls import httpx_verify
-from plugins.llm_common.answers import AnswerFailed, answer_text
+from plugins.llm_common.answers import AnswerFailed
 from plugins.llm_common.api_keys import shown_url, targets_openai
+from plugins.llm_common.chat_client import EventChatClient
 from plugins.llm_common.errors import with_cause
 from plugins.llm_common.model_dialects import resolve_reasoning_details_mode, resolve_tool_schema_dialect
 from plugins.llm_common.request_end import RequestReport
@@ -61,13 +61,13 @@ class _Attempts(GatewayAttempts):
         return True
 
 
-class OpenAIResponsesClient(ResponsesInputMixin, ResponsesPayloadMixin, LLMClient):
+class OpenAIResponsesClient(ResponsesInputMixin, ResponsesPayloadMixin, EventChatClient):
     """A Responses endpoint as a chat client. What its fields mean is written at the model entry's
     (``config/models/llm.py``)."""
 
     #: The name in the hooks, the debugger, the cost records and the errors. A subclass with a transport of its own
     #: has a name of its own.
-    _PROVIDER = "openai_responses"
+    PROVIDER = "openai_responses"
 
     #: Whether :meth:`_open` can answer with an event stream. A subclass whose transport cannot says no.
     _STREAMS_SSE = True
@@ -149,37 +149,17 @@ class OpenAIResponsesClient(ResponsesInputMixin, ResponsesPayloadMixin, LLMClien
     def supports_streaming(self) -> bool:
         return self._STREAMS_SSE and super().supports_streaming()
 
-    async def chat(self, messages: list[ChatMessage], cancellation_token=None, *,
-                   response_format: Optional[ResponseFormat] = None) -> str:
-        """The answer's text; an answer that is none raises."""
-        result = await self.chat_tools(messages, [], cancellation_token, response_format=response_format)
-        return answer_text(result, provider=self._PROVIDER, model=self.model)
-
-    async def chat_tools(self, messages: list[ChatMessage], tools: list[dict], cancellation_token=None,
-                         status_scope=None, *, response_format: Optional[ResponseFormat] = None) -> dict:
-        async with aclosing(self._events(messages, tools, cancellation_token, status_scope, response_format,
-                                         streaming=False)) as events:
-            [final] = [event async for event in events]
-        del final["type"]
-        return final
-
-    async def chat_tools_streaming(self, messages: list[ChatMessage], tools: list[dict], cancellation_token=None,
-                                   status_scope=None, *, response_format: Optional[ResponseFormat] = None):
-        # aclosing: a caller that stops reading closes the connection with it
-        async with aclosing(self._events(messages, tools, cancellation_token, status_scope, response_format,
-                                         streaming=self.supports_streaming())) as events:
-            async for event in events:
-                yield event
+    def _streams(self, asked: bool) -> bool:
+        return asked and self.supports_streaming()
 
     async def _events(self, messages: list, tools: Optional[list], cancellation_token, status_scope, response_format,
                       streaming: bool) -> AsyncIterator[dict[str, Any]]:
         """The deltas of a request, when it is streamed, and its ``final``."""
-        self._require_response_format(response_format)
         request = ResponsesRequest(self, messages, tools)
         await request.build(response_format, streaming)
         await request.route()
 
-        async with RequestReport(self, self._PROVIDER, is_streaming=streaming, status_scope=status_scope,
+        async with RequestReport(self, self.PROVIDER, is_streaming=streaming, status_scope=status_scope,
                                  extra=request.report_fields) as report:
             await report.start(f"{shown_url(self.base_url)}/responses", dict(request.body))  # a refusal changes the body
             attempts = _Attempts(request, report, cancellation_token, retries=self.max_retries,
@@ -191,7 +171,7 @@ class OpenAIResponsesClient(ResponsesInputMixin, ResponsesPayloadMixin, LLMClien
 
     def new_answer(self) -> ResponsesAnswer:
         """The reader of one answer, also of one that a batch brings."""
-        return ResponsesAnswer(self._PROVIDER, self.model)
+        return ResponsesAnswer(self.PROVIDER, self.model)
 
     async def _read(self, answer: ResponsesAnswer, body: dict[str, Any], cancellation_token,
                     streaming: bool) -> AsyncIterator[dict[str, Any]]:

@@ -1,13 +1,8 @@
 """Where a turn's thinking blocks stood among its other blocks, and how they go back.
 
-A turn is stored as separate fields -- content, tool_calls, thinking_blocks --
-and rebuilt on replay. Rebuilding it as [all thinking] + [text] + [all tool_use]
-moved a block the model wrote after a tool call (Opus 5.5, Sonnet 5.5 and Fable
-5.x write a progress-update block right before the tool_use it introduces; a
-max_tokens stop soon after a call can end on one) in front of it, and a turn
-must go back as it came. Each block therefore keeps how many blocks of the
-replayed turn -- its text, joined, then its tool_use blocks -- precede it
-(``_after``), and the replay puts it back there.
+A turn is stored as separate fields -- content, tool_calls, thinking_blocks -- and rebuilt on replay, but it has to go
+back as it came, also where the model thought between two calls. Each block therefore keeps how many blocks of the
+replayed turn -- its text, joined, then its tool_use blocks -- precede it (``_after``), and the replay puts it there.
 
 ``_after`` is ours: it is stripped from every block that goes out.
 """
@@ -40,7 +35,7 @@ def capture(content: Any) -> List[Dict[str, Any]]:
     def kind_of(block: Any) -> Any:
         kind = block.get("type") if isinstance(block, dict) else getattr(block, "type", None)
         if kind == "text":
-            return "text" if _as_dict(block).get("text") else "empty_text"  # the replay builds no block for empty text
+            return "text" if (_as_dict(block).get("text") or "").strip() else "empty_text"  # not replayed as a block
         return kind
 
     kinds = [kind_of(block) for block in content or []]

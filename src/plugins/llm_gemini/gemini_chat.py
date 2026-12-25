@@ -8,10 +8,10 @@ import asyncio
 from contextlib import aclosing
 from typing import Any, AsyncIterator, Optional
 
-from agent_system.llm.models import ChatMessage, LLMClient
+from agent_system.llm.models import ChatMessage
 from agent_system.llm.structured_output import JSON_OBJECT, JSON_SCHEMA, ResponseFormat
 from agent_system.utils.fields import field_of
-from plugins.llm_common.answers import answer_text
+from plugins.llm_common.chat_client import EventChatClient
 from plugins.llm_common.request_end import RequestReport
 
 from .gemini_answer import GeminiAnswer
@@ -21,12 +21,9 @@ from .gemini_thinking import build_thinking_config, response_format_fields
 from .gemini_utils import convert_openai_tools_to_gemini, prepare_messages_for_gemini
 
 
-class GeminiChat(LLMClient):
+class GeminiChat(EventChatClient):
     """A Gemini model as a chat client. What its fields mean is written at the model entry's (``config/models/llm.py``);
     *extra_params* holds the temperature."""
-
-    #: The name of the route in reports and errors.
-    PROVIDER = ""
 
     #: ``responseMimeType``, with ``responseJsonSchema`` for a schema. Gemini 3 takes one beside function
     #: declarations, earlier models refuse it: the entry's ``capabilities.structured_output`` says so.
@@ -69,32 +66,9 @@ class GeminiChat(LLMClient):
                     "thinking_level": thinking_level}
         self.extra_params = {**extra_params, **{name: value for name, value in thinking.items() if value is not None}}
 
-    async def chat(self, messages: list[ChatMessage], cancellation_token=None, *,
-                   response_format: Optional[ResponseFormat] = None) -> str:
-        """The answer's text; an answer that is none raises."""
-        result = await self.chat_tools(messages, [], cancellation_token, response_format=response_format)
-        return answer_text(result, provider=self.PROVIDER, model=self.model)
-
-    async def chat_tools(self, messages: list[ChatMessage], tools: list[dict], cancellation_token=None,
-                         status_scope=None, *, response_format: Optional[ResponseFormat] = None) -> dict[str, Any]:
-        async with aclosing(self._events(messages, tools, cancellation_token, status_scope, response_format,
-                                         streaming=False)) as events:
-            [final] = [event async for event in events]
-        del final["type"]
-        return final
-
-    async def chat_tools_streaming(self, messages: list[ChatMessage], tools: list[dict], cancellation_token=None,
-                                   status_scope=None, *, response_format: Optional[ResponseFormat] = None):
-        # aclosing: a caller that stops reading closes the connection with it
-        async with aclosing(self._events(messages, tools, cancellation_token, status_scope, response_format,
-                                         streaming=True)) as events:
-            async for event in events:
-                yield event
-
     async def _events(self, messages, tools, cancellation_token, status_scope, response_format,
                       streaming: bool) -> AsyncIterator[dict[str, Any]]:
         """The deltas of a request, when it is streamed, and its ``final``."""
-        self._require_response_format(response_format)
         # In a thread: attachments are read and encoded here.
         body = await asyncio.to_thread(self.request_body, messages, tools, response_format)
         async with RequestReport(self, self.PROVIDER, is_streaming=streaming, status_scope=status_scope) as report:

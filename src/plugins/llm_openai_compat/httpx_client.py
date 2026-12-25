@@ -12,11 +12,10 @@ from urllib.parse import quote
 
 from agent_system.llm.cache_key import MARKER_STYLE_ANTHROPIC
 from agent_system.llm.factory import is_openrouter
-from agent_system.llm.models import LLMClient
-from agent_system.llm.structured_output import JSON_OBJECT, JSON_SCHEMA, ResponseFormat
+from agent_system.llm.structured_output import JSON_OBJECT, JSON_SCHEMA
 from agent_system.llm.tls import httpx_verify
-from plugins.llm_common.answers import answer_text
 from plugins.llm_common.api_keys import shown_url, targets_openai
+from plugins.llm_common.chat_client import EventChatClient
 from plugins.llm_common.model_dialects import (
     ASSISTANT_REASONING_FIELDS,
     MARKER_STYLES,
@@ -45,9 +44,11 @@ def _app_headers(app: str = "") -> dict[str, str]:
             "X-Title": (app or "ScarabHive").encode("ascii", "replace").decode()}
 
 
-class HTTPXOpenAIClient(HTTPXPayloadMixin, LLMClient):
+class HTTPXOpenAIClient(HTTPXPayloadMixin, EventChatClient):
     """A Chat Completions endpoint as a chat client. What its fields mean is written at the model entry's
     (``config/models/llm.py``); *extra_params* go into every request as they are."""
+
+    PROVIDER = PROVIDER
 
     #: Chat Completions carries both as ``response_format``.
     response_format_kinds = (JSON_SCHEMA, JSON_OBJECT)
@@ -149,38 +150,17 @@ class HTTPXOpenAIClient(HTTPXPayloadMixin, LLMClient):
         if self._is_openrouter and title:
             self._headers.update(_app_headers(title))
 
-    async def chat(self, messages: list, cancellation_token=None, *,
-                   response_format: Optional[ResponseFormat] = None) -> str:
-        """The answer's text; an answer that is none raises."""
-        result = await self.chat_tools(messages, [], cancellation_token, response_format=response_format)
-        return answer_text(result, provider=PROVIDER, model=self.model)
-
-    async def chat_tools(self, messages: list, tools: list, cancellation_token=None, status_scope=None, *,
-                         response_format: Optional[ResponseFormat] = None) -> dict:
-        # Streamed where the entry allows it: a long answer then never looks like a dead connection.
-        async with aclosing(self._events(messages, tools, cancellation_token, status_scope, response_format,
-                                         streaming=self.supports_streaming())) as events:
-            async for event in events:
-                final = event
-        del final["type"]
-        return final
-
-    async def chat_tools_streaming(self, messages: list, tools: list, cancellation_token=None, status_scope=None, *,
-                                   response_format: Optional[ResponseFormat] = None):
-        # aclosing: a caller that stops reading closes the connection with it
-        async with aclosing(self._events(messages, tools, cancellation_token, status_scope, response_format,
-                                         streaming=True)) as events:
-            async for event in events:
-                yield event
+    def _streams(self, asked: bool) -> bool:
+        # Where the entry allows it also for a caller that waits: a long answer then never looks like a dead connection.
+        return asked or self.supports_streaming()
 
     async def _events(self, messages: list, tools: list, cancellation_token, status_scope, response_format,
                       streaming: bool) -> AsyncIterator[dict[str, Any]]:
         """The deltas of a request, when it is streamed, and its ``final``."""
-        self._require_response_format(response_format)
         request = ChatRequest(self, messages, await self._request_body(messages, tools, response_format, streaming))
         await request.route()
 
-        async with RequestReport(self, PROVIDER, is_streaming=streaming, status_scope=status_scope,
+        async with RequestReport(self, self.PROVIDER, is_streaming=streaming, status_scope=status_scope,
                                  extra=request.report_fields) as report:
             await report.start(f"{shown_url(self.base_url)}/chat/completions", dict(request.body))  # a refusal changes the body
             attempts = GatewayAttempts(

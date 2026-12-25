@@ -436,7 +436,7 @@ terminal, denied to coding_cli).
 |-----------|-----------|-----------|
 | **Web Framework** | FastAPI | Async, type hints, OpenAPI |
 | **ASGI Server** | Uvicorn | Performance, HTTP/2, WebSockets |
-| **LLM Client** | Provider plugins (`src/plugins/llm_*`): openai, anthropic, google-genai, openrouter SDKs + httpx | Multi-provider support |
+| **LLM Client** | Provider plugins (`src/plugins/llm_*`): openai, google-genai, openrouter SDKs + httpx | Multi-provider support |
 | **Validation** | Pydantic | Type safety, validation, serialization |
 | **Config Format** | YAML | Human-readable, comments, nesting |
 | **Session Storage** | JSON files | Simple, inspectable, version-controllable |

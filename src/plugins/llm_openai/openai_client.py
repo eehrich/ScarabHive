@@ -13,13 +13,12 @@ import httpx
 import openai
 
 from agent_system.config.models import ModelCapabilitiesConfig
-from agent_system.llm.models import ChatMessage, LLMClient
 from agent_system.llm.retry_utils import execute_with_cancellation
-from agent_system.llm.structured_output import JSON_OBJECT, JSON_SCHEMA, ResponseFormat
+from agent_system.llm.structured_output import JSON_OBJECT, JSON_SCHEMA
 from agent_system.llm.tls import httpx_verify
-from plugins.llm_common.answers import answer_text
 from plugins.llm_common.api_keys import targets_openai
 from plugins.llm_common.attempts import Attempts
+from plugins.llm_common.chat_client import EventChatClient
 from plugins.llm_common.chat_completions import ChatCompletionsAnswer
 from plugins.llm_common.request_end import RequestReport
 
@@ -27,8 +26,10 @@ from .openai_realtime import OpenAIRealtimeMixin, RealtimeAnswer
 from .openai_request import OpenAIRequestMixin
 
 
-class OpenAIAsyncClient(OpenAIRequestMixin, OpenAIRealtimeMixin, LLMClient):
+class OpenAIAsyncClient(OpenAIRequestMixin, OpenAIRealtimeMixin, EventChatClient):
     """OpenAI, or an endpoint of the same format named by *base_url*, over the ``openai`` SDK."""
+
+    PROVIDER = "openai"
 
     #: Chat Completions carries both as ``response_format``; the realtime session has no such field.
     response_format_kinds = (JSON_SCHEMA, JSON_OBJECT)
@@ -63,35 +64,12 @@ class OpenAIAsyncClient(OpenAIRequestMixin, OpenAIRealtimeMixin, LLMClient):
     async def close(self) -> None:
         await self._client.close()
 
-    async def chat(self, messages: list[ChatMessage], cancellation_token=None, *,
-                   response_format: Optional[ResponseFormat] = None) -> str:
-        """The answer's text; an answer that is none raises."""
-        result = await self.chat_tools(messages, [], cancellation_token, response_format=response_format)
-        return answer_text(result, provider="openai", model=self.model)
-
-    async def chat_tools(self, messages: list[ChatMessage], tools: list[dict], cancellation_token=None,
-                         status_scope=None, *, response_format: Optional[ResponseFormat] = None) -> dict:
-        async with aclosing(self._events(messages, tools, cancellation_token, status_scope, response_format,
-                                         streaming=False)) as events:
-            [final] = [event async for event in events]
-        del final["type"]
-        return final
-
-    async def chat_tools_streaming(self, messages: list[ChatMessage], tools: list[dict], cancellation_token=None,
-                                   status_scope=None, *, response_format: Optional[ResponseFormat] = None):
-        # aclosing: a caller that stops reading closes the connection with it
-        async with aclosing(self._events(messages, tools, cancellation_token, status_scope, response_format,
-                                         streaming=True)) as events:
-            async for event in events:
-                yield event
-
     async def _events(self, messages, tools, cancellation_token, status_scope, response_format,
                       streaming: bool) -> AsyncIterator[dict[str, Any]]:
-        self._require_response_format(response_format)
         realtime = self.get_api_type() == "realtime"
         body = await (self._realtime_body(messages, tools) if realtime
                       else self._request_body(messages, tools, response_format, streaming))
-        async with RequestReport(self, "openai", is_streaming=streaming, status_scope=status_scope) as report:
+        async with RequestReport(self, self.PROVIDER, is_streaming=streaming, status_scope=status_scope) as report:
             await report.start(self._base_url, body)
             attempts = Attempts(report, cancellation_token, retries=self._max_attempts - 1, backoff=self._backoff,
                                 repeat_timeouts=not realtime,  # its silence is the whole request_timeout
@@ -99,7 +77,7 @@ class OpenAIAsyncClient(OpenAIRequestMixin, OpenAIRealtimeMixin, LLMClient):
             if realtime:
                 run = attempts.run(RealtimeAnswer, lambda answer: self._read_realtime(answer, body, cancellation_token))
             else:
-                run = attempts.run(lambda: ChatCompletionsAnswer("openai", self.model),
+                run = attempts.run(lambda: ChatCompletionsAnswer(self.PROVIDER, self.model),
                                    lambda answer: self._read(answer, body, cancellation_token))
             async with aclosing(run) as events:
                 async for event in events:

@@ -482,6 +482,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A 200 without a candidate is asked again; it passed as an empty answer. One whose output limit went into thinking is
     asked again with less of it as long as there is less to ask for.
   - Attachments over the limit of 100 MB leave a request in steps of 20 MB: between two steps the prompt cache still holds.
+- `provider: anthropic` speaks to the Messages API over plain HTTP; the `anthropic` package is no longer installed.
+  - `chat()` thinks, tries again and streams like an agent's calls. It asked once, without the entry's thinking.
+  - An error event inside a stream counts as the HTTP status of its type: an invalid request ended as a status 200.
+  - The report of a stream that was stopped names the tokens that went in.
+- The arguments of an earlier tool call that are no JSON object go back to Claude and Ollama as `{}`, never repaired on
+  a guess.
+- A request to Claude leaves the session as it was: its cache markers stayed in a native tool result, and a document lost
+  the marker its caller had set. A Chat Completions request without tools holds at most four of them, too.
 - A coding CLI as a model (`provider: claude_code`, `antigravity`):
   - It may call the agent's deferred tools too, without the `tool_search` it cannot use.
   - The one resume after a refused step brings the images again; agy had lost them.
@@ -489,6 +497,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     conversation to be resumed, and one the subscription's limit ended reports the tokens it spent.
   - A resumed call no longer reads every image of the history. A line like `## user` inside a message no longer reads
     as a turn, and the marker between the cache blocks of a pipeline's task no longer reaches the model.
+- `GET /health` names the version of every installed key package. One missing package emptied the whole list.
 - LLM model entries: a key that the entry's provider does not know (`modalities`, `safety_identifier`,
   `enable_prompt_caching`, `provider_routing`, `plugins`, `service_tier`, `prompt_cache_options`) is named in the log. An
   API key with a line break inside it is refused when the client is built; the HTTP client quoted it in its error.

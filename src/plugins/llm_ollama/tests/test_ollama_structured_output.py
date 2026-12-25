@@ -12,6 +12,7 @@ import pytest
 from agent_system.config.models import ModelCapabilitiesConfig
 from agent_system.llm.models import ChatMessage
 from agent_system.llm.structured_output import JSON_OBJECT, ResponseFormat, StructuredOutputUnsupported
+from plugins.llm_common import transport
 from plugins.llm_ollama.ollama_client import OllamaNativeAsyncClient
 
 SCHEMA = {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}
@@ -21,7 +22,7 @@ TOOLS = [{"type": "function", "function": {"name": "lookup", "description": "d",
 ANSWER = '{"city": "Oslo"}'
 
 
-def _client(sent: list[dict], **capabilities) -> OllamaNativeAsyncClient:
+def _client(monkeypatch, sent: list[dict], **capabilities) -> OllamaNativeAsyncClient:
     client = OllamaNativeAsyncClient(model="qwen3:4b", base_url="http://ollama.test",
                                      capabilities=ModelCapabilitiesConfig(**capabilities))
 
@@ -35,15 +36,15 @@ def _client(sent: list[dict], **capabilities) -> OllamaNativeAsyncClient:
             return httpx.Response(200, content="\n".join(json.dumps(line) for line in lines).encode())
         return httpx.Response(200, json={"message": message, "done": True, "done_reason": "stop"})
 
-    transport = httpx.MockTransport(handler)
-    client._http = lambda timeout: httpx.AsyncClient(transport=transport, timeout=timeout)
+    monkeypatch.setattr(transport, "http_client", lambda url, timeout, verify: httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), timeout=timeout))
     return client
 
 
 @pytest.mark.parametrize("streaming", [True, False])
-async def test_the_schema_is_the_format(streaming):
+async def test_the_schema_is_the_format(streaming, monkeypatch):
     sent: list[dict] = []
-    client = _client(sent, structured_output=True)
+    client = _client(monkeypatch, sent, structured_output=True)
     fmt = ResponseFormat(schema=SCHEMA)
 
     if streaming:
@@ -55,9 +56,9 @@ async def test_the_schema_is_the_format(streaming):
     assert final["assistant"]["content"] == ANSWER
 
 
-async def test_json_mode_is_the_word_json_and_no_format_sends_none():
+async def test_json_mode_is_the_word_json_and_no_format_sends_none(monkeypatch):
     sent: list[dict] = []
-    client = _client(sent, structured_output=True)
+    client = _client(monkeypatch, sent, structured_output=True)
 
     await client.chat_tools(MESSAGES, TOOLS, response_format=ResponseFormat(type=JSON_OBJECT))
     await client.chat(MESSAGES)
@@ -66,8 +67,8 @@ async def test_json_mode_is_the_word_json_and_no_format_sends_none():
     assert "format" not in sent[1]
 
 
-async def test_an_undeclared_model_sends_nothing():
+async def test_an_undeclared_model_sends_nothing(monkeypatch):
     sent: list[dict] = []
     with pytest.raises(StructuredOutputUnsupported):
-        await _client(sent, json_mode=True).chat_tools(MESSAGES, TOOLS, response_format=ResponseFormat(schema=SCHEMA))
+        await _client(monkeypatch, sent, json_mode=True).chat_tools(MESSAGES, TOOLS, response_format=ResponseFormat(schema=SCHEMA))
     assert sent == []
