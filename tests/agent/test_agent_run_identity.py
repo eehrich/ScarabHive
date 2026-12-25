@@ -283,6 +283,7 @@ async def test_a_preloaded_tool_runs_for_the_runs_user_and_the_models_next_call_
     from agent_system.hooks import HookContext, HookType
 
     target, calls, tool_params = _agent_with_a_tool()
+    target._tool_visible = True  # code dispatches only what a model is offered
     registry = target.registry
     registry.register(target.name, target)
     caller = Agent("caller", AgentSystemConfig(llm_system=_llm_system(), auth=AUTH),
