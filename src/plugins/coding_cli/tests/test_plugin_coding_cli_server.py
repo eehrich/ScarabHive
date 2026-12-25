@@ -1311,7 +1311,8 @@ async def test_a_run_in_a_room_resumes_while_others_work_there(repo, log):
     await call(server, "get_run", run_id=resumed["run_id"], wait_s=20)
     assert log()["blocks"] == ["x\nmore"], "a resume goes on in its own conversation: nothing to cut"
     await call(server, "cancel_run", run_id=other["run_id"])
-    await call(server, "run_task", task="x\nmore\nthen")
+    last, _ = await call(server, "run_task", task="x\nmore\nthen")
+    await call(server, "get_run", run_id=last["run_id"], wait_s=20)
     assert log()["blocks"] == ["x", "\nmore\nthen"], "and it is no beginning of a fresh run's task"
 
 
@@ -1595,6 +1596,20 @@ async def test_a_run_stopped_before_its_result_reports_what_it_spent_from_its_st
     assert result["state"] == "cancelled", result
     assert result["usage"] == {"input_tokens": 4, "cache_read_input_tokens": 3_000, "output_tokens": 70}, result
     assert "lower bound" in result["note"]
+
+
+@pytest.mark.parametrize("end", ["LIMIT", "UNREACHABLE ENOTFOUND"])
+async def test_a_run_whose_result_counts_nothing_reports_what_it_spent_from_its_stream(repo, end):
+    """The subscription's limit or a lost network ends a run with a result, its usage empty."""
+    result, _ = await call(make_server(repo), "run_task", task=f"SPEND 1000 30\n{end}")
+    assert result["state"] == "failed", result
+    assert result["usage"] == {"input_tokens": 2, "cache_read_input_tokens": 1_000, "output_tokens": 30}, result
+
+
+async def test_a_run_that_spent_nothing_says_nothing_of_a_count(repo):
+    """Claude Code's own words carry a usage of zeros; the note would stand where the reason is read."""
+    result, _ = await call(make_server(repo), "run_task", task="LIMIT")
+    assert result["state"] == "failed" and "counted" not in (result.get("note") or ""), result
 
 
 def test_claude_codes_own_words_are_no_answer_of_its_model():

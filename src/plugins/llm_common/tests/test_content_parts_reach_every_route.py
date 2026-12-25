@@ -83,7 +83,7 @@ def _ollama(messages):
 def _coding_cli(messages):
     """What the client hands to the instance, as that one gives it to its CLI."""
     from plugins.coding_cli.media import _prepare_media
-    from plugins.llm_coding_cli.client import render_with_media
+    from plugins.llm_coding_cli.conversation import render_with_media
     task, media = render_with_media(messages, allow_images=True, allow_audio=True)
     task, files, _ = _prepare_media(task, media, agy=True, media_id="m1")
     return [task, [(name, base64.b64encode(data).decode()) for name, data in files]]

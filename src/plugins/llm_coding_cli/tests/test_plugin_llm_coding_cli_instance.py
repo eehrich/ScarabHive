@@ -29,7 +29,8 @@ from plugins.coding_cli import constants as constants_module
 from plugins.coding_cli import git_worktree
 from plugins.coding_cli.server import CodingCliServer
 from plugins.llm_coding_cli import client as client_module
-from plugins.llm_coding_cli.client import CodingCliClient, render
+from plugins.llm_coding_cli.client import CodingCliClient
+from plugins.llm_coding_cli.conversation import Conversations, render
 from plugins.mcp_gateway import grants
 from plugins.mcp_gateway.plugin import McpGatewayPlugin
 
@@ -73,7 +74,7 @@ def instance(repo, tmp_path, monkeypatch):
     """Builds the coding_cli instance "cc" on the repo, in this process's registry, inside an agent run's context."""
     monkeypatch.setattr(constants_module, "DATA_ROOT", tmp_path / "data")
     monkeypatch.setattr(constants_module, "POLL_S", 0.05)
-    monkeypatch.setattr(client_module, "_conversations", type(client_module._conversations)())
+    monkeypatch.setattr(client_module, "CONVERSATIONS", Conversations())
 
     def make(**config):
         cfg = ToolServerConfig(type="coding_cli", enabled=True)
@@ -220,7 +221,7 @@ async def test_an_oversized_agy_conversation_outsources_resumes_unread_and_conti
     fake_agy = Path(server_module.__file__).resolve().parent / "tests" / "fake_agy.py"
     monkeypatch.setattr(constants_module, "DATA_ROOT", tmp_path / "data")
     monkeypatch.setattr(constants_module, "POLL_S", 0.05)
-    monkeypatch.setattr(client_module, "_conversations", type(client_module._conversations)())
+    monkeypatch.setattr(client_module, "CONVERSATIONS", Conversations())
     monkeypatch.setenv("FAKE_AGY_READ_ON_REMINDER", "1")
     task_parts.clear_store()
 

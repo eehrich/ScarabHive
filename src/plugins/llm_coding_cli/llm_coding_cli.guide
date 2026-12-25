@@ -189,7 +189,8 @@ calls and answer that run wrote into it (the longest such one). Those calls
 and the CLI's answer are not sent again. A
 history compacted in between, another conversation (a hook's own model call),
 another user or session, another model or effort than the run was asked for
-(a chat switched to another profile or thinking level), or nothing new starts
+(a chat switched to another profile or thinking level), other tool bindings, or
+nothing new starts
 a run of its own; so does a run
 coding_cli will not resume (its answer's @{tt}code: resume_refused@{utt}: its
 worktree busy or gone, other bindings) -- with the whole conversation, not a
@@ -204,7 +205,10 @@ had answered at least once, so the CLI also keeps what its model said between
 the calls. Not resumed: a run stopped before that, an agy run that left
 outsourced task parts unread (they are kept for hours only), and a run that
 cannot be resumed at all (see above: a restart, another model) -- the next
-run starts afresh with the history, the calls included. A run whose agent's
+run starts afresh with the history, the calls included. A resume that failed
+before its model answered for want of the network, the login or the
+subscription's limit leaves the conversation as it was: the next message resumes
+it. After any other failure the next run starts afresh. A run whose agent's
 process has ended (a restart) is stopped by whoever takes it over or watches
 it: nobody reads its answer.
 @{bullet}The answer: the run's final text as the assistant message, no tool
@@ -219,9 +223,10 @@ the cache); agy counts its cache reads beside its input as well
 not how full the agent's context is: the usage says
 @{tt}reflects_context: false@{utt}, the usage store keeps the call as one
 without a conversation (in its totals and cache share, never as the context
-reading), and the chat's footer shows no fill for it. A run that ended
-without a result (stopped, killed) reports none: its stream carries no
-output count to sum. The message debugger sees the call through the
+reading), and the chat's footer shows no fill for it. A Claude Code run that
+ended without counts (stopped, killed, ended by the subscription's limit)
+reports those of its stream, whose output count is a lower bound; an agy run
+that was stopped reports none. The message debugger sees the call through the
 same notices as any client: the task as the payload, the run's answer as the
 response, the CLI's model as the model.
 @endnode
@@ -255,7 +260,8 @@ gateway the CLI finds the call's tools as MCP tools of the server
 @{tt}gateway@{utt}, under the names the agent's prompt uses, prefixed by the
 CLI: @{tt}mcp__gateway__<tool>@{utt} in Claude Code,
 @{tt}mcp_gateway_<tool>@{utt} in agy, each with its description and
-parameters. Claude Code reads those full names in a note before the
+parameters. Tools the agent would have to load first (@{tt}tool_search@{utt})
+are among them. Claude Code reads those full names in a note before the
 conversation, each name once: called by the prompt's name alone, a
 tool is not found.
 Without one it has the tools of its workdir's fixed gateway, or
@@ -265,9 +271,13 @@ stream-json image blocks) and agy (staged temporarily inside its worktree for
 @{tt}read_file@{utt}, removed before commit); audio is passed to agy the same
 way. Tool-returned images are also forwarded as MCP @{tt}ImageContent@{utt}
 through the gateway. Unsupported media (such as video, or audio on Claude Code)
-is named, not passed: @{tt}[audio not passed on]@{utt}. So is an image over 5 MB,
-the most the Anthropic API takes, on its way to Claude Code. A resumed run gets only
-the blocks and media of the messages added since its last call.
+is named, not passed: @{tt}[audio not passed on]@{utt}, with the name of the
+attachment if it has one. An image on its way to Claude Code is made smaller where
+the Anthropic API would refuse it (5 MB as base64 text, 3000 pixels a side), and a
+line says so; one that cannot be made smaller, or is no image, is named with the
+reason. A resumed run gets only the blocks and media of the messages added since
+its last call. A line inside a message that reads like the heading of one
+(@{tt}## user@{utt}) goes with a backslash in front.
 
 @{h2}Token and cache effect
 
@@ -276,9 +286,10 @@ with their results (each text at most the gateway's
 @{tt}max_result_chars@{utt}, the images a result sent as they are): a model
 the chat switches to reads them, as does a run that starts afresh, and
 the agent's context management compacts them like its own steps. The CLI's
-own context is the CLI's. The runs of an instance without files
-share one room, so the part every conversation of an agent starts with (the
-system prompt) is read from the subscription's cache.
+own context is the CLI's. A resumed run reads its conversation from the
+subscription's cache. So does a fresh run of an instance without files for the
+part an earlier task ended with; two conversations that only share their system
+prompt do not share its cache.
 @endnode
 
 @node fallback "When the next link answers"
@@ -287,12 +298,12 @@ system prompt) is read from the subscription's cache.
 @{table}
 Case | Raised | The chain
 the subscription's limit (coding_cli's limit field) | LLMQuotaExhaustedError | blocks this link until the limit resets (when coding_cli knows it), then moves on
-the machine short of memory for the run (coding_cli's code busy with @{tt}memory_mb@{utt}) | nothing: the call waits | asks again about every minute (jittered) until the run starts or is refused for another reason, logging the wait every ten minutes; a cancel of the agent run ends it. Measured on a server: a host short of memory refused about 700 runs an hour through a night, and moving on sent every one of them to the next link of its chain -- a paid API instead of the subscription
+the machine short of memory for the run (coding_cli's code busy with @{tt}memory_mb@{utt}) | nothing: the call waits | asks again about every minute (jittered) until the run starts or is refused for another reason, logging the wait every ten minutes; a cancel of the agent run ends it. Moving on would buy from the next link, a paid API perhaps, what the subscription does once runs have ended
 not started for another reason (all of the instance's runs going, git, the gateway) | LLMServerError | moves on, no block
 the conversation is longer than the instance takes (max_task_chars; agy: max_task_tokens) | LLMServerError | moves on, no block -- its message says the size and the bound
 a model the instance does not list | LLMServerError | moves on, no block
 an agy run that failed on its login before its first turn | LLMServerError, if it fails again | starts once more after 15 s first; failed again, moves on, and for ten minutes no run of that user on that instance starts twice (a run that answers ends that)
-an agy run that ended without an answer on a refused step (a command, say: agy then ends its whole conversation) | LLMServerError, if it ends so again | resumed once, told that such steps are refused and to go on with its other tools (measured for a command: it answers then); a second such end moves on. The call's usage holds both runs
+an agy run that ended without an answer on a refused step (a command, say: agy then ends its whole conversation) | LLMServerError, if it ends so again | resumed once, with the same media, told that such steps are refused and to go on with its other tools; a second such end moves on. The call's usage holds both runs
 an agy run that answered without reading all outsourced parts of an oversized task (coding_cli's @{tt}unread_parts@{utt}) | LLMServerError, if it leaves parts unread again | resumed once, told which part numbers remain unread (the same task parts stay attached to its grant); a second incomplete end moves on. The call's usage holds both runs
 a Claude Code run that did not reach its API (api_error connection_failed; measured: DNS gone, ENOTFOUND after about 3 min) | LLMConnectionError, caused by the error its code names | moves on; when no link of the step's chain reached a provider and one found no route, the step waits for the network (network_outage_seconds) -- a refused connection (ECONNREFUSED) is no outage. A run that failed without saying why waits as well while other runs of the process find the network gone
 a run that failed, was stopped or was cancelled | LLMServerError | moves on, no block

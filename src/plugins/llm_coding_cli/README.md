@@ -34,8 +34,7 @@ the gaps -- is the plugin's guide, `llm_coding_cli.guide`, in the Help panel.
   `mcp__gateway__<tool>` (agy: `mcp_gateway_<tool>`). The agent's own model sees nothing of this plugin.
 - **Token and cache effect**: nothing added to the agent's prompt; its history takes the run's calls with their
   results (each text at most the gateway's `max_result_chars`, the images a result sent as they are), read by a
-  model switched to and by a fresh run. The runs of an instance without files share one room, so a conversation's
-  common start is read from the subscription's cache.
+  model switched to and by a fresh run. A resumed run reads its conversation from the subscription's cache.
 - **Known gaps**: the CLI's tool calls reach the agent's history when the run ends, not its step budget or loop
   detection, and what its model says between them (and agy's web search) is not kept; agy tasks over
   ~55,000 tokens are loaded in chunks via the gateway (`mcp_gateway_read_task_part`), and its web search runs beside

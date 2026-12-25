@@ -71,6 +71,7 @@ async def test_the_loop_turns_while_a_coding_cli_reads_an_attachment(goes_on, tm
     from agent_system.core.request_context import current_run_session, current_run_user
     from agent_system.tools.status import current_request_id
     from plugins.llm_coding_cli import client as client_module
+    from plugins.llm_coding_cli.conversation import Conversations, known
 
     messages, in_time = _behind_a_slow_disk(tmp_path, monkeypatch)
     client = client_module.CodingCliClient("claude_code", "cc", context_window=200_000)
@@ -82,16 +83,16 @@ async def test_the_loop_turns_while_a_coding_cli_reads_an_attachment(goes_on, tm
 
     monkeypatch.setattr(client, "_notify_pre_request", ready)
     monkeypatch.setattr(client, "_server", object)
-    monkeypatch.setattr(client_module, "_conversations", type(client_module._conversations)())
+    monkeypatch.setattr(client_module, "CONVERSATIONS", Conversations())
     if goes_on:
-        client._remember((client.instance, client.cli_model, client.effort or "", "ada", "s1"), "r1", messages[:1], "")
+        client_module.CONVERSATIONS.remember(("cc", "", "", "{}", "ada", "s1"), known("r1", messages[:1], ""))
     for var, value in ((current_request_id, "req-1"), (current_run_user, "ada"), (current_run_session, "s1")):
         var.set(value)
 
     with pytest.raises(ReadyToSend):
         await client.chat_tools(messages, [])
 
-    assert in_time == [True] * (1 + goes_on)
+    assert in_time == [True]
     assert sent[0].get("resume") == ("r1" if goes_on else None) and len(sent[0]["_media"]) == 1
 
 

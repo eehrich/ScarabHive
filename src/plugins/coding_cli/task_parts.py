@@ -44,7 +44,7 @@ _SECTION = re.compile(r"(?m)^## [^\n]*$")
 #: The heading llm_coding_cli's render puts above each message of a conversation (``## <role>``). A task that has
 #: them is split only there: a ``## `` heading inside a message (the system prompt's, the request's) is text of
 #: that message, and the head (the instructions) and the last message stay whole.
-_ROLE_SECTION = re.compile(r"(?m)^## (?:system|developer|user|assistant|tool|function)[ \t]*$")
+ROLE_SECTION = re.compile(r"(?m)^## (?:system|developer|user|assistant|tool|function)[ \t\r]*$")
 
 
 def format_ranges(numbers: Iterable[int]) -> str:
@@ -195,7 +195,7 @@ class TaskParts:
 def _sections(task: str) -> list[str]:
     """Split ``task`` at its messages' ``## <role>`` headings when it is a rendered conversation, else at every
     Markdown ``## `` heading; index 0 is everything before the first one."""
-    pattern = _ROLE_SECTION if _ROLE_SECTION.search(task) else _SECTION
+    pattern = ROLE_SECTION if ROLE_SECTION.search(task) else _SECTION
     starts = [0] + [m.start() for m in pattern.finditer(task) if m.start() > 0]
     return [task[a:b] for a, b in zip(starts, starts[1:] + [len(task)])]
 

@@ -122,8 +122,9 @@ def main():
             "status": "rejected", "resetsAt": resets, "rateLimitType": "five_hour", "overageStatus": "rejected",
             "isUsingOverage": False, "unifiedWindows": {"five_hour": {"utilization": 1, "resetsAt": resets},
                                                         "seven_day": {"utilization": 0.43, "resetsAt": resets + 86400}}}})
-        emit({"type": "assistant", "session_id": session, "message": {"model": "<synthetic>", "content": [
-            {"type": "text", "text": "You've hit your session limit · resets 1:10am (Europe/Berlin)"}]}})
+        emit({"type": "assistant", "session_id": session, "message": {
+            "id": "msg_own", "model": "<synthetic>", "usage": {"input_tokens": 0, "output_tokens": 0}, "content": [
+                {"type": "text", "text": "You've hit your session limit · resets 1:10am (Europe/Berlin)"}]}})
         emit({"type": "result", "subtype": "success", "is_error": True, "api_error_status": 429,
               "api_error": "usage_limit_reached", "terminal_reason": "api_error", "num_turns": turns,
               "duration_ms": 904000, "result": "You've hit your session limit · resets 1:10am (Europe/Berlin)",

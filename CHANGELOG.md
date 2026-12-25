@@ -482,6 +482,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A 200 without a candidate is asked again; it passed as an empty answer. One whose output limit went into thinking is
     asked again with less of it as long as there is less to ask for.
   - Attachments over the limit of 100 MB leave a request in steps of 20 MB: between two steps the prompt cache still holds.
+- A coding CLI as a model (`provider: claude_code`, `antigravity`):
+  - It may call the agent's deferred tools too, without the `tool_search` it cannot use.
+  - The one resume after a refused step brings the images again; agy had lost them.
+  - A run whose wait failed is stopped instead of working on for nobody. One that found no network or login leaves the
+    conversation to be resumed, and one the subscription's limit ended reports the tokens it spent.
+  - A resumed call no longer reads every image of the history. A line like `## user` inside a message no longer reads
+    as a turn, and the marker between the cache blocks of a pipeline's task no longer reaches the model.
 - LLM model entries: a key that the entry's provider does not know (`modalities`, `safety_identifier`,
   `enable_prompt_caching`, `provider_routing`, `plugins`, `service_tier`, `prompt_cache_options`) is named in the log. An
   API key with a line break inside it is refused when the client is built; the HTTP client quoted it in its error.
