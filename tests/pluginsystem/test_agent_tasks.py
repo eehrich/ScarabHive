@@ -492,3 +492,135 @@ def test_an_answer_waits_for_the_agent_to_stop_and_for_the_task_to_be_an_agents(
         refused = client.post(f"/p/ai/runs/{sid}/reply", json={"text": "more"})
         assert refused.status_code == 409 and "person" in refused.json()["detail"]
         assert client.post(f"/p/ai/runs/{sid}/reply", json={"text": ""}).status_code == 422
+
+
+# ── target and place on ai_runs ──────────────────────────────────────────────
+
+def test_runs_store_target_and_place_and_filter_by_them(app):
+    """ai_place(task, target) populates place; get_ai_runs/get_ai_run return both and filter by them."""
+    places = {
+        ("assess", "VULN-1"): {"project": "alpha", "phase": "triage"},
+        ("assess", "VULN-2"): {"project": "alpha", "phase": "fix"},
+        ("plan", "ITEM-9"): {"project": "beta", "phase": "triage"},
+    }
+    routes_server = app.state.store
+    # Attach ai_place hook to the Server instance behind the FastAPI routes
+    route = next(r for r in app.routes if getattr(r, "path", None) == "/p/ai/{task}/run")
+    server = route.endpoint.__self__.server
+    server.ai_place = lambda task, target: places.get((task, target), {})
+
+    client = TestClient(app)
+    client.post("/p/ai/assess", json={"mode": "ai"})
+    client.post("/p/ai/plan", json={"mode": "ai"})
+
+    sid1 = client.post("/p/ai/assess/run", json={"target": "VULN-1"}).json()["session_id"]
+    sid2 = client.post("/p/ai/assess/run", json={"target": "VULN-2"}).json()["session_id"]
+    sid3 = client.post("/p/ai/plan/run", json={"target": "ITEM-9"}).json()["session_id"]
+
+    # Single run returns both fields
+    r1 = client.get(f"/p/ai/runs/{sid1}").json()
+    assert r1["target"] == "VULN-1" and r1["place"] == {"project": "alpha", "phase": "triage"}
+
+    # Reply keeps target and place intact
+    assert client.post(f"/p/ai/runs/{sid1}/reply", json={"text": "continue"}).status_code == 200
+    r1_after = client.get(f"/p/ai/runs/{sid1}").json()
+    assert r1_after["target"] == "VULN-1" and r1_after["place"] == {"project": "alpha", "phase": "triage"}
+
+    # Filter via HTTP query params (target, place.<key>, place=<json>, combined, task)
+    assert [r["session_id"] for r in client.get("/p/ai/runs?target=VULN-2").json()["runs"]] == [sid2]
+    assert {r["session_id"] for r in client.get("/p/ai/runs?place.project=alpha").json()["runs"]} == {sid1, sid2}
+    assert [r["session_id"] for r in client.get("/p/ai/runs?place.project=alpha&place.phase=fix").json()["runs"]] == [sid2]
+    assert {r["session_id"] for r in client.get('/p/ai/runs?place={"phase":"triage"}').json()["runs"]} == {sid1, sid3}
+    assert [r["session_id"] for r in client.get("/p/ai/runs?task=plan&place.project=beta").json()["runs"]] == [sid3]
+    assert client.get("/p/ai/runs?place=not-json").status_code == 422
+
+    # Direct Python filtering on AiSettings.runs
+    assert [r["session_id"] for r in routes_server.runs("local", target="ITEM-9")] == [sid3]
+    assert [r["session_id"] for r in routes_server.runs("local", place={"project": "alpha", "phase": "triage"})] == [sid1]
+
+
+def test_without_ai_place_hook_target_is_kept_and_place_is_empty(app):
+    client = TestClient(app)
+    client.post("/p/ai/assess", json={"mode": "ai"})
+    sid = client.post("/p/ai/assess/run", json={"target": "VULN-7"}).json()["session_id"]
+    run = client.get(f"/p/ai/runs/{sid}").json()
+    assert run["target"] == "VULN-7" and run["place"] == {}
+
+
+def test_existing_ai_runs_table_migrates_and_can_be_backfilled(tmp_path):
+    """Old SQLite databases without target/place columns migrate automatically and accept one-time backfill."""
+    path = tmp_path / "legacy.db"
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "CREATE TABLE ai_runs (session_id TEXT PRIMARY KEY, task TEXT NOT NULL, "
+            "agent TEXT NOT NULL, title TEXT NOT NULL, who TEXT NOT NULL, started TEXT NOT NULL, ended TEXT, "
+            "state TEXT NOT NULL, error TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', "
+            "process TEXT NOT NULL, turns INTEGER NOT NULL DEFAULT 1)"
+        )
+        db.execute(
+            "INSERT INTO ai_runs VALUES ('old-1', 'assess', 'assessor', 'Old 1', 'alice', "
+            "'2026-10-01T10:00:00+00:00', '2026-10-01T10:01:00+00:00', 'done', '', 'ok', 'p0', 1)"
+        )
+        db.execute(
+            "INSERT INTO ai_runs VALUES ('old-2', 'plan', 'planner', 'Old 2', 'alice', "
+            "'2026-10-02T10:00:00+00:00', '2026-10-02T10:01:00+00:00', 'done', '', 'ok', 'p0', 1)"
+        )
+
+    store = AiSettings(path, TASKS)
+    old1 = store.run("old-1")
+    assert old1 is not None and old1["target"] == "" and old1["place"] == {}
+
+    # Single-run update and bulk backfill
+    assert store.set_run_context("old-1", target="VULN-1", place={"project": "alpha"}) is True
+    assert store.set_run_context("old-1", place={"project": "alpha", "phase": "review"}) is True
+    assert store.run("old-1")["target"] == "VULN-1"  # untouched when target=None
+    assert store.run("old-1")["place"] == {"project": "alpha", "phase": "review"}
+    assert store.set_run_context("nonexistent", target="X") is False
+
+    updated = store.backfill_run_context({
+        "old-2": {"target": "ITEM-2", "place": {"project": "beta"}},
+        "missing-id": {"target": "NOPE", "place": {"project": "ghost"}},
+    })
+    assert updated == 1
+    assert [r["session_id"] for r in store.runs("alice", place={"project": "beta"})] == ["old-2"]
+    assert store.run("missing-id") is None
+
+
+async def test_max_runs_and_user_removal_cover_target_and_place(tmp_path, monkeypatch):
+    monkeypatch.setattr(agent_tasks, "MAX_RUNS", 3)
+    store = AiSettings(tmp_path / "limits.db", TASKS)
+    for i in range(5):
+        store.save_run({
+            **OTHERS,
+            "session_id": f"s-{i}",
+            "who": "alice",
+            "started": f"2026-10-30T09:0{i}:00+00:00",
+            "ended": f"2026-10-30T09:0{i}:30+00:00",
+            "target": f"T-{i}",
+            "place": {"project": f"p-{i}"},
+        })
+
+    kept = store.runs("alice", limit=10)
+    assert [r["session_id"] for r in kept] == ["s-4", "s-3", "s-2"]
+    assert store.runs("alice", target="T-0") == []
+    assert store.runs("alice", place={"project": "p-1"}) == []
+
+    # User data removal deletes runs along with their target and place
+    assert await store.remove_user_data("alice", []) == 3
+    assert store.runs("alice", place={"project": "p-4"}) == []
+    assert store.set_run_context("s-4", target="T-4") is False
+
+
+def test_place_validation_rejects_nested_or_non_string_values(tmp_path):
+    store = AiSettings(tmp_path / "val.db", TASKS)
+    for bad in (
+        {"project": {"nested": "no"}},
+        {"project": ["list"]},
+        {"project": 42},
+        {"": "empty-key"},
+        {f"k{i}": "v" for i in range(agent_tasks.MAX_PLACE_KEYS + 1)},
+    ):
+        with pytest.raises(ValueError):
+            agent_tasks.normalize_place(bad)
+        with pytest.raises(ValueError):
+            store.save_run({**OTHERS, "place": bad})

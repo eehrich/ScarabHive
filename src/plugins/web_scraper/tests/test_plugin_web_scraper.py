@@ -337,14 +337,14 @@ async def test_proxy_choice_per_request_pool_or_none(server):
     captured: dict = {}
     with mock_httpx(captured):
         await server._fetch_html_once("https://example.com/", "UA", 10, request_proxy="http://per-request:3128")
-        assert captured["proxy"] == "http://per-request:3128"
+        assert captured["transport"].explicit_proxy == "http://per-request:3128"
         assert server._proxies == ["http://pool:9999"], "a per-request proxy never rewrites the pool"
         await server._fetch_html_once("https://example.com/", "UA", 10)
-        assert captured["proxy"] == "http://pool:9999"
+        assert captured["transport"].explicit_proxy == "http://pool:9999"
     server._proxies = []
     with mock_httpx(captured):
         await server._fetch_html_once("https://example.com/", "UA", 10)
-    assert "proxy" not in captured
+    assert captured["transport"].explicit_proxy is None
 
 
 def test_cache_key_is_per_session_and_ignores_fragment_and_query_order(server):
@@ -787,6 +787,16 @@ async def test_joiners_and_latin1_smart_quotes_survive(server):
     with mock_httpx(handler=latin1):
         page, _ = await call(server, "web_scraper_page", url="https://example.com/l1")
     assert "\u201cquoted\u201d costs \u20ac 5" in page["text"], page["text"]
+
+    # Without a header charset, <meta charset> and cp1252 fallback decode cleanly via safe_fetch.decode_page.
+    meta_body = b'<html><head><meta charset="windows-1252"></head><body><p>Gr\xfc\xdfe \x80</p></body></html>'
+
+    def no_header_charset(request):
+        return httpx.Response(200, stream=httpx.ByteStream(meta_body), headers={"content-type": "text/html"})
+
+    with mock_httpx(handler=no_header_charset):
+        page, _ = await call(server, "web_scraper_page", url="https://example.com/meta")
+    assert "Gr\u00fc\u00dfe \u20ac" in page["text"], page["text"]
 
 
 async def test_a_nat64_address_is_judged_by_the_ipv4_address_it_carries(server):

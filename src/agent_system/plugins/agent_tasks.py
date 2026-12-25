@@ -13,10 +13,13 @@ beside the choices; one that a restart cut off reads as ``interrupted``.
 from __future__ import annotations
 
 import asyncio
+import inspect
+import json
 import logging
 import threading
 import time
 import uuid
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -55,7 +58,12 @@ PROCESS = uuid.uuid4().hex
 #: The runs a plugin keeps, the newest; older ones are dropped.
 MAX_RUNS = 200
 RUN_FIELDS = ("session_id", "task", "agent", "title", "who", "started", "ended", "state", "error", "summary",
-              "process", "turns")
+              "process", "turns", "target", "place")
+#: Bounds on ``target`` and ``place`` (flat JSON object of short texts attached to a run).
+MAX_TARGET_CHARS = 100
+MAX_PLACE_KEYS = 16
+MAX_PLACE_KEY_CHARS = 64
+MAX_PLACE_VALUE_CHARS = 200
 #: The steps of a run shown at most, the newest; a step's text at most this long.
 MAX_STEPS, MAX_TEXT = 200, 4000
 #: How long a start waits for a run refused at once, in seconds (tests set it shorter).
@@ -104,6 +112,65 @@ def llm_profiles(request: Request) -> dict[str, Any]:
         return {"choices": [], "default": ""}
 
 
+def normalize_target(value: Any) -> str:
+    """Normalize a run's target string (trimmed, bounded to MAX_TARGET_CHARS)."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError(f"target must be a string, got {type(value).__name__}")
+    return value.strip()[:MAX_TARGET_CHARS]
+
+
+def normalize_place(value: Any) -> dict[str, str]:
+    """Validate and normalize a run's ``place``: a flat dict of short strings (keys/values bounded).
+
+    ``None`` or an empty mapping becomes ``{}``; keys whose value is ``None`` are omitted.
+    """
+    if value is None:
+        return {}
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return {}
+        try:
+            value = json.loads(stripped)
+        except ValueError as exc:
+            raise ValueError(f"place is not valid JSON: {exc}") from None
+    if not isinstance(value, Mapping):
+        raise ValueError(f"place must be a flat JSON object of short texts, got {type(value).__name__}")
+    clean: dict[str, str] = {}
+    for raw_key, raw_val in value.items():
+        if raw_val is None:
+            continue
+        if not isinstance(raw_key, str) or not raw_key.strip():
+            raise ValueError("place keys must be non-empty strings")
+        if not isinstance(raw_val, str):
+            raise ValueError(f"place[{raw_key!r}] must be a string, got {type(raw_val).__name__}")
+        key = raw_key.strip()[:MAX_PLACE_KEY_CHARS]
+        if key not in clean and len(clean) >= MAX_PLACE_KEYS:
+            raise ValueError(f"place may have at most {MAX_PLACE_KEYS} keys")
+        clean[key] = raw_val.strip()[:MAX_PLACE_VALUE_CHARS]
+    return clean
+
+
+def _encode_place(value: Any) -> str:
+    return json.dumps(normalize_place(value), sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def _decode_place(raw: Any) -> dict[str, str]:
+    if isinstance(raw, dict):
+        return {str(k): str(v) for k, v in raw.items() if isinstance(k, str) and isinstance(v, str)}
+    if not isinstance(raw, str) or not raw.strip():
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    return {str(k): str(v) for k, v in parsed.items() if isinstance(k, str) and isinstance(v, str)}
+
+
 class AiSettings:
     """A person's choice per task -- mode, agent and the LLM it runs on -- and the runs people started, in tables of
     the plugin's own SQLite file.
@@ -125,20 +192,31 @@ class AiSettings:
             db.execute("CREATE TABLE IF NOT EXISTS ai_runs (session_id TEXT PRIMARY KEY, task TEXT NOT NULL, "
                        "agent TEXT NOT NULL, title TEXT NOT NULL, who TEXT NOT NULL, started TEXT NOT NULL, ended TEXT, "
                        "state TEXT NOT NULL, error TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', "
-                       "process TEXT NOT NULL, turns INTEGER NOT NULL DEFAULT 1)")
+                       "process TEXT NOT NULL, turns INTEGER NOT NULL DEFAULT 1, "
+                       "target TEXT NOT NULL DEFAULT '', place TEXT NOT NULL DEFAULT '{}')")
+            run_cols = {row[1] for row in db.execute("PRAGMA table_info(ai_runs)")}
+            if "target" not in run_cols:
+                db.execute("ALTER TABLE ai_runs ADD COLUMN target TEXT NOT NULL DEFAULT ''")
+            if "place" not in run_cols:
+                db.execute("ALTER TABLE ai_runs ADD COLUMN place TEXT NOT NULL DEFAULT '{}'")
         register_user_data_holder(f"AI runs in {path}", self)
 
     # ── the runs ──────────────────────────────────────────────────────────────
 
     def save_run(self, run: dict[str, Any]) -> None:
         """Keep a run as it stands (started, gone on, ended); the oldest beyond MAX_RUNS go."""
-        values = tuple(run.get(key) if run.get(key) is not None else ("" if key in ("error", "summary") else None)
+        encoded = {
+            **run,
+            "target": normalize_target(run.get("target")),
+            "place": _encode_place(run.get("place")),
+        }
+        values = tuple(encoded.get(key) if encoded.get(key) is not None else ("" if key in ("error", "summary", "target") else None)
                        for key in RUN_FIELDS)
         with self._lock, connection(self.path) as db:
             db.execute(f"INSERT OR REPLACE INTO ai_runs ({', '.join(RUN_FIELDS)}) VALUES "
                        f"({', '.join('?' for _ in RUN_FIELDS)})", values)
             db.execute("DELETE FROM ai_runs WHERE session_id NOT IN "
-                       "(SELECT session_id FROM ai_runs ORDER BY started DESC LIMIT ?)", (MAX_RUNS,))
+                       "(SELECT session_id FROM ai_runs ORDER BY started DESC, rowid DESC LIMIT ?)", (MAX_RUNS,))
 
     def save_end(self, run: dict[str, Any]) -> None:
         """Keep how a run ended -- one that is gone by now (its user's data was removed) stays gone."""
@@ -146,8 +224,59 @@ class AiSettings:
             db.execute("UPDATE ai_runs SET ended = ?, state = ?, error = ?, summary = ? WHERE session_id = ?",
                        (run["ended"], run["state"], run["error"], run["summary"], run["session_id"]))
 
+    def set_run_context(self, session_id: str, *, target: str | None = None,
+                        place: Mapping[str, str] | None = None) -> bool:
+        """Update ``target`` and/or ``place`` on an existing run (for one-time migration of older plugin data).
+
+        Returns True when the run existed and was updated, False when no run with *session_id* exists.
+        """
+        sets: list[str] = []
+        params: list[Any] = []
+        if target is not None:
+            sets.append("target = ?")
+            params.append(normalize_target(target))
+        if place is not None:
+            sets.append("place = ?")
+            params.append(_encode_place(place))
+        if not sets:
+            return self.run(session_id) is not None
+        params.append(session_id)
+        with self._lock, connection(self.path) as db:
+            return db.execute(f"UPDATE ai_runs SET {', '.join(sets)} WHERE session_id = ?", tuple(params)).rowcount > 0
+
+    def backfill_run_context(self, updates: Mapping[str, Mapping[str, Any]]) -> int:
+        """Bulk-update ``target`` and/or ``place`` for existing runs in one transaction.
+
+        *updates* maps ``session_id`` -> ``{"target": ..., "place": ...}`` (either key optional).
+        Returns the number of existing rows updated.
+        """
+        prepared: list[tuple[str, list[str], list[Any]]] = []
+        for session_id, fields in updates.items():
+            if not isinstance(fields, Mapping):
+                raise ValueError(f"updates[{session_id!r}] must be a mapping")
+            sets: list[str] = []
+            params: list[Any] = []
+            if "target" in fields and fields["target"] is not None:
+                sets.append("target = ?")
+                params.append(normalize_target(fields["target"]))
+            if "place" in fields and fields["place"] is not None:
+                sets.append("place = ?")
+                params.append(_encode_place(fields["place"]))
+            if sets:
+                prepared.append((session_id, sets, params))
+        if not prepared:
+            return 0
+        updated = 0
+        with self._lock, connection(self.path) as db:
+            for session_id, sets, params in prepared:
+                updated += db.execute(
+                    f"UPDATE ai_runs SET {', '.join(sets)} WHERE session_id = ?",
+                    (*params, session_id),
+                ).rowcount
+        return updated
+
     async def remove_user_data(self, username: str, session_ids: list[str], before: float | None = None) -> int:
-        """Delete the runs a user started, and their name from the choices they made (services/user_data.py)."""
+        """Delete the runs a user started (including target and place), and their name from the choices they made."""
         def remove() -> int:
             until = _stamp(before) if before is not None else "~"      # after every date
             with self._lock, connection(self.path) as db:
@@ -160,6 +289,8 @@ class AiSettings:
     @staticmethod
     def _shown(row: tuple) -> dict[str, Any]:
         run = dict(zip(RUN_FIELDS, row))
+        run["target"] = str(run.get("target") or "")
+        run["place"] = _decode_place(run.get("place"))
         # still marked running, but not by a run of this process: its process ended under it
         if run["state"] == "running" and (run["process"] != PROCESS or run["session_id"] not in _LIVE):
             run["state"] = "interrupted"
@@ -170,12 +301,31 @@ class AiSettings:
             row = db.execute(f"SELECT {', '.join(RUN_FIELDS)} FROM ai_runs WHERE session_id = ?", (session_id,)).fetchone()
         return self._shown(row) if row else None
 
-    def runs(self, who: str, limit: int = 20) -> list[dict[str, Any]]:
-        """The runs ``who`` started, newest first."""
+    def runs(self, who: str, limit: int = 20, *, task: str | None = None, target: str | None = None,
+             place: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
+        """The runs ``who`` started, newest first, optionally filtered by ``task``, ``target``, and/or ``place``."""
+        clauses = ["who = ?"]
+        params: list[Any] = [who]
+        if task is not None:
+            clauses.append("task = ?")
+            params.append(task)
+        if target is not None:
+            clauses.append("target = ?")
+            params.append(normalize_target(target))
+        wanted_place = normalize_place(place) if place is not None else {}
+        sql = f"SELECT {', '.join(RUN_FIELDS)} FROM ai_runs WHERE {' AND '.join(clauses)} ORDER BY started DESC, rowid DESC"
+        if not wanted_place:
+            sql += " LIMIT ?"
+            params.append(limit)
         with self._lock, connection(self.path) as db:
-            rows = db.execute(f"SELECT {', '.join(RUN_FIELDS)} FROM ai_runs WHERE who = ? ORDER BY started DESC, rowid DESC "
-                              "LIMIT ?", (who, limit)).fetchall()
-        return [self._shown(row) for row in rows]
+            rows = db.execute(sql, tuple(params)).fetchall()
+        shown = [self._shown(row) for row in rows]
+        if wanted_place:
+            shown = [
+                run for run in shown
+                if all(run["place"].get(k) == v for k, v in wanted_place.items())
+            ][:limit]
+        return shown
 
     def get(self, task_id: str) -> dict[str, Any]:
         task = self.tasks[task_id]
@@ -279,7 +429,8 @@ async def report_end(reporter: RunReporter, run: dict[str, Any], review: bool = 
 async def launch(request: Request, agent: str, task: str, title: str, wait: float | None = None, *,
                  store: AiSettings | None = None, task_id: str = "", who: str = "",
                  session_id: str = "", record: dict[str, Any] | None = None, source: str = "",
-                 review: bool = False, check_in: str = "", llm_profile: str = "") -> dict[str, Any]:
+                 review: bool = False, check_in: str = "", llm_profile: str = "",
+                 target: str = "", place: Mapping[str, str] | None = None) -> dict[str, Any]:
     """Start ``agent`` on ``task`` as the person who asked -- in a new session, or going on in ``session_id`` -- and
     answer the session id.
 
@@ -287,8 +438,9 @@ async def launch(request: Request, agent: str, task: str, title: str, wait: floa
     refusal; one still running after that goes on in the background. With a ``store`` the run is kept there as it
     starts and as it ends, for the panel to follow (``record``: the run it goes on with). Either way it says what it
     does as run events (``source``: the plugin that started it); a ``review`` task ends waiting for its person to
-    check the work (``check_in``: where); ``llm_profile`` names the LLM it runs on (empty: the agent's own). The run
-    has a request id of its own, so ``cancel_run`` can stop it.
+    check the work (``check_in``: where); ``llm_profile`` names the LLM it runs on (empty: the agent's own);
+    ``target`` and ``place`` record what the run works on. The run has a request id of its own, so ``cancel_run`` can
+    stop it.
     A session a run of this process is still working in is refused (409): one run per session at a time.
     """
     wait = START_WAIT if wait is None else wait
@@ -296,7 +448,8 @@ async def launch(request: Request, agent: str, task: str, title: str, wait: floa
         raise HTTPException(status_code=409, detail="the agent is still at work in this session")
     session_id = session_id or short_id()
     record = {**(record or {"session_id": session_id, "task": task_id, "agent": agent, "title": title[:120],
-                            "who": who, "started": _now(), "turns": 0}),
+                            "who": who, "started": _now(), "turns": 0,
+                            "target": normalize_target(target), "place": normalize_place(place)}),
               "ended": None, "state": "running", "error": "", "summary": "", "process": PROCESS}
     record["turns"] = int(record.get("turns") or 0) + 1
     _LIVE.add(session_id)
@@ -455,9 +608,10 @@ class AiReply(BaseModel):
 class AiTaskRoutes:
     """The panel routes of the AI tasks, for a web handler class whose ``server`` has ``ai()`` (its AiSettings),
     ``ai_prompt(task_id, target, agent)`` -> (session title, task text) (raises LookupError for an unknown target),
-    ``PERSON_ONLY`` and ``now()``. The plugin's schema.yaml names them: GET /ai -> get_ai, POST /ai/{task} -> post_ai,
-    POST /ai/{task}/run -> post_ai_run, GET /ai/runs -> get_ai_runs, GET /ai/runs/{session_id} -> get_ai_run,
-    POST /ai/runs/{session_id}/reply -> post_ai_reply."""
+    optional ``ai_place(task_id, target)`` -> dict[str, str], ``PERSON_ONLY`` and ``now()``. The plugin's schema.yaml
+    names them: GET /ai -> get_ai, POST /ai/{task} -> post_ai, POST /ai/{task}/run -> post_ai_run,
+    GET /ai/runs -> get_ai_runs, GET /ai/runs/{session_id} -> get_ai_run, POST /ai/runs/{session_id}/reply ->
+    post_ai_reply."""
 
     server: Any
 
@@ -476,16 +630,30 @@ class AiTaskRoutes:
 
     async def post_ai_run(self, task: str, body: AiRun, request: Request) -> dict[str, Any]:
         setting = await asyncio.to_thread(self.server.ai().ready, task)
-        if setting["target"] and not body.target and not setting["batch"]:
+        target = body.target.strip()
+        if setting["target"] and not target and not setting["batch"]:
             raise HTTPException(status_code=422, detail=f"name the {setting['target']} to work on")
         try:
-            title, text = await asyncio.to_thread(self.server.ai_prompt, task, body.target.strip(), setting["agent"])
+            title, text = await asyncio.to_thread(self.server.ai_prompt, task, target, setting["agent"])
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        place: dict[str, str] = {}
+        place_hook = getattr(self.server, "ai_place", None)
+        if callable(place_hook):
+            if inspect.iscoroutinefunction(place_hook):
+                raw_place = await place_hook(task, target)
+            else:
+                raw_place = await asyncio.to_thread(place_hook, task, target)
+                if inspect.isawaitable(raw_place):
+                    raw_place = await raw_place
+            try:
+                place = normalize_place(raw_place)
+            except ValueError as exc:
+                raise HTTPException(status_code=500, detail=f"invalid ai_place result: {exc}") from None
         return await launch(request, setting["agent"], text, title, store=self.server.ai(), task_id=task,
                             who=await user_of(request), source=str(getattr(self.server, "name", "") or ""),
                             review=bool(setting.get("review")), check_in=setting["title"],
-                            llm_profile=self._llm(setting, request))
+                            llm_profile=self._llm(setting, request), target=target, place=place)
 
     @staticmethod
     def _llm(setting: dict[str, Any], request: Request) -> str:
@@ -500,8 +668,47 @@ class AiTaskRoutes:
         return run
 
     async def get_ai_runs(self, request: Request) -> dict[str, Any]:
-        """The runs this person started from this plugin's panel, newest first."""
-        return {"runs": await asyncio.to_thread(self.server.ai().runs, await user_of(request))}
+        """The runs this person started from this plugin's panel, newest first.
+
+        Optional query parameters:
+        * ``task``: exact task id
+        * ``target``: exact target string
+        * ``place``: JSON object of key/value pairs to match (e.g. ``{"project":"alpha"}``)
+        * ``place.<key>``: individual place key/value pairs (e.g. ``place.project=alpha&place.phase=review``)
+        * ``limit``: maximum runs to return (1..MAX_RUNS, default 20)
+        """
+        qp = request.query_params
+        task_filter = qp["task"] if "task" in qp and qp["task"] else None
+        target_filter = qp["target"] if "target" in qp else None
+        limit = 20
+        if "limit" in qp and qp["limit"].strip():
+            try:
+                limit = max(1, min(MAX_RUNS, int(qp["limit"])))
+            except ValueError:
+                raise HTTPException(status_code=422, detail="limit must be an integer") from None
+        place_filter: dict[str, str] = {}
+        if "place" in qp and qp["place"].strip():
+            try:
+                place_filter.update(normalize_place(qp["place"]))
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from None
+        for key, value in qp.multi_items():
+            if key.startswith("place.") and len(key) > 6:
+                place_filter[key[6:]] = value
+        try:
+            normalized_place = normalize_place(place_filter) if place_filter else None
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        return {
+            "runs": await asyncio.to_thread(
+                self.server.ai().runs,
+                await user_of(request),
+                limit,
+                task=task_filter,
+                target=target_filter,
+                place=normalized_place,
+            )
+        }
 
     async def get_ai_run(self, session_id: str, request: Request) -> dict[str, Any]:
         """One run with what its agent said and did so far, and its answer once it is done."""

@@ -12,17 +12,14 @@ internal admin port and hand the body back.
 from __future__ import annotations
 
 import asyncio
-import codecs
 import contextlib
 import hashlib
-import ipaddress
 import json
 import logging
 import math
 import os
 import random
 import re
-import socket
 import urllib.parse
 import uuid
 import zlib
@@ -35,6 +32,7 @@ from bs4 import BeautifulSoup
 from agent_system.llm.tls import network_ssl_verify
 from agent_system.tools.schema_based import SchemaBasedToolServer
 from agent_system.plugins.cache import PluginCache
+from agent_system.utils import safe_fetch
 from agent_system.utils.params import as_float, as_list, bool_param
 from agent_system.utils.path_sandbox import PathSandbox, PathSandboxDenied, opened_folders
 
@@ -42,19 +40,6 @@ if TYPE_CHECKING:
     from agent_system.config import AgentSystemConfig, ToolServerConfig
 
 logger = logging.getLogger(__name__)
-
-# Hostnames of cloud metadata services, blocked by name on top of the IP-range
-# check: they resolve to link-local 169.254.169.254, which is non-global
-# anyway, but the explicit block survives odd resolver behaviour.
-_BLOCKED_METADATA_HOSTS = {"metadata.google.internal", "metadata.goog", "metadata"}
-# IPv6 ranges with an IPv4 address inside, judged by that address. Named
-# here because Python's is_global calls them public: all of them on older
-# versions, ::/96 and 64:ff9b::/96 still on 3.12.
-_NAT64 = ipaddress.ip_network("64:ff9b::/96")
-_V4_COMPATIBLE = ipaddress.ip_network("::/96")
-_V4_TRANSLATED = ipaddress.ip_network("::ffff:0:0:0/96")  # SIIT
-_6TO4 = ipaddress.ip_network("2002::/16")
-_LOCAL_NAT64 = ipaddress.ip_network("64:ff9b:1::/48")
 
 MAX_HOPS = 10
 RETRY_STATUSES = (429, 502, 503, 504)
@@ -112,8 +97,7 @@ _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F\u200B\u200E\u
                             r"\u2066-\u2069\uFEFF\u202A-\u202E\U000E0000-\U000E007F]")
 
 
-class WebScraperSSRFError(Exception):
-    """The URL targets a blocked host: internal, metadata, or not http(s)."""
+WebScraperSSRFError = safe_fetch.UnsafeURLError
 
 
 class _DownloadTooLarge(Exception):
@@ -328,64 +312,18 @@ class WebScraperServer(SchemaBasedToolServer):
     async def _assert_url_safe(self, url: str) -> None:
         """Raise WebScraperSSRFError unless ``url`` is http(s) to a public host.
 
-        Resolves the hostname and rejects every address that is not globally
-        routable: loopback, RFC1918, link-local (the 169.254.169.254 metadata
-        IP included), reserved, multicast. Called for the initial URL AND for
-        every redirect hop -- a public host can 302 to an internal target.
-
-        The resolved IP is not pinned for the connection, so a DNS-rebinding
-        attacker racing the resolver is out of scope; that needs a custom
-        transport.
+        Delegates to :func:`agent_system.utils.safe_fetch.assert_public`. Called for
+        the initial URL and every redirect hop; the client transport pins each TCP
+        connection to the checked address as well, closing DNS rebinding.
         """
-        parsed = urllib.parse.urlparse(url)
-        scheme = (parsed.scheme or "").lower()
-        if scheme not in ("http", "https"):
-            raise WebScraperSSRFError(f"Blocked URL scheme {scheme or '(none)'!r} (only http/https allowed)")
-        host = parsed.hostname
-        if not host:
-            raise WebScraperSSRFError("URL has no host")
-        if host.lower() in _BLOCKED_METADATA_HOSTS:
-            raise WebScraperSSRFError(f"Blocked cloud-metadata host: {host}")
-
-        try:
-            port = parsed.port or (443 if scheme == "https" else 80)
-        except ValueError as e:
-            # urlparse defers this: `.port` is where "https://host:abc/" and
-            # an out-of-range number finally raise.
-            raise WebScraperSSRFError(f"Unusable port in URL: {e}")
-        try:
-            infos = await asyncio.get_running_loop().getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
-        except socket.gaierror as e:
-            raise WebScraperSSRFError(f"Cannot resolve host {host!r}: {e}")
-        for info in infos:
-            addr = info[4][0].split("%", 1)[0]  # drop an IPv6 scope id
-            try:
-                ip = ipaddress.ip_address(addr)
-            except ValueError:
-                raise WebScraperSSRFError(f"Unparseable address {addr!r} for host {host!r}")
-            if ip.version == 6 and (ip in _NAT64 or ip in _V4_COMPATIBLE or ip in _V4_TRANSLATED):
-                # All three carry an IPv4 address in their last 32 bits, and
-                # Python calls them global -- 64:ff9b::a00:5 is 10.0.0.5 on a
-                # network with a NAT64 gateway, ::7f00:1 and the SIIT form
-                # ::ffff:0:7f00:1 are 127.0.0.1.
-                ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
-            elif ip.version == 6 and ip in _6TO4:
-                # 2002:AABB:CCDD::/48 is the 6to4 network of AA.BB.CC.DD.
-                ip = ipaddress.IPv4Address((int(ip) >> 80) & 0xFFFFFFFF)
-            elif ip.version == 6 and ip in _LOCAL_NAT64:
-                # Local-use NAT64 (RFC 8215): its IPv4 part depends on the
-                # operator's prefix length, so nothing to judge -- refused.
-                raise WebScraperSSRFError(f"Blocked local NAT64 address {ip} for host {host!r}")
-            if not ip.is_global:
-                shown = str(ip) if str(ip) == addr else f"{ip} ({addr})"
-                raise WebScraperSSRFError(f"Blocked non-public address {shown} for host {host!r}")
+        await safe_fetch.assert_public(url)
 
     # ── HTTP ─────────────────────────────────────────────────────────────
 
     def _client(self, url: str, user_agent: str, timeout: float,
                 session_id: str | None = None, request_proxy: str | None = None) -> httpx.AsyncClient:
-        """A client with this (session, domain)'s cookie jar and the proxy for
-        the domain. Redirects are followed by hand so each hop is checked."""
+        """A client with this (session, domain)'s cookie jar, DNS-rebinding-proof
+        transport, and proxy routing. Redirects are followed by hand so each hop is checked."""
         domain = urllib.parse.urlparse(url).netloc
         key = (session_id or "_shared", domain)
         jar = self._sessions.get(key)
@@ -398,13 +336,11 @@ class WebScraperServer(SchemaBasedToolServer):
             proxy = self._proxies[hash(domain) % len(self._proxies)]
         kwargs: dict[str, Any] = {
             "follow_redirects": False,
-            "verify": self.ssl_verify,
+            "transport": safe_fetch.transport(verify=self.ssl_verify, proxy=proxy),
             "headers": {**_BROWSER_HEADERS, "User-Agent": user_agent},
             "cookies": jar,
             "timeout": timeout,
         }
-        if proxy:
-            kwargs["proxy"] = proxy
         return httpx.AsyncClient(**kwargs)
 
     async def _fetch_html_once(self, target_url: str, user_agent: str, timeout: float,
@@ -450,14 +386,7 @@ class WebScraperServer(SchemaBasedToolServer):
                     body = bytearray()
                     async for chunk in _decoded_body(resp, limit, _PageTooLarge):
                         body += chunk
-                    # The header's charset, else UTF-8. Latin-1 and ASCII are
-                    # read as cp1252, as browsers do: pages that declare them
-                    # carry smart quotes and the euro sign at 0x80-0x9F, which
-                    # would otherwise decode to control characters and vanish.
-                    encoding = resp.encoding or "utf-8"
-                    if codecs.lookup(encoding).name in ("iso8859-1", "ascii"):
-                        encoding = "cp1252"
-                    text = body.decode(encoding, errors="replace")
+                    text = safe_fetch.decode_page(body, resp.headers)
                     return text, resp.status_code, str(resp.url), content_type
         raise AssertionError("unreachable")  # pragma: no cover
 
