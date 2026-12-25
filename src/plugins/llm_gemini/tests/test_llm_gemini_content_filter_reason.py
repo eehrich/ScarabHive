@@ -1,7 +1,6 @@
 """Gemini's safety stops reach the agent loop as a content filter with their reason.
 
-Neither Gemini client reported a filter at all: a SAFETY stop came back as an empty answer, so the
-loop never moved it on to the fallback chain and the log never said why.
+Told nothing, the loop would take a SAFETY stop for an empty answer.
 """
 from __future__ import annotations
 
@@ -11,6 +10,7 @@ import pytest
 from google.genai import types
 
 from agent_system.llm.models import ChatMessage
+from plugins.llm_gemini.gemini_answer import GeminiAnswer
 from plugins.llm_gemini.gemini_sdk_client import GeminiSDKClient
 from plugins.llm_gemini.gemini_stream import content_filter_reason
 
@@ -28,16 +28,16 @@ def test_a_blocked_prompt_counts_too():
         "prompt PROHIBITED_CONTENT")
 
 
-def test_the_sdk_response_object_reads_the_same():
-    response = types.GenerateContentResponse(candidates=[types.Candidate(
-        finish_reason=types.FinishReason.PROHIBITED_CONTENT)])
-    assert content_filter_reason(response) == "PROHIBITED_CONTENT"
+def test_a_blocked_prompt_is_not_forgotten_over_the_next_chunk():
+    answer = GeminiAnswer(streamed=True)
+    answer.feed({"promptFeedback": {"blockReason": "PROHIBITED_CONTENT"}})
+    answer.feed({"usageMetadata": {"promptTokenCount": 3}})
+    assert answer.result(retried=False)["refusal"] == "prompt PROHIBITED_CONTENT"
 
 
 def test_an_ordinary_end_is_no_filter():
     assert content_filter_reason({"candidates": [{"finishReason": "STOP"}]}) is None
     assert content_filter_reason({"candidates": [{"finishReason": "MAX_TOKENS"}]}) is None
-    assert content_filter_reason(None) is None
 
 
 @pytest.mark.asyncio

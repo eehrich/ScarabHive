@@ -22,6 +22,7 @@ from plugins.llm_common.batch_http import (
 from .gemini_answer import GeminiAnswer
 from .gemini_rest import DEFAULT_BASE_URL
 from .gemini_sdk_common import genai, rest_shape, sdk_options, types
+from .gemini_sdk_convert import sdk_request
 from .provider import build_gemini_sdk
 
 logger = logging.getLogger(__name__)
@@ -124,8 +125,8 @@ class GeminiBatchClient(BatchProviderClient):
         chat = chat_clients(self, build_gemini_sdk, api_key=self.api_key)
 
         def inlined(request: BatchRequest) -> "types.InlinedRequest":
-            contents, config = chat(request).batch_request(
-                [ChatMessage.model_validate(message) for message in request.messages], request.tools or [])
+            contents, config = sdk_request(chat(request).request_body(
+                [ChatMessage.model_validate(message) for message in request.messages], request.tools or []))
             return types.InlinedRequest(contents=contents, config=config, metadata={"key": request.custom_id})
 
         return build_requests(job, inlined)
@@ -142,4 +143,5 @@ def _result(custom_id: str, answer: "types.InlinedResponse") -> Dict[str, Any]:
 def _response(answer: "types.GenerateContentResponse") -> Dict[str, Any]:
     read = GeminiAnswer(streamed=False)
     read.feed(rest_shape(answer))
+    read.require_answer("gemini_batch", answer.model_version or "")
     return read.result(retried=False)

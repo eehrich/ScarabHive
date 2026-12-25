@@ -37,14 +37,9 @@ BYPASS = "skip_thought_signature_validator"
 TEXT_SIGNATURE_FORMAT = "google-gemini-v1"
 
 
-def signature_b64(part: Any) -> Optional[str]:
-    """The signature of an SDK part (bytes) or a REST part (base64 string), as base64."""
-    if isinstance(part, dict):
-        value = part.get("thoughtSignature")
-        return value if isinstance(value, str) and value else None
-    value = getattr(part, "thought_signature", None)
-    if isinstance(value, (bytes, bytearray)) and value:
-        return base64.b64encode(value).decode("ascii")
+def signature_b64(part: dict[str, Any]) -> Optional[str]:
+    """The signature of a part of an answer, as base64."""
+    value = part.get("thoughtSignature")
     return value if isinstance(value, str) and value else None
 
 

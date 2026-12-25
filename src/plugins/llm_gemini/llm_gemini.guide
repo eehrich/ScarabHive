@@ -46,17 +46,15 @@ For agents and developers
 @node routes "Which provider to take"
 @{h1}Which provider to take
 
-Both chat providers send the same request -- the same message conversion,
-generation settings, safety settings and thinking configuration -- and
-return the same answer shape. They differ in the transport and in what you
-can see and set:
+Both chat providers send the same request, repeat it by the same rules and
+read the answer the same way. They differ in the transport and in what you
+can set:
 
 @{table}
 Difference | gemini | gemini_sdk
 transport | httpx, one connection per request | the google-genai SDK (aiohttp when installed, else httpx)
 timeouts | connect, read, write, pool | only read (see @{" Timeouts and streaming " link timeouts})
-request in the message debugger | the full request body | only counts: contents_count, has_tools, has_system
-rate-limit retries | up to 3, sharing the attempts | up to 2, with 0-50 % jitter
+Vertex AI | no | with the SDK's own GOOGLE_GENAI_USE_VERTEXAI
 @{body}
 
 The shipped direct entries (@{tt}gemini-4-argon*@{utt},
@@ -175,17 +173,17 @@ tries once more before the error reaches the client.
 @{h2}How a stream ends
 
 @{bullet}A stream that ends is the answer, whatever finish reason it had --
-except MALFORMED_FUNCTION_CALL and MAX_TOKENS, which are retried (see
-@{" Retries " link retries}).
+except a MALFORMED_FUNCTION_CALL and a MAX_TOKENS spent on thinking alone,
+which are retried (see @{" Retries " link retries}).
 @{bullet}A stream that stalls, or repeats the same thought (five identical
 thought pieces of 20 characters or more among the last 20), or sends 100
 pieces of thinking in a row with nothing else, is given up and retried.
-@{bullet}A run cancelled while the stream is out stops when the next piece
-arrives (gemini) or within half a second (gemini_sdk). The cancellation
-reaches the agent as a cancellation, never as an answer.
-@{bullet}A gemini request that is not streamed notices a cancelled run only
-between attempts, or when its task is cancelled; gemini_sdk checks every
-half second.
+@{bullet}A stream that breaks off after its finish reason is complete; one
+that ends without a finish reason is handed over as
+@{tt}incomplete_stream@{utt}.
+@{bullet}A cancelled run ends its request at once, streamed or not, also
+while Gemini is silent. The cancellation reaches the agent as a
+cancellation, never as an answer.
 @endnode
 
 @node retries "Retries"
@@ -205,39 +203,20 @@ becomes 0, thinking off). After a MALFORMED_FUNCTION_CALL the retries force
 function calling (@{tt}mode ANY@{utt}); a 400 on such a retry drops that
 again.
 
-@{h2}gemini
-
-Up to four attempts in all, shared by every kind of retry below.
+Up to four attempts in all, on both providers.
 
 @{table}
 What happened | What the client does
-HTTP 5xx | retry after 1, 2, 4 s; then LLMServerError
-HTTP 400 "too many states" | retry after 2, 4, 8 s
-rate limit (the error names 429, rate limit, quota, resource_exhausted or too many requests) | retry after the delay Google names plus 2 s, else 60 s; then LLMQuotaExhaustedError for a day's quota or spent credits, else LLMRateLimitError
-any other HTTP 4xx (not 408) | no retry: httpx.HTTPStatusError at once, so the fallback and the block of a dead key or model come without delay
-timeout, stall, dropped connection (a raw ssl.SSLError included), thinking loop | retry after 1, 2, 4 s; then LLMConnectionError
-a certificate that fails verification, a URL without a scheme | no retry: LLMConnectionError at once
-MALFORMED_FUNCTION_CALL (streamed: only without text and tool calls) | retry after 1, 2, 3 s with mode ANY; the last one is handed over as it is
-MAX_TOKENS without a tool call, streamed | retry after 1 s; the last one is handed over as it is
-@{body}
-
-@{h2}gemini_sdk
-
-Up to four attempts in all.
-
-@{table}
-What happened | What the client does
-rate limit (as above) | up to 2 retries after the delay Google names plus 2 s, else 60 s, plus 0-50 % jitter; then LLMQuotaExhaustedError / LLMRateLimitError. A day's quota, spent credits or a delay above 60 s: no retry
-"too many states" | retry after 2, 4, 8 s
+rate limit (429) | up to 2 retries after the delay Google names plus 2 s, else 60 s, plus 0-25 % jitter; then LLMQuotaExhaustedError / LLMRateLimitError. A day's quota, spent credits or a delay above 60 s: no retry
+400 "too many states" | retry after 2, 4, 8 s
 500 INTERNAL | retry after 5, 10, 20 s; then LLMServerError
 other 5xx | retry after 1, 2, 4 s; then LLMServerError
-any other HTTP 4xx (not 408) | no retry: httpx.HTTPStatusError at once; a key Google does not know (400 API_KEY_INVALID) counts as 401
+any other HTTP 4xx (not 408) | no retry: httpx.HTTPStatusError at once, so the fallback and the block of a dead key or model come without delay; a key Google does not know (400 API_KEY_INVALID) counts as 401
 an answer that cannot be read | retry after 1, 2, 4 s; then LLMServerError
-timeout, stall, connection error, thinking loop | retry after 1, 2, 4 s; then LLMConnectionError
+timeout, stall, dropped connection (a raw ssl.SSLError included), thinking loop | retry after 1, 2, 4 s; then LLMConnectionError
 a certificate that fails verification, a URL without a scheme | no retry: LLMConnectionError at once
-MALFORMED_FUNCTION_CALL without a tool call, or on gemini_sdk with one that has no arguments | retry after 1, 2, 3 s with mode ANY; the last one is an error answer when no call came
-MAX_TOKENS with thinking alone, when a budget or a level can be lowered | one retry after 1 s
-a stream that breaks off after its finish reason | none: the answer is complete
+MALFORMED_FUNCTION_CALL without a tool call, or with one that has no arguments | retry after 1, 2, 3 s with mode ANY; the last one is an error answer when no call came
+MAX_TOKENS with thinking alone, when a budget or a level can still be lowered | retry after 1 s, thinking less
 @{body}
 
 The agent server's own fallback chain (@{tt}llm_profile@{utt} with more than
@@ -285,22 +264,19 @@ message debugger, the OpenTelemetry chat span and the cost figures are built
 from these reports (@{" Hooks " link scarabhive/hooks},
 @{" The capture hooks " link message_debugger/hooks},
 @{" What gets exported " link otel/spans},
-@{" What it records " link context_usage_tracker/hooks}). gemini sends the
-request body with the report (the URL without the key); gemini_sdk only
-counts: contents, whether tools and a system instruction were sent.
+@{" What it records " link context_usage_tracker/hooks}). The report carries
+the request body as the REST API takes it, on both providers.
 
 @{h2}One report per ending
 
 @{table}
 The request ended with | post_llm_response carries
-an answer | usage; Gemini's own finish reason, e.g. STOP (gemini not streamed: with response_data)
-an answer without content (a blocked prompt) | usage, and on gemini the response_data with its promptFeedback
+an answer | usage; Gemini's own finish reason, e.g. STOP; not streamed, the answer itself as response_data
+an answer that is none | the same, with its error
 a retry | an error @{tt}[RETRY n/m] ...@{utt}, finish reason retry, no usage
 a refusal after the retries | the raised error's text (@{tt}HTTP 404: ...@{utt}, @{tt}Rate limit exceeded: ...@{utt}, @{tt}ReadTimeout: ...@{utt}, ...)
-a cancellation while the stream was out | the error @{tt}Request cancelled during streaming@{utt} (gemini_sdk: @{tt}Request cancelled by user@{utt}), or @{tt}cancelled@{utt} when the task was cancelled
-a cancellation of a request not streamed | @{tt}cancelled@{utt}, or the words of the cancel
+a cancellation, also before it was sent | the error @{tt}Request cancelled by user@{utt}, or @{tt}cancelled@{utt} when the task was cancelled
 a cancellation during a retry wait | the error @{tt}Request cancelled during retry wait@{utt}, after the retry's row
-a cancellation before it was sent | the error @{tt}Request cancelled before attempt@{utt}
 a stream the caller stopped reading | the error @{tt}stream abandoned by the caller@{utt}
 anything unexpected | the exception's text
 @{body}
@@ -336,10 +312,9 @@ the run.
 Raised | When
 LLMRateLimitError | a rate limit after the retries; marked retried when the client waited on a 429 itself, so the agent loop skips its own short retry
 LLMQuotaExhaustedError | the same, when the error names a day's quota, or credits or billing and no short wait
-LLMServerError | 5xx after the retries; on gemini_sdk also an answer that cannot be read
-httpx.HTTPStatusError | any other 4xx, without retries (except the two 400s retried above); its status is Google's (gemini_sdk too)
+LLMServerError | 5xx or an answer that cannot be read, after the retries; anything unforeseen while the request is out
+httpx.HTTPStatusError | any other 4xx, without retries (except the two 400s retried above); its status is Google's
 LLMConnectionError | timeout, stall, dropped connection or thinking loop after the retries
-Exception | on gemini, anything else after the retries, e.g. an answer that is no JSON (@{tt}Gemini request failed: ...@{utt})
 asyncio.CancelledError | the run was cancelled
 ValueError at build time | no API key
 ImportError at build time | gemini_sdk without the google-genai package
@@ -350,10 +325,10 @@ An answer can also end short of one. How it ended is its
 
 @{table}
 The answer | What comes back
-cut off by its output cap | what there is, on gemini_sdk with @{tt}length@{utt}
+cut off by its output cap | what there is, with @{tt}length@{utt}
 blocked by a filter, prompt or answer | what there is, with @{tt}content_filter@{utt} and the reason as @{tt}refusal@{utt}
-a stream that ended without a finish reason (gemini_sdk) | what there is, with @{tt}incomplete_stream@{utt}
-any other finish reason and nothing in it (gemini_sdk) | an @{tt}error@{utt} of type @{tt}gemini_<finish reason>@{utt}: the agent loop asks once more or moves on to the next profile
+a stream that ended without a finish reason | what there is, with @{tt}incomplete_stream@{utt}
+any other finish reason and nothing in it | an @{tt}error@{utt} of type @{tt}gemini_<finish reason>@{utt}: the agent loop asks once more or moves on to the next profile
 @{body}
 @endnode
 
@@ -443,15 +418,16 @@ the log.
 @{bullet}Assistant turns become the model's; every other role a user turn.
 Consecutive user turns are merged, and the answers to parallel tool calls
 go back in one turn, as Gemini requires.
-@{bullet}Tool results go as function responses: the result's JSON, or
-@{tt}{"result": <text>}@{utt}. Images a tool returns travel in the same turn.
+@{bullet}Tool results go as function responses: a JSON object as it is,
+anything else as @{tt}{"result": ...}@{utt}. Images a tool returns travel in the same turn.
 @{bullet}The calls of tools the agent no longer has become text, so Gemini
 does not refuse the history. What such a tool answered becomes a user turn that
 names the tool; media that came with the answer is named there, not shown.
-@{bullet}Text, images and audio (as data URLs) and attached text files are
-sent; an external URL is dropped with a warning, other parts are not sent.
+@{bullet}Text, images, audio and video (as data URLs or base64) and attached
+text files are sent; an external URL and any other part leaves a note with the
+reason.
 @{bullet}A request over 100 MB has its oldest inline data replaced by
-placeholders until it is under 80 MB.
+placeholders, 20 MB at a time.
 @{bullet}A request with nothing left to send gets the user turn "Continue
 with the task."
 

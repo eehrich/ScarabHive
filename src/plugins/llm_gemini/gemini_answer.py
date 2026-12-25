@@ -5,12 +5,10 @@ import json
 import uuid
 from typing import Any, Optional
 
-import httpx
+from plugins.llm_common.answers import AnswerFailed
 
 from .gemini_signatures import signature_b64, signed_call, text_signature_details
-from .gemini_stream import (
-    StreamingLoopDetector, ThinkingProgressTracker, content_filter_reason, extract_usage_from_metadata,
-)
+from .gemini_stream import ThinkingWatch, content_filter_reason, usage_of
 
 
 class GeminiAnswer:
@@ -21,22 +19,27 @@ class GeminiAnswer:
         self.thoughts: list[str] = []
         self.calls: list[dict[str, Any]] = []
         self.usage: Optional[dict[str, Any]] = None
+        #: The answer as Gemini wrote it, when it came whole.
+        self.body: Optional[dict[str, Any]] = None
+        #: Whether anything of an answer came: a candidate, or why there is none.
+        self.begun = False
         #: Gemini's own word for the end; None while the answer is not complete.
         self.finish_reason: Optional[str] = None
         self._finish_message: Optional[str] = None
         self._filtered: Optional[str] = None
         self._signature: Optional[str] = None
-        self._streamed = streamed
-        self._loops = StreamingLoopDetector()
-        self._progress = ThinkingProgressTracker()
+        self._watch = ThinkingWatch() if streamed else None
 
     def feed(self, data: dict[str, Any]) -> list[dict[str, Any]]:
         """Take *data* in; returns the deltas it brings the caller."""
+        if self._watch is None:
+            self.body = data
         if data.get("usageMetadata"):  # also on a chunk without candidates, the last one often
-            self.usage = extract_usage_from_metadata(data["usageMetadata"])
+            self.usage = usage_of(data["usageMetadata"])
         self._filtered = content_filter_reason(data) or self._filtered
         candidates = data.get("candidates")
         candidate = candidates[0] if isinstance(candidates, list) and candidates else None
+        self.begun = self.begun or isinstance(candidate, dict) or bool(self._filtered)
         if not isinstance(candidate, dict):
             return []
         finish_reason = candidate.get("finishReason")
@@ -45,9 +48,13 @@ class GeminiAnswer:
         deltas = []
         for part in (candidate.get("content") or {}).get("parts") or ():
             deltas += self._part(part)
-        if self._streamed:
-            self._watch(deltas, bool(finish_reason))
+        if self._watch is not None:
+            self._watch.see(deltas, bool(finish_reason))
         return deltas
+
+    def require_answer(self, provider: str, model: str) -> None:
+        if not self.begun:
+            raise AnswerFailed("answered 200 without a candidate", provider=provider, model=model)
 
     def _part(self, part: dict[str, Any]) -> list[dict[str, Any]]:
         if called := part.get("functionCall"):
@@ -67,16 +74,6 @@ class GeminiAnswer:
             return []
         self.text += text
         return [{"type": "content_delta", "delta": text, "accumulated": self.text}]
-
-    def _watch(self, deltas: list[dict[str, Any]], ended: bool) -> None:
-        """End a stream in which the model only repeats itself or thinks without end; another attempt thinks less."""
-        for delta in deltas:
-            if delta["type"] != "thinking_delta":
-                self._loops.reset()
-            elif looped := self._loops.check_for_loop(delta["delta"]):
-                raise httpx.RemoteProtocolError(f"Gemini repetitive thinking loop: same text repeated {looped[1]} times")
-        if self._progress.check_stuck(any(d["type"] != "thinking_delta" for d in deltas), ended):
-            raise httpx.RemoteProtocolError("Gemini infinite thinking loop: too many chunks without progress")
 
     @property
     def malformed(self) -> bool:
@@ -107,7 +104,7 @@ class GeminiAnswer:
         elif self.finish_reason == "MAX_TOKENS":
             answer["finish_reason"] = "length"
         elif self.finish_reason is None:
-            if self._streamed:
+            if self._watch is not None:
                 answer["finish_reason"] = "incomplete_stream"
         elif not self.calls and (self.malformed or (self.finish_reason != "STOP" and not self.text)):
             said = f": {self._finish_message}" if self._finish_message else ""

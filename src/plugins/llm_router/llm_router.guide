@@ -72,7 +72,7 @@ content | the model's text answer
 profile | the profile asked for
 provider | the @{tt}provider@{utt} of the profile's model entry in llm.yaml
 model | the model id the client used
-finish_reason | only when the answer was cut off: @{tt}length@{utt} at the model's output limit, @{tt}incomplete_stream@{utt} when the connection ended before the answer did; a model whose @{tt}provider@{utt} is @{tt}gemini@{utt} (the REST client) does not report either
+finish_reason | only when the answer was cut off: @{tt}length@{utt} at the model's output limit, @{tt}incomplete_stream@{utt} when the connection ended before the answer did
 @{body}
 
 @{h2}Errors

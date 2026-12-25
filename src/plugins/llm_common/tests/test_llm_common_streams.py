@@ -141,6 +141,13 @@ async def test_keep_alives_alone_end_the_stream_at_the_silence_limit(clock, line
     assert seen == ["x"]
 
 
+async def test_an_event_without_data_is_none_and_no_life_either(clock):
+    assert await _read(read_events, b"data:\n\ndata: \r\n\r\ndata: x\n\n") == ["x"]
+    for idle in (b"data:\n\n", b"data: \n"):
+        with pytest.raises(httpx.ReadTimeout, match="no event for 10s"):
+            await _read(read_events, b"data: x\n", *[idle, clock.pass_(4)] * 100, silence_limit=10)
+
+
 async def test_events_reset_the_silence_limit_and_a_slow_reader_is_no_silence(clock):
     busy = [b"data: x\n", clock.pass_(6), b": working\n"] * 4
     assert await _read(read_events, *busy, silence_limit=10) == ["x"] * 4

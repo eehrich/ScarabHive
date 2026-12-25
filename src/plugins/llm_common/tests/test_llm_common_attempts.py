@@ -150,6 +150,13 @@ async def test_a_rate_limit_waits_what_it_asks_for_and_a_little_more(headers, le
     assert least <= wait <= least * 1.25
 
 
+async def test_a_margin_is_added_only_to_a_wait_that_was_named():
+    for headers, least in (({"retry-after": "7"}, 9.0), ({}, 5.0)):
+        client = Client()
+        await run([status_error(429, headers)], ["da"], client=client, rate_limit_wait=5.0, rate_limit_margin=2.0)
+        assert least <= client.waits[0] <= least * 1.25
+
+
 async def test_a_wait_that_is_too_long_is_left_to_the_agent_loop():
     client = Client()
     with pytest.raises(LLMRateLimitError) as limited:
@@ -229,6 +236,19 @@ async def test_a_retry_shows_the_answer_that_was_none():
     hooks = Hooks(client)
     await run(["Hal", httpx.ReadError("gone")], ["da"], client=client, attempts=Showing)
     assert [info["response_data"] for info in hooks.post] == [{"text": "Hal"}, {"text": "da"}]
+
+
+async def test_an_api_s_own_words_stand_in_the_report_and_not_in_the_answer():
+    class Verbose(Attempts):
+        def reported(self, answer):
+            return {"finish_reason": "END_OF_TURN", "response_data": {"id": 1}}
+
+    client = Client()
+    hooks = Hooks(client)
+    events = await run([{"total_tokens": 3}, "da"], client=client, attempts=Verbose)
+    [end] = hooks.post
+    assert (end["finish_reason"], end["response_data"], end["usage"]) == ("END_OF_TURN", {"id": 1}, {"total_tokens": 3})
+    assert "response_data" not in events[-1] and events[-1].get("finish_reason") != "END_OF_TURN"
 
 
 class Picky(Attempts):

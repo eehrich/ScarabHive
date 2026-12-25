@@ -7,6 +7,7 @@ from PIL import Image
 
 from agent_system.config.models import LLMModelConfig
 from agent_system.llm.models import ChatMessage
+from plugins.llm_gemini.gemini_sdk_convert import sdk_request
 from plugins.llm_gemini.gemini_utils import function_response_body
 from plugins.llm_gemini.provider import build_gemini_sdk
 
@@ -14,8 +15,12 @@ from plugins.llm_gemini.provider import build_gemini_sdk
 @pytest.mark.parametrize("content,expected", [
     ('{"a": 1}', {"a": 1}),
     ('[{"id": 1}]', {"result": [{"id": 1}]}),
-    ("42", {"result": 42}),
-    ('"ok"', {"result": "ok"}),
+    ('"a\\nb"', {"result": "a\nb"}),
+    ("true", {"result": True}),
+    # a number is a guess: a version, a commit
+    ("3.10", {"result": "3.10"}),
+    ("6021e97", {"result": "6021e97"}),
+    ('{"error": true, "message": null, "exit_code": 1}', {"error": True, "message": None, "exit_code": 1}),
     ("[Tool:x ref:y]", {"result": "[Tool:x ref:y]"}),
     ([{"type": "text", "text": "hi"}], {"result": "hi"}),
     (None, {}),
@@ -31,7 +36,7 @@ def test_function_response_body_is_always_an_object(content, expected):
 def _contents(messages):
     client = build_gemini_sdk(LLMModelConfig(provider="gemini_sdk", model="gemini-x", api_key="k"))
     tools = [{"type": "function", "function": {"name": name, "parameters": {}}} for name in ("f", "g", "t")]
-    contents, _ = client.batch_request([ChatMessage.model_validate(message) for message in messages], tools)
+    contents, _ = sdk_request(client.request_body([ChatMessage.model_validate(message) for message in messages], tools))
     return contents
 
 
@@ -66,6 +71,18 @@ def test_an_image_given_as_a_data_url_is_sent():
     contents = _contents([{"role": "user", "content": [
         {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{picture}"}}]}])
     assert contents[0].parts[0].inline_data.mime_type == "image/jpeg"
+
+
+def test_media_that_cannot_be_read_is_named_in_the_answer(tmp_path):
+    _, _, answer = _contents([
+        {"role": "user", "content": "go"},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "c", "type": "function", "function": {"name": "t", "arguments": "{}"}}]},
+        {"role": "tool", "name": "t", "tool_call_id": "c", "content": "shot taken", "multimodal_content": [
+            {"type": "image", "path": str(tmp_path / "gone.png"), "mime_type": "image/png"}]}])
+    [part] = answer.parts
+    response = part.function_response.response
+    assert response["result"] == "shot taken" and "gone.png" in str(response["media_not_shown"])
 
 
 def test_the_answers_of_parallel_calls_share_one_block():

@@ -153,6 +153,12 @@ async def test_an_answer_reads_as_a_chat_answer_does():
     assert usage["completion_tokens"] == 43 and usage["completion_tokens_details"] == {"reasoning_tokens": 40}
 
 
+async def test_an_answer_without_a_candidate_is_none():
+    nothing = {"metadata": {"key": "a"}, "response": {"usageMetadata": {"promptTokenCount": 3}}}
+    row = (await read(nothing))["a"]
+    assert row["response"] is None and "without a candidate" in row["error"]["message"]
+
+
 async def test_a_blocked_answer_says_so():
     row = (await read(answer({"text": "Hel"}, key="a", finish="MAX_TOKENS")))["a"]
     assert row["response"]["finish_reason"] == "length"

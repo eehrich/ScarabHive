@@ -32,9 +32,9 @@ def resolve_gemini_key(api_key: Optional[str], base_url: Optional[str], provider
     raise ValueError(f"GEMINI_API_KEY or GOOGLE_API_KEY is required when provider={provider}")
 
 
-def generate_url(base_url: str, model: str) -> str:
+def generate_url(base_url: str, model: str, streaming: bool = False) -> str:
     """The address of ``generateContent``; the API's own listing names a model with its ``models/``."""
-    return f"{base_url}/models/{model.removeprefix('models/')}:generateContent"
+    return f"{base_url}/models/{model.removeprefix('models/')}:{'streamGenerateContent' if streaming else 'generateContent'}"
 
 
 def answer_parts(data: dict[str, Any]) -> tuple[list[dict[str, Any]], Optional[str]]:

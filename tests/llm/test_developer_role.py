@@ -686,25 +686,17 @@ def test_the_tag_wrapper_keeps_the_text_whole():
 
 
 def test_the_gemini_sdk_path_reads_the_declaration_too(caplog):
-    """Two entry points reach the same converter: prepare_messages_for_gemini
-    (the HTTP client) and the SDK client's own _convert_messages_to_sdk. A
-    declaration that only one of them passes down is a config that works or
-    not depending on which client the profile happens to pick."""
-    from unittest.mock import MagicMock, patch
+    """The converter only warns of a role it cannot send when the client hands the declaration down."""
+    from plugins.llm_gemini.gemini_sdk_client import GeminiSDKClient
 
     caplog.set_level("WARNING")
-    with patch("plugins.llm_gemini.gemini_sdk_client.genai", MagicMock()):
-        from plugins.llm_gemini.gemini_sdk_client import GeminiSDKClient
-        client = GeminiSDKClient.__new__(GeminiSDKClient)
-        client.model = "gemini-3-pro-preview"
-        client.capabilities = ModelCapabilitiesConfig(developer_role=DEVELOPER)
-        _system, contents = client._convert_messages_to_sdk(history())
+    client = GeminiSDKClient(model="gemini-3-pro-preview", api_key="k",
+                             capabilities=ModelCapabilitiesConfig(developer_role=DEVELOPER))
+    contents = client.request_body(history(), [])["contents"]
 
     assert "above what" in caplog.text, "the SDK path swallowed the declaration"
-    carrying = [c for c in contents if NOTE in "".join(
-        getattr(p, "text", "") or "" for p in (c.parts or []))]
-    assert carrying and carrying[0].role == USER, \
-        f"the note did not arrive as a user turn: {contents}"
+    carrying = [c for c in contents if NOTE in "".join(part.get("text", "") for part in c["parts"])]
+    assert carrying and carrying[0]["role"] == USER, f"the note did not arrive as a user turn: {contents}"
 
 
 def test_the_realtime_session_takes_the_note_as_a_system_item_at_its_place():

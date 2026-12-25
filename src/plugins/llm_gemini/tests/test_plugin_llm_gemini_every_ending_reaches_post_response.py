@@ -19,9 +19,11 @@ from agent_system.core.cancellation import CancellationToken
 from agent_system.llm.models import (ChatMessage, LLMConnectionError, LLMQuotaExhaustedError,
                                      LLMRateLimitError, LLMServerError)
 from plugins.llm_common.tests.llm_upstream import Hooks, Upstream, ask, drain, silent, sse, status
+from plugins.llm_gemini.gemini_chat import GeminiChat
 from plugins.llm_gemini.gemini_client import GeminiClient
 from plugins.llm_gemini.gemini_sdk_client import GeminiSDKClient
-from plugins.llm_gemini.gemini_stream import extract_usage_from_metadata
+from plugins.llm_gemini.gemini_sdk_common import rest_shape
+from plugins.llm_gemini.gemini_stream import usage_of
 from plugins.llm_gemini.provider import build_gemini, build_gemini_sdk, make_batch_backend
 
 # google-genai subclasses aiohttp.ClientSession, which aiohttp warns about;
@@ -55,10 +57,12 @@ def _refusal(code: int, message: str) -> str:
     return json.dumps({"error": {"code": code, "message": message, "status": "X"}})
 
 
-def rest_client(port: int, *, streaming: bool = True, read: float = 5.0, max_retries: int = 0):
+def rest_client(port: int, *, streaming: bool = True, read: float = 5.0, max_retries: int = 0,
+                rate_limit_max_retries: int = 0):
     return GeminiClient(model="m", api_key="k", base_url=f"http://127.0.0.1:{port}/v1beta",
                         httpx_timeouts={"connect": 2.0, "read": read, "write": 2.0, "pool": 2.0},
-                        max_retries=max_retries, capabilities={"streaming": streaming})
+                        max_retries=max_retries, rate_limit_max_retries=rate_limit_max_retries,
+                        capabilities={"streaming": streaming})
 
 
 def sdk_client(port: int, *, streaming: bool = True, read: float = 5.0, max_retries: int = 0,
@@ -69,6 +73,13 @@ def sdk_client(port: int, *, streaming: bool = True, read: float = 5.0, max_retr
 
 
 CLIENTS = pytest.mark.parametrize("make", [rest_client, sdk_client], ids=["rest", "sdk"])
+
+
+@pytest.fixture
+def no_wait(monkeypatch):
+    async def sleep(self, seconds, token):
+        pass
+    monkeypatch.setattr(GeminiChat, "_cancellable_sleep", sleep)
 
 
 async def _ask(client, streaming: bool, **kw):
@@ -138,7 +149,7 @@ async def test_a_token_cancelled_before_the_request_left_is_reported(make, strea
             await _ask(client, streaming, cancellation_token=token)
         assert upstream.hits == 0
     assert len(hooks.pre) == 1
-    assert [info["error"] for info in hooks.post] == ["Request cancelled before attempt"]
+    assert [info["error"] for info in hooks.post] == ["Request cancelled by user"]
 
 
 @CLIENTS
@@ -160,8 +171,7 @@ async def test_a_cancel_during_the_retry_wait_is_reported(make, streaming):
 async def test_a_rate_limit_retry_says_which_limit_google_named(make, streaming):
     """Only Google's text says which limit a 429 is, a minute's requests or its tokens."""
     async with Upstream(status(429, _refusal(429, "Quota exceeded for metric: requests_per_model_per_minute"))) as upstream:
-        retries = {"rate_limit_max_retries": 1} if make is sdk_client else {"max_retries": 1}
-        client = make(upstream.port, streaming=streaming, **retries)
+        client = make(upstream.port, streaming=streaming, rate_limit_max_retries=1)
         token = CancellationToken("req")
         hooks = Hooks(client, on_post=lambda info: token.cancel())
         with pytest.raises(asyncio.CancelledError):
@@ -195,8 +205,8 @@ async def test_a_stream_the_caller_abandons_is_reported_and_closed_at_once(make)
         client = make(upstream.port)
         hooks = Hooks(client)
         inner: list = []
-        stream = client._stream
-        client._stream = lambda *args: inner.append(stream(*args)) or inner[-1]
+        events = client._events
+        client._events = lambda *args, **kwargs: inner.append(events(*args, **kwargs)) or inner[-1]
         gen = client.chat_tools_streaming(MESSAGES, [])
         assert (await gen.__anext__())["type"] == "content_delta"
         await gen.aclose()
@@ -232,21 +242,15 @@ async def test_a_refusal_raises_what_the_fallback_catches_and_is_reported_once(
     assert hooks.post[0]["error"] and hooks.post[0]["is_streaming"] is streaming
 
 
+@CLIENTS
 @pytest.mark.parametrize("streaming", [True, False], ids=["stream", "no stream"])
-@pytest.mark.parametrize("route", ["rest", "sdk"])
-async def test_resource_exhausted_is_a_throttle_not_a_spent_quota(route, streaming, monkeypatch):
+async def test_resource_exhausted_is_a_throttle_not_a_spent_quota(make, streaming):
     """Google's ordinary per-minute 429 says "exhausted" and "quota"; read as a spent quota it blocked the
     model for every agent for max_block_seconds instead of a short wait."""
-    async def no_wait(self, seconds, token):
-        pass
-
-    monkeypatch.setattr(GeminiClient, "_cancellable_sleep", no_wait)
-    monkeypatch.setattr(GeminiSDKClient, "_cancellable_sleep", no_wait)
     body = json.dumps({"error": {"code": 429, "message": "Resource has been exhausted (e.g. check quota).",
                                  "status": "RESOURCE_EXHAUSTED"}})
     async with Upstream(status(429, body)) as upstream:
-        client = (rest_client(upstream.port, streaming=streaming, max_retries=0) if route == "rest"
-                  else sdk_client(upstream.port, streaming=streaming, rate_limit_max_retries=0))
+        client = make(upstream.port, streaming=streaming)
         with pytest.raises(LLMRateLimitError) as limited:
             await asyncio.wait_for(_ask(client, streaming), 10)
     assert not isinstance(limited.value, LLMQuotaExhaustedError), limited.value
@@ -274,52 +278,38 @@ async def test_a_wait_google_asks_for_is_slept_only_when_it_is_short(
     async def sleep(self, seconds, token):
         waits.append(seconds)
 
-    monkeypatch.setattr(GeminiClient, "_cancellable_sleep", sleep)
-    monkeypatch.setattr(GeminiSDKClient, "_cancellable_sleep", sleep)
+    monkeypatch.setattr(GeminiChat, "_cancellable_sleep", sleep)
     monkeypatch.setattr("random.uniform", lambda low, high: low)
     async with Upstream(status(429, asks)) as upstream:
-        retries = {"rate_limit_max_retries": 1} if make is sdk_client else {"max_retries": 1}
+        client = make(upstream.port, streaming=streaming, rate_limit_max_retries=1)
         with pytest.raises(LLMRateLimitError) as limited:
-            await asyncio.wait_for(_ask(make(upstream.port, streaming=streaming, **retries), streaming), 10)
+            await asyncio.wait_for(_ask(client, streaming), 10)
         assert upstream.hits == slept + 1
     assert type(limited.value) is raised
     assert seconds <= limited.value.retry_after <= seconds + 2  # a client may add its own margin
     assert len(waits) == slept
 
 
+@CLIENTS
 @pytest.mark.parametrize("streaming", [True, False], ids=["stream", "no stream"])
 @pytest.mark.parametrize("retries", [0, 1])
-@pytest.mark.parametrize("route", ["rest", "sdk"])
-async def test_a_rate_limit_says_whether_the_client_already_asked_again(route, retries, streaming,
-                                                                       monkeypatch):
+async def test_a_rate_limit_says_whether_the_client_already_asked_again(make, retries, streaming, no_wait):
     """The agent loop skips its own short 429 retry for a client that already waited and asked
     again; without the marker a short Retry-After got a second wait and a second call."""
-    async def no_wait(self, seconds, token):
-        pass
-
-    monkeypatch.setattr(GeminiClient, "_cancellable_sleep", no_wait)
-    monkeypatch.setattr(GeminiSDKClient, "_cancellable_sleep", no_wait)
     async with Upstream(status(429, _refusal(429, "slow down"))) as upstream:
-        client = (rest_client(upstream.port, streaming=streaming, max_retries=retries) if route == "rest"
-                  else sdk_client(upstream.port, streaming=streaming, rate_limit_max_retries=retries))
+        client = make(upstream.port, streaming=streaming, rate_limit_max_retries=retries)
         with pytest.raises(LLMRateLimitError) as limited:
             await asyncio.wait_for(_ask(client, streaming), 10)
         assert upstream.hits == retries + 1
     assert limited.value.retried is (retries > 0)
 
 
+@CLIENTS
 @pytest.mark.parametrize("streaming", [True, False], ids=["stream", "no stream"])
-@pytest.mark.parametrize("route", ["rest", "sdk"])
-async def test_a_429_after_a_5xx_retry_was_not_waited_on(route, streaming, monkeypatch):
+async def test_a_429_after_a_5xx_retry_was_not_waited_on(make, streaming, no_wait):
     """A 5xx retry before the 429 is no 429 wait: the agent loop's short retry is still due."""
-    async def no_wait(self, seconds, token):
-        pass
-
-    monkeypatch.setattr(GeminiClient, "_cancellable_sleep", no_wait)
-    monkeypatch.setattr(GeminiSDKClient, "_cancellable_sleep", no_wait)
     async with Upstream(status(503, _refusal(503, "busy")), status(429, _refusal(429, "slow down"))) as upstream:
-        client = (rest_client(upstream.port, streaming=streaming, max_retries=1) if route == "rest"
-                  else sdk_client(upstream.port, streaming=streaming, max_retries=1))
+        client = make(upstream.port, streaming=streaming, max_retries=1)
         with pytest.raises(LLMRateLimitError) as limited:
             await asyncio.wait_for(_ask(client, streaming), 10)
         assert upstream.hits == 2, "fixture: the 5xx was not retried"
@@ -455,10 +445,10 @@ def test_thinking_tokens_count_as_output():
 
     rest = {"promptTokenCount": 7, "candidatesTokenCount": 3, "thoughtsTokenCount": 40,
             "totalTokenCount": 50}
-    sdk = types.GenerateContentResponseUsageMetadata(
-        prompt_token_count=7, candidates_token_count=3, thoughts_token_count=40, total_token_count=50)
-    for metadata in (rest, sdk):
-        usage = extract_usage_from_metadata(metadata)
+    sdk = types.GenerateContentResponse(usage_metadata=types.GenerateContentResponseUsageMetadata(
+        prompt_token_count=7, candidates_token_count=3, thoughts_token_count=40, total_token_count=50))
+    for metadata in (rest, rest_shape(sdk)["usageMetadata"]):
+        usage = usage_of(metadata)
         assert usage["completion_tokens"] == 43
         assert usage["completion_tokens_details"] == {"reasoning_tokens": 40}
         assert usage["prompt_tokens"] + usage["completion_tokens"] == usage["total_tokens"]
@@ -505,7 +495,7 @@ async def test_a_streamed_answer_reports_its_finish_reason(make):
         client = make(upstream.port)
         hooks = Hooks(client)
         await _ask(client, True)
-    assert hooks.post[0]["finish_reason"] in ("STOP", "stop")
+    assert hooks.post[0]["finish_reason"] == "STOP"
 
 
 @CLIENTS

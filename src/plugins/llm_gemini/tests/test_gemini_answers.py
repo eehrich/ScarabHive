@@ -1,6 +1,6 @@
 """What becomes of each way a Gemini answer ends, and which of them are asked for again.
 
-The client runs against a scripted server on 127.0.0.1.
+Both clients run against a scripted server on 127.0.0.1.
 """
 import asyncio
 import gc
@@ -16,7 +16,10 @@ from agent_system.llm.models import (
 )
 from plugins.llm_common.tests.llm_upstream import Hooks, Upstream, ask, silent, sse, status
 from plugins.llm_gemini.gemini_answer import GeminiAnswer
+from plugins.llm_gemini.gemini_chat import GeminiChat
+from plugins.llm_gemini.gemini_client import GeminiClient
 from plugins.llm_gemini.gemini_sdk_client import GeminiSDKClient
+from plugins.llm_gemini.gemini_sdk_convert import sdk_request
 
 # google-genai subclasses aiohttp.ClientSession, which aiohttp warns about.
 pytestmark = pytest.mark.filterwarnings("ignore:Inheritance class AiohttpClientSession")
@@ -44,11 +47,11 @@ def _error(code: int, message: str, **more) -> str:
     return json.dumps({"error": {"code": code, "message": message, "status": "X", **more}})
 
 
-@pytest.fixture
-def client_of(monkeypatch):
+@pytest.fixture(params=[GeminiClient, GeminiSDKClient], ids=["rest", "sdk"])
+def client_of(monkeypatch, request):
     """Builds the client of an upstream; its waits are recorded instead of slept."""
     def build(upstream=None, **kwargs):
-        client = GeminiSDKClient(model="m", api_key="k", **{
+        client = request.param(model="m", api_key="k", **{
             "base_url": f"{upstream.url}/v1beta" if upstream else None,
             "request_timeout": 5, "max_retries": 0, "rate_limit_max_retries": 0, **kwargs})
         client.waits = []
@@ -115,6 +118,61 @@ async def test_an_answer_that_was_complete_stays_one_whatever_follows(client_of,
     assert result["finish_reason"] == "stop" and result["assistant"]["content"] == "da"
 
 
+async def test_the_end_a_gateway_announces_is_no_piece_that_cannot_be_read():
+    async with Upstream(sse(_event(_candidate(TEXT, end=None)), b"data: [DONE]\r\n\r\n")) as upstream:
+        client = GeminiClient(model="m", api_key="k", base_url=upstream.url, max_retries=1)
+        result = await ask(client, True, MESSAGES)
+        assert upstream.hits == 1
+    assert result["finish_reason"] == "incomplete_stream" and result["assistant"]["content"] == "da"
+
+
+async def test_a_piece_that_cannot_be_read_is_asked_for_again(client_of):
+    broken = sse(_event(_candidate(TEXT, end=None)), b'data: {"candidates": [{"content\r\n\r\n')
+    async with Upstream(broken, _script(_candidate({"text": "ganz"}), True)) as upstream:
+        result = await ask(client_of(upstream, max_retries=1), True, MESSAGES)
+        assert upstream.hits == 2
+    assert (result["assistant"]["content"], result["finish_reason"]) == ("ganz", "stop")
+
+
+async def test_a_text_with_a_line_separator_in_it_stays_whole(client_of):
+    """httpx cuts lines there, too; an event ends at a line feed."""
+    answer = _candidate({"text": "a\u2028b\u0085c"})
+    script = sse(f"data: {json.dumps(answer, ensure_ascii=False)}\r\n\r\n".encode())
+    async with Upstream(script) as upstream:
+        result = await ask(client_of(upstream), True, MESSAGES)
+    assert result["assistant"]["content"] == "a\u2028b\u0085c"
+
+
+@STREAMING
+async def test_an_empty_text_is_not_sent(client_of, streaming):
+    """Gemini refuses a part without data."""
+    run = [*MESSAGES, ChatMessage(role="assistant", content="", tool_calls=[
+               {"id": "c1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}]),
+           ChatMessage(role="tool", tool_call_id="c1", name="lookup", content="found"),
+           ChatMessage(role="user", content="")]
+    async with Upstream(_script(_candidate(TEXT), streaming)) as upstream:
+        await ask(client_of(upstream), streaming, run, TOOLS)
+    [body] = upstream.bodies
+    parts = [part for content in body["contents"] for part in content["parts"]]
+    assert len(parts) == 3 and all(part.get("text", "functions") for part in parts)
+    assert all(content["parts"] for content in body["contents"])
+
+
+@STREAMING
+async def test_the_report_of_a_request_keeps_what_went_out_first(client_of, streaming):
+    refused = status(500, _error(500, "internal"))
+    async with Upstream(refused, _script(_candidate(TEXT), streaming)) as upstream:
+        client = client_of(upstream, max_retries=1, thinking_budget=8000)
+        hooks = Hooks(client)
+        await ask(client, streaming, MESSAGES, TOOLS)
+    [pre] = hooks.pre
+    assert pre["payload"] == client.request_body(MESSAGES, TOOLS)
+    # The SDK spells the field its own way.
+    first, second = (budget for body in upstream.bodies for budget in body["generationConfig"]["thinkingConfig"].values())
+    assert first == 8000 > second
+    assert ("response_data" in hooks.post[-1]) is not streaming
+
+
 @pytest.mark.parametrize("error", [{"code": 200, "message": "odd"}, {"code": 0, "message": "odd"}, {"message": "odd"}])
 async def test_an_error_event_without_a_status_moves_on_after_the_retries(client_of, error):
     async with Upstream(sse(_event({"error": error}))) as upstream:
@@ -134,6 +192,12 @@ async def test_a_malformed_call_is_asked_for_again_as_a_call(client_of, streamin
     assert result["assistant"]["content"] == "" and len(result["assistant"]["tool_calls"]) == 1
     assert [body.get("toolConfig") for body in upstream.bodies] == [None, {"functionCallingConfig": {"mode": "ANY"}}]
     assert [info["finish_reason"] for info in hooks.post] == ["retry", "STOP"]
+
+
+async def test_no_call_is_demanded_of_a_request_without_tools(client_of):
+    async with Upstream(_script(_candidate(end="MALFORMED_FUNCTION_CALL"), False), _script(_candidate(TEXT), False)) as upstream:
+        result = await ask(client_of(upstream, max_retries=1), False, MESSAGES)
+    assert result["assistant"]["content"] == "da" and "toolConfig" not in upstream.bodies[1]
 
 
 @STREAMING
@@ -158,11 +222,12 @@ async def test_a_call_that_came_is_handed_on_in_the_end(client_of, args, hits):
 
 @pytest.mark.parametrize("code, message, raised, waits", [
     (503, "The model is overloaded.", LLMServerError, [1.0]),
+    (500, "Internal error.", LLMServerError, [5.0]),
     (429, "Requests per minute. Please retry in 10s.", LLMRateLimitError, [12.0]),
     (403, "Permission denied.", httpx.HTTPStatusError, []),
 ])
 async def test_an_error_inside_a_stream_counts_like_the_status_it_names(client_of, monkeypatch, code, message, raised, waits):
-    monkeypatch.setattr("plugins.llm_gemini.gemini_attempts.random.uniform", lambda low, high: low)
+    monkeypatch.setattr("plugins.llm_common.attempts.random.uniform", lambda low, high: low)
     script = sse(_event(_candidate(TEXT, end=None)), _error(code, message).join(("data: ", "\r\n\r\n")).encode())
     async with Upstream(script) as upstream:
         client = client_of(upstream, max_retries=1, rate_limit_max_retries=1)
@@ -208,7 +273,8 @@ async def test_a_url_without_a_scheme_fails_at_once(client_of):
     assert client.waits == []
 
 
-async def test_a_failed_certificate_is_a_connection_error(client_of, monkeypatch):
+@pytest.mark.parametrize("client_of", [GeminiSDKClient], indirect=True)
+async def test_a_certificate_the_sdk_refuses_is_a_connection_error(client_of, monkeypatch):
     aiohttp = pytest.importorskip("aiohttp")
     key = aiohttp.client_reqrep.ConnectionKey("gateway.example", 443, True, True, None, None, None)
     client = client_of(base_url="https://gateway.example/v1beta", max_retries=2)
@@ -227,25 +293,41 @@ async def test_a_failed_certificate_is_a_connection_error(client_of, monkeypatch
     ({"include_thoughts": True}, {"include_thoughts"}),
 ])
 def test_only_the_thinking_settings_the_entry_has_are_named(params, sent):
-    client = GeminiSDKClient(model="m", api_key="k", **params)
-    config = client._build_generation_config(None, None, (params.get("thinking_budget"), params.get("thinking_level")))
-    assert sent <= config.thinking_config.model_fields_set and None not in config.thinking_config.model_dump(
-        include=config.thinking_config.model_fields_set).values()
+    body = GeminiSDKClient(model="m", api_key="k", **params).request_body(MESSAGES, [])
+    config = sdk_request(body)[1].thinking_config
+    assert config.model_fields_set == sent and None not in config.model_dump(include=sent).values()
 
 
 @STREAMING
-@pytest.mark.parametrize("budget, hits", [(8000, 2), (None, 1)], ids=["budget", "no budget"])
-async def test_a_limit_spent_on_thinking_is_met_with_less_thinking(client_of, streaming, budget, hits):
-    """Without a budget to lower, the same request would only end the same way."""
+@pytest.mark.parametrize("entry, before, sent", [
+    ({"thinking_budget": 8000}, [], [8000, 4000, 2000]),
+    ({"thinking_budget": 8000}, [503], [8000, 4000, 2000]),
+    ({"thinking_budget": 1000}, [], [1000, 0]),
+    ({"thinking_level": "high"}, [], ["HIGH", "LOW"]),
+    ({"thinking_level": "low"}, [], ["LOW"]),
+    ({}, [], [None]),
+], ids=["budget", "after a 503", "down to none", "level", "the least level", "nothing to lower"])
+async def test_a_limit_spent_on_thinking_is_met_with_less_thinking(client_of, streaming, entry, before, sent):
+    """Asked again unchanged, the request would only end the same way."""
     thought = _script(_candidate({"text": "hm", "thought": True}, end="MAX_TOKENS"), streaming)
-    async with Upstream(thought, _script(_candidate(TEXT), streaming)) as upstream:
-        result = await ask(client_of(upstream, max_retries=3, thinking_budget=budget), streaming, MESSAGES)
-        assert upstream.hits == hits
-    if budget:
-        sent = [body["generationConfig"]["thinkingConfig"]["thinking_budget"] for body in upstream.bodies]
-        assert sent == [8000, 4000] and result["assistant"]["content"] == "da"
-    else:
-        assert result["finish_reason"] == "length" and result["assistant"]["reasoning_content"] == "hm"
+    script = [status(code, _error(code, "busy")) for code in before] + [thought] * 4
+    async with Upstream(*script) as upstream:
+        result = await ask(client_of(upstream, max_retries=2, **entry), streaming, MESSAGES)
+    configs = [body["generationConfig"].get("thinkingConfig", {}) for body in upstream.bodies]
+    assert [next(iter(config.values()), None) for config in configs] == sent
+    assert result["finish_reason"] == "length" and result["assistant"]["reasoning_content"] == "hm"
+
+
+@STREAMING
+@pytest.mark.parametrize("nothing", [{}, {"usageMetadata": {"promptTokenCount": 3}}, {"candidates": []}],
+                         ids=["empty", "usage only", "no candidate"])
+async def test_a_200_with_nothing_in_it_is_asked_again(client_of, streaming, nothing):
+    async with Upstream(_script(nothing, streaming), _script(_candidate(TEXT), streaming)) as upstream:
+        result = await ask(client_of(upstream, max_retries=1), streaming, MESSAGES)
+        assert upstream.hits == 2 and result["assistant"]["content"] == "da"
+    async with Upstream(_script(nothing, streaming)) as upstream:
+        with pytest.raises(LLMServerError, match="without a candidate"):
+            await ask(client_of(upstream), streaming, MESSAGES)
 
 
 @STREAMING
@@ -282,7 +364,7 @@ async def test_a_short_limit_is_waited_out_for_as_long_as_google_asks(client_of,
         client = client_of(upstream, rate_limit_max_retries=1)
         assert (await ask(client, streaming, MESSAGES))["assistant"]["content"] == "da"
     [wait] = client.waits
-    assert 12.0 <= wait <= 18.0
+    assert 12.0 <= wait <= 15.0
 
 
 async def test_a_success_that_is_no_answer_is_a_server_error(client_of):
@@ -295,11 +377,25 @@ async def test_a_success_that_is_no_answer_is_a_server_error(client_of):
 
 @pytest.mark.parametrize("path, target", [("/v1beta", "/v1beta/models/m:"), ("/proxy/v1", "/proxy/v1/models/m:")])
 @STREAMING
-async def test_the_entry_s_base_url_is_the_one_asked(monkeypatch, streaming, path, target):
+async def test_the_entry_s_base_url_is_the_one_asked(client_of, streaming, path, target):
     async with Upstream(_script(_candidate(TEXT), streaming)) as upstream:
-        client = GeminiSDKClient(model="m", api_key="k", base_url=upstream.url + path, request_timeout=5)
-        await ask(client, streaming, MESSAGES)
+        await ask(client_of(base_url=upstream.url + path), streaming, MESSAGES)
     assert upstream.targets[0].startswith(f"POST {target}")
+
+
+@pytest.mark.parametrize("ssl_verify, mode", [(True, ssl.CERT_REQUIRED), (False, ssl.CERT_NONE)])
+async def test_the_tls_setting_reaches_the_rest_connection(monkeypatch, ssl_verify, mode):
+    built = []
+
+    class Recorded(httpx.AsyncClient):
+        def __init__(self, **options):
+            built.append(options["verify"])
+            super().__init__(**options)
+
+    monkeypatch.setattr(httpx, "AsyncClient", Recorded)
+    async with Upstream(_script(_candidate(TEXT), False)) as upstream:
+        await GeminiClient(model="m", api_key="k", base_url=upstream.url, ssl_verify=ssl_verify).chat(MESSAGES)
+    assert [context.verify_mode for context in built] == [mode]
 
 
 def test_vertex_mode_keeps_its_own_host(monkeypatch):
@@ -321,6 +417,7 @@ def test_the_tls_setting_reaches_the_transport_the_sdk_picks(ssl_verify, mode):
 @pytest.mark.parametrize("data", [
     {}, {"candidates": None}, {"candidates": []}, {"candidates": [None]}, {"candidates": [{"content": None}]},
     {"candidates": [{"content": {"parts": None}}]}, {"candidates": [{"content": {"parts": [{}]}}]},
+    {"candidates": [{"content": {"parts": [{"text": None}, {"text": None, "thought": True}]}}]},
 ])
 def test_an_answer_with_nothing_in_it_is_read(data):
     answer = GeminiAnswer(streamed=True)
@@ -347,12 +444,42 @@ async def test_a_wait_for_the_answer_that_is_cancelled_ends_the_request(client_o
 
 
 async def test_attachments_are_encoded_off_the_event_loop(client_of, monkeypatch):
-    convert, threads = GeminiSDKClient._convert_messages_to_sdk, []
+    convert, threads = GeminiChat.request_body, []
 
-    def spy(self, messages):
+    def spy(self, *args):
         threads.append(threading.current_thread())
-        return convert(self, messages)
-    monkeypatch.setattr(GeminiSDKClient, "_convert_messages_to_sdk", spy)
+        return convert(self, *args)
+    monkeypatch.setattr(GeminiChat, "request_body", spy)
     async with Upstream(_script(_candidate({"text": "hi"}), False)) as upstream:
         await ask(client_of(upstream), False, MESSAGES)
     assert len(threads) == 1 and threads[0] is not threading.main_thread()
+
+
+@pytest.mark.parametrize("client_of", [GeminiSDKClient], indirect=True)
+async def test_the_sdks_objects_are_built_off_the_event_loop_too(client_of, monkeypatch):
+    threads = []
+    monkeypatch.setattr("plugins.llm_gemini.gemini_sdk_client.sdk_request",
+                        lambda body: threads.append(threading.current_thread()) or sdk_request(body))
+    async with Upstream(_script(_candidate(TEXT), False)) as upstream:
+        await ask(client_of(upstream), False, MESSAGES)
+    assert len(threads) == 1 and threads[0] is not threading.main_thread()
+
+
+@pytest.mark.parametrize("aiohttp", [True, False], ids=["aiohttp", "httpx"])
+async def test_a_closed_sdk_client_holds_no_connection(monkeypatch, aiohttp):
+    """Whoever builds a client for one call closes it (``llm.factory.close_client``)."""
+    monkeypatch.setattr("google.genai._api_client.has_aiohttp", aiohttp)
+
+    def closed(api) -> bool:
+        return api._aiohttp_session.closed if aiohttp else api._async_httpx_client.is_closed
+
+    async with Upstream(_script(_candidate(TEXT), False)) as upstream:
+        client = GeminiSDKClient(model="m", api_key="k", base_url=f"{upstream.url}/v1beta", max_retries=0)
+        await client.close()  # before its first request there is nothing to close
+        assert await client.chat(MESSAGES) == "da"
+        api = client._client._api_client
+        assert not closed(api), "fixture: no connection was held"
+        await client.close()
+        assert closed(api)
+        assert await client.chat(MESSAGES) == "da"
+        await client.close()

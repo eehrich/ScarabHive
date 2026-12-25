@@ -10,16 +10,20 @@ SDK answers are built from the SDK's own types.
 """
 import base64
 import json
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from google.genai import types
 
 from agent_system.llm.models import ChatMessage
+from plugins.llm_common.tests.llm_upstream import Upstream, ask, sse
 from plugins.llm_gemini.gemini_client import GeminiClient
 from plugins.llm_gemini.gemini_sdk_client import GeminiSDKClient
+from plugins.llm_gemini.gemini_sdk_convert import sdk_request
 from plugins.llm_gemini.gemini_signatures import BYPASS, text_signature_details
 from plugins.llm_gemini.gemini_utils import convert_openai_messages_to_gemini
+
+TOOLS = [{"type": "function", "function": {"name": name, "parameters": {}}} for name in ("look", "a", "b")]
 
 
 def _call(call_id, signature=None):
@@ -106,7 +110,7 @@ class TestReplayOnTheSdkConverter:
     @staticmethod
     def _parts(messages):
         client = GeminiSDKClient(model="gemini-x", api_key="k", context_window=1000, request_timeout=10)
-        _, contents = client._convert_messages_to_sdk(messages)
+        contents, _ = sdk_request(client.request_body(messages, TOOLS))
         return [p for c in contents if c.role == "model" for p in c.parts]
 
     def test_signatures_become_bytes_and_the_dummy_its_text(self):
@@ -159,56 +163,16 @@ class TestCaptureOnTheSdkClient:
         assert result["assistant"]["reasoning_details"] == text_signature_details(base64.b64encode(TEXT_SIGNATURE).decode())
 
 
-class TestCaptureOnTheRestStream:
-    @pytest.mark.asyncio
-    async def test_an_empty_last_text_part_keeps_its_signature(self):
-        """Google: when streaming, the text signature can arrive on an empty part."""
-        client = GeminiClient(model="gemini-x", api_key="k", base_url="https://generativelanguage.googleapis.com/v1beta",
-                              context_window=1000, request_timeout=10)
-        chunks = [{"candidates": [{"content": {"parts": [
-                      {"functionCall": {"name": "a", "args": {}}, "thoughtSignature": "S"},
-                      {"functionCall": {"name": "b", "args": {}}}]}}]},
-                  {"candidates": [{"content": {"parts": [{"text": "", "thoughtSignature": "T"}]}}]}]
-        response = MagicMock(status_code=200)
-
-        async def lines():
-            for chunk in chunks:
-                yield "data: " + json.dumps(chunk)
-        response.aiter_lines = lines
-        with patch("httpx.AsyncClient") as client_class:
-            http = MagicMock()
-            http.__aenter__ = AsyncMock(return_value=http)
-            http.__aexit__ = AsyncMock(return_value=None)
-            stream = MagicMock()
-            stream.__aenter__ = AsyncMock(return_value=response)
-            stream.__aexit__ = AsyncMock(return_value=None)
-            http.stream = MagicMock(return_value=stream)
-            client_class.return_value = http
-            events = [e async for e in client.chat_tools_streaming(
-                [ChatMessage(role="user", content="go")],
-                [{"type": "function", "function": {"name": "a", "parameters": {}}}])]
-
-        final = [e for e in events if e["type"] == "final"][0]["assistant"]
-        assert [c.get("extra_content") for c in final["tool_calls"]] == [
-            {"google": {"thought_signature": "S"}}, None]
-        assert final["reasoning_details"] == text_signature_details("T")
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("streaming", [True, False])
-    async def test_both_requests_name_the_model_to_the_converter(self, streaming):
-        client = GeminiClient(model="gemini-x", api_key="k", base_url="https://generativelanguage.googleapis.com/v1beta",
-                              context_window=1000, request_timeout=10)
-
-        class _Seen(Exception):
-            pass
-
-        with patch("plugins.llm_gemini.gemini_client.prepare_messages_for_gemini", side_effect=_Seen) as prepare:
-            with pytest.raises(_Seen):
-                if streaming:
-                    async for _ in client._stream([ChatMessage(role="user", content="go")], [], None, None, None,
-                                                  MagicMock()):
-                        pass
-                else:
-                    await client._request([ChatMessage(role="user", content="go")], [], None, None, None,
-                                          MagicMock())
-        assert prepare.call_args.kwargs["model"] == "gemini-x"
+@pytest.mark.parametrize("after", [[], [{"text": ""}]], ids=["last", "before an unsigned one"])
+async def test_an_empty_text_part_of_a_stream_keeps_its_signature(after):
+    """Google: when streaming, the text signature can arrive on an empty part."""
+    chunks = [{"candidates": [{"content": {"parts": [
+                  {"functionCall": {"name": "a", "args": {}}, "thoughtSignature": "S"},
+                  {"functionCall": {"name": "b", "args": {}}}]}}]},
+              {"candidates": [{"content": {"parts": [{"text": "", "thoughtSignature": "T"}, *after]}, "finishReason": "STOP"}]}]
+    async with Upstream(sse(*(f"data: {json.dumps(chunk)}\n\n".encode() for chunk in chunks))) as upstream:
+        client = GeminiClient(model="gemini-x", api_key="k", base_url=f"{upstream.url}/v1beta", request_timeout=10)
+        final = (await ask(client, True, [ChatMessage(role="user", content="go")], TOOLS))["assistant"]
+    assert [call.get("extra_content") for call in final["tool_calls"]] == [
+        {"google": {"thought_signature": "S"}}, None]
+    assert final["reasoning_details"] == text_signature_details("T")

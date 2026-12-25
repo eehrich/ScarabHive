@@ -1,91 +1,33 @@
-"""Gemini through Google's ``google-genai`` SDK: the client, its two request paths and its waits.
-
-``gemini_answer`` reads what an answer holds, ``gemini_attempts`` decides on another attempt,
-``gemini_sdk_convert`` builds the SDK's types.
-"""
+"""Gemini through Google's ``google-genai`` SDK."""
 from __future__ import annotations
 
 import asyncio
 import importlib
 import importlib.util
-import logging
 import os
 from contextlib import aclosing
-from typing import Any, AsyncGenerator, Awaitable, Dict, List, Optional
+from typing import Any, AsyncIterator, Awaitable
 
-from agent_system.llm.models import ChatMessage, LLMClient
 from agent_system.llm.retry_utils import execute_with_cancellation
-from agent_system.llm.structured_output import JSON_OBJECT, JSON_SCHEMA, ResponseFormat
-from plugins.llm_common.answers import answer_text
-from plugins.llm_common.request_end import RequestReport
+from plugins.llm_common.answers import AnswerFailed
+from plugins.llm_common.errors import lost_connection, status_of
 from plugins.llm_common.streams import StreamWatch
 
-from .gemini_answer import GeminiAnswer
-from .gemini_attempts import Attempts
-from .gemini_rest import DEFAULT_BASE_URL
+from .gemini_chat import GeminiChat
 from .gemini_sdk_common import genai, rest_shape, sdk_options
-from .gemini_sdk_convert import GeminiSDKConvertMixin
-
-logger = logging.getLogger(__name__)
+from .gemini_sdk_convert import sdk_request
 
 #: How many chunks may have arrived unread when a stream is given up.
 _MAX_UNREAD = 1000
 
 
-class GeminiSDKClient(GeminiSDKConvertMixin, LLMClient):
-    """Gemini over the official SDK."""
+class GeminiSDKClient(GeminiChat):
+    """Gemini over the official SDK. Its connections are its own: of an entry's timeouts it takes only the read one."""
 
-    #: GenerateContentConfig.response_mime_type (+ response_json_schema), the SDK names of
-    #: the REST client's fields; the same capability decides (see GeminiClient).
-    response_format_kinds = (JSON_SCHEMA, JSON_OBJECT)
+    PROVIDER = "gemini_sdk"
 
-    def __init__(
-        self,
-        model: str,
-        api_key: str,
-        base_url: str = DEFAULT_BASE_URL,
-        context_window: int = 200000,
-        request_timeout: int = 180,
-        ssl_verify: bool | str = True,
-        httpx_timeouts: dict | None = None,
-        max_retries: int = 3,
-        rate_limit_max_retries: int = 2,
-        parallel_tool_calls: bool = True,
-        include_thoughts: bool | None = None,
-        thinking_budget: int | None = None,
-        thinking_level: str | None = None,
-        safety_settings: dict[str, str] | None = None,
-        capabilities=None,
-        **extra_params
-    ):
-        """
-        Args:
-            request_timeout: Read timeout in seconds unless httpx_timeouts names one
-            httpx_timeouts: Only "read" is used; the SDK's connections are its own
-            parallel_tool_calls: Ignored: Gemini has no such switch
-            thinking_budget: Token budget for thinking (Gemini 2.5 models)
-            thinking_level: minimal, low, medium, high (Gemini 3 models)
-            safety_settings: {HarmCategory: HarmBlockThreshold}
-            **extra_params: Generation parameters (temperature, max_tokens)
-        """
-        self.model = model
-        self.model_name = model  # For token tracking compatibility
-        # A parameter of its own: **extra_params feeds the generation config.
-        self.capabilities = capabilities
-        self.api_key = api_key
-        self.base_url = base_url
-        self.verify = ssl_verify
-        self.context_window = context_window
-        self.request_timeout = request_timeout
-        #: The longest wait for the answer (not streamed) or between two pieces of a stream.
-        self.read_timeout = float((httpx_timeouts or {}).get("read") or request_timeout)
-        self.max_retries = max_retries
-        self.rate_limit_max_retries = rate_limit_max_retries
-        self.safety_settings = safety_settings
-        thinking = {"include_thoughts": include_thoughts, "thinking_budget": thinking_budget,
-                    "thinking_level": thinking_level}
-        self.extra_params = {**extra_params, **{name: value for name, value in thinking.items() if value is not None}}
-
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
         # The SDK itself is imported on the first call. What makes that call fail for good is found here,
         # where Agent.__init__ turns it into the warning at start-up: a missing package, a missing key.
         if importlib.util.find_spec("google.genai") is None:
@@ -108,82 +50,34 @@ class GeminiSDKClient(GeminiSDKConvertMixin, LLMClient):
     def _client(self, value) -> None:
         self._sdk_client = value
 
-    async def chat(self, messages: List[ChatMessage], cancellation_token=None, *,
-                   response_format: Optional[ResponseFormat] = None) -> str:
-        """The answer's text; an answer that is none raises."""
-        result = await self.chat_tools(messages, [], cancellation_token, response_format=response_format)
-        return answer_text(result, provider="gemini_sdk", model=self.model)
+    async def close(self) -> None:
+        """The next request builds a client of its own."""
+        client, self._sdk_client = self._sdk_client, None
+        if client is not None:
+            client.close()
+            await client.aio.aclose()
 
-    async def chat_tools(self, messages: List[ChatMessage], tools: List[Dict], cancellation_token=None,
-                         status_scope=None, *, response_format: Optional[ResponseFormat] = None) -> Dict[str, Any]:
-        self._require_response_format(response_format)
-        async with RequestReport(self, "gemini_sdk", is_streaming=False, status_scope=status_scope) as report:
-            attempts, request = await self._start(report, messages, tools, cancellation_token, response_format)
-            while True:
-                attempts.begin()
-                answer, arguments = GeminiAnswer(streamed=False), request()
-                try:
-                    answer.feed(rest_shape(await self._cancellable_request(
-                        self._client.aio.models.generate_content(**arguments), cancellation_token)))
-                except Exception as error:
-                    await attempts.after_error(error)
-                    continue
-                if not await attempts.after_answer(answer):
-                    return await attempts.finish(answer)
+    def _shown_url(self, streaming: bool) -> str:
+        return ""  # the SDK's own affair: in Vertex mode it is another host
 
-    async def chat_tools_streaming(self, messages: List[ChatMessage], tools: List[Dict], cancellation_token=None,
-                                   status_scope=None, *, response_format: Optional[ResponseFormat] = None,
-                                   ) -> AsyncGenerator[Dict[str, Any], None]:
-        self._require_response_format(response_format)
-        async with RequestReport(self, "gemini_sdk", is_streaming=True, status_scope=status_scope) as report:
-            # aclosing: a caller that stops reading closes the request with it
-            async with aclosing(self._stream(report, messages, tools, cancellation_token, response_format)) as stream:
-                async for chunk in stream:
-                    yield chunk
-
-    async def _stream(self, report: RequestReport, messages, tools, cancellation_token,
-                      response_format) -> AsyncGenerator[Dict[str, Any], None]:
-        attempts, request = await self._start(report, messages, tools, cancellation_token, response_format)
-        shown = False  # whether the caller has deltas of an attempt that came to nothing
-        while True:
-            attempts.begin()
-            if shown:
-                shown = False
-                yield {"type": "stream_restart"}
-            answer, arguments = GeminiAnswer(streamed=True), request()
-            try:
+    async def _pieces(self, body: dict[str, Any], cancellation_token, streaming: bool) -> AsyncIterator[dict[str, Any]]:
+        contents, config = await asyncio.to_thread(sdk_request, body)
+        request = {"model": self.model, "contents": contents, "config": config}
+        models = self._client.aio.models
+        try:
+            if streaming:
                 async with aclosing(self._cancellable_stream(
-                        self._client.aio.models.generate_content_stream(**arguments), cancellation_token)) as chunks:
+                        models.generate_content_stream(**request), cancellation_token)) as chunks:
                     async for chunk in chunks:
-                        deltas = answer.feed(rest_shape(chunk))
-                        report.usage = answer.usage
-                        for delta in deltas:
-                            shown = True
-                            yield delta
-            except Exception as error:
-                # A complete answer stays one, whatever follows it.
-                if not answer.finish_reason:
-                    report.usage = None
-                    await attempts.after_error(error)
-                    continue
-            if await attempts.after_answer(answer):
-                report.usage = None
-                continue
-            yield {"type": "final", **await attempts.finish(answer)}
-            return
-
-    async def _start(self, report: RequestReport, messages, tools, cancellation_token, response_format):
-        """``(attempts, the arguments of the SDK call for the attempt due)``, the request reported as started."""
-        # In a thread: attachments are read and encoded here.
-        system_instruction, contents, sdk_tools = await asyncio.to_thread(self._convert_to_sdk, messages, tools)
-        await report.start("", {"contents_count": len(contents), "has_tools": sdk_tools is not None,
-                                "has_system": system_instruction is not None})
-        attempts = Attempts(self, report, cancellation_token, has_tools=sdk_tools is not None)
-
-        def request() -> dict[str, Any]:
-            return {"model": self.model, "contents": contents, "config": self._build_generation_config(
-                system_instruction, sdk_tools, attempts.thinking(), attempts.force_call, response_format)}
-        return attempts, request
+                        yield rest_shape(chunk)
+            else:
+                yield rest_shape(await self._cancellable_request(models.generate_content(**request), cancellation_token))
+        except Exception as error:
+            if status_of(error) is not None or lost_connection(error):
+                raise
+            # A success whose body is none, or an error event without a status.
+            raise AnswerFailed(f"unreadable answer: {type(error).__name__}: {error}", provider=self.PROVIDER,
+                               model=self.model) from error
 
     async def _cancellable_request(self, call: Awaitable[Any], cancellation_token) -> Any:
         """The result of an SDK *call*, for at most the read timeout; a cancel ends the wait at once."""
@@ -192,7 +86,7 @@ class GeminiSDKClient(GeminiSDKConvertMixin, LLMClient):
         except TimeoutError:
             raise TimeoutError(f"No answer within {self.read_timeout:g}s") from None
 
-    async def _cancellable_stream(self, call: Awaitable[Any], cancellation_token) -> AsyncGenerator[Any, None]:
+    async def _cancellable_stream(self, call: Awaitable[Any], cancellation_token) -> AsyncIterator[Any]:
         """The chunks of a streamed SDK *call*, none more than the read timeout after the one before."""
         chunks = await self._cancellable_request(call, cancellation_token)
         try:

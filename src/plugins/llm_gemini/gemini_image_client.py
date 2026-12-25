@@ -8,7 +8,7 @@ from agent_system.llm.image import GeneratedImage, ImageInput
 from plugins.llm_common.images import HttpImageClient, decode_image
 
 from .gemini_rest import DEFAULT_BASE_URL, answer_parts, generate_url, inline_data, resolve_gemini_key
-from .gemini_stream import extract_usage_from_metadata
+from .gemini_stream import usage_of
 
 if TYPE_CHECKING:
     from agent_system.config.models import ImageModelConfig
@@ -34,7 +34,7 @@ class GeminiImageClient(HttpImageClient):
                 {"contents": [{"role": "user", "parts": parts}], "generationConfig": config})
 
     def _usage(self, data: dict[str, Any]) -> Optional[dict[str, Any]]:
-        return extract_usage_from_metadata(data.get("usageMetadata")) or None
+        return usage_of(data.get("usageMetadata")) or None
 
     def _read(self, data: dict[str, Any]) -> tuple[list[GeneratedImage], str, Optional[str]]:
         parts, finish_reason = answer_parts(data)

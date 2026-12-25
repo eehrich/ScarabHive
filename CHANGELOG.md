@@ -463,6 +463,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     behind a proxy (`HTTPS_PROXY`), streamed as well.
   - `openai_responses`: a turn whose calls were changed afterwards is rebuilt instead of replayed, which every later
     request of the session was refused for. To OpenAI itself a tool goes with `strict: false` unless it says otherwise.
+- `provider: gemini` and `gemini_sdk` share everything but the way a request travels: they read an answer and try again by
+  the same rules, streamed or whole.
+  - `gemini` names an answer that was cut (`length`), a stream that broke off (`incomplete_stream`) and one Google stopped
+    (`gemini_<reason>`, which goes to the fallback) like `gemini_sdk`; all three counted as a complete answer.
+  - `gemini` waits for a rate limit at most `rate_limit_max_retries` times (2), no longer `max_retries` times.
+  - A stop ends a silent stream of `gemini` at once, and a line separator inside the text no longer breaks a piece of it.
+  - A tool result that reads like a number stays the text it was: `007` went as 7.
+  - An empty text is left out of the request, which Gemini refused. After a malformed call the next attempt has to call a
+    function only where the request has tools.
+  - A 200 without a candidate is asked again; it passed as an empty answer. One whose output limit went into thinking is
+    asked again with less of it as long as there is less to ask for.
+  - Attachments over the limit of 100 MB leave a request in steps of 20 MB: between two steps the prompt cache still holds.
 - LLM model entries: a key that the entry's provider does not know (`modalities`, `safety_identifier`,
   `enable_prompt_caching`, `provider_routing`, `plugins`, `service_tier`, `prompt_cache_options`) is named in the log. An
   API key with a line break inside it is refused when the client is built; the HTTP client quoted it in its error.

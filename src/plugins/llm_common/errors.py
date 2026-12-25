@@ -44,7 +44,8 @@ def asked_wait(error: BaseException) -> Optional[float]:
 def out_of_quota(error: BaseException) -> bool:
     """Whether a 429 says an account cap is reached. When some limit is reset, or a wait of nothing, tells no throttle."""
     headers = getattr(getattr(error, "response", None), "headers", None) or {}
-    return quota_exhausted(str(error), retry_after_seconds(headers.get("retry-after")) or None)
+    asked = retry_after_seconds(headers.get("retry-after")) or parse_retry_delay(str(error))  # Google's is in the body
+    return quota_exhausted(str(error), asked or None)
 
 
 def with_cause(typed: BaseException, error: BaseException) -> BaseException:

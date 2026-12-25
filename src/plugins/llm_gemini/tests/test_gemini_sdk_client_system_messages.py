@@ -1,12 +1,15 @@
 """Tests for Gemini SDK Client system message merging functionality."""
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 from PIL import Image
 
+from agent_system.llm.cache_key import CACHE_BP_SENTINEL
 from agent_system.llm.models import ChatMessage, LLMConnectionError
 from plugins.llm_gemini.gemini_sdk_client import GeminiSDKClient
-from plugins.llm_gemini.gemini_stream import ThinkingProgressTracker
+from plugins.llm_gemini.gemini_sdk_convert import sdk_request
+from plugins.llm_gemini.gemini_stream import MAX_THINKING_CHUNKS, ThinkingWatch
 
 
 # The CRITICAL instruction is always prepended to system messages to prevent MALFORMED_FUNCTION_CALL
@@ -29,6 +32,22 @@ def gemini_sdk_client():
     )
 
 
+def _converted(client, messages):
+    """``(system instruction, contents)`` of the request, which offers every tool the messages call."""
+    called = {call["function"]["name"] for message in messages for call in message.tool_calls or ()}
+    contents, config = sdk_request(client.request_body(
+        messages, [{"type": "function", "function": {"name": name}} for name in sorted(called)]))
+    return config.system_instruction, contents
+
+
+def test_no_message_carries_a_cache_marker(gemini_sdk_client):
+    """Gemini has none in a request; the model would read it."""
+    system, contents = _converted(gemini_sdk_client, [
+        ChatMessage(role=role, content=f"{role}{CACHE_BP_SENTINEL}more") for role in ("system", "user", "assistant")])
+    texts = [system, *(part.text for content in contents for part in content.parts)]
+    assert len(texts) == 3 and all("more" in text and "CACHE_BREAKPOINT" not in text for text in texts)
+
+
 class TestGeminiSDKClientSystemMessageMerging:
     """Test that multiple system messages are correctly merged in SDK client."""
 
@@ -39,7 +58,7 @@ class TestGeminiSDKClientSystemMessageMerging:
             ChatMessage(role="user", content="Hello")
         ]
         
-        system_instruction, contents = gemini_sdk_client._convert_messages_to_sdk(messages)
+        system_instruction, contents = _converted(gemini_sdk_client, messages)
         
         # CRITICAL instruction is prepended to prevent MALFORMED_FUNCTION_CALL
         assert system_instruction.startswith(CRITICAL_INSTRUCTION)
@@ -55,7 +74,7 @@ class TestGeminiSDKClientSystemMessageMerging:
             ChatMessage(role="user", content="Hello")
         ]
         
-        system_instruction, contents = gemini_sdk_client._convert_messages_to_sdk(messages)
+        system_instruction, contents = _converted(gemini_sdk_client, messages)
         
         # CRITICAL instruction is prepended, then user system messages follow
         assert system_instruction.startswith(CRITICAL_INSTRUCTION)
@@ -73,7 +92,7 @@ class TestGeminiSDKClientSystemMessageMerging:
             ChatMessage(role="user", content="Test")
         ]
         
-        system_instruction, contents = gemini_sdk_client._convert_messages_to_sdk(messages)
+        system_instruction, contents = _converted(gemini_sdk_client, messages)
         
         assert system_instruction.startswith(CRITICAL_INSTRUCTION)
         assert "First instruction." in system_instruction
@@ -90,7 +109,7 @@ class TestGeminiSDKClientSystemMessageMerging:
             ChatMessage(role="user", content="Hello")
         ]
         
-        system_instruction, contents = gemini_sdk_client._convert_messages_to_sdk(messages)
+        system_instruction, contents = _converted(gemini_sdk_client, messages)
         
         assert system_instruction.startswith(CRITICAL_INSTRUCTION)
         assert "You are a helpful assistant." in system_instruction
@@ -104,7 +123,7 @@ class TestGeminiSDKClientSystemMessageMerging:
             ChatMessage(role="user", content="Hello")
         ]
         
-        system_instruction, contents = gemini_sdk_client._convert_messages_to_sdk(messages)
+        system_instruction, contents = _converted(gemini_sdk_client, messages)
         
         # Even with no user system messages, CRITICAL instruction is added
         assert system_instruction == CRITICAL_INSTRUCTION
@@ -117,7 +136,7 @@ class TestGeminiSDKClientSystemMessageMerging:
             ChatMessage(role="assistant", content="Hi there!")
         ]
         
-        system_instruction, contents = gemini_sdk_client._convert_messages_to_sdk(messages)
+        system_instruction, contents = _converted(gemini_sdk_client, messages)
         
         # CRITICAL instruction is always added to prevent MALFORMED_FUNCTION_CALL
         assert system_instruction == CRITICAL_INSTRUCTION
@@ -150,7 +169,7 @@ class TestGeminiSDKClientSystemMessageMerging:
             ChatMessage(role="user", content="Continue")
         ]
         
-        system_instruction, contents = gemini_sdk_client._convert_messages_to_sdk(messages)
+        system_instruction, contents = _converted(gemini_sdk_client, messages)
         
         assert system_instruction.startswith(CRITICAL_INSTRUCTION)
         assert "Main system prompt." in system_instruction
@@ -169,7 +188,7 @@ class TestGeminiSDKClientSystemMessageMerging:
             ChatMessage(role="user", content="Test")
         ]
         
-        system_instruction, contents = gemini_sdk_client._convert_messages_to_sdk(messages)
+        system_instruction, contents = _converted(gemini_sdk_client, messages)
         
         # CRITICAL instruction + user prompts
         assert system_instruction.startswith(CRITICAL_INSTRUCTION)
@@ -185,7 +204,7 @@ class TestGeminiSDKClientSystemMessageMerging:
             ChatMessage(role="user", content="Test")
         ]
         
-        system_instruction, contents = gemini_sdk_client._convert_messages_to_sdk(messages)
+        system_instruction, contents = _converted(gemini_sdk_client, messages)
         
         assert system_instruction.startswith(CRITICAL_INSTRUCTION)
         # Verify user messages follow CRITICAL in order
@@ -201,7 +220,7 @@ class TestGeminiSDKClientSystemMessageMerging:
             ChatMessage(role="user", content="Test")
         ]
         
-        system_instruction, contents = gemini_sdk_client._convert_messages_to_sdk(messages)
+        system_instruction, contents = _converted(gemini_sdk_client, messages)
         
         # CRITICAL instruction + separator + First + separator + Second
         assert system_instruction.startswith(CRITICAL_INSTRUCTION)
@@ -236,7 +255,7 @@ Available characters: 3 characters"""
             ChatMessage(role="user", content="Review character profiles for Book #1")
         ]
         
-        system_instruction, contents = gemini_sdk_client._convert_messages_to_sdk(messages)
+        system_instruction, contents = _converted(gemini_sdk_client, messages)
         
         # Should contain CRITICAL instruction + both parts
         assert system_instruction.startswith(CRITICAL_INSTRUCTION)
@@ -277,7 +296,7 @@ Available characters: 3 characters"""
             )
         ]
         
-        system_instruction, contents = gemini_sdk_client._convert_messages_to_sdk(messages)
+        system_instruction, contents = _converted(gemini_sdk_client, messages)
         
         # Find the tool response in contents
         tool_response = None
@@ -317,7 +336,7 @@ class TestGeminiSDKClientMultimodalMessages:
             )
         ]
         
-        system_instruction, contents = gemini_sdk_client._convert_messages_to_sdk(messages)
+        system_instruction, contents = _converted(gemini_sdk_client, messages)
         
         # CRITICAL instruction always present
         assert system_instruction == CRITICAL_INSTRUCTION
@@ -352,7 +371,7 @@ class TestGeminiSDKClientMultimodalMessages:
             )
         ]
         
-        system_instruction, contents = gemini_sdk_client._convert_messages_to_sdk(messages)
+        system_instruction, contents = _converted(gemini_sdk_client, messages)
         
         assert len(contents) == 1
         assert len(contents[0].parts) == 2
@@ -385,7 +404,7 @@ class TestGeminiSDKClientMultimodalMessages:
             )
         ]
         
-        system_instruction, contents = gemini_sdk_client._convert_messages_to_sdk(messages)
+        system_instruction, contents = _converted(gemini_sdk_client, messages)
         
         assert len(contents) == 1
         parts = contents[0].parts
@@ -417,7 +436,7 @@ class TestGeminiSDKClientMultimodalMessages:
             )
         ]
         
-        system_instruction, contents = gemini_sdk_client._convert_messages_to_sdk(messages)
+        system_instruction, contents = _converted(gemini_sdk_client, messages)
         
         assert len(contents) == 1
         assert len(contents[0].parts) == 4
@@ -444,7 +463,7 @@ class TestGeminiSDKClientMultimodalMessages:
             )
         ]
         
-        system_instruction, contents = gemini_sdk_client._convert_messages_to_sdk(messages)
+        system_instruction, contents = _converted(gemini_sdk_client, messages)
         
         assert len(contents) == 1
         parts = contents[0].parts
@@ -476,7 +495,7 @@ class TestGeminiSDKClientMultimodalMessages:
             )
         ]
         
-        system_instruction, contents = gemini_sdk_client._convert_messages_to_sdk(messages)
+        system_instruction, contents = _converted(gemini_sdk_client, messages)
         
         assert len(contents) == 1
         parts = contents[0].parts
@@ -504,7 +523,29 @@ async def test_a_model_that_only_thinks_is_stopped():
     with pytest.raises(LLMConnectionError, match="infinite thinking loop"):
         async for chunk in client.chat_tools_streaming([ChatMessage(role="user", content="Hello")], []):
             passed_on.append(chunk)
-    assert len(passed_on) == ThinkingProgressTracker().max_consecutive - 1
+    assert len(passed_on) == MAX_THINKING_CHUNKS - 1
+
+
+def test_a_model_that_repeats_a_thought_is_stopped():
+    def think(watch, *thoughts):
+        for thought in thoughts:
+            watch.see([{"type": "thinking_delta", "delta": thought}], ended=False)
+
+    think(ThinkingWatch(), *["short"] * 10)  # these repeat by chance
+    watch, repeated = ThinkingWatch(), "I should look at the file again."
+    think(watch, *[repeated, "Or at the other one, which is longer."] * 4)
+    with pytest.raises(httpx.RemoteProtocolError, match="repetitive thinking loop"):
+        think(watch, repeated.upper())
+
+
+def test_a_model_that_gets_on_may_think_as_long_again():
+    watch = ThinkingWatch()
+    for last in ({"type": "content_delta", "delta": "a"}, {"type": "tool_call_delta"}):
+        for number in range(MAX_THINKING_CHUNKS - 1):
+            watch.see([{"type": "thinking_delta", "delta": str(number)}], ended=False)
+        watch.see([last], ended=False)
+    for number in range(MAX_THINKING_CHUNKS):  # the last one ends the answer
+        watch.see([{"type": "thinking_delta", "delta": str(number)}], ended=number == MAX_THINKING_CHUNKS - 1)
 
 
 class TestGeminiSDKClientThoughtSignatureRestoration:
@@ -539,7 +580,7 @@ class TestGeminiSDKClientThoughtSignatureRestoration:
             ChatMessage(role="user", content="Thanks!")
         ]
         
-        system_instruction, contents = gemini_sdk_client._convert_messages_to_sdk(messages)
+        system_instruction, contents = _converted(gemini_sdk_client, messages)
         
         # Find the assistant message with function call
         assistant_content = None
@@ -585,7 +626,7 @@ class TestGeminiSDKClientThoughtSignatureRestoration:
             ChatMessage(role="tool", name="get_weather", content='{"temp": 20}'),
         ]
         
-        system_instruction, contents = gemini_sdk_client._convert_messages_to_sdk(messages)
+        system_instruction, contents = _converted(gemini_sdk_client, messages)
         
         # Find the assistant message with function call
         function_call_part = None
@@ -639,7 +680,7 @@ class TestGeminiSDKClientMultimodalToolResponse:
             ),
         ]
         
-        system_instruction, contents = gemini_sdk_client._convert_messages_to_sdk(messages)
+        system_instruction, contents = _converted(gemini_sdk_client, messages)
         
         # Find the tool response message
         tool_content = None
@@ -681,7 +722,7 @@ class TestGeminiSDKClientMultimodalToolResponse:
             ),
         ]
         
-        system_instruction, contents = gemini_sdk_client._convert_messages_to_sdk(messages)
+        system_instruction, contents = _converted(gemini_sdk_client, messages)
         
         # Find the tool response message
         tool_content = None

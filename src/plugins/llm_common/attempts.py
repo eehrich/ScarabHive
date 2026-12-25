@@ -34,14 +34,15 @@ class Attempts:
 
     An answer has ``usage``, ``finish_reason`` and ``result(retried)``, the dict a client returns.
 
-    *retries* is how often a failed attempt is repeated, *rate_limit_retries* how often one after a 429. Without
-    *repeat_timeouts* one that was as long as the model entry allows is not waited out again. *connection_errors* are
-    an SDK's own classes for a connection that failed.
+    *retries* is how often a failed attempt is repeated, *rate_limit_retries* how often one after a 429. After a 429
+    that names no wait it is *rate_limit_wait*; *rate_limit_margin* is added to one it names. Without
+    *repeat_timeouts* an attempt that was as long as the model entry allows is not waited out again.
+    *connection_errors* are an SDK's own classes for a connection that failed.
     """
 
     def __init__(self, report: RequestReport, cancellation_token: Any, *, retries: int,
                  backoff: Callable[[int], float], rate_limit_retries: Optional[int] = None,
-                 rate_limit_wait: float = 0.0, repeat_timeouts: bool = True,
+                 rate_limit_wait: float = 0.0, rate_limit_margin: float = 0.0, repeat_timeouts: bool = True,
                  connection_errors: tuple[type[BaseException], ...] = ()) -> None:
         self.number = 0
         self.report = report
@@ -50,6 +51,7 @@ class Attempts:
         self.backoff = backoff
         self._rate_limit_retries = retries if rate_limit_retries is None else rate_limit_retries
         self._rate_limit_wait = rate_limit_wait
+        self._rate_limit_margin = rate_limit_margin
         self._repeat_timeouts = repeat_timeouts
         self._connection_errors = connection_errors
         self._slept_out_a_limit = False
@@ -89,8 +91,9 @@ class Attempts:
                 continue
             result = answer.result(self.number > 0)
             failed = result["assistant"].get("error")
-            await report.end(usage=answer.usage, finish_reason=result.get("finish_reason") or answer.finish_reason,
-                             **({"error": failed["message"]} if failed else {}), **self.reported(answer))
+            await report.end(**{"usage": answer.usage,
+                                "finish_reason": result.get("finish_reason") or answer.finish_reason,
+                                **({"error": failed["message"]} if failed else {}), **self.reported(answer)})
             yield {"type": "final", **result}
             return
 
@@ -99,7 +102,7 @@ class Attempts:
         return False
 
     def reported(self, answer: Any) -> dict[str, Any]:
-        """Further fields for the report of the end."""
+        """Fields of the report of the end beside usage, finish reason and error, or in their place."""
         return {}
 
     async def after_error(self, error: Exception) -> None:
@@ -127,7 +130,7 @@ class Attempts:
         if self.number >= self._rate_limit_retries or asks_too_long(asked) or out_of_quota(error):
             raise with_cause(self.typed(error), error)
         # spread: every agent on the model was refused in the same second
-        wait = max(self._rate_limit_wait if asked is None else asked,
+        wait = max(self._rate_limit_wait if asked is None else asked + self._rate_limit_margin,
                    self.backoff(self.number)) * random.uniform(1.0, 1.25)  # noqa: S311
         self._slept_out_a_limit = True
         await self.again("Rate limited (429)", wait, detail=str(error), retries=self._rate_limit_retries)

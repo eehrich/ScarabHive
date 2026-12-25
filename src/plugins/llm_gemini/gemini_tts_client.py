@@ -12,7 +12,7 @@ from plugins.llm_common.agentless import RequestFailed, json_object
 from plugins.llm_common.speech import HttpSpeechClient, require_pcm
 
 from .gemini_rest import DEFAULT_BASE_URL, answer_parts, generate_url, inline_data, resolve_gemini_key
-from .gemini_stream import extract_usage_from_metadata
+from .gemini_stream import usage_of
 
 if TYPE_CHECKING:
     from agent_system.config.models import TTSModelConfig
@@ -84,7 +84,7 @@ class GeminiTTSClient(HttpSpeechClient):
         usage = None
         try:
             data = json_object(response)
-            usage = extract_usage_from_metadata(data.get("usageMetadata")) or None
+            usage = usage_of(data.get("usageMetadata")) or None
             parts, finish_reason = answer_parts(data)
             audio = b"".join(base64.b64decode(sound) for part in parts if (sound := inline_data(part)))
             if not audio:

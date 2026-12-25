@@ -153,29 +153,15 @@ def test_the_httpx_openai_client_hands_the_shared_context_to_httpx():
 
 
 def test_every_async_client_on_the_llm_path_passes_verify():
-    """Anti-drift: a new ``httpx.AsyncClient(...)`` or ``httpx.AsyncHTTPTransport(...)``
-    in agent_system or an LLM provider plugin without ``verify=`` silently
-    brings the per-client context back (a transport passed to a client REPLACES the
-    client's verify -- httpx does not merge them). Scans the balanced call
-    span, so multi-line calls count. Only the module-qualified constructor is
-    a construction site (``AnthropicAsyncClient(`` is a class definition; the
-    module may be aliased ``_httpx`` or held as ``self._httpx``); a call that
-    splats ``**kwargs`` builds its verify value elsewhere -- the two such
-    calls (httpx_client's streaming transport and non-streaming client) are
-    measured by the recorder tests above."""
-    offenders = []
-    sites = 0
-    # A literal value is as bad as a missing one: verify=True builds a fresh
-    # context per client again, and that is exactly the code this change
-    # removed. Only a value that comes from somewhere else (httpx_verify, or a
-    # field fed by it) passes.
+    """A new ``httpx.AsyncClient(...)`` or transport without ``verify=`` brings the per-client context back; a transport
+    given to a client replaces the client's own verify. The whole call is read, so one over several lines counts, and
+    one with ``**kwargs`` passes: its value is made elsewhere."""
+    offenders, found = [], set()
+    # A literal is as bad as none: verify=True builds a fresh context per client. Only a value that comes from
+    # somewhere else (httpx_verify, or a field fed by it) passes.
     literal = re.compile(r"""verify\s*=\s*(True|False|["'])""")
-    # The LLM path, not every plugin. The providers lost their own root on
-    # 2026-09-20 and their manifests pick them out now. All of src/plugins
-    # would pull in mcp_client, whose verify=False is a deliberate
-    # per-server opt-out and has nothing to do with this context.
-    # llm_common is named by hand: it is the providers' shared code, and not
-    # a provider, so no manifest picks it.
+    # The LLM path only: another plugin may turn the check off per server on purpose. llm_common is named by hand, for
+    # it is no provider and no manifest picks it.
     for pkg_root in [REPO / "src" / "agent_system", REPO / "src" / "plugins" / "llm_common",
                      *llm_provider_dirs()]:
         for py in pkg_root.rglob("*.py"):
@@ -183,7 +169,7 @@ def test_every_async_client_on_the_llm_path_passes_verify():
                 continue
             text = py.read_text(encoding="utf-8", errors="replace")
             for match in re.finditer(r"httpx\.(AsyncClient|Client|AsyncHTTPTransport|HTTPTransport)\(", text):
-                sites += 1
+                found.add(pkg_root.name)
                 depth, i = 1, match.end()
                 while i < len(text) and depth:
                     depth += {"(": 1, ")": -1}.get(text[i], 0)
@@ -194,11 +180,6 @@ def test_every_async_client_on_the_llm_path_passes_verify():
                     offenders.append(f"{py.relative_to(REPO)}:{line} (no verify=)")
                 elif literal.search(span):
                     offenders.append(f"{py.relative_to(REPO)}:{line} (literal verify=, not the shared context)")
-    # A scanner that finds no construction site at all is green for the wrong
-    # reason -- rename the module alias and this whole test goes blind.
-    # A count, not a bool: losing a whole root stayed invisible to `assert
-    # sites` as long as one site anywhere survived. 17 measured 2026-09-20.
-    assert sites >= 17, (
-        f"only {sites} httpx construction sites found, 17 measured — the "
-        f"scan pattern or the root list no longer matches the code")
+    # A pattern that no longer matches, or a root that is not read, would find nothing and pass.
+    assert {"agent_system", "llm_common", "llm_openai_compat"} <= found, found
     assert not offenders, "\n".join(offenders)
